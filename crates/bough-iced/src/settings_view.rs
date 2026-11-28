@@ -86,9 +86,9 @@ pub fn settings_privacy_clear_domain_button_id() -> iced::widget::Id {
 }
 
 pub use bough_runtime::{
-    ALL_PLUGINS_COOKIE_SCOPE, KeybindDraftKey, PendingSettingsReset, PluginSettingsSummary,
-    RecordingTarget, SettingsBackupStatus, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
-    ordered_settings_sections,
+    ALL_PLUGINS_COOKIE_SCOPE, KeybindDraftKey, KeybindScopeFilter, KeybindTarget,
+    PendingSettingsReset, PluginSettingsSummary, RecordingTarget, SettingsBackupStatus,
+    ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE, ordered_settings_sections,
 };
 
 /// Borrowed outer chrome state required to render `SettingsWindow` or `bough://settings` (`SettingsTab`).
