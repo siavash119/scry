@@ -1,8 +1,11 @@
 pub mod conversation;
 pub mod endpoints;
 pub mod graphql_ops;
+pub mod timelines;
 pub mod transaction_id;
+pub mod trends;
 
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -10,6 +13,8 @@ use bough_core::{AuthRecoveryKind, AuthRecoveryState};
 use bough_runtime::{EndpointRateLimiter, RequestPriority};
 
 use crate::model::cookie_store::XCookieStore;
+use crate::model::route::ExploreCategory;
+use crate::model::timeline::TrendLocation;
 
 pub use self::endpoints::XEndpoints;
 pub use self::graphql_ops::{GraphQlOperationSpec, GraphQlOpsRegistry};
@@ -64,6 +69,8 @@ impl XClientError {
     }
 }
 
+type CachedTrendLocations = Option<(i64, Vec<TrendLocation>)>;
+
 #[derive(Clone)]
 pub struct XClient {
     pub http: reqwest::Client,
@@ -73,6 +80,9 @@ pub struct XClient {
     pub limiter: EndpointRateLimiter,
     pub signer: XTransactionSigner,
     tripped_breaker: Arc<RwLock<Option<AuthRecoveryKind>>>,
+    guest_token: Arc<RwLock<Option<String>>>,
+    trend_locations_cache: Arc<RwLock<CachedTrendLocations>>,
+    explore_timeline_ids: Arc<RwLock<HashMap<ExploreCategory, String>>>,
 }
 
 impl XClient {
@@ -95,7 +105,210 @@ impl XClient {
             limiter,
             signer: XTransactionSigner::new(),
             tripped_breaker: Arc::new(RwLock::new(None)),
+            guest_token: Arc::new(RwLock::new(None)),
+            trend_locations_cache: Arc::new(RwLock::new(None)),
+            explore_timeline_ids: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    pub fn cached_trend_locations(&self) -> Option<(i64, Vec<TrendLocation>)> {
+        let g = match self.trend_locations_cache.read() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        g.clone()
+    }
+
+    pub fn set_cached_trend_locations(&self, fetched_at_unix: i64, locations: Vec<TrendLocation>) {
+        if let Ok(mut g) = self.trend_locations_cache.write() {
+            *g = Some((fetched_at_unix, locations));
+        }
+    }
+
+    pub fn cached_explore_timeline_id(&self, category: ExploreCategory) -> Option<String> {
+        let g = match self.explore_timeline_ids.read() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        g.get(&category).cloned()
+    }
+
+    pub fn set_cached_explore_timeline_id(&self, category: ExploreCategory, padded_id: String) {
+        if let Ok(mut g) = self.explore_timeline_ids.write() {
+            g.insert(category, padded_id);
+        }
+    }
+
+    pub fn cached_guest_token(&self) -> Option<String> {
+        let g = match self.guest_token.read() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        g.clone()
+    }
+
+    pub fn clear_guest_token(&self) {
+        if let Ok(mut g) = self.guest_token.write() {
+            *g = None;
+        }
+    }
+
+    pub async fn ensure_guest_token(&self) -> Result<String, XClientError> {
+        if let Some(tok) = self.cached_guest_token() {
+            return Ok(tok);
+        }
+        let url = self.endpoints.guest_activate_url();
+        self.limiter
+            .acquire("GuestActivate", RequestPriority::Interactive)
+            .await;
+        let resp = self
+            .http
+            .post(&url)
+            .header("Authorization", format!("Bearer {PUBLIC_WEB_BEARER_TOKEN}"))
+            .header("Content-Length", "0")
+            .send()
+            .await
+            .map_err(|e| XClientError::Network(e.to_string()))?;
+        let status = resp.status().as_u16();
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| XClientError::Network(e.to_string()))?;
+        if is_cloudflare_challenge_html(status, &body) {
+            self.trip_breaker(AuthRecoveryKind::CloudflareChallenge);
+            return Err(XClientError::CloudflareChallenge { url });
+        }
+        if matches!(status, 429 | 503) {
+            self.limiter
+                .record_backoff("GuestActivate", retry_after.as_deref());
+            return Err(XClientError::RateLimited);
+        }
+        if status >= 400 {
+            return Err(XClientError::Http { status, body });
+        }
+        let parsed: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| XClientError::Parse(e.to_string()))?;
+        let tok = parsed
+            .get("guest_token")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| XClientError::Parse("Missing guest_token in activate response".into()))?
+            .to_string();
+        if let Ok(mut g) = self.guest_token.write() {
+            *g = Some(tok.clone());
+        }
+        Ok(tok)
+    }
+
+    pub async fn graphql_guest_get(
+        &self,
+        operation_name: &str,
+        variables: serde_json::Value,
+        is_private: bool,
+    ) -> Result<serde_json::Value, XClientError> {
+        if let Some(kind) = self.tripped_recovery_kind() {
+            return Err(XClientError::CircuitBreakerHalted { kind });
+        }
+
+        for attempt in 0..2 {
+            let guest_tok = self.ensure_guest_token().await?;
+            let spec = self.ops.get(operation_name).ok_or_else(|| {
+                XClientError::Parse(format!("Unknown GraphQL operation: {operation_name}"))
+            })?;
+            let base_url = self.endpoints.graphql_url(&spec.query_id, operation_name);
+            let vars_json = serde_json::to_string(&variables)
+                .map_err(|e| XClientError::Parse(e.to_string()))?;
+            let features_json = serde_json::to_string(&spec.features)
+                .map_err(|e| XClientError::Parse(e.to_string()))?;
+            let toggles_json = serde_json::to_string(&spec.field_toggles)
+                .map_err(|e| XClientError::Parse(e.to_string()))?;
+
+            let mut req_url = url::Url::parse(&base_url)
+                .map_err(|e| XClientError::Parse(format!("Invalid GraphQL URL {base_url}: {e}")))?;
+            req_url
+                .query_pairs_mut()
+                .append_pair("variables", &vars_json)
+                .append_pair("features", &features_json)
+                .append_pair("fieldToggles", &toggles_json);
+
+            let bucket = format!("Guest:{operation_name}");
+            self.limiter
+                .acquire(&bucket, RequestPriority::Interactive)
+                .await;
+
+            let resp = self
+                .http
+                .get(req_url)
+                .header("Authorization", format!("Bearer {PUBLIC_WEB_BEARER_TOKEN}"))
+                .header("x-guest-token", &guest_tok)
+                .header("x-twitter-active-user", "yes")
+                .header("x-twitter-client-language", "en")
+                .header("Referer", "https://x.com/")
+                .send()
+                .await
+                .map_err(|e| XClientError::Network(e.to_string()))?;
+
+            let status = resp.status().as_u16();
+            let retry_after = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let body_text = resp
+                .text()
+                .await
+                .map_err(|e| XClientError::Network(e.to_string()))?;
+
+            if is_cloudflare_challenge_html(status, &body_text) {
+                self.trip_breaker(AuthRecoveryKind::CloudflareChallenge);
+                return Err(XClientError::CloudflareChallenge { url: base_url });
+            }
+            if matches!(status, 401 | 403) && attempt == 0 {
+                self.clear_guest_token();
+                continue;
+            }
+            if matches!(status, 429 | 503) {
+                self.limiter
+                    .record_backoff(&bucket, retry_after.as_deref());
+                return Err(XClientError::RateLimited);
+            }
+            if matches!(status, 400 | 404) && attempt == 0 {
+                let patched =
+                    self.ops
+                        .apply_missing_features_error(operation_name, &body_text, is_private);
+                let refreshed = self
+                    .ops
+                    .refresh_from_web_bundles(&self.http, &self.endpoints, is_private)
+                    .await
+                    .unwrap_or(0);
+                if patched || refreshed > 0 {
+                    continue;
+                }
+            }
+            if status >= 400 {
+                return Err(XClientError::Http {
+                    status,
+                    body: body_text,
+                });
+            }
+            self.limiter.record_success(&bucket);
+            let parsed: serde_json::Value = serde_json::from_str(&body_text)
+                .map_err(|e| XClientError::Parse(format!("Invalid Guest GraphQL JSON: {e}")))?;
+            if let Some(err) = self.inspect_graphql_errors(&parsed) {
+                return Err(err);
+            }
+            return Ok(parsed);
+        }
+
+        Err(XClientError::Http {
+            status: 400,
+            body: "Guest GraphQL self-healing exhausted".to_string(),
+        })
     }
 
     pub fn reset_circuit_breaker(&self) {

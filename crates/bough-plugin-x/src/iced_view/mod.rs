@@ -8,10 +8,10 @@ use bough_iced::{
     PluginViewUpdateResult, RegisteredPluginBundle, Toolbar, UniversalCard, ViewEvent,
     VirtualStreamConfig, VirtualStreamController, VirtualStreamMessage, VirtualStreamOutcome,
     VirtualStreamUpdateParams, execute_scroll_intents_with_animation, scan_url_spans,
-    stream_media_tile_id, universal_card_pill,
+    stream_media_tile_id, text_input_style, toolbar_toggle_button_style, universal_card_pill,
 };
 use bough_runtime::{PluginUpdateContext, ScrollIntent};
-use iced::widget::{Id, Space, button, column, container, row, text};
+use iced::widget::{Id, Space, button, column, container, image, row, text, text_input};
 use iced::{Alignment, Element, Length, Padding, Task, Widget};
 
 use crate::core::card_spec::{
@@ -20,7 +20,12 @@ use crate::core::card_spec::{
 };
 use crate::core::{XCore, XMessage, XTabState};
 use crate::model::post::{ConversationDisplayMode, XPoll, XPost, XStreamItem, XSubKey};
-use crate::model::route::XRoute;
+use crate::model::route::{
+    ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,
+};
+use crate::model::timeline::{
+    XUserProfile, fallback_common_trend_locations, filter_trend_locations,
+};
 
 #[derive(Debug, Clone)]
 pub enum XIcedViewMsg {
@@ -55,14 +60,23 @@ impl XIcedView {
     fn compute_state_hash(tab: &XTabState) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         tab.display_mode.hash(&mut h);
+        tab.loading_more.hash(&mut h);
+        tab.location_picker_open.hash(&mut h);
         tab.revealed_sensitive_tiles.len().hash(&mut h);
         tab.media_thumbs.len().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
+        tab.user_profile.is_some().hash(&mut h);
+        tab.trend_locations.len().hash(&mut h);
         if let Some(ref th) = tab.thread {
             th.ancestors.len().hash(&mut h);
             th.focal_post.is_some().hash(&mut h);
             th.replies.len().hash(&mut h);
             th.reply_cursors.len().hash(&mut h);
+        }
+        if let Some(ref tl) = tab.timeline {
+            tl.posts.len().hash(&mut h);
+            tl.trends.len().hash(&mut h);
+            tl.bottom_cursor.hash(&mut h);
         }
         h.finish()
     }
@@ -252,6 +266,235 @@ fn render_quoted_post_element<'a>(
         .boxed()
 }
 
+fn render_user_profile_header<'a>(
+    tab_id: TabId,
+    prof: &XUserProfile,
+    tab: &XTabState,
+    media_cache: &MediaCache,
+    scale: f32,
+    p: &AppPalette,
+) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
+    let p_copy = *p;
+    let avatar_el: Element<'a, ViewEvent<XMessage, XIcedViewMsg>> =
+        if let Some(av_key) = tab.media_thumbs.get(&prof.avatar_media_id()) {
+            let handle = media_cache.resolve_handle_ref(av_key);
+            image(handle)
+                .width(Length::Fixed(48.0))
+                .height(Length::Fixed(48.0))
+                .boxed()
+        } else {
+            let initial = prof
+                .name
+                .chars()
+                .next()
+                .unwrap_or('@')
+                .to_uppercase()
+                .to_string();
+            container(
+                text(initial)
+                    .size((18.0 * scale).round())
+                    .color(p.text_primary),
+            )
+            .width(Length::Fixed(48.0))
+            .height(Length::Fixed(48.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_t| iced::widget::container::Style {
+                background: Some(p_copy.bg_input.into()),
+                border: iced::Border {
+                    color: p_copy.border_color,
+                    width: 1.0,
+                    radius: 24.0.into(),
+                },
+                ..Default::default()
+            })
+            .boxed()
+        };
+
+    let name_lbl = if prof.verified {
+        format!("{} ✓", prof.name)
+    } else if prof.protected {
+        format!("{} 🔒", prof.name)
+    } else {
+        prof.name.clone()
+    };
+
+    let stats_lbl = format!(
+        "{} Followers · {} Following · {} Posts",
+        format_compact_count(prof.followers_count),
+        format_compact_count(prof.following_count),
+        format_compact_count(prof.statuses_count),
+    );
+
+    let mut info_col: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = vec![
+        row![
+            text(name_lbl)
+                .size((16.0 * scale).round())
+                .color(p.text_primary)
+                .boxed(),
+            text(format!("@{}", prof.handle))
+                .size((13.5 * scale).round())
+                .color(p.text_secondary)
+                .boxed(),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .boxed(),
+        text(stats_lbl)
+            .size((12.0 * scale).round())
+            .color(p.text_muted)
+            .boxed(),
+    ];
+
+    if !prof.bio.is_empty() {
+        info_col.push(render_clickable_body(tab_id, &prof.bio, scale, p));
+    }
+    if let Some(ref site) = prof.website_url {
+        let site_url = site.clone();
+        let site_lbl = format!("🔗 {site}");
+        info_col.push(
+            button(text(site_lbl).size((11.5 * scale).round()))
+                .padding([3, 8])
+                .style(move |_theme, status| {
+                    let hov = matches!(status, iced::widget::button::Status::Hovered);
+                    iced::widget::button::Style {
+                        background: Some(
+                            if hov {
+                                p_copy.bg_card_hover
+                            } else {
+                                p_copy.bg_input
+                            }
+                            .into(),
+                        ),
+                        text_color: p_copy.accent,
+                        border: iced::Border {
+                            color: p_copy.border_subtle,
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    }
+                })
+                .on_press(ViewEvent::Core(XMessage::OpenOutboundUrl {
+                    tab_id,
+                    url: site_url,
+                }))
+                .boxed(),
+        );
+    }
+
+    let card_inner = row![avatar_el, column(info_col).spacing(5).width(Length::Fill)]
+        .spacing(12)
+        .align_y(Alignment::Start);
+
+    container(
+        container(card_inner)
+            .padding([12, 16])
+            .width(Length::Fill)
+            .style(move |_t| iced::widget::container::Style {
+                background: Some(p_copy.bg_surface.into()),
+                border: iced::Border {
+                    color: p_copy.border_color,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            }),
+    )
+    .padding(Padding {
+        top: 10.0,
+        right: 16.0,
+        bottom: 4.0,
+        left: 16.0,
+    })
+    .width(Length::Fill)
+    .boxed()
+}
+
+fn render_trend_location_picker<'a>(
+    tab_id: TabId,
+    active_woeid: u32,
+    tab: &'a XTabState,
+    scale: f32,
+    p: &AppPalette,
+) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
+    let p_copy = *p;
+    let fallback_locs = fallback_common_trend_locations();
+    let all_locs = if tab.trend_locations.is_empty() {
+        fallback_locs.as_slice()
+    } else {
+        tab.trend_locations.as_slice()
+    };
+    let filtered = filter_trend_locations(all_locs, &tab.location_filter_query);
+    let summary_txt = format!("{} / {} locations", filtered.len(), all_locs.len());
+
+    let filter_input = text_input("Search country, city, or WOEID…", &tab.location_filter_query)
+        .id(Id::from(format!("x_trend_loc_filter_{tab_id}")))
+        .on_input(move |q| {
+            ViewEvent::Core(XMessage::SetTrendLocationFilter { tab_id, query: q })
+        })
+        .padding(6)
+        .width(Length::Fixed(260.0))
+        .style(move |_t, status| text_input_style(&p_copy, status))
+        .boxed();
+
+    let mut chips: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = Vec::new();
+    for loc in filtered.into_iter().take(24) {
+        let is_active = loc.woeid == active_woeid;
+        let lbl = loc.display_label();
+        let target_woeid = loc.woeid;
+        chips.push(
+            button(text(lbl).size((11.5 * scale).round()))
+                .padding([4, 8])
+                .style(move |_t, status| toolbar_toggle_button_style(&p_copy, is_active, status))
+                .on_press(ViewEvent::Core(XMessage::SelectTrendLocation {
+                    tab_id,
+                    woeid: target_woeid,
+                }))
+                .boxed(),
+        );
+    }
+
+    let panel = column![
+        row![
+            filter_input,
+            text(summary_txt)
+                .size((12.0 * scale).round())
+                .color(p.text_muted)
+                .boxed(),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .boxed(),
+        row(chips).spacing(6).wrap().boxed(),
+    ]
+    .spacing(8)
+    .width(Length::Fill);
+
+    container(
+        container(panel)
+            .padding([10, 14])
+            .width(Length::Fill)
+            .style(move |_t| iced::widget::container::Style {
+                background: Some(p_copy.bg_surface.into()),
+                border: iced::Border {
+                    color: p_copy.border_color,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            }),
+    )
+    .padding(Padding {
+        top: 8.0,
+        right: 16.0,
+        bottom: 4.0,
+        left: 16.0,
+    })
+    .width(Length::Fill)
+    .boxed()
+}
+
 impl PluginView<XCore> for XIcedView {
     type ViewMessage = XIcedViewMsg;
 
@@ -288,25 +531,131 @@ impl PluginView<XCore> for XIcedView {
             .unwrap_or(core.settings.default_conversation_mode);
 
         let mut toolbar = Toolbar::new(&p).title(format!("𝕏 {}", route.default_title()));
-        if let Some(tab) = tab_opt
-            && let Some(ref th) = tab.thread
-        {
-            let total_posts =
-                th.ancestors.len() + usize::from(th.focal_post.is_some()) + th.replies.len();
-            toolbar = toolbar.push_pill(format!("{total_posts} posts"));
+        if let Some(tab) = tab_opt {
+            if let Some(ref th) = tab.thread {
+                let total_posts =
+                    th.ancestors.len() + usize::from(th.focal_post.is_some()) + th.replies.len();
+                toolbar = toolbar.push_pill(format!("{total_posts} posts"));
+            } else if let Some(ref tl) = tab.timeline {
+                if !tl.trends.is_empty() && tl.posts.is_empty() {
+                    toolbar = toolbar.push_pill(format!("{} trends", tl.trends.len()));
+                } else {
+                    toolbar = toolbar.push_pill(format!("{} posts", tl.posts.len()));
+                }
+            }
         }
-        if matches!(route, XRoute::ConversationThread { .. }) {
-            toolbar = toolbar
-                .push_toggle_button(
-                    "🌳 Threaded",
-                    mode == ConversationDisplayMode::ThreadedTree,
-                    ViewEvent::Core(XMessage::ToggleConversationMode(tab_id)),
-                )
-                .push_toggle_button(
-                    "🕒 Flat",
-                    mode == ConversationDisplayMode::FlatChronological,
-                    ViewEvent::Core(XMessage::ToggleConversationMode(tab_id)),
+        match route {
+            XRoute::ConversationThread { .. } => {
+                toolbar = toolbar
+                    .push_toggle_button(
+                        "🌳 Threaded",
+                        mode == ConversationDisplayMode::ThreadedTree,
+                        ViewEvent::Core(XMessage::ToggleConversationMode(tab_id)),
+                    )
+                    .push_toggle_button(
+                        "🕒 Flat",
+                        mode == ConversationDisplayMode::FlatChronological,
+                        ViewEvent::Core(XMessage::ToggleConversationMode(tab_id)),
+                    );
+            }
+            XRoute::HomeTimeline { mode: hmode } => {
+                toolbar = toolbar
+                    .push_toggle_button(
+                        "Following",
+                        *hmode == HomeTimelineMode::Following,
+                        ViewEvent::Core(XMessage::SwitchHomeMode {
+                            tab_id,
+                            mode: HomeTimelineMode::Following,
+                        }),
+                    )
+                    .push_toggle_button(
+                        "For You",
+                        *hmode == HomeTimelineMode::ForYou,
+                        ViewEvent::Core(XMessage::SwitchHomeMode {
+                            tab_id,
+                            mode: HomeTimelineMode::ForYou,
+                        }),
+                    );
+            }
+            XRoute::UserProfile { tab: ptab, .. } => {
+                for (t_val, lbl) in [
+                    (UserProfileTab::Posts, "Posts"),
+                    (UserProfileTab::Replies, "Replies"),
+                    (UserProfileTab::Media, "Media"),
+                ] {
+                    toolbar = toolbar.push_toggle_button(
+                        lbl,
+                        *ptab == t_val,
+                        ViewEvent::Core(XMessage::SwitchUserProfileTab {
+                            tab_id,
+                            tab: t_val,
+                        }),
+                    );
+                }
+            }
+            XRoute::Search { tab: stab, .. } => {
+                for (s_val, lbl) in [
+                    (SearchTab::Top, "Top"),
+                    (SearchTab::Latest, "Latest"),
+                    (SearchTab::Media, "Media"),
+                ] {
+                    toolbar = toolbar.push_toggle_button(
+                        lbl,
+                        *stab == s_val,
+                        ViewEvent::Core(XMessage::SwitchSearchTab {
+                            tab_id,
+                            tab: s_val,
+                        }),
+                    );
+                }
+            }
+            XRoute::Trends { woeid, explore_tab } => {
+                if explore_tab.is_none() {
+                    let loc_name = tab_opt
+                        .and_then(|t| {
+                            t.timeline
+                                .as_ref()
+                                .and_then(|tl| tl.resolved_location_name.clone())
+                                .or_else(|| {
+                                    t.trend_locations
+                                        .iter()
+                                        .find(|l| l.woeid == *woeid)
+                                        .map(|l| l.name.clone())
+                                })
+                        })
+                        .unwrap_or_else(|| {
+                            if *woeid == 1 {
+                                "Worldwide".to_string()
+                            } else {
+                                format!("WOEID {woeid}")
+                            }
+                        });
+                    toolbar = toolbar.push_toggle_button(
+                        format!("🌐 Location: {loc_name}"),
+                        tab_opt.is_some_and(|t| t.location_picker_open),
+                        ViewEvent::Core(XMessage::ToggleTrendLocationPicker(tab_id)),
+                    );
+                }
+                toolbar = toolbar.push_toggle_button(
+                    "📍 Regional",
+                    explore_tab.is_none(),
+                    ViewEvent::Core(XMessage::SwitchExploreCategory {
+                        tab_id,
+                        category: None,
+                    }),
                 );
+                for cat in ExploreCategory::ALL {
+                    toolbar = toolbar.push_toggle_button(
+                        cat.label(),
+                        *explore_tab == Some(cat),
+                        ViewEvent::Core(XMessage::SwitchExploreCategory {
+                            tab_id,
+                            category: Some(cat),
+                        }),
+                    );
+                }
+            }
+            XRoute::Bookmarks | XRoute::List { .. } => {}
         }
         toolbar = toolbar.refresh(
             tab_opt.is_some_and(|t| t.loading),
@@ -314,6 +663,30 @@ impl PluginView<XCore> for XIcedView {
         );
 
         let mut outer_col: Vec<Element<'a, ViewEvent<XMessage, Self::ViewMessage>>> = Vec::new();
+
+        if let Some(tab) = tab_opt
+            && matches!(route, XRoute::UserProfile { .. })
+            && let Some(ref prof) = tab.user_profile
+        {
+            outer_col.push(render_user_profile_header(
+                tab_id,
+                prof,
+                tab,
+                snap.media,
+                scale,
+                &p,
+            ));
+        }
+
+        if let Some(tab) = tab_opt
+            && let XRoute::Trends {
+                woeid,
+                explore_tab: None,
+            } = route
+            && tab.location_picker_open
+        {
+            outer_col.push(render_trend_location_picker(tab_id, *woeid, tab, scale, &p));
+        }
 
         if let Some(tab) = tab_opt
             && let Some(ref recovery) = tab.auth_recovery
@@ -444,6 +817,76 @@ impl PluginView<XCore> for XIcedView {
                                 tab_id,
                                 cursor: cursor_item.cursor.clone(),
                             }))
+                            .into_element()
+                    }
+                    XStreamItem::Trend { trend } => {
+                        let pad = card_padding_for_depth(0);
+                        let mut card = UniversalCard::new(idx, &p)
+                            .id(x_card_id(tab_id, item_key))
+                            .width(width_len)
+                            .padding(Padding {
+                                top: pad.top,
+                                right: pad.right,
+                                bottom: pad.bottom,
+                                left: pad.left,
+                            })
+                            .font_scale(scale)
+                            .focused(is_focused)
+                            .matched(is_matched)
+                            .push_header_item(
+                                text(format!("#{}", trend.rank))
+                                    .size((12.5 * scale).round())
+                                    .color(p.text_muted)
+                                    .boxed(),
+                            )
+                            .push_header_item(
+                                text(trend.name.clone())
+                                    .size((14.0 * scale).round())
+                                    .color(p.accent)
+                                    .boxed(),
+                            )
+                            .on_press(ViewEvent::Core(XMessage::ActivateTrend {
+                                tab_id,
+                                query: trend.query.clone(),
+                            }));
+                        if let Some(vol) = trend.tweet_volume {
+                            card = card.push_header_item(universal_card_pill(
+                                format!("{} posts", format_compact_count(vol)),
+                                &p,
+                            ));
+                        }
+                        if let Some(ref ctx_str) = trend.domain_context {
+                            card = card.push_sub_header(
+                                text(ctx_str.clone())
+                                    .size((11.5 * scale).round())
+                                    .color(p.text_secondary)
+                                    .boxed(),
+                            );
+                        }
+                        card.into_element()
+                    }
+                    XStreamItem::LoadMoreTimeline { .. } => {
+                        let lbl = if tab.loading_more {
+                            "⏳ Loading more posts…".to_string()
+                        } else {
+                            "⬇ Load more posts".to_string()
+                        };
+                        let pad = card_padding_for_depth(0);
+                        UniversalCard::new(idx, &p)
+                            .id(x_card_id(tab_id, item_key))
+                            .width(width_len)
+                            .padding(Padding {
+                                top: pad.top,
+                                right: pad.right,
+                                bottom: pad.bottom,
+                                left: pad.left,
+                            })
+                            .font_scale(scale)
+                            .focused(is_focused)
+                            .push_header_item(
+                                text(lbl).size((13.0 * scale).round()).color(p.accent).boxed(),
+                            )
+                            .on_press(ViewEvent::Core(XMessage::LoadNextTimelinePage(tab_id)))
                             .into_element()
                     }
                     XStreamItem::Post {

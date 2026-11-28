@@ -120,4 +120,32 @@ impl XEndpoints {
             trim_trailing_slash(&self.syndication_origin)
         )
     }
+
+    pub fn syndication_profile_url(&self, handle: &str) -> String {
+        format!(
+            "{}/srv/timeline-profile/screen-name/{handle}",
+            trim_trailing_slash(&self.syndication_origin)
+        )
+    }
+
+    pub fn guest_activate_url(&self) -> String {
+        format!(
+            "{}/1.1/guest/activate.json",
+            trim_trailing_slash(&self.api_origin)
+        )
+    }
+
+    pub fn trends_available_url(&self) -> String {
+        format!(
+            "{}/1.1/trends/available.json",
+            trim_trailing_slash(&self.api_origin)
+        )
+    }
+
+    pub fn trends_place_url(&self, woeid: u32) -> String {
+        format!(
+            "{}/1.1/trends/place.json?id={woeid}",
+            trim_trailing_slash(&self.api_origin)
+        )
+    }
 }

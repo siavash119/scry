@@ -26,3 +26,7 @@ pub use self::model::route::{
     ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,
 };
 pub use self::model::settings::XSettings;
+pub use self::model::timeline::{
+    TimelineData, TimelinePage, TrendLocation, TrendsFetchOutcome, UserProfileFetchOutcome,
+    XTrendItem, XUserProfile, filter_trend_locations, resolve_trend_location,
+};

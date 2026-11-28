@@ -123,6 +123,52 @@ pub fn build_stream_item_card_spec(
             min_inner_width: 220.0,
             ..Default::default()
         },
+        XStreamItem::Trend { trend } => {
+            let mut header_items = vec![
+                HeaderItemSpec {
+                    label: Cow::Owned(format!("#{}", trend.rank)),
+                    font_size: 12.5 * scale,
+                    horizontal_padding: 4.0,
+                },
+                HeaderItemSpec {
+                    label: Cow::Owned(trend.name.clone()),
+                    font_size: 14.0 * scale,
+                    horizontal_padding: 4.0,
+                },
+            ];
+            if let Some(vol) = trend.tweet_volume {
+                header_items.push(HeaderItemSpec {
+                    label: Cow::Owned(format!("{} posts", format_compact_count(vol))),
+                    font_size: 11.5 * scale,
+                    horizontal_padding: 6.0,
+                });
+            }
+            let sub_headers = trend
+                .domain_context
+                .as_ref()
+                .map(|ctx| vec![Cow::Owned(ctx.clone())])
+                .unwrap_or_default();
+            UniversalCardSpec {
+                font_scale: scale,
+                padding: card_padding_for_depth(0),
+                header_items,
+                is_matched,
+                sub_header_texts: sub_headers,
+                min_inner_width: 240.0,
+                ..Default::default()
+            }
+        }
+        XStreamItem::LoadMoreTimeline { .. } => UniversalCardSpec {
+            font_scale: scale,
+            padding: card_padding_for_depth(0),
+            header_items: vec![HeaderItemSpec {
+                label: Cow::Borrowed("⬇ Load more posts"),
+                font_size: 13.0 * scale,
+                horizontal_padding: 8.0,
+            }],
+            min_inner_width: 220.0,
+            ..Default::default()
+        },
         XStreamItem::Post {
             post,
             depth,
