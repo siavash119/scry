@@ -47,7 +47,10 @@ pub use crate::model::session::{
     DirtyPosts, ScrolledViewportInfo, SessionRevisions, SessionTransition, TabSession,
     is_post_visible, is_thread_visible,
 };
-pub use crate::model::settings::{ChanSettingsState as GenericChanSettingsState, SettingsMessage};
+pub use crate::model::settings::{
+    ChanSettingsState, SettingsMessage, SettingsNumericField, SettingsReconciliation,
+    reconcile_settings_change,
+};
 pub use screenshot::{ChanScreenshotJob, RenderedScreenshot, resolve_screenshot_output_path};
 pub use update::quick_reply::{
     QUICK_REPLY_DEFAULT_HEIGHT, QUICK_REPLY_DEFAULT_WIDTH, QUICK_REPLY_MIN_HEIGHT,
@@ -56,7 +59,6 @@ pub use update::quick_reply::{
 
 pub const CHAN_PLUGIN_ID: &str = "chan";
 
-pub type ChanSettingsState = crate::model::settings::ChanSettingsState<String>;
 pub type ChanTopology<'a> = PluginTopology<'a, ChanRoute>;
 pub type ChanOutcome = PluginOutcome<ChanRoute, Message>;
 
@@ -103,7 +105,8 @@ impl ChanCore {
         let settings_state = ChanSettingsState::new(&settings);
         let compiled_filters = settings.compile_filters();
         let cookie_store = ChanCookieStore::in_memory();
-        cookie_store.sync_domain_specs(&settings.site, &settings.external_archives);
+        cookie_store
+            .sync_registry_domain_specs(&settings.site_registry, &settings.external_archives);
         let repo = ChanRepository::from_settings(&settings, cookie_store.shared().clone(), true);
         repo.set_external_archives(
             settings
@@ -210,7 +213,7 @@ impl ChanCore {
     }
 
     pub fn should_use_fixture_transport(&self) -> bool {
-        self.is_sandboxed() && !self.settings.site.is_loopback()
+        self.is_sandboxed() && !self.settings.default_site_config().is_loopback()
     }
 
     pub(crate) fn effective_client_external_archives(
@@ -229,9 +232,91 @@ impl ChanCore {
     }
 
     pub fn sync_cookie_and_privacy_to_repo(&self) {
-        self.cookie_store
-            .sync_domain_specs(&self.settings.site, &self.settings.external_archives);
+        self.cookie_store.sync_registry_domain_specs(
+            &self.settings.site_registry,
+            &self.settings.external_archives,
+        );
         self.repo.set_is_sandboxed(self.is_sandboxed());
+    }
+
+    /// Reconciles `ChanRepository`, `ChanCookieStore`, `compiled_filters`, and live `TabSession`s
+    /// deterministically by diffing `prev` against `self.settings` (shared across UI settings
+    /// edits, profile rebinds, and `SettingsBundle` imports).
+    pub fn reconcile_settings_change(
+        &mut self,
+        prev: &AppSettings,
+        tabs: Option<&mut PluginTabStore<TabSession>>,
+        topo: Option<ChanTopology<'_>>,
+    ) -> SettingsReconciliation {
+        let diff = reconcile_settings_change(prev, &self.settings);
+
+        if self.plugin_ctx.is_some() {
+            if diff.storage_dir_changed {
+                let _ = std::fs::create_dir_all(&self.settings.storage_directory);
+            }
+            if diff.screenshots_dir_changed {
+                let _ = std::fs::create_dir_all(&self.settings.screenshots_directory);
+            }
+        }
+
+        if diff.storage_dir_changed
+            || self.repo.maintenance().storage_dir() != self.settings.storage_directory
+        {
+            self.rebuild_repo_storage();
+        }
+
+        if diff.sites_changed
+            || self.repo.site() != self.settings.default_site_config()
+            || self.repo.is_fixture() != self.should_use_fixture_transport()
+        {
+            self.rebuild_repo_transport();
+        } else {
+            self.repo
+                .set_cookie_store(self.cookie_store.shared().clone());
+            let desired_rl = self.settings.rate_limit_config();
+            if diff.rate_limits_changed || self.repo.rate_limit_config() != desired_rl {
+                self.repo.apply_rate_limits(desired_rl);
+            }
+            let desired_archives = self.effective_client_external_archives();
+            if diff.external_archives_changed || self.repo.external_archives() != desired_archives {
+                self.repo.set_external_archives(desired_archives);
+            }
+            if diff.auto_archive_changed || self.repo.auto_archive() != self.settings.auto_archive {
+                self.repo.set_auto_archive(self.settings.auto_archive);
+            }
+            if diff.sites_changed
+                || diff.external_archives_changed
+                || self.cookie_store.shared().domain_specs()
+                    != self.settings.all_cookie_domain_specs()
+                || self.repo.is_sandboxed() != self.is_sandboxed()
+            {
+                self.sync_cookie_and_privacy_to_repo();
+            }
+        }
+
+        self.default_state
+            .set_show_archive_subposts(self.settings.show_archive_subposts);
+
+        if diff.filters_changed {
+            self.compiled_filters = self.settings.compile_filters();
+        }
+
+        if let Some(tabs) = tabs
+            && (diff.filters_changed || diff.show_archive_subposts_changed)
+        {
+            let show_subposts = self.settings.show_archive_subposts;
+            let tab_ids: Vec<_> = tabs.iter_live().map(|(id, _)| id).collect();
+            for tab_id in tab_ids {
+                if let Some(st) = tabs.get_mut(tab_id) {
+                    st.set_show_archive_subposts(show_subposts);
+                }
+                if let Some(topo) = topo {
+                    self.ensure_focused_item_visible(tabs, topo, tab_id);
+                }
+            }
+        }
+
+        diff
     }
 
     pub fn rebuild_repo_transport(&mut self) {

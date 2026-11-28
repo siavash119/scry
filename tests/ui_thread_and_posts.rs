@@ -2101,7 +2101,7 @@ fn test_quick_reply_detached_window_and_auth_settings() {
     use rschan::bough_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
     use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
     use rschan::gui::components::quick_reply::QuickReplyMessage;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::model::api::PassAuthOutcome;
 
     let mut app = create_test_app();
@@ -2280,7 +2280,7 @@ fn test_new_thread_submission_auto_opens_child_thread_tab() {
 #[test]
 fn test_kuroba_multi_task_captcha_ticket_and_firefox_headers_import() {
     use rschan::gui::components::quick_reply::QuickReplyMessage;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::model::api::posting::parse_captcha_json;
 
     let mut app = create_test_app();
@@ -3105,7 +3105,7 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
 fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_setting() {
     use iced::keyboard::{key::Code, Key, Modifiers};
     use rschan::bough_iced::key_press_input_from_iced;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::gui::components::PostStreamMessage;
     use rschan::model::command::{parse_key_command, AppCommand};
     use std::time::{Duration, Instant};
@@ -3209,32 +3209,37 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
     assert!(app.tab(t2).thread_session().unwrap().last_refresh_at > past + Duration::from_secs(15));
 
     // 7. User-configurable auto_update_interval_secs in Settings (clamped 10..=3600)
-    let _ = app.send(Message::Settings(
-        SettingsMessage::AutoUpdateIntervalInputChanged("45".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: rschan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
+        value: "45".to_string(),
+    }));
     assert_eq!(app.chan().settings.effective_auto_update_interval_secs(), 45);
 
-    let _ = app.send(Message::Settings(
-        SettingsMessage::IncreaseAutoUpdateInterval,
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::StepNumeric {
+        field: rschan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
+        steps: 1,
+    }));
     assert_eq!(app.chan().settings.effective_auto_update_interval_secs(), 50);
 
-    let _ = app.send(Message::Settings(
-        SettingsMessage::AutoUpdateIntervalInputChanged("3".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: rschan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
+        value: "3".to_string(),
+    }));
     assert_eq!(
         app.chan().settings.effective_auto_update_interval_secs(),
         10,
         "Interval must clamp to minimum 10s"
     );
 
-    let _ = app.send(Message::Settings(SettingsMessage::ResetAutoUpdateInterval));
+    let _ = app.send(Message::Settings(SettingsMessage::ResetNumeric(
+        rschan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
+    )));
     assert_eq!(app.chan().settings.effective_auto_update_interval_secs(), 30);
 }
 
 #[test]
 fn test_post_and_thread_screenshots_across_modes_and_selection() {
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::gui::components::PostStreamMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
@@ -4190,7 +4195,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     use iced::advanced::Widget;
     use rschan::bough_iced::ShellMessage;
     use rschan::gui::app::state::ScreenshotScope;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::gui::screenshot::capture_tab_screenshot;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
@@ -4211,31 +4216,43 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
 
     // 2. Test SettingsModal messages: steppers (±40px), custom input, no upper limit, 0 (No Cap), Reset
     // Stepping up from 0px starts at 800px
-    let _ = app.send(Message::Settings(SettingsMessage::IncreasePostCardMaxWidth));
+    let w_field = rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx;
+    let _ = app.send(Message::Settings(SettingsMessage::StepNumeric {
+        field: w_field,
+        steps: 1,
+    }));
     assert_eq!(app.chan().settings.post_card_max_width, 800.0);
-    let _ = app.send(Message::Settings(SettingsMessage::DecreasePostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::StepNumeric {
+        field: w_field,
+        steps: -1,
+    }));
     assert_eq!(app.chan().settings.post_card_max_width, 760.0);
 
     // Entering any arbitrarily large number has no upper limit
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("10000".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: w_field,
+        value: "10000".to_string(),
+    }));
     assert_eq!(app.chan().settings.post_card_max_width, 10000.0);
     assert_eq!(app.chan().settings.effective_post_card_max_width(), 10000.0);
-    let _ = app.send(Message::Settings(SettingsMessage::IncreasePostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::StepNumeric {
+        field: w_field,
+        steps: 1,
+    }));
     assert_eq!(app.chan().settings.post_card_max_width, 10040.0);
 
     // Clamping below minimum non-zero width (240px)
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("120".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: w_field,
+        value: "120".to_string(),
+    }));
     assert_eq!(
         app.chan().settings.post_card_max_width,
         MIN_POST_CARD_MAX_WIDTH
     );
 
     // Reset chip restores default 0px (No Cap)
-    let _ = app.send(Message::Settings(SettingsMessage::ResetPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::ResetNumeric(w_field)));
     assert_eq!(app.chan().settings.post_card_max_width, 0.0);
     assert_eq!(app.chan().settings.effective_post_card_max_width(), 0.0);
 
@@ -4330,9 +4347,10 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     );
 
     // Case B: Tight mode with 800px cap
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("800".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: w_field,
+        value: "800".to_string(),
+    }));
     let (w100_tight, w101_tight, w102_tight) = measure_card_widths(&app);
     assert!(
         (w102_tight - w102_uncapped).abs() < 1.0,
@@ -4357,7 +4375,9 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     let settings_win_id = app
         .settings_window_id()
         .expect("Dedicated settings window should be open");
-    let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::SetNumericZero(
+        rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+    )));
     let (_, w101_in_settings, _) = measure_card_widths(&app);
     assert!(w101_in_settings > 850.0);
 
@@ -4390,16 +4410,19 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Fixed),
     ));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("600".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        value: "600".to_string(),
+    }));
     let (w100_fixed, w101_fixed, w102_fixed) = measure_card_widths(&app);
     assert!((w100_fixed - 600.0).abs() < 1.0);
     assert!((w101_fixed - 600.0).abs() < 1.0);
     assert!((w102_fixed - 600.0).abs() < 1.0);
 
     // Case D: Fixed mode with `post_card_max_width = 0` behaves like Expand
-    let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::SetNumericZero(
+        rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+    )));
     let (w100_fixed_zero, w101_fixed_zero, w102_fixed_zero) = measure_card_widths(&app);
     assert!(
         w100_fixed_zero > 900.0
@@ -4412,7 +4435,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     );
 
     // Case E: Expand mode stretches all cards across full stream width regardless of `post_card_max_width`
-    let _ = app.send(Message::Settings(SettingsMessage::ResetPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::ResetNumeric(w_field)));
     let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Expand),
     ));
@@ -4459,7 +4482,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
 fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertical_blank_space() {
     use iced::advanced::Widget;
     use rschan::gui::app::state::ScreenshotScope;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::gui::screenshot::capture_tab_screenshot;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
@@ -4573,9 +4596,10 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
     ));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("600".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        value: "600".to_string(),
+    }));
     let ((w100_tight, h100_tight), (w101_tight, h101_tight)) = measure_cards(&app);
     assert!(
         (580.0..=600.0).contains(&w100_tight),
@@ -4678,7 +4702,9 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
 
     // Uncapped Tight(0) on 1600x1400 window: scroll viewport below wrapped toolbar is ~1308px,
     // available_h = 1308 - 140 = 1168px => 1080x1920 scales to 657x1168; card = ~674x1223px
-    let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::SetNumericZero(
+        rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+    )));
     {
         let mut elem = app.view();
         let mut tree = iced::advanced::widget::Tree::empty();
@@ -4707,9 +4733,10 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
 
     // Tight(400) on 1600x1400 window: inner width = 384px => 1080x1920 scales to 384x683,
     // so card height must shrink to ~738px (NOT stay at 1315px with 577px of blank padding!)
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("400".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        value: "400".to_string(),
+    }));
     {
         let mut elem = app.view();
         let mut tree = iced::advanced::widget::Tree::empty();
@@ -4736,7 +4763,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
 #[test]
 fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     use iced::advanced::Widget;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::gui::components::PostStreamMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
@@ -4857,7 +4884,9 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
     ));
-    let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::SetNumericZero(
+        rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+    )));
     let tight_zero_metrics = measure_tab(&app, thread_tab, 1400.0, 900.0);
     for ((no, w_exp, h_exp), (_, w_tight, h_tight)) in
         expand_metrics.iter().zip(tight_zero_metrics.iter())
@@ -4881,9 +4910,10 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
 
     // 2. Tight(260) (narrow max width cap) on a wide 1400px window must STILL expand just enough
     // to keep each post header on one row rather than wrapping timestamps/badges to a second row!
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("260".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        value: "260".to_string(),
+    }));
     let tight_260_metrics = measure_tab(&app, thread_tab, 1400.0, 900.0);
     for ((no, _, h_exp), (_, w_tight, h_tight)) in
         expand_metrics.iter().zip(tight_260_metrics.iter())
@@ -4905,7 +4935,9 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     }
 
     // 3. ContainerMergedView (adds leading `/{board}/#{thread}` badge)
-    let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::SetNumericZero(
+        rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+    )));
     let _ = app.select_tab(container_tab);
     {
         let state = app.tab_mut(container_tab);
@@ -8330,7 +8362,7 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
 
 #[test]
 fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_clipboard() {
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::command::AppCommand;
@@ -8431,7 +8463,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
     };
     use rschan::core::ChanCore;
     use rschan::gui::app::{CHAN_PLUGIN_ID, ChanIcedView, ChanViewMessage, TabSession};
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::command::AppCommand;
@@ -8633,7 +8665,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
 #[test]
 fn test_iced_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_without_leak() {
     use rschan::bough_core::ShellCommand;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::tab::ChanTabKindExt;

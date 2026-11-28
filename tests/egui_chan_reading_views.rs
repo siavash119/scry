@@ -284,9 +284,10 @@ fn test_thread_post_stream_renders_post_cards_width_modes_and_vim_navigation() {
 
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::Settings(SettingsMessage::PostCardMaxWidthInputChanged(
-            "680".to_string(),
-        )),
+        Message::Settings(SettingsMessage::NumericInputChanged {
+            field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+            value: "680".to_string(),
+        }),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
@@ -1744,9 +1745,10 @@ fn test_egui_reply_backlink_pills_wrap_cleanly_within_card_width() {
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::Settings(SettingsMessage::PostCardMaxWidthInputChanged(
-            "500".to_string(),
-        )),
+        Message::Settings(SettingsMessage::NumericInputChanged {
+            field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+            value: "500".to_string(),
+        }),
     );
 
     let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/810000");
@@ -3471,9 +3473,10 @@ fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_vie
     let tab_b = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/886000");
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::Settings(SettingsMessage::PostCardMaxWidthInputChanged(
-            "440".to_string(),
-        )),
+        Message::Settings(SettingsMessage::NumericInputChanged {
+            field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+            value: "440".to_string(),
+        }),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
@@ -4147,14 +4150,17 @@ fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits
         if cap_str == "0" {
             shell.send_plugin_message::<ChanPlugin>(
                 CHAN_PLUGIN_ID,
-                Message::Settings(SettingsMessage::ZeroPostCardMaxWidth),
+                Message::Settings(SettingsMessage::SetNumericZero(
+                    rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+                )),
             );
         } else {
             shell.send_plugin_message::<ChanPlugin>(
                 CHAN_PLUGIN_ID,
-                Message::Settings(SettingsMessage::PostCardMaxWidthInputChanged(
-                    cap_str.to_string(),
-                )),
+                Message::Settings(SettingsMessage::NumericInputChanged {
+                    field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+                    value: cap_str.to_string(),
+                }),
             );
         }
         let tight_rects = measure_posts(&mut shell, &ctx, thread_tab, wide_screen);
@@ -4209,7 +4215,9 @@ fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits
     // 2. Merged Container view (adds leading `/g/#920000` button) at 1.3x global egui UI scale (`zoom_factor`)
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::Settings(SettingsMessage::ZeroPostCardMaxWidth),
+        Message::Settings(SettingsMessage::SetNumericZero(
+            rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        )),
     );
     for _ in 0..3 {
         shell.execute_shell_command(Some(wid), ShellCommand::IncreaseUiScale);
@@ -4521,7 +4529,10 @@ fn test_egui_post_selection_includes_post_number_skips_replies_label_and_post_fo
 
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::Settings(SettingsMessage::PostFontSizeInputChanged("22".to_string())),
+        Message::Settings(SettingsMessage::NumericInputChanged {
+            field: rschan::model::settings::SettingsNumericField::PostFontSizePt,
+            value: "22".to_string(),
+        }),
     );
     settle_frames(&mut shell, &ctx);
 
@@ -4795,7 +4806,10 @@ fn test_egui_comment_galleys_never_corrupt_atlas_uvs_across_scaling_and_style_up
         let pt = 12 + (step % 14);
         shell.send_plugin_message::<ChanPlugin>(
             CHAN_PLUGIN_ID,
-            Message::Settings(SettingsMessage::PostFontSizeInputChanged(pt.to_string())),
+            Message::Settings(SettingsMessage::NumericInputChanged {
+                field: rschan::model::settings::SettingsNumericField::PostFontSizePt,
+                value: pt.to_string(),
+            }),
         );
         shell.execute_shell_command(Some(wid), ShellCommand::IncreaseUiScale);
         ctx.fonts_mut(|f| {
@@ -4813,7 +4827,10 @@ fn test_egui_comment_galleys_never_corrupt_atlas_uvs_across_scaling_and_style_up
     shell.execute_shell_command(Some(wid), ShellCommand::ResetUiScale);
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::Settings(SettingsMessage::PostFontSizeInputChanged("13".to_string())),
+        Message::Settings(SettingsMessage::NumericInputChanged {
+            field: rschan::model::settings::SettingsNumericField::PostFontSizePt,
+            value: "13".to_string(),
+        }),
     );
     let _ = shell.run_headless_frame(&ctx, raw());
     let _ = shell.run_headless_frame(&ctx, raw());

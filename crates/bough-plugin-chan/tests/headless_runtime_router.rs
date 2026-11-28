@@ -941,7 +941,7 @@ async fn test_headless_chan_core_private_tab_isolation_and_purge() {
 async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() {
     use std::sync::Arc;
 
-    use bough_plugin_chan::core::{ChanScreenshotJob, SettingsMessage};
+    use bough_plugin_chan::core::{ChanScreenshotJob, SettingsMessage, SettingsNumericField};
     use bough_plugin_chan::model::command::AppCommand;
     use bough_runtime::{ClipboardPayload, RenderedScreenshot};
 
@@ -995,7 +995,10 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
         .and_then(|c| c.plugin_ctx.as_ref().map(|p| p.config_file.clone()))
         .expect("plugin config file");
     core.dispatch(ShellAction::PluginMessage(chan_msg(Message::Settings(
-        SettingsMessage::IncreaseAutoUpdateInterval,
+        SettingsMessage::StepNumeric {
+            field: SettingsNumericField::AutoUpdateIntervalSecs,
+            steps: 1,
+        },
     ))));
     core.settle().await;
     assert!(config_file.exists());
@@ -2455,4 +2458,140 @@ async fn test_headless_chan_core_off_thread_you_toggle_post_submitted_and_delete
         remaining.is_empty(),
         "ArchiveMessage::DeleteThread must delete SQLite index record off-thread"
     );
+}
+
+#[tokio::test]
+async fn test_seam_2_reconcile_settings_across_ui_profile_rebind_and_settings_bundle() {
+    use bough_core::{SettingsBundle, TestSandbox};
+    use bough_plugin_chan::core::{SettingsMessage, SettingsNumericField};
+    use bough_plugin_chan::model::api::{ChanDialect, SiteId};
+    use bough_runtime::{SettingsEvent, ShellSettingsMessage};
+
+    let sandbox = TestSandbox::new("seam2_reconcile_ui_profile_bundle");
+    let boot_chan = |root: &std::path::Path| {
+        let profile = ShellProfile::sandboxed("rschan", "rschan", true, root);
+        let router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
+        let (mut core, _fx) = ShellCore::boot(ShellBoot::new(profile, router));
+        core.set_settle_capture(true);
+        core
+    };
+
+    let mut core = boot_chan(&sandbox.join("profile_a"));
+    core.settle().await;
+
+    // 1. Live UI edits: add custom LynxChan site, switch default_site to 8chan.moe, update rate limits & filters
+    for msg in [
+        SettingsMessage::NewSiteIdChanged("lain-lynx".to_string()),
+        SettingsMessage::NewSiteNameChanged("Lain Lynx".to_string()),
+        SettingsMessage::NewSiteDialectSelected(ChanDialect::LynxChan),
+        SettingsMessage::NewSiteApiBaseChanged("https://lain.example.org/".to_string()),
+        SettingsMessage::AddCustomSite,
+        SettingsMessage::SetDefaultSite(SiteId::eight_chan_moe()),
+        SettingsMessage::NumericInputChanged {
+            field: SettingsNumericField::ChanApiMinIntervalMs,
+            value: "620".to_string(),
+        },
+        SettingsMessage::UpdatePostFilter {
+            category: "comment".to_string(),
+            filter_text: "/spam-bot/i;".to_string(),
+        },
+    ] {
+        core.dispatch(ShellAction::PluginMessage(chan_msg(Message::Settings(msg))));
+    }
+    core.settle().await;
+
+    {
+        let chan = core.router().plugin::<ChanCore>(CHAN_PLUGIN_ID).expect("chan");
+        assert_eq!(
+            chan.settings.site_registry.default_site,
+            SiteId::eight_chan_moe()
+        );
+        assert_eq!(chan.repo.site().id, SiteId::eight_chan_moe());
+        assert_eq!(chan.repo.site().dialect, ChanDialect::LynxChan);
+        assert_eq!(chan.repo.rate_limit_config().chan_api_min_interval_ms, 620);
+        assert_eq!(chan.compiled_filters.len(), 1);
+        let domains: Vec<String> = chan
+            .cookie_store
+            .shared()
+            .domain_specs()
+            .into_iter()
+            .map(|s| s.primary_domain)
+            .collect();
+        assert_eq!(domains[0], "8chan.moe");
+        assert!(domains.contains(&"4chan.org".to_string()));
+        assert!(domains.contains(&"lain.example.org".to_string()));
+    }
+
+    // 2. Profile data-dir rebind (`ProfilePathsChanged`): default-bound storage directory rebinds & reconciles ArchiveStore
+    let new_data_root = sandbox.join("rebound_data");
+    core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::ProfileDataDirChanged(new_data_root.to_string_lossy().to_string()),
+        false,
+    )));
+    core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::SaveProfileDataDir,
+        false,
+    )));
+    core.settle().await;
+
+    {
+        let chan = core.router().plugin::<ChanCore>(CHAN_PLUGIN_ID).expect("chan");
+        assert!(
+            chan.settings.storage_directory.starts_with(&new_data_root),
+            "default-bound storage_directory must rebind under new profile data_dir: {:?}",
+            chan.settings.storage_directory
+        );
+        assert_eq!(
+            chan.repo.maintenance().storage_dir(),
+            chan.settings.storage_directory,
+            "reconcile_settings_change must rebind ArchiveStore on profile path change"
+        );
+    }
+
+    // 3. SettingsBundle export & import into a fresh ShellCore instance reconciles SiteRegistry, repo, filters & cookies!
+    let bundle_path = sandbox.join("exported_bundle.json");
+    core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::BackupPathChanged(bundle_path.to_string_lossy().to_string()),
+        false,
+    )));
+    core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::ExportAllSettings,
+        false,
+    )));
+    core.settle().await;
+
+    let raw_bundle = std::fs::read_to_string(&bundle_path).expect("bundle written");
+    let parsed_bundle = SettingsBundle::from_json_str(&raw_bundle).expect("valid bundle");
+    assert_eq!(
+        parsed_bundle.plugins[CHAN_PLUGIN_ID]["site_registry"]["default_site"].as_str(),
+        Some("8chan.moe")
+    );
+
+    let mut target_core = boot_chan(&sandbox.join("profile_b"));
+    target_core.settle().await;
+    target_core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::BackupPathChanged(bundle_path.to_string_lossy().to_string()),
+        false,
+    )));
+    target_core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::ImportAllSettings,
+        false,
+    )));
+    target_core.settle().await;
+
+    let target_chan = target_core
+        .router()
+        .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("target chan");
+    assert_eq!(
+        target_chan.settings.site_registry.default_site,
+        SiteId::eight_chan_moe()
+    );
+    assert_eq!(target_chan.repo.site().id, SiteId::eight_chan_moe());
+    assert!(target_chan.settings.site_registry.get("lain-lynx").is_some());
+    assert_eq!(
+        target_chan.repo.rate_limit_config().chan_api_min_interval_ms,
+        620
+    );
+    assert_eq!(target_chan.compiled_filters.len(), 1);
 }

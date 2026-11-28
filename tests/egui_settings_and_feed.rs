@@ -112,9 +112,10 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
     ));
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(
-            rschan::model::settings::SettingsMessage::IncreaseAutoUpdateInterval,
-        ),
+        rschan::Message::Settings(rschan::model::settings::SettingsMessage::StepNumeric {
+            field: rschan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
+            steps: 1,
+        }),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
@@ -578,9 +579,10 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(rschan::model::settings::SettingsMessage::PostFontSizeInputChanged(
-            "16".to_string(),
-        )),
+        rschan::Message::Settings(rschan::model::settings::SettingsMessage::NumericInputChanged {
+            field: rschan::model::settings::SettingsNumericField::PostFontSizePt,
+            value: "16".to_string(),
+        }),
     );
     assert_eq!(
         shell
@@ -708,10 +710,22 @@ fn test_egui_external_archives_and_network_settings_section_mutates_rate_limiter
 
     for msg in [
         rschan::model::settings::SettingsMessage::ToggleEnforceRateLimits,
-        rschan::model::settings::SettingsMessage::IncreaseChanApiMinInterval,
-        rschan::model::settings::SettingsMessage::IncreaseChanMediaMaxConcurrent,
-        rschan::model::settings::SettingsMessage::DecreaseArchiveApiMinInterval,
-        rschan::model::settings::SettingsMessage::IncreaseArchiveMediaMaxConcurrent,
+        rschan::model::settings::SettingsMessage::StepNumeric {
+            field: rschan::model::settings::SettingsNumericField::ChanApiMinIntervalMs,
+            steps: 1,
+        },
+        rschan::model::settings::SettingsMessage::StepNumeric {
+            field: rschan::model::settings::SettingsNumericField::ChanMediaMaxConcurrent,
+            steps: 1,
+        },
+        rschan::model::settings::SettingsMessage::StepNumeric {
+            field: rschan::model::settings::SettingsNumericField::ArchiveApiMinIntervalMs,
+            steps: -1,
+        },
+        rschan::model::settings::SettingsMessage::StepNumeric {
+            field: rschan::model::settings::SettingsNumericField::ArchiveMediaMaxConcurrent,
+            steps: 1,
+        },
     ] {
         shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, rschan::Message::Settings(msg));
     }
@@ -1017,4 +1031,68 @@ fn test_egui_unified_shell_core_settings_status_settings_tab_route_history_and_c
     assert_eq!(shell.active_url_input(), "bough://settings/backup");
     shell.execute_shell_command(Some(wid), ShellCommand::NewWindow);
     assert_eq!(shell.workspace().len(), 1);
+}
+
+#[test]
+fn test_egui_multi_site_registry_inspection_default_site_edit_reset_and_custom_site_crud() {
+    use rschan::model::api::{ChanDialect, SiteId};
+    use rschan::model::settings::SettingsMessage;
+
+    let sandbox = TestSandbox::new("egui_multi_site_registry_crud");
+    let profile =
+        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+    let router = ViewRouter::new().with_plugin(ChanPlugin::new_plugin());
+    let mut shell = BrowserShell::new(profile, router);
+    let ctx = egui::Context::default();
+    let wide = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let narrow = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 900.0));
+
+    let frame = |shell: &mut BrowserShell, rect: egui::Rect| {
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(rect),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+        )
+    };
+
+    frame(&mut shell, wide);
+    shell.open_settings_tab(Some("chan:general"));
+    let out_initial = frame(&mut shell, wide);
+    assert!(!out_initial.shapes.is_empty());
+
+    // Select 8chan.moe, set as default, add custom site, render at both wide & narrow viewports, then delete custom site
+    for msg in [
+        SettingsMessage::SelectSite(SiteId::eight_chan_moe()),
+        SettingsMessage::SetDefaultSite(SiteId::eight_chan_moe()),
+        SettingsMessage::NewSiteIdChanged("egui-lynx".to_string()),
+        SettingsMessage::NewSiteNameChanged("Egui Lynx".to_string()),
+        SettingsMessage::NewSiteDialectSelected(ChanDialect::LynxChan),
+        SettingsMessage::NewSiteApiBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::AddCustomSite,
+        SettingsMessage::SetDefaultSite(SiteId::parse("egui-lynx").unwrap()),
+    ] {
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, rschan::Message::Settings(msg));
+    }
+
+    assert!(!frame(&mut shell, wide).shapes.is_empty());
+    assert!(!frame(&mut shell, narrow).shapes.is_empty());
+
+    {
+        let chan = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan");
+        assert_eq!(chan.settings.site_registry.default_site, "egui-lynx");
+        assert_eq!(chan.repo.site().api_base, "http://127.0.0.1:9");
+    }
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        rschan::Message::Settings(SettingsMessage::DeleteSelectedCustomSite),
+    );
+    assert!(!frame(&mut shell, wide).shapes.is_empty());
+
+    let chan = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan");
+    assert!(chan.settings.site_registry.get("egui-lynx").is_none());
+    assert_eq!(chan.settings.site_registry.default_site, SiteId::four_chan());
 }

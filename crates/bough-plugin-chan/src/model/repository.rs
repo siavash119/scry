@@ -299,10 +299,11 @@ impl ChanRepository {
         cookie_store: SharedCookieStore,
         force_fixture: bool,
     ) -> Self {
+        let site = settings.default_site_config().clone();
         let mut client = if force_fixture {
-            ChanClient::with_fixtures(settings.site.clone())
+            ChanClient::with_fixtures(site)
         } else {
-            ChanClient::new_with_rate_limits(settings.site.clone(), settings.rate_limit_config())
+            ChanClient::new_with_rate_limits(site, settings.rate_limit_config())
         };
         client.set_cookie_store(cookie_store);
         settings.apply_to_client(&client);
@@ -563,10 +564,11 @@ impl ChanRepository {
         external_archives: Vec<ExternalArchiveProvider>,
     ) {
         let prev_private = self.client.private_bytes().clone();
+        let site = settings.default_site_config().clone();
         let mut next = if force_fixture {
-            ChanClient::with_fixtures(settings.site.clone())
+            ChanClient::with_fixtures(site)
         } else {
-            ChanClient::new_with_rate_limits(settings.site.clone(), settings.rate_limit_config())
+            ChanClient::new_with_rate_limits(site, settings.rate_limit_config())
         };
         next.share_session_state_from(&self.client);
         next.set_cookie_store(cookie_store);

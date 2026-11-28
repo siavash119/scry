@@ -651,7 +651,9 @@ async fn test_same_thread_10s_poll_guard_bypass_toggle_and_app_settings_persiste
     assert_eq!(default_settings.archive_media_max_concurrent, 3);
 
     let mut custom_settings = AppSettings {
-        site: ChanSite::custom("loopback", &base_url, &base_url, &base_url),
+        site_registry: bough_plugin_chan::model::api::SiteRegistry::with_default_site(
+            ChanSite::custom("loopback", &base_url, &base_url, &base_url),
+        ),
         enforce_rate_limits: false,
         chan_api_min_interval_ms: 850,
         chan_media_max_concurrent: 4,
@@ -673,7 +675,7 @@ async fn test_same_thread_10s_poll_guard_bypass_toggle_and_app_settings_persiste
     custom_settings.enforce_rate_limits = true;
     custom_settings.chan_api_min_interval_ms = 1050;
     let repo = ChanRepository::with_rate_limits(
-        custom_settings.site.clone(),
+        custom_settings.default_site_config().clone(),
         custom_settings.rate_limit_config(),
         &sandbox,
     );

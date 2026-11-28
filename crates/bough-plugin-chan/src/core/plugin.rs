@@ -37,30 +37,14 @@ impl ChanCore {
         self.current_modifiers = ctx.modifiers;
         self.window_width = ctx.window_size.width;
         self.window_height = ctx.window_size.height;
-        if self.repo.maintenance().storage_dir() != self.settings.storage_directory {
-            self.rebuild_repo_storage();
-        }
-        if self.repo.site() != &self.settings.site
+        if self.repo.maintenance().storage_dir() != self.settings.storage_directory
+            || self.repo.site() != self.settings.default_site_config()
             || self.repo.is_fixture() != self.should_use_fixture_transport()
+            || self.repo.auto_archive() != self.settings.auto_archive
+            || self.repo.is_sandboxed() != self.is_sandboxed()
         {
-            self.rebuild_repo_transport();
-        } else {
-            let desired = self.settings.rate_limit_config();
-            if self.repo.rate_limit_config() != desired {
-                self.repo.apply_rate_limits(desired);
-            }
-            let desired_archives = self.effective_client_external_archives();
-            if self.repo.external_archives() != desired_archives {
-                self.repo.set_external_archives(desired_archives);
-                self.cookie_store
-                    .sync_domain_specs(&self.settings.site, &self.settings.external_archives);
-            }
-            if self.repo.auto_archive() != self.settings.auto_archive {
-                self.repo.set_auto_archive(self.settings.auto_archive);
-            }
-            if self.repo.is_sandboxed() != self.is_sandboxed() {
-                self.repo.set_is_sandboxed(self.is_sandboxed());
-            }
+            let snapshot = self.settings.clone();
+            let _ = self.reconcile_settings_change(&snapshot, None, None);
         }
         self.default_state
             .set_show_archive_subposts(self.settings.show_archive_subposts);
@@ -88,7 +72,13 @@ impl ChanCore {
         }
     }
 
-    fn handle_profile_paths_changed(&mut self, ctx: &PluginContext) {
+    fn handle_profile_paths_changed(
+        &mut self,
+        ctx: &PluginContext,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+    ) {
+        let prev = self.settings.clone();
         let prev_data_dir = self.plugin_ctx.as_ref().map(|c| c.plugin_data_dir.clone());
         self.plugin_ctx = Some(ctx.clone());
         self.cookie_store
@@ -114,11 +104,8 @@ impl ChanCore {
                 ctx.default_data_subdir("screenshots"),
             );
         }
-        let mut state = ChanSettingsState::new(&self.settings);
-        state.sync_cookies(&self.cookie_store);
-        self.settings_state = state;
-        self.rebuild_repo_storage();
-        self.rebuild_repo_transport();
+        let _ = self.reconcile_settings_change(&prev, Some(tabs), Some(topo));
+        self.settings_state = ChanSettingsState::new_with(&self.settings, &self.cookie_store);
     }
 
     fn handle_session_tree_loaded(
@@ -427,14 +414,14 @@ impl PluginCore for ChanCore {
 
         if self.cookie_store.cookie_path().is_none() && self.cookie_store.is_empty() {
             let cookie_path = ctx.plugin_data_dir.join("cookies.json");
-            self.cookie_store = ChanCookieStore::load_from_path_with_site(
+            self.cookie_store = ChanCookieStore::load_from_path_with_registry(
                 &cookie_path,
-                &settings.site,
+                &settings.site_registry,
                 &settings.external_archives,
             );
         } else {
             self.cookie_store
-                .sync_domain_specs(&settings.site, &settings.external_archives);
+                .sync_registry_domain_specs(&settings.site_registry, &settings.external_archives);
         }
         self.cookie_store
             .shared()
@@ -467,6 +454,7 @@ impl PluginCore for ChanCore {
         mut settings: Self::Settings,
         tabs: &mut PluginTabStore<Self::TabState>,
     ) {
+        let prev = self.settings.clone();
         if let Some(ctx) = &self.plugin_ctx {
             settings.bind_default_dirs(
                 ctx.default_data_subdir("storage"),
@@ -474,17 +462,16 @@ impl PluginCore for ChanCore {
             );
         }
         self.settings = settings;
-        self.default_state
-            .set_show_archive_subposts(self.settings.show_archive_subposts);
-        for (_, st) in tabs.iter_live_mut() {
-            st.set_show_archive_subposts(self.settings.show_archive_subposts);
+        let diff = self.reconcile_settings_change(&prev, Some(tabs), None);
+        if !diff.filters_changed {
+            self.compiled_filters = self.settings.compile_filters();
         }
-        self.compiled_filters = self.settings.compile_filters();
-        let mut state = ChanSettingsState::new(&self.settings);
-        state.sync_cookies(&self.cookie_store);
-        self.settings_state = state;
-        self.rebuild_repo_storage();
-        self.rebuild_repo_transport();
+        if !diff.show_archive_subposts_changed {
+            for (_, st) in tabs.iter_live_mut() {
+                st.set_show_archive_subposts(self.settings.show_archive_subposts);
+            }
+        }
+        self.settings_state = ChanSettingsState::new_with(&self.settings, &self.cookie_store);
     }
 
     fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
@@ -504,7 +491,7 @@ impl PluginCore for ChanCore {
     ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
         let (target, fragment_post) =
             parse_target_url_with_post_and_archives(input, &self.settings.external_archives)?;
-        let site = self.settings.site.name.clone();
+        let site = self.settings.default_site_config().name.clone();
         let nav = match target {
             ParsedTarget::Board { board_code } => NavAction::OpenNew {
                 title: format!("/{}/ - Board", board_code),
@@ -620,7 +607,7 @@ impl PluginCore for ChanCore {
             ChanRoute::Board {
                 board_code: "g".to_string(),
                 page: 1,
-                site: self.settings.site.name.clone(),
+                site: self.settings.default_site_config().name.clone(),
             },
         )]
     }
@@ -696,7 +683,7 @@ impl PluginCore for ChanCore {
         let media = state.media;
         match event {
             PluginEvent::ProfilePathsChanged(new_ctx) => {
-                self.handle_profile_paths_changed(&new_ctx);
+                self.handle_profile_paths_changed(&new_ctx, tabs, topo);
                 PluginOutcome::none()
             }
             PluginEvent::SessionTreeLoaded(loaded) => {
@@ -993,9 +980,7 @@ impl PluginCore for ChanCore {
     }
 
     fn cookie_domains(&self) -> Vec<bough_core::CookieDomainSpec> {
-        self.settings
-            .site
-            .all_cookie_domain_specs(&self.settings.external_archives)
+        self.settings.all_cookie_domain_specs()
     }
 
     fn on_cookies_updated(&mut self) {

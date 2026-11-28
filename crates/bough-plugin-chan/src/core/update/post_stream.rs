@@ -766,7 +766,7 @@ impl ChanCore {
                             route: ChanRoute::Board {
                                 board_code: clean_board.clone(),
                                 page: 1,
-                                site: self.settings.site.name.clone(),
+                                site: self.settings.default_site_config().name.clone(),
                             },
                             title: format!("/{}/ - Board", clean_board),
                             focus: true,
@@ -1157,7 +1157,7 @@ impl ChanCore {
                             .and_then(|s| s.cf_challenge())
                             .map(|c| c.domain.clone())
                     })
-                    .unwrap_or_else(|| self.settings.site.primary_cookie_domain());
+                    .unwrap_or_else(|| self.settings.default_site_config().primary_cookie_domain());
                 out.clipboard_reads.push(bough_runtime::ClipboardReadRequest::new(
                     bough_runtime::ClipboardReadKind::Text,
                     move |data| Message::CfClipboardRead {

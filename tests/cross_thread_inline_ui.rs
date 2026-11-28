@@ -328,12 +328,12 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
             .plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID)
             .expect("chan plugin");
         chan.settings.enforce_rate_limits = false;
-        chan.settings.site = ChanSite::custom(
+        chan.settings.set_default_site_config(ChanSite::custom(
             "loopback",
             &rig.chan_base,
             &rig.chan_base,
             &rig.chan_base,
-        );
+        ));
         chan.settings.external_archives = vec![loopback_b4k_provider(&rig.archive_base)];
         chan.settings_state.sync_from_settings(&chan.settings);
         chan.rebuild_repo_transport();
@@ -662,12 +662,12 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     {
         let chan = app.chan_mut();
         chan.settings.enforce_rate_limits = false;
-        chan.settings.site = ChanSite::custom(
+        chan.settings.set_default_site_config(ChanSite::custom(
             "loopback",
             &rig.chan_base,
             &rig.chan_base,
             &rig.chan_base,
-        );
+        ));
         chan.settings.external_archives = vec![loopback_b4k_provider(&rig.archive_base)];
         chan.settings_state.sync_from_settings(&chan.settings);
         chan.rebuild_repo_transport();

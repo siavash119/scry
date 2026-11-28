@@ -579,7 +579,10 @@ fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clip
         SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
         SettingsMessage::SaveScreenshotsDirectory,
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
-        SettingsMessage::PostCardMaxWidthInputChanged("720".to_string()),
+        SettingsMessage::NumericInputChanged {
+            field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+            value: "720".to_string(),
+        },
     ] {
         shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
     }

@@ -1,16 +1,188 @@
-use serde::{Deserialize, Serialize};
+use std::borrow::Borrow;
+use std::fmt;
+use std::sync::{Arc, LazyLock};
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::external_archive::{
     ExternalArchiveProvider, default_external_archive_providers, extract_domain_from_url,
 };
 use super::post::encode_archive_subpost_key;
 
+/// Canonical built-in [`SiteId`] string for 4chan (`"4chan"`).
+pub const FOUR_CHAN_SITE_ID: &str = "4chan";
+/// Canonical built-in [`SiteId`] string for `8chan.moe` (`"8chan.moe"`).
+pub const EIGHT_CHAN_MOE_SITE_ID: &str = "8chan.moe";
+
+/// Validated, lowercase, filesystem- and URI-safe identifier for a registered [`ChanSite`]
+/// (e.g. `"4chan"`, `"8chan.moe"`, `"lain-lynx"`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SiteId(Arc<str>);
+
+impl Default for SiteId {
+    fn default() -> Self {
+        Self::four_chan()
+    }
+}
+
+impl SiteId {
+    pub fn four_chan() -> Self {
+        Self(Arc::from(FOUR_CHAN_SITE_ID))
+    }
+
+    pub fn eight_chan_moe() -> Self {
+        Self(Arc::from(EIGHT_CHAN_MOE_SITE_ID))
+    }
+
+    /// Validates and normalizes a raw [`SiteId`] slug (`1..=64` ASCII `[a-z0-9._-]` chars,
+    /// starting and ending with `[a-z0-9]`, with no `".."` path traversal).
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.len() > 64 {
+            return None;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("..") {
+            return None;
+        }
+        let bytes = lower.as_bytes();
+        let first = bytes.first().copied()?;
+        let last = bytes.last().copied()?;
+        if !first.is_ascii_alphanumeric() || !last.is_ascii_alphanumeric() {
+            return None;
+        }
+        if !lower
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            return None;
+        }
+        Some(Self(Arc::from(lower)))
+    }
+
+    /// Derives a valid [`SiteId`] slug from a display name or host string when possible.
+    pub fn slugify(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if let Some(exact) = Self::parse(trimmed) {
+            return Some(exact);
+        }
+        let mut out = String::with_capacity(trimmed.len().min(64));
+        let mut prev_sep = true;
+        for ch in trimmed.chars() {
+            let lower = ch.to_ascii_lowercase();
+            if lower.is_ascii_alphanumeric() {
+                out.push(lower);
+                prev_sep = false;
+            } else if matches!(lower, '.' | '_') && !prev_sep {
+                out.push(lower);
+                prev_sep = true;
+            } else if !prev_sep {
+                out.push('-');
+                prev_sep = true;
+            }
+            if out.len() >= 64 {
+                break;
+            }
+        }
+        let cleaned = out.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        Self::parse(cleaned)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_builtin(&self) -> bool {
+        matches!(self.as_str(), FOUR_CHAN_SITE_ID | EIGHT_CHAN_MOE_SITE_ID)
+    }
+}
+
+impl fmt::Display for SiteId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for SiteId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for SiteId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<str> for SiteId {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for SiteId {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for SiteId {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Serialize for SiteId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for SiteId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw)
+            .or_else(|| Self::slugify(&raw))
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid SiteId: '{raw}'")))
+    }
+}
+
+/// Concrete wire protocol dialect spoken by a [`ChanSite`].
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChanDialect {
+    #[default]
+    FourChan,
+    LynxChan,
+}
+
+impl ChanDialect {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::FourChan => "4chan",
+            Self::LynxChan => "LynxChan",
+        }
+    }
+
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::FourChan => "four_chan",
+            Self::LynxChan => "lynx_chan",
+        }
+    }
+}
+
 /// Configurable endpoint and URL resolver for imageboards.
-/// Default implementation provides 4chan (https://github.com/4chan/4chan-API),
-/// but custom URLs can be configured to support other boards (Rule 2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChanSite {
+    #[serde(default)]
+    pub id: SiteId,
     pub name: String,
+    #[serde(default)]
+    pub dialect: ChanDialect,
     pub api_base: String,
     pub image_base: String,
     pub static_base: String,
@@ -20,6 +192,12 @@ pub struct ChanSite {
 
 /// Default primary cookie domain key for 4chan (`4chan.org`).
 pub const DEFAULT_CHAN_COOKIE_DOMAIN: &str = "4chan.org";
+/// Default primary cookie domain key for `8chan.moe` (`8chan.moe`).
+pub const EIGHT_CHAN_MOE_COOKIE_DOMAIN: &str = "8chan.moe";
+
+const EIGHT_CHAN_MOE_BASE_URL: &str = "https://8chan.moe";
+
+static FALLBACK_FOUR_CHAN_SITE: LazyLock<ChanSite> = LazyLock::new(ChanSite::four_chan);
 
 fn default_sys_base() -> String {
     "https://sys.4chan.org".to_string()
@@ -32,10 +210,12 @@ impl Default for ChanSite {
 }
 
 impl ChanSite {
-    /// Standard 4chan endpoint configuration.
+    /// Standard 4chan endpoint configuration (`ChanDialect::FourChan`).
     pub fn four_chan() -> Self {
         Self {
+            id: SiteId::four_chan(),
             name: "4chan".to_string(),
+            dialect: ChanDialect::FourChan,
             api_base: "https://a.4cdn.org".to_string(),
             image_base: "https://i.4cdn.org".to_string(),
             static_base: "https://s.4cdn.org".to_string(),
@@ -43,14 +223,56 @@ impl ChanSite {
         }
     }
 
-    /// Flexible site constructor for alternative imageboards (e.g. 8chan/vichan/lynxchan).
-    pub fn custom(name: impl Into<String>, api_base: impl Into<String>, image_base: impl Into<String>, static_base: impl Into<String>) -> Self {
+    /// Standard `8chan.moe` endpoint configuration (`ChanDialect::LynxChan`, single-origin `https://8chan.moe`).
+    pub fn eight_chan_moe() -> Self {
         Self {
-            name: name.into(),
-            api_base: api_base.into().trim_end_matches('/').to_string(),
+            id: SiteId::eight_chan_moe(),
+            name: "8chan.moe".to_string(),
+            dialect: ChanDialect::LynxChan,
+            api_base: EIGHT_CHAN_MOE_BASE_URL.to_string(),
+            image_base: EIGHT_CHAN_MOE_BASE_URL.to_string(),
+            static_base: EIGHT_CHAN_MOE_BASE_URL.to_string(),
+            sys_base: EIGHT_CHAN_MOE_BASE_URL.to_string(),
+        }
+    }
+
+    /// Returns the canonical built-in preset for `id` if `id` is `"4chan"` or `"8chan.moe"`.
+    pub fn builtin_preset(id: &SiteId) -> Option<Self> {
+        match id.as_str() {
+            FOUR_CHAN_SITE_ID => Some(Self::four_chan()),
+            EIGHT_CHAN_MOE_SITE_ID => Some(Self::eight_chan_moe()),
+            _ => None,
+        }
+    }
+
+    /// Flexible site constructor for custom 4chan-dialect endpoints (including loopback test servers).
+    pub fn custom(
+        name: impl Into<String>,
+        api_base: impl Into<String>,
+        image_base: impl Into<String>,
+        static_base: impl Into<String>,
+    ) -> Self {
+        let name = name.into();
+        let id = SiteId::parse(&name)
+            .or_else(|| SiteId::slugify(&name))
+            .unwrap_or_else(SiteId::four_chan);
+        let api = api_base.into().trim_end_matches('/').to_string();
+        let sys = if api.starts_with("http://127.")
+            || api.starts_with("http://[::1]")
+            || api.starts_with("http://localhost")
+        {
+            api.clone()
+        } else {
+            default_sys_base()
+        };
+        Self {
+            id,
+            name,
+            dialect: ChanDialect::FourChan,
+            api_base: api,
             image_base: image_base.into().trim_end_matches('/').to_string(),
             static_base: static_base.into().trim_end_matches('/').to_string(),
-            sys_base: default_sys_base(),
+            sys_base: sys,
         }
     }
 
@@ -81,18 +303,27 @@ impl ChanSite {
             {
                 return DEFAULT_CHAN_COOKIE_DOMAIN.to_string();
             }
+            if d == EIGHT_CHAN_MOE_COOKIE_DOMAIN || d.ends_with(".8chan.moe") {
+                return EIGHT_CHAN_MOE_COOKIE_DOMAIN.to_string();
+            }
         }
         if !api_dom.is_empty() {
             api_dom
         } else if !sys_dom.is_empty() {
             sys_dom
+        } else if self.dialect == ChanDialect::LynxChan {
+            EIGHT_CHAN_MOE_COOKIE_DOMAIN.to_string()
         } else {
             DEFAULT_CHAN_COOKIE_DOMAIN.to_string()
         }
     }
 
     /// Builds the [`bough_core::CookieDomainSpec`] grouping this [`ChanSite`]'s API, media, static,
-    /// and posting domains (`4chan.org` + `4channel.org` + `4cdn.org` for standard 4chan).
+    /// and posting domains:
+    /// - `4chan.org` (`FourChan`): aliases `4channel.org` + `4cdn.org`, bare cookie fallback `"4chan_pass"`.
+    /// - `8chan.moe` / `LynxChan`: single-origin / configured aliases, gateway/CAPTCHA access cookies
+    ///   (`powblock`, `powblock_clearance`, `captchaid`, `captchaexpiration`, `bypass`) while keeping
+    ///   `login`/`hash` as `Account` cookies, and NO `"4chan_pass"` bare cookie fallback.
     pub fn cookie_domain_spec(&self) -> bough_core::CookieDomainSpec {
         let primary = self.primary_cookie_domain();
         if primary == DEFAULT_CHAN_COOKIE_DOMAIN {
@@ -112,9 +343,18 @@ impl ChanSite {
                 aliases.push(norm);
             }
         }
-        bough_core::CookieDomainSpec::new(primary)
-            .with_aliases(aliases)
-            .with_default_bare_cookie_name("4chan_pass")
+        let spec = bough_core::CookieDomainSpec::new(&primary).with_aliases(aliases);
+        if self.dialect == ChanDialect::LynxChan || primary == EIGHT_CHAN_MOE_COOKIE_DOMAIN {
+            spec.with_access_cookies([
+                "powblock",
+                "powblock_clearance",
+                "captchaid",
+                "captchaexpiration",
+                "bypass",
+            ])
+        } else {
+            spec.with_default_bare_cookie_name("4chan_pass")
+        }
     }
 
     /// Board referer URL used on `ChanSite` media and posting requests.
@@ -280,12 +520,25 @@ impl ChanSite {
         format!("{}/signin", self.sys_base)
     }
 
-    /// Normalizes trimmed URL fields, falling back any empty field to [`ChanSite::four_chan`].
+    /// Normalizes trimmed URL fields, falling back any empty field to the built-in preset for
+    /// this site's dialect (`ChanSite::four_chan` or `ChanSite::eight_chan_moe`).
     pub fn normalize(&mut self) {
-        let def = Self::four_chan();
+        if self.id == EIGHT_CHAN_MOE_SITE_ID {
+            self.dialect = ChanDialect::LynxChan;
+        } else if self.id == FOUR_CHAN_SITE_ID {
+            self.dialect = ChanDialect::FourChan;
+        }
+        let def = match self.dialect {
+            ChanDialect::FourChan => Self::four_chan(),
+            ChanDialect::LynxChan => Self::eight_chan_moe(),
+        };
         let norm_name = self.name.trim();
         self.name = if norm_name.is_empty() {
-            def.name
+            if self.id.is_builtin() {
+                def.name
+            } else {
+                self.id.as_str().to_string()
+            }
         } else {
             norm_name.to_string()
         };
@@ -298,9 +551,202 @@ impl ChanSite {
             }
         };
         self.api_base = norm_url(&self.api_base, def.api_base);
-        self.image_base = norm_url(&self.image_base, def.image_base);
-        self.static_base = norm_url(&self.static_base, def.static_base);
-        self.sys_base = norm_url(&self.sys_base, def.sys_base);
+        let custom_fallback = (!self.id.is_builtin()).then(|| self.api_base.clone());
+        self.image_base = norm_url(
+            &self.image_base,
+            custom_fallback.clone().unwrap_or(def.image_base),
+        );
+        self.static_base = norm_url(
+            &self.static_base,
+            custom_fallback.clone().unwrap_or(def.static_base),
+        );
+        self.sys_base = norm_url(&self.sys_base, custom_fallback.unwrap_or(def.sys_base));
+    }
+}
+
+fn default_builtin_sites() -> Vec<ChanSite> {
+    vec![ChanSite::four_chan(), ChanSite::eight_chan_moe()]
+}
+
+/// Multi-site registry owning built-in `"4chan"` and `"8chan.moe"` [`ChanSite`] entries,
+/// optional user-added custom sites, and the selectable `default_site`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteRegistry {
+    #[serde(default = "default_builtin_sites")]
+    pub sites: Vec<ChanSite>,
+    #[serde(default = "SiteId::four_chan")]
+    pub default_site: SiteId,
+}
+
+impl Default for SiteRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SiteRegistry {
+    pub fn new() -> Self {
+        Self {
+            sites: default_builtin_sites(),
+            default_site: SiteId::four_chan(),
+        }
+    }
+
+    /// Creates a registry containing the built-in presets plus `site` set as `default_site`.
+    pub fn with_default_site(mut site: ChanSite) -> Self {
+        site.normalize();
+        let mut reg = Self::new();
+        let id = reg.upsert_site(site);
+        reg.default_site = id;
+        reg
+    }
+
+    /// Normalizes all sites, deduplicates by [`SiteId`], ensures built-in `"4chan"` and
+    /// `"8chan.moe"` exist, and guarantees `default_site` references a registered site.
+    pub fn normalize(&mut self) {
+        let mut deduped: Vec<ChanSite> = Vec::with_capacity(self.sites.len().max(2));
+        for mut site in self.sites.drain(..) {
+            site.normalize();
+            if !deduped.iter().any(|existing| existing.id == site.id) {
+                deduped.push(site);
+            }
+        }
+        if !deduped.iter().any(|s| s.id == FOUR_CHAN_SITE_ID) {
+            deduped.insert(0, ChanSite::four_chan());
+        }
+        if !deduped.iter().any(|s| s.id == EIGHT_CHAN_MOE_SITE_ID) {
+            let insert_idx = deduped
+                .iter()
+                .position(|s| s.id == FOUR_CHAN_SITE_ID)
+                .map_or(0, |i| i + 1);
+            deduped.insert(insert_idx, ChanSite::eight_chan_moe());
+        }
+        self.sites = deduped;
+        if !self.sites.iter().any(|s| s.id == self.default_site) {
+            self.default_site = SiteId::four_chan();
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<&ChanSite> {
+        let trimmed = id.trim();
+        self.sites
+            .iter()
+            .find(|s| s.id.as_str().eq_ignore_ascii_case(trimmed))
+    }
+
+    pub fn get_by_id(&self, id: &SiteId) -> Option<&ChanSite> {
+        self.get(id.as_str())
+    }
+
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut ChanSite> {
+        let trimmed = id.trim();
+        self.sites
+            .iter_mut()
+            .find(|s| s.id.as_str().eq_ignore_ascii_case(trimmed))
+    }
+
+    pub fn default_chan_site(&self) -> &ChanSite {
+        self.get(self.default_site.as_str())
+            .or_else(|| self.get(FOUR_CHAN_SITE_ID))
+            .or_else(|| self.sites.first())
+            .unwrap_or(&FALLBACK_FOUR_CHAN_SITE)
+    }
+
+    pub fn default_chan_site_mut(&mut self) -> &mut ChanSite {
+        if !self.sites.iter().any(|s| s.id == self.default_site) {
+            self.normalize();
+        }
+        let target = self.default_site.clone();
+        if let Some(idx) = self.sites.iter().position(|s| s.id == target) {
+            &mut self.sites[idx]
+        } else {
+            self.sites.insert(0, ChanSite::four_chan());
+            self.default_site = SiteId::four_chan();
+            &mut self.sites[0]
+        }
+    }
+
+    pub fn set_default_site(&mut self, id: &SiteId) -> bool {
+        if let Some(found) = self.get(id.as_str()).map(|s| s.id.clone()) {
+            self.default_site = found;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Updates an existing site matching `site.id` in place, or appends `site` if not yet present.
+    pub fn upsert_site(&mut self, mut site: ChanSite) -> SiteId {
+        site.normalize();
+        let id = site.id.clone();
+        if let Some(existing) = self.sites.iter_mut().find(|s| s.id == id) {
+            *existing = site;
+        } else {
+            self.sites.push(site);
+        }
+        id
+    }
+
+    /// Appends a new user-defined custom [`ChanSite`], failing if `site.id` is already registered.
+    pub fn add_custom_site(&mut self, mut site: ChanSite) -> Result<SiteId, String> {
+        site.normalize();
+        if self.get_by_id(&site.id).is_some() {
+            return Err(format!("ChanSite '{}' is already registered.", site.id));
+        }
+        let id = site.id.clone();
+        self.sites.push(site);
+        Ok(id)
+    }
+
+    /// Resets a built-in site (`"4chan"` or `"8chan.moe"`) back to its factory preset.
+    pub fn reset_site(&mut self, id: &SiteId) -> Option<ChanSite> {
+        let preset = ChanSite::builtin_preset(id)?;
+        let _ = self.upsert_site(preset.clone());
+        Some(preset)
+    }
+
+    /// Removes a custom [`ChanSite`] by `id` (rejecting built-in `"4chan"` and `"8chan.moe"`).
+    /// Resets `default_site` to `"4chan"` when the removed site was the active default.
+    pub fn remove_custom_site(&mut self, id: &SiteId) -> Result<ChanSite, String> {
+        if id.is_builtin() {
+            return Err(format!(
+                "Built-in ChanSite '{id}' cannot be deleted (use Reset Endpoints instead)."
+            ));
+        }
+        let Some(idx) = self.sites.iter().position(|s| &s.id == id) else {
+            return Err(format!("ChanSite '{id}' not found."));
+        };
+        let removed = self.sites.remove(idx);
+        if self.default_site == removed.id {
+            self.default_site = SiteId::four_chan();
+        }
+        Ok(removed)
+    }
+
+    /// Builds the deduplicated list of [`bough_core::CookieDomainSpec`]s across all registered
+    /// [`ChanSite`]s (leading with `default_site` so primary cookie helpers target the active
+    /// default site) followed by all configured `ExternalArchive` providers.
+    pub fn all_cookie_domain_specs(
+        &self,
+        external_archives: &[ExternalArchiveProvider],
+    ) -> Vec<bough_core::CookieDomainSpec> {
+        let mut out = Vec::with_capacity(self.sites.len() + external_archives.len());
+        let def_spec = self.default_chan_site().cookie_domain_spec();
+        out.push(def_spec);
+        for site in &self.sites {
+            let spec = site.cookie_domain_spec();
+            if !out.iter().any(|s| s.primary_domain == spec.primary_domain) {
+                out.push(spec);
+            }
+        }
+        for arch in external_archives {
+            if let Some(spec) = arch.cookie_domain_spec()
+                && !out.iter().any(|s| s.primary_domain == spec.primary_domain)
+            {
+                out.push(spec);
+            }
+        }
+        out
     }
 }
 
@@ -706,6 +1152,110 @@ mod tests {
                 &[],
             ),
             None
+        );
+    }
+
+    #[test]
+    fn test_site_id_dialect_eight_chan_moe_and_site_registry_crud() {
+        use bough_core::CookieClass;
+
+        // 1. SiteId validation
+        assert_eq!(SiteId::four_chan().as_str(), "4chan");
+        assert_eq!(SiteId::eight_chan_moe().as_str(), "8chan.moe");
+        assert_eq!(
+            SiteId::parse("  My_Site-01.org ").map(|id| id.as_str().to_string()),
+            Some("my_site-01.org".to_string())
+        );
+        assert_eq!(SiteId::parse(""), None);
+        assert_eq!(SiteId::parse("../evil"), None);
+        assert_eq!(SiteId::parse("bad/slash"), None);
+        assert_eq!(SiteId::parse("bad:colon"), None);
+
+        // 2. Built-in 4chan vs 8chan.moe origins, dialects, and CookieDomainSpecs
+        let four = ChanSite::four_chan();
+        assert_eq!(four.id, SiteId::four_chan());
+        assert_eq!(four.dialect, ChanDialect::FourChan);
+        let four_spec = four.cookie_domain_spec();
+        assert_eq!(four_spec.primary_domain, "4chan.org");
+        assert_eq!(
+            four_spec.default_bare_cookie_name.as_deref(),
+            Some("4chan_pass")
+        );
+
+        let moe = ChanSite::eight_chan_moe();
+        assert_eq!(moe.id, SiteId::eight_chan_moe());
+        assert_eq!(moe.name, "8chan.moe");
+        assert_eq!(moe.dialect, ChanDialect::LynxChan);
+        assert_eq!(moe.api_base, "https://8chan.moe");
+        assert_eq!(moe.image_base, "https://8chan.moe");
+        assert_eq!(moe.static_base, "https://8chan.moe");
+        assert_eq!(moe.sys_base, "https://8chan.moe");
+        let moe_spec = moe.cookie_domain_spec();
+        assert_eq!(moe_spec.primary_domain, "8chan.moe");
+        assert_eq!(
+            moe_spec.default_bare_cookie_name, None,
+            "8chan.moe must NEVER fall back bare cookies to 4chan_pass"
+        );
+        let specs = [moe_spec.clone()];
+        assert_eq!(
+            CookieClass::classify_default("powblock", "8chan.moe", &specs),
+            CookieClass::Access
+        );
+        assert_eq!(
+            CookieClass::classify_default("bypass", "8chan.moe", &specs),
+            CookieClass::Access
+        );
+        assert_eq!(
+            CookieClass::classify_default("login", "8chan.moe", &specs),
+            CookieClass::Account
+        );
+        assert_eq!(
+            CookieClass::classify_default("hash", "8chan.moe", &specs),
+            CookieClass::Account
+        );
+
+        // 3. SiteRegistry pre-seeded with 4chan & 8chan.moe, default_site = 4chan, CRUD & domain specs
+        let mut reg = SiteRegistry::default();
+        assert_eq!(reg.default_site, SiteId::four_chan());
+        assert_eq!(reg.default_chan_site().id, SiteId::four_chan());
+        assert!(reg.get("4chan").is_some());
+        assert!(reg.get("8chan.moe").is_some());
+
+        // Built-in sites cannot be removed
+        assert!(reg.remove_custom_site(&SiteId::four_chan()).is_err());
+        assert!(reg.remove_custom_site(&SiteId::eight_chan_moe()).is_err());
+
+        // Add custom LynxChan site, select as default, inspect all_cookie_domain_specs, then remove -> default resets to 4chan
+        let custom_id = SiteId::parse("lain-lynx").unwrap();
+        let custom_site = ChanSite {
+            id: custom_id.clone(),
+            name: "Lain Lynx".to_string(),
+            dialect: ChanDialect::LynxChan,
+            api_base: "https://chan.example.org/".to_string(),
+            image_base: "https://chan.example.org/".to_string(),
+            static_base: "https://chan.example.org/".to_string(),
+            sys_base: "https://chan.example.org/".to_string(),
+        };
+        assert_eq!(reg.add_custom_site(custom_site).unwrap(), custom_id);
+        assert!(reg.add_custom_site(ChanSite::four_chan()).is_err());
+        assert!(reg.set_default_site(&custom_id));
+        assert_eq!(reg.default_chan_site().api_base, "https://chan.example.org");
+
+        let all_specs = reg.all_cookie_domain_specs(&default_external_archive_providers());
+        assert_eq!(
+            all_specs[0].primary_domain, "chan.example.org",
+            "default_site domain spec must lead so primary_chan_domain resolves to active default site"
+        );
+        assert!(all_specs.iter().any(|s| s.primary_domain == "4chan.org"));
+        assert!(all_specs.iter().any(|s| s.primary_domain == "8chan.moe"));
+        assert!(all_specs.iter().any(|s| s.primary_domain == "desuarchive.org"));
+
+        let removed = reg.remove_custom_site(&custom_id).unwrap();
+        assert_eq!(removed.id, custom_id);
+        assert_eq!(
+            reg.default_site,
+            SiteId::four_chan(),
+            "removing the active default custom site must fall back default_site to 4chan"
         );
     }
 }

@@ -20,7 +20,7 @@ use rschan::bough_iced::{
     ViewRouter, send_external_open_if_running,
 };
 use rschan::gui::app::QUICK_REPLY_PANEL_KEY;
-use rschan::gui::components::chan_settings::SettingsMessage;
+use rschan::model::settings::{SettingsMessage, SettingsNumericField};
 use rschan::model::api::{Post, Thread};
 use rschan::model::settings::TestSandbox;
 use rschan::model::tab::ChanRoute;
@@ -3575,7 +3575,10 @@ fn test_portable_chan_json_and_cli_gui_directory_parity() {
     // 1. Trigger a ChanPlugin settings save with default (uncustomized) paths
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(SettingsMessage::IncreaseAutoUpdateInterval),
+        rschan::Message::Settings(SettingsMessage::StepNumeric {
+            field: SettingsNumericField::AutoUpdateIntervalSecs,
+            steps: 1,
+        }),
     );
 
     let ctx = shell.profile().plugin_context(CHAN_PLUGIN_ID);
