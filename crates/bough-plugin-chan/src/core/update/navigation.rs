@@ -6,9 +6,10 @@ use bough_runtime::{PluginTask, ScrollIntent, ScrollOp, StreamScrollerKind};
 use crate::core::geometry::clamp_focus_to_viewport_headless;
 use crate::core::message::Message;
 use crate::core::tasks::{
-    fetch_archive_threads, fetch_board_remote, fetch_catalog_remote, fetch_container_remote,
-    fetch_thread_auto_update, fetch_thread_from_post_url, fetch_thread_with_existing,
-    load_board_initial, load_catalog_initial, load_container_initial, load_thread_initial,
+    fetch_archive_threads_filtered, fetch_board_remote, fetch_catalog_remote,
+    fetch_container_remote, fetch_thread_auto_update, fetch_thread_from_post_url,
+    fetch_thread_with_existing, load_board_initial, load_catalog_initial, load_container_initial,
+    load_thread_initial,
 };
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, SessionTransition, TabSession};
 use crate::model::tab::{ChanRoute, TabId, TabKind};
@@ -162,6 +163,15 @@ impl ChanCore {
         let mut all_loaded_in_memory = true;
         for child in &current_child_threads {
             let child_priv = is_private || self.is_tab_private(tabs, topo, child.tab_id);
+            let child_sid = if child.site.trim().is_empty() {
+                self.settings.site_registry.default_site.clone()
+            } else {
+                self.settings
+                    .site_registry
+                    .site_for_route_str(&child.site)
+                    .id
+                    .clone()
+            };
             let thread_opt = tabs
                 .get(child.tab_id)
                 .and_then(|s| s.thread_data().cloned())
@@ -169,13 +179,18 @@ impl ChanCore {
                     (!child_priv)
                         .then(|| {
                             self.repo
-                                .get_public_cross_thread(&child.board_code, child.thread_no)
+                                .get_public_cross_thread_for_site(
+                                    &child_sid,
+                                    &child.board_code,
+                                    child.thread_no,
+                                )
                                 .map(|arc_t| (*arc_t).clone())
                         })
                         .flatten()
                 });
-            if let Some(t) = thread_opt {
-                cached_threads.push((child.board_code.clone(), child.thread_no, t));
+            if let Some(mut t) = thread_opt {
+                t.stamp_context(&child_sid, &child.board_code, child.thread_no);
+                cached_threads.push((child_sid, child.board_code.clone(), child.thread_no, t));
             } else {
                 all_loaded_in_memory = false;
             }
@@ -198,7 +213,7 @@ impl ChanCore {
 
         let state = tabs.entry_or_default(container_id, is_private);
         state.set_merged_container_thread_ids(current_child_ids);
-        let posts = TabSession::build_merged_posts(cached_threads);
+        let posts = TabSession::build_merged_posts_with_sites(cached_threads);
         state.set_merged_posts(posts);
         true
     }
@@ -360,7 +375,7 @@ impl ChanCore {
                 }
                 load_container_initial(scoped_repo, tab_id, children, in_ram)
             }
-            TabKind::View(ChanRoute::Archive { board_code }) => {
+            TabKind::View(ChanRoute::Archive { board_code, site }) => {
                 let state = tabs.entry_or_default(tab_id, is_private);
                 if state.archive_threads().is_some() {
                     self.is_refreshing = false;
@@ -373,7 +388,12 @@ impl ChanCore {
                     return PluginTask::none();
                 }
                 self.is_refreshing = true;
-                fetch_archive_threads(self.repo.maintenance(), tab_id, board_code.clone())
+                fetch_archive_threads_filtered(
+                    self.repo.maintenance(),
+                    tab_id,
+                    site.clone(),
+                    board_code.clone(),
+                )
             }
             _ => {
                 self.is_refreshing = false;
@@ -455,9 +475,28 @@ impl ChanCore {
         thread_no: u64,
         title: String,
     ) -> PluginTask<Message> {
-        let clean_board = board_code.trim_matches('/').to_lowercase();
         let parent_id = topo.active_tab;
         let site_id = self.tab_site_id(topo, parent_id);
+        self.open_child_thread_tab_in_background_from_site(
+            parent_id,
+            site_id,
+            out,
+            board_code,
+            thread_no,
+            title,
+        )
+    }
+
+    pub(crate) fn open_child_thread_tab_in_background_from_site(
+        &self,
+        parent_id: Option<TabId>,
+        site_id: crate::model::api::SiteId,
+        out: &mut ChanOutcome,
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    ) -> PluginTask<Message> {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
         let formatted_title = self.format_site_tab_title(&site_id, &title);
         out.nav_actions.push((
             parent_id,
@@ -486,11 +525,13 @@ impl ChanCore {
         self.open_cross_thread_tab_from(topo, out, topo.active_tab, board_code, thread_no, post_no)
     }
 
-    pub(crate) fn open_cross_thread_tab_from(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_cross_thread_tab_for_site(
         &mut self,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
         source_tab_id: Option<TabId>,
+        explicit_site: Option<crate::model::api::SiteId>,
         board_code: String,
         thread_no: u64,
         post_no: Option<u64>,
@@ -498,11 +539,14 @@ impl ChanCore {
         let clean_board = board_code.trim_matches('/').to_lowercase();
         let target_post = post_no.unwrap_or(thread_no);
         let effective_src = source_tab_id.or(topo.active_tab);
-        let site_id = self.tab_site_id(topo, effective_src);
+        let site_id = explicit_site.unwrap_or_else(|| self.tab_site_id(topo, effective_src));
         let sibling_parent_id = effective_src.and_then(|id| topo.tab_parent(id));
         let src_is_private = effective_src.is_some_and(|id| topo.is_tab_private(id));
-        let base_title = (!src_is_private && site_id == self.repo.site().id)
-            .then(|| self.repo.get_public_cross_thread(&clean_board, thread_no))
+        let base_title = (!src_is_private)
+            .then(|| {
+                self.repo
+                    .get_public_cross_thread_for_site(&site_id, &clean_board, thread_no)
+            })
             .flatten()
             .map(|t| t.default_tab_title(&clean_board, thread_no))
             .unwrap_or_else(|| format!("/{}/ - #{}", clean_board, thread_no));
@@ -525,6 +569,26 @@ impl ChanCore {
             },
         ));
         PluginTask::none()
+    }
+
+    pub(crate) fn open_cross_thread_tab_from(
+        &mut self,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        source_tab_id: Option<TabId>,
+        board_code: String,
+        thread_no: u64,
+        post_no: Option<u64>,
+    ) -> PluginTask<Message> {
+        self.open_cross_thread_tab_for_site(
+            topo,
+            out,
+            source_tab_id,
+            None,
+            board_code,
+            thread_no,
+            post_no,
+        )
     }
 
     pub(crate) fn open_cross_board_tab(
@@ -654,11 +718,12 @@ impl ChanCore {
                     }
                     return fetch_container_remote(scoped_repo, tab_id, children);
                 }
-                TabKind::View(ChanRoute::Archive { board_code }) => {
+                TabKind::View(ChanRoute::Archive { board_code, site }) => {
                     self.is_refreshing = true;
-                    return fetch_archive_threads(
+                    return fetch_archive_threads_filtered(
                         self.repo.maintenance(),
                         tab_id,
+                        site.clone(),
                         board_code.clone(),
                     );
                 }

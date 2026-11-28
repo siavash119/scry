@@ -20,8 +20,9 @@ use egui::{
 
 use crate::core::geometry::{
     GALLERY_CARD_OUTER_WIDTH, GRID_CARD_GAP, GRID_VIEWPORT_PADDING, GalleryMediaKindPill,
-    StreamPostGeometryParams, compute_post_gallery_card_metrics,
-    compute_stream_post_card_geometry_with_measurer, project_gallery_overlay_pills,
+    GalleryTileRef, StreamPostGeometryParams, compute_attachment_gallery_card_metrics,
+    compute_stream_post_card_geometry_with_measurer, project_attachment_overlay_pills,
+    project_gallery_tiles, project_stream_gallery_tiles_for_posts, source_thread_badge_for_site,
 };
 use crate::core::screenshot::ChanScreenshotJob;
 use crate::core::{ChanCore, Message, PostStreamMessage, StreamViewport, TabSession};
@@ -772,12 +773,12 @@ pub fn ui_post_stream(
     }
 }
 
-fn exact_egui_gallery_card_height(
-    post: &crate::model::api::post::Post,
+fn exact_egui_gallery_tile_height(
+    att: &crate::model::api::post::PostAttachment,
     font_scale: f32,
     gallery_layout_mode: crate::model::settings::GalleryLayoutMode,
 ) -> f32 {
-    compute_post_gallery_card_metrics(post, font_scale, gallery_layout_mode).egui_outer_height
+    compute_attachment_gallery_card_metrics(att, font_scale, gallery_layout_mode).egui_outer_height
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -856,14 +857,10 @@ fn render_gallery_mode_body(
             };
 
             let vis = session.stream_visibility(variant.default_board(), &core.compiled_filters);
-            let gallery_items: Vec<StreamPostRef<'_>> = vis
-                .visible_indices
-                .iter()
-                .filter_map(|&idx| stream.get(idx))
-                .filter(|it| it.post.has_file())
-                .collect();
+            let gallery_tiles: Vec<GalleryTileRef<'_>> =
+                project_gallery_tiles(stream, &vis.visible_indices);
 
-            if gallery_items.is_empty() {
+            if gallery_tiles.is_empty() {
                 ui.label(
                     RichText::new("No media attachments match the current filter.")
                         .size(14.0)
@@ -875,14 +872,14 @@ fn render_gallery_mode_body(
             let avail_w = ui.available_width();
             let gallery_layout_mode = core.settings.gallery_layout_mode;
             let grid_layout = bough_core::UniformGridLayout::from_item_heights(
-                gallery_items.len(),
+                gallery_tiles.len(),
                 avail_w - 4.0,
                 GALLERY_CARD_OUTER_WIDTH,
                 GRID_CARD_GAP,
                 GRID_CARD_GAP,
                 |flat_idx| {
-                    exact_egui_gallery_card_height(
-                        gallery_items[flat_idx].post,
+                    exact_egui_gallery_tile_height(
+                        &gallery_tiles[flat_idx].attachment,
                         font_scale,
                         gallery_layout_mode,
                     )
@@ -898,16 +895,16 @@ fn render_gallery_mode_body(
                 &grid_layout,
                 12,
                 &mut scroll_plan,
-                |flat_idx| gallery_items[flat_idx].post.no,
+                |flat_idx| gallery_tiles[flat_idx].tile_key,
                 |flat_idx| {
-                    exact_egui_gallery_card_height(
-                        gallery_items[flat_idx].post,
+                    exact_egui_gallery_tile_height(
+                        &gallery_tiles[flat_idx].attachment,
                         font_scale,
                         gallery_layout_mode,
                     )
                 },
                 |row_ui, flat_idx| {
-                    render_single_gallery_card(
+                    render_single_gallery_tile(
                         row_ui,
                         Some(tab_id),
                         variant.is_container(),
@@ -915,7 +912,7 @@ fn render_gallery_mode_body(
                         is_private,
                         media_store,
                         session,
-                        gallery_items[flat_idx],
+                        &gallery_tiles[flat_idx],
                         font_scale,
                         gallery_layout_mode,
                         &p,
@@ -925,7 +922,7 @@ fn render_gallery_mode_body(
                 },
             );
             for (flat_idx, rect) in rendered {
-                rendered_gallery_cards.push((gallery_items[flat_idx].index, rect));
+                rendered_gallery_cards.push((gallery_tiles[flat_idx].item.index, rect));
             }
         });
         deferred_scroll_issued = scroll_plan.end_content(ui, smooth_keyboard_scrolling);
@@ -988,7 +985,7 @@ fn render_gallery_mode_body(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render_single_gallery_card(
+pub(crate) fn render_single_gallery_tile(
     ui: &mut Ui,
     tab_id: Option<TabId>,
     is_container: bool,
@@ -996,7 +993,7 @@ pub(crate) fn render_single_gallery_card(
     is_private: bool,
     media_store: &MediaStore,
     session: &TabSession,
-    item: StreamPostRef<'_>,
+    tile: &GalleryTileRef<'_>,
     font_scale: f32,
     gallery_layout_mode: crate::model::settings::GalleryLayoutMode,
     palette: &AppPalette,
@@ -1005,12 +1002,18 @@ pub(crate) fn render_single_gallery_card(
 ) -> egui::Rect {
     let p = *palette;
     let scale = font_scale.clamp(0.5, 3.0);
+    let item = tile.item;
     let post = item.post;
+    let att = tile.attachment.as_ref();
+    let att_idx = tile.attachment_idx;
     let p_no = post.no;
-    let is_focused = !for_screenshot && item.index == session.focused_idx();
+    let p_key = post.stream_key();
+    let active_att = session.active_attachment_at_path(&[p_key], tile.attachment_count);
+    let is_focused =
+        !for_screenshot && item.index == session.focused_idx() && att_idx == active_att;
     let is_selected = !for_screenshot && session.is_post_selected(p_no);
 
-    let metrics = compute_post_gallery_card_metrics(post, scale, gallery_layout_mode);
+    let metrics = compute_attachment_gallery_card_metrics(att, scale, gallery_layout_mode);
     let border_col = if is_focused { p.accent } else { p.border_color };
     let border_w: f32 = if is_focused { 2.0 } else { 1.0 };
     let custom_border = border_w > 1.0;
@@ -1074,9 +1077,14 @@ pub(crate) fn render_single_gallery_card(
                         ));
                     }
 
+                    let num_str = if tile.attachment_count >= 2 {
+                        format!("#{p_no} [{}/{}]", att_idx + 1, tile.attachment_count)
+                    } else {
+                        format!("#{p_no}")
+                    };
+
                     if is_container {
                         let rem_before_badge = ui.available_width().max(40.0);
-                        let num_str = format!("#{p_no}");
                         let num_font =
                             egui::FontId::proportional((11.0 * scale).round().max(8.0));
                         let num_w = ui.fonts_mut(|f| {
@@ -1085,6 +1093,13 @@ pub(crate) fn render_single_gallery_card(
                                 .x
                         });
                         let badge_max_w = (rem_before_badge - num_w - 14.0).max(36.0);
+                        let src_badge = source_thread_badge_for_site(
+                            item.site_id,
+                            &repo.site().id,
+                            item.board_code,
+                            item.thread_no,
+                            scale,
+                        );
                         Frame::NONE
                             .fill(p.bg_input)
                             .stroke(Stroke::new(1.0, p.border_color))
@@ -1093,7 +1108,7 @@ pub(crate) fn render_single_gallery_card(
                             .show(ui, |ui| {
                                 render_elided_single_line(
                                     ui,
-                                    format!("/{}/#{}", item.board_code, item.thread_no),
+                                    src_badge.label.into_owned(),
                                     10.0,
                                     p.accent,
                                     badge_max_w,
@@ -1121,7 +1136,7 @@ pub(crate) fn render_single_gallery_card(
                         }
                     } else {
                         ui.label(
-                            RichText::new(format!("#{p_no}"))
+                            RichText::new(num_str)
                                 .size((11.0 * scale).round())
                                 .color(if is_focused {
                                     p.accent
@@ -1148,13 +1163,18 @@ pub(crate) fn render_single_gallery_card(
             let (t_w, t_h, slot_h) = (metrics.thumb_w, metrics.thumb_h, metrics.slot_h);
             let thumb_key = repo.peek_media(
                 is_private,
-                &post.thread_thumb_ref(item.board_code, item.thread_no),
+                &post.thread_thumb_ref_at(item.board_code, item.thread_no, att_idx),
             );
 
             let (box_rect, _) =
                 cui.allocate_exact_size(Vec2::new(inner_w, slot_h), Sense::hover());
             let img_rect = egui::Rect::from_center_size(box_rect.center(), Vec2::new(t_w, t_h));
-            let hit_id = Id::unique(("chan_egui_gallery_thumb", tab_id, item.board_code, p_no));
+            let hit_id = Id::unique((
+                "chan_egui_gallery_thumb",
+                tab_id,
+                item.board_code,
+                tile.tile_key,
+            ));
             let sense = if for_screenshot {
                 Sense::hover()
             } else {
@@ -1211,10 +1231,16 @@ pub(crate) fn render_single_gallery_card(
             let has_local_orig = repo
                 .peek_media(
                     is_private,
-                    &post.thread_original_ref(item.board_code, item.thread_no),
+                    &post.thread_original_ref_at(item.board_code, item.thread_no, att_idx),
                 )
                 .is_some();
-            let pills = project_gallery_overlay_pills(post, has_local_orig);
+            let is_spoiler = att.spoiler || (att_idx == 0 && post.is_spoiler());
+            let pills = project_attachment_overlay_pills(
+                att.is_video(),
+                Some(att.ext.as_str()),
+                is_spoiler,
+                has_local_orig,
+            );
 
             if pills.has_any() {
                 let overlay_painter = cui.painter_at(box_rect);
@@ -1265,8 +1291,17 @@ pub(crate) fn render_single_gallery_card(
             }
 
             // 3. Filename & dimensions (single-line elided strictly within `inner_w`)
-            let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
-            let ext = post.ext.as_deref().unwrap_or("");
+            let fname_decoded = crate::model::api::post::decode_html_entities(&att.filename);
+            let fname = if fname_decoded.trim().is_empty() {
+                "file"
+            } else {
+                fname_decoded.trim()
+            };
+            let ext = if att.ext.starts_with('.') || att.ext.is_empty() {
+                std::borrow::Cow::Borrowed(att.ext.as_str())
+            } else {
+                std::borrow::Cow::Owned(format!(".{}", att.ext))
+            };
             let full_fname = format!("{fname}{ext}");
             let (fn_rect, fn_resp) =
                 cui.allocate_exact_size(Vec2::new(inner_w, fname_h), Sense::hover());
@@ -1282,10 +1317,11 @@ pub(crate) fn render_single_gallery_card(
                 fn_resp.on_hover_text(full_fname);
             }
 
-            let dim_str = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
-            let meta_str = match post.fsize {
-                Some(sz) => format!("{dim_str} • {}", format_filesize(sz)),
-                None => dim_str,
+            let dim_str = format!("{}x{}", att.w.unwrap_or(0), att.h.unwrap_or(0));
+            let meta_str = if att.fsize > 0 {
+                format!("{dim_str} • {}", format_filesize(att.fsize))
+            } else {
+                dim_str
             };
             let (meta_rect, _) =
                 cui.allocate_exact_size(Vec2::new(inner_w, meta_h), Sense::hover());
@@ -1313,7 +1349,7 @@ pub(crate) fn render_single_gallery_card(
     }
 
     if let Some(tid) = tab_id {
-        let gid = egui_gallery_card_id(tid, p_no);
+        let gid = egui_gallery_card_id(tid, tile.tile_key);
         ui.ctx().data_mut(|d| d.insert_temp(gid, card_rect));
     }
 
@@ -1324,12 +1360,19 @@ pub(crate) fn render_single_gallery_card(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         if thumb_clicked {
             mark_card_pointer_consumed(ui.ctx());
-            out_messages.push(Message::PostStream(PostStreamMessage::PostFocused(
-                item.index,
-            )));
-            out_messages.push(Message::PostStream(PostStreamMessage::OpenMediaExternal(
-                p_no,
-            )));
+            out_messages.push(Message::PostStream(
+                PostStreamMessage::FocusGalleryAttachment {
+                    post_idx: item.index,
+                    post_key: post.stream_key(),
+                    attachment_idx: att_idx,
+                },
+            ));
+            out_messages.push(Message::PostStream(
+                PostStreamMessage::OpenAttachmentExternal {
+                    post_no: p_no,
+                    attachment_idx: att_idx,
+                },
+            ));
         } else if thumb_right_clicked
             || (!inner_btn_clicked
                 && ui
@@ -1338,12 +1381,20 @@ pub(crate) fn render_single_gallery_card(
         {
             mark_card_pointer_consumed(ui.ctx());
             if is_container {
-                out_messages.push(Message::PostStream(PostStreamMessage::OpenThread {
+                out_messages.push(Message::PostStream(PostStreamMessage::OpenThreadOnSite {
+                    site: item.site_id.map(|s| s.as_str().to_string()),
                     board_code: item.board_code.to_string(),
                     thread_no: item.thread_no,
                     post_no: p_no,
                 }));
             } else {
+                out_messages.push(Message::PostStream(
+                    PostStreamMessage::FocusGalleryAttachment {
+                        post_idx: item.index,
+                        post_key: post.stream_key(),
+                        attachment_idx: att_idx,
+                    },
+                ));
                 out_messages.push(Message::PostStream(
                     PostStreamMessage::SelectPostAndSwitchView {
                         post_no: p_no,
@@ -1357,9 +1408,13 @@ pub(crate) fn render_single_gallery_card(
                 .input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
         {
             mark_card_pointer_consumed(ui.ctx());
-            out_messages.push(Message::PostStream(PostStreamMessage::PostFocused(
-                item.index,
-            )));
+            out_messages.push(Message::PostStream(
+                PostStreamMessage::FocusGalleryAttachment {
+                    post_idx: item.index,
+                    post_key: post.stream_key(),
+                    attachment_idx: att_idx,
+                },
+            ));
             if ui.ctx().input(|i| i.modifiers.alt) {
                 out_messages.push(Message::PostStream(PostStreamMessage::ToggleSelectPost(
                     p_no,
@@ -1400,24 +1455,17 @@ pub(crate) fn render_posts_unvirtualized(
             .show(ui, |ui| {
                 ui.set_min_width((job.render_width - 32.0).max(190.0));
                 ui.set_max_width((job.render_width - 32.0).max(190.0));
-                let items: Vec<StreamPostRef<'_>> = stream
-                    .iter()
-                    .filter(|it| {
-                        (job.plan.post_nos.contains(&it.post.stream_key())
-                            || job.plan.post_nos.contains(&it.post.no))
-                            && it.post.has_file()
-                    })
-                    .collect();
+                let tiles = project_stream_gallery_tiles_for_posts(&stream, &job.plan.post_nos);
                 let cols = ((ui.available_width() - 4.0 + 12.0) / (190.0 + 12.0))
                     .floor()
                     .max(1.0) as usize;
                 let mut sink = Vec::new();
                 ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
-                for chunk in items.chunks(cols) {
+                for chunk in tiles.chunks(cols) {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
-                        for &item in chunk {
-                            let r = render_single_gallery_card(
+                        for tile in chunk {
+                            let r = render_single_gallery_tile(
                                 ui,
                                 None,
                                 is_container,
@@ -1425,7 +1473,7 @@ pub(crate) fn render_posts_unvirtualized(
                                 job.is_private,
                                 media_store,
                                 &job.session,
-                                item,
+                                tile,
                                 job.font_scale,
                                 job.gallery_layout_mode,
                                 &p,

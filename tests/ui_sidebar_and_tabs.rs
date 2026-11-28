@@ -1376,7 +1376,10 @@ fn test_dynamic_window_title_and_sidebar_archive_settings_controls() {
     ));
     assert!(matches!(
         app.active_chan_kind(),
-        Some(TabKind::View(ChanRoute::Archive { board_code: None }))
+        Some(TabKind::View(ChanRoute::Archive {
+            board_code: None,
+            ..
+        }))
     ));
     assert_eq!(app.title(), "rschan - Local Archive");
 

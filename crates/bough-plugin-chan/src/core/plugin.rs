@@ -15,8 +15,8 @@ use bough_runtime::{
 };
 
 use crate::core::tasks::{
-    fetch_archive_threads, fetch_thread_from_post_url, load_board_initial, load_catalog_initial,
-    load_thread_initial, load_thread_restored_background,
+    fetch_thread_from_post_url, load_board_initial, load_catalog_initial, load_thread_initial,
+    load_thread_restored_background,
 };
 use crate::core::{
     CHAN_PLUGIN_ID, ChanCore, ChanOutcome, ChanSettingsState, ChanTopology, Message,
@@ -590,7 +590,10 @@ impl PluginCore for ChanCore {
                 };
                 NavAction::OpenNew {
                     title,
-                    route: ChanRoute::Archive { board_code },
+                    route: ChanRoute::Archive {
+                        board_code,
+                        site: None,
+                    },
                 }
             }
         };
@@ -634,9 +637,16 @@ impl PluginCore for ChanCore {
             (ChanRoute::Catalog { board_code: ab, .. }, ChanRoute::Catalog { board_code: bb, .. }) => {
                 self.route_site_id(a) == self.route_site_id(b) && ab.eq_ignore_ascii_case(bb)
             }
-            (ChanRoute::Archive { board_code: ab }, ChanRoute::Archive { board_code: bb }) => {
-                ab == bb
-            }
+            (
+                ChanRoute::Archive {
+                    board_code: ab,
+                    site: asite,
+                },
+                ChanRoute::Archive {
+                    board_code: bb,
+                    site: bsite,
+                },
+            ) => ab == bb && asite == bsite,
             (ChanRoute::Custom { url: au, .. }, ChanRoute::Custom { url: bu, .. }) => au == bu,
             _ => false,
         }
@@ -802,8 +812,13 @@ impl PluginCore for ChanCore {
                     ChanRoute::Catalog { board_code, .. } => {
                         load_catalog_initial(scoped_repo, tab_id, board_code)
                     }
-                    ChanRoute::Archive { board_code } => {
-                        fetch_archive_threads(self.repo.maintenance(), tab_id, board_code.clone())
+                    ChanRoute::Archive { board_code, site } => {
+                        crate::core::tasks::fetch_archive_threads_filtered(
+                            self.repo.maintenance(),
+                            tab_id,
+                            site.clone(),
+                            board_code.clone(),
+                        )
                     }
                     ChanRoute::Custom { .. } => PluginTask::none(),
                 };
@@ -1225,7 +1240,7 @@ impl PluginCore for ChanCore {
             Some(ChanRoute::Board { board_code, .. } | ChanRoute::Thread { board_code, .. }) => {
                 board_code.as_str()
             }
-            Some(ChanRoute::Archive { board_code }) => board_code.as_deref().unwrap_or(""),
+            Some(ChanRoute::Archive { board_code, .. }) => board_code.as_deref().unwrap_or(""),
             _ => "",
         };
         let matches = state.matching_visible_post_indices(board_code, &self.compiled_filters);

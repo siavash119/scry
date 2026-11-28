@@ -34,8 +34,11 @@ pub enum AppCommand {
     RefreshView,
     RefreshAllThreads,
     ToggleInlineExpand,
+    TogglePostAttachmentsExpand,
     ToggleAllInlineExpand,
     ToggleMediaZoom,
+    NavigateNextAttachment,
+    NavigatePrevAttachment,
     ToggleVideoPlayback,
     ToggleVideoMute,
     NextPage,
@@ -87,6 +90,8 @@ impl AppCommand {
                 AppCommand::NavigateBottom,
                 AppCommand::NavigateNextNested,
                 AppCommand::NavigatePrevNested,
+                AppCommand::NavigateNextAttachment,
+                AppCommand::NavigatePrevAttachment,
                 AppCommand::TogglePostNesting,
                 AppCommand::ToggleSubNesting,
                 AppCommand::CloseFocusedNestedPost,
@@ -114,6 +119,7 @@ impl AppCommand {
                 AppCommand::ToggleGallery,
                 AppCommand::ToggleSelectedOnly,
                 AppCommand::ToggleInlineExpand,
+                AppCommand::TogglePostAttachmentsExpand,
                 AppCommand::ToggleAllInlineExpand,
                 AppCommand::ToggleMediaZoom,
                 AppCommand::ToggleVideoPlayback,
@@ -181,8 +187,11 @@ impl AppCommand {
             AppCommand::RefreshView,
             AppCommand::RefreshAllThreads,
             AppCommand::ToggleInlineExpand,
+            AppCommand::TogglePostAttachmentsExpand,
             AppCommand::ToggleAllInlineExpand,
             AppCommand::ToggleMediaZoom,
+            AppCommand::NavigateNextAttachment,
+            AppCommand::NavigatePrevAttachment,
             AppCommand::ToggleVideoPlayback,
             AppCommand::ToggleVideoMute,
             AppCommand::NextPage,
@@ -243,8 +252,11 @@ impl AppCommand {
             AppCommand::RefreshView => "refresh_view",
             AppCommand::RefreshAllThreads => "refresh_all_threads",
             AppCommand::ToggleInlineExpand => "toggle_inline_expand",
+            AppCommand::TogglePostAttachmentsExpand => "toggle_post_attachments_expand",
             AppCommand::ToggleAllInlineExpand => "toggle_all_inline_expand",
             AppCommand::ToggleMediaZoom => "toggle_media_zoom",
+            AppCommand::NavigateNextAttachment => "navigate_next_attachment",
+            AppCommand::NavigatePrevAttachment => "navigate_prev_attachment",
             AppCommand::ToggleVideoPlayback => "toggle_video_playback",
             AppCommand::ToggleVideoMute => "toggle_video_mute",
             AppCommand::NextPage => "next_page",
@@ -305,8 +317,11 @@ impl AppCommand {
             AppCommand::RefreshView => "Refresh View",
             AppCommand::RefreshAllThreads => "Refresh All Threads",
             AppCommand::ToggleInlineExpand => "Expand Selected Media",
+            AppCommand::TogglePostAttachmentsExpand => "Expand All Post Attachments",
             AppCommand::ToggleAllInlineExpand => "Expand All Media",
             AppCommand::ToggleMediaZoom => "Toggle Full-Resolution Media Zoom",
+            AppCommand::NavigateNextAttachment => "Select Next Attachment",
+            AppCommand::NavigatePrevAttachment => "Select Prev Attachment",
             AppCommand::ToggleVideoPlayback => "Play / Pause Video",
             AppCommand::ToggleVideoMute => "Toggle Video Mute",
             AppCommand::NextPage => "Next Board Index Page",
@@ -367,8 +382,11 @@ impl AppCommand {
             "refresh_view" => Some(AppCommand::RefreshView),
             "refresh_all_threads" => Some(AppCommand::RefreshAllThreads),
             "toggle_inline_expand" | "expand_image" => Some(AppCommand::ToggleInlineExpand),
+            "toggle_post_attachments_expand" => Some(AppCommand::TogglePostAttachmentsExpand),
             "toggle_all_inline_expand" => Some(AppCommand::ToggleAllInlineExpand),
             "toggle_media_zoom" | "stream_zoom_media" => Some(AppCommand::ToggleMediaZoom),
+            "navigate_next_attachment" => Some(AppCommand::NavigateNextAttachment),
+            "navigate_prev_attachment" => Some(AppCommand::NavigatePrevAttachment),
             "toggle_video_playback" => Some(AppCommand::ToggleVideoPlayback),
             "toggle_video_mute" => Some(AppCommand::ToggleVideoMute),
             "next_page" => Some(AppCommand::NextPage),
@@ -518,10 +536,30 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     );
     m.insert("toggle_inline_expand".to_string(), vec!["e".to_string()]);
     m.insert(
+        "toggle_post_attachments_expand".to_string(),
+        vec!["Alt+e".to_string()],
+    );
+    m.insert(
         "toggle_all_inline_expand".to_string(),
         vec!["E".to_string(), "Shift+e".to_string()],
     );
     m.insert("toggle_media_zoom".to_string(), vec!["z".to_string()]);
+    m.insert(
+        "navigate_next_attachment".to_string(),
+        vec![
+            "}".to_string(),
+            "Shift+]".to_string(),
+            "Shift+Right".to_string(),
+        ],
+    );
+    m.insert(
+        "navigate_prev_attachment".to_string(),
+        vec![
+            "{".to_string(),
+            "Shift+[".to_string(),
+            "Shift+Left".to_string(),
+        ],
+    );
     m.insert(
         "toggle_video_playback".to_string(),
         vec!["Space".to_string()],
@@ -632,7 +670,7 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     );
     m.insert(
         "jump_to_new_posts".to_string(),
-        vec!["}".to_string(), "Shift+]".to_string(), "Alt+n".to_string()],
+        vec!["Alt+n".to_string()],
     );
     m.insert(
         "toggle_post_selection".to_string(),

@@ -89,8 +89,9 @@ pub struct PreparedCatalogData {
 #[derive(Debug, Clone)]
 pub struct PreparedMergedData {
     pub posts: Vec<MergedPostItem>,
-    pub public_threads: Vec<(String, u64, Arc<Thread>)>,
+    pub public_threads: Vec<(SiteId, String, u64, Arc<Thread>)>,
     pub per_board_you_posts: Option<HashMap<String, HashMap<u64, String>>>,
+    pub per_site_board_you_posts: Option<HashMap<(SiteId, String), HashMap<u64, String>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -164,25 +165,51 @@ impl RepoStorageScope {
         thread: &Thread,
         load_you_posts: bool,
     ) -> (Option<Arc<Thread>>, Option<HashMap<u64, String>>) {
+        match self {
+            RepoStorageScope::Public { archive, .. } => {
+                let sid = archive.site_id().clone();
+                self.ingest_loaded_thread_for_site(
+                    &sid,
+                    clean_board,
+                    thread_no,
+                    thread,
+                    load_you_posts,
+                )
+            }
+            RepoStorageScope::Private => {
+                thread.warm_index();
+                (None, None)
+            }
+        }
+    }
+
+    fn ingest_loaded_thread_for_site(
+        &self,
+        site_id: &SiteId,
+        clean_board: &str,
+        thread_no: u64,
+        thread: &Thread,
+        load_you_posts: bool,
+    ) -> (Option<Arc<Thread>>, Option<HashMap<u64, String>>) {
         thread.warm_index();
         match self {
             RepoStorageScope::Public { archive, caches } => {
-                let site_id = archive.site_id().clone();
-                archive.warm_thread_media_cache(clean_board, thread_no, thread);
+                let site_archive = archive.with_site_id(site_id);
+                site_archive.warm_thread_media_cache(clean_board, thread_no, thread);
                 let arc_t = Arc::new(thread.clone());
                 let you = load_you_posts.then(|| {
-                    let mut bm = archive.get_user_posts_for_board(clean_board);
-                    bm.extend(archive.get_user_posts_for_thread(clean_board, thread_no));
+                    let mut bm = site_archive.get_user_posts_for_board(clean_board);
+                    bm.extend(site_archive.get_user_posts_for_thread(clean_board, thread_no));
                     bm
                 });
                 let mut guard = caches.write().unwrap_or_else(|e| e.into_inner());
-                guard.index_thread(&site_id, clean_board, thread_no, &arc_t);
+                guard.index_thread(site_id, clean_board, thread_no, &arc_t);
                 if let Some(ref bm) = you
                     && !clean_board.is_empty()
                 {
                     guard
                         .board_you_posts
-                        .entry((site_id, clean_board.to_string()))
+                        .entry((site_id.clone(), clean_board.to_string()))
                         .or_insert_with(|| Arc::new(bm.clone()));
                 }
                 (Some(arc_t), you)
@@ -191,35 +218,47 @@ impl RepoStorageScope {
         }
     }
 
-    fn load_multi_board_you_posts(
+    #[allow(clippy::type_complexity)]
+    fn load_multi_site_board_you_posts(
         &self,
-        targets: &[(String, u64)],
-    ) -> Option<HashMap<String, HashMap<u64, String>>> {
+        targets: &[(SiteId, String, u64)],
+    ) -> (
+        Option<HashMap<String, HashMap<u64, String>>>,
+        Option<HashMap<(SiteId, String), HashMap<u64, String>>>,
+    ) {
         match self {
             RepoStorageScope::Public { archive, caches } => {
-                let site_id = archive.site_id().clone();
-                let mut map: HashMap<String, HashMap<u64, String>> = HashMap::new();
-                for (clean_b, thread_no) in targets {
+                let default_site = archive.site_id().clone();
+                let mut by_site_board: HashMap<(SiteId, String), HashMap<u64, String>> =
+                    HashMap::new();
+                for (sid, clean_b, thread_no) in targets {
                     if clean_b.is_empty() {
                         continue;
                     }
-                    let entry = map
-                        .entry(clean_b.clone())
-                        .or_insert_with(|| archive.get_user_posts_for_board(clean_b));
-                    entry.extend(archive.get_user_posts_for_thread(clean_b, *thread_no));
+                    let site_store = archive.with_site_id(sid);
+                    let entry = by_site_board
+                        .entry((sid.clone(), clean_b.clone()))
+                        .or_insert_with(|| site_store.get_user_posts_for_board(clean_b));
+                    entry.extend(site_store.get_user_posts_for_thread(clean_b, *thread_no));
                 }
-                if !map.is_empty() {
+                if !by_site_board.is_empty() {
                     let mut guard = caches.write().unwrap_or_else(|e| e.into_inner());
-                    for (clean_b, bm) in &map {
+                    for ((sid, clean_b), bm) in &by_site_board {
                         guard
                             .board_you_posts
-                            .entry((site_id.clone(), clean_b.clone()))
+                            .entry((sid.clone(), clean_b.clone()))
                             .or_insert_with(|| Arc::new(bm.clone()));
                     }
                 }
-                Some(map)
+                let mut flat_default: HashMap<String, HashMap<u64, String>> = HashMap::new();
+                for ((sid, clean_b), bm) in &by_site_board {
+                    if sid == &default_site {
+                        flat_default.insert(clean_b.clone(), bm.clone());
+                    }
+                }
+                (Some(flat_default), Some(by_site_board))
             }
-            RepoStorageScope::Private => None,
+            RepoStorageScope::Private => (None, None),
         }
     }
 }
@@ -281,6 +320,30 @@ impl ChanRepository {
             ChanClient::with_fixtures(site),
             ArchiveStore::with_site(storage_dir, sid),
         )
+    }
+
+    pub fn with_fixtures_and_registry(
+        site: ChanSite,
+        registry: SiteRegistry,
+        storage_dir: impl Into<PathBuf>,
+    ) -> Self {
+        let sid = site.id.clone();
+        Self::new_with_registry(
+            ChanClient::with_fixtures(site),
+            ArchiveStore::with_site(storage_dir, sid),
+            registry,
+        )
+    }
+
+    pub async fn load_container_cached_or_remote(
+        &self,
+        is_private: bool,
+        threads: Vec<ChildThreadInfo>,
+        in_ram: HashMap<TabId, Thread>,
+    ) -> (IngestionPhase, Result<PreparedMergedData, String>) {
+        self.scoped(is_private)
+            .load_container_cached_or_remote(threads, in_ram)
+            .await
     }
 
     pub fn private_thread_thumbnail_key(board: &str, thread_no: u64, post: &Post) -> MediaKey {
@@ -1331,46 +1394,64 @@ impl ScopedChanRepo {
         posts: Vec<MergedPostItem>,
         children: &[ChildThreadInfo],
     ) -> PreparedMergedData {
-        let per_board_you_posts = match &self.storage {
+        let (per_board_you_posts, per_site_board_you_posts) = match &self.storage {
             RepoStorageScope::Public { archive, caches } => {
-                let sid = archive.site_id().clone();
-                let mut per_board: HashMap<String, HashMap<u64, String>> = HashMap::new();
+                let default_sid = archive.site_id().clone();
+                let mut per_site_board: HashMap<(SiteId, String), HashMap<u64, String>> =
+                    HashMap::new();
                 let ram_guard = caches.read().unwrap_or_else(|e| e.into_inner());
                 for item in &posts {
                     let cb = ArchiveStore::clean_board(&item.board_code);
-                    if !cb.is_empty() && !per_board.contains_key(&cb) {
+                    let sid = item.site_id.clone();
+                    if !cb.is_empty() && !per_site_board.contains_key(&(sid.clone(), cb.clone())) {
+                        let site_store = archive.with_site_id(&sid);
                         let bm = ram_guard
                             .board_you_posts
                             .get(&(sid.clone(), cb.clone()))
                             .map(|arc| (**arc).clone())
-                            .unwrap_or_else(|| archive.get_user_posts_for_board(&cb));
-                        per_board.insert(cb, bm);
+                            .unwrap_or_else(|| site_store.get_user_posts_for_board(&cb));
+                        per_site_board.insert((sid, cb), bm);
                     }
                 }
+                let reg = self.site_registry();
                 for child in children {
                     if child.is_private {
                         continue;
                     }
                     let cb = ArchiveStore::clean_board(&child.board_code);
+                    let sid = reg
+                        .resolve_site_alias(&child.site)
+                        .or_else(|| SiteId::parse(&child.site))
+                        .unwrap_or_else(|| default_sid.clone());
                     if !cb.is_empty() {
-                        let entry = per_board.entry(cb.clone()).or_insert_with(|| {
-                            ram_guard
-                                .board_you_posts
-                                .get(&(sid.clone(), cb.clone()))
-                                .map(|arc| (**arc).clone())
-                                .unwrap_or_else(|| archive.get_user_posts_for_board(&cb))
-                        });
-                        entry.extend(archive.get_user_posts_for_thread(&cb, child.thread_no));
+                        let site_store = archive.with_site_id(&sid);
+                        let entry = per_site_board
+                            .entry((sid.clone(), cb.clone()))
+                            .or_insert_with(|| {
+                                ram_guard
+                                    .board_you_posts
+                                    .get(&(sid.clone(), cb.clone()))
+                                    .map(|arc| (**arc).clone())
+                                    .unwrap_or_else(|| site_store.get_user_posts_for_board(&cb))
+                            });
+                        entry.extend(site_store.get_user_posts_for_thread(&cb, child.thread_no));
                     }
                 }
-                Some(per_board)
+                let mut flat_default = HashMap::new();
+                for ((sid, cb), bm) in &per_site_board {
+                    if sid == &default_sid {
+                        flat_default.insert(cb.clone(), bm.clone());
+                    }
+                }
+                (Some(flat_default), Some(per_site_board))
             }
-            RepoStorageScope::Private => None,
+            RepoStorageScope::Private => (None, None),
         };
         PreparedMergedData {
             posts,
             public_threads: Vec::new(),
             per_board_you_posts,
+            per_site_board_you_posts,
         }
     }
 
@@ -1947,18 +2028,36 @@ impl ScopedChanRepo {
         })
     }
 
+    fn resolve_child_site(&self, raw_site: &str) -> ChanSite {
+        let guard = self.sites.read().unwrap_or_else(|e| e.into_inner());
+        if raw_site.trim().is_empty() {
+            return self.client.site.clone();
+        }
+        guard.site_for_route_str(raw_site).clone()
+    }
+
+    fn scope_for_site(&self, site: &ChanSite) -> RepoStorageScope {
+        match &self.storage {
+            RepoStorageScope::Public { archive, caches } => RepoStorageScope::Public {
+                archive: archive.with_site_id(&site.id),
+                caches: Arc::clone(caches),
+            },
+            RepoStorageScope::Private => RepoStorageScope::Private,
+        }
+    }
+
     /// Two-phase initial container load: checks off-thread cached `thread.json`s for any child
-    /// threads not yet in RAM (`in_ram`), emitting `CachedDisk` when warm on disk before `RemoteSynced`.
+    /// threads not yet in RAM (`in_ram`), dispatching each child to its own `SiteId` (`ChanSite` +
+    /// `{storage_dir}/{site_id}/{board}/`), emitting `CachedDisk` when warm on disk before `RemoteSynced`.
     pub async fn load_container_cached_or_remote(
         &self,
         threads: Vec<ChildThreadInfo>,
         in_ram: HashMap<TabId, Thread>,
     ) -> (IngestionPhase, Result<PreparedMergedData, String>) {
-        let storage_cloned = self.storage.clone();
-        let client_cloned = self.client.clone();
+        let scoped = self.clone();
         let threads_for_disk = threads.clone();
         let disk_hit = tokio::task::spawn_blocking(move || {
-            if let RepoStorageScope::Public { archive, .. } = &storage_cloned {
+            if let RepoStorageScope::Public { archive, .. } = &scoped.storage {
                 archive.invalidate_negative_caches();
             }
             let mut all_satisfied_offline = !threads_for_disk.is_empty();
@@ -1967,49 +2066,68 @@ impl ScopedChanRepo {
             let mut non_private_targets = Vec::new();
 
             for child in &threads_for_disk {
-                let is_priv = child.is_private || client_cloned.is_private_scope();
+                let is_priv = child.is_private || scoped.client.is_private_scope();
+                let child_site = scoped.resolve_child_site(&child.site);
+                let child_sid = child_site.id.clone();
+                let child_client = scoped.client.with_site(child_site.clone()).for_tab(is_priv);
+                let child_scope = if is_priv {
+                    RepoStorageScope::Private
+                } else {
+                    scoped.scope_for_site(&child_site)
+                };
                 let clean_b = ArchiveStore::clean_board(&child.board_code);
                 if !is_priv {
-                    non_private_targets.push((clean_b.clone(), child.thread_no));
+                    non_private_targets.push((child_sid.clone(), clean_b.clone(), child.thread_no));
                 }
-                if let Some(ram_t) = in_ram.get(&child.tab_id).cloned() {
+                if let Some(mut ram_t) = in_ram.get(&child.tab_id).cloned() {
+                    ram_t.stamp_context(&child_sid, &clean_b, child.thread_no);
                     if is_priv {
                         ram_t.warm_index();
-                    } else if let (Some(arc_t), _) = storage_cloned.ingest_loaded_thread(
+                    } else if let (Some(arc_t), _) = child_scope.ingest_loaded_thread(
                         &clean_b,
                         child.thread_no,
                         &ram_t,
                         false,
                     ) {
-                        public_threads.push((child.board_code.clone(), child.thread_no, arc_t));
+                        public_threads.push((
+                            child_sid.clone(),
+                            child.board_code.clone(),
+                            child.thread_no,
+                            arc_t,
+                        ));
                     }
-                    if !client_cloned.is_fixture()
+                    if !child_client.is_fixture()
                         && !(ram_t.is_dead() && ram_t.external_archive_synced)
                     {
                         all_satisfied_offline = false;
                     }
-                    for_merge.push((child.board_code.clone(), child.thread_no, ram_t));
+                    for_merge.push((child_sid, child.board_code.clone(), child.thread_no, ram_t));
                 } else if !is_priv
-                    && let RepoStorageScope::Public { archive, .. } = &storage_cloned
+                    && let RepoStorageScope::Public { ref archive, .. } = child_scope
                     && let Some(disk_t) = archive.load_thread(&clean_b, child.thread_no)
                 {
                     if !disk_t.external_archive_synced {
-                        client_cloned.download_thread_media(Some(archive), &clean_b, &disk_t);
+                        child_client.download_thread_media(Some(archive), &clean_b, &disk_t);
                     }
-                    if let (Some(arc_t), _) = storage_cloned.ingest_loaded_thread(
+                    if let (Some(arc_t), _) = child_scope.ingest_loaded_thread(
                         &clean_b,
                         child.thread_no,
                         &disk_t,
                         false,
                     ) {
-                        public_threads.push((child.board_code.clone(), child.thread_no, arc_t));
+                        public_threads.push((
+                            child_sid.clone(),
+                            child.board_code.clone(),
+                            child.thread_no,
+                            arc_t,
+                        ));
                     }
-                    if !client_cloned.is_fixture()
+                    if !child_client.is_fixture()
                         && !(disk_t.is_dead() && disk_t.external_archive_synced)
                     {
                         all_satisfied_offline = false;
                     }
-                    for_merge.push((child.board_code.clone(), child.thread_no, disk_t));
+                    for_merge.push((child_sid, child.board_code.clone(), child.thread_no, disk_t));
                 } else {
                     all_satisfied_offline = false;
                 }
@@ -2019,15 +2137,16 @@ impl ScopedChanRepo {
                 return None;
             }
 
-            let per_board_you_posts =
-                storage_cloned.load_multi_board_you_posts(&non_private_targets);
-            let posts = TabSession::build_merged_posts(for_merge);
+            let (per_board_you_posts, per_site_board_you_posts) =
+                scoped.storage.load_multi_site_board_you_posts(&non_private_targets);
+            let posts = TabSession::build_merged_posts_with_sites(for_merge);
             Some((
-                !client_cloned.is_fixture() && !all_satisfied_offline,
+                !scoped.client.is_fixture() && !all_satisfied_offline,
                 PreparedMergedData {
                     posts,
                     public_threads,
                     per_board_you_posts,
+                    per_site_board_you_posts,
                 },
             ))
         })
@@ -2052,25 +2171,33 @@ impl ScopedChanRepo {
         &self,
         threads: Vec<ChildThreadInfo>,
     ) -> Result<PreparedMergedData, String> {
-        let non_private_targets: Vec<(String, u64)> = threads
-            .iter()
-            .filter(|t| !t.is_private && !self.is_private())
-            .map(|t| (ArchiveStore::clean_board(&t.board_code), t.thread_no))
-            .collect();
+        let mut non_private_targets: Vec<(SiteId, String, u64)> = Vec::new();
         let mut handles = Vec::with_capacity(threads.len());
         for t in threads {
             let is_priv = t.is_private || self.is_private();
-            let c = self.client.for_tab(is_priv);
+            let child_site = self.resolve_child_site(&t.site);
+            let child_sid = child_site.id.clone();
+            if !is_priv {
+                non_private_targets.push((
+                    child_sid.clone(),
+                    ArchiveStore::clean_board(&t.board_code),
+                    t.thread_no,
+                ));
+            }
+            let c = self.client.with_site(child_site.clone()).for_tab(is_priv);
             let child_store = if is_priv {
                 None
             } else {
-                self.archive_ref().cloned()
+                self.archive_ref().map(|a| a.with_site_id(&child_sid))
             };
             handles.push(tokio::spawn(async move {
                 c.fetch_thread(&t.board_code, t.thread_no, child_store.as_ref())
                     .await
                     .ok()
-                    .map(|thread| (t.board_code, t.thread_no, is_priv, thread))
+                    .map(|mut thread| {
+                        thread.stamp_context(&child_sid, &t.board_code, t.thread_no);
+                        (child_sid, t.board_code, t.thread_no, is_priv, thread)
+                    })
             }));
         }
         let mut fetched = Vec::with_capacity(handles.len());
@@ -2079,29 +2206,38 @@ impl ScopedChanRepo {
                 fetched.push(item);
             }
         }
-        let storage = self.storage.clone();
+        let scoped = self.clone();
         tokio::task::spawn_blocking(move || {
             let mut public_threads = Vec::new();
             let mut for_merge = Vec::with_capacity(fetched.len());
-            for (board_code, thread_no, is_priv, thread) in fetched {
+            for (child_sid, board_code, thread_no, is_priv, thread) in fetched {
                 if is_priv {
                     thread.warm_index();
                 } else {
                     let clean_b = ArchiveStore::clean_board(&board_code);
+                    let child_site = scoped.resolve_child_site(child_sid.as_str());
+                    let child_scope = scoped.scope_for_site(&child_site);
                     if let (Some(arc_t), _) =
-                        storage.ingest_loaded_thread(&clean_b, thread_no, &thread, false)
+                        child_scope.ingest_loaded_thread(&clean_b, thread_no, &thread, false)
                     {
-                        public_threads.push((board_code.clone(), thread_no, arc_t));
+                        public_threads.push((
+                            child_sid.clone(),
+                            board_code.clone(),
+                            thread_no,
+                            arc_t,
+                        ));
                     }
                 }
-                for_merge.push((board_code, thread_no, thread));
+                for_merge.push((child_sid, board_code, thread_no, thread));
             }
-            let per_board_you_posts = storage.load_multi_board_you_posts(&non_private_targets);
-            let posts = TabSession::build_merged_posts(for_merge);
+            let (per_board_you_posts, per_site_board_you_posts) =
+                scoped.storage.load_multi_site_board_you_posts(&non_private_targets);
+            let posts = TabSession::build_merged_posts_with_sites(for_merge);
             PreparedMergedData {
                 posts,
                 public_threads,
                 per_board_you_posts,
+                per_site_board_you_posts,
             }
         })
         .await
@@ -2676,18 +2812,44 @@ impl MaintenanceRepo {
         self.repo.archive.rescan_archive(clean_rebuild)
     }
 
+    pub fn list_indexed_threads_filtered(
+        &self,
+        site: Option<&str>,
+        board: Option<&str>,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    ) -> Result<crate::model::archive_store::FilteredArchiveListing, String> {
+        let (threads, sites, boards) = self
+            .repo
+            .archive
+            .list_indexed_threads_filtered(site, board, limit, offset)?;
+        self.repo.archive.warm_archive_records_media_cache(&threads);
+        Ok((threads, sites, boards))
+    }
+
     pub fn list_indexed_threads(
         &self,
         board: Option<&str>,
         limit: Option<usize>,
         offset: Option<usize>,
     ) -> Result<(Vec<ArchivedThreadRecord>, Vec<String>), String> {
-        let (threads, boards) = self
+        let (threads, _sites, boards) =
+            self.list_indexed_threads_filtered(None, board, limit, offset)?;
+        Ok((threads, boards))
+    }
+
+    pub fn rescan_and_list_indexed_threads_filtered(
+        &self,
+        site: Option<&str>,
+        board: Option<&str>,
+        clean_rebuild: bool,
+    ) -> Result<crate::model::archive_store::FilteredArchiveRescanListing, String> {
+        let (report, threads, sites, boards) = self
             .repo
             .archive
-            .list_indexed_threads(board, limit, offset)?;
+            .rescan_and_list_indexed_threads_filtered(site, board, clean_rebuild)?;
         self.repo.archive.warm_archive_records_media_cache(&threads);
-        Ok((threads, boards))
+        Ok((report, threads, sites, boards))
     }
 
     pub fn rescan_and_list_indexed_threads(
@@ -2695,21 +2857,26 @@ impl MaintenanceRepo {
         board: Option<&str>,
         clean_rebuild: bool,
     ) -> Result<(ScanReport, Vec<ArchivedThreadRecord>, Vec<String>), String> {
-        let (report, threads, boards) = self
-            .repo
-            .archive
-            .rescan_and_list_indexed_threads(board, clean_rebuild)?;
-        self.repo.archive.warm_archive_records_media_cache(&threads);
+        let (report, threads, _sites, boards) =
+            self.rescan_and_list_indexed_threads_filtered(None, board, clean_rebuild)?;
         Ok((report, threads, boards))
     }
 
-    pub fn delete_thread(&self, board: &str, thread_no: u64) {
-        self.repo.archive.delete_thread(board, thread_no);
+    pub fn delete_thread_for_site(&self, site: &str, board: &str, thread_no: u64) {
+        let sid = SiteId::parse(site).unwrap_or_else(|| self.repo.archive.site_id().clone());
+        self.repo
+            .archive
+            .delete_thread_for_site(sid.as_str(), board, thread_no);
         self.repo
             .public_caches
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .evict_thread(self.repo.archive.site_id(), board, thread_no);
+            .evict_thread(&sid, board, thread_no);
+    }
+
+    pub fn delete_thread(&self, board: &str, thread_no: u64) {
+        let sid = self.repo.archive.site_id().clone();
+        self.delete_thread_for_site(sid.as_str(), board, thread_no);
     }
 
     /// Resolves `(board, post_no)` to its parent `thread_no` consulting `ArchiveStore` (when

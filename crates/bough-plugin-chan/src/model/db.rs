@@ -762,6 +762,106 @@ impl ArchiveDatabase {
         self.get_thread_for_site(FOUR_CHAN_SITE_ID, board, thread_no)
     }
 
+    /// Queries archived threads optionally filtered by `site` and/or `board`, sorted by newest bump time (`last_modified DESC`).
+    pub fn list_threads_filtered(
+        &self,
+        site: Option<&str>,
+        board: Option<&str>,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    ) -> SqlResult<Vec<ArchivedThreadRecord>> {
+        let limit_val = limit.unwrap_or(100) as i64;
+        let offset_val = offset.unwrap_or(0) as i64;
+        let clean_site = site
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(normalize_site_key);
+        let clean_board = board
+            .map(|b| b.trim_matches('/').to_lowercase())
+            .filter(|b| !b.is_empty());
+
+        let mut results = Vec::new();
+        match (clean_site, clean_board) {
+            (Some(s), Some(b)) => {
+                let mut stmt = self.conn.prepare(
+                    r#"
+                    SELECT
+                        site, board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
+                        replies_count, images_count, is_closed, is_sticky, is_dead,
+                        op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
+                        op_media_size, op_media_md5, op_media_sha256, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
+                    FROM threads
+                    WHERE site = ?1 AND board = ?2
+                    ORDER BY last_modified DESC
+                    LIMIT ?3 OFFSET ?4;
+                    "#,
+                )?;
+                let rows = stmt.query_map(params![s, b, limit_val, offset_val], row_to_thread_record)?;
+                for row in rows {
+                    results.push(row?);
+                }
+            }
+            (Some(s), None) => {
+                let mut stmt = self.conn.prepare(
+                    r#"
+                    SELECT
+                        site, board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
+                        replies_count, images_count, is_closed, is_sticky, is_dead,
+                        op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
+                        op_media_size, op_media_md5, op_media_sha256, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
+                    FROM threads
+                    WHERE site = ?1
+                    ORDER BY last_modified DESC
+                    LIMIT ?2 OFFSET ?3;
+                    "#,
+                )?;
+                let rows = stmt.query_map(params![s, limit_val, offset_val], row_to_thread_record)?;
+                for row in rows {
+                    results.push(row?);
+                }
+            }
+            (None, Some(b)) => {
+                let mut stmt = self.conn.prepare(
+                    r#"
+                    SELECT
+                        site, board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
+                        replies_count, images_count, is_closed, is_sticky, is_dead,
+                        op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
+                        op_media_size, op_media_md5, op_media_sha256, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
+                    FROM threads
+                    WHERE board = ?1
+                    ORDER BY last_modified DESC
+                    LIMIT ?2 OFFSET ?3;
+                    "#,
+                )?;
+                let rows = stmt.query_map(params![b, limit_val, offset_val], row_to_thread_record)?;
+                for row in rows {
+                    results.push(row?);
+                }
+            }
+            (None, None) => {
+                let mut stmt = self.conn.prepare(
+                    r#"
+                    SELECT
+                        site, board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
+                        replies_count, images_count, is_closed, is_sticky, is_dead,
+                        op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
+                        op_media_size, op_media_md5, op_media_sha256, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
+                    FROM threads
+                    ORDER BY last_modified DESC
+                    LIMIT ?1 OFFSET ?2;
+                    "#,
+                )?;
+                let rows = stmt.query_map(params![limit_val, offset_val], row_to_thread_record)?;
+                for row in rows {
+                    results.push(row?);
+                }
+            }
+        }
+
+        Ok(results)
+    }
+
     /// Queries archived threads across all sites (or filtered by board), sorted by newest bump time (`last_modified DESC`).
     pub fn list_threads(
         &self,
@@ -769,49 +869,7 @@ impl ArchiveDatabase {
         limit: Option<usize>,
         offset: Option<usize>,
     ) -> SqlResult<Vec<ArchivedThreadRecord>> {
-        let limit_val = limit.unwrap_or(100) as i64;
-        let offset_val = offset.unwrap_or(0) as i64;
-
-        let mut results = Vec::new();
-        if let Some(b) = board {
-            let clean = b.trim_matches('/').to_lowercase();
-            let mut stmt = self.conn.prepare(
-                r#"
-                SELECT
-                    site, board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
-                    replies_count, images_count, is_closed, is_sticky, is_dead,
-                    op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                    op_media_size, op_media_md5, op_media_sha256, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
-                FROM threads
-                WHERE board = ?1
-                ORDER BY last_modified DESC
-                LIMIT ?2 OFFSET ?3;
-                "#,
-            )?;
-            let rows = stmt.query_map(params![clean, limit_val, offset_val], row_to_thread_record)?;
-            for row in rows {
-                results.push(row?);
-            }
-        } else {
-            let mut stmt = self.conn.prepare(
-                r#"
-                SELECT
-                    site, board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
-                    replies_count, images_count, is_closed, is_sticky, is_dead,
-                    op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                    op_media_size, op_media_md5, op_media_sha256, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
-                FROM threads
-                ORDER BY last_modified DESC
-                LIMIT ?1 OFFSET ?2;
-                "#,
-            )?;
-            let rows = stmt.query_map(params![limit_val, offset_val], row_to_thread_record)?;
-            for row in rows {
-                results.push(row?);
-            }
-        }
-
-        Ok(results)
+        self.list_threads_filtered(None, board, limit, offset)
     }
 
     /// Searches archived threads by query across subject, comment, author, and thread number.
@@ -882,6 +940,41 @@ impl ArchiveDatabase {
             let mut stmt = self.conn.prepare("SELECT COUNT(*) FROM threads;")?;
             let count: i64 = stmt.query_row([], |r| r.get(0))?;
             Ok(count as usize)
+        }
+    }
+
+    /// Returns a sorted list of all distinct site IDs indexed in the database.
+    pub fn list_sites(&self) -> SqlResult<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT site FROM threads ORDER BY site ASC;")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut sites = Vec::new();
+        for r in rows {
+            let norm = normalize_site_key(&r?);
+            if !sites.contains(&norm) {
+                sites.push(norm);
+            }
+        }
+        sites.sort();
+        Ok(sites)
+    }
+
+    /// Returns a list of all distinct board codes indexed in the database (optionally scoped to `site`).
+    pub fn list_boards_for_site(&self, site: Option<&str>) -> SqlResult<Vec<String>> {
+        if let Some(s) = site.map(str::trim).filter(|s| !s.is_empty()) {
+            let eff_site = normalize_site_key(s);
+            let mut stmt = self
+                .conn
+                .prepare("SELECT DISTINCT board FROM threads WHERE site = ?1 ORDER BY board ASC;")?;
+            let rows = stmt.query_map(params![eff_site], |r| r.get(0))?;
+            let mut boards = Vec::new();
+            for r in rows {
+                boards.push(r?);
+            }
+            Ok(boards)
+        } else {
+            self.list_boards()
         }
     }
 

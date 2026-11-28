@@ -1586,3 +1586,192 @@ fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_
         "bough-egui/src/theme.rs must parse hex colors via bough_core::parse_hex_rgba"
     );
 }
+
+#[cfg(feature = "egui")]
+#[test]
+fn test_egui_offscreen_screenshot_renders_multi_attachment_post_and_gallery_tiles() {
+    use rschan::core::screenshot::ChanScreenshotJob;
+    use rschan::egui_view::screenshot::{
+        inspect_screenshot_rendered_texts, render_chan_screenshot_job,
+    };
+    use rschan::model::api::endpoint::{ChanSite, SiteId};
+    use rschan::model::api::post::PostAttachment;
+    use rschan::model::command::AppCommand;
+    use rschan::model::repository::ChanRepository;
+    use rschan::model::session::{ScreenshotPlan, TabSession};
+    use rschan::model::settings::{AppSettings, GalleryLayoutMode};
+    use rschan::model::tab::{ChanTabKindExt, TabKind};
+
+    let sandbox = TestSandbox::new("egui_shot_multi_attachment");
+    let site_id = SiteId::eight_chan_moe();
+    let store = ArchiveStore::with_site(sandbox.path(), site_id.clone());
+    let op_time = 1_725_300_000_u64;
+    let sha_0: String = std::iter::repeat_n('7', 64).collect();
+    let sha_1: String = std::iter::repeat_n('8', 64).collect();
+
+    let make_png = |w: u32, h: u32, rgba: [u8; 4]| -> Vec<u8> {
+        let img = RgbaImage::from_pixel(w, h, Rgba(rgba));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
+            .unwrap();
+        buf
+    };
+
+    let att_0 = PostAttachment::from_lynxchan_sha256(
+        &site_id,
+        "tech",
+        790_100,
+        op_time,
+        0,
+        &sha_0,
+        "alpha_plot",
+        ".png",
+        Some("image/png".to_string()),
+        18_000,
+        Some(640),
+        Some(360),
+        Some(200),
+        Some(112),
+        false,
+        format!("/.media/{sha_0}.png"),
+        format!("/.media/t_{sha_0}"),
+    );
+    let att_1 = PostAttachment::from_lynxchan_sha256(
+        &site_id,
+        "tech",
+        790_100,
+        op_time,
+        1,
+        &sha_1,
+        "beta_plot",
+        ".png",
+        Some("image/png".to_string()),
+        19_000,
+        Some(640),
+        Some(360),
+        Some(200),
+        Some(112),
+        false,
+        format!("/.media/{sha_1}.png"),
+        format!("/.media/t_{sha_1}"),
+    );
+    let mut op = Post {
+        no: 790_100,
+        resto: 0,
+        time: op_time,
+        name: "Anonymous".to_string(),
+        sub: Some("Two Attachments Offscreen".to_string()),
+        com: Some(
+            "<span class=\"pinkText\">&lt;pink screenshot</span>\n<span class=\"diceRoll\" title=\"3, 5\">2d6 = 8</span>"
+                .to_string(),
+        ),
+        attachments: vec![att_0, att_1],
+        site_id: Some(site_id.clone()),
+        origin_board: Some("tech".to_string()),
+        ..Default::default()
+    };
+    op.sync_legacy_fields_from_primary_attachment();
+    let mut thread = Thread::new(vec![op]);
+    thread.stamp_context(&site_id, "tech", 790_100);
+    store.save_thread("tech", 790_100, &thread).unwrap();
+
+    let tdir = store.thread_dir("tech", op_time, 790_100);
+    let thumb_dir = store.thread_thumbnails_dir("tech", op_time, 790_100);
+    for (sha, col) in [(&sha_0, [220, 50, 50, 255]), (&sha_1, [50, 120, 230, 255])] {
+        store
+            .write_media_file(&tdir.join(format!("{sha}.png")), &make_png(640, 360, col))
+            .unwrap();
+        store
+            .write_media_file(
+                &thumb_dir.join(format!("t_{sha}.png")),
+                &make_png(160, 90, col),
+            )
+            .unwrap();
+    }
+
+    let settings = AppSettings {
+        storage_directory: sandbox.path().to_path_buf(),
+        ..AppSettings::default()
+    };
+    let repo = ChanRepository::with_fixtures_and_registry(
+        ChanSite::eight_chan_moe(),
+        settings.site_registry.clone(),
+        sandbox.path(),
+    );
+    let tab_kind = TabKind::thread("tech", 790_100, "Two Attachments Offscreen", "8chan.moe");
+    let mut session = TabSession::with_thread(thread);
+    let _ = session.toggle_focused_post_all_attachments(&tab_kind, &[]);
+    let _ = AppCommand::TogglePostAttachmentsExpand;
+
+    let mut job_all = ChanScreenshotJob {
+        tab_id: 1,
+        tab_kind: tab_kind.clone(),
+        plan: ScreenshotPlan {
+            post_nos: vec![790_100],
+            single_thread: Some(("tech".to_string(), 790_100)),
+            view_mode: ThreadViewMode::All,
+            filename: "multi_all.png".to_string(),
+        },
+        session: session.clone(),
+        compiled_filters: Vec::new(),
+        repo: repo.clone(),
+        is_private: false,
+        render_width: 900.0,
+        render_height: 800.0,
+        font_scale: 1.0,
+        op_comment_max_height: 0.0,
+        post_card_width_mode: PostCardWidthMode::Expand,
+        post_card_max_width: 0.0,
+        gallery_layout_mode: GalleryLayoutMode::Tight,
+        crop_to_content_width: false,
+        effective_theme: bough_core::CustomColors::default(),
+        save_dest: None,
+        copy_to_clipboard: false,
+    };
+
+    let all_texts = inspect_screenshot_rendered_texts(&job_all);
+    assert!(
+        all_texts.iter().any(|t| t.contains("📁 [1/2] alpha_plot.png")),
+        "egui screenshot All mode must render attachment 1 sub-header: {all_texts:?}"
+    );
+    assert!(
+        all_texts.iter().any(|t| t.contains("📁 [2/2] beta_plot.png")),
+        "egui screenshot All mode must render attachment 2 sub-header: {all_texts:?}"
+    );
+    assert!(
+        all_texts.iter().any(|t| t.contains("<pink screenshot")),
+        "egui screenshot All mode must render 8chan.moe rich comment text: {all_texts:?}"
+    );
+
+    job_all.plan.view_mode = ThreadViewMode::Gallery;
+    job_all.session.set_view_mode_raw(ThreadViewMode::Gallery);
+    let gal_texts = inspect_screenshot_rendered_texts(&job_all);
+    assert!(
+        gal_texts.iter().any(|t| t.contains("#790100 [1/2]"))
+            && gal_texts.iter().any(|t| t.contains("#790100 [2/2]")),
+        "egui screenshot Gallery mode must render both attachment tiles: {gal_texts:?}"
+    );
+
+    let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !bough_egui::is_offscreen_wgpu_available() {
+        return;
+    }
+
+    job_all.plan.view_mode = ThreadViewMode::All;
+    job_all.session.set_view_mode_raw(ThreadViewMode::All);
+    let rendered_all = render_chan_screenshot_job(&job_all).expect("render egui multi-att All");
+    assert_eq!(rendered_all.width, 900);
+    assert!(rendered_all.height > 500);
+    assert!(!rendered_all.png_bytes.is_empty());
+
+    job_all.plan.view_mode = ThreadViewMode::Gallery;
+    job_all.session.set_view_mode_raw(ThreadViewMode::Gallery);
+    let rendered_gal = render_chan_screenshot_job(&job_all).expect("render egui multi-att Gallery");
+    assert_eq!(rendered_gal.width, 900);
+    assert!(rendered_gal.height > 150);
+    assert!(!rendered_gal.png_bytes.is_empty());
+}
+

@@ -31,9 +31,10 @@ pub use rate_limiter::{RateLimitConfig, RateLimitOrigin, RateLimiter, RequestPri
 pub use index::{IndexPage, PageThread, PageThreadStub, ThreadsIndexResponse, ThreadsPage};
 pub use post::{
     annotate_you_quotes, clean_html_comment, decode_html_entities, extract_html_quote_targets,
-    merge_thread_posts, quote_target_at_col, sanitize_flag_id, tokenize_comment_line,
-    tokenize_comment_spans, CommentSpan, CommentToken, MediaRef, Post, PostAttachment,
-    QuoteLinkTarget, ResolvedQuote, Thread,
+    merge_thread_posts, quote_target_at_col, sanitize_flag_id, sanitize_markup_for_lynxchan,
+    tokenize_comment_line, tokenize_comment_spans, tokenize_rich_comment_line, tokenize_rich_line,
+    CommentSpan, CommentToken, MediaRef, Post, PostAttachment, QuoteLinkTarget, ResolvedQuote,
+    RichCommentSpan, RichCommentStyle, Thread,
 };
 pub use posting::{
     BypassRenewOutcome, CaptchaChallenge, CaptchaTask, DeletePostRequest, ImageTextCaptcha,

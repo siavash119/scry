@@ -5,7 +5,6 @@
 //! country flags, file-info sub-headers, wrapped `>>quote` backlink pills, `Thumbnail ↔ Fit ↔ 1:1`
 //! media expansion, and `for_screenshot` chrome suppression.
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -22,13 +21,14 @@ use egui::{CornerRadius, CursorIcon, PointerButton, RichText, Stroke, Ui};
 
 use crate::core::geometry::{
     NestedStatusKind, PostBadgeKind, PostCardSpecParams, ProjectedNestedKind, ProjectedNestedReply,
-    build_post_universal_card_spec, build_projected_nested_post_spec, format_post_file_info,
+    build_post_universal_card_spec, build_projected_nested_post_spec, format_post_all_file_infos,
     post_badge_metrics, project_post_status_badges, project_stream_nested_replies,
-    source_thread_badge,
+    source_thread_badge_for_site,
 };
 use crate::core::{Message, PostStreamMessage};
 use crate::egui_view::media::{
-    EguiPostMediaConfig, configure_egui_post_media, render_post_flag_badge, show_egui_post_media,
+    EguiPostMediaConfig, configure_egui_attachment_media, configure_egui_post_media_items,
+    render_post_flag_badge, show_egui_post_media,
 };
 use crate::egui_view::rich_comment::{CommentSpanInteraction, render_selectable_rich_comment};
 use crate::egui_view::state::{CachedRichComment, RichCommentCacheKey};
@@ -223,8 +223,8 @@ pub fn render_stream_post_card(
         && idx == env.session.focused_idx()
         && env.session.focused_nested_path().is_none();
     let show_matched = !for_screenshot && is_matched;
-    let is_you = env.session.is_you_post(post.no);
-    let quotes_you = env.session.quotes_you_post(post);
+    let is_you = env.session.is_post_you(board_code, post);
+    let quotes_you = env.session.post_quotes_you(board_code, post);
     let is_selected = !for_screenshot && env.session.is_post_selected(post_key);
 
     let semantic_border = if is_you {
@@ -242,31 +242,37 @@ pub fn render_stream_post_card(
     let max_thumb_box = if env.is_container { 175.0 } else { 200.0 };
     let media_mode: MediaExpansionMode = env.session.media_expansion_mode_at_path(&current_path);
 
-    let file_info_str = format_post_file_info(post);
-    let configured_media = configure_egui_post_media(EguiPostMediaConfig {
-        tab_id: env.tab_id,
-        repo: env.repo,
-        is_private: env.is_private,
-        board_code,
-        thread_no,
-        post,
-        current_path: &current_path,
-        expansion_mode: media_mode,
-        max_thumbnail_box: max_thumb_box,
-        max_inner_width: max_inner_w,
-        max_expanded_height: max_exp_h,
-        col_gap: 12.0,
-        font_scale: scale,
-        extra_min_text_width: 0.0,
-        image_scaling_mode: env.image_scaling_mode,
-        for_screenshot,
-    });
-    let media_spec = configured_media
-        .as_ref()
-        .map_or(CardMediaSpec::None, |m| m.resolve_spec(env.media_store));
-    let should_push_down = configured_media
-        .as_ref()
-        .is_some_and(|m| m.should_push_down(env.media_store));
+    let file_info_lines = format_post_all_file_infos(post);
+    let configured_media_items = configure_egui_post_media_items(
+        EguiPostMediaConfig {
+            tab_id: env.tab_id,
+            repo: env.repo,
+            is_private: env.is_private,
+            board_code,
+            thread_no,
+            post,
+            current_path: &current_path,
+            expansion_mode: media_mode,
+            max_thumbnail_box: max_thumb_box,
+            max_inner_width: max_inner_w,
+            max_expanded_height: max_exp_h,
+            col_gap: 12.0,
+            font_scale: scale,
+            extra_min_text_width: 0.0,
+            image_scaling_mode: env.image_scaling_mode,
+            for_screenshot,
+        },
+        env.session,
+    );
+    let media_specs: Vec<CardMediaSpec> = configured_media_items
+        .iter()
+        .map(|(_, m)| m.resolve_spec(env.media_store))
+        .collect();
+    let media_spec = media_specs.first().copied().unwrap_or(CardMediaSpec::None);
+    let att_count = configured_media_items.len();
+    let active_att_idx = env
+        .session
+        .active_attachment_at_path(&current_path, att_count);
 
     let empty_replies = Vec::new();
     let replies_to_this = env
@@ -318,7 +324,14 @@ pub fn render_stream_post_card(
             let mut leading = Vec::new();
             if env.is_container {
                 leading.push(
-                    source_thread_badge(board_code, thread_no, scale).to_header_item_spec(),
+                    source_thread_badge_for_site(
+                        post.site_id.as_ref(),
+                        &env.repo.site().id,
+                        board_code,
+                        thread_no,
+                        scale,
+                    )
+                    .to_header_item_spec(),
                 );
             }
             let clean_com_str = env
@@ -345,7 +358,7 @@ pub fn render_stream_post_card(
                 trailing_header_items: &[],
                 right_header_items: &[],
                 show_file_info: true,
-                file_info_override: Some(file_info_str.as_deref().map(Cow::Borrowed)),
+                file_info_override: None,
                 has_delete_bar: delete_confirm_opt.is_some(),
                 media: media_spec,
                 show_subject_when_compact: false,
@@ -358,6 +371,11 @@ pub fn render_stream_post_card(
                 extra_children_height: 0.0,
                 min_inner_width: nested_min_w,
             });
+            let spec = if media_specs.len() >= 2 {
+                spec.with_media_items(media_specs)
+            } else {
+                spec
+            };
             Some(
                 compute_egui_card_width(ui.ctx(), &spec, avail_stream_w, env.max_card_width)
                     .min(avail_stream_w),
@@ -456,7 +474,7 @@ pub fn render_stream_post_card(
             });
         }
 
-        if let Some(finfo) = file_info_str {
+        for finfo in file_info_lines {
             card = card.push_sub_header(move |ui| {
                 ui.label(
                     RichText::new(finfo)
@@ -466,25 +484,37 @@ pub fn render_stream_post_card(
             });
         }
 
-        if let Some(cm) = configured_media {
+        for (att_idx, cm) in configured_media_items {
+            let should_push_down = cm.should_push_down(env.media_store);
+            let is_active =
+                !for_screenshot && att_count >= 2 && is_focused && active_att_idx == att_idx;
             let path_for_media = current_path.clone();
-            card = card.media(should_push_down, move |ui| {
+            card = card.push_media_item(should_push_down, is_active, move |ui| {
                 let m_resp = show_egui_post_media(ui, cm, env.media_store, &p);
                 if !for_screenshot
                     && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
                 {
                     if m_resp.toggle_zoom_clicked {
-                        g.push(Message::PostStream(PostStreamMessage::ToggleZoomMedia(
-                            path_for_media,
-                        )));
+                        g.push(Message::PostStream(
+                            PostStreamMessage::ToggleZoomAttachment {
+                                path: path_for_media,
+                                attachment_idx: att_idx,
+                            },
+                        ));
                     } else if m_resp.toggle_expand_clicked {
-                        g.push(Message::PostStream(PostStreamMessage::ToggleExpandMedia(
-                            path_for_media,
-                        )));
+                        g.push(Message::PostStream(
+                            PostStreamMessage::ToggleExpandAttachment {
+                                path: path_for_media,
+                                attachment_idx: att_idx,
+                            },
+                        ));
                     } else if m_resp.secondary_clicked {
-                        g.push(Message::PostStream(PostStreamMessage::OpenMediaExternal(
-                            post_no,
-                        )));
+                        g.push(Message::PostStream(
+                            PostStreamMessage::OpenAttachmentExternal {
+                                post_no,
+                                attachment_idx: att_idx,
+                            },
+                        ));
                     }
                 }
             });
@@ -577,12 +607,20 @@ pub fn render_stream_post_card(
 
     nested_slot_sink.extend(slot_cell.into_inner());
     out_messages.extend(msg_cell.into_inner());
-    if !for_screenshot && resp.clicked {
-        out_messages.push(Message::PostStream(PostStreamMessage::PostFocused(idx)));
-        if ui.ctx().input(|i| i.modifiers.alt) {
-            out_messages.push(Message::PostStream(PostStreamMessage::ToggleSelectPost(
-                post_key,
-            )));
+    if !for_screenshot {
+        if let Some(att_idx) = resp.attachment_clicked {
+            out_messages.push(Message::PostStream(PostStreamMessage::PostFocused(idx)));
+            out_messages.push(Message::PostStream(PostStreamMessage::SelectAttachment {
+                path: vec![post_key],
+                attachment_idx: att_idx,
+            }));
+        } else if resp.clicked {
+            out_messages.push(Message::PostStream(PostStreamMessage::PostFocused(idx)));
+            if ui.ctx().input(|i| i.modifiers.alt) {
+                out_messages.push(Message::PostStream(PostStreamMessage::ToggleSelectPost(
+                    post_key,
+                )));
+            }
         }
     }
     resp
@@ -620,27 +658,38 @@ fn compute_projected_nested_min_inner_width(
                 max_row_w = max_row_w.max(est_w + 20.0);
             }
             ProjectedNestedKind::Post(info) => {
-                let configured_media = configure_egui_post_media(EguiPostMediaConfig {
-                    tab_id: env.tab_id,
-                    repo: env.repo,
-                    is_private: env.is_private,
-                    board_code: info.board_code,
-                    thread_no: info.thread_no,
-                    post: info.post,
-                    current_path: &node.path,
-                    expansion_mode: info.media_mode,
-                    max_thumbnail_box: 110.0,
-                    max_inner_width: max_nested_inner_w,
-                    max_expanded_height: max_exp_h,
-                    col_gap: 10.0,
-                    font_scale: scale,
-                    extra_min_text_width: 0.0,
-                    image_scaling_mode: env.image_scaling_mode,
-                    for_screenshot,
-                });
-                let media_spec = configured_media
-                    .as_ref()
-                    .map_or(CardMediaSpec::None, |m| m.resolve_spec(env.media_store));
+                let media_specs: Vec<CardMediaSpec> = (0..info.post.attachment_count())
+                    .filter_map(|att_idx| {
+                        let mode = info
+                            .media_modes
+                            .get(att_idx)
+                            .copied()
+                            .unwrap_or(MediaExpansionMode::Thumbnail);
+                        configure_egui_attachment_media(
+                            EguiPostMediaConfig {
+                                tab_id: env.tab_id,
+                                repo: env.repo,
+                                is_private: env.is_private,
+                                board_code: info.board_code,
+                                thread_no: info.thread_no,
+                                post: info.post,
+                                current_path: &node.path,
+                                expansion_mode: mode,
+                                max_thumbnail_box: 110.0,
+                                max_inner_width: max_nested_inner_w,
+                                max_expanded_height: max_exp_h,
+                                col_gap: 10.0,
+                                font_scale: scale,
+                                extra_min_text_width: 0.0,
+                                image_scaling_mode: env.image_scaling_mode,
+                                for_screenshot,
+                            },
+                            att_idx,
+                        )
+                        .map(|m| m.resolve_spec(env.media_store))
+                    })
+                    .collect();
+                let media_spec = media_specs.first().copied().unwrap_or(CardMediaSpec::None);
                 let deeper_min_w = compute_projected_nested_min_inner_width(
                     ctx,
                     env,
@@ -657,6 +706,11 @@ fn compute_projected_nested_min_inner_width(
                     deeper_min_w,
                     0.0,
                 );
+                let spec = if media_specs.len() >= 2 {
+                    spec.with_media_items(media_specs)
+                } else {
+                    spec
+                };
                 let child_outer_w =
                     compute_egui_card_width(ctx, &spec, nested_avail_w, env.max_card_width)
                         .min(nested_avail_w);
@@ -864,10 +918,22 @@ fn render_projected_nested_replies(
                             media_rect: resp.media_rect,
                         },
                     ));
-                    if !for_screenshot && resp.clicked {
-                        out_messages.push(Message::PostStream(
-                            PostStreamMessage::NestedPostFocused(child_path),
-                        ));
+                    if !for_screenshot {
+                        if let Some(att_idx) = resp.attachment_clicked {
+                            out_messages.push(Message::PostStream(
+                                PostStreamMessage::NestedPostFocused(child_path.clone()),
+                            ));
+                            out_messages.push(Message::PostStream(
+                                PostStreamMessage::SelectAttachment {
+                                    path: child_path,
+                                    attachment_idx: att_idx,
+                                },
+                            ));
+                        } else if resp.clicked {
+                            out_messages.push(Message::PostStream(
+                                PostStreamMessage::NestedPostFocused(child_path),
+                            ));
+                        }
                     }
                 });
             }
@@ -900,30 +966,44 @@ fn render_projected_nested_replies(
                         None
                     };
 
-                    let configured_media = configure_egui_post_media(EguiPostMediaConfig {
-                        tab_id: env.tab_id,
-                        repo: env.repo,
-                        is_private: env.is_private,
-                        board_code: child_board,
-                        thread_no: child_thread_no,
-                        post: quoted_post,
-                        current_path: &child_path,
-                        expansion_mode: info.media_mode,
-                        max_thumbnail_box: 110.0,
-                        max_inner_width: max_nested_inner_w,
-                        max_expanded_height: max_exp_h,
-                        col_gap: 10.0,
-                        font_scale: scale,
-                        extra_min_text_width: 0.0,
-                        image_scaling_mode: env.image_scaling_mode,
-                        for_screenshot,
-                    });
-                    let media_spec = configured_media
-                        .as_ref()
-                        .map_or(CardMediaSpec::None, |m| m.resolve_spec(env.media_store));
-                    let should_push_down = configured_media
-                        .as_ref()
-                        .is_some_and(|m| m.should_push_down(env.media_store));
+                    let configured_media_items: Vec<(usize, bough_egui::CardMedia)> = (0
+                        ..quoted_post.attachment_count())
+                        .filter_map(|att_idx| {
+                            let mode = info
+                                .media_modes
+                                .get(att_idx)
+                                .copied()
+                                .unwrap_or(MediaExpansionMode::Thumbnail);
+                            configure_egui_attachment_media(
+                                EguiPostMediaConfig {
+                                    tab_id: env.tab_id,
+                                    repo: env.repo,
+                                    is_private: env.is_private,
+                                    board_code: child_board,
+                                    thread_no: child_thread_no,
+                                    post: quoted_post,
+                                    current_path: &child_path,
+                                    expansion_mode: mode,
+                                    max_thumbnail_box: 110.0,
+                                    max_inner_width: max_nested_inner_w,
+                                    max_expanded_height: max_exp_h,
+                                    col_gap: 10.0,
+                                    font_scale: scale,
+                                    extra_min_text_width: 0.0,
+                                    image_scaling_mode: env.image_scaling_mode,
+                                    for_screenshot,
+                                },
+                                att_idx,
+                            )
+                            .map(|cm| (att_idx, cm))
+                        })
+                        .collect();
+                    let media_specs: Vec<CardMediaSpec> = configured_media_items
+                        .iter()
+                        .map(|(_, m)| m.resolve_spec(env.media_store))
+                        .collect();
+                    let media_spec = media_specs.first().copied().unwrap_or(CardMediaSpec::None);
+                    let att_count = configured_media_items.len();
 
                     let has_deeper = !info.children.is_empty();
                     let padding = CardPadding {
@@ -957,6 +1037,11 @@ fn render_projected_nested_replies(
                                 deeper_min_w,
                                 0.0,
                             );
+                            let spec = if media_specs.len() >= 2 {
+                                spec.with_media_items(media_specs)
+                            } else {
+                                spec
+                            };
                             Some(
                                 compute_egui_card_width(
                                     ui.ctx(),
@@ -1062,25 +1147,39 @@ fn render_projected_nested_replies(
                             });
                         }
 
-                        if let Some(cm) = configured_media {
+                        for (att_idx, cm) in configured_media_items {
+                            let should_push_down = cm.should_push_down(env.media_store);
+                            let is_active = !for_screenshot
+                                && att_count >= 2
+                                && is_nested_focused
+                                && info.active_attachment_idx == att_idx;
                             let path_for_media = child_path.clone();
                             let q_no = info.external_media_no;
-                            card = card.media(should_push_down, move |ui| {
+                            card = card.push_media_item(should_push_down, is_active, move |ui| {
                                 let m_resp = show_egui_post_media(ui, cm, env.media_store, &p);
                                 if !for_screenshot
                                     && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
                                 {
                                     if m_resp.toggle_zoom_clicked {
                                         g.push(Message::PostStream(
-                                            PostStreamMessage::ToggleZoomMedia(path_for_media),
+                                            PostStreamMessage::ToggleZoomAttachment {
+                                                path: path_for_media,
+                                                attachment_idx: att_idx,
+                                            },
                                         ));
                                     } else if m_resp.toggle_expand_clicked {
                                         g.push(Message::PostStream(
-                                            PostStreamMessage::ToggleExpandMedia(path_for_media),
+                                            PostStreamMessage::ToggleExpandAttachment {
+                                                path: path_for_media,
+                                                attachment_idx: att_idx,
+                                            },
                                         ));
                                     } else if m_resp.secondary_clicked {
                                         g.push(Message::PostStream(
-                                            PostStreamMessage::OpenMediaExternal(q_no),
+                                            PostStreamMessage::OpenAttachmentExternal {
+                                                post_no: q_no,
+                                                attachment_idx: att_idx,
+                                            },
                                         ));
                                     }
                                 }
@@ -1184,10 +1283,22 @@ fn render_projected_nested_replies(
                             media_rect: resp.media_rect,
                         },
                     ));
-                    if !for_screenshot && resp.clicked {
-                        out_messages.push(Message::PostStream(
-                            PostStreamMessage::NestedPostFocused(child_path),
-                        ));
+                    if !for_screenshot {
+                        if let Some(att_idx) = resp.attachment_clicked {
+                            out_messages.push(Message::PostStream(
+                                PostStreamMessage::NestedPostFocused(child_path.clone()),
+                            ));
+                            out_messages.push(Message::PostStream(
+                                PostStreamMessage::SelectAttachment {
+                                    path: child_path,
+                                    attachment_idx: att_idx,
+                                },
+                            ));
+                        } else if resp.clicked {
+                            out_messages.push(Message::PostStream(
+                                PostStreamMessage::NestedPostFocused(child_path),
+                            ));
+                        }
                     }
                 });
             }
@@ -1235,7 +1346,13 @@ fn render_post_header_left(
     }
 
     if show_source_thread_pill {
-        let src_badge = source_thread_badge(board_code, thread_no, scale);
+        let src_badge = source_thread_badge_for_site(
+            post.site_id.as_ref(),
+            &env.repo.site().id,
+            board_code,
+            thread_no,
+            scale,
+        );
         if for_screenshot {
             let _ = universal_card_colored_pill(
                 ui,
@@ -1263,15 +1380,18 @@ fn render_post_header_left(
             let resp = ui.add(btn);
             ui.spacing_mut().button_padding = prev_pad;
             note_inner_response_consumption(ui.ctx(), &resp);
+            let site_str = post.site_id.as_ref().map(|s| s.as_str().to_string());
             if resp.clicked() {
-                out_messages.push(Message::PostStream(PostStreamMessage::OpenThread {
+                out_messages.push(Message::PostStream(PostStreamMessage::OpenThreadOnSite {
+                    site: site_str,
                     board_code: board_code.to_string(),
                     thread_no,
                     post_no: post_key,
                 }));
             } else if resp.middle_clicked() {
                 mark_middle_press_consumed(ui.ctx());
-                out_messages.push(Message::PostStream(PostStreamMessage::OpenThread {
+                out_messages.push(Message::PostStream(PostStreamMessage::OpenThreadOnSite {
+                    site: site_str,
                     board_code: board_code.to_string(),
                     thread_no,
                     post_no: post_key,

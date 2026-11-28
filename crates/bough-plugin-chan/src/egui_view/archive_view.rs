@@ -20,7 +20,7 @@ use egui::{
     Area, CornerRadius, Frame, Id, Margin, Order, PointerButton, Pos2, RichText, Stroke, Ui,
 };
 
-use crate::core::geometry::fast_archive_card_height_estimate;
+use crate::core::geometry::{archive_card_cache_key_for_site, fast_archive_card_height_estimate};
 use crate::core::{ArchiveMessage, ChanCore, Message, StreamViewport, TabSession};
 use crate::egui_view::media::{EguiPostMediaConfig, configure_egui_post_media, show_egui_post_media};
 use crate::egui_view::post_card::{push_comment_interaction_message, render_status_pill};
@@ -42,6 +42,7 @@ pub fn ui_archive_view(
     core: &ChanCore,
     tab_id: TabId,
     route: &ChanRoute,
+    site_filter: Option<&str>,
     board_filter: Option<&str>,
     snap: PluginSnapshot<'_, ChanRoute, TabSession, MediaStore>,
     ctx: &EguiViewContext<'_>,
@@ -59,16 +60,28 @@ pub fn ui_archive_view(
     tab_cache.sync_session_frame_checks(session, &tab_kind, &core.compiled_filters);
 
     let threads = session.archive_threads();
+    let all_sites = session.archive_sites();
     let all_boards = session.archive_boards();
     let full_media_only = session.archive_full_media_only();
+    let is_site_picker_open = session.archive_site_picker_open();
+    let site_picker_focused_idx = session.archive_site_picker_idx();
     let is_board_picker_open = session.archive_board_picker_open();
     let board_picker_focused_idx = session.archive_board_picker_idx();
     let is_scanning = session.is_scanning();
     let scan_status_message = session.scan_status_message();
 
-    let title_text = match board_filter {
+    let clean_site_filter = site_filter.map(str::trim).filter(|s| !s.is_empty());
+    let base_title = match board_filter {
         Some(b) => format!("/{}/ - Local Archive", b.trim_matches('/')),
         None => "💾 Local Archive".to_string(),
+    };
+    let title_text = match clean_site_filter {
+        Some(s) => format!("[{s}] {base_title}"),
+        None => base_title,
+    };
+    let selected_site_display = match clean_site_filter {
+        Some(s) => s.to_string(),
+        None => "All Sites".to_string(),
     };
     let selected_board_display = match board_filter {
         Some(b) => b.trim_start_matches('/').to_string(),
@@ -84,6 +97,7 @@ pub fn ui_archive_view(
             .count()
     });
 
+    let mut site_picker_btn_rect: Option<egui::Rect> = None;
     let mut picker_btn_rect: Option<egui::Rect> = None;
 
     // 1. Top Toolbar
@@ -99,6 +113,17 @@ pub fn ui_archive_view(
                     .color(p.text_primary),
             );
             ui_toolbar_pill(left_ui, &format!("{visible_count} Threads"), &p);
+
+            let site_picker_lbl = format!(
+                "{selected_site_display} {}",
+                if is_site_picker_open { "▲" } else { "▼" }
+            );
+            let s_resp =
+                ui_toolbar_toggle_button(left_ui, &site_picker_lbl, is_site_picker_open, &p);
+            site_picker_btn_rect = Some(s_resp.rect);
+            if s_resp.clicked() {
+                out_messages.push(Message::Archive(ArchiveMessage::ToggleSitePicker));
+            }
 
             let picker_lbl = format!(
                 "{selected_board_display} {}",
@@ -218,6 +243,7 @@ pub fn ui_archive_view(
 
                 let mut filter_hasher = std::collections::hash_map::DefaultHasher::new();
                 width_geom_key.hash(&mut filter_hasher);
+                clean_site_filter.hash(&mut filter_hasher);
                 board_filter.hash(&mut filter_hasher);
                 full_media_only.hash(&mut filter_hasher);
                 session.search_filter().hash(&mut filter_hasher);
@@ -240,10 +266,14 @@ pub fn ui_archive_view(
                 records.len().hash(&mut est_state_hasher);
                 let est_state_key = est_state_hasher.finish();
 
+                let record_item_key = |r: &ArchivedThreadRecord| -> u64 {
+                    archive_card_cache_key_for_site(r.effective_site(), &r.board, r.thread_no)
+                };
+
                 let focused_archive_key = filtered
                     .iter()
                     .find(|&&(orig_i, _)| orig_i == session.focused_idx())
-                    .map(|&(_, r)| r.thread_no);
+                    .map(|&(_, r)| record_item_key(r));
                 tab_cache
                     .archive_stream
                     .set_focused_item_key(focused_archive_key);
@@ -257,11 +287,11 @@ pub fn ui_archive_view(
 
                 let actual_vp = archive_stream.show_virtual_cards_estimated(
                     ui,
-                    ("chan_egui_archive_stream", tab_id, board_filter),
+                    ("chan_egui_archive_stream", tab_id, clean_site_filter, board_filter),
                     est_cfg_key,
                     est_state_key,
                     filtered.len(),
-                    |vis_i| filtered[vis_i].1.thread_no,
+                    |vis_i| record_item_key(filtered[vis_i].1),
                     |vis_i, _| fast_archive_card_height_estimate(filtered[vis_i].1, font_scale),
                     12.0,
                     12.0,
@@ -287,7 +317,7 @@ pub fn ui_archive_view(
                             out_messages,
                         );
                         (
-                            record.thread_no,
+                            record_item_key(record),
                             CardSlotRects {
                                 card_rect: resp.card_rect,
                                 body_rect: resp.body_rect,
@@ -322,7 +352,7 @@ pub fn ui_archive_view(
                                 None,
                                 actual_vp,
                                 filtered.len(),
-                                |vis_i| filtered[vis_i].1.thread_no,
+                                |vis_i| record_item_key(filtered[vis_i].1),
                             )
                             .and_then(|vis_i| filtered.get(vis_i).map(|&(orig_i, _)| orig_i))
                     };
@@ -340,7 +370,75 @@ pub fn ui_archive_view(
         }
     }
 
-    // 3. Floating Board Picker Dropdown
+    // 3. Floating Site & Board Picker Dropdowns
+    if is_site_picker_open {
+        let anchor_pos = site_picker_btn_rect.map_or_else(
+            || Pos2::new(vp_rect_avail.min.x + 120.0, vp_rect_avail.min.y + 4.0),
+            |r| Pos2::new(r.min.x, r.max.y + 4.0),
+        );
+        let mut site_options = Vec::with_capacity(all_sites.len() + 1);
+        site_options.push("All Sites".to_string());
+        for s in all_sites {
+            site_options.push(s.clone());
+        }
+
+        let area_resp = Area::new(Id::unique(("chan_egui_archive_site_picker", tab_id)))
+            .order(Order::Foreground)
+            .fixed_pos(anchor_pos)
+            .show(ui.ctx(), |ui| {
+                Frame::NONE
+                    .fill(p.bg_card)
+                    .stroke(Stroke::new(1.0, p.accent))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(4))
+                    .show(ui, |ui| {
+                        ui.set_min_width(160.0);
+                        ui.set_max_width(200.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for (idx, opt) in site_options.iter().enumerate() {
+                            let is_focused = idx == site_picker_focused_idx;
+                            let is_selected = opt == &selected_site_display;
+                            let prefix = if is_selected { "✓ " } else { "  " };
+                            let fg = if is_focused {
+                                p.accent
+                            } else if is_selected {
+                                p.text_primary
+                            } else {
+                                p.text_secondary
+                            };
+                            let bg = if is_focused { p.bg_card_alt } else { p.bg_card };
+                            let stroke = if is_focused {
+                                Stroke::new(1.0, p.accent)
+                            } else {
+                                Stroke::NONE
+                            };
+                            let btn = egui::Button::new(
+                                RichText::new(format!("{prefix}{opt}")).size(12.0).color(fg),
+                            )
+                            .fill(bg)
+                            .stroke(stroke)
+                            .corner_radius(CornerRadius::same(3));
+                            if ui.add_sized([176.0, 24.0], btn).clicked() {
+                                out_messages.push(Message::Archive(ArchiveMessage::SiteSelected(
+                                    opt.clone(),
+                                )));
+                            }
+                        }
+                    });
+            });
+
+        let clicked_outside = ui.ctx().input(|i| {
+            i.pointer.button_clicked(PointerButton::Primary)
+                && i.pointer.interact_pos().is_some_and(|pt| {
+                    !area_resp.response.rect.contains(pt)
+                        && !site_picker_btn_rect.is_some_and(|br| br.contains(pt))
+                })
+        });
+        if clicked_outside {
+            out_messages.push(Message::Archive(ArchiveMessage::CloseSitePicker));
+        }
+    }
+
     if is_board_picker_open {
         let anchor_pos = picker_btn_rect.map_or_else(
             || Pos2::new(vp_rect_avail.min.x + 120.0, vp_rect_avail.min.y + 4.0),
@@ -442,7 +540,14 @@ fn render_archive_record_card(
 
     let is_focused = orig_idx == session.focused_idx();
     let thread_no = record.thread_no;
+    let record_site = record.effective_site().to_string();
+    let default_site = core.settings.site_registry.default_site.as_str();
     let board_code = record.board.clone();
+    let board_pill_label = if record_site != default_site {
+        format!("{record_site}:/{board_code}/")
+    } else {
+        format!("/{board_code}/")
+    };
     let op_path = vec![thread_no];
     let expansion_mode = session.stream().root_media_expansion_mode(thread_no);
     let is_comment_expanded = session.stream().is_root_body_expanded(thread_no);
@@ -517,7 +622,7 @@ fn render_archive_record_card(
         CardWidthMode::Tight => {
             let mut header_items = vec![
                 HeaderItemSpec {
-                    label: Cow::Owned(format!("/{}/", record.board)),
+                    label: Cow::Borrowed(&board_pill_label),
                     font_size: s_meta,
                     horizontal_padding: 14.0,
                 },
@@ -632,12 +737,19 @@ fn render_archive_record_card(
     let msg_cell: RefCell<Vec<Message>> = RefCell::new(Vec::new());
     let resp = {
         let msg_ref = &msg_cell;
-        let board_hdr = board_code.clone();
+        let board_pill_hdr = board_pill_label;
+        let site_right = record_site.clone();
         let board_right = board_code.clone();
         let open_title_right = open_title.clone();
+        let card_key = archive_card_cache_key_for_site(&record_site, &board_code, thread_no);
+        let dom_id_key = if record_site.is_empty() || record_site == "4chan" {
+            thread_no
+        } else {
+            card_key
+        };
 
         let mut card = UniversalCard::new(vis_idx, &p)
-            .id(egui_archive_card_id(tab_id, thread_no))
+            .id(egui_archive_card_id(tab_id, dom_id_key))
             .padding(padding)
             .outer_width(explicit_outer_w)
             .font_scale(scale)
@@ -649,7 +761,7 @@ fn render_archive_record_card(
         card = card.header_left(move |ui| {
             let _ = universal_card_colored_pill(
                 ui,
-                &format!("/{board_hdr}/"),
+                &board_pill_hdr,
                 s_meta,
                 egui::vec2(5.0, 1.0),
                 4,
@@ -709,7 +821,8 @@ fn render_archive_record_card(
             if ui.add(del_btn).clicked() {
                 mark_card_pointer_consumed(ui.ctx());
                 if let Ok(mut g) = msg_ref.try_borrow_mut() {
-                    g.push(Message::Archive(ArchiveMessage::DeleteThread {
+                    g.push(Message::Archive(ArchiveMessage::DeleteThreadForSite {
+                        site: site_right.clone(),
                         board_code: board_right.clone(),
                         thread_no,
                     }));
@@ -729,7 +842,8 @@ fn render_archive_record_card(
             if o_resp.clicked() {
                 mark_card_pointer_consumed(ui.ctx());
                 if let Ok(mut g) = msg_ref.try_borrow_mut() {
-                    g.push(Message::Archive(ArchiveMessage::OpenThread {
+                    g.push(Message::Archive(ArchiveMessage::OpenThreadOnSite {
+                        site: site_right.clone(),
                         board_code: board_right.clone(),
                         thread_no,
                         title: open_title_right.clone(),
@@ -738,7 +852,8 @@ fn render_archive_record_card(
             } else if o_resp.middle_clicked() {
                 mark_middle_press_consumed(ui.ctx());
                 if let Ok(mut g) = msg_ref.try_borrow_mut() {
-                    g.push(Message::Archive(ArchiveMessage::OpenThreadBackground {
+                    g.push(Message::Archive(ArchiveMessage::OpenThreadBackgroundOnSite {
+                        site: site_right,
                         board_code: board_right,
                         thread_no,
                         title: open_title_right,
@@ -829,7 +944,8 @@ fn render_archive_record_card(
         out_messages.push(Message::Archive(ArchiveMessage::ThreadFocused(orig_idx)));
     }
     if resp.middle_clicked {
-        out_messages.push(Message::Archive(ArchiveMessage::OpenThreadBackground {
+        out_messages.push(Message::Archive(ArchiveMessage::OpenThreadBackgroundOnSite {
+            site: record_site,
             board_code,
             thread_no,
             title: open_title,

@@ -344,6 +344,7 @@ impl ChanIcedView {
                 StreamScrollerKind::Container => TabKind::Container,
                 StreamScrollerKind::Archive => TabKind::View(ChanRoute::Archive {
                     board_code: None,
+                    site: None,
                 }),
                 _ => TabKind::View(ChanRoute::Thread {
                     board_code: String::new(),
@@ -1831,6 +1832,7 @@ mod tests {
             },
             ChanRoute::Archive {
                 board_code: Some("g".to_string()),
+                site: None,
             },
         ] {
             let meta = bough_iced::PluginRouteMeta {

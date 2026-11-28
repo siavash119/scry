@@ -13,7 +13,7 @@ use iced::widget::{Row, Space, button, column, container, mouse_area, row, scrol
 use iced::{Alignment, Element, Length, Widget};
 
 pub use crate::core::ArchiveMessage;
-pub use crate::core::geometry::archive_card_cache_key;
+pub use crate::core::geometry::{archive_card_cache_key, archive_card_cache_key_for_site};
 use crate::gui::components::ViewContext;
 use crate::gui::components::post_card::{
     PostCard, PostMediaLayoutConfig, PostMediaRequest, build_thread_post_media_with_zoom,
@@ -25,9 +25,14 @@ use crate::model::db::{ArchivedThreadRecord, format_unix_timestamp};
 use crate::model::session::is_archive_record_visible_with_options;
 use crate::model::settings::PostCardWidthMode;
 
-fn archive_geometry_key(ctx: ViewContext<'_, '_>, selected_board: Option<&str>) -> u64 {
+fn archive_geometry_key(
+    ctx: ViewContext<'_, '_>,
+    selected_site: Option<&str>,
+    selected_board: Option<&str>,
+) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     "archive_view".hash(&mut hasher);
+    selected_site.hash(&mut hasher);
     selected_board.hash(&mut hasher);
     ctx.tab_state.archive_full_media_only().hash(&mut hasher);
     ctx.tab_state.revisions().layout_epoch.hash(&mut hasher);
@@ -178,8 +183,15 @@ impl ArchiveView {
         let meta_w = Self::measure_meta_footer_width(record, s_meta, exact_shaping);
 
         let mut header_items = Vec::with_capacity(9);
+        let rec_site = record.effective_site();
+        let default_site = ctx.repo.site().id.as_str();
+        let pill_label = if rec_site != default_site {
+            format!("{rec_site}:/{}/", record.board)
+        } else {
+            format!("/{}/", record.board)
+        };
         header_items.push(bough_iced::HeaderItemSpec {
-            label: Cow::Owned(format!("/{}/", record.board)),
+            label: Cow::Owned(pill_label),
             font_size: s_meta,
             horizontal_padding: 12.0,
         });
@@ -399,12 +411,23 @@ impl ArchiveView {
         board_filter: Option<&'a str>,
         ctx: ViewContext<'a, '_>,
     ) -> Element<'a, ChanIcedEvent> {
+        Self::view_filtered(None, board_filter, ctx)
+    }
+
+    pub fn view_filtered<'a>(
+        site_filter: Option<&'a str>,
+        board_filter: Option<&'a str>,
+        ctx: ViewContext<'a, '_>,
+    ) -> Element<'a, ChanIcedEvent> {
         let palette = ctx.palette;
         let p = *palette;
         let threads = ctx.tab_state.archive_threads();
+        let all_sites = ctx.tab_state.archive_sites();
         let all_boards = ctx.tab_state.archive_boards();
         let search_filter = ctx.tab_state.search_filter();
         let full_media_only = ctx.tab_state.archive_full_media_only();
+        let is_site_picker_open = ctx.tab_state.archive_site_picker_open();
+        let site_picker_focused_idx = ctx.tab_state.archive_site_picker_idx();
         let is_board_picker_open = ctx.tab_state.archive_board_picker_open();
         let board_picker_focused_idx = ctx.tab_state.archive_board_picker_idx();
         let is_scanning = ctx.tab_state.is_scanning();
@@ -412,11 +435,44 @@ impl ArchiveView {
         let focused_idx = ctx.tab_state.focused_idx();
 
         // 1. Build Toolbar
-        let title_text = if let Some(b) = board_filter {
+        let clean_site_filter = site_filter.map(str::trim).filter(|s| !s.is_empty());
+        let base_title = if let Some(b) = board_filter {
             format!("/{}/ - Local Archive", b)
         } else {
             "💾 Local Archive".to_string()
         };
+        let title_text = match clean_site_filter {
+            Some(s) => format!("[{s}] {base_title}"),
+            None => base_title,
+        };
+
+        let mut site_options = vec!["All Sites".to_string()];
+        for s in all_sites {
+            site_options.push(s.clone());
+        }
+        let selected_site_display = match clean_site_filter {
+            Some(s) => s.to_string(),
+            None => "All Sites".to_string(),
+        };
+        let site_btn = button(
+            row![
+                text(selected_site_display.clone())
+                    .size(12)
+                    .wrapping(iced::widget::text::Wrapping::None),
+                text(if is_site_picker_open { " ▲" } else { " ▼" })
+                    .size(10)
+                    .wrapping(iced::widget::text::Wrapping::None)
+                    .color(if is_site_picker_open {
+                        p.accent
+                    } else {
+                        p.text_secondary
+                    }),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .padding([4, 8])
+        .style(move |_theme, status| toolbar_toggle_button_style(&p, is_site_picker_open, status))
+        .on_press(archive_event(ArchiveMessage::ToggleSitePicker));
 
         let mut board_options = vec!["All Boards".to_string()];
         for b in all_boards {
@@ -501,6 +557,7 @@ impl ArchiveView {
         let mut toolbar = Toolbar::new(palette)
             .title(title_text)
             .push_pill(format!("{} Threads", visible_count))
+            .push_left(site_btn)
             .push_left(board_btn)
             .push_left(full_media_btn)
             .search_for_tab(ctx.tab_id, "Filter", search_filter, |q| {
@@ -517,7 +574,7 @@ impl ArchiveView {
 
         // 2. Thread List / Cards (virtualized + cached via Bough's VirtualStream & KeyedVirtualColumn)
         let vstream = ctx.tab_state.stream();
-        let geometry_key = archive_geometry_key(ctx, board_filter);
+        let geometry_key = archive_geometry_key(ctx, clean_site_filter, board_filter);
         if let Ok(mut guard) = ctx.view_cache.measured_layout_cache.write() {
             guard.ensure_key(geometry_key);
         }
@@ -590,7 +647,11 @@ impl ArchiveView {
                         },
                         |vis_i| {
                             let (_, record) = filtered[vis_i];
-                            archive_card_cache_key(&record.board, record.thread_no)
+                            archive_card_cache_key_for_site(
+                                record.effective_site(),
+                                &record.board,
+                                record.thread_no,
+                            )
                         },
                         |vis_i, exact| {
                             let (orig_idx, record) = filtered[vis_i];
@@ -624,6 +685,86 @@ impl ArchiveView {
         let page = PageLayout::view(toolbar_container, scroller.boxed(), palette);
 
         let mut layers: Vec<Element<'a, ChanIcedEvent>> = vec![page];
+
+        if is_site_picker_open {
+            let mut options_col = column![].spacing(2);
+            for (idx, opt) in site_options.iter().enumerate() {
+                let is_focused = idx == site_picker_focused_idx;
+                let is_selected = opt == &selected_site_display;
+                let opt_btn = button(
+                    row![
+                        text(if is_selected { "✓ " } else { "  " })
+                            .size(12)
+                            .color(p.accent),
+                        text(opt.clone()).size(12).color(if is_focused {
+                            p.accent
+                        } else if is_selected {
+                            p.text_primary
+                        } else {
+                            p.text_secondary
+                        }),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 10])
+                .width(Length::Fill)
+                .style(move |_theme, status| iced::widget::button::Style {
+                    background: if is_focused
+                        || matches!(status, iced::widget::button::Status::Hovered)
+                    {
+                        Some(p.bg_card_alt.into())
+                    } else {
+                        Some(p.bg_card.into())
+                    },
+                    border: iced::Border {
+                        color: p.accent,
+                        width: if is_focused { 1.0 } else { 0.0 },
+                        radius: 3.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .on_press(archive_event(ArchiveMessage::SiteSelected(opt.clone())));
+
+                options_col = options_col.push(opt_btn.boxed());
+            }
+
+            let dropdown_card = container(options_col)
+                .padding(4)
+                .width(Length::Fixed(170.0))
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_card.into()),
+                    border: iced::Border {
+                        color: p.accent,
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    shadow: iced::Shadow {
+                        color: iced::Color {
+                            a: 0.45,
+                            ..p.bg_base
+                        },
+                        offset: iced::Vector::new(0.0, 4.0),
+                        blur_radius: 10.0,
+                    },
+                    ..Default::default()
+                });
+
+            let backdrop = mouse_area(
+                container(Space::new().width(Length::Fill).height(Length::Fill))
+                    .style(|_theme| iced::widget::container::Style::default()),
+            )
+            .on_press(archive_event(ArchiveMessage::CloseSitePicker));
+
+            let floating_dropdown = container(column![
+                Space::new().height(Length::Fixed(44.0)),
+                row![Space::new().width(Length::Fixed(180.0)), dropdown_card,],
+            ])
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+            layers.push(backdrop.boxed());
+            layers.push(floating_dropdown.boxed());
+        }
 
         if is_board_picker_open {
             let mut options_col = column![].spacing(2);
@@ -724,8 +865,10 @@ impl ArchiveView {
         let is_focused = orig_idx == ctx.tab_state.focused_idx();
         let is_matched = ctx.highlight_matches.is_some_and(|m| m.contains(&orig_idx));
         let thread_no = record.thread_no;
+        let record_site = record.effective_site().to_string();
+        let default_site = ctx.repo.site().id.as_str();
         let board_code = record.board.clone();
-        let cache_key = archive_card_cache_key(&record.board, thread_no);
+        let cache_key = archive_card_cache_key_for_site(&record_site, &record.board, thread_no);
 
         let raw_title = record
             .subject
@@ -741,7 +884,11 @@ impl ArchiveView {
             .join(" ");
         let open_title = format!("/{}/ - {}", board_code, clean_title);
 
-        let board_badge_label = format!("/{}/", board_code);
+        let board_badge_label = if record_site != default_site {
+            format!("{record_site}:/{board_code}/")
+        } else {
+            format!("/{board_code}/")
+        };
         let board_badge = container(
             text(board_badge_label)
                 .size(s_meta)
@@ -779,18 +926,21 @@ impl ArchiveView {
                     ..Default::default()
                 }
             })
-            .on_press(archive_event(ArchiveMessage::OpenThread {
+            .on_press(archive_event(ArchiveMessage::OpenThreadOnSite {
+                site: record_site.clone(),
                 board_code: board_code.clone(),
                 thread_no,
                 title: open_title.clone(),
             })),
         )
-        .on_middle_press(archive_event(ArchiveMessage::OpenThreadBackground {
+        .on_middle_press(archive_event(ArchiveMessage::OpenThreadBackgroundOnSite {
+            site: record_site.clone(),
             board_code: board_code.clone(),
             thread_no,
             title: open_title.clone(),
         }));
 
+        let site_del = record_site.clone();
         let b_code_del = board_code.clone();
         let delete_btn = button(
             text("🗑 Delete")
@@ -808,7 +958,8 @@ impl ArchiveView {
             },
             ..Default::default()
         })
-        .on_press(archive_event(ArchiveMessage::DeleteThread {
+        .on_press(archive_event(ArchiveMessage::DeleteThreadForSite {
+            site: site_del,
             board_code: b_code_del,
             thread_no,
         }));
@@ -949,7 +1100,8 @@ impl ArchiveView {
             .comment(comment_element)
             .body_footer(meta_row)
             .on_press(archive_event(ArchiveMessage::ThreadFocused(orig_idx)))
-            .on_middle_press(archive_event(ArchiveMessage::OpenThreadBackground {
+            .on_middle_press(archive_event(ArchiveMessage::OpenThreadBackgroundOnSite {
+                site: record_site,
                 board_code,
                 thread_no,
                 title: open_title,

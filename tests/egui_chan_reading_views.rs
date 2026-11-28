@@ -9306,6 +9306,269 @@ fn test_egui_catalog_1500_threads_row_virtualizes_o_visible_rows_and_jumps_clean
     );
 }
 
+#[test]
+fn test_egui_multi_attachment_cards_keybinds_gallery_archive_filters_and_8chan_markup() {
+    use bough_core::MediaExpansionMode;
+    use bough_egui::theme::DARK_PALETTE;
+    use rschan::core::ArchiveMessage;
+    use rschan::egui_view::rich_comment::{
+        build_comment_layout_job, egui_code_text_color, egui_pinktext_color,
+    };
+    use rschan::model::api::endpoint::SiteId;
+    use rschan::model::api::post::{PostAttachment, QuoteTarget, clean_html_comment};
+    use rschan::model::archive_store::ArchiveStore;
+    use rschan::model::command::AppCommand;
+    use rschan::model::session::{TabSession, ThreadViewMode};
+
+    // 1. Verify `build_comment_layout_job` styles all 8chan.moe rich comment constructs with exact spans
+    let raw_8chan_html = concat!(
+        "<span class=\"pinkText\">&lt;implying implications</span>\n",
+        "<span class=\"greenText\">&gt;greentext line</span>\n",
+        "Check <span class=\"redText\">critical</span> and <span class=\"spoiler\">spoilered</span> or **stars**\n",
+        "<span class=\"inlineCode\"><code>fn calc() -&gt; u32</code></span> <span class=\"diceRoll\" title=\"2, 4\">2d6+1 = 7</span> /roll{1d20} <a class=\"quoteLink\" href=\"/tech/res/500100.html#500100\">&gt;&gt;500100</a>"
+    );
+    let clean = clean_html_comment(raw_8chan_html);
+    let (job, interactive_spans) =
+        build_comment_layout_job(&clean, 680.0, 13.0, DARK_PALETTE.text_primary, &DARK_PALETTE);
+
+    let section_for = |needle: &str| {
+        job.sections
+            .iter()
+            .find(|sec| {
+                job.text
+                    .get(sec.byte_range.start.0..sec.byte_range.end.0)
+                    .is_some_and(|s| s.contains(needle))
+            })
+            .unwrap_or_else(|| panic!("Missing LayoutJob section containing '{needle}' in '{}'", job.text))
+    };
+
+    assert_eq!(
+        section_for("<implying implications").format.color,
+        egui_pinktext_color(&DARK_PALETTE)
+    );
+    assert_eq!(
+        section_for(">greentext line").format.color,
+        DARK_PALETTE.accent_green
+    );
+    assert_eq!(
+        section_for("==critical==").format.color,
+        DARK_PALETTE.danger
+    );
+    let spoiler_sec = section_for("[spoiler]spoilered[/spoiler]");
+    assert_eq!(spoiler_sec.format.color, DARK_PALETTE.text_muted);
+    assert_eq!(spoiler_sec.format.background, DARK_PALETTE.bg_input);
+    let star_sec = section_for("**stars**");
+    assert_eq!(star_sec.format.color, DARK_PALETTE.text_muted);
+    let code_sec = section_for("fn calc() -> u32");
+    assert_eq!(code_sec.format.font_id.family, egui::FontFamily::Monospace);
+    assert_eq!(code_sec.format.color, egui_code_text_color(&DARK_PALETTE));
+    assert_eq!(code_sec.format.background, DARK_PALETTE.bg_input);
+    assert_eq!(
+        section_for("2d6+1 = 7 (2, 4)").format.color,
+        DARK_PALETTE.accent_orange
+    );
+    assert_eq!(
+        section_for("/roll{1d20}").format.color,
+        DARK_PALETTE.accent_orange
+    );
+    assert!(
+        interactive_spans
+            .iter()
+            .any(|(_, t)| *t == QuoteTarget::Local(500_100)),
+        "Quote hit-testing span for >>500100 must remain intact alongside 8chan.moe rich spans"
+    );
+
+    // 2. Render a 3-attachment post in headless `ChanEguiView` and exercise attachment keybinds + Gallery tiles
+    let (sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_multi_att_gallery_archive_and_markup");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let site_id = SiteId::eight_chan_moe();
+    let sha_0: String = std::iter::repeat_n('1', 64).collect();
+    let sha_1: String = std::iter::repeat_n('2', 64).collect();
+    let sha_2: String = std::iter::repeat_n('3', 64).collect();
+    let mk_att = |idx: usize, sha: &str, name: &str, w: u32, h: u32| {
+        PostAttachment::from_lynxchan_sha256(
+            &site_id,
+            "tech",
+            500_100,
+            1_725_100_000,
+            idx,
+            sha,
+            name,
+            ".png",
+            Some("image/png".to_string()),
+            24_576,
+            Some(w),
+            Some(h),
+            Some(200),
+            Some(120),
+            false,
+            format!("/.media/{sha}.png"),
+            format!("/.media/t_{sha}"),
+        )
+    };
+    let mut multi_post = Post {
+        no: 500_100,
+        resto: 0,
+        time: 1_725_100_000,
+        name: "Anonymous".to_string(),
+        sub: Some("Egui 8chan Multi-File".to_string()),
+        com: Some(raw_8chan_html.to_string()),
+        attachments: vec![
+            mk_att(0, &sha_0, "first_spec", 1920, 1080),
+            mk_att(1, &sha_1, "second_arch", 1600, 1200),
+            mk_att(2, &sha_2, "third_bench", 1280, 720),
+        ],
+        site_id: Some(site_id.clone()),
+        origin_board: Some("tech".to_string()),
+        ..Default::default()
+    };
+    multi_post.sync_legacy_fields_from_primary_attachment();
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "https://8chan.moe/tech/res/500100.html");
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(vec![multi_post])));
+    let out_all = shell.run_headless_frame(&ctx, raw());
+    assert!(contains_rendered_substr(&out_all, "📁 [1/3] first_spec.png"));
+    assert!(contains_rendered_substr(&out_all, "📁 [2/3] second_arch.png"));
+    assert!(contains_rendered_substr(&out_all, "📁 [3/3] third_bench.png"));
+    assert!(contains_rendered_substr(&out_all, "<implying implications"));
+    assert!(contains_rendered_substr(&out_all, "2d6+1 = 7 (2, 4)"));
+
+    // Cycle active attachment with `NavigateNextAttachment` (`}`), expand (`e`), zoom (`z`), and `Alt+e`
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::NavigateNextAttachment),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::ToggleInlineExpand),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::ToggleMediaZoom),
+    );
+    let _ = shell.run_headless_frame(&ctx, raw());
+    {
+        let sess = shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .unwrap();
+        assert_eq!(sess.active_attachment_at_path(&[500_100], 3), 1);
+        assert_eq!(
+            sess.attachment_expansion_mode_at_path(&[500_100], 0),
+            MediaExpansionMode::Thumbnail
+        );
+        assert_eq!(
+            sess.attachment_expansion_mode_at_path(&[500_100], 1),
+            MediaExpansionMode::FullResolution
+        );
+    }
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::TogglePostAttachmentsExpand),
+    );
+    let _ = shell.run_headless_frame(&ctx, raw());
+    {
+        let sess = shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .unwrap();
+        for idx in 0..3 {
+            assert!(
+                sess.attachment_expansion_mode_at_path(&[500_100], idx)
+                    .is_expanded(),
+                "Alt+e must expand attachment {idx} in ChanEguiView"
+            );
+        }
+    }
+
+    // Switch to Gallery mode -> verify 3 distinct tiles (`#500100 [1/3]`, `[2/3]`, `[3/3]`)
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(rschan::core::PostStreamMessage::ViewModeChanged(
+            ThreadViewMode::Gallery,
+        )),
+    );
+    let _ = shell.run_headless_frame(&ctx, raw());
+    let out_gal = shell.run_headless_frame(&ctx, raw());
+    assert!(contains_rendered_substr(&out_gal, "#500100 [1/3]"));
+    assert!(contains_rendered_substr(&out_gal, "#500100 [2/3]"));
+    assert!(contains_rendered_substr(&out_gal, "#500100 [3/3]"));
+    for att_idx in 0..3 {
+        let tk = TabSession::gallery_tile_item_key(500_100, att_idx);
+        assert!(
+            bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_gallery_card_id(tab_id, tk))
+                .is_some(),
+            "ChanEguiView Gallery must mount tile {att_idx} for multi-attachment post #500100"
+        );
+    }
+
+    // 3. Verify Local Archive Explorer Site + Board filters in `ChanEguiView`
+    let storage_dir = sandbox.join("multi_site_arch");
+    let s_4c = ArchiveStore::with_site(&storage_dir, SiteId::four_chan());
+    let s_moe = ArchiveStore::with_site(&storage_dir, SiteId::eight_chan_moe());
+    s_4c.save_thread(
+        "g",
+        601,
+        &Thread::new(vec![Post {
+            no: 601,
+            time: 1_725_200_010,
+            sub: Some("4chan Archived Thread".to_string()),
+            com: Some("4chan body".to_string()),
+            ..Default::default()
+        }]),
+    )
+    .unwrap();
+    s_moe
+        .save_thread(
+            "tech",
+            702,
+            &Thread::new(vec![Post {
+                no: 702,
+                time: 1_725_200_020,
+                sub: Some("8chan Archived Thread".to_string()),
+                com: Some("8chan body".to_string()),
+                ..Default::default()
+            }]),
+        )
+        .unwrap();
+
+    for msg in [
+        SettingsMessage::StorageInputChanged(storage_dir.to_string_lossy().to_string()),
+        SettingsMessage::SaveStorageDirectory,
+    ] {
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+    }
+
+    let _arch_tab = open_url_and_settle(&mut shell, &ctx, screen, "archive");
+    let out_arch_all = shell.run_headless_frame(&ctx, raw());
+    assert!(contains_rendered_substr(&out_arch_all, "All Sites ▼"));
+    assert!(contains_rendered_substr(&out_arch_all, "4chan Archived Thread"));
+    assert!(contains_rendered_substr(&out_arch_all, "8chan Archived Thread"));
+
+    // Filter to `8chan.moe` via `ArchiveMessage::SiteSelected`
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Archive(ArchiveMessage::SiteSelected("8chan.moe".to_string())),
+    );
+    for _ in 0..30 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    let out_arch_moe = shell.run_headless_frame(&ctx, raw());
+    assert!(contains_rendered_substr(&out_arch_moe, "8chan.moe ▼"));
+    assert!(contains_rendered_substr(&out_arch_moe, "8chan Archived Thread"));
+    assert!(!contains_rendered_substr(&out_arch_moe, "4chan Archived Thread"));
+}
+
+
 
 
 

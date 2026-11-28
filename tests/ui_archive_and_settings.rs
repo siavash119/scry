@@ -1816,7 +1816,10 @@ fn test_archive_view_rendering_and_filtering() {
     let tab_id = app.add_tab(
         None,
         "Local Archive".to_string(),
-        TabKind::View(ChanRoute::Archive { board_code: None }),
+        TabKind::View(ChanRoute::Archive {
+            board_code: None,
+            site: None,
+        }),
     );
     let _ = app.select_tab(tab_id);
 
@@ -1920,7 +1923,10 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
     let tab_id = app.add_tab(
         None,
         "Local Archive".to_string(),
-        TabKind::View(ChanRoute::Archive { board_code: None }),
+        TabKind::View(ChanRoute::Archive {
+            board_code: None,
+            site: None,
+        }),
     );
     let _ = app.select_tab(tab_id);
 
@@ -2068,7 +2074,10 @@ fn test_archive_view_delete_thread_and_files() {
     let tab_id = app.add_tab(
         None,
         "Local Archive".to_string(),
-        TabKind::View(ChanRoute::Archive { board_code: None }),
+        TabKind::View(ChanRoute::Archive {
+            board_code: None,
+            site: None,
+        }),
     );
     let _ = app.select_tab(tab_id);
     app.tab_mut(tab_id).set_archive_threads(Some(vec![record]));
@@ -2101,7 +2110,10 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     let _ = app.sidebar(SidebarMessage::UrlSubmitted);
     assert!(matches!(
         app.active_chan_route(),
-        Some(ChanRoute::Archive { board_code: None })
+        Some(ChanRoute::Archive {
+            board_code: None,
+            ..
+        })
     ));
 
     // 2. URL bar shorthand "/g/archive"
@@ -2109,7 +2121,10 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     let _ = app.sidebar(SidebarMessage::UrlSubmitted);
     assert!(matches!(
         app.active_chan_route(),
-        Some(ChanRoute::Archive { board_code: Some(ref b) }) if b == "g"
+        Some(ChanRoute::Archive {
+            board_code: Some(ref b),
+            ..
+        }) if b == "g"
     ));
 
     // 3. Navbar OpenArchive message
@@ -2118,7 +2133,10 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     });
     assert!(matches!(
         app.active_chan_route(),
-        Some(ChanRoute::Archive { board_code: Some(ref b) }) if b == "pol"
+        Some(ChanRoute::Archive {
+            board_code: Some(ref b),
+            ..
+        }) if b == "pol"
     ));
 
     // 4. BoardView OpenArchive
@@ -2126,7 +2144,10 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     let v_arch_1 = app.active_tab_id().unwrap();
     assert!(matches!(
         app.active_chan_route(),
-        Some(ChanRoute::Archive { board_code: Some(ref b) }) if b == "v"
+        Some(ChanRoute::Archive {
+            board_code: Some(ref b),
+            ..
+        }) if b == "v"
     ));
 
     // 5. Duplicate archive view tabs are allowed via OpenArchive and URL bar
@@ -2137,7 +2158,10 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     assert_ne!(active5, v_arch_1);
     assert!(matches!(
         app.active_chan_route(),
-        Some(ChanRoute::Archive { board_code: Some(ref b) }) if b == "v"
+        Some(ChanRoute::Archive {
+            board_code: Some(ref b),
+            ..
+        }) if b == "v"
     ));
 
     let _ = app.sidebar(SidebarMessage::UrlInputChanged("/g/archive".to_string()));
@@ -2370,7 +2394,10 @@ fn test_background_thread_open_and_blink_in_archive_view() {
     let archive_tab_id = app.add_tab(
         None,
         "Local Archive Explorer".to_string(),
-        TabKind::View(ChanRoute::Archive { board_code: None }),
+        TabKind::View(ChanRoute::Archive {
+            board_code: None,
+            site: None,
+        }),
     );
     let _ = app.select_tab(archive_tab_id);
 
@@ -2545,7 +2572,7 @@ fn test_archive_view_configurable_keybinds() {
     // 1. OpenArchive command opens the local archive tab
     let _ = app.cmd(AppCommand::OpenArchive);
     let archive_id = app.active_tab_id().expect("Must switch to archive tab");
-    if let Some(ChanRoute::Archive { board_code }) = app.active_chan_route() {
+    if let Some(ChanRoute::Archive { board_code, .. }) = app.active_chan_route() {
         assert_eq!(
             board_code.as_deref(),
             Some("g"),
@@ -2602,7 +2629,7 @@ fn test_archive_view_configurable_keybinds() {
         !app.tab(archive_id).archive_board_picker_open(),
         "Selecting board must close dropdown"
     );
-    if let Some(ChanRoute::Archive { board_code }) = app.active_chan_route() {
+    if let Some(ChanRoute::Archive { board_code, .. }) = app.active_chan_route() {
         assert_eq!(board_code.as_deref(), Some("v"), "Must select /v/");
     } else {
         panic!("Active tab must remain Archive");
