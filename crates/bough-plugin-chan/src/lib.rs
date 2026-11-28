@@ -407,7 +407,7 @@ mod architecture_tests {
 
         let bough_toml = std::fs::read_to_string(ws_root.join("crates/bough/Cargo.toml"))
             .expect("read bough Cargo.toml");
-        assert!(bough_toml.contains("default = [\"iced\", \"chan\", \"notes\"]"));
+        assert!(bough_toml.contains("default = [\"iced\", \"chan\", \"notes\", \"x\"]"));
 
         let rschan_toml =
             std::fs::read_to_string(ws_root.join("Cargo.toml")).expect("read root Cargo.toml");

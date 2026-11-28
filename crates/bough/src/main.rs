@@ -10,6 +10,10 @@ fn build_iced_router() -> bough_iced::ViewRouter {
     {
         router.register_plugin(bough_plugin_notes::NotesPlugin::new());
     }
+    #[cfg(feature = "x")]
+    {
+        router.register_plugin(bough_plugin_x::XPlugin::new());
+    }
     router
 }
 
@@ -25,6 +29,10 @@ fn build_egui_router() -> bough_egui::ViewRouter {
     {
         router.register_plugin(bough_plugin_notes::NotesPlugin::new());
     }
+    #[cfg(feature = "x")]
+    {
+        router.register_plugin(bough_plugin_x::XPlugin::new());
+    }
     router
 }
 
@@ -39,6 +47,10 @@ fn build_headless_router() -> bough_runtime::RuntimeRouter {
     #[cfg(feature = "notes")]
     {
         router.register_plugin(bough_plugin_notes::NotesPlugin::new());
+    }
+    #[cfg(feature = "x")]
+    {
+        router.register_plugin(bough_plugin_x::XPlugin::new());
     }
     router
 }
