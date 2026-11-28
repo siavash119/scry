@@ -14,19 +14,24 @@ use bough_iced::{
     universal_card_pill,
 };
 use bough_runtime::{PluginUpdateContext, ScrollIntent};
-use iced::widget::{Id, Space, button, column, container, image, row, text, text_editor, text_input};
+use iced::widget::{
+    Id, Space, button, column, container, image, rich_text, row, span, text, text_editor,
+    text_input,
+};
 use iced::{Alignment, Element, Length, Padding, Task, Widget};
 
 use crate::core::card_spec::{
     build_stream_item_card_spec, build_stream_item_card_spec_with_index, card_padding_for_depth,
     format_compact_count, format_poll_option_line, to_core_tile_kind,
+    unloaded_reply_count_for_post,
 };
 use crate::core::nested_replies::{
-    ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index, project_x_nested_replies,
+    ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index_filtered, project_x_nested_replies,
 };
 use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabState};
 use crate::model::post::{
-    ConversationDisplayMode, XNestedPath, XPoll, XPost, XStreamItem, XSubKey,
+    ConversationDisplayMode, XNestedPath, XPoll, XPost, XStreamItem, XSubKey, XTextToken,
+    tokenize_x_text_spans,
 };
 use crate::model::route::{
     ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,
@@ -90,6 +95,10 @@ impl XIcedView {
 
     pub fn has_live_tab(&self, tab_id: TabId) -> bool {
         self.controllers.contains_key(&tab_id)
+    }
+
+    pub fn controller(&self, tab_id: TabId) -> Option<&VirtualStreamController<XSubKey>> {
+        self.controllers.get(&tab_id)
     }
 
     fn ensure_controller_mut(&mut self, tab_id: TabId) -> &mut VirtualStreamController<XSubKey> {
@@ -191,7 +200,8 @@ impl XIcedView {
         let media_cache = snap.media;
         let is_priv = ctx.is_private;
         let (by_id_rc, backlinks_rc) = {
-            let (b, bl) = build_tab_reply_index(tab);
+            let (b, bl) =
+                build_tab_reply_index_filtered(tab, core.settings.hide_posts_before_op);
             (std::rc::Rc::new(b), std::rc::Rc::new(bl))
         };
         let by_id_for_specs = std::rc::Rc::clone(&by_id_rc);
@@ -468,12 +478,11 @@ impl XIcedView {
                                     &p,
                                 ));
                             } else {
-                                card = card.push_sub_header(
-                                    text(format!("↩ Replying to @{r_handle}"))
-                                        .size((11.5 * scale).round())
-                                        .color(p.text_muted)
-                                        .boxed(),
-                                );
+                                card = card.push_sub_header(render_iced_static_reply_to(
+                                    r_handle,
+                                    (11.5 * scale).round(),
+                                    &p,
+                                ));
                             }
                         }
 
@@ -482,11 +491,8 @@ impl XIcedView {
                             .get(&post.status_id)
                             .map(Vec::as_slice)
                             .unwrap_or(&[]);
-                        let unloaded_replies = if backlinks.is_empty() && tab.thread.is_none() {
-                            post.reply_count
-                        } else {
-                            0
-                        };
+                        let (unloaded_replies, _) =
+                            unloaded_reply_count_for_post(post, backlinks, tab);
                         if let Some(pills_el) = render_iced_reply_pills_row(
                             tab_id,
                             root_path,
@@ -647,6 +653,7 @@ impl XIcedView {
         tab.auto_refresh.hash(&mut h);
         tab.expanded_filter_stubs.len().hash(&mut h);
         core.settings.blur_sensitive_media.hash(&mut h);
+        core.settings.hide_posts_before_op.hash(&mut h);
         core.settings.filter_rules.hash(&mut h);
         tab.stream.expansion_state_hash().hash(&mut h);
         tab.media_thumbs.len().hash(&mut h);
@@ -658,12 +665,14 @@ impl XIcedView {
         tab.nested_expansions.hash(&mut h);
         tab.inline_resolved_posts.len().hash(&mut h);
         tab.loading_inline_threads.len().hash(&mut h);
+        tab.downloading_player_posts.len().hash(&mut h);
         if let Some(ref th) = tab.thread {
             th.ancestors.len().hash(&mut h);
             th.focal_post.as_ref().map(|p| p.deleted).hash(&mut h);
             th.replies.len().hash(&mut h);
             th.replies.iter().filter(|(p, _)| p.deleted).count().hash(&mut h);
             th.reply_cursors.len().hash(&mut h);
+            th.bottom_cursor.hash(&mut h);
             if let Some(ref fp) = th.focal_post {
                 (fp.liked, fp.reposted, fp.bookmarked).hash(&mut h);
             }
@@ -683,6 +692,65 @@ impl IntoRegisteredPlugin for XCore {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum XRichBodyLink {
+    Mention(String),
+    Url(String),
+}
+
+/// Builds syntax-highlighted [`iced::widget::text::Span`] fragments for an X post body, coloring
+/// `@handle` mentions and inline `http(s)://` URLs in `palette.accent` (matching Chan `>>quote`
+/// links) while keeping surrounding prose in `palette.text_primary`.
+pub fn build_x_highlighted_spans<'a>(
+    raw_text: &str,
+    p: &AppPalette,
+    interactive_links: bool,
+) -> Vec<iced::widget::text::Span<'a, XRichBodyLink>> {
+    let mut spans = Vec::new();
+    for tok in tokenize_x_text_spans(raw_text) {
+        match tok {
+            XTextToken::Text(t) => {
+                if !t.is_empty() {
+                    spans.push(span(t.to_string()).color(p.text_primary));
+                }
+            }
+            XTextToken::Mention { text: mt, handle } => {
+                let mut sp = span(mt.to_string()).color(p.accent);
+                if interactive_links {
+                    sp = sp.link(XRichBodyLink::Mention(handle.to_string()));
+                }
+                spans.push(sp);
+            }
+            XTextToken::Url { text: ut, url } => {
+                let mut sp = span(ut.to_string()).color(p.accent).underline(true);
+                if interactive_links {
+                    sp = sp.link(XRichBodyLink::Url(url.to_string()));
+                }
+                spans.push(sp);
+            }
+        }
+    }
+    if spans.is_empty() && !raw_text.is_empty() {
+        spans.push(span(raw_text.to_string()).color(p.text_primary));
+    }
+    spans
+}
+
+fn render_iced_static_reply_to<'a>(
+    reply_handle: &str,
+    font_sz: f32,
+    p: &AppPalette,
+) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
+    rich_text([
+        span("↩ Replying to ").color(p.text_muted),
+        span(format!("@{reply_handle}")).color(p.accent),
+    ])
+    .on_link_click(iced::never)
+    .size(font_sz)
+    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+    .boxed()
+}
+
 fn render_clickable_body<'a>(
     tab_id: TabId,
     raw_text: &str,
@@ -691,9 +759,20 @@ fn render_clickable_body<'a>(
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
     let font_sz = (13.5 * scale).round();
     let urls = scan_url_spans(raw_text);
-    let body_el = text(raw_text.to_string())
+    let spans = build_x_highlighted_spans(raw_text, p, true);
+    let body_el = rich_text(spans)
+        .on_link_click(move |lnk| match lnk {
+            XRichBodyLink::Mention(handle) => {
+                ViewEvent::Core(XMessage::ActivateMention { tab_id, handle })
+            }
+            XRichBodyLink::Url(url) => {
+                ViewEvent::Core(XMessage::OpenOutboundUrl { tab_id, url })
+            }
+        })
         .size(font_sz)
         .color(p.text_primary)
+        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+        .selectable(true)
         .boxed();
     if urls.is_empty() {
         return body_el;
@@ -824,9 +903,9 @@ fn render_iced_reply_to_chip<'a>(
                     .into(),
                 ),
                 text_color: if is_open || hov {
-                    p_copy.accent
+                    p_copy.accent_hover
                 } else {
-                    p_copy.text_secondary
+                    p_copy.accent
                 },
                 border: iced::Border {
                     color: if is_open || hov {
@@ -894,15 +973,17 @@ fn render_iced_reply_pills_row<'a>(
                     ..Default::default()
                 }
             })
-            .on_press(ViewEvent::Core(XMessage::ExpandAllRepliesInline {
+            .on_press(ViewEvent::Core(XMessage::LoadMoreForPost {
                 tab_id,
-                parent_path,
+                status_id: parent_path.leaf_id(),
+                parent_path: Some(parent_path),
             }))
             .boxed();
         return Some(chip);
     }
 
-    let mut pills: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = Vec::with_capacity(backlinks.len() + 1);
+    let mut pills: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> =
+        Vec::with_capacity(backlinks.len() + 2);
     pills.push(
         text("Replies:")
             .size((11.0 * scale).round())
@@ -956,6 +1037,53 @@ fn render_iced_reply_pills_row<'a>(
                 tab_id,
                 parent_path,
                 target_status_id: target_sid,
+            }))
+            .boxed(),
+        );
+    }
+    if unloaded_replies > 0 {
+        let leaf_sid = parent_path.leaf_id();
+        let is_fetching = tab.loading_inline_threads.contains(&leaf_sid);
+        let more_lbl = if is_fetching {
+            "⏳ Loading…".to_string()
+        } else {
+            format!("⬇ +{} more", format_compact_count(unloaded_replies))
+        };
+        pills.push(
+            button(
+                text(more_lbl)
+                    .size((11.0 * scale).round())
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .padding([2, 6])
+            .style(move |_theme, status| {
+                let hov = matches!(status, iced::widget::button::Status::Hovered);
+                iced::widget::button::Style {
+                    background: Some(
+                        if hov {
+                            p_copy.bg_card_hover
+                        } else {
+                            p_copy.bg_input
+                        }
+                        .into(),
+                    ),
+                    text_color: p_copy.accent,
+                    border: iced::Border {
+                        color: if hov {
+                            p_copy.accent
+                        } else {
+                            p_copy.border_subtle
+                        },
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(ViewEvent::Core(XMessage::LoadMoreForPost {
+                tab_id,
+                status_id: leaf_sid,
+                parent_path: Some(parent_path),
             }))
             .boxed(),
         );
@@ -1121,20 +1249,15 @@ fn render_iced_nested_nodes<'a>(
                     p,
                 ));
             } else {
-                card = card.push_sub_header(
-                    text(format!("↩ Replying to @{r_handle}"))
-                        .size((11.0 * scale).round())
-                        .color(p.text_muted)
-                        .boxed(),
-                );
+                card = card.push_sub_header(render_iced_static_reply_to(
+                    r_handle,
+                    (11.0 * scale).round(),
+                    p,
+                ));
             }
         }
 
-        let unloaded_replies = if node.backlinks.is_empty() {
-            post.reply_count
-        } else {
-            0
-        };
+        let (unloaded_replies, _) = unloaded_reply_count_for_post(post, &node.backlinks, tab);
         if let Some(pills_el) = render_iced_reply_pills_row(
             tab_id,
             node.path,
@@ -1282,9 +1405,11 @@ fn render_quoted_post_element<'a>(
         .align_y(Alignment::Center)
         .wrap()
         .boxed(),
-        text(qp.text.clone())
+        rich_text(build_x_highlighted_spans(&qp.text, p, false))
+            .on_link_click(|_| ViewEvent::Core(XMessage::Noop))
             .size((12.5 * scale).round())
             .color(p.text_primary)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
             .boxed(),
     ]
     .spacing(4)
@@ -1628,7 +1753,7 @@ impl PluginView<XCore> for XIcedView {
                 }
                 toolbar = toolbar
                     .push_toggle_button(
-                        "🌳 Threaded",
+                        "🌳 Nested",
                         mode == ConversationDisplayMode::ThreadedTree,
                         ViewEvent::Core(XMessage::ToggleConversationMode(tab_id)),
                     )
@@ -1636,6 +1761,13 @@ impl PluginView<XCore> for XIcedView {
                         "🕒 Flat",
                         mode == ConversationDisplayMode::FlatChronological,
                         ViewEvent::Core(XMessage::ToggleConversationMode(tab_id)),
+                    )
+                    .push_toggle_button(
+                        "🚫 Pre-OP",
+                        core.settings.hide_posts_before_op,
+                        ViewEvent::Core(XMessage::ToggleHidePostsBeforeOp(
+                            !core.settings.hide_posts_before_op,
+                        )),
                     );
             }
             XRoute::HomeTimeline { mode: hmode } => {
@@ -1749,6 +1881,15 @@ impl PluginView<XCore> for XIcedView {
                     tab_opt.is_some_and(|t| t.media_only),
                     ViewEvent::Core(XMessage::ToggleMediaOnly(tab_id)),
                 );
+        }
+        if tab_opt.is_some_and(XTabState::has_more_focal_posts) {
+            let loading_more = tab_opt
+                .is_some_and(|t| t.loading_more || !t.expanding_cursors.is_empty());
+            toolbar = toolbar.push_toggle_button(
+                if loading_more { "⏳ More…" } else { "⬇ More" },
+                loading_more,
+                ViewEvent::Core(XMessage::LoadMoreFocal(tab_id)),
+            );
         }
         toolbar = toolbar
             .push_toggle_button(
@@ -1919,7 +2060,12 @@ impl PluginView<XCore> for XIcedView {
                         ),
                     )
                 });
-                let resolve_card = |idx: usize, _sub: Option<&XSubKey>| {
+                let resolve_card = |idx: usize, sub: Option<&XSubKey>| {
+                    if let Some(XSubKey::NestedPost { path, .. }) = sub
+                        && path.len >= 2
+                    {
+                        return x_nested_card_id(tab_id, path.as_slice());
+                    }
                     let k = item_keys.get(idx).copied().unwrap_or(0);
                     x_card_id(tab_id, k)
                 };
@@ -1972,59 +2118,146 @@ impl PluginView<XCore> for XIcedView {
 
     fn on_core_outcome(
         &mut self,
-        _core: &XCore,
+        core: &XCore,
         _ctx: PluginUpdateContext,
         state: PluginStateRef<'_, XRoute, XTabState>,
         scroll_intents: &[ScrollIntent],
     ) -> Task<ViewEvent<XMessage, Self::ViewMessage>> {
-        for intent in scroll_intents {
-            if let Some(tab) = state.tab(intent.tab_id) {
-                let ctrl = self.ensure_controller_mut(intent.tab_id);
-                ctrl.stream.focused_idx = tab.stream.focused_idx;
-                ctrl.stream.sub_focus = tab.stream.sub_focus;
-                ctrl.stream.expanded_media = tab.stream.expanded_media.clone();
-                ctrl.stream.zoomed_media = tab.stream.zoomed_media.clone();
-                ctrl.stream.revealed_sensitive_media =
-                    tab.stream.revealed_sensitive_media.clone();
-                if let bough_runtime::ScrollOp::ScrollToY(y) = intent.op {
-                    ctrl.stream.scroll_y = y.max(0.0);
-                    ctrl.stream.pending_scroll_realign = None;
-                }
-                ctrl.stream.suppress_next_scroll_focus_clamp = true;
-            }
+        if scroll_intents.is_empty() {
+            return Task::none();
         }
-        execute_scroll_intents_with_animation(
-            scroll_intents,
-            self.smooth_keyboard_scrolling,
-            |tid, _| x_scroller_id(tid),
-            |tid, item_key, sub_path, slot| match slot {
-                bough_runtime::ScrollSlot::Media => {
-                    let tile = sub_path
-                        .and_then(|p| p.first().copied())
-                        .unwrap_or(0) as usize;
-                    stream_media_tile_id(item_key, tile)
+        let mut tasks = Vec::new();
+        let mut fallback_intents = Vec::new();
+        let smooth_w = self.smooth_wheel_scrolling;
+        let smooth_k = self.smooth_keyboard_scrolling;
+
+        for intent in scroll_intents {
+            let tid = intent.tab_id;
+            let Some(tab) = state.tab(tid) else {
+                fallback_intents.push(intent.clone());
+                continue;
+            };
+            let items = core.projected_items_for_tab(tab);
+            let item_keys: Vec<u64> = items.iter().map(XStreamItem::stream_key).collect();
+            let ctrl = self.ensure_controller_mut(tid);
+            ctrl.set_smooth_scrolling(smooth_w, smooth_k);
+            ctrl.stream.focused_idx = tab.stream.focused_idx;
+            ctrl.stream.sub_focus = tab.stream.sub_focus;
+            ctrl.stream.expanded_media = tab.stream.expanded_media.clone();
+            ctrl.stream.zoomed_media = tab.stream.zoomed_media.clone();
+            ctrl.stream.revealed_sensitive_media = tab.stream.revealed_sensitive_media.clone();
+            ctrl.stream.suppress_next_scroll_focus_clamp = true;
+
+            let target_opt: Option<bough_core::StreamScrollTarget<XSubKey>> = match &intent.op {
+                bough_runtime::ScrollOp::SnapTop => Some(bough_core::StreamScrollTarget::SnapStart),
+                bough_runtime::ScrollOp::SnapBottom => {
+                    Some(bough_core::StreamScrollTarget::SnapEnd)
                 }
-                | bough_runtime::ScrollSlot::Card => {
-                    if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
-                        x_nested_card_id(tid, p)
-                    } else {
-                        x_card_id(tid, item_key)
+                bough_runtime::ScrollOp::AlignItem {
+                    item_key,
+                    sub_path,
+                    slot: bough_runtime::ScrollSlot::Card | bough_runtime::ScrollSlot::Body,
+                    mode,
+                } => {
+                    let index = item_keys
+                        .iter()
+                        .position(|&k| k == *item_key)
+                        .unwrap_or_else(|| tab.stream.focused_idx.min(items.len().saturating_sub(1)));
+                    let sub_key = sub_path
+                        .as_deref()
+                        .filter(|p| p.len() >= 2)
+                        .and_then(XNestedPath::from_slice)
+                        .map(|path| XSubKey::NestedPost {
+                            path,
+                            media_tile: None,
+                        });
+                    match mode {
+                        bough_runtime::ScrollAlignMode::FocusStep { is_down } => {
+                            Some(bough_core::StreamScrollTarget::FocusStep {
+                                index,
+                                sub_key,
+                                is_down: *is_down,
+                            })
+                        }
+                        bough_runtime::ScrollAlignMode::AlignEdge { align_top } => {
+                            Some(bough_core::StreamScrollTarget::AlignEdge {
+                                index,
+                                sub_key,
+                                align_top: *align_top,
+                            })
+                        }
+                        _ => None,
                     }
                 }
-                _ => x_card_id(tid, item_key),
-            },
-        )
+                bough_runtime::ScrollOp::ScrollToY(y) => {
+                    ctrl.stream.scroll_y = y.max(0.0);
+                    ctrl.stream.pending_scroll_realign = None;
+                    None
+                }
+                _ => None,
+            };
+
+            if let Some(target) = target_opt
+                && !items.is_empty()
+            {
+                let resolve_card = |idx: usize, sub: Option<&XSubKey>| {
+                    if let Some(XSubKey::NestedPost { path, .. }) = sub
+                        && path.len >= 2
+                    {
+                        return x_nested_card_id(tid, path.as_slice());
+                    }
+                    let k = item_keys.get(idx).copied().unwrap_or(0);
+                    x_card_id(tid, k)
+                };
+                tasks.push(ctrl.scroll_to_target(
+                    target,
+                    x_scroller_id(tid),
+                    resolve_card,
+                    move |m| ViewEvent::View(XIcedViewMsg::Stream(tid, m)),
+                ));
+            } else {
+                fallback_intents.push(intent.clone());
+            }
+        }
+
+        if !fallback_intents.is_empty() {
+            tasks.push(execute_scroll_intents_with_animation(
+                &fallback_intents,
+                self.smooth_keyboard_scrolling,
+                |tid, _| x_scroller_id(tid),
+                |tid, item_key, sub_path, slot| match slot {
+                    bough_runtime::ScrollSlot::Media => {
+                        let tile = sub_path
+                            .and_then(|p| p.first().copied())
+                            .unwrap_or(0) as usize;
+                        stream_media_tile_id(item_key, tile)
+                    }
+                    bough_runtime::ScrollSlot::Card => {
+                        if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
+                            x_nested_card_id(tid, p)
+                        } else {
+                            x_card_id(tid, item_key)
+                        }
+                    }
+                    _ => x_card_id(tid, item_key),
+                },
+            ));
+        }
+
+        Task::batch(tasks)
     }
 
     fn on_core_event(
         &mut self,
-        _core: &XCore,
-        _ctx: PluginUpdateContext,
+        core: &XCore,
+        ctx: PluginUpdateContext,
         state: PluginStateRef<'_, XRoute, XTabState>,
         event: &bough_iced::PluginEvent<XRoute>,
-        _scroll_intents: &[ScrollIntent],
+        scroll_intents: &[ScrollIntent],
     ) -> Task<ViewEvent<XMessage, Self::ViewMessage>> {
-        if let bough_iced::PluginEvent::TabRestored { tab_id, .. } = event {
+        if let bough_iced::PluginEvent::TabRestored { tab_id, .. }
+        | bough_iced::PluginEvent::TabActivated { tab_id, .. } = event
+        {
             let ctrl = self.ensure_controller_mut(*tab_id);
             if let Some(tab) = state.tab(*tab_id) {
                 ctrl.stream.focused_idx = tab.stream.focused_idx;
@@ -2035,7 +2268,7 @@ impl PluginView<XCore> for XIcedView {
                     tab.stream.revealed_sensitive_media.clone();
             }
         }
-        Task::none()
+        self.on_core_outcome(core, ctx, state, scroll_intents)
     }
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {

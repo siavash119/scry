@@ -94,6 +94,8 @@ pub struct XSettings {
     pub external_player_command: String,
     #[serde(default = "default_true")]
     pub prefer_status_url_for_player: bool,
+    #[serde(default)]
+    pub hide_posts_before_op: bool,
 }
 
 impl Default for XSettings {
@@ -116,6 +118,7 @@ impl Default for XSettings {
             yt_dlp_command: default_yt_dlp_command(),
             external_player_command: default_external_player_command(),
             prefer_status_url_for_player: true,
+            hide_posts_before_op: false,
         }
     }
 }

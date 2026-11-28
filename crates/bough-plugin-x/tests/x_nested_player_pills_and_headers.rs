@@ -782,3 +782,665 @@ async fn narrow_egui_x_view_header_wraps_without_overlapping_text_or_stream_card
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unindented_nested_vs_flat_load_more_keybinds_pre_op_ad_filter_and_iced_jk_scroll() {
+    use bough_plugin_x::core::card_spec::card_padding_for_depth;
+    use bough_plugin_x::iced_view::XIcedViewMsg;
+    use bough_plugin_x::ConversationDisplayMode;
+    use iced::advanced::renderer::{self, Headless};
+    use iced::advanced::widget::{Operation as _, Tree};
+    use iced::advanced::{Layout, Widget as _, layout};
+
+    // 1. Verify `card_padding_for_depth` never horizontally indents root cards at any depth
+    for d in 0..=8 {
+        let pad = card_padding_for_depth(d);
+        assert_eq!(
+            (pad.left, pad.right),
+            (14.0, 14.0),
+            "Root cards must never be horizontally indented at depth {d}"
+        );
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let mut key_bytes = [0x11u8; 48];
+    key_bytes[2] = 0;
+    key_bytes[3] = 8;
+    key_bytes[4] = 8;
+    key_bytes[5] = 1;
+    key_bytes[6] = 10;
+    let key_b64 = base64::engine::general_purpose::STANDARD.encode(key_bytes);
+    let signing_html = Arc::new(format!(
+        r#"<html><head><meta name="twitter-site-verification" content="{key_b64}">
+           <script>"ondemand.s":"abcdef0123456789"</script></head><body>
+           <svg id="loading-x-anim-0"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-1"><path d="M0 0"/><path d="M 10 20 C 0 100 200 100 200 100 141 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-2"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-3"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           </body></html>"#
+    ));
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let html = Arc::clone(&signing_html);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 32_768];
+                let mut total = 0usize;
+                loop {
+                    let Ok(n) = stream.read(&mut buf[total..]).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    total += n;
+                    if buf[..total].windows(4).any(|w| w == b"\r\n\r\n") || total == buf.len() {
+                        break;
+                    }
+                }
+                let raw = String::from_utf8_lossy(&buf[..total]);
+                let req_line = raw.split("\r\n").next().unwrap_or("");
+                let full_path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                let path_only = full_path.split('?').next().unwrap_or(full_path);
+
+                let (status, ct, body): (u16, &str, Vec<u8>) = match path_only {
+                    "/" | "/i/embed" => (200, "text/html", html.as_bytes().to_vec()),
+                    "/responsive-web/client-web/ondemand.s.abcdef0123456789a.js" => (
+                        200,
+                        "application/javascript",
+                        br#"function f(x){return [parseInt(x[2], 16), parseInt(x[3], 16), parseInt(x[4], 16), parseInt(x[6], 16)];}"#.to_vec(),
+                    ),
+                    _ if path_only.ends_with("/TweetDetail") => {
+                        if full_path.contains("cursor_bottom_200") {
+                            let j = serde_json::json!({
+                                "data": {
+                                    "threaded_conversation_with_injections_v2": {
+                                        "instructions": [{
+                                            "type": "TimelineAddEntries",
+                                            "entries": [{
+                                                "entryId": "tweet-350",
+                                                "content": {
+                                                    "entryType": "TimelineTimelineItem",
+                                                    "itemContent": {
+                                                        "itemType": "TimelineTweet",
+                                                        "tweet_results": {
+                                                            "result": {
+                                                                "__typename": "Tweet",
+                                                                "rest_id": "350",
+                                                                "core": {"user_results": {"result": {"rest_id": "u35", "legacy": {"name": "More Focal Reply", "screen_name": "more_focal"}}}},
+                                                                "legacy": {
+                                                                    "id_str": "350",
+                                                                    "full_text": "Loaded via focal m keybind from bottom_cursor!",
+                                                                    "created_at": "Sat Nov 28 05:20:00 +0000 2026",
+                                                                    "in_reply_to_status_id_str": "200",
+                                                                    "in_reply_to_screen_name": "focal_rust"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }]
+                                        }]
+                                    }
+                                }
+                            });
+                            (200, "application/json", j.to_string().into_bytes())
+                        } else if full_path.contains("300") {
+                            let j = serde_json::json!({
+                                "data": {
+                                    "threaded_conversation_with_injections_v2": {
+                                        "instructions": [{
+                                            "type": "TimelineAddEntries",
+                                            "entries": [
+                                                {
+                                                    "entryId": "tweet-300",
+                                                    "content": {
+                                                        "entryType": "TimelineTimelineItem",
+                                                        "itemContent": {
+                                                            "itemType": "TimelineTweet",
+                                                            "tweet_results": {
+                                                                "result": {
+                                                                    "__typename": "Tweet",
+                                                                    "rest_id": "300",
+                                                                    "core": {"user_results": {"result": {"rest_id": "u3", "legacy": {"name": "Bob Reply", "screen_name": "bob_reply"}}}},
+                                                                    "legacy": {"id_str": "300", "full_text": "Direct reply 300", "created_at": "Sat Nov 28 05:05:00 +0000 2026", "reply_count": 2}
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                {
+                                                    "entryId": "conversationthread-450",
+                                                    "content": {
+                                                        "entryType": "TimelineTimelineModule",
+                                                        "items": [{
+                                                            "entryId": "conversationthread-450-tweet-450",
+                                                            "item": {
+                                                                "itemContent": {
+                                                                    "itemType": "TimelineTweet",
+                                                                    "tweet_results": {
+                                                                        "result": {
+                                                                            "__typename": "Tweet",
+                                                                            "rest_id": "450",
+                                                                            "core": {"user_results": {"result": {"rest_id": "u45", "legacy": {"name": "Selected Extra Subreply", "screen_name": "extra_sub"}}}},
+                                                                            "legacy": {
+                                                                                "id_str": "450",
+                                                                                "full_text": "Loaded via M keybind for selected post 300!",
+                                                                                "created_at": "Sat Nov 28 05:12:00 +0000 2026",
+                                                                                "in_reply_to_status_id_str": "300",
+                                                                                "in_reply_to_screen_name": "bob_reply"
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }]
+                                                    }
+                                                }
+                                            ]
+                                        }]
+                                    }
+                                }
+                            });
+                            (200, "application/json", j.to_string().into_bytes())
+                        } else {
+                            let tall = "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6";
+                            let j = serde_json::json!({
+                                "data": {
+                                    "threaded_conversation_with_injections_v2": {
+                                        "instructions": [{
+                                            "type": "TimelineAddEntries",
+                                            "entries": [
+                                                {
+                                                    "entryId": "tweet-100",
+                                                    "content": {
+                                                        "entryType": "TimelineTimelineItem",
+                                                        "itemContent": {
+                                                            "itemType": "TimelineTweet",
+                                                            "tweet_results": {
+                                                                "result": {
+                                                                    "__typename": "Tweet",
+                                                                    "rest_id": "100",
+                                                                    "core": {"user_results": {"result": {"rest_id": "u1", "legacy": {"name": "Alice OP", "screen_name": "alice_op"}}}},
+                                                                    "legacy": {"id_str": "100", "full_text": format!("Root OP 100\n{tall}"), "created_at": "Sat Nov 28 05:00:00 +0000 2026"}
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                {
+                                                    "entryId": "tweet-200",
+                                                    "content": {
+                                                        "entryType": "TimelineTimelineItem",
+                                                        "itemContent": {
+                                                            "itemType": "TimelineTweet",
+                                                            "tweet_results": {
+                                                                "result": {
+                                                                    "__typename": "Tweet",
+                                                                    "rest_id": "200",
+                                                                    "core": {"user_results": {"result": {"rest_id": "u2", "legacy": {"name": "Focal Rust", "screen_name": "focal_rust"}}}},
+                                                                    "legacy": {
+                                                                        "id_str": "200",
+                                                                        "full_text": format!("Focal post 200\n{tall}"),
+                                                                        "created_at": "Sat Nov 28 05:02:00 +0000 2026",
+                                                                        "in_reply_to_status_id_str": "100",
+                                                                        "in_reply_to_screen_name": "alice_op",
+                                                                        "reply_count": 5
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                {
+                                                    "entryId": "promoted-tweet-55",
+                                                    "content": {
+                                                        "entryType": "TimelineTimelineItem",
+                                                        "itemContent": {
+                                                            "itemType": "TimelineTweet",
+                                                            "tweet_results": {
+                                                                "result": {
+                                                                    "__typename": "Tweet",
+                                                                    "rest_id": "55",
+                                                                    "core": {"user_results": {"result": {"rest_id": "uad", "legacy": {"name": "Promo Brand", "screen_name": "promo_ad"}}}},
+                                                                    "legacy": {
+                                                                        "id_str": "55",
+                                                                        "full_text": "Platform ad written days before OP!",
+                                                                        "created_at": "Fri Nov 27 01:00:00 +0000 2026"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                {
+                                                    "entryId": "conversationthread-300",
+                                                    "content": {
+                                                        "entryType": "TimelineTimelineModule",
+                                                        "items": [
+                                                            {
+                                                                "entryId": "conversationthread-300-tweet-300",
+                                                                "item": {
+                                                                    "itemContent": {
+                                                                        "itemType": "TimelineTweet",
+                                                                        "tweet_results": {
+                                                                            "result": {
+                                                                                "__typename": "Tweet",
+                                                                                "rest_id": "300",
+                                                                                "core": {"user_results": {"result": {"rest_id": "u3", "legacy": {"name": "Bob Reply", "screen_name": "bob_reply"}}}},
+                                                                                "legacy": {
+                                                                                    "id_str": "300",
+                                                                                    "full_text": format!("Direct reply 300\n{tall}"),
+                                                                                    "created_at": "Sat Nov 28 05:05:00 +0000 2026",
+                                                                                    "in_reply_to_status_id_str": "200",
+                                                                                    "in_reply_to_screen_name": "focal_rust",
+                                                                                    "reply_count": 2
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            },
+                                                            {
+                                                                "entryId": "conversationthread-300-tweet-400",
+                                                                "item": {
+                                                                    "itemContent": {
+                                                                        "itemType": "TimelineTweet",
+                                                                        "tweet_results": {
+                                                                            "result": {
+                                                                                "__typename": "Tweet",
+                                                                                "rest_id": "400",
+                                                                                "core": {"user_results": {"result": {"rest_id": "u4", "legacy": {"name": "Carol Subreply", "screen_name": "carol_sub"}}}},
+                                                                                "legacy": {
+                                                                                    "id_str": "400",
+                                                                                    "full_text": "Auto-nested sub-reply 400",
+                                                                                    "created_at": "Sat Nov 28 05:06:00 +0000 2026",
+                                                                                    "in_reply_to_status_id_str": "300",
+                                                                                    "in_reply_to_screen_name": "bob_reply"
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        ]
+                                                    }
+                                                },
+                                                {
+                                                    "entryId": "tweet-301",
+                                                    "content": {
+                                                        "entryType": "TimelineTimelineItem",
+                                                        "itemContent": {
+                                                            "itemType": "TimelineTweet",
+                                                            "tweet_results": {
+                                                                "result": {
+                                                                    "__typename": "Tweet",
+                                                                    "rest_id": "301",
+                                                                    "core": {"user_results": {"result": {"rest_id": "u31", "legacy": {"name": "Dave Reply", "screen_name": "dave_reply"}}}},
+                                                                    "legacy": {
+                                                                        "id_str": "301",
+                                                                        "full_text": format!("Direct reply 301\n{tall}"),
+                                                                        "created_at": "Sat Nov 28 05:07:00 +0000 2026",
+                                                                        "in_reply_to_status_id_str": "200",
+                                                                        "in_reply_to_screen_name": "focal_rust"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                {
+                                                    "entryId": "cursor-bottom-200",
+                                                    "content": {
+                                                        "entryType": "TimelineTimelineItem",
+                                                        "itemContent": {
+                                                            "itemType": "TimelineTimelineCursor",
+                                                            "cursorType": "Bottom",
+                                                            "value": "cursor_bottom_200"
+                                                        }
+                                                    }
+                                                }
+                                            ]
+                                        }]
+                                    }
+                                }
+                            });
+                            (200, "application/json", j.to_string().into_bytes())
+                        }
+                    }
+                    _ => (404, "text/plain", b"not found".to_vec()),
+                };
+                let hdr = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(hdr.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+
+    let origin = format!("http://{addr}");
+    let sandbox = TestSandbox::new("x_nested_flat_loadmore_ads_scroll");
+    let profile = bough_iced::ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    let router = bough_iced::ViewRouter::new()
+        .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)));
+    let (mut shell, _) = bough_iced::BrowserShell::new(profile, router);
+    shell.enable_headless_task_capture();
+    if let Some(core) = shell.plugin_mut::<XPlugin>(X_PLUGIN_ID) {
+        core.cookie_store
+            .import_from_raw_str("auth_token=tok_s; ct0=csrf_s; twid=u%3D999", false);
+    }
+
+    let _ = shell.update(bough_iced::ShellMessage::Sidebar(
+        bough_iced::SidebarMessage::UrlInputChanged(
+            "https://x.com/focal_rust/status/200".to_string(),
+        ),
+    ));
+    let _ = shell.update(bough_iced::ShellMessage::Sidebar(
+        bough_iced::SidebarMessage::UrlSubmitted,
+    ));
+    shell.settle_plugin_tasks_async().await;
+    let tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("tid");
+
+    // 2. Verify Nested (`ThreadedTree`) vs Flat (`FlatChronological`):
+    //    In Nested mode, sub-reply 400 (depth 2 under 300) is NOT a top-level stream item — it is auto-nested inside 300!
+    {
+        let core = shell.plugin::<XPlugin>(X_PLUGIN_ID).expect("core");
+        let tab = shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .expect("tab");
+        assert_eq!(tab.display_mode, ConversationDisplayMode::ThreadedTree);
+        let root_ids: Vec<u64> = core
+            .projected_items_for_tab(tab)
+            .iter()
+            .filter_map(|it| match it {
+                XStreamItem::Post { post, .. } => Some(post.status_id),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !root_ids.contains(&400) && root_ids.contains(&300),
+            "In Nested mode, sub-reply 400 must be nested inside 300 rather than repeated at root: {root_ids:?}"
+        );
+        assert!(
+            tab.nested_expansions
+                .contains(&(XNestedPath::root(300), 400)),
+            "Sub-reply 400 must be auto-expanded inside reply 300 in Nested mode"
+        );
+        assert!(
+            root_ids.contains(&55),
+            "Pre-OP ad 55 is present before enabling hide_posts_before_op"
+        );
+    }
+
+    // 3. Toggle `B` (`toggle_hide_before_op`) -> hides pre-OP platform ad 55 while preserving ancestor OP 100 & replies!
+    let press_key = |shell: &mut bough_iced::BrowserShell, ch: char, code: DomainKeyCode, shift: bool| {
+        let mut input = KeyPressInput::char(ch.to_string(), code);
+        if shift {
+            input = input.with_shift();
+        }
+        shell.update(bough_iced::ShellMessage::KeyPressed {
+            window_id: None,
+            input,
+            is_input_focused: false,
+        })
+    };
+
+    let _ = press_key(&mut shell, 'B', DomainKeyCode::KeyB, true);
+    {
+        let core = shell.plugin::<XPlugin>(X_PLUGIN_ID).expect("core");
+        assert!(core.settings.hide_posts_before_op);
+        let tab = shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .expect("tab");
+        let root_ids: Vec<u64> = core
+            .projected_items_for_tab(tab)
+            .iter()
+            .filter_map(|it| match it {
+                XStreamItem::Post { post, .. } => Some(post.status_id),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !root_ids.contains(&55) && root_ids.contains(&100) && root_ids.contains(&200) && root_ids.contains(&300),
+            "hide_posts_before_op must hide pre-OP ad 55 while preserving ancestor OP 100, focal 200, and reply 300: {root_ids:?}"
+        );
+    }
+
+    // 4. Verify Iced `j` / `k` navigation emits real scroll Tasks & scrolls `VirtualStreamController` in a short viewport!
+    let renderer = <iced::Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("tiny-skia renderer");
+    let win_size = iced::Size::new(820.0, 220.0);
+    let limits = layout::Limits::new(iced::Size::ZERO, win_size);
+    let vp = iced::Rectangle::with_size(win_size);
+    let mut ui_tree = Tree::empty();
+    {
+        let mut elem = shell.view();
+        ui_tree.diff(&mut elem);
+        elem.layout(&mut ui_tree, &renderer, &limits);
+    }
+
+    // Press `j` -> MUST return a non-empty Iced scroll Task (`units() > 0`) AND arm `pending_scroll_realign`!
+    let j_task_1 = press_key(&mut shell, 'j', DomainKeyCode::KeyJ, false);
+    assert!(
+        j_task_1.units() > 0,
+        "Pressing `j` on Iced X thread MUST emit a non-empty scroll Task (on_core_event must forward scroll_intents!)"
+    );
+    let j_task_2 = press_key(&mut shell, 'j', DomainKeyCode::KeyJ, false);
+    assert!(j_task_2.units() > 0);
+    {
+        let v = shell
+            .plugin_view::<bough_plugin_x::XIcedView>(X_PLUGIN_ID)
+            .expect("x iced view");
+        let ctrl = v.controller(tid).expect("live controller");
+        assert!(
+            ctrl.stream.pending_scroll_realign.is_some(),
+            "VirtualStreamController must arm pending_scroll_realign on `j`"
+        );
+    }
+
+    // Resolve real card bounds for focused item 301 from the laid-out Iced widget tree and feed `BoundsResolved`
+    {
+        let mut elem = shell.view();
+        ui_tree.diff(&mut elem);
+        elem.layout(&mut ui_tree, &renderer, &limits);
+        let sz = ui_tree.size;
+        let card_id = iced::widget::Id::from(format!("x_card_{tid}_301"));
+        let mut op = bough_iced::find_bounds(card_id);
+        elem.operate(
+            &mut ui_tree,
+            Layout::new(sz),
+            &vp,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        let placement = match op.finish() {
+            iced::advanced::widget::operation::Outcome::Some(res) => res,
+            _ => None,
+        };
+        assert!(placement.is_some(), "Focused X card 301 must be locatable in Iced widget tree");
+        drop(elem);
+
+        let scroll_task = shell.update(bough_iced::ShellMessage::Plugin(
+            bough_iced::RouterMessage::new(
+                X_PLUGIN_ID,
+                bough_iced::ViewEvent::<XMessage, XIcedViewMsg>::View(XIcedViewMsg::Stream(
+                    tid,
+                    bough_iced::VirtualStreamMessage::BoundsResolved {
+                        placement,
+                        mode: bough_iced::ScrollAlignmentMode::FocusStep { is_down: true },
+                        clear_realign: false,
+                    },
+                )),
+            ),
+        ));
+        assert!(
+            scroll_task.units() > 0,
+            "BoundsResolved for off-bottom card 301 must emit scroll_by Task"
+        );
+        let scrolled_y = shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .map(|s| s.stream.scroll_y)
+            .unwrap_or(0.0);
+        assert!(
+            scrolled_y > 40.0,
+            "Iced `j` navigation must advance stream scroll_y downward, got {scrolled_y}"
+        );
+    }
+
+    // 5. Press `m` (`load_more_focal`) -> expands `cursor_bottom_200` and appends reply 350!
+    let _ = press_key(&mut shell, 'm', DomainKeyCode::KeyM, false);
+    shell.settle_plugin_tasks_async().await;
+    assert!(
+        shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .and_then(|s| s.thread.as_ref())
+            .is_some_and(|th| th.contains_status(350)),
+        "Pressing `m` (`load_more_focal`) must expand bottom_cursor and append reply 350"
+    );
+
+    // 6. Focus reply 300 (`k`) and press `M` (`load_more_selected`) -> fetches reply 300's extra sub-reply 450 inline!
+    let _ = press_key(&mut shell, 'k', DomainKeyCode::KeyK, false);
+    let _ = press_key(&mut shell, 'M', DomainKeyCode::KeyM, true);
+    shell.settle_plugin_tasks_async().await;
+    {
+        let tab = shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .expect("tab");
+        assert!(
+            tab.inline_resolved_posts.contains_key(&450)
+                && tab.nested_expansions.contains(&(XNestedPath::root(300), 450)),
+            "Pressing `M` (`load_more_selected`) on reply 300 must fetch & expand sub-reply 450 inline"
+        );
+    }
+
+    // 7. Toggle `t` -> Flat mode displays all posts (100, 200, 300, 400, 301, 350) flat in chronological order!
+    let _ = press_key(&mut shell, 't', DomainKeyCode::KeyT, false);
+    {
+        let core = shell.plugin::<XPlugin>(X_PLUGIN_ID).expect("core");
+        let tab = shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .expect("tab");
+        assert_eq!(tab.display_mode, ConversationDisplayMode::FlatChronological);
+        let flat_ids: Vec<u64> = core
+            .projected_items_for_tab(tab)
+            .iter()
+            .filter_map(|it| match it {
+                XStreamItem::Post { post, .. } => Some(post.status_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            flat_ids,
+            vec![100, 200, 300, 400, 301, 350],
+            "Flat mode must include all non-ad posts unindented at root in chronological order"
+        );
+    }
+}
+
+#[test]
+fn x_mentions_render_in_accent_quote_color_across_iced_and_egui_and_ignore_emails() {
+    use bough_plugin_x::egui_view::{XBodyLinkTarget, build_x_body_layout_job};
+    use bough_plugin_x::iced_view::{XRichBodyLink, build_x_highlighted_spans};
+    use bough_plugin_x::{XTextToken, tokenize_x_text_spans};
+
+    let sample = "Hey @rustlang and (@iced_rs), email dev@example.com or visit https://x.com/rustlang!";
+    let tokens = tokenize_x_text_spans(sample);
+    assert_eq!(
+        tokens,
+        vec![
+            XTextToken::Text("Hey "),
+            XTextToken::Mention {
+                text: "@rustlang",
+                handle: "rustlang",
+            },
+            XTextToken::Text(" and ("),
+            XTextToken::Mention {
+                text: "@iced_rs",
+                handle: "iced_rs",
+            },
+            XTextToken::Text("), email dev@example.com or visit "),
+            XTextToken::Url {
+                text: "https://x.com/rustlang",
+                url: "https://x.com/rustlang",
+            },
+            XTextToken::Text("!"),
+        ]
+    );
+
+    // Verify XIcedView colors @mentions in palette.accent (!= palette.text_primary) and links Mention(handle)
+    let iced_palette = bough_iced::AppPalette::default();
+    assert_ne!(iced_palette.accent, iced_palette.text_primary);
+    let iced_spans = build_x_highlighted_spans(sample, &iced_palette, true);
+    let rustlang_span = iced_spans
+        .iter()
+        .find(|s| s.text.as_ref() == "@rustlang")
+        .expect("@rustlang span in Iced");
+    assert_eq!(
+        rustlang_span.color,
+        Some(iced_palette.accent),
+        "Iced @mention span must use palette.accent color like chan quoted posts"
+    );
+    assert_eq!(
+        rustlang_span.link,
+        Some(XRichBodyLink::Mention("rustlang".to_string()))
+    );
+    let prose_span = iced_spans
+        .iter()
+        .find(|s| s.text.contains("dev@example.com"))
+        .expect("email prose span in Iced");
+    assert_eq!(
+        prose_span.color,
+        Some(iced_palette.text_primary),
+        "Email addresses must remain normal text_primary, not @mention colored"
+    );
+
+    // Verify XEguiView LayoutJob colors @mentions in palette.accent (!= palette.text_primary)
+    let egui_palette = bough_egui::AppPalette::default();
+    assert_ne!(egui_palette.accent, egui_palette.text_primary);
+    let (job, interactive) = build_x_body_layout_job(sample, 480.0, 13.5, &egui_palette);
+    let mention_sections: Vec<_> = job
+        .sections
+        .iter()
+        .filter(|sec| {
+            let txt = &job.text[sec.byte_range.start.0..sec.byte_range.end.0];
+            txt == "@rustlang" || txt == "@iced_rs"
+        })
+        .collect();
+    assert_eq!(mention_sections.len(), 2);
+    for sec in mention_sections {
+        assert_eq!(
+            sec.format.color, egui_palette.accent,
+            "egui @mention section must use palette.accent color like chan quoted posts"
+        );
+    }
+    let email_sec = job
+        .sections
+        .iter()
+        .find(|sec| {
+            job.text[sec.byte_range.start.0..sec.byte_range.end.0].contains("dev@example.com")
+        })
+        .expect("email section in egui LayoutJob");
+    assert_eq!(email_sec.format.color, egui_palette.text_primary);
+    assert!(
+        interactive
+            .iter()
+            .any(|(_, t)| *t == XBodyLinkTarget::Mention("rustlang".to_string())),
+        "egui span table must expose Mention(\"rustlang\") click target"
+    );
+}

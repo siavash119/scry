@@ -29,7 +29,8 @@ pub use self::model::draft::{
 pub use self::model::filter::{XFilterAction, XFilterKind, XFilterRule, evaluate_filter_rules};
 pub use self::model::post::{
     ConversationDisplayMode, ConversationReplyCursor, ConversationThreadData, XAuthor, XEntityUrl,
-    XMediaAttachment, XMediaKind, XPoll, XPollOption, XPost, XStreamItem, XSubKey, unwrap_tco_urls,
+    XMediaAttachment, XMediaKind, XPoll, XPollOption, XPost, XStreamItem, XSubKey, XTextToken,
+    tokenize_x_text_spans, unwrap_tco_urls,
 };
 pub use self::model::route::{
     ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,

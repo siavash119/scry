@@ -21,7 +21,7 @@ impl ConversationDisplayMode {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::ThreadedTree => "Threaded",
+            Self::ThreadedTree => "Nested",
             Self::FlatChronological => "Flat",
         }
     }
@@ -331,14 +331,37 @@ impl ConversationThreadData {
         removed_focal || self.ancestors.len() != before_anc || self.replies.len() != before_rep
     }
 
+    pub fn op_post(&self) -> Option<&XPost> {
+        self.ancestors.first().or(self.focal_post.as_ref())
+    }
+
+    /// Returns `true` when `post` was authored strictly before the thread's OP (`ancestors[0]` or
+    /// `focal_post`), which on X conversation pages indicates an injected platform/promoted ad.
+    pub fn is_post_written_before_op(&self, post: &XPost) -> bool {
+        let Some(op) = self.op_post() else {
+            return false;
+        };
+        if post.status_id == op.status_id {
+            return false;
+        }
+        if op.created_at_unix > 0 && post.created_at_unix > 0 {
+            post.created_at_unix < op.created_at_unix
+        } else {
+            post.status_id < op.status_id
+        }
+    }
+
     pub fn project_stream_items(&self, mode: ConversationDisplayMode) -> Vec<XStreamItem> {
         match mode {
             ConversationDisplayMode::ThreadedTree => {
+                let reply_ids: std::collections::HashSet<u64> =
+                    self.replies.iter().map(|(r, _)| r.status_id).collect();
                 let mut items = Vec::with_capacity(
                     self.ancestors.len()
                         + usize::from(self.focal_post.is_some())
                         + self.replies.len()
-                        + self.reply_cursors.len(),
+                        + self.reply_cursors.len()
+                        + usize::from(self.bottom_cursor.is_some()),
                 );
                 for anc in &self.ancestors {
                     items.push(XStreamItem::Post {
@@ -361,26 +384,32 @@ impl ConversationThreadData {
                     .iter()
                     .filter(|c| c.insert_after_reply_idx == 0)
                 {
-                    items.push(XStreamItem::ShowMoreReplies {
-                        cursor_item: c.clone(),
-                    });
+                    let mut cur = c.clone();
+                    cur.depth = 0;
+                    items.push(XStreamItem::ShowMoreReplies { cursor_item: cur });
                 }
                 for (idx, (reply, depth)) in self.replies.iter().enumerate() {
-                    items.push(XStreamItem::Post {
-                        post: Box::new(reply.clone()),
-                        depth: *depth,
-                        is_focal: false,
-                        is_ancestor: false,
-                    });
+                    let nested_under_reply = *depth >= 2
+                        && reply.in_reply_to_status_id.is_some_and(|pid| {
+                            pid != self.focal_status_id && reply_ids.contains(&pid)
+                        });
+                    if !nested_under_reply {
+                        items.push(XStreamItem::Post {
+                            post: Box::new(reply.clone()),
+                            depth: 0,
+                            is_focal: false,
+                            is_ancestor: false,
+                        });
+                    }
                     let after_pos = idx + 1;
                     for c in self
                         .reply_cursors
                         .iter()
                         .filter(|c| c.insert_after_reply_idx == after_pos)
                     {
-                        items.push(XStreamItem::ShowMoreReplies {
-                            cursor_item: c.clone(),
-                        });
+                        let mut cur = c.clone();
+                        cur.depth = 0;
+                        items.push(XStreamItem::ShowMoreReplies { cursor_item: cur });
                     }
                 }
                 for c in self
@@ -388,15 +417,34 @@ impl ConversationThreadData {
                     .iter()
                     .filter(|c| c.insert_after_reply_idx > self.replies.len())
                 {
+                    let mut cur = c.clone();
+                    cur.depth = 0;
+                    items.push(XStreamItem::ShowMoreReplies { cursor_item: cur });
+                }
+                if let Some(ref bc) = self.bottom_cursor
+                    && !bc.trim().is_empty()
+                    && !self.reply_cursors.iter().any(|c| c.cursor == *bc)
+                {
                     items.push(XStreamItem::ShowMoreReplies {
-                        cursor_item: c.clone(),
+                        cursor_item: ConversationReplyCursor {
+                            entry_id: "cursor-bottom".to_string(),
+                            cursor: bc.clone(),
+                            label: "Load more replies".to_string(),
+                            depth: 0,
+                            parent_status_id: Some(self.focal_status_id),
+                            insert_after_reply_idx: self.replies.len(),
+                        },
                     });
                 }
                 items
             }
             ConversationDisplayMode::FlatChronological => {
                 let mut posts: Vec<XStreamItem> = Vec::with_capacity(
-                    self.ancestors.len() + usize::from(self.focal_post.is_some()) + self.replies.len(),
+                    self.ancestors.len()
+                        + usize::from(self.focal_post.is_some())
+                        + self.replies.len()
+                        + self.reply_cursors.len()
+                        + usize::from(self.bottom_cursor.is_some()),
                 );
                 for anc in &self.ancestors {
                     posts.push(XStreamItem::Post {
@@ -433,8 +481,23 @@ impl ConversationThreadData {
                     _ => std::cmp::Ordering::Equal,
                 });
                 for c in &self.reply_cursors {
+                    let mut cur = c.clone();
+                    cur.depth = 0;
+                    posts.push(XStreamItem::ShowMoreReplies { cursor_item: cur });
+                }
+                if let Some(ref bc) = self.bottom_cursor
+                    && !bc.trim().is_empty()
+                    && !self.reply_cursors.iter().any(|c| c.cursor == *bc)
+                {
                     posts.push(XStreamItem::ShowMoreReplies {
-                        cursor_item: c.clone(),
+                        cursor_item: ConversationReplyCursor {
+                            entry_id: "cursor-bottom".to_string(),
+                            cursor: bc.clone(),
+                            label: "Load more replies".to_string(),
+                            depth: 0,
+                            parent_status_id: Some(self.focal_status_id),
+                            insert_after_reply_idx: self.replies.len(),
+                        },
                     });
                 }
                 posts
@@ -530,4 +593,125 @@ pub fn unwrap_tco_urls(raw: &str, entities: &[XEntityUrl]) -> String {
         }
     }
     text
+}
+
+/// Semantic span produced by [`tokenize_x_text_spans`] for syntax-coloring `@mentions` and URLs
+/// across toolkit views (`XIcedView` and `XEguiView`) without regular expressions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum XTextToken<'a> {
+    Text(&'a str),
+    /// `@handle` mention (`text` includes leading `@`, `handle` is bare `[A-Za-z0-9_]{1,20}`).
+    Mention {
+        text: &'a str,
+        handle: &'a str,
+    },
+    /// `http://` or `https://` URL.
+    Url {
+        text: &'a str,
+        url: &'a str,
+    },
+}
+
+/// Tokenizes `input` into normal text, `@handle` mentions, and `http(s)://` URLs in a single
+/// zero-panic UTF-8-safe pass, ignoring email-like `user@domain` or URL-embedded `@` characters.
+pub fn tokenize_x_text_spans(input: &str) -> Vec<XTextToken<'_>> {
+    if input.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut text_start = 0usize;
+    let mut idx = 0usize;
+    let mut prev_ch: Option<char> = None;
+
+    while idx < input.len() {
+        let rem = &input[idx..];
+        let url_scheme_len = if rem.starts_with("https://") {
+            Some(8usize)
+        } else if rem.starts_with("http://") {
+            Some(7usize)
+        } else {
+            None
+        };
+
+        if let Some(scheme_len) = url_scheme_len {
+            let raw_len: usize = rem
+                .chars()
+                .take_while(|c| {
+                    !c.is_whitespace() && !matches!(*c, '"' | '\'' | '<' | '>')
+                })
+                .map(char::len_utf8)
+                .sum();
+            let mut clean = &rem[..raw_len];
+            loop {
+                if let Some(stripped) =
+                    clean.strip_suffix(['.', ',', ';', ':', '!', '?', ']', '"', '\''])
+                {
+                    clean = stripped;
+                    continue;
+                }
+                if let Some(stripped) = clean.strip_suffix(')') {
+                    let opens = stripped.chars().filter(|&c| c == '(').count();
+                    let closes = stripped.chars().filter(|&c| c == ')').count();
+                    if closes >= opens {
+                        clean = stripped;
+                        continue;
+                    }
+                }
+                break;
+            }
+            if clean.len() > scheme_len {
+                if text_start < idx {
+                    out.push(XTextToken::Text(&input[text_start..idx]));
+                }
+                out.push(XTextToken::Url {
+                    text: clean,
+                    url: clean,
+                });
+                idx += clean.len();
+                text_start = idx;
+                prev_ch = clean.chars().next_back();
+                continue;
+            }
+        }
+
+        let Some(ch) = rem.chars().next() else {
+            break;
+        };
+        if ch == '@' {
+            let valid_prev = !prev_ch.is_some_and(|p| {
+                p.is_ascii_alphanumeric() || matches!(p, '_' | '@' | '/')
+            });
+            if valid_prev {
+                let after_at = &rem[1..];
+                let handle_bytes: usize = after_at
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .map(char::len_utf8)
+                    .sum();
+                let next_after = after_at[handle_bytes..].chars().next();
+                if (1..=20).contains(&handle_bytes) && next_after != Some('@') {
+                    if text_start < idx {
+                        out.push(XTextToken::Text(&input[text_start..idx]));
+                    }
+                    let end = idx + 1 + handle_bytes;
+                    out.push(XTextToken::Mention {
+                        text: &input[idx..end],
+                        handle: &input[(idx + 1)..end],
+                    });
+                    idx = end;
+                    text_start = end;
+                    prev_ch = input[..end].chars().next_back();
+                    continue;
+                }
+            }
+        }
+
+        idx += ch.len_utf8();
+        prev_ch = Some(ch);
+    }
+
+    if text_start < input.len() {
+        out.push(XTextToken::Text(&input[text_start..]));
+    }
+    out
 }
