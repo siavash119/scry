@@ -107,6 +107,8 @@ pub struct XPost {
     pub created_at_display: String,
     pub in_reply_to_status_id: Option<u64>,
     pub in_reply_to_handle: Option<String>,
+    #[serde(default)]
+    pub in_reply_to_user_id: Option<String>,
     pub reposted_by: Option<XAuthor>,
     pub media: Vec<XMediaAttachment>,
     pub quoted_post: Option<Box<XPost>>,
@@ -335,6 +337,11 @@ pub enum XStreamItem {
         is_focal: bool,
         is_ancestor: bool,
     },
+    CollapsedFilterStub {
+        post: Box<XPost>,
+        matched_rule_label: String,
+        depth: u8,
+    },
     ShowMoreReplies {
         cursor_item: ConversationReplyCursor,
     },
@@ -349,7 +356,9 @@ pub enum XStreamItem {
 impl XStreamItem {
     pub fn stream_key(&self) -> u64 {
         match self {
-            Self::Post { post, .. } => clamp_stream_item_key(post.status_id),
+            Self::Post { post, .. } | Self::CollapsedFilterStub { post, .. } => {
+                clamp_stream_item_key(post.status_id)
+            }
             Self::ShowMoreReplies { cursor_item } => {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 cursor_item.cursor.hash(&mut h);

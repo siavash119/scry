@@ -173,6 +173,21 @@ pub async fn fetch_available_trend_locations(
     data_dir: Option<&Path>,
     is_private: bool,
 ) -> Result<Vec<TrendLocation>, XClientError> {
+    fetch_available_trend_locations_with_priority(
+        client,
+        data_dir,
+        bough_runtime::RequestPriority::Interactive,
+        is_private,
+    )
+    .await
+}
+
+pub async fn fetch_available_trend_locations_with_priority(
+    client: &XClient,
+    data_dir: Option<&Path>,
+    priority: bough_runtime::RequestPriority,
+    is_private: bool,
+) -> Result<Vec<TrendLocation>, XClientError> {
     let now = now_unix_secs();
     if let Some((cached_at, locs)) = client.cached_trend_locations()
         && !locs.is_empty()
@@ -196,13 +211,7 @@ pub async fn fetch_available_trend_locations(
     }
 
     let url = client.endpoints.trends_available_url();
-    client
-        .limiter
-        .acquire(
-            "TrendsAvailable",
-            bough_runtime::RequestPriority::Interactive,
-        )
-        .await;
+    client.limiter.acquire("TrendsAvailable", priority).await;
 
     // Strictly send ONLY the public web Bearer token — NEVER `x-guest-token`!
     let resp = client
@@ -265,11 +274,17 @@ pub async fn fetch_place_trends(
     client: &XClient,
     woeid: u32,
 ) -> Result<TimelinePage, XClientError> {
+    fetch_place_trends_with_priority(client, woeid, bough_runtime::RequestPriority::Interactive)
+        .await
+}
+
+pub async fn fetch_place_trends_with_priority(
+    client: &XClient,
+    woeid: u32,
+    priority: bough_runtime::RequestPriority,
+) -> Result<TimelinePage, XClientError> {
     let url = client.endpoints.trends_place_url(woeid.max(1));
-    client
-        .limiter
-        .acquire("TrendsPlace", bough_runtime::RequestPriority::Interactive)
-        .await;
+    client.limiter.acquire("TrendsPlace", priority).await;
 
     let resp = client
         .http
@@ -321,10 +336,28 @@ pub async fn fetch_regional_trends_with_locations(
     data_dir: Option<&Path>,
     is_private: bool,
 ) -> Result<TrendsFetchOutcome, XClientError> {
-    let locations = fetch_available_trend_locations(client, data_dir, is_private)
-        .await
-        .unwrap_or_default();
-    let page = fetch_place_trends(client, woeid).await?;
+    fetch_regional_trends_with_locations_with_priority(
+        client,
+        woeid,
+        data_dir,
+        bough_runtime::RequestPriority::Interactive,
+        is_private,
+    )
+    .await
+}
+
+pub async fn fetch_regional_trends_with_locations_with_priority(
+    client: &XClient,
+    woeid: u32,
+    data_dir: Option<&Path>,
+    priority: bough_runtime::RequestPriority,
+    is_private: bool,
+) -> Result<TrendsFetchOutcome, XClientError> {
+    let locations =
+        fetch_available_trend_locations_with_priority(client, data_dir, priority, is_private)
+            .await
+            .unwrap_or_default();
+    let page = fetch_place_trends_with_priority(client, woeid, priority).await?;
     Ok(TrendsFetchOutcome { locations, page })
 }
 
@@ -378,6 +411,25 @@ pub async fn fetch_explore_category_timeline(
     is_private: bool,
     is_sandboxed: bool,
 ) -> Result<TimelinePage, XClientError> {
+    fetch_explore_category_timeline_with_priority(
+        client,
+        category,
+        cursor,
+        bough_runtime::RequestPriority::Interactive,
+        is_private,
+        is_sandboxed,
+    )
+    .await
+}
+
+pub async fn fetch_explore_category_timeline_with_priority(
+    client: &XClient,
+    category: ExploreCategory,
+    cursor: Option<&str>,
+    priority: bough_runtime::RequestPriority,
+    is_private: bool,
+    is_sandboxed: bool,
+) -> Result<TimelinePage, XClientError> {
     if !client.cookies.has_authenticated_session(is_private) {
         return Err(XClientError::MissingSession);
     }
@@ -386,7 +438,13 @@ pub async fn fetch_explore_category_timeline(
         cached_id
     } else {
         let explore_json = client
-            .graphql_get("ExplorePage", serde_json::json!({}), is_private, is_sandboxed)
+            .graphql_get_with_priority(
+                "ExplorePage",
+                serde_json::json!({}),
+                priority,
+                is_private,
+                is_sandboxed,
+            )
             .await?;
         let discovered = parse_explore_page_timeline_ids(&explore_json);
         for (cat, tl_id) in &discovered {
@@ -395,8 +453,6 @@ pub async fn fetch_explore_category_timeline(
         if let Some((_, found)) = discovered.into_iter().find(|(c, _)| *c == category) {
             found
         } else {
-            // If ExplorePage returned inline initialTimeline instructions without separate tab IDs,
-            // fall back to inline instructions if non-empty.
             let inline = parse_urt_timeline_response(&explore_json, &client.endpoints);
             if !inline.posts.is_empty() || !inline.trends.is_empty() {
                 return Ok(inline);
@@ -417,7 +473,13 @@ pub async fn fetch_explore_category_timeline(
     }
 
     let json = client
-        .graphql_get("GenericTimelineById", vars, is_private, is_sandboxed)
+        .graphql_get_with_priority(
+            "GenericTimelineById",
+            vars,
+            priority,
+            is_private,
+            is_sandboxed,
+        )
         .await?;
     Ok(parse_urt_timeline_response(&json, &client.endpoints))
 }

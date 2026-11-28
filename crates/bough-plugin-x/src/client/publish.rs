@@ -609,6 +609,7 @@ fn synthesize_fallback_post(status_id: u64, twid: String, draft: &XDraft) -> XPo
         created_at_display: "Just now".to_string(),
         in_reply_to_status_id: reply_sid,
         in_reply_to_handle: reply_handle,
+        in_reply_to_user_id: None,
         reposted_by: None,
         media: Vec::new(),
         quoted_post: None,
