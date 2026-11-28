@@ -387,6 +387,7 @@ mod tests {
                         default_sequences: vec!["n".to_string()],
                         allow_while_input_focused: false,
                         category: None,
+                        scope: bough_core::KeybindScope::Tab,
                     }]
                 } else {
                     Vec::new()
@@ -1022,6 +1023,7 @@ mod tests {
                     default_sequences: vec!["g g".to_string()],
                     allow_while_input_focused: false,
                     category: None,
+                    scope: bough_core::KeybindScope::Tab,
                 }]
             }
 
@@ -2299,6 +2301,7 @@ mod tests {
                     category: None,
                     default_sequences: vec!["q".to_string()],
                     allow_while_input_focused: false,
+                    scope: bough_core::KeybindScope::Tab,
                 }]
             }
 
@@ -3728,5 +3731,449 @@ mod tests {
                 label: "+4 (2 You)".to_string(),
             })
         );
+    }
+
+    #[tokio::test]
+    async fn test_four_stage_scoped_keybind_dispatch_panel_isolation_and_unified_feed_full_parity() {
+        use bough_core::{
+            ContainerViewMode, DomainKeyCode, DomainNamedKey, FeedItem, KeyPressInput, MediaKey,
+            NavAction, PluginKeybindSpec, ShellCommand, TabId,
+        };
+
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        struct ScopedRoute(String);
+
+        struct ScopedStreamPlugin {
+            id: &'static str,
+            tab_action_id: &'static str,
+            tab_key: &'static str,
+            panel_key: Option<&'static str>,
+            received_actions: Vec<String>,
+            refreshed_tabs: Vec<TabId>,
+            items: Vec<(String, String, i64, Option<MediaKey>)>,
+        }
+
+        impl PluginCore for ScopedStreamPlugin {
+            type Route = ScopedRoute;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                self.id
+            }
+
+            fn name(&self) -> &'static str {
+                self.id
+            }
+
+            fn supports_shared_stream_keybinds(&self) -> bool {
+                true
+            }
+
+            fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
+                let mut v = vec![PluginKeybindSpec::tab(
+                    self.tab_action_id,
+                    self.tab_action_id,
+                    [self.tab_key],
+                    Some("Stream"),
+                )];
+                if let Some(pk) = self.panel_key {
+                    v.push(PluginKeybindSpec::panel(
+                        pk,
+                        "toggle_panel_mode",
+                        "Toggle Panel Mode",
+                        ["Alt+m"],
+                        true,
+                        Some("Composer"),
+                    ));
+                }
+                v
+            }
+
+            fn route_meta(&self, r: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("https://{}.example/{}", self.id, r.0)),
+                    default_title: format!("{} {}", self.id, r.0),
+                    icon: "📰".to_string(),
+                    display_type: "Feed".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _priv: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let prefix = format!("https://{}.example/", self.id);
+                input.strip_prefix(&prefix).map(|slug| {
+                    (
+                        NavAction::OpenNew {
+                            title: format!("{} {}", self.id, slug),
+                            route: ScopedRoute(slug.to_string()),
+                        },
+                        PluginTask::none(),
+                    )
+                })
+            }
+
+            fn feed_items(
+                &self,
+                tab_id: TabId,
+                _route: &Self::Route,
+                _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            ) -> Vec<FeedItem> {
+                self.items
+                    .iter()
+                    .map(|(id, body, ts, thumb)| FeedItem {
+                        id: id.clone(),
+                        plugin_id: self.id.to_string(),
+                        plugin_badge: "📰".to_string(),
+                        source_tab_id: tab_id,
+                        source_label: self.id.to_string(),
+                        author: Some("Alice".to_string()),
+                        title: Some(format!("Item {id}")),
+                        body_summary: body.clone(),
+                        timestamp_unix: *ts,
+                        timestamp_display: ts.to_string(),
+                        thumbnail_path: thumb.clone(),
+                        is_unread: false,
+                        is_highlighted: false,
+                        target_url: format!("https://external.example/{id}"),
+                    })
+                    .collect()
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                PluginOutcome::none()
+            }
+
+            fn on_event(
+                &mut self,
+                ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                event: PluginEvent<Self::Route>,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                if let PluginEvent::KeybindAction(act) = event {
+                    if act == bough_core::STREAM_ACTION_OPEN_COMPOSER
+                        && let Some(pk) = self.panel_key
+                    {
+                        self.received_actions.push(act);
+                        return PluginOutcome::none().with_panel_action(PluginPanelAction::Open {
+                            panel_key: pk.to_string(),
+                            pin_to_tab: None,
+                        });
+                    }
+                    if act == bough_core::STREAM_ACTION_REFRESH
+                        && let Some(tid) = ctx.active_tab
+                    {
+                        self.refreshed_tabs.push(tid);
+                    }
+                    self.received_actions.push(act);
+                }
+                PluginOutcome::none()
+            }
+        }
+
+        let thumb_a = MediaKey::ephemeral("thumb_a");
+        let thumb_b = MediaKey::ephemeral("thumb_b");
+        let router = RuntimeRouter::new()
+            .with_plugin(ScopedStreamPlugin {
+                id: "alpha",
+                tab_action_id: "like_post",
+                tab_key: "f",
+                panel_key: Some("alpha_composer"),
+                received_actions: Vec::new(),
+                refreshed_tabs: Vec::new(),
+                items: vec![
+                    ("a1".to_string(), "Newest alpha body".to_string(), 400, Some(thumb_a)),
+                    ("a2".to_string(), String::new(), 200, None),
+                ],
+            })
+            .with_plugin(ScopedStreamPlugin {
+                id: "beta",
+                tab_action_id: "toggle_view",
+                tab_key: "v",
+                panel_key: None,
+                received_actions: Vec::new(),
+                refreshed_tabs: Vec::new(),
+                items: vec![
+                    ("b1".to_string(), "Middle beta match needle".to_string(), 300, Some(thumb_b)),
+                    ("b2".to_string(), "Oldest beta body".to_string(), 100, None),
+                ],
+            });
+
+        let (_sandbox, mut core) = ShellCore::sandboxed("scoped_kb_and_uf_parity", router);
+        let _ = core.settle().await;
+        let wid = core.frame().windows[0].id;
+
+        // Open alpha tab, press 'a' (SharedKeybind open_composer) -> opens workspace panel "alpha_composer"
+        let _ = core.dispatch(ShellAction::SubmitUrl {
+            window_id: Some(wid),
+            url: Some("https://alpha.example/feed".to_string()),
+        });
+        let alpha_tid = core.workspace().window(wid).and_then(|w| w.active_tab_id()).unwrap();
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("a", DomainKeyCode::KeyA),
+            is_input_focused: false,
+        });
+        assert!(core.dockable_panels().values().any(|p| p.is_open));
+
+        // Open beta tab (alpha_composer stays docked open over beta tab!)
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(wid),
+            command: ShellCommand::NewTab,
+        });
+        let _ = core.dispatch(ShellAction::SubmitUrl {
+            window_id: Some(wid),
+            url: Some("https://beta.example/feed".to_string()),
+        });
+        let beta_tid = core.workspace().window(wid).and_then(|w| w.active_tab_id()).unwrap();
+        core.router_mut().plugin_mut::<ScopedStreamPlugin>("alpha").unwrap().received_actions.clear();
+        core.router_mut().plugin_mut::<ScopedStreamPlugin>("beta").unwrap().received_actions.clear();
+
+        // 1) Panel isolation: pressing 'f' (alpha's Tab keybind) on beta tab MUST NOT leak to alpha!
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("f", DomainKeyCode::KeyF),
+            is_input_focused: false,
+        });
+        assert!(
+            core.router().plugin::<ScopedStreamPlugin>("alpha").unwrap().received_actions.is_empty(),
+            "Tab-scoped 'f' from open-panel plugin alpha must NEVER fire on beta tab"
+        );
+
+        // 2) Panel("alpha_composer") 'Alt+m' and SharedKeybind AnyOpenPanel 'Ctrl+Enter' DO fire on alpha!
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("m", DomainKeyCode::KeyM).with_alt(),
+            is_input_focused: true,
+        });
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::named(DomainNamedKey::Enter, DomainKeyCode::Enter).with_ctrl(),
+            is_input_focused: true,
+        });
+        assert_eq!(
+            core.router().plugin::<ScopedStreamPlugin>("alpha").unwrap().received_actions,
+            vec!["toggle_panel_mode".to_string(), "submit_composer".to_string()]
+        );
+
+        // 3) Active plugin Tab ('v') and SharedKeybind Tab ('j') fire on beta, and single rebind propagates!
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("v", DomainKeyCode::KeyV),
+            is_input_focused: false,
+        });
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+            is_input_focused: false,
+        });
+        core.settings_mut().set_stream_keybind("stream_next", "m");
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("m", DomainKeyCode::KeyM),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            core.router().plugin::<ScopedStreamPlugin>("beta").unwrap().received_actions,
+            vec!["toggle_view".to_string(), "stream_next".to_string(), "stream_next".to_string()]
+        );
+        core.settings_mut().reset_all_stream_keybinds();
+
+        // Close panel & move alpha_tid + beta_tid into a UnifiedFeed container!
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(wid),
+            command: ShellCommand::CloseOverlay,
+        });
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(wid),
+            command: ShellCommand::NewContainer,
+        });
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(wid),
+            command: ShellCommand::CloseOverlay, // cancel inline rename
+        });
+        let cid = core.workspace().window(wid).and_then(|w| w.active_tab_id()).unwrap();
+        for tid in [alpha_tid, beta_tid] {
+            let _ = core.dispatch(ShellAction::MoveSubtree {
+                tab_id: tid,
+                target_window: wid,
+                pos: bough_core::SubtreeDropPos::Into(cid),
+            });
+        }
+        let _ = core.dispatch(ShellAction::SetContainerViewMode {
+            container_id: cid,
+            mode: ContainerViewMode::UnifiedFeed,
+        });
+        let _ = core.dispatch(ShellAction::SelectTab {
+            window_id: Some(wid),
+            tab_id: cid,
+        });
+
+        // Sorted newest-first items: [0: a1 (400, thumb), 1: b1 (300, thumb, "needle"), 2: a2 (200, empty body), 3: b2 (100)]
+        // Step 'j' twice -> idx 2, set scroll_y = 340.0, viewport_height = 500.0
+        for _ in 0..2 {
+            let _ = core.dispatch(ShellAction::KeyPressed {
+                window_id: Some(wid),
+                input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+                is_input_focused: false,
+            });
+        }
+        assert_eq!(core.unified_feed_stream(cid).map(|s| s.focused_idx), Some(2));
+        {
+            let uf = core.unified_feed_stream_mut(cid, false);
+            uf.scroll_y = 340.0;
+            uf.viewport_height = 500.0;
+        }
+
+        // Single-stroke 'g' -> jumps to top (idx 0) and records idx 2 @ 340.0 in StreamJumpList!
+        let fx_top = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+            is_input_focused: false,
+        });
+        assert_eq!(core.unified_feed_stream(cid).map(|s| s.focused_idx), Some(0));
+        assert!(fx_top.unified_feed_scroll_ops.iter().any(|(_, op)| matches!(op, ScrollOp::SnapTop)));
+        core.unified_feed_stream_mut(cid, false).scroll_y = 15.0;
+
+        // Ctrl+o -> jumps back to idx 2 @ 340.0; Ctrl+i -> jumps forward to idx 0 @ 15.0!
+        let fx_jb = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("o", DomainKeyCode::KeyO).with_ctrl(),
+            is_input_focused: false,
+        });
+        assert_eq!(core.unified_feed_stream(cid).map(|s| (s.focused_idx, s.scroll_y)), Some((2, 340.0)));
+        assert!(fx_jb.unified_feed_scroll_ops.iter().any(|(_, op)| matches!(op, ScrollOp::ScrollToY(y) if (*y - 340.0).abs() < 0.01)));
+
+        let fx_jf = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("i", DomainKeyCode::KeyI).with_ctrl(),
+            is_input_focused: false,
+        });
+        assert_eq!(core.unified_feed_stream(cid).map(|s| (s.focused_idx, s.scroll_y)), Some((0, 15.0)));
+        assert!(fx_jf.unified_feed_scroll_ops.iter().any(|(_, op)| matches!(op, ScrollOp::ScrollToY(y) if (*y - 15.0).abs() < 0.01)));
+
+        // MouseNav Back & Forward parity on UnifiedFeed!
+        let _ = core.dispatch(ShellAction::MouseNav { window_id: Some(wid), forward: false });
+        assert_eq!(core.unified_feed_stream(cid).map(|s| (s.focused_idx, s.scroll_y)), Some((2, 340.0)));
+        let _ = core.dispatch(ShellAction::MouseNav { window_id: Some(wid), forward: true });
+        assert_eq!(core.unified_feed_stream(cid).map(|s| (s.focused_idx, s.scroll_y)), Some((0, 15.0)));
+
+        // Search jump records prior position in StreamJumpList too!
+        let _ = core.dispatch(ShellAction::SearchQueryChanged {
+            window_id: wid,
+            query: "needle".to_string(),
+        });
+        let _ = core.dispatch(ShellAction::SearchStep {
+            window_id: Some(wid),
+            forward: true,
+        });
+        assert_eq!(core.unified_feed_stream(cid).map(|s| s.focused_idx), Some(1));
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("o", DomainKeyCode::KeyO).with_ctrl(),
+            is_input_focused: false,
+        });
+        assert_eq!(core.unified_feed_stream(cid).map(|s| s.focused_idx), Some(0));
+
+        // 't' & 'b' -> AlignEdge(true / false), ArrowDown/Up -> ScrollBy(+-80), Ctrl+d/u -> ScrollBy(+-400)
+        let fx_align_t = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("t", DomainKeyCode::KeyT),
+            is_input_focused: false,
+        });
+        assert!(fx_align_t.unified_feed_scroll_ops.iter().any(|(_, op)| matches!(
+            op,
+            ScrollOp::AlignItem { mode: ScrollAlignMode::AlignEdge { align_top: true }, .. }
+        )));
+        let fx_align_b = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("b", DomainKeyCode::KeyB),
+            is_input_focused: false,
+        });
+        assert!(fx_align_b.unified_feed_scroll_ops.iter().any(|(_, op)| matches!(
+            op,
+            ScrollOp::AlignItem { mode: ScrollAlignMode::AlignEdge { align_top: false }, .. }
+        )));
+        let fx_down = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::named(DomainNamedKey::ArrowDown, DomainKeyCode::ArrowDown),
+            is_input_focused: false,
+        });
+        assert!(fx_down.unified_feed_scroll_ops.iter().any(|(_, op)| matches!(op, ScrollOp::ScrollBy(dy) if (*dy - 80.0).abs() < 0.01)));
+        let fx_pgdn = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("d", DomainKeyCode::KeyD).with_ctrl(),
+            is_input_focused: false,
+        });
+        assert!(fx_pgdn.unified_feed_scroll_ops.iter().any(|(_, op)| matches!(op, ScrollOp::ScrollBy(dy) if (*dy - 400.0).abs() < 0.01)));
+
+        // 'e' toggles inline media on idx 0; 'E' expands ALL media items (idx 0 & idx 1), then second 'E' collapses all!
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("e", DomainKeyCode::KeyE),
+            is_input_focused: false,
+        });
+        assert_eq!(core.unified_feed_stream(cid).unwrap().expanded_media.len(), 1);
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("E", DomainKeyCode::KeyE).with_shift(),
+            is_input_focused: false,
+        });
+        assert_eq!(core.unified_feed_stream(cid).unwrap().expanded_media.len(), 2);
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("E", DomainKeyCode::KeyE).with_shift(),
+            is_input_focused: false,
+        });
+        assert!(core.unified_feed_stream(cid).unwrap().expanded_media.is_empty());
+
+        // 'r' refreshes child tabs of the container!
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("r", DomainKeyCode::KeyR),
+            is_input_focused: false,
+        });
+        assert_eq!(core.router().plugin::<ScopedStreamPlugin>("alpha").unwrap().refreshed_tabs, vec![alpha_tid]);
+        assert_eq!(core.router().plugin::<ScopedStreamPlugin>("beta").unwrap().refreshed_tabs, vec![beta_tid]);
+
+        // 'y' copies focused FeedItem body_summary ("Newest alpha body"), or target_url when body is empty (idx 2: "a2")!
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("y", DomainKeyCode::KeyY),
+            is_input_focused: false,
+        });
+        assert_eq!(core.sandbox_clipboard(), Some(&ClipboardPayload::Text("Newest alpha body".to_string())));
+
+        for _ in 0..2 {
+            let _ = core.dispatch(ShellAction::KeyPressed {
+                window_id: Some(wid),
+                input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+                is_input_focused: false,
+            });
+        }
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("y", DomainKeyCode::KeyY),
+            is_input_focused: false,
+        });
+        assert_eq!(core.sandbox_clipboard(), Some(&ClipboardPayload::Text("https://external.example/a2".to_string())));
+
+        // 'w' opens focused FeedItem URL in external browser (ForceExternal)!
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("w", DomainKeyCode::KeyW),
+            is_input_focused: false,
+        });
+        assert_eq!(core.recorded_external_urls(), &["https://external.example/a2".to_string()]);
     }
 }

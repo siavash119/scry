@@ -2049,6 +2049,60 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                 VirtualStreamOutcome::None,
                 self.jump_bottom(len, scroller_id, resolve_card_id, map_msg),
             ),
+            bough_core::STREAM_ACTION_ALIGN_TOP if len > 0 => {
+                self.stream.clamp_focus_index(len);
+                let target = self.stream.align_focused(true);
+                (
+                    VirtualStreamOutcome::None,
+                    self.scroll_to_target(target, scroller_id, resolve_card_id, map_msg),
+                )
+            }
+            bough_core::STREAM_ACTION_ALIGN_BOTTOM if len > 0 => {
+                self.stream.clamp_focus_index(len);
+                let target = self.stream.align_focused(false);
+                (
+                    VirtualStreamOutcome::None,
+                    self.scroll_to_target(target, scroller_id, resolve_card_id, map_msg),
+                )
+            }
+            bough_core::STREAM_ACTION_SCROLL_UP => (
+                VirtualStreamOutcome::None,
+                scroll_by(
+                    scroller_id.into(),
+                    AbsoluteOffset { x: 0.0, y: -80.0 },
+                    crate::scroll_ops::scroll_animation(self.smooth_keyboard_scrolling),
+                ),
+            ),
+            bough_core::STREAM_ACTION_SCROLL_DOWN => (
+                VirtualStreamOutcome::None,
+                scroll_by(
+                    scroller_id.into(),
+                    AbsoluteOffset { x: 0.0, y: 80.0 },
+                    crate::scroll_ops::scroll_animation(self.smooth_keyboard_scrolling),
+                ),
+            ),
+            bough_core::STREAM_ACTION_PAGE_UP => {
+                let dy = (self.stream.viewport_height.max(240.0) * 0.8).max(80.0);
+                (
+                    VirtualStreamOutcome::None,
+                    scroll_by(
+                        scroller_id.into(),
+                        AbsoluteOffset { x: 0.0, y: -dy },
+                        crate::scroll_ops::scroll_animation(self.smooth_keyboard_scrolling),
+                    ),
+                )
+            }
+            bough_core::STREAM_ACTION_PAGE_DOWN => {
+                let dy = (self.stream.viewport_height.max(240.0) * 0.8).max(80.0);
+                (
+                    VirtualStreamOutcome::None,
+                    scroll_by(
+                        scroller_id.into(),
+                        AbsoluteOffset { x: 0.0, y: dy },
+                        crate::scroll_ops::scroll_animation(self.smooth_keyboard_scrolling),
+                    ),
+                )
+            }
             bough_core::STREAM_ACTION_ACTIVATE if len > 0 => (
                 VirtualStreamOutcome::Activated(self.stream.focused_idx.min(len - 1)),
                 Task::none(),

@@ -1248,6 +1248,10 @@ impl BrowserShell {
             ctrl.stream.expanded_media = core_stream.expanded_media;
             ctrl.stream.zoomed_media = core_stream.zoomed_media;
             ctrl.stream.expanded_bodies = core_stream.expanded_bodies;
+            if core_stream.suppress_next_scroll_focus_clamp {
+                ctrl.stream.scroll_y = core_stream.scroll_y;
+                ctrl.stream.suppress_next_scroll_focus_clamp = true;
+            }
             if core_stream.viewport_width > 0.0 {
                 ctrl.stream.viewport_width = core_stream.viewport_width;
             }
@@ -2038,7 +2042,24 @@ impl BrowserShell {
                 card_id_fn,
                 map_msg_fn,
             ),
-            ScrollOp::ScrollBy(_) | ScrollOp::ScrollToY(_) => Task::none(),
+            ScrollOp::ScrollBy(delta) => iced::widget::operation::scrollable::scroll_by(
+                scroller,
+                iced::widget::operation::scrollable::AbsoluteOffset { x: 0.0, y: delta },
+                crate::scroll_ops::scroll_animation(smooth_kb),
+            ),
+            ScrollOp::ScrollToY(y) => {
+                ctrl.stream.scroll_y = y;
+                ctrl.stream.pending_scroll_realign = None;
+                ctrl.stream.suppress_next_scroll_focus_clamp = true;
+                iced::widget::operation::scrollable::scroll_to(
+                    scroller,
+                    iced::widget::operation::scrollable::AbsoluteOffset {
+                        x: None,
+                        y: Some(y),
+                    },
+                    crate::scroll_ops::scroll_animation(smooth_kb),
+                )
+            }
             ScrollOp::AlignItem {
                 item_key,
                 slot: ScrollSlot::Media,

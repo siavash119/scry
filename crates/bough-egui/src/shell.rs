@@ -1148,10 +1148,24 @@ impl BrowserShell {
                 let uf = self.feed_ui.entry_or_default(cid, is_priv);
                 let prev_y = uf.stream.scroll_y;
                 let prev_h = uf.stream.content_height;
+                let expansion_changed =
+                    uf.stream.expansion_state_hash() != core_stream.expansion_state_hash();
                 uf.stream = core_stream;
                 uf.stream.scroll_y = prev_y;
                 uf.stream.content_height = prev_h;
-                if matches!(op, bough_runtime::ScrollOp::AlignItem { slot: ScrollSlot::Media, .. }) {
+                if let bough_runtime::ScrollOp::ScrollToY(y) = op {
+                    uf.stream.scroll_y = y;
+                }
+                if expansion_changed
+                    || matches!(
+                        op,
+                        bough_runtime::ScrollOp::AlignItem {
+                            slot: ScrollSlot::Media,
+                            ..
+                        }
+                    )
+                {
+                    uf.clear_measured_heights();
                     uf.virtual_list.reset();
                 }
                 uf.queue_scroll_op(op);

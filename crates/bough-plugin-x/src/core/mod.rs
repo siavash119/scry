@@ -16,7 +16,7 @@ use bough_core::{
     STREAM_ACTION_BOTTOM, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT,
     STREAM_ACTION_PREV, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA, StreamJumpEntry,
     StreamJumpList, StreamScrollTarget, TabBadge, TabId, VirtualStream, clamp_stream_item_key,
-    default_stream_keybind_specs,
+    legacy_core_stream_keybind_specs,
 };
 use bough_runtime::{
     ClipboardReadData, CrossUrlMode,
@@ -2196,7 +2196,7 @@ impl PluginCore for XCore {
     }
 
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
-        let mut specs = default_stream_keybind_specs();
+        let mut specs = legacy_core_stream_keybind_specs();
         for (action_id, label, seqs) in [
             (
                 ACTION_MEDIA_TILE_1,
@@ -2340,6 +2340,7 @@ impl PluginCore for XCore {
                 default_sequences: seqs,
                 allow_while_input_focused: false,
                 category: Some("X Stream & Media".to_string()),
+                scope: bough_core::KeybindScope::Tab,
             });
         }
         specs.extend(composer_keybind_specs());

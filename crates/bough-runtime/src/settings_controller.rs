@@ -1022,6 +1022,7 @@ pub struct SettingsController {
     settings: ShellSettings,
     compiled_keybinds: CompiledKeybinds<ShellCommand>,
     compiled_stream_keybinds: CompiledPluginKeybinds,
+    compiled_scoped_stream_keybinds: bough_core::CompiledScopedKeybinds,
     key_seq_state: KeySequenceState,
     cached_global_colors: CustomColors,
     cached_plugin_colors: HashMap<String, CustomColors>,
@@ -1097,10 +1098,11 @@ impl SettingsController {
         let settings = Self::load_effective_shell_settings(&profile, io.as_ref());
         profile.apply_shell_path_overrides(&settings);
         let compiled_keybinds = CompiledKeybinds::from_overrides(&settings.shell_keybinds);
-        let compiled_stream_keybinds = CompiledPluginKeybinds::compile(
+        let compiled_scoped_stream_keybinds = bough_core::CompiledScopedKeybinds::compile(
             &default_stream_keybind_specs(),
             &settings.stream_keybinds,
         );
+        let compiled_stream_keybinds = compiled_scoped_stream_keybinds.tab_map.clone();
         let cached_global_colors =
             resolve_theme_colors(&settings.theme, settings.custom_colors.as_ref());
         let mut cached_plugin_colors = HashMap::new();
@@ -1128,6 +1130,7 @@ impl SettingsController {
             settings,
             compiled_keybinds,
             compiled_stream_keybinds,
+            compiled_scoped_stream_keybinds,
             key_seq_state: KeySequenceState::default(),
             cached_global_colors,
             cached_plugin_colors,
@@ -1207,18 +1210,20 @@ impl SettingsController {
 
     fn recompile_shell_keybinds(&mut self) {
         self.compiled_keybinds = CompiledKeybinds::from_overrides(&self.settings.shell_keybinds);
-        self.compiled_stream_keybinds = CompiledPluginKeybinds::compile(
+        self.compiled_scoped_stream_keybinds = bough_core::CompiledScopedKeybinds::compile(
             &default_stream_keybind_specs(),
             &self.settings.stream_keybinds,
         );
+        self.compiled_stream_keybinds = self.compiled_scoped_stream_keybinds.tab_map.clone();
         self.key_seq_state.clear();
     }
 
     fn recompile_stream_keybinds(&mut self) {
-        self.compiled_stream_keybinds = CompiledPluginKeybinds::compile(
+        self.compiled_scoped_stream_keybinds = bough_core::CompiledScopedKeybinds::compile(
             &default_stream_keybind_specs(),
             &self.settings.stream_keybinds,
         );
+        self.compiled_stream_keybinds = self.compiled_scoped_stream_keybinds.tab_map.clone();
         self.key_seq_state.clear();
     }
 
@@ -1307,6 +1312,14 @@ impl SettingsController {
 
     pub fn compiled_stream_keybinds(&self) -> &CompiledPluginKeybinds {
         &self.compiled_stream_keybinds
+    }
+
+    pub fn compiled_shared_panel_keybinds(&self) -> &CompiledPluginKeybinds {
+        &self.compiled_scoped_stream_keybinds.any_panel_map
+    }
+
+    pub fn compiled_scoped_stream_keybinds(&self) -> &bough_core::CompiledScopedKeybinds {
+        &self.compiled_scoped_stream_keybinds
     }
 
     pub fn has_pending_key_sequence(&self) -> bool {
@@ -4342,7 +4355,13 @@ impl SettingsController {
         }
         if !self.profile.is_standalone || !self.settings.stream_keybinds.is_empty() {
             collisions.extend(
-                self.compiled_stream_keybinds
+                self.compiled_scoped_stream_keybinds
+                    .tab_map
+                    .detect_shell_collisions(UNIFIED_FEED_KEYBIND_SCOPE, &self.compiled_keybinds),
+            );
+            collisions.extend(
+                self.compiled_scoped_stream_keybinds
+                    .any_panel_map
                     .detect_shell_collisions(UNIFIED_FEED_KEYBIND_SCOPE, &self.compiled_keybinds),
             );
         }
@@ -5920,6 +5939,7 @@ mod tests {
                     category: Some("Navigation".to_string()),
                     default_sequences: vec!["r".to_string()],
                     allow_while_input_focused: false,
+                    scope: bough_core::KeybindScope::Tab,
                 }]
             }
 
@@ -6078,17 +6098,17 @@ mod tests {
                 .any(|s| s.eq_ignore_ascii_case("Ctrl+w"))
         );
 
-        // Multi-chord capture (`g m`) via timeout auto-commit (does NOT strip `g g` on top!)
+        // Multi-chord capture (`m g`) via timeout auto-commit (does NOT strip `g` on top!)
         ctrl.begin_keybind_recording(
             KeybindDraftKey::Stream(STREAM_ACTION_BOTTOM.to_string()),
             true,
         );
         let _ = ctrl.handle_recording_key_input(
-            KeyPressInput::char("g", DomainKeyCode::KeyG),
+            KeyPressInput::char("m", DomainKeyCode::KeyM),
             &mut router,
         );
         let _ = ctrl.handle_recording_key_input(
-            KeyPressInput::char("m", DomainKeyCode::KeyM),
+            KeyPressInput::char("g", DomainKeyCode::KeyG),
             &mut router,
         );
         assert!(
@@ -6104,7 +6124,7 @@ mod tests {
             ctrl.shell_settings()
                 .stream_keybinds
                 .get(STREAM_ACTION_BOTTOM),
-            Some(&vec!["g m".to_string()])
+            Some(&vec!["m g".to_string()])
         );
         assert!(!ctrl.shell_settings().stream_keybinds.contains_key(STREAM_ACTION_TOP));
 

@@ -482,6 +482,7 @@ mod tests {
                     category: Some("General".to_string()),
                     default_sequences: vec!["r".to_string()],
                     allow_while_input_focused: false,
+                    scope: bough_core::KeybindScope::Tab,
                 },
                 PluginKeybindSpec {
                     action_id: "bookmark".to_string(),
@@ -489,6 +490,7 @@ mod tests {
                     category: Some("General".to_string()),
                     default_sequences: vec!["b".to_string()],
                     allow_while_input_focused: false,
+                    scope: bough_core::KeybindScope::Tab,
                 },
             ]
         }

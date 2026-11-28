@@ -703,6 +703,7 @@ impl PluginCore for ChanCore {
                     default_sequences: seqs,
                     allow_while_input_focused: cmd.is_allowed_while_input_focused(),
                     category: Some(section.title.to_string()),
+                    scope: bough_core::KeybindScope::Tab,
                 });
             }
         }

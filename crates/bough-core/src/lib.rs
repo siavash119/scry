@@ -52,16 +52,28 @@ pub use virtual_stream::{
     compute_virtual_stream_plan_with_spacing, is_within_geometry_lookahead,
 };
 pub use keybind::{
-    CompiledKeybinds, CompiledPluginKeybinds, CompiledSequenceMap, DomainKey, DomainKeyCode,
-    DomainNamedKey, KeyModifiers, KeyPressInput, KeySequenceState, KeybindAction, KeybindChord,
-    KeybindCollision, KeybindSequence, PluginKeybindSpec, STREAM_ACTION_ACTIVATE,
-    STREAM_ACTION_BOTTOM, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT,
-    STREAM_ACTION_PREV, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA, SequenceMatchOutcome,
-    ShellCommand, assign_keybind_exclusive, assign_plugin_keybind_exclusive,
-    assign_shell_keybind_exclusive, compile_action_map, default_shell_keybinds,
-    default_stream_keybind_specs, extract_candidate_chords, is_editing_chord_blocked_in_input,
-    parse_action_with_compiled, parse_keybind_sequence_csv, parse_plugin_sequence_csv,
-    parse_shell_chord_csv,
+    CompiledKeybinds, CompiledPluginKeybinds, CompiledScopedKeybinds, CompiledSequenceMap,
+    DomainKey, DomainKeyCode, DomainNamedKey, KeyModifiers, KeyPressInput, KeySequenceState,
+    KeybindAction, KeybindChord, KeybindCollision, KeybindScope, KeybindSequence,
+    PluginKeybindSpec, STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP,
+    STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLOSE_NESTED,
+    STREAM_ACTION_COPY_TEXT, STREAM_ACTION_DELETE_POST, STREAM_ACTION_JUMP_BACK,
+    STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT,
+    STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
+    STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
+    STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT,
+    STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH, STREAM_ACTION_REPLY_POST,
+    STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP, STREAM_ACTION_SUBMIT_COMPOSER,
+    STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_AUTO_REFRESH,
+    STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_MEDIA_ONLY,
+    STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_POST_NESTING,
+    STREAM_ACTION_TOGGLE_SUB_NESTING, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
+    SequenceMatchOutcome, ShellCommand, assign_keybind_exclusive, assign_plugin_keybind_exclusive,
+    assign_shell_keybind_exclusive, compile_action_map, deduplicate_keybind_sequences,
+    default_shell_keybinds, default_stream_keybind_specs, extract_candidate_chords,
+    is_editing_chord_blocked_in_input, legacy_core_stream_keybind_specs, parse_action_with_compiled,
+    parse_keybind_sequence_csv, parse_plugin_sequence_csv, parse_shell_chord_csv,
+    shell_command_category,
 };
 pub use palette::{
     CustomColors, PluginThemeOverride, ThemePreset, parse_hex_rgba, resolve_theme_colors,
@@ -366,6 +378,7 @@ mod tests {
                 default_sequences: vec!["g g".to_string()],
                 allow_while_input_focused: false,
                 category: Some("Navigation".to_string()),
+                scope: KeybindScope::Tab,
             },
             PluginKeybindSpec {
                 action_id: "next_item".to_string(),
@@ -373,6 +386,7 @@ mod tests {
                 default_sequences: vec!["j".to_string()],
                 allow_while_input_focused: false,
                 category: Some("Navigation".to_string()),
+                scope: KeybindScope::Tab,
             },
             PluginKeybindSpec {
                 action_id: "collide_tab".to_string(),
@@ -380,6 +394,7 @@ mod tests {
                 default_sequences: vec!["Ctrl+t".to_string()],
                 allow_while_input_focused: true,
                 category: None,
+                scope: KeybindScope::Tab,
             },
         ];
 
@@ -758,6 +773,7 @@ mod tests {
                 default_sequences: vec!["g g".to_string()],
                 allow_while_input_focused: false,
                 category: None,
+                scope: KeybindScope::Tab,
             },
             PluginKeybindSpec {
                 action_id: "act_b".to_string(),
@@ -765,6 +781,7 @@ mod tests {
                 default_sequences: vec!["G".to_string()],
                 allow_while_input_focused: false,
                 category: None,
+                scope: KeybindScope::Tab,
             },
         ];
         let mut plugin_binds = HashMap::new();
@@ -1102,9 +1119,10 @@ mod tests {
 
         for (inp, expected) in [
             (&j_key, STREAM_ACTION_NEXT),
-            (&down_key, STREAM_ACTION_NEXT),
+            (&down_key, STREAM_ACTION_SCROLL_DOWN),
             (&k_key, STREAM_ACTION_PREV),
-            (&up_key, STREAM_ACTION_PREV),
+            (&up_key, STREAM_ACTION_SCROLL_UP),
+            (&g_key, STREAM_ACTION_TOP),
             (&home_key, STREAM_ACTION_TOP),
             (&cap_g_key, STREAM_ACTION_BOTTOM),
             (&end_key, STREAM_ACTION_BOTTOM),
@@ -1121,20 +1139,6 @@ mod tests {
                 "Stream keybind {expected} must be blocked while a text input is focused"
             );
         }
-
-        // Multi-chord 'g g' enters PendingPrefix on first 'g' and matches STREAM_ACTION_TOP on second 'g'
-        assert_eq!(
-            compiled.match_input("__unified_feed__", &g_key, false, &mut seq_state),
-            SequenceMatchOutcome::PendingPrefix
-        );
-        assert_eq!(
-            compiled.match_input("__unified_feed__", &g_key, false, &mut seq_state),
-            SequenceMatchOutcome::Matched(STREAM_ACTION_TOP.to_string())
-        );
-        assert_eq!(
-            compiled.match_input("__unified_feed__", &g_key, true, &mut seq_state),
-            SequenceMatchOutcome::None
-        );
 
         // 2. FeedItem case-insensitive matching across title, author, body_summary, and source_label
         let make_item = |id: &str, title: Option<&str>, author: Option<&str>, body: &str, src: &str| {
@@ -2228,5 +2232,207 @@ mod tests {
         assert_eq!(vs.attachment_expansion_mode(42, None, 1), MediaExpansionMode::Thumbnail);
         assert_eq!(vs.attachment_expansion_mode(42, None, 2), MediaExpansionMode::Thumbnail);
         assert_eq!(vs.expansion_state_hash(), 0);
+    }
+
+    #[test]
+    fn test_shared_stream_keybind_registry_scoped_compilation_dedup_categories_and_legacy_migration() {
+        // 1. All 36 canonical SharedKeybind actions with exact scopes, g/Home top, t/b align, zero conflicts
+        let specs = default_stream_keybind_specs();
+        assert_eq!(specs.len(), 36);
+
+        let expected_actions = [
+            (STREAM_ACTION_NEXT, "stream_next", KeybindScope::Tab, &["j"][..]),
+            (STREAM_ACTION_PREV, "stream_prev", KeybindScope::Tab, &["k"][..]),
+            (STREAM_ACTION_TOP, "stream_top", KeybindScope::Tab, &["g", "Home"][..]),
+            (STREAM_ACTION_BOTTOM, "stream_bottom", KeybindScope::Tab, &["G", "End"][..]),
+            (STREAM_ACTION_ALIGN_TOP, "stream_align_top", KeybindScope::Tab, &["t"][..]),
+            (STREAM_ACTION_ALIGN_BOTTOM, "stream_align_bottom", KeybindScope::Tab, &["b"][..]),
+            (STREAM_ACTION_SCROLL_UP, "stream_scroll_up", KeybindScope::Tab, &["ArrowUp"][..]),
+            (STREAM_ACTION_SCROLL_DOWN, "stream_scroll_down", KeybindScope::Tab, &["ArrowDown"][..]),
+            (STREAM_ACTION_PAGE_UP, "stream_page_up", KeybindScope::Tab, &["Ctrl+u", "PageUp"][..]),
+            (STREAM_ACTION_PAGE_DOWN, "stream_page_down", KeybindScope::Tab, &["Ctrl+d", "PageDown"][..]),
+            (STREAM_ACTION_JUMP_BACK, "stream_jump_back", KeybindScope::Tab, &["Ctrl+o"][..]),
+            (STREAM_ACTION_JUMP_FORWARD, "stream_jump_forward", KeybindScope::Tab, &["Ctrl+i"][..]),
+            (STREAM_ACTION_TOGGLE_POST_NESTING, "toggle_post_nesting", KeybindScope::Tab, &["c"][..]),
+            (STREAM_ACTION_TOGGLE_SUB_NESTING, "toggle_sub_nesting", KeybindScope::Tab, &["C"][..]),
+            (STREAM_ACTION_NEXT_NESTED, "navigate_next_nested", KeybindScope::Tab, &["J", "Shift+ArrowDown"][..]),
+            (STREAM_ACTION_PREV_NESTED, "navigate_prev_nested", KeybindScope::Tab, &["K", "Shift+ArrowUp"][..]),
+            (STREAM_ACTION_CLOSE_NESTED, "close_focused_nested_post", KeybindScope::Tab, &["d"][..]),
+            (STREAM_ACTION_ACTIVATE, "stream_activate", KeybindScope::Tab, &["Enter", "o"][..]),
+            (STREAM_ACTION_TOGGLE_INLINE_EXPAND, "toggle_inline_expand", KeybindScope::Tab, &["e"][..]),
+            (STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, "toggle_post_attachments_expand", KeybindScope::Tab, &["Alt+e"][..]),
+            (STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND, "toggle_all_inline_expand", KeybindScope::Tab, &["E"][..]),
+            (STREAM_ACTION_ZOOM_MEDIA, "stream_zoom_media", KeybindScope::Tab, &["z"][..]),
+            (STREAM_ACTION_PREV_ATTACHMENT, "navigate_prev_attachment", KeybindScope::Tab, &["{", "Shift+ArrowLeft"][..]),
+            (STREAM_ACTION_NEXT_ATTACHMENT, "navigate_next_attachment", KeybindScope::Tab, &["}", "Shift+ArrowRight"][..]),
+            (STREAM_ACTION_OPEN_EXTERNAL_MEDIA, "open_external_media", KeybindScope::Tab, &["O"][..]),
+            (STREAM_ACTION_OPEN_IN_BROWSER, "open_in_browser", KeybindScope::Tab, &["w"][..]),
+            (STREAM_ACTION_REFRESH, "refresh_stream", KeybindScope::Tab, &["r"][..]),
+            (STREAM_ACTION_TOGGLE_AUTO_REFRESH, "toggle_auto_refresh", KeybindScope::Tab, &["u"][..]),
+            (STREAM_ACTION_TOGGLE_MEDIA_ONLY, "toggle_media_only", KeybindScope::Tab, &["i"][..]),
+            (STREAM_ACTION_COPY_TEXT, "copy_post_text", KeybindScope::Tab, &["y"][..]),
+            (STREAM_ACTION_DELETE_POST, "delete_focused_post", KeybindScope::Tab, &["D", "Delete"][..]),
+            (STREAM_ACTION_OPEN_COMPOSER, "open_composer", KeybindScope::Tab, &["a"][..]),
+            (STREAM_ACTION_REPLY_POST, "reply_focused_post", KeybindScope::Tab, &["q"][..]),
+            (STREAM_ACTION_SUBMIT_COMPOSER, "submit_composer", KeybindScope::AnyOpenPanel, &["Ctrl+Enter", "Ctrl+s"][..]),
+            (STREAM_ACTION_PASTE_COMPOSER, "paste_composer_clipboard", KeybindScope::AnyOpenPanel, &["Alt+v"][..]),
+            (STREAM_ACTION_ATTACH_COMPOSER, "attach_composer_file", KeybindScope::AnyOpenPanel, &["Alt+a"][..]),
+        ];
+        for (const_val, expected_id, expected_scope, expected_seqs) in expected_actions {
+            assert_eq!(const_val, expected_id);
+            let spec = specs.iter().find(|s| s.action_id == expected_id).expect(expected_id);
+            assert_eq!(spec.scope, expected_scope);
+            let exp_vec: Vec<String> = expected_seqs.iter().map(|s| (*s).to_string()).collect();
+            assert_eq!(spec.default_sequences, exp_vec);
+            assert_eq!(
+                spec.allow_while_input_focused,
+                matches!(expected_scope, KeybindScope::AnyOpenPanel)
+            );
+        }
+
+        // Zero intra-scope conflicts and zero ShellCommand collisions
+        let mut seen: Vec<(String, KeybindSequence)> = Vec::new();
+        for s in &specs {
+            for raw in &s.default_sequences {
+                let parsed = KeybindSequence::parse(raw).expect("valid default sequence");
+                for (prev_id, prev_seq) in &seen {
+                    assert!(
+                        !prev_seq.conflicts_with(&parsed),
+                        "SharedKeybind default conflict between '{prev_id}' and '{}'",
+                        s.action_id
+                    );
+                }
+                seen.push((s.action_id.clone(), parsed));
+            }
+        }
+        let compiled_all = CompiledPluginKeybinds::compile(&specs, &HashMap::new());
+        let shell_kb = CompiledKeybinds::<ShellCommand>::default();
+        assert!(compiled_all.detect_shell_collisions("__shared__", &shell_kb).is_empty());
+
+        // 2. Chord deduplication & ShellCommand categories
+        assert_eq!(
+            deduplicate_keybind_sequences(&[
+                "G".to_string(),
+                "Shift+g".to_string(),
+                "Alt+L".to_string(),
+                "Alt+Shift+l".to_string(),
+                "Ctrl+ArrowRight".to_string(),
+                "Ctrl+Right".to_string(),
+            ]),
+            vec!["G".to_string(), "Alt+L".to_string(), "Ctrl+ArrowRight".to_string()]
+        );
+        for seqs in default_shell_keybinds().values() {
+            assert_eq!(seqs, &deduplicate_keybind_sequences(seqs));
+        }
+        for &cmd in ShellCommand::ALL {
+            let cat = shell_command_category(cmd);
+            assert!(matches!(
+                cat,
+                "Navigation & History" | "Tabs & Windows" | "Tree Structure" | "Search & Appearance"
+            ));
+        }
+
+        // 3. CompiledScopedKeybinds separates Tab, Panel(panel_key), and AnyOpenPanel without cross-scope leaks
+        let mut mixed_specs = specs.clone();
+        mixed_specs.push(PluginKeybindSpec::panel(
+            "quick_reply",
+            "qr_toggle_sage",
+            "Toggle Sage",
+            ["Alt+g"],
+            true,
+            Some("Quick Reply"),
+        ));
+        let mut ov = HashMap::new();
+        ov.insert(STREAM_ACTION_NEXT.to_string(), vec!["m".to_string()]);
+        let scoped = CompiledScopedKeybinds::compile(&mixed_specs, &ov);
+        let mut seq = KeySequenceState::default();
+        assert_eq!(
+            scoped.tab_map.match_input("tab", &KeyPressInput::char("m", DomainKeyCode::KeyM), false, &mut seq),
+            SequenceMatchOutcome::Matched(STREAM_ACTION_NEXT.to_string())
+        );
+        assert_eq!(
+            scoped.any_panel_map.match_input("any_panel", &KeyPressInput::char("m", DomainKeyCode::KeyM), false, &mut seq),
+            SequenceMatchOutcome::None,
+            "Tab override 'm' must NOT leak into any_panel_map"
+        );
+        assert_eq!(
+            scoped.any_panel_map.match_input(
+                "any_panel",
+                &KeyPressInput::char("s", DomainKeyCode::KeyS).with_ctrl(),
+                true,
+                &mut seq
+            ),
+            SequenceMatchOutcome::Matched(STREAM_ACTION_SUBMIT_COMPOSER.to_string())
+        );
+        assert_eq!(
+            scoped.tab_map.match_input(
+                "tab",
+                &KeyPressInput::char("s", DomainKeyCode::KeyS).with_ctrl(),
+                true,
+                &mut seq
+            ),
+            SequenceMatchOutcome::None,
+            "AnyOpenPanel binding Ctrl+s must NOT fire in tab_map"
+        );
+        assert_eq!(
+            scoped.panel_maps["quick_reply"].match_input(
+                "qr",
+                &KeyPressInput::char("g", DomainKeyCode::KeyG).with_alt(),
+                true,
+                &mut seq
+            ),
+            SequenceMatchOutcome::Matched("qr_toggle_sage".to_string())
+        );
+
+        // 4. Legacy plugin_keybinds migration on load & SettingsBundle import
+        let sandbox = TestSandbox::new("bough_core_legacy_keybind_migration");
+        let shell_json_path = sandbox.path().join("shell.json");
+        let legacy_json = serde_json::json!({
+            "stream_keybinds": {
+                "stream_bottom": ["Ctrl+End"]
+            },
+            "plugin_keybinds": {
+                "chan": {
+                    "navigate_next": ["n"],
+                    "navigate_bottom": ["Alt+End"],
+                    "submit_post": ["Alt+Enter"],
+                    "screenshot_thread": ["F9"]
+                },
+                "x": {
+                    "open_external_player": ["Alt+o"],
+                    "like_focused_post": ["l"]
+                },
+                "notes": {
+                    "scroll_top": ["Ctrl+Home"],
+                    "new_note": ["Ctrl+Alt+n"]
+                }
+            }
+        });
+        std::fs::write(&shell_json_path, serde_json::to_string_pretty(&legacy_json).unwrap()).unwrap();
+        let loaded = ShellSettings::load_from(&shell_json_path).expect("load migrated shell.json");
+        assert_eq!(loaded.stream_keybinds.get(STREAM_ACTION_NEXT), Some(&vec!["n".to_string()]));
+        assert_eq!(
+            loaded.stream_keybinds.get(STREAM_ACTION_BOTTOM),
+            Some(&vec!["Ctrl+End".to_string()]),
+            "Existing stream_keybinds customization must take precedence over legacy plugin_keybinds"
+        );
+        assert_eq!(loaded.stream_keybinds.get(STREAM_ACTION_SUBMIT_COMPOSER), Some(&vec!["Alt+Enter".to_string()]));
+        assert_eq!(loaded.stream_keybinds.get(STREAM_ACTION_OPEN_EXTERNAL_MEDIA), Some(&vec!["Alt+o".to_string()]));
+        assert_eq!(loaded.stream_keybinds.get(STREAM_ACTION_TOP), Some(&vec!["Ctrl+Home".to_string()]));
+        assert_eq!(loaded.stream_keybinds.get(STREAM_ACTION_OPEN_COMPOSER), Some(&vec!["Ctrl+Alt+n".to_string()]));
+        assert_eq!(
+            loaded.plugin_keybinds.get("chan").and_then(|m| m.get("screenshot_thread")),
+            Some(&vec!["F9".to_string()])
+        );
+        assert!(!loaded.plugin_keybinds["chan"].contains_key("navigate_next"));
+        assert!(!loaded.plugin_keybinds["chan"].contains_key("navigate_bottom"));
+        assert_eq!(
+            loaded.plugin_keybinds.get("x").and_then(|m| m.get("like_focused_post")),
+            Some(&vec!["l".to_string()])
+        );
+        assert!(
+            !loaded.plugin_keybinds.contains_key("notes"),
+            "Plugin map with only migrated keys must be pruned cleanly"
+        );
     }
 }

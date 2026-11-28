@@ -1864,12 +1864,12 @@ mod tests {
             "live chord capture must strip conflicting Ctrl+w from close_active_tab"
         );
 
-        // Multi-chord live capture (`g m` on `bottom` must NOT strip `g g` from `top`!)
+        // Multi-chord live capture (`m g` on `bottom` must NOT strip `g` from `top`!)
         shell.begin_keybind_recording(
             KeybindDraftKey::Stream(STREAM_ACTION_BOTTOM.to_string()),
             true,
         );
-        for key in [egui::Key::G, egui::Key::M, egui::Key::Enter] {
+        for key in [egui::Key::M, egui::Key::G, egui::Key::Enter] {
             shell.run_headless_frame(
                 &ctx,
                 egui::RawInput {
@@ -1891,14 +1891,14 @@ mod tests {
                 .stream_keybinds
                 .get(STREAM_ACTION_BOTTOM)
                 .map(Vec::as_slice),
-            Some(["g m".to_string()].as_slice())
+            Some(["m g".to_string()].as_slice())
         );
         assert!(
             !shell
                 .settings()
                 .stream_keybinds
                 .contains_key(STREAM_ACTION_TOP),
-            "recording multi-chord `g m` must preserve default `g g` on `top` without false prefix stripping"
+            "recording multi-chord `m g` must preserve default `g` on `top` without false prefix stripping"
         );
 
         // Escape cancels live chord capture without mutating binding
@@ -5469,5 +5469,330 @@ mod tests {
         // Clicking on attachment 1 selects attachment_clicked == Some(1)
         let r_clicked_1 = run_card(Some(0), Some(m1.center()));
         assert_eq!(r_clicked_1.attachment_clicked, Some(1));
+    }
+
+    #[test]
+    fn test_egui_unified_feed_jump_list_scroll_media_expand_copy_refresh_and_web_open() {
+        use bough_core::{
+            ContainerViewMode, FeedItem, MediaExpansionMode, MediaKey, NavAction, ShellTabKind,
+            TabId, TabModifyOp, TestSandbox,
+        };
+        use bough_runtime::{
+            ClipboardPayload, PluginCore, PluginEvent, PluginOutcome, PluginRoute, PluginRouteMeta,
+            PluginSnapshot, PluginStateRef, PluginTask, PluginUpdateContext, ShellAction,
+        };
+
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        struct EgUfRoute(String);
+
+        struct EgUfPlugin {
+            id: &'static str,
+            thumb: Option<MediaKey>,
+            refreshed: Vec<TabId>,
+        }
+
+        struct EgUfView;
+
+        impl PluginCore for EgUfPlugin {
+            type Route = EgUfRoute;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                self.id
+            }
+
+            fn name(&self) -> &'static str {
+                self.id
+            }
+
+            fn supports_shared_stream_keybinds(&self) -> bool {
+                true
+            }
+
+            fn route_meta(&self, r: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("{}://{}", self.id, r.0)),
+                    default_title: format!("{} {}", self.id, r.0),
+                    icon: "📰".to_string(),
+                    display_type: "Feed".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _priv: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let pfx = format!("{}://", self.id);
+                input.strip_prefix(&pfx).map(|s| {
+                    (
+                        NavAction::FocusOrOpen {
+                            title: format!("{} {s}", self.id),
+                            route: EgUfRoute(s.to_string()),
+                            focus: true,
+                        },
+                        PluginTask::none(),
+                    )
+                })
+            }
+
+            fn feed_items(
+                &self,
+                tab_id: TabId,
+                _route: &Self::Route,
+                _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            ) -> Vec<FeedItem> {
+                (0..10)
+                    .map(|i| FeedItem {
+                        id: format!("{}-{i}", self.id),
+                        plugin_id: self.id.to_string(),
+                        plugin_badge: "📰".to_string(),
+                        source_tab_id: tab_id,
+                        source_label: self.id.to_string(),
+                        author: Some("Alice".to_string()),
+                        title: Some(format!("Title {} #{i}", self.id)),
+                        body_summary: format!("Body line 1\nBody line 2\nBody line 3 for {} #{i}", self.id),
+                        timestamp_unix: (if self.id == "alpha" { 2000 } else { 1000 }) + i as i64,
+                        timestamp_display: "now".to_string(),
+                        thumbnail_path: self.thumb.clone(),
+                        is_unread: false,
+                        is_highlighted: false,
+                        target_url: format!("https://example.org/{}/{i}", self.id),
+                    })
+                    .collect()
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                PluginOutcome::none()
+            }
+
+            fn on_event(
+                &mut self,
+                ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                event: PluginEvent<Self::Route>,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                if let PluginEvent::KeybindAction(act) = event
+                    && act == bough_core::STREAM_ACTION_REFRESH
+                    && let Some(tid) = ctx.active_tab
+                {
+                    self.refreshed.push(tid);
+                }
+                PluginOutcome::none()
+            }
+        }
+
+        impl PluginView<EgUfPlugin> for EgUfView {
+            fn ui(
+                &mut self,
+                ui: &mut egui::Ui,
+                _core: &EgUfPlugin,
+                _tab_id: TabId,
+                _route: &EgUfRoute,
+                _snap: PluginSnapshot<'_, EgUfRoute, ()>,
+                _ctx: &EguiViewContext<'_>,
+                _emit: &mut dyn FnMut(()),
+            ) {
+                ui.label("feed");
+            }
+        }
+
+        let sandbox = TestSandbox::new("bough_egui_uf_full_parity");
+        let thumb_path = sandbox.path().join("thumb.png");
+        image::RgbaImage::from_pixel(160, 120, image::Rgba([30, 90, 170, 255]))
+            .save(&thumb_path)
+            .expect("save png");
+
+        let profile = ShellProfile::sandboxed("bough-egui-uf", "UF", false, &sandbox)
+            .with_toolkit_id("egui");
+        let router = ViewRouter::new()
+            .with_plugin(ViewPlugin::new(
+                EgUfPlugin {
+                    id: "alpha",
+                    thumb: Some(MediaKey::disk(&thumb_path)),
+                    refreshed: Vec::new(),
+                },
+                EgUfView,
+            ))
+            .with_plugin(ViewPlugin::new(
+                EgUfPlugin {
+                    id: "beta",
+                    thumb: Some(MediaKey::disk(&thumb_path)),
+                    refreshed: Vec::new(),
+                },
+                EgUfView,
+            ));
+        let mut shell = BrowserShell::new(profile, router);
+        let wid = shell.core.workspace().focused_id().unwrap();
+        let ws_c = shell.core.workspace_mut().modify_tab(
+            wid,
+            TabModifyOp::AddContainer {
+                parent_id: None,
+                title: "Mixed Feed".to_string(),
+                select: true,
+            },
+        );
+        let cid = ws_c.affected_tab.unwrap();
+        let fx_c = shell.core.commit_workspace(ws_c);
+        shell.apply_host_effects(fx_c);
+
+        let a_route = EgUfRoute("one".to_string());
+        let a_meta = shell.plugin::<EgUfPlugin>("alpha").unwrap().route_meta(&a_route);
+        let ws_a = shell.core.workspace_mut().modify_tab(
+            wid,
+            TabModifyOp::AddTab {
+                parent_id: Some(cid),
+                title: "alpha".to_string(),
+                kind: ShellTabKind::View(PluginRoute::from_typed("alpha", a_meta, &a_route).unwrap()),
+                force_private: false,
+                select: false,
+            },
+        );
+        let a_tid = ws_a.affected_tab.unwrap();
+        let fx_a = shell.core.commit_workspace(ws_a);
+        shell.apply_host_effects(fx_a);
+
+        let b_route = EgUfRoute("two".to_string());
+        let b_meta = shell.plugin::<EgUfPlugin>("beta").unwrap().route_meta(&b_route);
+        let ws_b = shell.core.workspace_mut().modify_tab(
+            wid,
+            TabModifyOp::AddTab {
+                parent_id: Some(cid),
+                title: "beta".to_string(),
+                kind: ShellTabKind::View(PluginRoute::from_typed("beta", b_meta, &b_route).unwrap()),
+                force_private: false,
+                select: false,
+            },
+        );
+        let b_tid = ws_b.affected_tab.unwrap();
+        let fx_b = shell.core.commit_workspace(ws_b);
+        shell.apply_host_effects(fx_b);
+        let _ = shell.dispatch_shell(ShellAction::SelectTab {
+            window_id: Some(wid),
+            tab_id: cid,
+        });
+        let _ = shell.dispatch_shell(ShellAction::SetContainerViewMode {
+            container_id: cid,
+            mode: ContainerViewMode::UnifiedFeed,
+        });
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 320.0));
+        let send_key = |shell: &mut BrowserShell, key: egui::Key, modifiers: egui::Modifiers| {
+            shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                },
+            );
+            for _ in 0..3 {
+                shell.run_headless_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                );
+            }
+        };
+
+        // Settle initial layout
+        for _ in 0..3 {
+            shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+            );
+        }
+
+        // 1) ArrowDown scrolls by 80px!
+        send_key(&mut shell, egui::Key::ArrowDown, egui::Modifiers::NONE);
+        let y_after_down = shell.unified_feed_scroll_y(cid).unwrap_or(0.0);
+        assert!(
+            (y_after_down - 80.0).abs() < 2.0,
+            "ArrowDown on egui UnifiedFeed must scroll ~80px, got {y_after_down}"
+        );
+
+        // 2) Ctrl+d page-scrolls further down and clamps focus into viewport!
+        send_key(
+            &mut shell,
+            egui::Key::D,
+            egui::Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        let y_after_pgdn = shell.unified_feed_scroll_y(cid).unwrap_or(0.0);
+        assert!(y_after_pgdn > y_after_down + 100.0);
+
+        // 3) 'g' jumps to top (0.0), then 'Ctrl+o' restores exact prior scroll_y via StreamJumpList!
+        send_key(&mut shell, egui::Key::G, egui::Modifiers::NONE);
+        assert_eq!(shell.unified_feed_focused_idx(cid), Some(0));
+        assert!(shell.unified_feed_scroll_y(cid).unwrap_or(99.0) < 1.0);
+
+        send_key(
+            &mut shell,
+            egui::Key::O,
+            egui::Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        let y_restored = shell.unified_feed_scroll_y(cid).unwrap_or(0.0);
+        assert!(
+            (y_restored - y_after_pgdn).abs() < 2.0,
+            "Ctrl+o in egui UnifiedFeed must restore exact scroll_y {y_after_pgdn}, got {y_restored}"
+        );
+
+        // 4) 'E' expands all 20 items, 'y' copies focused text, 'w' opens external URL, 'r' refreshes children
+        send_key(
+            &mut shell,
+            egui::Key::E,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        let first_key = shell
+            .shell_core()
+            .unified_feed_stream(cid)
+            .unwrap()
+            .expanded_media
+            .iter()
+            .next()
+            .unwrap()
+            .item_key;
+        assert_eq!(
+            shell.unified_feed_media_expansion_mode(cid, first_key),
+            Some(MediaExpansionMode::Fit)
+        );
+
+        send_key(&mut shell, egui::Key::Y, egui::Modifiers::NONE);
+        assert!(matches!(shell.sandbox_clipboard(), Some(ClipboardPayload::Text(_))));
+
+        send_key(&mut shell, egui::Key::W, egui::Modifiers::NONE);
+        assert_eq!(shell.recorded_external_urls().len(), 1);
+
+        send_key(&mut shell, egui::Key::R, egui::Modifiers::NONE);
+        assert_eq!(shell.plugin::<EgUfPlugin>("alpha").unwrap().refreshed, vec![a_tid]);
+        assert_eq!(shell.plugin::<EgUfPlugin>("beta").unwrap().refreshed, vec![b_tid]);
     }
 }

@@ -272,7 +272,7 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
     );
     assert_eq!(shell.unified_feed_focused_idx(container_id), Some(0));
 
-    // `j` -> 1, `G` -> 320, `g g` -> 0
+    // `j` -> 1, `G` -> 320, `g` -> 0
     let press_key = |shell: &mut BrowserShell, key: egui::Key, shift: bool| {
         let mods = egui::Modifiers {
             shift,
@@ -302,7 +302,6 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
     shell.run_headless_frame(&ctx, wide_input());
     assert_eq!(shell.unified_feed_focused_idx(container_id), Some(320));
 
-    press_key(&mut shell, egui::Key::G, false);
     press_key(&mut shell, egui::Key::G, false);
     shell.run_headless_frame(&ctx, wide_input());
     assert_eq!(shell.unified_feed_focused_idx(container_id), Some(0));

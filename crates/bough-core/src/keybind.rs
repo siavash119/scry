@@ -399,8 +399,22 @@ impl KeybindChord {
     }
 }
 
-/// Remappable keybind action specification declared by a plugin for unified Settings UI and sequence matching.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Execution scope of a [`PluginKeybindSpec`] within the four-stage `ShellCore` key dispatcher.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeybindScope {
+    #[default]
+    Tab,
+    /// Fires when the owning plugin has `panel_key` open in the focused window.
+    Panel(String),
+    /// Used on SharedKeybind composer panel specs (`submit_composer`, `paste_composer_clipboard`, `attach_composer_file`):
+    /// fires when ANY plugin owns an open DockablePanel in the focused window, routed to the active-tab plugin's open panel
+    /// (if it has one open) or else the last/first open panel in that window.
+    AnyOpenPanel,
+}
+
+/// Remappable keybind action specification declared by a plugin or shared registry for unified Settings UI and sequence matching.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PluginKeybindSpec {
     pub action_id: String,
     pub label: String,
@@ -408,6 +422,80 @@ pub struct PluginKeybindSpec {
     pub allow_while_input_focused: bool,
     #[serde(default)]
     pub category: Option<String>,
+    #[serde(default)]
+    pub scope: KeybindScope,
+}
+
+impl PluginKeybindSpec {
+    pub fn tab(
+        action_id: impl Into<String>,
+        label: impl Into<String>,
+        default_sequences: impl IntoIterator<Item = impl Into<String>>,
+        category: Option<impl Into<String>>,
+    ) -> Self {
+        let raw: Vec<String> = default_sequences.into_iter().map(Into::into).collect();
+        Self {
+            action_id: action_id.into(),
+            label: label.into(),
+            default_sequences: deduplicate_keybind_sequences(&raw),
+            allow_while_input_focused: false,
+            category: category.map(Into::into),
+            scope: KeybindScope::Tab,
+        }
+    }
+
+    pub fn panel(
+        panel_key: impl Into<String>,
+        action_id: impl Into<String>,
+        label: impl Into<String>,
+        default_sequences: impl IntoIterator<Item = impl Into<String>>,
+        allow_while_input_focused: bool,
+        category: Option<impl Into<String>>,
+    ) -> Self {
+        let raw: Vec<String> = default_sequences.into_iter().map(Into::into).collect();
+        Self {
+            action_id: action_id.into(),
+            label: label.into(),
+            default_sequences: deduplicate_keybind_sequences(&raw),
+            allow_while_input_focused,
+            category: category.map(Into::into),
+            scope: KeybindScope::Panel(panel_key.into()),
+        }
+    }
+
+    pub fn any_panel(
+        action_id: impl Into<String>,
+        label: impl Into<String>,
+        default_sequences: impl IntoIterator<Item = impl Into<String>>,
+        allow_while_input_focused: bool,
+        category: Option<impl Into<String>>,
+    ) -> Self {
+        let raw: Vec<String> = default_sequences.into_iter().map(Into::into).collect();
+        Self {
+            action_id: action_id.into(),
+            label: label.into(),
+            default_sequences: deduplicate_keybind_sequences(&raw),
+            allow_while_input_focused,
+            category: category.map(Into::into),
+            scope: KeybindScope::AnyOpenPanel,
+        }
+    }
+}
+
+/// Parses each string via [`KeybindSequence::parse`], keeping only the first entry for each unique
+/// [`KeybindSequence`] while preserving valid canonical formatting.
+pub fn deduplicate_keybind_sequences(raw: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let trimmed = entry.trim();
+        if let Some(parsed) = KeybindSequence::parse(trimmed)
+            && seen.insert(parsed)
+        {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
 }
 
 /// Collision report when a plugin's leading chord overlaps a global [`ShellCommand`] leading chord.
@@ -770,7 +858,15 @@ impl CompiledPluginKeybinds {
         specs: &[PluginKeybindSpec],
         user_overrides: &HashMap<String, Vec<String>>,
     ) -> Self {
-        let entries: Vec<(String, String, Vec<String>, bool)> = specs
+        Self::compile_for_scope(specs, user_overrides, |_| true)
+    }
+
+    pub fn compile_for_scope(
+        specs: &[PluginKeybindSpec],
+        user_overrides: &HashMap<String, Vec<String>>,
+        predicate: impl Fn(&KeybindScope) -> bool,
+    ) -> Self {
+        let mut full_entries: Vec<(String, String, Vec<String>, bool)> = specs
             .iter()
             .map(|s| {
                 (
@@ -781,15 +877,24 @@ impl CompiledPluginKeybinds {
                 )
             })
             .collect();
-        let mut full_entries = entries;
         for action_id in user_overrides.keys() {
             if !specs.iter().any(|s| &s.action_id == action_id) {
                 full_entries.push((action_id.clone(), action_id.clone(), Vec::new(), false));
             }
         }
-        Self {
-            sequences: CompiledSequenceMap::compile_specs(&full_entries, user_overrides),
-        }
+        let mut sequences = CompiledSequenceMap::compile_specs(&full_entries, user_overrides);
+        sequences.entries.retain(|entry| {
+            let scope = specs
+                .iter()
+                .find(|s| s.action_id == entry.action_id)
+                .map_or(&KeybindScope::Tab, |s| &s.scope);
+            predicate(scope)
+        });
+        Self { sequences }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sequences.entries.is_empty()
     }
 
     pub fn match_input(
@@ -829,6 +934,49 @@ impl CompiledPluginKeybinds {
             }
         }
         collisions
+    }
+}
+
+/// Scoped compilation of [`PluginKeybindSpec`]s splitting `KeybindScope::Tab`,
+/// per-panel `KeybindScope::Panel(panel_key)`, and `KeybindScope::AnyOpenPanel`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompiledScopedKeybinds {
+    pub tab_map: CompiledPluginKeybinds,
+    pub panel_maps: HashMap<String, CompiledPluginKeybinds>,
+    pub any_panel_map: CompiledPluginKeybinds,
+}
+
+impl CompiledScopedKeybinds {
+    pub fn compile(
+        specs: &[PluginKeybindSpec],
+        user_overrides: &HashMap<String, Vec<String>>,
+    ) -> Self {
+        let tab_map = CompiledPluginKeybinds::compile_for_scope(specs, user_overrides, |s| {
+            matches!(s, KeybindScope::Tab)
+        });
+        let any_panel_map = CompiledPluginKeybinds::compile_for_scope(specs, user_overrides, |s| {
+            matches!(s, KeybindScope::AnyOpenPanel)
+        });
+        let mut panel_keys: Vec<String> = Vec::new();
+        for spec in specs {
+            if let KeybindScope::Panel(ref pkey) = spec.scope
+                && !panel_keys.iter().any(|k| k == pkey)
+            {
+                panel_keys.push(pkey.clone());
+            }
+        }
+        let mut panel_maps = HashMap::with_capacity(panel_keys.len());
+        for pkey in panel_keys {
+            let compiled = CompiledPluginKeybinds::compile_for_scope(specs, user_overrides, |s| {
+                matches!(s, KeybindScope::Panel(k) if k == &pkey)
+            });
+            panel_maps.insert(pkey, compiled);
+        }
+        Self {
+            tab_map,
+            panel_maps,
+            any_panel_map,
+        }
     }
 }
 
@@ -1431,6 +1579,50 @@ impl ShellCommand {
     }
 }
 
+/// Groups all 38 [`ShellCommand`] variants into 4 Title-Case categories for Settings UI headers.
+pub fn shell_command_category(cmd: ShellCommand) -> &'static str {
+    match cmd {
+        ShellCommand::FocusUrlInput
+        | ShellCommand::NavigateBack
+        | ShellCommand::NavigateForward
+        | ShellCommand::SelectNextTab
+        | ShellCommand::SelectPrevTab
+        | ShellCommand::ReopenClosedTab
+        | ShellCommand::ReopenClosedWindow
+        | ShellCommand::ClearClosedHistory => "Navigation & History",
+        ShellCommand::NewTab
+        | ShellCommand::NewPrivateTab
+        | ShellCommand::NewWindow
+        | ShellCommand::NewPrivateWindow
+        | ShellCommand::NewContainer
+        | ShellCommand::CloseActiveTab
+        | ShellCommand::CloseChildTabs
+        | ShellCommand::CloseSubtreeDeadTabs
+        | ShellCommand::CloseWindowDeadTabs
+        | ShellCommand::MoveTabToNewWindow
+        | ShellCommand::RenameActiveTab => "Tabs & Windows",
+        ShellCommand::SwitchParentTab
+        | ShellCommand::SwitchChildTab
+        | ShellCommand::SwitchPrevSiblingTab
+        | ShellCommand::SwitchNextSiblingTab
+        | ShellCommand::MoveTabUp
+        | ShellCommand::MoveTabDown
+        | ShellCommand::IncreaseIndent
+        | ShellCommand::DecreaseIndent
+        | ShellCommand::CollapseActiveTab
+        | ShellCommand::ExpandActiveTab => "Tree Structure",
+        ShellCommand::OpenSearch
+        | ShellCommand::FindNext
+        | ShellCommand::FindPrev
+        | ShellCommand::ToggleSidebar
+        | ShellCommand::IncreaseUiScale
+        | ShellCommand::DecreaseUiScale
+        | ShellCommand::ResetUiScale
+        | ShellCommand::OpenSettings
+        | ShellCommand::CloseOverlay => "Search & Appearance",
+    }
+}
+
 /// Default keybindings for standalone [`ShellCommand`] consumers.
 pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     let mut m = HashMap::new();
@@ -1483,11 +1675,7 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     );
     m.insert(
         "close_child_tabs".to_string(),
-        vec![
-            "X".to_string(),
-            "Shift+x".to_string(),
-            "Ctrl+Alt+w".to_string(),
-        ],
+        vec!["X".to_string(), "Ctrl+Alt+w".to_string()],
     );
     m.insert(
         "close_subtree_dead_tabs".to_string(),
@@ -1512,59 +1700,43 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
         "move_tab_up".to_string(),
         vec![
             "Alt+K".to_string(),
-            "Alt+Shift+k".to_string(),
             "Ctrl+Shift+ArrowUp".to_string(),
-            "Ctrl+Shift+Up".to_string(),
             "Alt+ArrowUp".to_string(),
-            "Alt+Up".to_string(),
         ],
     );
     m.insert(
         "move_tab_down".to_string(),
         vec![
             "Alt+J".to_string(),
-            "Alt+Shift+j".to_string(),
             "Ctrl+Shift+ArrowDown".to_string(),
-            "Ctrl+Shift+Down".to_string(),
             "Alt+ArrowDown".to_string(),
-            "Alt+Down".to_string(),
         ],
     );
     m.insert(
         "increase_indent".to_string(),
         vec![
             "Alt+L".to_string(),
-            "Alt+Shift+l".to_string(),
             "Ctrl+]".to_string(),
             "Ctrl+ArrowRight".to_string(),
-            "Ctrl+Right".to_string(),
             "Alt+ArrowRight".to_string(),
-            "Alt+Right".to_string(),
         ],
     );
     m.insert(
         "decrease_indent".to_string(),
         vec![
             "Alt+H".to_string(),
-            "Alt+Shift+h".to_string(),
             "Ctrl+[".to_string(),
             "Ctrl+ArrowLeft".to_string(),
-            "Ctrl+Left".to_string(),
             "Alt+ArrowLeft".to_string(),
-            "Alt+Left".to_string(),
         ],
     );
     m.insert(
         "collapse_active_tab".to_string(),
-        vec!["h".to_string(), "ArrowLeft".to_string(), "Left".to_string()],
+        vec!["h".to_string(), "ArrowLeft".to_string()],
     );
     m.insert(
         "expand_active_tab".to_string(),
-        vec![
-            "l".to_string(),
-            "ArrowRight".to_string(),
-            "Right".to_string(),
-        ],
+        vec!["l".to_string(), "ArrowRight".to_string()],
     );
     m.insert("rename_active_tab".to_string(), vec!["F2".to_string()]);
     m.insert("focus_url_input".to_string(), vec!["Ctrl+l".to_string()]);
@@ -1575,10 +1747,7 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
         vec!["/".to_string(), "Ctrl+Shift+f".to_string()],
     );
     m.insert("find_next".to_string(), vec!["n".to_string()]);
-    m.insert(
-        "find_prev".to_string(),
-        vec!["N".to_string(), "Shift+n".to_string()],
-    );
+    m.insert("find_prev".to_string(), vec!["N".to_string()]);
     m.insert(
         "increase_ui_scale".to_string(),
         vec!["Ctrl+=".to_string(), "Ctrl++".to_string()],
@@ -1590,88 +1759,288 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("reset_ui_scale".to_string(), vec!["Ctrl+0".to_string()]);
     m.insert("open_settings".to_string(), vec!["Ctrl+,".to_string()]);
     m.insert("close_overlay".to_string(), vec!["Escape".to_string()]);
+    for seqs in m.values_mut() {
+        *seqs = deduplicate_keybind_sequences(seqs);
+    }
     m
 }
 
-/// Canonical action identifier for stepping focus to the next item in a [`crate::VirtualStream`].
+// --- Canonical SharedKeybind (`ShellSettings::stream_keybinds`) Action Identifiers ---
+
 pub const STREAM_ACTION_NEXT: &str = "stream_next";
-/// Canonical action identifier for stepping focus to the previous item in a [`crate::VirtualStream`].
 pub const STREAM_ACTION_PREV: &str = "stream_prev";
-/// Canonical action identifier for jumping focus to the top of a [`crate::VirtualStream`].
 pub const STREAM_ACTION_TOP: &str = "stream_top";
-/// Canonical action identifier for jumping focus to the bottom of a [`crate::VirtualStream`].
 pub const STREAM_ACTION_BOTTOM: &str = "stream_bottom";
-/// Canonical action identifier for activating/opening the focused item in a [`crate::VirtualStream`].
-pub const STREAM_ACTION_ACTIVATE: &str = "stream_activate";
-/// Canonical action identifier for toggling `Fit ↔ 1:1` full-resolution inline media zoom on the
-/// focused item in a [`crate::VirtualStream`].
-pub const STREAM_ACTION_ZOOM_MEDIA: &str = "stream_zoom_media";
-/// Canonical action identifier for stepping backward (`Ctrl+o`) in a [`crate::StreamJumpList`].
+pub const STREAM_ACTION_ALIGN_TOP: &str = "stream_align_top";
+pub const STREAM_ACTION_ALIGN_BOTTOM: &str = "stream_align_bottom";
+pub const STREAM_ACTION_SCROLL_UP: &str = "stream_scroll_up";
+pub const STREAM_ACTION_SCROLL_DOWN: &str = "stream_scroll_down";
+pub const STREAM_ACTION_PAGE_UP: &str = "stream_page_up";
+pub const STREAM_ACTION_PAGE_DOWN: &str = "stream_page_down";
 pub const STREAM_ACTION_JUMP_BACK: &str = "stream_jump_back";
-/// Canonical action identifier for stepping forward (`Ctrl+i`) in a [`crate::StreamJumpList`].
 pub const STREAM_ACTION_JUMP_FORWARD: &str = "stream_jump_forward";
 
-/// Reusable single-chord and multi-chord stream navigation keybinding specs (`j`/`ArrowDown`,
-/// `k`/`ArrowUp`, `g g`/`Home`, `G`/`End`, `Enter`/`o`, `z`, `Ctrl+o`, `Ctrl+i`, all blocked while
-/// a text input holds focus) with zero [`ShellCommand`] collisions.
+pub const STREAM_ACTION_TOGGLE_POST_NESTING: &str = "toggle_post_nesting";
+pub const STREAM_ACTION_TOGGLE_SUB_NESTING: &str = "toggle_sub_nesting";
+pub const STREAM_ACTION_NEXT_NESTED: &str = "navigate_next_nested";
+pub const STREAM_ACTION_PREV_NESTED: &str = "navigate_prev_nested";
+pub const STREAM_ACTION_CLOSE_NESTED: &str = "close_focused_nested_post";
+
+pub const STREAM_ACTION_ACTIVATE: &str = "stream_activate";
+pub const STREAM_ACTION_TOGGLE_INLINE_EXPAND: &str = "toggle_inline_expand";
+pub const STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND: &str = "toggle_post_attachments_expand";
+pub const STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND: &str = "toggle_all_inline_expand";
+pub const STREAM_ACTION_ZOOM_MEDIA: &str = "stream_zoom_media";
+pub const STREAM_ACTION_PREV_ATTACHMENT: &str = "navigate_prev_attachment";
+pub const STREAM_ACTION_NEXT_ATTACHMENT: &str = "navigate_next_attachment";
+pub const STREAM_ACTION_OPEN_EXTERNAL_MEDIA: &str = "open_external_media";
+pub const STREAM_ACTION_OPEN_IN_BROWSER: &str = "open_in_browser";
+pub const STREAM_ACTION_REFRESH: &str = "refresh_stream";
+pub const STREAM_ACTION_TOGGLE_AUTO_REFRESH: &str = "toggle_auto_refresh";
+pub const STREAM_ACTION_TOGGLE_MEDIA_ONLY: &str = "toggle_media_only";
+pub const STREAM_ACTION_COPY_TEXT: &str = "copy_post_text";
+pub const STREAM_ACTION_DELETE_POST: &str = "delete_focused_post";
+
+pub const STREAM_ACTION_OPEN_COMPOSER: &str = "open_composer";
+pub const STREAM_ACTION_REPLY_POST: &str = "reply_focused_post";
+pub const STREAM_ACTION_SUBMIT_COMPOSER: &str = "submit_composer";
+pub const STREAM_ACTION_PASTE_COMPOSER: &str = "paste_composer_clipboard";
+pub const STREAM_ACTION_ATTACH_COMPOSER: &str = "attach_composer_file";
+
+/// Canonical 36-action `SharedKeybind` registry (`ShellSettings::stream_keybinds`) governing
+/// `UnifiedFeed` and opted-in stream/composer plugins (`ChanPlugin`, `XPlugin`, `NotesPlugin`)
+/// with zero [`ShellCommand`] collisions.
 pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
+    const NAV: Option<&str> = Some("Stream Navigation");
+    const NEST: Option<&str> = Some("Inline Reply Nesting");
+    const MEDIA: Option<&str> = Some("Media & Stream Actions");
+    const COMP: Option<&str> = Some("Composer & Replies");
+
     vec![
-        PluginKeybindSpec {
-            action_id: STREAM_ACTION_NEXT.to_string(),
-            label: "Next Item".to_string(),
-            default_sequences: vec!["j".to_string(), "ArrowDown".to_string()],
-            allow_while_input_focused: false,
-            category: Some("Stream Navigation".to_string()),
-        },
-        PluginKeybindSpec {
-            action_id: STREAM_ACTION_PREV.to_string(),
-            label: "Previous Item".to_string(),
-            default_sequences: vec!["k".to_string(), "ArrowUp".to_string()],
-            allow_while_input_focused: false,
-            category: Some("Stream Navigation".to_string()),
-        },
-        PluginKeybindSpec {
-            action_id: STREAM_ACTION_TOP.to_string(),
-            label: "Jump to Top".to_string(),
-            default_sequences: vec!["g g".to_string(), "Home".to_string()],
-            allow_while_input_focused: false,
-            category: Some("Stream Navigation".to_string()),
-        },
-        PluginKeybindSpec {
-            action_id: STREAM_ACTION_BOTTOM.to_string(),
-            label: "Jump to Bottom".to_string(),
-            default_sequences: vec!["G".to_string(), "End".to_string()],
-            allow_while_input_focused: false,
-            category: Some("Stream Navigation".to_string()),
-        },
-        PluginKeybindSpec {
-            action_id: STREAM_ACTION_ACTIVATE.to_string(),
-            label: "Open Focused Item".to_string(),
-            default_sequences: vec!["Enter".to_string(), "o".to_string()],
-            allow_while_input_focused: false,
-            category: Some("Stream Navigation".to_string()),
-        },
-        PluginKeybindSpec {
-            action_id: STREAM_ACTION_ZOOM_MEDIA.to_string(),
-            label: "Toggle Full-Resolution Media Zoom".to_string(),
-            default_sequences: vec!["z".to_string()],
-            allow_while_input_focused: false,
-            category: Some("Stream Navigation".to_string()),
-        },
-        PluginKeybindSpec {
-            action_id: STREAM_ACTION_JUMP_BACK.to_string(),
-            label: "Jump Backward in Stream".to_string(),
-            default_sequences: vec!["Ctrl+o".to_string()],
-            allow_while_input_focused: false,
-            category: Some("Stream Navigation".to_string()),
-        },
-        PluginKeybindSpec {
-            action_id: STREAM_ACTION_JUMP_FORWARD.to_string(),
-            label: "Jump Forward in Stream".to_string(),
-            default_sequences: vec!["Ctrl+i".to_string()],
-            allow_while_input_focused: false,
-            category: Some("Stream Navigation".to_string()),
-        },
+        // 1. Stream Navigation & Scrolling (12)
+        PluginKeybindSpec::tab(STREAM_ACTION_NEXT, "Next Item", ["j"], NAV),
+        PluginKeybindSpec::tab(STREAM_ACTION_PREV, "Previous Item", ["k"], NAV),
+        PluginKeybindSpec::tab(STREAM_ACTION_TOP, "Jump to Top", ["g", "Home"], NAV),
+        PluginKeybindSpec::tab(STREAM_ACTION_BOTTOM, "Jump to Bottom", ["G", "End"], NAV),
+        PluginKeybindSpec::tab(STREAM_ACTION_ALIGN_TOP, "Align Focused Item to Top", ["t"], NAV),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_ALIGN_BOTTOM,
+            "Align Focused Item to Bottom",
+            ["b"],
+            NAV,
+        ),
+        PluginKeybindSpec::tab(STREAM_ACTION_SCROLL_UP, "Scroll View Up", ["ArrowUp"], NAV),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_SCROLL_DOWN,
+            "Scroll View Down",
+            ["ArrowDown"],
+            NAV,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_PAGE_UP,
+            "Scroll Page Up",
+            ["Ctrl+u", "PageUp"],
+            NAV,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_PAGE_DOWN,
+            "Scroll Page Down",
+            ["Ctrl+d", "PageDown"],
+            NAV,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_JUMP_BACK,
+            "Jump Backward in Stream",
+            ["Ctrl+o"],
+            NAV,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_JUMP_FORWARD,
+            "Jump Forward in Stream",
+            ["Ctrl+i"],
+            NAV,
+        ),
+        // 2. Inline Reply Nesting (5)
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_TOGGLE_POST_NESTING,
+            "Toggle Inline Replies",
+            ["c"],
+            NEST,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_TOGGLE_SUB_NESTING,
+            "Toggle Focused Sub-Replies",
+            ["C"],
+            NEST,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_NEXT_NESTED,
+            "Next Inline Nested Reply",
+            ["J", "Shift+ArrowDown"],
+            NEST,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_PREV_NESTED,
+            "Previous Inline Nested Reply",
+            ["K", "Shift+ArrowUp"],
+            NEST,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_CLOSE_NESTED,
+            "Close Focused Nested Reply",
+            ["d"],
+            NEST,
+        ),
+        // 3. Media, Links & Stream Actions (14)
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_ACTIVATE,
+            "Open Focused Item",
+            ["Enter", "o"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_TOGGLE_INLINE_EXPAND,
+            "Expand Focused Media",
+            ["e"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
+            "Expand All Post Media",
+            ["Alt+e"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
+            "Expand All Stream Media",
+            ["E"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_ZOOM_MEDIA,
+            "Toggle 1:1 Media Zoom",
+            ["z"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_PREV_ATTACHMENT,
+            "Previous Media Attachment",
+            ["{", "Shift+ArrowLeft"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_NEXT_ATTACHMENT,
+            "Next Media Attachment",
+            ["}", "Shift+ArrowRight"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
+            "Open Media in External Player / Viewer",
+            ["O"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_OPEN_IN_BROWSER,
+            "Open in External Web Browser",
+            ["w"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(STREAM_ACTION_REFRESH, "Refresh Stream", ["r"], MEDIA),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_TOGGLE_AUTO_REFRESH,
+            "Toggle Auto-Refresh",
+            ["u"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_TOGGLE_MEDIA_ONLY,
+            "Toggle Media-Only Filter",
+            ["i"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_COPY_TEXT,
+            "Copy Focused Post Text",
+            ["y"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_DELETE_POST,
+            "Delete Focused Post",
+            ["D", "Delete"],
+            MEDIA,
+        ),
+        // 4. Shared Composer Actions (5)
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_OPEN_COMPOSER,
+            "Open Composer / New Post",
+            ["a"],
+            COMP,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_REPLY_POST,
+            "Reply / Quote Focused Post",
+            ["q"],
+            COMP,
+        ),
+        PluginKeybindSpec::any_panel(
+            STREAM_ACTION_SUBMIT_COMPOSER,
+            "Submit Composer Draft",
+            ["Ctrl+Enter", "Ctrl+s"],
+            true,
+            COMP,
+        ),
+        PluginKeybindSpec::any_panel(
+            STREAM_ACTION_PASTE_COMPOSER,
+            "Paste Clipboard into Composer",
+            ["Alt+v"],
+            true,
+            COMP,
+        ),
+        PluginKeybindSpec::any_panel(
+            STREAM_ACTION_ATTACH_COMPOSER,
+            "Attach File to Composer",
+            ["Alt+a"],
+            true,
+            COMP,
+        ),
+    ]
+}
+
+/// Legacy 8-action subset retained solely for plugins that have not yet opted into
+/// `PluginCore::supports_shared_stream_keybinds()`.
+pub fn legacy_core_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
+    const NAV: Option<&str> = Some("Stream Navigation");
+    vec![
+        PluginKeybindSpec::tab(STREAM_ACTION_NEXT, "Next Item", ["j", "ArrowDown"], NAV),
+        PluginKeybindSpec::tab(STREAM_ACTION_PREV, "Previous Item", ["k", "ArrowUp"], NAV),
+        PluginKeybindSpec::tab(STREAM_ACTION_TOP, "Jump to Top", ["g g", "Home"], NAV),
+        PluginKeybindSpec::tab(STREAM_ACTION_BOTTOM, "Jump to Bottom", ["G", "End"], NAV),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_ACTIVATE,
+            "Open Focused Item",
+            ["Enter", "o"],
+            NAV,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_ZOOM_MEDIA,
+            "Toggle Full-Resolution Media Zoom",
+            ["z"],
+            NAV,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_JUMP_BACK,
+            "Jump Backward in Stream",
+            ["Ctrl+o"],
+            NAV,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_JUMP_FORWARD,
+            "Jump Forward in Stream",
+            ["Ctrl+i"],
+            NAV,
+        ),
     ]
 }
 
@@ -1683,7 +2052,8 @@ pub fn assign_keybind_exclusive(
     action_id: &str,
     new_sequences: Vec<String>,
 ) {
-    let claimed: Vec<KeybindSequence> = new_sequences
+    let deduped_new = deduplicate_keybind_sequences(&new_sequences);
+    let claimed: Vec<KeybindSequence> = deduped_new
         .iter()
         .filter_map(|s| KeybindSequence::parse(s))
         .collect();
@@ -1713,12 +2083,12 @@ pub fn assign_keybind_exclusive(
                 })
                 .collect();
             if filtered.len() != prev_len || overrides.contains_key(&other_action) {
-                overrides.insert(other_action, filtered);
+                overrides.insert(other_action, deduplicate_keybind_sequences(&filtered));
             }
         }
     }
 
-    overrides.insert(action_id.to_string(), new_sequences);
+    overrides.insert(action_id.to_string(), deduped_new);
 }
 
 /// Assigns `new_sequences` to `action_name` in `shell_keybinds`, stripping any newly claimed
@@ -1964,6 +2334,7 @@ mod tests {
             default_sequences: vec!["g g".to_string()],
             allow_while_input_focused: false,
             category: None,
+            scope: KeybindScope::Tab,
         }];
         let plugin_compiled = CompiledPluginKeybinds::compile(&plugin_specs, &HashMap::new());
         let collisions = plugin_compiled.detect_shell_collisions("notes", &compiled);
