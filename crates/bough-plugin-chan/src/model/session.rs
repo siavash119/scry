@@ -336,7 +336,6 @@ pub struct YouPostMap {
     explicitly_unmarked:
         std::collections::HashSet<(crate::model::api::SiteId, Option<String>, u64)>,
     flat_you_posts: HashMap<u64, String>,
-    active_site_boards: HashMap<String, std::sync::Arc<HashMap<u64, String>>>,
     empty_map: std::sync::Arc<HashMap<u64, String>>,
 }
 
@@ -349,21 +348,20 @@ impl Default for YouPostMap {
             explicitly_marked: HashMap::new(),
             explicitly_unmarked: std::collections::HashSet::new(),
             flat_you_posts: HashMap::new(),
-            active_site_boards: HashMap::new(),
             empty_map: std::sync::Arc::new(HashMap::new()),
         }
     }
 }
 
 impl YouPostMap {
-    fn rebuild_active_projections(&mut self) {
-        self.active_site_boards.clear();
-        for ((s, b), map) in &self.by_site_board {
-            if s == &self.active_site {
-                self.active_site_boards
-                    .insert(b.clone(), std::sync::Arc::clone(map));
-            }
-        }
+    pub fn by_site_board(
+        &self,
+    ) -> &HashMap<(crate::model::api::SiteId, String), std::sync::Arc<HashMap<u64, String>>> {
+        &self.by_site_board
+    }
+
+    pub fn has_boards_for_site(&self, site: &crate::model::api::SiteId) -> bool {
+        self.by_site_board.keys().any(|(s, _)| s == site)
     }
 
     pub fn is_unmarked(
@@ -869,7 +867,6 @@ impl TabSession {
     pub fn set_active_site(&mut self, site_id: crate::model::api::SiteId) {
         if self.you_map.active_site != site_id {
             self.you_map.active_site = site_id;
-            self.you_map.rebuild_active_projections();
         }
     }
 
@@ -877,10 +874,10 @@ impl TabSession {
         &self.you_map.flat_you_posts
     }
 
-    pub fn cross_board_you_posts(
+    pub fn site_board_you_posts(
         &self,
-    ) -> &HashMap<String, std::sync::Arc<HashMap<u64, String>>> {
-        &self.you_map.active_site_boards
+    ) -> &HashMap<(crate::model::api::SiteId, String), std::sync::Arc<HashMap<u64, String>>> {
+        &self.you_map.by_site_board
     }
 
     pub fn you_map(&self) -> &YouPostMap {
@@ -1347,12 +1344,7 @@ impl TabSession {
         let prev = self
             .you_map
             .by_site_board
-            .insert((site_id.clone(), clean_b.clone()), std::sync::Arc::clone(&map));
-        if site_id == &self.you_map.active_site {
-            self.you_map
-                .active_site_boards
-                .insert(clean_b, std::sync::Arc::clone(&map));
-        }
+            .insert((site_id.clone(), clean_b), std::sync::Arc::clone(&map));
         let same = prev
             .as_ref()
             .is_some_and(|p| std::sync::Arc::ptr_eq(p, &map) || **p == *map);
@@ -1368,17 +1360,25 @@ impl TabSession {
         password: Option<String>,
         shared_arc: Option<std::sync::Arc<HashMap<u64, String>>>,
     ) {
-        let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
         let site = self.you_map.active_site.clone();
-        let key = (site, clean_b.clone());
+        self.update_cross_board_you_post_for_site(&site, board_code, post_no, password, shared_arc);
+    }
+
+    pub fn update_cross_board_you_post_for_site(
+        &mut self,
+        site_id: &crate::model::api::SiteId,
+        board_code: &str,
+        post_no: u64,
+        password: Option<String>,
+        shared_arc: Option<std::sync::Arc<HashMap<u64, String>>>,
+    ) {
+        let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
+        let key = (site_id.clone(), clean_b.clone());
         if let Some(arc_map) = shared_arc {
             if let std::collections::hash_map::Entry::Occupied(mut entry) =
                 self.you_map.by_site_board.entry(key)
             {
                 let prev = entry.insert(std::sync::Arc::clone(&arc_map));
-                self.you_map
-                    .active_site_boards
-                    .insert(clean_b.clone(), std::sync::Arc::clone(&arc_map));
                 let changed = *prev != *arc_map;
                 if changed || self.cross_quote_states.values().any(|cs| cs.board_code() == clean_b) {
                     self.bump_all_comments_and_layouts();
@@ -1392,10 +1392,6 @@ impl TabSession {
                 Some(pwd) => bm.insert(post_no, pwd).is_none(),
                 None => bm.remove(&post_no).is_some(),
             };
-            let updated_arc = std::sync::Arc::clone(bm_arc);
-            self.you_map
-                .active_site_boards
-                .insert(clean_b.clone(), updated_arc);
             if changed || self.cross_quote_states.values().any(|cs| cs.board_code() == clean_b) {
                 self.bump_all_comments_and_layouts();
             }
@@ -3315,18 +3311,19 @@ impl TabSession {
         if clean_target.is_empty() {
             return Some(&self.you_map.flat_you_posts);
         }
+        let active_key = (self.you_map.active_site.clone(), clean_target);
         if !clean_host.is_empty() {
-            if clean_host == clean_target {
+            if clean_host == active_key.1 {
                 Some(&self.you_map.flat_you_posts)
             } else {
                 self.you_map
-                    .active_site_boards
-                    .get(&clean_target)
+                    .by_site_board
+                    .get(&active_key)
                     .map(std::sync::Arc::as_ref)
             }
-        } else if let Some(board_map) = self.you_map.active_site_boards.get(&clean_target) {
+        } else if let Some(board_map) = self.you_map.by_site_board.get(&active_key) {
             Some(board_map.as_ref())
-        } else if self.you_map.active_site_boards.is_empty() {
+        } else if !self.you_map.has_boards_for_site(&self.you_map.active_site) {
             Some(&self.you_map.flat_you_posts)
         } else {
             None
@@ -3543,7 +3540,43 @@ impl TabSession {
         has_file: bool,
         default_password: &str,
     ) {
-        if !self.is_you_post(post_no) {
+        self.open_delete_confirmation_with_context(
+            None,
+            None,
+            post_no,
+            board_code,
+            has_file,
+            default_password,
+        );
+    }
+
+    /// Opens the inline post deletion confirmation bar with explicit `(site_id, thread_no)` context
+    /// so `8chan.moe` replies in `PrivateTab`s or mixed-site `Container`s retain their parent `thread_no`
+    /// and `(SiteId, BoardCode)`-qualified `(You)` password.
+    pub fn open_delete_confirmation_with_context(
+        &mut self,
+        site_id: Option<crate::model::api::SiteId>,
+        thread_no: Option<u64>,
+        post_no: u64,
+        board_code: &str,
+        has_file: bool,
+        default_password: &str,
+    ) {
+        let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
+        let eff_site = site_id
+            .clone()
+            .unwrap_or_else(|| self.you_map.active_site.clone());
+        let site_board_pwd = (!clean_b.is_empty())
+            .then(|| {
+                self.you_map
+                    .by_site_board
+                    .get(&(eff_site.clone(), clean_b.clone()))
+                    .and_then(|m| m.get(&post_no).cloned())
+            })
+            .flatten();
+        let is_you = site_board_pwd.is_some()
+            || (eff_site == self.you_map.active_site && self.is_you_post(post_no));
+        if !is_you {
             return;
         }
         if let Some(prev) = self.delete_confirm.as_ref().map(|d| d.post_no)
@@ -3551,14 +3584,24 @@ impl TabSession {
         {
             self.invalidate_post_layout(prev);
         }
-        let pwd = self
-            .you_map
-            .flat_you_posts
-            .get(&post_no)
+        let pwd = site_board_pwd
             .filter(|s| !s.trim().is_empty())
-            .cloned()
+            .or_else(|| {
+                (eff_site == self.you_map.active_site)
+                    .then(|| {
+                        self.you_map
+                            .flat_you_posts
+                            .get(&post_no)
+                            .filter(|s| !s.trim().is_empty())
+                            .cloned()
+                    })
+                    .flatten()
+            })
             .unwrap_or_else(|| default_password.to_string());
+        let resolved_thread = thread_no.or_else(|| self.lookup_loaded_thread_no_for_post(post_no));
         self.delete_confirm = Some(DeleteConfirmationState {
+            site_id,
+            thread_no: resolved_thread,
             post_no,
             board_code: board_code.trim_matches('/').to_string(),
             has_file,
@@ -3567,6 +3610,28 @@ impl TabSession {
             error: None,
         });
         self.invalidate_post_layout(post_no);
+    }
+
+    fn lookup_loaded_thread_no_for_post(&self, post_no: u64) -> Option<u64> {
+        match &self.route {
+            RouteSession::Thread(ts) => ts.thread.as_ref().and_then(|t| {
+                t.find_post(post_no)
+                    .map(|p| if p.resto > 0 { p.resto } else { p.no })
+                    .or_else(|| t.op().map(|op| op.no))
+            }),
+            RouteSession::ContainerMerged(ms) => ms
+                .posts
+                .iter()
+                .find(|i| i.post.no == post_no || i.post.stream_key() == post_no)
+                .map(|i| i.thread_no),
+            RouteSession::Board(bs) => bs.page.as_ref().and_then(|idx| {
+                idx.threads.iter().find_map(|pt| {
+                    pt.find_post(post_no)
+                        .and_then(|_| pt.op().map(|op| op.no))
+                })
+            }),
+            _ => None,
+        }
     }
 
     pub fn cancel_delete_confirmation(&mut self) {
@@ -3587,12 +3652,16 @@ impl TabSession {
         if self.delete_confirm.as_ref().is_some_and(|d| d.is_deleting) {
             return None;
         }
+        let fallback_thread_no = self.lookup_loaded_thread_no_for_post(post_no);
         let req = {
             let del = self.delete_confirm.as_mut()?;
             del.is_deleting = true;
             del.error = None;
+            let eff_thread = del.thread_no.or(fallback_thread_no);
+            del.thread_no = eff_thread;
             DeletePostRequest {
                 board: del.board_code.clone(),
+                thread_no: eff_thread,
                 post_no: del.post_no,
                 password: del.password.clone(),
                 image_only: image_only && del.has_file,
@@ -3718,11 +3787,6 @@ impl TabSession {
                 .entry(key)
                 .or_insert_with(|| std::sync::Arc::new(HashMap::new()));
             std::sync::Arc::make_mut(bm_arc).insert(post_no, password.to_string());
-            if site_id == &self.you_map.active_site {
-                self.you_map
-                    .active_site_boards
-                    .insert(cb.clone(), std::sync::Arc::clone(bm_arc));
-            }
         }
         if let Some(affected) = self.affected_posts_for_you_change(post_no) {
             self.bump_comments_for_posts(&affected);
@@ -3812,24 +3876,14 @@ impl TabSession {
                 .insert((site_id.clone(), clean_b.clone(), post_no));
 
             if let Some(cb) = clean_b {
-                let key = (site_id.clone(), cb.clone());
+                let key = (site_id.clone(), cb);
                 if let Some(bm_arc) = self.you_map.by_site_board.get_mut(&key) {
                     std::sync::Arc::make_mut(bm_arc).remove(&post_no);
-                    if site_id == &self.you_map.active_site {
-                        self.you_map
-                            .active_site_boards
-                            .insert(cb, std::sync::Arc::clone(bm_arc));
-                    }
                 }
             } else {
-                for ((s, cb), bm_arc) in &mut self.you_map.by_site_board {
+                for ((s, _cb), bm_arc) in &mut self.you_map.by_site_board {
                     if s == site_id && bm_arc.contains_key(&post_no) {
                         std::sync::Arc::make_mut(bm_arc).remove(&post_no);
-                        if s == &self.you_map.active_site {
-                            self.you_map
-                                .active_site_boards
-                                .insert(cb.clone(), std::sync::Arc::clone(bm_arc));
-                        }
                     }
                 }
             }
@@ -3972,15 +4026,10 @@ impl TabSession {
                 }
             }
             let effective_arc = std::sync::Arc::new(effective_board_map);
-            let prev = self.you_map.by_site_board.insert(
-                (site.clone(), clean_b.clone()),
-                std::sync::Arc::clone(&effective_arc),
-            );
-            if site == active_site {
-                self.you_map
-                    .active_site_boards
-                    .insert(clean_b, std::sync::Arc::clone(&effective_arc));
-            }
+            let prev = self
+                .you_map
+                .by_site_board
+                .insert((site.clone(), clean_b), std::sync::Arc::clone(&effective_arc));
             if prev.as_ref().is_none_or(|p| **p != *effective_arc) {
                 cross_changed = true;
             }
@@ -5049,17 +5098,50 @@ impl TabSession {
         width: f32,
         filename_config: &ScreenshotFilenameConfig,
     ) -> Result<(Self, TabKind, ScreenshotPlan), String> {
+        let inferred_site = thread
+            .posts
+            .first()
+            .and_then(|p| p.site_id.clone())
+            .unwrap_or_else(crate::model::api::SiteId::four_chan);
+        Self::from_cli_screenshot_request_for_site(
+            &inferred_site,
+            board,
+            thread_no,
+            thread,
+            posts,
+            mode,
+            expand_images,
+            width,
+            filename_config,
+        )
+    }
+
+    /// Constructs a site-qualified `TabSession`, `TabKind::Thread`, and resolved `ScreenshotPlan`
+    /// from CLI screenshot arguments.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_cli_screenshot_request_for_site(
+        site_id: &crate::model::api::SiteId,
+        board: &str,
+        thread_no: u64,
+        thread: Thread,
+        posts: &[u64],
+        mode: ThreadViewMode,
+        expand_images: bool,
+        width: f32,
+        filename_config: &ScreenshotFilenameConfig,
+    ) -> Result<(Self, TabKind, ScreenshotPlan), String> {
         let mut session = Self {
             view_mode: mode,
             ..Default::default()
         };
+        session.set_active_site(site_id.clone());
         session.stream.viewport_width = width;
         session.stream.viewport_height = 900.0;
         let tab_kind = TabKind::View(ChanRoute::Thread {
             board_code: board.to_string(),
             thread_no,
             title: String::new(),
-            site: "4chan".to_string(),
+            site: site_id.as_str().to_string(),
         });
 
         if expand_images {

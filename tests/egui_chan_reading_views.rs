@@ -9393,25 +9393,25 @@ fn test_egui_multi_attachment_cards_keybinds_gallery_archive_filters_and_8chan_m
     let sha_1: String = std::iter::repeat_n('2', 64).collect();
     let sha_2: String = std::iter::repeat_n('3', 64).collect();
     let mk_att = |idx: usize, sha: &str, name: &str, w: u32, h: u32| {
-        PostAttachment::from_lynxchan_sha256(
-            &site_id,
-            "tech",
-            500_100,
-            1_725_100_000,
-            idx,
-            sha,
-            name,
-            ".png",
-            Some("image/png".to_string()),
-            24_576,
-            Some(w),
-            Some(h),
-            Some(200),
-            Some(120),
-            false,
-            format!("/.media/{sha}.png"),
-            format!("/.media/t_{sha}"),
-        )
+        PostAttachment::from_lynxchan_sha256(rschan::model::api::LynxChanAttachmentSpec {
+            site_id: &site_id,
+            board: "tech",
+            thread_no: 500_100,
+            post_time: 1_725_100_000,
+            index: idx,
+            sha256: sha,
+            filename: name,
+            ext: ".png",
+            mime: Some("image/png".to_string()),
+            fsize: 24_576,
+            w: Some(w),
+            h: Some(h),
+            tn_w: Some(200),
+            tn_h: Some(120),
+            spoiler: false,
+            remote_url: format!("/.media/{sha}.png"),
+            remote_thumb_url: format!("/.media/t_{sha}"),
+        })
     };
     let mut multi_post = Post {
         no: 500_100,

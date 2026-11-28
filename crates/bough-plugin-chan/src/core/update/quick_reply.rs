@@ -10,10 +10,11 @@ use bough_runtime::{
 
 use crate::core::message::{Message, QuickReplyMessage};
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
-use crate::model::api::{BypassRenewOutcome, ChanDialect, PostWriteError, SiteId};
+use crate::model::api::{BypassRenewOutcome, PostWriteError, SiteId};
 use crate::model::draft::{
     DraftAttachment, DraftBlockBypassState, QuickReplyErrorKind, QuickReplyViewSpec,
 };
+use crate::model::repository::FetchedCaptchaPrompt;
 use crate::model::session::{
     PostDestination, PostDestinationOption, PostDraft, is_thread_visible,
 };
@@ -343,11 +344,7 @@ impl ChanCore {
                         }
                         ChanRoute::Board { board_code, .. }
                         | ChanRoute::Catalog { board_code, .. } => {
-                            let dialect = self
-                                .settings
-                                .site_registry
-                                .get_by_id(&child_site)
-                                .map_or(ChanDialect::FourChan, |s| s.dialect);
+                            let dialect = self.repo.resolve_site(&child_site).dialect;
                             if let Some(spec) =
                                 crate::model::api::BoardSpec::parse_for_dialect(board_code, dialect)
                             {
@@ -376,11 +373,7 @@ impl ChanCore {
             }
             TabKind::View(ref route @ ChanRoute::Board { ref board_code, .. }) => {
                 let site_id = self.route_site_id(route);
-                let dialect = self
-                    .settings
-                    .site_registry
-                    .get_by_id(&site_id)
-                    .map_or(ChanDialect::FourChan, |s| s.dialect);
+                let dialect = self.repo.resolve_site(&site_id).dialect;
                 let b = board_code.trim_matches('/').to_string();
                 let mut opts = Vec::new();
                 let mut new_thread_boards: Vec<String> = Vec::new();
@@ -479,11 +472,7 @@ impl ChanCore {
             }
             TabKind::View(ref route @ ChanRoute::Catalog { ref board_code, .. }) => {
                 let site_id = self.route_site_id(route);
-                let dialect = self
-                    .settings
-                    .site_registry
-                    .get_by_id(&site_id)
-                    .map_or(ChanDialect::FourChan, |s| s.dialect);
+                let dialect = self.repo.resolve_site(&site_id).dialect;
                 let b = board_code.trim_matches('/').to_string();
                 let mut opts = Vec::new();
                 let mut new_thread_boards: Vec<String> = Vec::new();
@@ -576,14 +565,21 @@ impl ChanCore {
         match Self::tab_kind(topo, tab_id) {
             Some(TabKind::Container) => {
                 if let Some(state) = tabs.get(tab_id)
-                    && let Some((_post, focused_thread_no, focused_board)) =
+                    && let Some((post, focused_thread_no, focused_board)) =
                         state.focused_post_with_context(&TabKind::Container, &self.compiled_filters)
                 {
                     let target = PostDestination::Reply {
                         board_code: focused_board,
                         thread_no: focused_thread_no,
                     };
-                    if let Some(found) = opts.iter().find(|o| o.destination.same_target(&target)) {
+                    if let Some(found) = opts
+                        .iter()
+                        .find(|o| {
+                            o.destination.same_target(&target)
+                                && post.site_id.as_ref().is_none_or(|ps| ps == &o.site)
+                        })
+                        .or_else(|| opts.iter().find(|o| o.destination.same_target(&target)))
+                    {
                         return Some(found.destination.clone());
                     }
                 }
@@ -721,7 +717,10 @@ impl ChanCore {
             | TabKind::View(ChanRoute::Board { board_code, .. })
             | TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 let clean_b = crate::model::repository::ChanRepository::clean_board(board_code);
-                if let Some(ram_you) = self.repo.get_public_board_you_posts(&clean_b) {
+                let site_id = self.tab_site_id(topo, Some(tab_id));
+                if let Some(ram_you) =
+                    self.repo.get_public_board_you_posts_for_site(&site_id, &clean_b)
+                {
                     self.apply_prepared_single_board_you_posts(
                         tabs,
                         topo,
@@ -732,7 +731,6 @@ impl ChanCore {
                     );
                     PluginTask::none()
                 } else {
-                    let site_id = self.tab_site_id(topo, Some(tab_id));
                     crate::core::tasks::fetch_you_posts_for_tab(
                         self.repo.scoped_for_site(&site_id, false),
                         tab_id,
@@ -754,15 +752,26 @@ impl ChanCore {
                     if cb.is_empty() {
                         continue;
                     }
-                    if let Some(bm) = self.repo.get_public_board_you_posts(&cb) {
-                        ram_maps.insert(cb, bm);
+                    let child_sid = if child.site.trim().is_empty() {
+                        self.settings.site_registry.default_site.clone()
+                    } else {
+                        self.settings
+                            .site_registry
+                            .site_for_route_str(&child.site)
+                            .id
+                            .clone()
+                    };
+                    if let Some(bm) =
+                        self.repo.get_public_board_you_posts_for_site(&child_sid, &cb)
+                    {
+                        ram_maps.insert((child_sid, cb), bm);
                     } else {
                         all_boards_in_ram = false;
                         break;
                     }
                 }
                 if all_boards_in_ram {
-                    self.apply_prepared_multi_board_you_posts(
+                    self.apply_prepared_site_board_you_posts(
                         tabs,
                         topo,
                         out,
@@ -813,20 +822,24 @@ impl ChanCore {
             self.sync_tab_unread_badges(tabs, topo, out, tab_id);
             return;
         };
+        let site_id = self.tab_site_id(topo, Some(tab_id));
         let clean_b = crate::model::repository::ChanRepository::clean_board(board_code);
-        let mut per_board = std::collections::HashMap::with_capacity(1);
-        per_board.insert(clean_b, db_you);
-        self.apply_prepared_multi_board_you_posts(tabs, topo, out, tab_id, Some(per_board));
+        let mut per_site_board = std::collections::HashMap::with_capacity(1);
+        per_site_board.insert((site_id, clean_b), db_you);
+        self.apply_prepared_site_board_you_posts(tabs, topo, out, tab_id, Some(per_site_board));
     }
 
-    pub(crate) fn apply_prepared_multi_board_you_posts(
+    pub(crate) fn apply_prepared_site_board_you_posts(
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
         tab_id: TabId,
-        per_board_you_posts: Option<
-            std::collections::HashMap<String, std::collections::HashMap<u64, String>>,
+        per_site_board_you_posts: Option<
+            std::collections::HashMap<
+                (SiteId, String),
+                std::collections::HashMap<u64, String>,
+            >,
         >,
     ) {
         let is_private = self.is_tab_private(tabs, topo, tab_id);
@@ -837,25 +850,34 @@ impl ChanCore {
             self.sync_tab_unread_badges(tabs, topo, out, tab_id);
             return;
         }
-        let Some(per_board) = per_board_you_posts else {
+        let Some(per_site_board) = per_site_board_you_posts else {
             let state = tabs.entry_or_default(tab_id, false);
             state.set_you_posts_loaded(true);
             state.recalculate_unread_you_count();
             self.sync_tab_unread_badges(tabs, topo, out, tab_id);
             return;
         };
-        let board_keys: Vec<String> = per_board
+        let keys: Vec<(SiteId, String)> = per_site_board
             .keys()
-            .map(|b| crate::model::repository::ChanRepository::clean_board(b))
-            .filter(|b| !b.is_empty())
+            .map(|(s, b)| {
+                (
+                    s.clone(),
+                    crate::model::repository::ChanRepository::clean_board(b),
+                )
+            })
+            .filter(|(_, b)| !b.is_empty())
             .collect();
         {
             let state = tabs.entry_or_default(tab_id, false);
-            let _ = state.merge_background_you_posts(per_board);
-            for cb in board_keys {
-                if let Some(effective) = state.cross_board_you_posts().get(&cb) {
-                    self.repo
-                        .set_public_board_you_posts_arc(&cb, std::sync::Arc::clone(effective));
+            let _ = state.merge_site_board_you_posts(per_site_board);
+            for (sid, cb) in keys {
+                if let Some(effective) = state.site_board_you_posts().get(&(sid.clone(), cb.clone()))
+                {
+                    self.repo.set_public_board_you_posts_arc_for_site(
+                        &sid,
+                        &cb,
+                        std::sync::Arc::clone(effective),
+                    );
                 }
             }
         }
@@ -1047,30 +1069,33 @@ impl ChanCore {
         let resolved = tabs
             .get(tab_id)
             .and_then(|s| s.post_with_context_by_no(&kind, post_no))
-            .map(|(_p, t_no, b_code)| (b_code, t_no))
+            .map(|(p, t_no, b_code)| (p.site_id.clone(), b_code, t_no))
             .or(match kind {
                 TabKind::View(ChanRoute::Thread {
                     board_code,
                     thread_no,
                     ..
-                }) => Some((board_code, thread_no)),
+                }) => Some((None, board_code, thread_no)),
                 TabKind::View(ChanRoute::Board { board_code, .. })
                 | TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
-                    Some((board_code, post_no))
+                    Some((None, board_code, post_no))
                 }
                 _ => None,
             });
-        let Some((board_code, thread_no)) = resolved else {
+        let Some((post_site_opt, board_code, thread_no)) = resolved else {
             return PluginTask::none();
         };
-        let site_id = self.tab_site_id(topo, Some(tab_id));
+        let site_id = post_site_opt.unwrap_or_else(|| self.tab_site_id(topo, Some(tab_id)));
         let caps = self.repo.capabilities(&site_id, Some(&board_code));
         let default_pwd = caps.cap_deletion_password(&self.settings.deletion_password);
         let is_private = self.is_tab_private(tabs, topo, tab_id);
         let clean_b = crate::model::repository::ChanRepository::clean_board(&board_code);
         let (known_current, optimistic_current) = {
             let st = tabs.entry_or_default(tab_id, is_private);
-            let cur_in_tab = st.is_you_post(post_no);
+            let cur_in_tab = st
+                .you_posts_for_site_board(&site_id, &clean_b)
+                .is_some_and(|m| m.contains_key(&post_no))
+                || (&site_id == st.active_site_id() && st.is_you_post(post_no));
             if is_private || st.you_posts_loaded() {
                 (Some(cur_in_tab), cur_in_tab)
             } else if let Some(ram_arc) =
@@ -1082,7 +1107,7 @@ impl ChanCore {
                 (None, cur_in_tab)
             }
         };
-        let scoped = self.scoped_repo_for_tab(tabs, topo, tab_id);
+        let scoped = self.repo.scoped_for_site(&site_id, is_private);
         let (is_now_you, has_board_in_ram, shared_arc) = scoped.apply_user_post_toggle_in_ram(
             &board_code,
             post_no,
@@ -1091,12 +1116,19 @@ impl ChanCore {
         );
 
         tabs.entry_or_default(tab_id, is_private)
-            .apply_you_post_toggle_on_board(Some(&board_code), post_no, is_now_you, &default_pwd);
+            .apply_you_post_toggle_for_site(
+                &site_id,
+                Some(&board_code),
+                post_no,
+                is_now_you,
+                &default_pwd,
+            );
         if !is_private {
             self.propagate_public_you_post_change_in_ram(
                 tabs,
                 topo,
                 Some(tab_id),
+                &site_id,
                 &clean_b,
                 post_no,
                 is_now_you,
@@ -1110,6 +1142,7 @@ impl ChanCore {
         if is_private {
             PluginTask::none()
         } else {
+            let site_for_msg = site_id;
             PluginTask::perform(
                 async move {
                     scoped
@@ -1123,9 +1156,10 @@ impl ChanCore {
                         )
                         .await
                 },
-                |maybe_reconcile| match maybe_reconcile {
+                move |maybe_reconcile| match maybe_reconcile {
                     Some((board_code, post_no, is_now_you, password)) => {
                         Message::UserPostToggleReconciled {
+                            site_id: site_for_msg,
                             board_code,
                             post_no,
                             is_now_you,
@@ -1144,6 +1178,7 @@ impl ChanCore {
         tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
         skip_tab: Option<TabId>,
+        site_id: &SiteId,
         clean_board: &str,
         post_no: u64,
         is_now_you: bool,
@@ -1159,24 +1194,32 @@ impl ChanCore {
             if self.is_tab_private(tabs, topo, other_id) {
                 continue;
             }
-            let matches_board = match Self::tab_kind(topo, other_id) {
-                Some(TabKind::View(ChanRoute::Thread {
+            let matches_site_board = match Self::tab_kind(topo, other_id) {
+                Some(TabKind::View(ref r @ ChanRoute::Thread {
                     board_code: ref b, ..
                 }))
-                | Some(TabKind::View(ChanRoute::Board {
+                | Some(TabKind::View(ref r @ ChanRoute::Board {
                     board_code: ref b, ..
                 }))
-                | Some(TabKind::View(ChanRoute::Catalog {
+                | Some(TabKind::View(ref r @ ChanRoute::Catalog {
                     board_code: ref b, ..
-                })) => b.eq_ignore_ascii_case(clean_board),
+                })) => b.eq_ignore_ascii_case(clean_board) && &self.route_site_id(r) == site_id,
                 Some(TabKind::Container) => Self::collect_child_threads(topo, other_id)
                     .iter()
-                    .any(|c| c.board_code.eq_ignore_ascii_case(clean_board)),
+                    .any(|c| {
+                        let c_sid = if c.site.trim().is_empty() {
+                            self.settings.site_registry.default_site.clone()
+                        } else {
+                            self.settings.site_registry.site_for_route_str(&c.site).id.clone()
+                        };
+                        &c_sid == site_id && c.board_code.eq_ignore_ascii_case(clean_board)
+                    }),
                 _ => false,
             };
             if let Some(state) = tabs.get_mut(other_id) {
-                if matches_board {
-                    state.apply_you_post_toggle_on_board(
+                if matches_site_board {
+                    state.apply_you_post_toggle_for_site(
+                        site_id,
                         Some(clean_board),
                         post_no,
                         is_now_you,
@@ -1186,7 +1229,8 @@ impl ChanCore {
                         state.set_you_posts_loaded(false);
                     }
                 } else {
-                    state.update_cross_board_you_post(
+                    state.update_cross_board_you_post_for_site(
+                        site_id,
                         clean_board,
                         post_no,
                         is_now_you.then(|| password.to_string()),
@@ -1407,11 +1451,58 @@ impl ChanCore {
                 if opts.is_empty() {
                     return PluginTask::none();
                 }
+                let post_site_opt = Self::tab_kind(topo, target_id).and_then(|kind| {
+                    let state = tabs.get(target_id)?;
+                    if matches!(kind, TabKind::Container) {
+                        let clean_b = crate::model::repository::ChanRepository::clean_board(&board_code);
+                        state
+                            .merged_posts()
+                            .iter()
+                            .find(|i| {
+                                (i.post.stream_key() == post_no || i.post.no == post_no)
+                                    && (thread_no == 0 || i.thread_no == thread_no)
+                                    && (clean_b.is_empty()
+                                        || i.board_code.eq_ignore_ascii_case(&clean_b))
+                            })
+                            .map(|i| i.site_id.clone())
+                            .or_else(|| {
+                                state
+                                    .post_with_context_by_no(&kind, post_no)
+                                    .and_then(|(p, _, _)| p.site_id.clone())
+                            })
+                            .or_else(|| {
+                                (thread_no > 0).then(|| {
+                                    state
+                                        .merged_posts()
+                                        .iter()
+                                        .find(|i| {
+                                            i.thread_no == thread_no
+                                                && (clean_b.is_empty()
+                                                    || i.board_code.eq_ignore_ascii_case(&clean_b))
+                                        })
+                                        .map(|i| i.site_id.clone())
+                                })
+                                .flatten()
+                            })
+                    } else {
+                        state
+                            .post_with_context_by_no(&kind, post_no)
+                            .and_then(|(p, _, _)| p.site_id.clone())
+                    }
+                });
+
                 let resolved_board = if board_code.trim().is_empty()
                     || crate::model::api::BoardSpec::is_multiboard_code(&board_code)
                 {
                     opts.iter()
-                        .find(|o| o.destination.thread_no() == Some(thread_no))
+                        .find(|o| {
+                            o.destination.thread_no() == Some(thread_no)
+                                && post_site_opt.as_ref().is_none_or(|ps| ps == &o.site)
+                        })
+                        .or_else(|| {
+                            opts.iter()
+                                .find(|o| o.destination.thread_no() == Some(thread_no))
+                        })
                         .map(|o| o.destination.board_code().to_string())
                         .or_else(|| {
                             tabs.get(target_id)
@@ -1442,7 +1533,14 @@ impl ChanCore {
                 };
                 let matched_reply_opt = opts
                     .iter()
-                    .find(|o| o.destination.same_target(&reply_candidate));
+                    .find(|o| {
+                        o.destination.same_target(&reply_candidate)
+                            && post_site_opt.as_ref().is_none_or(|ps| ps == &o.site)
+                    })
+                    .or_else(|| {
+                        opts.iter()
+                            .find(|o| o.destination.same_target(&reply_candidate))
+                    });
                 let effective_thread_no = if matched_reply_opt.is_some() {
                     thread_no
                 } else {
@@ -1450,6 +1548,7 @@ impl ChanCore {
                 };
                 let target_site = matched_reply_opt
                     .map(|o| o.site.clone())
+                    .or(post_site_opt)
                     .or_else(|| {
                         default_dest.as_ref().and_then(|dd| {
                             opts.iter()
@@ -1711,35 +1810,26 @@ impl ChanCore {
                 }
 
                 let scoped_repo = self.repo.scoped_for_site(&target_site_id, is_priv);
-                let target_dialect = self.repo.resolve_site(&target_site_id).dialect;
+                let thread_no = thread_no_opt.unwrap_or(0);
+                let ticket = self.cookie_store.captcha_ticket_for_tab(is_priv);
                 let tab_id = target_id;
-                if target_dialect == ChanDialect::LynxChan {
-                    PluginTask::perform(
-                        async move { scoped_repo.fetch_lynxchan_captcha().await },
-                        move |result| {
-                            Message::QuickReplyForTab(
-                                tab_id,
-                                QuickReplyMessage::ImageCaptchaLoaded { tab_id, result },
-                            )
-                        },
-                    )
-                } else {
-                    let thread_no = thread_no_opt.unwrap_or(0);
-                    let ticket = self.cookie_store.captcha_ticket_for_tab(is_priv);
-                    PluginTask::perform(
-                        async move {
-                            scoped_repo
-                                .fetch_captcha_with_ticket(&board_code, thread_no, ticket.as_deref())
-                                .await
-                        },
-                        move |result| {
-                            Message::QuickReplyForTab(
-                                tab_id,
-                                QuickReplyMessage::CaptchaLoaded { tab_id, result },
-                            )
-                        },
-                    )
-                }
+                PluginTask::perform(
+                    async move {
+                        scoped_repo
+                            .fetch_captcha_prompt(&board_code, thread_no, ticket.as_deref())
+                            .await
+                    },
+                    move |prompt| match prompt {
+                        FetchedCaptchaPrompt::LynxChan(result) => Message::QuickReplyForTab(
+                            tab_id,
+                            QuickReplyMessage::ImageCaptchaLoaded { tab_id, result },
+                        ),
+                        FetchedCaptchaPrompt::FourChan(result) => Message::QuickReplyForTab(
+                            tab_id,
+                            QuickReplyMessage::CaptchaLoaded { tab_id, result },
+                        ),
+                    },
+                )
             }
             QuickReplyMessage::ImageCaptchaLoaded { tab_id, result } => {
                 let tab_priv = self.is_tab_private(tabs, topo, tab_id);
@@ -2403,17 +2493,27 @@ impl ChanCore {
                 board_code,
                 has_file,
             } => {
-                let site_id = self.tab_site_id(topo, Some(target_id));
-                let caps = self.repo.capabilities(&site_id, None);
-                let default_pwd = caps.cap_deletion_password(&self.settings.deletion_password);
                 let tab_kind = Self::tab_kind(topo, target_id);
+                let ctx_resolved = tab_kind.as_ref().and_then(|k| {
+                    tabs.get(target_id)
+                        .and_then(|s| s.post_with_context_by_no(k, post_no))
+                        .map(|(p, t_no, b_code)| (p.site_id.clone(), Some(t_no), b_code, p.has_file()))
+                });
+                let fallback_thread = match tab_kind {
+                    Some(TabKind::View(ChanRoute::Thread { thread_no, .. })) => Some(thread_no),
+                    _ => None,
+                };
+                let (post_site_opt, resolved_thread_no, actual_board, actual_has_file) =
+                    ctx_resolved.unwrap_or((None, fallback_thread, board_code, has_file));
+                let site_id = post_site_opt
+                    .clone()
+                    .unwrap_or_else(|| self.tab_site_id(topo, Some(target_id)));
+                let caps = self.repo.capabilities(&site_id, Some(&actual_board));
+                let default_pwd = caps.cap_deletion_password(&self.settings.deletion_password);
                 let state = tabs.entry_or_default(target_id, is_priv);
-                let (actual_board, actual_has_file) = tab_kind
-                    .as_ref()
-                    .and_then(|k| state.post_with_context_by_no(k, post_no))
-                    .map(|(p, _t_no, b_code)| (b_code, p.has_file()))
-                    .unwrap_or((board_code, has_file));
-                state.open_delete_confirmation(
+                state.open_delete_confirmation_with_context(
+                    Some(site_id),
+                    resolved_thread_no,
                     post_no,
                     &actual_board,
                     actual_has_file,
@@ -2437,7 +2537,10 @@ impl ChanCore {
                 PluginTask::none()
             }
             QuickReplyMessage::DeletePasswordChanged(pwd) => {
-                let site_id = self.tab_site_id(topo, Some(target_id));
+                let site_id = tabs
+                    .get(target_id)
+                    .and_then(|s| s.delete_confirm().and_then(|d| d.site_id.clone()))
+                    .unwrap_or_else(|| self.tab_site_id(topo, Some(target_id)));
                 let caps = self.repo.capabilities(&site_id, None);
                 let capped: String = pwd
                     .chars()
@@ -2449,6 +2552,9 @@ impl ChanCore {
             }
             QuickReplyMessage::ConfirmDelete { image_only } => {
                 let tab_kind = Self::tab_kind(topo, target_id);
+                let stored_del_site = tabs
+                    .get(target_id)
+                    .and_then(|s| s.delete_confirm().and_then(|d| d.site_id.clone()));
                 let mut req = {
                     let Some(r) = tabs
                         .entry_or_default(target_id, is_priv)
@@ -2472,11 +2578,11 @@ impl ChanCore {
                         }
                         _ => None,
                     });
-                let site_id = resolved_ctx
-                    .as_ref()
-                    .and_then(|(s, _)| s.clone())
+                let site_id = stored_del_site
+                    .or_else(|| resolved_ctx.as_ref().and_then(|(s, _)| s.clone()))
                     .unwrap_or_else(|| self.tab_site_id(topo, Some(target_id)));
-                let thread_no_opt = resolved_ctx.and_then(|(_, t)| t);
+                let thread_no_opt = req.thread_no.or_else(|| resolved_ctx.and_then(|(_, t)| t));
+                req.thread_no = thread_no_opt;
                 let caps = self.repo.capabilities(&site_id, Some(&req.board));
                 req.password = caps.cap_deletion_password(&req.password);
                 if !caps.supports_file_only_delete {

@@ -1547,6 +1547,8 @@ impl PostDraft {
 /// Per-tab inline post deletion confirmation state (`mode=usrdel` / `contentActions.js`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeleteConfirmationState {
+    pub site_id: Option<SiteId>,
+    pub thread_no: Option<u64>,
     pub post_no: u64,
     pub board_code: String,
     pub has_file: bool,

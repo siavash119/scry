@@ -17,6 +17,21 @@ pub fn is_cross_thread_child_key(key: u64) -> bool {
         && key < (1_u64 << 63)
 }
 
+pub(crate) const FNV1A_64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV1A_64_PRIME: u64 = 0x0100_0000_01b3;
+
+pub(crate) fn fnv1a_64_step(mut state: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        state ^= u64::from(b);
+        state = state.wrapping_mul(FNV1A_64_PRIME);
+    }
+    state
+}
+
+pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
+    fnv1a_64_step(FNV1A_64_OFFSET_BASIS, bytes)
+}
+
 /// Encodes `(board_code, post_key)` into a deterministic, collision-free `u64` inline child key
 /// strictly below [`ARCHIVE_SUBPOST_KEY_TAG`] and `bough_core::VIRTUAL_STREAM_SENTINEL_START`.
 pub fn encode_cross_thread_child_key(board_code: &str, post_key: u64) -> u64 {
@@ -41,21 +56,10 @@ pub fn encode_cross_thread_child_key(board_code: &str, post_key: u64) -> u64 {
         }
     }
 
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in board.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h ^= 0xFF;
-    h = h.wrapping_mul(0x0100_0000_01b3);
-    for b in raw_no.to_le_bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    for b in subnum.to_le_bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
+    let h = fnv1a_64(board.as_bytes());
+    let h = fnv1a_64_step(h, &[0xFF]);
+    let h = fnv1a_64_step(h, &raw_no.to_le_bytes());
+    let h = fnv1a_64_step(h, &subnum.to_le_bytes());
     CROSS_THREAD_KEY_TAG | (1_u64 << 60) | (h & ((1_u64 << 60) - 1))
 }
 
@@ -221,11 +225,7 @@ fn hash_file_id_to_u64(file_id: &str) -> u64 {
     if let Ok(parsed) = file_id.parse::<u64>() {
         return parsed;
     }
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in file_id.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
+    let h = fnv1a_64(file_id.as_bytes());
     (h & 0x001F_FFFF_FFFF_FFFF).max(1)
 }
 
@@ -264,65 +264,68 @@ pub struct PostAttachment {
     pub original: MediaRef,
 }
 
+/// Input descriptor for [`PostAttachment::from_lynxchan_sha256`].
+#[derive(Debug, Clone)]
+pub struct LynxChanAttachmentSpec<'a> {
+    pub site_id: &'a SiteId,
+    pub board: &'a str,
+    pub thread_no: u64,
+    pub post_time: u64,
+    pub index: usize,
+    pub sha256: &'a str,
+    pub filename: &'a str,
+    pub ext: &'a str,
+    pub mime: Option<String>,
+    pub fsize: u64,
+    pub w: Option<u32>,
+    pub h: Option<u32>,
+    pub tn_w: Option<u32>,
+    pub tn_h: Option<u32>,
+    pub spoiler: bool,
+    pub remote_url: String,
+    pub remote_thumb_url: String,
+}
+
 impl PostAttachment {
-    #[allow(clippy::too_many_arguments)]
-    pub fn from_lynxchan_sha256(
-        site_id: &SiteId,
-        board: &str,
-        thread_no: u64,
-        post_time: u64,
-        index: usize,
-        sha256: &str,
-        filename: &str,
-        ext: &str,
-        mime: Option<String>,
-        fsize: u64,
-        w: Option<u32>,
-        h: Option<u32>,
-        tn_w: Option<u32>,
-        tn_h: Option<u32>,
-        spoiler: bool,
-        remote_url: String,
-        remote_thumb_url: String,
-    ) -> Self {
-        let clean_board = board.trim_matches('/').to_lowercase();
-        let dot_ext = normalize_dot_ext(ext);
-        let orig_fname = format!("{sha256}{dot_ext}");
-        let thumb_stem = format!("t_{sha256}");
+    pub fn from_lynxchan_sha256(spec: LynxChanAttachmentSpec<'_>) -> Self {
+        let clean_board = spec.board.trim_matches('/').to_lowercase();
+        let dot_ext = normalize_dot_ext(spec.ext);
+        let orig_fname = format!("{}{dot_ext}", spec.sha256);
+        let thumb_stem = format!("t_{}", spec.sha256);
         let fallback_orig = matches!(
             dot_ext.as_str(),
             ".jpg" | ".jpeg" | ".png" | ".gif" | ".webp" | ".bmp"
         )
         .then(|| orig_fname.clone());
         Self {
-            index,
-            file_id: sha256.to_string(),
-            filename: filename.to_string(),
+            index: spec.index,
+            file_id: spec.sha256.to_string(),
+            filename: spec.filename.to_string(),
             ext: dot_ext,
-            mime,
-            fsize,
-            w,
-            h,
-            tn_w,
-            tn_h,
+            mime: spec.mime,
+            fsize: spec.fsize,
+            w: spec.w,
+            h: spec.h,
+            tn_w: spec.tn_w,
+            tn_h: spec.tn_h,
             md5: None,
-            sha256: Some(sha256.to_string()),
-            spoiler,
-            remote_url: Some(remote_url),
-            remote_thumb_url: Some(remote_thumb_url),
+            sha256: Some(spec.sha256.to_string()),
+            spoiler: spec.spoiler,
+            remote_url: Some(spec.remote_url),
+            remote_thumb_url: Some(spec.remote_thumb_url),
             thumb: MediaRef::ThreadThumbnail {
-                site: Some(site_id.clone()),
+                site: Some(spec.site_id.clone()),
                 board: clean_board.clone(),
-                thread_no,
-                post_time,
+                thread_no: spec.thread_no,
+                post_time: spec.post_time,
                 thumb_stem,
                 fallback_orig_filename: fallback_orig,
             },
             original: MediaRef::ThreadOriginal {
-                site: Some(site_id.clone()),
+                site: Some(spec.site_id.clone()),
                 board: clean_board,
-                thread_no,
-                post_time,
+                thread_no: spec.thread_no,
+                post_time: spec.post_time,
                 filename: orig_fname,
             },
         }
@@ -2221,11 +2224,16 @@ fn rewrite_span_with_class(
             out.push_str(rem);
             break;
         };
-        let open_tag = &span_rem[..=gt_rel];
+        let Some(open_tag) = span_rem.get(..=gt_rel) else {
+            out.push_str(rem);
+            break;
+        };
         let class_attr = extract_span_attr(open_tag, "class").unwrap_or("");
         let has_class = class_attr.split_whitespace().any(|c| c == class_token);
         if has_class && let Some(span_end) = find_matching_span_end(html, span_start) {
-            out.push_str(&rem[..rel_span]);
+            if let Some(prefix) = rem.get(..rel_span) {
+                out.push_str(prefix);
+            }
             let inner_start = span_start + gt_rel + 1;
             let inner_end = span_end.saturating_sub(7).max(inner_start);
             let inner = html.get(inner_start..inner_end).unwrap_or("");
@@ -2234,10 +2242,26 @@ fn rewrite_span_with_class(
             continue;
         }
         let advance = rel_span + 6;
-        out.push_str(&rem[..advance]);
+        if let Some(prefix) = rem.get(..advance) {
+            out.push_str(prefix);
+        }
         cursor += advance;
     }
     out
+}
+
+fn wrap_non_empty_lines_with_code_tags(inner: &str) -> String {
+    inner
+        .split('\n')
+        .map(|ln| {
+            if ln.is_empty() {
+                String::new()
+            } else {
+                format!("[code]{ln}[/code]")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Normalizes LynxChan `markdown` HTML before storage/rendering:
@@ -2260,23 +2284,30 @@ pub fn sanitize_markup_for_lynxchan(raw_html: &str) -> String {
                 break;
             };
             let span_start = cursor + rel_katex;
-            collapsed.push_str(&rem[..rel_katex]);
-            if let Some(span_end) = find_matching_span_end(&current, span_start) {
-                let subtree = &current[span_start..span_end];
+            if let Some(prefix) = rem.get(..rel_katex) {
+                collapsed.push_str(prefix);
+            }
+            if let Some(span_end) = find_matching_span_end(&current, span_start)
+                && let Some(subtree) = current.get(span_start..span_end)
+            {
                 if let Some(ann_pos) = subtree.find("<annotation")
                     && let Some(after_ann_open) = subtree
                         .get(ann_pos..)
                         .and_then(|s| s.find('>').map(|g| ann_pos + g + 1))
                     && let Some(ann_close_rel) =
                         subtree.get(after_ann_open..).and_then(|s| s.find("</annotation>"))
+                    && let Some(ann_inner) =
+                        subtree.get(after_ann_open..after_ann_open + ann_close_rel)
                 {
-                    collapsed.push_str(&subtree[after_ann_open..after_ann_open + ann_close_rel]);
+                    collapsed.push_str(ann_inner);
                 } else {
                     collapsed.push_str(subtree);
                 }
                 cursor = span_end;
             } else {
-                collapsed.push_str(&current[span_start..]);
+                if let Some(tail) = current.get(span_start..) {
+                    collapsed.push_str(tail);
+                }
                 break;
             }
         }
@@ -2292,48 +2323,34 @@ pub fn sanitize_markup_for_lynxchan(raw_html: &str) -> String {
                 break;
             };
             let span_start = cursor + rel_span;
-            let span_rem = &current[span_start..];
+            let span_rem = current.get(span_start..).unwrap_or("");
             let open_tag_end = span_rem.find('>').unwrap_or(0);
-            let open_tag = &span_rem[..=open_tag_end.min(span_rem.len().saturating_sub(1))];
+            let open_tag = span_rem
+                .get(..=open_tag_end.min(span_rem.len().saturating_sub(1)))
+                .unwrap_or("");
             if open_tag.contains("aria-hidden=\"true\"")
                 && let Some(span_end) = find_matching_span_end(&current, span_start)
             {
-                stripped.push_str(&rem[..rel_span]);
+                if let Some(prefix) = rem.get(..rel_span) {
+                    stripped.push_str(prefix);
+                }
                 cursor = span_end;
                 continue;
             }
             let advance = rel_span + 6;
-            stripped.push_str(&rem[..advance]);
+            if let Some(prefix) = rem.get(..advance) {
+                stripped.push_str(prefix);
+            }
             cursor += advance;
         }
         current = stripped;
     }
 
     current = rewrite_span_with_class(&current, "inlineCode", |_open_tag, inner| {
-        inner
-            .split('\n')
-            .map(|ln| {
-                if ln.is_empty() {
-                    String::new()
-                } else {
-                    format!("[code]{ln}[/code]")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        wrap_non_empty_lines_with_code_tags(inner)
     });
     current = rewrite_span_with_class(&current, "blockCode", |_open_tag, inner| {
-        inner
-            .split('\n')
-            .map(|ln| {
-                if ln.is_empty() {
-                    String::new()
-                } else {
-                    format!("[code]{ln}[/code]")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        wrap_non_empty_lines_with_code_tags(inner)
     });
     current = rewrite_span_with_class(&current, "redText", |_open_tag, inner| {
         if inner.starts_with("==") && inner.ends_with("==") {
@@ -2484,7 +2501,7 @@ fn html_tag_len_at(rem: &str) -> Option<usize> {
     if after_name.as_bytes().get(stop_idx).copied() != Some(b'>') {
         return None;
     }
-    let attr_slice = &after_name[..stop_idx];
+    let attr_slice = after_name.get(..stop_idx)?;
     if known || attr_slice.contains('=') {
         Some(1 + slash_len + name_len + stop_idx + 1)
     } else {
@@ -2951,7 +2968,7 @@ fn scan_inline_rich_intervals(
     let len = line.len();
     let dice_prefix = "🎲 [";
 
-    while i < len {
+    'scan: while i < len {
         if !line.is_char_boundary(i) {
             i += 1;
             continue;
@@ -2965,11 +2982,11 @@ fn scan_inline_rich_intervals(
         };
 
         // 1. `[code]...[/code]` (supports multi-line continuation across lines)
-        if rem.len() >= 6
-            && rem.is_char_boundary(6)
-            && rem.as_bytes()[..6].eq_ignore_ascii_case(b"[code]")
+        if rem
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("[code]"))
+            && let Some(body_rem) = rem.get(6..)
         {
-            let body_rem = &rem[6..];
             if let Some(rel_close) = find_ascii_ci(body_rem, "[/code]") {
                 let end = i + 6 + rel_close + 7;
                 intervals.push((i..end, RichCommentStyle::Code));
@@ -2982,72 +2999,30 @@ fn scan_inline_rich_intervals(
         }
 
         // 2. `[spoiler]...[/spoiler]`
-        if rem.len() >= 9
-            && rem.is_char_boundary(9)
-            && rem.as_bytes()[..9].eq_ignore_ascii_case(b"[spoiler]")
+        if rem
+            .get(..9)
+            .is_some_and(|p| p.eq_ignore_ascii_case("[spoiler]"))
+            && let Some(body_rem) = rem.get(9..)
+            && let Some(rel_close) = find_ascii_ci(body_rem, "[/spoiler]")
+            && rel_close > 0
         {
-            let body_rem = &rem[9..];
-            if let Some(rel_close) = find_ascii_ci(body_rem, "[/spoiler]")
-                && rel_close > 0
+            let end = i + 9 + rel_close + 10;
+            intervals.push((i..end, RichCommentStyle::Spoiler));
+            i = end;
+            continue;
+        }
+
+        // 3. `**spoiler**` & 4. `==redtext==`
+        for (delim, first_ch, style) in [
+            ("**", '*', RichCommentStyle::Spoiler),
+            ("==", '=', RichCommentStyle::Redtext),
+        ] {
+            if let Some(end) =
+                find_symmetric_delimiter_end(rem, i, delim, first_ch, url_ranges)
             {
-                let end = i + 9 + rel_close + 10;
-                intervals.push((i..end, RichCommentStyle::Spoiler));
+                intervals.push((i..end, style));
                 i = end;
-                continue;
-            }
-        }
-
-        // 3. `**spoiler**`
-        if let Some(after_open) = rem.strip_prefix("**")
-            && !after_open.starts_with('*')
-        {
-            let mut search_rel = 0usize;
-            let mut found_end = None;
-            while let Some(sub) = after_open.get(search_rel..) {
-                let Some(pos) = sub.find("**") else {
-                    break;
-                };
-                let abs_close = i + 2 + search_rel + pos;
-                if url_ranges.iter().any(|r| r.contains(&abs_close)) {
-                    search_rel += pos + 2;
-                    continue;
-                }
-                if search_rel + pos > 0 {
-                    found_end = Some(abs_close + 2);
-                }
-                break;
-            }
-            if let Some(end) = found_end {
-                intervals.push((i..end, RichCommentStyle::Spoiler));
-                i = end;
-                continue;
-            }
-        }
-
-        // 4. `==redtext==`
-        if let Some(after_open) = rem.strip_prefix("==")
-            && !after_open.starts_with('=')
-        {
-            let mut search_rel = 0usize;
-            let mut found_end = None;
-            while let Some(sub) = after_open.get(search_rel..) {
-                let Some(pos) = sub.find("==") else {
-                    break;
-                };
-                let abs_close = i + 2 + search_rel + pos;
-                if url_ranges.iter().any(|r| r.contains(&abs_close)) {
-                    search_rel += pos + 2;
-                    continue;
-                }
-                if search_rel + pos > 0 {
-                    found_end = Some(abs_close + 2);
-                }
-                break;
-            }
-            if let Some(end) = found_end {
-                intervals.push((i..end, RichCommentStyle::Redtext));
-                i = end;
-                continue;
+                continue 'scan;
             }
         }
 
@@ -3063,10 +3038,10 @@ fn scan_inline_rich_intervals(
         }
 
         // 6. Raw LynxChan dice syntax `/roll{2d6+1}`
-        if rem.len() >= 6
-            && rem.is_char_boundary(6)
-            && rem.as_bytes()[..6].eq_ignore_ascii_case(b"/roll{")
-            && let Some(close_rel) = rem[6..].find('}')
+        if rem
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("/roll{"))
+            && let Some(close_rel) = rem.get(6..).and_then(|s| s.find('}'))
             && close_rel > 0
         {
             let end = i + 6 + close_rel + 1;
@@ -3080,6 +3055,31 @@ fn scan_inline_rich_intervals(
     }
 
     intervals
+}
+
+fn find_symmetric_delimiter_end(
+    rem: &str,
+    abs_start: usize,
+    delim: &str,
+    delim_ch: char,
+    url_ranges: &[std::ops::Range<usize>],
+) -> Option<usize> {
+    let after_open = rem.strip_prefix(delim)?;
+    if after_open.starts_with(delim_ch) {
+        return None;
+    }
+    let dlen = delim.len();
+    let mut search_rel = 0usize;
+    while let Some(sub) = after_open.get(search_rel..) {
+        let pos = sub.find(delim)?;
+        let abs_close = abs_start + dlen + search_rel + pos;
+        if url_ranges.iter().any(|r| r.contains(&abs_close)) {
+            search_rel += pos + dlen;
+            continue;
+        }
+        return (search_rel + pos > 0).then_some(abs_close + dlen);
+    }
+    None
 }
 
 /// Tokenizes a single cleaned comment line into byte-indexed [`RichCommentSpan`]s, tracking

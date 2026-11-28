@@ -318,7 +318,14 @@ impl ChanCore {
                             board_code,
                         } => {
                             let is_sandboxed = self.is_sandboxed();
-                            let scoped_repo = self.scoped_repo_for_tab(tabs, topo, id);
+                            let scoped_repo = self.scoped_repo_for_post(
+                                tabs,
+                                topo,
+                                id,
+                                &board_code,
+                                thread_no,
+                                Some(&post),
+                            );
                             if let Some(target) =
                                 scoped_repo.resolve_thread_media(&board_code, thread_no, &post)
                             {
@@ -326,7 +333,15 @@ impl ChanCore {
                                     scoped_repo.open_resolved_media_in_player(&target, is_sandboxed);
                             } else {
                                 let open_repo = scoped_repo.clone();
-                                let op_time = self.op_time_for_tab(tabs, id, post.time);
+                                let op_time = self.op_time_for_post(
+                                    tabs,
+                                    topo,
+                                    id,
+                                    &board_code,
+                                    thread_no,
+                                    Some(&post),
+                                    post.time,
+                                );
                                 return PluginTask::perform(
                                     async move {
                                         scoped_repo
@@ -490,12 +505,26 @@ impl ChanCore {
                         .entry_or_default(id, is_priv)
                         .toggle_focused_post_all_attachments(&tab_kind, &self.compiled_filters);
                     if !to_download.is_empty() {
-                        let scoped_template = self.scoped_repo_for_tab(tabs, topo, id);
                         let tasks: Vec<_> = to_download
                             .into_iter()
                             .map(|(post, t_no, b_code)| {
-                                let scoped_repo = scoped_template.clone();
-                                let op_time = self.op_time_for_tab(tabs, id, post.time);
+                                let scoped_repo = self.scoped_repo_for_post(
+                                    tabs,
+                                    topo,
+                                    id,
+                                    &b_code,
+                                    t_no,
+                                    Some(&post),
+                                );
+                                let op_time = self.op_time_for_post(
+                                    tabs,
+                                    topo,
+                                    id,
+                                    &b_code,
+                                    t_no,
+                                    Some(&post),
+                                    post.time,
+                                );
                                 PluginTask::perform(
                                     async move {
                                         scoped_repo
@@ -526,12 +555,26 @@ impl ChanCore {
                         .entry_or_default(id, is_priv)
                         .toggle_all_inline_media(&tab_kind);
                     if !to_download.is_empty() {
-                        let scoped_template = self.scoped_repo_for_tab(tabs, topo, id);
                         let tasks: Vec<_> = to_download
                             .into_iter()
                             .map(|(post, t_no, b_code)| {
-                                let scoped_repo = scoped_template.clone();
-                                let op_time = self.op_time_for_tab(tabs, id, post.time);
+                                let scoped_repo = self.scoped_repo_for_post(
+                                    tabs,
+                                    topo,
+                                    id,
+                                    &b_code,
+                                    t_no,
+                                    Some(&post),
+                                );
+                                let op_time = self.op_time_for_post(
+                                    tabs,
+                                    topo,
+                                    id,
+                                    &b_code,
+                                    t_no,
+                                    Some(&post),
+                                    post.time,
+                                );
                                 PluginTask::perform(
                                     async move {
                                         scoped_repo
@@ -842,7 +885,14 @@ impl ChanCore {
                     };
 
                     if let Some((post, thread_no, board_code)) = target {
-                        let scoped_repo = self.scoped_repo_for_tab(tabs, topo, id);
+                        let scoped_repo = self.scoped_repo_for_post(
+                            tabs,
+                            topo,
+                            id,
+                            &board_code,
+                            thread_no,
+                            Some(&post),
+                        );
 
                         if let Some(target_path) =
                             scoped_repo.resolve_thread_media(&board_code, thread_no, &post)
@@ -855,7 +905,15 @@ impl ChanCore {
                                 return PluginTask::none();
                             }
                         } else {
-                            let op_time = self.op_time_for_tab(tabs, id, post.time);
+                            let op_time = self.op_time_for_post(
+                                tabs,
+                                topo,
+                                id,
+                                &board_code,
+                                thread_no,
+                                Some(&post),
+                                post.time,
+                            );
                             return PluginTask::perform(
                                 async move {
                                     scoped_repo
@@ -986,7 +1044,7 @@ impl ChanCore {
                         let state = tabs.entry_or_default(id, is_priv);
                         state
                             .focused_post_with_context(&tab_kind, &self.compiled_filters)
-                            .filter(|(p, _, _)| state.is_you_post(p.no))
+                            .filter(|(p, _, b)| state.is_post_you(b, p))
                             .map(|(p, _, b)| (p.no, b, p.has_file()))
                     };
                     if let Some((post_no, board_code, has_file)) = target {
@@ -1122,16 +1180,18 @@ impl ChanCore {
         use crate::model::api::RequestPriority;
 
         let is_priv = self.is_tab_private(tabs, topo, tab_id);
+        let focus_site = self.resolve_path_site_id(tabs, topo, tab_id, &[]);
         let cross_requests = tabs
             .entry_or_default(tab_id, is_priv)
             .toggle_post_nesting_resolved(tab_kind, sub_only);
 
         let mut tasks = Vec::new();
         for (b, t_opt, pk) in cross_requests {
-            let t = self.request_cross_quote_resolution(
+            let t = self.request_cross_quote_resolution_for_site(
                 tabs,
                 topo,
                 tab_id,
+                Some(focus_site.clone()),
                 b,
                 t_opt,
                 pk,

@@ -500,16 +500,213 @@ impl ChanCore {
         }
     }
 
-    /// Resolves the [`SiteId`](crate::model::api::SiteId) of `tab_id` from live topology, falling back to `default_site`.
+    /// Resolves the [`SiteId`](crate::model::api::SiteId) of `tab_id` from live topology
+    /// (inferring a single-site `Container`'s site from its child tabs), falling back to `default_site`.
     pub fn tab_site_id(
         &self,
         topo: ChanTopology<'_>,
         tab_id: Option<TabId>,
     ) -> crate::model::api::SiteId {
-        tab_id
-            .and_then(|id| topo.route(id))
-            .map(|r| self.route_site_id(r))
-            .unwrap_or_else(|| self.settings.site_registry.default_site.clone())
+        let Some(id) = tab_id else {
+            return self.settings.site_registry.default_site.clone();
+        };
+        if let Some(r) = topo.route(id) {
+            return self.route_site_id(r);
+        }
+        if matches!(Self::tab_kind(topo, id), Some(TabKind::Container)) {
+            let mut common: Option<crate::model::api::SiteId> = None;
+            let mut mixed = false;
+            for (_, route) in topo.container_children(id) {
+                let s = self.route_site_id(route);
+                match &common {
+                    None => common = Some(s),
+                    Some(prev) if prev == &s => {}
+                    Some(_) => {
+                        mixed = true;
+                        break;
+                    }
+                }
+            }
+            if !mixed
+                && let Some(sole) = common
+            {
+                return sole;
+            }
+        }
+        self.settings.site_registry.default_site.clone()
+    }
+
+    /// Resolves the originating [`SiteId`](crate::model::api::SiteId) of a specific post or
+    /// `(board_code, thread_no)` item inside `tab_id` (especially mixed-site `Container` streams).
+    pub fn resolve_container_post_site_id(
+        &self,
+        tabs: &PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+        board_code: &str,
+        thread_no: u64,
+        post: Option<&crate::model::api::Post>,
+    ) -> crate::model::api::SiteId {
+        if let Some(sid) = post.and_then(|p| p.site_id.clone()) {
+            return sid;
+        }
+        let clean_b = ChanRepository::clean_board(board_code);
+        if matches!(Self::tab_kind(topo, tab_id), Some(TabKind::Container)) {
+            if let Some(state) = tabs.get(tab_id) {
+                if let Some(p) = post
+                    && let Some(item) = state.merged_posts().iter().find(|i| {
+                        (i.post.stream_key() == p.stream_key() || i.post.no == p.no)
+                            && (thread_no == 0 || i.thread_no == thread_no)
+                            && (clean_b.is_empty() || i.board_code.eq_ignore_ascii_case(&clean_b))
+                    })
+                {
+                    return item.site_id.clone();
+                }
+                if thread_no > 0
+                    && let Some(item) = state.merged_posts().iter().find(|i| {
+                        i.thread_no == thread_no
+                            && (clean_b.is_empty() || i.board_code.eq_ignore_ascii_case(&clean_b))
+                    })
+                {
+                    return item.site_id.clone();
+                }
+                if !clean_b.is_empty() {
+                    let mut matched_site: Option<crate::model::api::SiteId> = None;
+                    let mut ambiguous = false;
+                    for item in state.merged_posts() {
+                        if item.board_code.eq_ignore_ascii_case(&clean_b) {
+                            match &matched_site {
+                                None => matched_site = Some(item.site_id.clone()),
+                                Some(prev) if prev == &item.site_id => {}
+                                Some(_) => {
+                                    ambiguous = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if !ambiguous
+                        && let Some(sid) = matched_site
+                    {
+                        return sid;
+                    }
+                }
+            }
+            for child in Self::collect_child_threads(topo, tab_id) {
+                if thread_no > 0
+                    && child.thread_no == thread_no
+                    && (clean_b.is_empty() || child.board_code.eq_ignore_ascii_case(&clean_b))
+                {
+                    return if child.site.trim().is_empty() {
+                        self.settings.site_registry.default_site.clone()
+                    } else {
+                        self.settings
+                            .site_registry
+                            .site_for_route_str(&child.site)
+                            .id
+                            .clone()
+                    };
+                }
+            }
+            if !clean_b.is_empty() {
+                let mut matched_site: Option<crate::model::api::SiteId> = None;
+                let mut ambiguous = false;
+                for child in Self::collect_child_threads(topo, tab_id) {
+                    if child.board_code.eq_ignore_ascii_case(&clean_b) {
+                        let s = if child.site.trim().is_empty() {
+                            self.settings.site_registry.default_site.clone()
+                        } else {
+                            self.settings
+                                .site_registry
+                                .site_for_route_str(&child.site)
+                                .id
+                                .clone()
+                        };
+                        match &matched_site {
+                            None => matched_site = Some(s),
+                            Some(prev) if prev == &s => {}
+                            Some(_) => {
+                                ambiguous = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !ambiguous
+                    && let Some(sid) = matched_site
+                {
+                    return sid;
+                }
+            }
+        }
+        self.tab_site_id(topo, Some(tab_id))
+    }
+
+    /// Resolves the originating [`SiteId`](crate::model::api::SiteId) for the post at `path`
+    /// (or the focused post when `path` is empty).
+    pub fn resolve_path_site_id(
+        &self,
+        tabs: &PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+        path: &[u64],
+    ) -> crate::model::api::SiteId {
+        if let Some(kind) = Self::tab_kind(topo, tab_id)
+            && let Some(state) = tabs.get(tab_id)
+        {
+            if !path.is_empty() {
+                if let Some((post, b_code, t_no, _)) = state.post_and_thread_at_path(&kind, path) {
+                    if let Some(sid) = post.site_id.clone() {
+                        return sid;
+                    }
+                    return self.resolve_container_post_site_id(
+                        tabs,
+                        topo,
+                        tab_id,
+                        &b_code,
+                        t_no,
+                        Some(post),
+                    );
+                }
+                if let Some(&root_key) = path.first()
+                    && let Some(item) = state
+                        .merged_posts()
+                        .iter()
+                        .find(|i| i.post.stream_key() == root_key || i.post.no == root_key)
+                {
+                    return item.site_id.clone();
+                }
+            } else if let Some((fpost, t_no, b_code)) =
+                state.focused_post_with_context(&kind, &self.compiled_filters)
+            {
+                return self.resolve_container_post_site_id(
+                    tabs,
+                    topo,
+                    tab_id,
+                    &b_code,
+                    t_no,
+                    Some(&fpost),
+                );
+            }
+        }
+        self.tab_site_id(topo, Some(tab_id))
+    }
+
+    /// Returns a capability- and site-scoped [`ScopedChanRepo`] for a specific post inside `tab_id`
+    /// (routing mixed-site `Container` posts to their originating `SiteId` rather than `default_site`).
+    pub fn scoped_repo_for_post(
+        &self,
+        tabs: &PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+        board_code: &str,
+        thread_no: u64,
+        post: Option<&crate::model::api::Post>,
+    ) -> ScopedChanRepo {
+        let site_id =
+            self.resolve_container_post_site_id(tabs, topo, tab_id, board_code, thread_no, post);
+        self.repo
+            .scoped_for_site(&site_id, self.is_tab_private(tabs, topo, tab_id))
     }
 
     /// Formats a tab title prefixed with `[<site>] ` when `site_id != default_site`.
@@ -608,15 +805,6 @@ impl ChanCore {
             .scoped_for_site(&site_id, self.is_tab_private(tabs, topo, tab_id))
     }
 
-    pub(crate) fn index_public_thread(
-        &self,
-        board_code: &str,
-        thread_no: u64,
-        thread: &std::sync::Arc<crate::model::api::Thread>,
-    ) {
-        self.repo.index_public_thread(board_code, thread_no, thread);
-    }
-
     /// Returns `true` if `(board_code, thread_no)` is present in the shared non-private cross-thread RAM cache.
     pub fn has_public_cross_thread(&self, board_code: &str, thread_no: u64) -> bool {
         self.repo.has_public_cross_thread(board_code, thread_no)
@@ -633,11 +821,35 @@ impl ChanCore {
         post_key: u64,
         priority: crate::model::api::RequestPriority,
     ) -> bough_runtime::PluginTask<Message> {
+        self.request_cross_quote_resolution_for_site(
+            tabs,
+            topo,
+            tab_id,
+            None,
+            board_code,
+            known_thread_no,
+            post_key,
+            priority,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn request_cross_quote_resolution_for_site(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+        explicit_site: Option<crate::model::api::SiteId>,
+        board_code: String,
+        known_thread_no: Option<u64>,
+        post_key: u64,
+        priority: crate::model::api::RequestPriority,
+    ) -> bough_runtime::PluginTask<Message> {
         use crate::model::api::post::{decode_archive_subpost_key, encode_cross_thread_child_key};
         use crate::model::session::CrossQuoteState;
 
         let is_private = self.is_tab_private(tabs, topo, tab_id);
-        let site_id = self.tab_site_id(topo, Some(tab_id));
+        let site_id = explicit_site.unwrap_or_else(|| self.tab_site_id(topo, Some(tab_id)));
         let scoped = self.repo.scoped_for_site(&site_id, is_private);
         let clean_board = ChanRepository::clean_board(&board_code);
         let raw_no = decode_archive_subpost_key(post_key)
@@ -723,7 +935,7 @@ impl ChanCore {
             if th_arc.find_post(post_key).is_some() && has_board_you {
                 let st = tabs.entry_or_default(tab_id, is_private);
                 if let Some(byou_arc) = public_byou {
-                    st.sync_cross_board_you_arc(&clean_board, byou_arc);
+                    st.sync_site_board_you_arc(&site_id, &clean_board, byou_arc);
                 }
                 st.insert_cross_thread(&clean_board, t_no, th_arc);
                 st.set_cross_quote_state(

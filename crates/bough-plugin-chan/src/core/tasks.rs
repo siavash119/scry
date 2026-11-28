@@ -239,6 +239,7 @@ pub fn resolve_and_fetch_cross_quote(
     force_refresh: bool,
     priority: RequestPriority,
 ) -> PluginTask<Message> {
+    let site_id = repo.site_id().clone();
     PluginTask::perform(
         async move {
             repo.resolve_and_fetch_cross_quote_prepared(
@@ -253,6 +254,7 @@ pub fn resolve_and_fetch_cross_quote(
         },
         move |(board_code, outcome)| Message::CrossQuoteResolved {
             tab_id,
+            site_id,
             child_key,
             board_code,
             post_key,
@@ -267,6 +269,7 @@ pub fn resolve_cross_thread_right_click(
     board_code: String,
     post_key: u64,
 ) -> PluginTask<Message> {
+    let site_id = repo.site_id().clone();
     PluginTask::perform(
         async move {
             repo.resolve_post_thread_no(&board_code, post_key, RequestPriority::Interactive)
@@ -274,6 +277,7 @@ pub fn resolve_cross_thread_right_click(
         },
         move |(board_code, resolved_thread_no)| Message::CrossThreadRightClickResolved {
             source_tab_id,
+            site_id,
             board_code,
             post_key,
             resolved_thread_no,
@@ -330,11 +334,11 @@ pub fn fetch_you_posts_for_tab(
             repo.load_you_posts_for_tab(kind_for_worker, child_threads)
                 .await
         },
-        move |per_board_you_posts| Message::PreparedYouPostsLoaded {
+        move |per_site_board_you_posts| Message::PreparedYouPostsLoaded {
             tab_id,
             expected_kind,
             expected_container_child_ids,
-            per_board_you_posts,
+            per_site_board_you_posts,
         },
     )
 }

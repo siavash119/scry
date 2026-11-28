@@ -42,6 +42,16 @@ pub fn resolve_screenshot_output_path(
     settings.resolve_screenshot_output_path(plan, fallback_op_time)
 }
 
+/// Resolves the site-qualified destination path for saving a [`ScreenshotPlan`] according to `settings`.
+pub fn resolve_screenshot_output_path_for_site(
+    settings: &AppSettings,
+    site_id: &crate::model::api::SiteId,
+    plan: &ScreenshotPlan,
+    fallback_op_time: u64,
+) -> PathBuf {
+    settings.resolve_screenshot_output_path_for_site(site_id, plan, fallback_op_time)
+}
+
 /// Toolkit-free point-in-time snapshot of a tab's state, `ScreenshotPlan`, and layout settings
 /// passed from [`ChanCore`] to the active frontend `PluginView::render_screenshot` rasterizer.
 #[derive(Debug, Clone)]
@@ -120,9 +130,45 @@ impl ChanScreenshotJob {
             900.0
         };
 
+        let resolved_site_id = match &tab_kind {
+            TabKind::View(r) => core.route_site_id(r),
+            TabKind::Container => plan
+                .single_thread
+                .as_ref()
+                .and_then(|(b_code, t_no)| {
+                    state
+                        .merged_posts()
+                        .iter()
+                        .find(|i| i.thread_no == *t_no && i.board_code.eq_ignore_ascii_case(b_code))
+                        .map(|i| i.site_id.clone())
+                        .or_else(|| {
+                            ChanCore::collect_child_threads(topo, tab_id)
+                                .into_iter()
+                                .find(|c| {
+                                    c.thread_no == *t_no
+                                        && c.board_code.eq_ignore_ascii_case(b_code)
+                                })
+                                .map(|c| {
+                                    if c.site.trim().is_empty() {
+                                        core.settings.site_registry.default_site.clone()
+                                    } else {
+                                        core.settings
+                                            .site_registry
+                                            .site_for_route_str(&c.site)
+                                            .id
+                                            .clone()
+                                    }
+                                })
+                        })
+                })
+                .unwrap_or_else(|| core.tab_site_id(topo, Some(tab_id))),
+            _ => core.tab_site_id(topo, Some(tab_id)),
+        };
+
         let save_dest = if !is_private && core.settings.screenshot_save_to_archive {
-            Some(resolve_screenshot_output_path(
+            Some(resolve_screenshot_output_path_for_site(
                 &core.settings,
+                &resolved_site_id,
                 &plan,
                 fallback_op_time,
             ))
@@ -188,7 +234,9 @@ impl ChanScreenshotJob {
         let font_scale = prep.settings.effective_post_font_scale();
         let op_time = prep.thread.op().map(|op| op.time).unwrap_or(0);
 
-        let (session, tab_kind, plan) = TabSession::from_cli_screenshot_request_with_config(
+        let site_id = &prep.repo.site().id;
+        let (session, tab_kind, plan) = TabSession::from_cli_screenshot_request_for_site(
+            site_id,
             &prep.board,
             prep.thread_no,
             prep.thread.clone(),
@@ -200,7 +248,7 @@ impl ChanScreenshotJob {
         )?;
 
         let save_dest = Some(prep.output.clone().unwrap_or_else(|| {
-            resolve_screenshot_output_path(&prep.settings, &plan, op_time)
+            resolve_screenshot_output_path_for_site(&prep.settings, site_id, &plan, op_time)
         }));
 
         Ok(Self {

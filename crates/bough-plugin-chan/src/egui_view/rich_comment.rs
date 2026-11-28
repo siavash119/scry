@@ -17,22 +17,31 @@ pub use crate::model::api::post::{
     clean_html_comment, tokenize_comment_spans, tokenize_rich_comment_line, tokenize_rich_line,
 };
 
-/// Distinct rose-pink color for `8chan.moe` `<pinktext` lines in `ChanEguiView`.
-pub fn egui_pinktext_color(p: &AppPalette) -> Color32 {
-    if u16::from(p.bg_card.r()) + u16::from(p.bg_card.g()) + u16::from(p.bg_card.b()) > 480 {
-        Color32::from_rgb(0xb8, 0x3b, 0x75)
-    } else {
-        Color32::from_rgb(0xdc, 0x6b, 0x9e)
-    }
+fn blend_color32(a: Color32, b: Color32, weight_a_pct: u16) -> Color32 {
+    let wa = weight_a_pct.min(100);
+    let wb = 100 - wa;
+    let mix = |ca: u8, cb: u8| -> u8 {
+        ((u32::from(ca) * u32::from(wa) + u32::from(cb) * u32::from(wb) + 50) / 100) as u8
+    };
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
 }
 
-/// Distinct cool-cyan color for `[code]` monospace spans in `ChanEguiView`.
+/// Derives the `8chan.moe` `<pinktext` color purely from [`AppPalette`] semantic tokens
+/// (`danger`, `accent`, `text_primary`) across Light and Dark themes.
+pub fn egui_pinktext_color(p: &AppPalette) -> Color32 {
+    let rose = blend_color32(p.danger, p.accent, 58);
+    blend_color32(rose, p.text_primary, 85)
+}
+
+/// Derives the `[code]` monospace color purely from [`AppPalette`] semantic tokens
+/// (`accent`, `text_secondary`) across Light and Dark themes.
 pub fn egui_code_text_color(p: &AppPalette) -> Color32 {
-    if u16::from(p.bg_card.r()) + u16::from(p.bg_card.g()) + u16::from(p.bg_card.b()) > 480 {
-        Color32::from_rgb(0x1f, 0x6f, 0xa5)
-    } else {
-        Color32::from_rgb(0x78, 0xba, 0xe0)
-    }
+    blend_color32(p.accent, p.text_secondary, 65)
 }
 
 /// Click interaction dispatched from a selectable `LayoutJob` post comment.

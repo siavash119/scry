@@ -1,3 +1,5 @@
+#![cfg(feature = "iced")]
+
 use bough_plugin_notes::{
     NOTES_PLUGIN_ID, NoteTabState, NotesMessage, NotesPlugin, NotesRoute, QUICK_NOTE_PANEL_KEY,
 };

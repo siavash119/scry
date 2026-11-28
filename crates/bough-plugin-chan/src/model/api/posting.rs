@@ -187,10 +187,11 @@ pub struct PassAuthOutcome {
     pub set_cookies: Vec<String>,
 }
 
-/// Request payload for deleting a post or its file attachment (`mode=usrdel`).
+/// Request payload for deleting a post or its file attachment (`mode=usrdel` / `contentActions.js`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeletePostRequest {
     pub board: String,
+    pub thread_no: Option<u64>,
     pub post_no: u64,
     pub password: String,
     pub image_only: bool,

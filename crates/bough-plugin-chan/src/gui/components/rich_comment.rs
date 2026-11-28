@@ -17,14 +17,19 @@ pub use crate::model::api::post::{
     tokenize_comment_line, tokenize_comment_spans, tokenize_rich_comment_line, tokenize_rich_line,
 };
 
-/// Distinct rose-pink color token for `8chan.moe` `<pinktext` lines.
-pub const PINKTEXT_COLOR: iced::Color = iced::Color::from_rgb(0.86, 0.42, 0.62);
+/// Derives the `<pinktext` color from semantic [`AppPalette`] tokens (`danger`, `accent`, `text_primary`).
+pub fn iced_pinktext_color(palette: &AppPalette) -> iced::Color {
+    bough_iced::format_body_highlight(BodyHighlight::Pinktext, palette)
+        .color
+        .unwrap_or(palette.danger)
+}
 
-/// Distinct bold-crimson color token for `8chan.moe` `==redtext==` spans.
-pub const REDTEXT_COLOR: iced::Color = iced::Color::from_rgb(0.88, 0.29, 0.29);
-
-/// Distinct cool-cyan monospace color token for `[code]` spans.
-pub const CODE_TEXT_COLOR: iced::Color = iced::Color::from_rgb(0.47, 0.73, 0.88);
+/// Derives the `[code]` monospace color from semantic [`AppPalette`] tokens (`accent`, `text_secondary`).
+pub fn iced_code_text_color(palette: &AppPalette) -> iced::Color {
+    bough_iced::format_body_highlight(BodyHighlight::Code, palette)
+        .color
+        .unwrap_or(palette.accent)
+}
 
 /// Re-export Bough's shared read-only selectable body key-binding filter.
 pub use bough_iced::read_only_body_key_binding as read_only_comment_key_binding;
@@ -51,10 +56,10 @@ impl BodyLineHighlighter<QuoteTarget> for ChanLineHighlighter {
                 CommentToken::Text(_) => match s.style {
                     RichCommentStyle::Normal => None,
                     RichCommentStyle::Greentext => Some(BodyHighlight::AccentGreen),
-                    RichCommentStyle::Pinktext => Some(BodyHighlight::CustomColor(PINKTEXT_COLOR)),
-                    RichCommentStyle::Redtext => Some(BodyHighlight::CustomColor(REDTEXT_COLOR)),
+                    RichCommentStyle::Pinktext => Some(BodyHighlight::Pinktext),
+                    RichCommentStyle::Redtext => Some(BodyHighlight::Danger),
                     RichCommentStyle::Spoiler => Some(BodyHighlight::Muted),
-                    RichCommentStyle::Code => Some(BodyHighlight::CustomColor(CODE_TEXT_COLOR)),
+                    RichCommentStyle::Code => Some(BodyHighlight::Code),
                     RichCommentStyle::DiceRoll => Some(BodyHighlight::AccentOrange),
                 },
             };
@@ -293,16 +298,19 @@ pub fn render_cleaned_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
 
         let mut line_row = row![].spacing(0);
 
+        let pink_col = iced_pinktext_color(palette);
+        let code_col = iced_code_text_color(palette);
+
         for rspan in tokenize_rich_comment_line(line, &mut in_multiline_code) {
             match rspan.token {
                 CommentToken::Text(t) => {
                     let seg_color = match rspan.style {
                         RichCommentStyle::Normal => palette.text_primary,
                         RichCommentStyle::Greentext => palette.accent_green,
-                        RichCommentStyle::Pinktext => PINKTEXT_COLOR,
+                        RichCommentStyle::Pinktext => pink_col,
                         RichCommentStyle::Redtext => palette.danger,
                         RichCommentStyle::Spoiler => palette.text_muted,
-                        RichCommentStyle::Code => CODE_TEXT_COLOR,
+                        RichCommentStyle::Code => code_col,
                         RichCommentStyle::DiceRoll => palette.accent_orange,
                     };
                     let mut txt = text(t.to_string())
@@ -359,7 +367,7 @@ pub fn render_cleaned_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
 
 /// Builds syntax-highlighted [`iced::widget::text::Span`] fragments for a cleaned post comment,
 /// coloring quote tokens (`>>123456`, `>>>/board/thread`) and URLs in `palette.accent`,
-/// `>greentext` in `palette.accent_green`, `<pinktext` in [`PINKTEXT_COLOR`], `==redtext==` in
+/// `>greentext` in `palette.accent_green`, `<pinktext` in [`iced_pinktext_color`], `==redtext==` in
 /// `palette.danger`, `[spoiler]`/`**spoiler**` in `palette.text_muted` on `palette.bg_input`,
 /// `[code]` in [`iced::Font::MONOSPACE`], and `/roll` dice rolls in `palette.accent_orange`.
 pub fn build_highlighted_comment_spans<'a, Link>(
@@ -369,6 +377,8 @@ pub fn build_highlighted_comment_spans<'a, Link>(
 ) -> Vec<iced::widget::text::Span<'a, Link>> {
     let mut spans = Vec::new();
     let mut in_multiline_code = false;
+    let pink_col = iced_pinktext_color(palette);
+    let code_col = iced_code_text_color(palette);
     for (idx, line) in clean.split('\n').enumerate() {
         if idx > 0 {
             spans.push(span("\n").color(default_text_color));
@@ -387,15 +397,15 @@ pub fn build_highlighted_comment_spans<'a, Link>(
                             RichCommentStyle::Greentext => {
                                 span(t.to_string()).color(palette.accent_green)
                             }
-                            RichCommentStyle::Pinktext => span(t.to_string()).color(PINKTEXT_COLOR),
+                            RichCommentStyle::Pinktext => span(t.to_string()).color(pink_col),
                             RichCommentStyle::Redtext => span(t.to_string()).color(palette.danger),
                             RichCommentStyle::Spoiler => span(t.to_string())
                                 .color(palette.text_muted)
                                 .background(palette.bg_input),
                             RichCommentStyle::Code => span(t.to_string())
                                 .font(iced::Font::MONOSPACE)
-                                .color(CODE_TEXT_COLOR)
-                                .background(palette.bg_input),
+                                .color(code_col)
+                                .background(palette.bg_surface),
                             RichCommentStyle::DiceRoll => span(t.to_string())
                                 .color(palette.accent_orange)
                                 .background(palette.bg_input),
@@ -672,7 +682,7 @@ mod tests {
         // 1. <pinktext & >greentext
         assert_eq!(
             hl.highlight_line(lines[0]),
-            vec![(0..lines[0].len(), BodyHighlight::CustomColor(PINKTEXT_COLOR))]
+            vec![(0..lines[0].len(), BodyHighlight::Pinktext)]
         );
         assert_eq!(
             hl.highlight_line(lines[1]),
@@ -682,8 +692,8 @@ mod tests {
         // 2. ==redtext== & [spoiler]...[/spoiler]
         let hl_l2 = hl.highlight_line(lines[2]);
         assert!(
-            hl_l2.contains(&(8..21, BodyHighlight::CustomColor(REDTEXT_COLOR))),
-            "Expected ==red alert== highlighted in REDTEXT_COLOR, got {hl_l2:?}"
+            hl_l2.contains(&(8..21, BodyHighlight::Danger)),
+            "Expected ==red alert== highlighted in BodyHighlight::Danger, got {hl_l2:?}"
         );
         assert!(
             hl_l2.contains(&(26..56, BodyHighlight::Muted)),
@@ -693,8 +703,8 @@ mod tests {
         // 3. [code] & diceRoll
         let hl_l3 = hl.highlight_line(lines[3]);
         assert!(
-            hl_l3.contains(&(7..31, BodyHighlight::CustomColor(CODE_TEXT_COLOR))),
-            "Expected [code]let x = 42;[/code] highlighted in CODE_TEXT_COLOR, got {hl_l3:?}"
+            hl_l3.contains(&(7..31, BodyHighlight::Code)),
+            "Expected [code]let x = 42;[/code] highlighted in BodyHighlight::Code, got {hl_l3:?}"
         );
         let dice_start = lines[3].find("🎲").unwrap();
         assert!(

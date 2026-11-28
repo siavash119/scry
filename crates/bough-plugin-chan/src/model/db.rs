@@ -3,8 +3,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection, Result as SqlResult};
 use serde::{Deserialize, Serialize};
 
-use crate::model::api::endpoint::{FOUR_CHAN_SITE_ID, SiteId};
-use crate::model::api::post::{PostAttachment, Thread};
+use crate::model::api::endpoint::{ChanSite, FOUR_CHAN_SITE_ID, SiteId};
+use crate::model::api::post::{LynxChanAttachmentSpec, PostAttachment, Thread};
 use crate::model::archive_store::ArchiveStore;
 
 fn default_record_site() -> String {
@@ -71,25 +71,26 @@ impl ArchivedThreadRecord {
             && !sha.is_empty()
         {
             let ext = self.op_media_ext.as_deref().unwrap_or(".jpg");
-            vec![PostAttachment::from_lynxchan_sha256(
-                &site_id,
-                &self.board,
-                self.thread_no,
-                self.op_time,
-                0,
-                sha,
-                self.op_media_filename.as_deref().unwrap_or("file"),
+            let lynx_site = ChanSite::eight_chan_moe();
+            vec![PostAttachment::from_lynxchan_sha256(LynxChanAttachmentSpec {
+                site_id: &site_id,
+                board: &self.board,
+                thread_no: self.thread_no,
+                post_time: self.op_time,
+                index: 0,
+                sha256: sha,
+                filename: self.op_media_filename.as_deref().unwrap_or("file"),
                 ext,
-                None,
-                self.op_media_size.unwrap_or(0),
-                self.op_media_w,
-                self.op_media_h,
-                None,
-                None,
-                false,
-                format!("/.media/{sha}{ext}"),
-                format!("/.media/t_{sha}"),
-            )]
+                mime: None,
+                fsize: self.op_media_size.unwrap_or(0),
+                w: self.op_media_w,
+                h: self.op_media_h,
+                tn_w: None,
+                tn_h: None,
+                spoiler: false,
+                remote_url: lynx_site.lynxchan_media_path(sha, ext),
+                remote_thumb_url: lynx_site.lynxchan_thumb_path(sha),
+            })]
         } else {
             Vec::new()
         };

@@ -779,10 +779,13 @@ impl ChanClient {
     fn strip_thumb_ext(stem: &str) -> &str {
         let trimmed = stem.trim();
         for ext in [".jpg", ".webp", ".png", ".gif", ".bmp"] {
+            let stem_len = trimmed.len().saturating_sub(ext.len());
             if trimmed.len() > ext.len()
-                && trimmed.as_bytes()[trimmed.len() - ext.len()..].eq_ignore_ascii_case(ext.as_bytes())
+                && let Some(suffix) = trimmed.get(stem_len..)
+                && suffix.eq_ignore_ascii_case(ext)
+                && let Some(prefix) = trimmed.get(..stem_len)
             {
-                return &trimmed[..trimmed.len() - ext.len()];
+                return prefix;
             }
         }
         trimmed
@@ -4011,7 +4014,7 @@ impl ChanClient {
         &self,
         del_req: &super::posting::DeletePostRequest,
     ) -> Result<(), String> {
-        self.delete_post_in_thread(del_req, None).await
+        self.delete_post_in_thread(del_req, del_req.thread_no).await
     }
 
     /// Deletes a post or its file attachment with explicit parent `thread_no` context (`Some(thread_no)` for replies on `LynxChan`).

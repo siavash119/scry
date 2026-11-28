@@ -875,6 +875,39 @@ impl ChanSite {
         )
     }
 
+    /// Relative path for a content-addressed LynxChan original upload (`/.media/{sha256}.{ext}`).
+    pub fn lynxchan_media_path(&self, sha256: &str, ext: &str) -> String {
+        let dot_ext = if ext.starts_with('.') {
+            ext.to_ascii_lowercase()
+        } else {
+            format!(".{}", ext.to_ascii_lowercase())
+        };
+        format!("/.media/{sha256}{dot_ext}")
+    }
+
+    /// Relative path for an extensionless content-addressed LynxChan thumbnail (`/.media/t_{sha256}`).
+    pub fn lynxchan_thumb_path(&self, sha256: &str) -> String {
+        format!("/.media/t_{sha256}")
+    }
+
+    /// Full URL for a content-addressed LynxChan original upload (`{image_base}/.media/{sha256}.{ext}`).
+    pub fn lynxchan_media_url(&self, sha256: &str, ext: &str) -> String {
+        format!(
+            "{}{}",
+            self.image_base.trim_end_matches('/'),
+            self.lynxchan_media_path(sha256, ext)
+        )
+    }
+
+    /// Full URL for a content-addressed LynxChan thumbnail (`{image_base}/.media/t_{sha256}`).
+    pub fn lynxchan_thumb_url(&self, sha256: &str) -> String {
+        format!(
+            "{}{}",
+            self.image_base.trim_end_matches('/'),
+            self.lynxchan_thumb_path(sha256)
+        )
+    }
+
     /// Returns the [`crate::model::draft::SiteCapabilities`] for this site's wire dialect.
     pub fn capabilities(&self) -> crate::model::draft::SiteCapabilities {
         crate::model::draft::SiteCapabilities::for_dialect(self.dialect)

@@ -1195,7 +1195,7 @@ mod tests {
                                     font_size: 13.0,
                                     horizontal_padding: 0.0,
                                 }],
-                                media: media_spec,
+                                media_items: UniversalCardSpec::media_items_from_single(media_spec),
                                 body_text: Some(Cow::Borrowed(&e.body)),
                                 ..UniversalCardSpec::default()
                             },
@@ -3481,7 +3481,7 @@ mod tests {
                         font_size: 13.0,
                         horizontal_padding: 0.0,
                     }],
-                    media: media_spec,
+                    media_items: UniversalCardSpec::media_items_from_single(media_spec),
                     body_text: Some(Cow::Borrowed(&entry.body)),
                     ..UniversalCardSpec::default()
                 }

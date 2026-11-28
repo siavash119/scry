@@ -283,7 +283,7 @@ async fn test_mixed_site_container_plugin_merged_interleaves_sites_pills_and_rou
     assert_eq!(merged.posts[1].board_code, "tech");
     assert_eq!(merged.posts[1].post.no, 123);
 
-    // Verify source pills: 4chan default renders `/g/#456`, 8chan.moe renders `8chan.moe:/tech/#123`
+    // Verify source pills: 4chan default renders `[/g/#456]`, 8chan.moe renders `[8chan.moe:/tech/#123]`
     let pill_4c = source_thread_badge_for_site(
         Some(&merged.posts[0].site_id),
         &SiteId::four_chan(),
@@ -298,8 +298,8 @@ async fn test_mixed_site_container_plugin_merged_interleaves_sites_pills_and_rou
         merged.posts[1].thread_no,
         1.0,
     );
-    assert_eq!(pill_4c.label.as_ref(), "/g/#456");
-    assert_eq!(pill_moe.label.as_ref(), "8chan.moe:/tech/#123");
+    assert_eq!(pill_4c.label.as_ref(), "[/g/#456]");
+    assert_eq!(pill_moe.label.as_ref(), "[8chan.moe:/tech/#123]");
 
     // Verify `O` (`open_image_external` / `VisitOriginThread`) on focused 8chan.moe post routes to `site: "8chan.moe"`
     let mut core = ChanCore::with_settings(settings);
@@ -522,4 +522,492 @@ fn test_local_archive_explorer_filters_by_site_and_board_and_opens_record_site()
         ),
         "Expected 8chan.moe:/tech/#2002, got {opened:?}"
     );
+}
+
+#[tokio::test]
+async fn test_mixed_site_container_you_loading_quote_reply_media_and_8chan_screenshot_paths() {
+    use bough_plugin_chan::core::PostStreamMessage;
+    use bough_plugin_chan::core::screenshot::{
+        ChanScreenshotJob, resolve_screenshot_output_path_for_site,
+    };
+    use bough_plugin_chan::model::api::post::{LynxChanAttachmentSpec, PostAttachment, QuoteTarget};
+    use bough_plugin_chan::model::session::{PostDestination, ScreenshotScope, ThreadViewMode};
+    use bough_plugin_chan::model::settings::ScreenshotStorageMode;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let sandbox = TestSandbox::new("mixed_site_container_routing_and_8chan_screenshots");
+
+    // Loopback server serving an 8chan.moe original PNG at `/.media/{sha}.png`
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let moe_hits = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let hits_bg = Arc::clone(&moe_hits);
+
+    let mut png_bytes = Vec::new();
+    {
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([40, 180, 220, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+    }
+    let png_for_srv = png_bytes.clone();
+
+    let srv_handle = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some( std::time::Duration::from_millis(250)));
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        continue;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/")
+                        .to_string();
+                    hits_bg.lock().unwrap().push(path);
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        png_for_srv.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes());
+                    let _ = stream.write_all(&png_for_srv);
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let base_url = format!("http://{addr}");
+    let mut custom_moe = ChanSite::eight_chan_moe();
+    custom_moe.api_base = base_url.clone();
+    custom_moe.image_base = base_url.clone();
+    custom_moe.static_base = base_url.clone();
+    custom_moe.sys_base = base_url.clone();
+
+    let mut settings = AppSettings {
+        storage_directory: sandbox.path().to_path_buf(),
+        screenshots_directory: sandbox.path().join("hard_screenshots"),
+        auto_update_threads: false,
+        screenshot_storage_mode: ScreenshotStorageMode::RelativeToData,
+        screenshot_save_to_archive: true,
+        ..AppSettings::default()
+    };
+    settings.site_registry.upsert_site(custom_moe);
+
+    let op_time = 1_700_000_000_u64;
+    let store_4c = ArchiveStore::with_site(sandbox.path(), SiteId::four_chan());
+    let store_moe = ArchiveStore::with_site(sandbox.path(), SiteId::eight_chan_moe());
+
+    // Colliding board `v` and thread `500` on BOTH 4chan and 8chan.moe!
+    // `#500` is `(You)` ONLY on `4chan:/v/`, while `#505` is `(You)` ONLY on `8chan.moe:/v/#500`.
+    store_4c.set_user_post("v", 500, 500, Some("pw4chan"));
+    store_moe.set_user_post("v", 500, 505, Some("pw8chan"));
+
+    let sha_505: String = std::iter::repeat_n('7', 64).collect();
+    let att_505 = PostAttachment::from_lynxchan_sha256(LynxChanAttachmentSpec {
+        site_id: &SiteId::eight_chan_moe(),
+        board: "v",
+        thread_no: 500,
+        post_time: op_time,
+        index: 0,
+        sha256: &sha_505,
+        filename: "moe_frame",
+        ext: ".png",
+        mime: Some("image/png".to_string()),
+        fsize: png_bytes.len() as u64,
+        w: Some(640),
+        h: Some(480),
+        tn_w: Some(160),
+        tn_h: Some(120),
+        spoiler: false,
+        remote_url: ChanSite::eight_chan_moe().lynxchan_media_path(&sha_505, ".png"),
+        remote_thumb_url: ChanSite::eight_chan_moe().lynxchan_thumb_path(&sha_505),
+    });
+
+    let mut p4c_500 = Post {
+        no: 500,
+        resto: 0,
+        time: op_time,
+        com: Some("4chan /v/ OP".to_string()),
+        ..Default::default()
+    };
+    p4c_500.stamp_context(&SiteId::four_chan(), "v", 500);
+    let mut pmoe_500 = Post {
+        no: 500,
+        resto: 0,
+        time: op_time + 1,
+        com: Some("8chan.moe /v/ OP".to_string()),
+        ..Default::default()
+    };
+    pmoe_500.stamp_context(&SiteId::eight_chan_moe(), "v", 500);
+    let mut pmoe_505 = Post {
+        no: 505,
+        resto: 500,
+        time: op_time + 2,
+        com: Some("8chan reply >>>/tech/ and >>>/tech/999".to_string()),
+        ..Default::default()
+    };
+    pmoe_505.attachments = vec![att_505];
+    pmoe_505.sync_legacy_fields_from_primary_attachment();
+    pmoe_505.stamp_context(&SiteId::eight_chan_moe(), "v", 500);
+
+    store_4c
+        .save_thread("v", 500, &Thread::new(vec![p4c_500.clone()]))
+        .unwrap();
+    store_moe
+        .save_thread(
+            "v",
+            500,
+            &Thread::new(vec![pmoe_500.clone(), pmoe_505.clone()]),
+        )
+        .unwrap();
+
+    // 1. Verify `ScopedChanRepo::load_you_posts_for_tab(TabKind::Container, ...)` queries each child's site!
+    let mut core = ChanCore::with_settings(settings.clone());
+    let children_info = vec![
+        bough_plugin_chan::model::tab::ChildThreadInfo {
+            tab_id: 21,
+            board_code: "v".to_string(),
+            thread_no: 500,
+            title: "/v/ - #500".to_string(),
+            site: "4chan".to_string(),
+            is_private: false,
+        },
+        bough_plugin_chan::model::tab::ChildThreadInfo {
+            tab_id: 22,
+            board_code: "v".to_string(),
+            thread_no: 500,
+            title: "[8chan.moe] /v/ - #500".to_string(),
+            site: "8chan.moe".to_string(),
+            is_private: false,
+        },
+    ];
+    let loaded_you = core
+        .repo
+        .scoped(false)
+        .load_you_posts_for_tab(
+            bough_plugin_chan::model::tab::TabKind::Container,
+            children_info,
+        )
+        .await;
+    assert_eq!(
+        loaded_you
+            .get(&(SiteId::four_chan(), "v".to_string()))
+            .and_then(|m| m.get(&500))
+            .map(String::as_str),
+        Some("pw4chan")
+    );
+    assert!(
+        loaded_you
+            .get(&(SiteId::four_chan(), "v".to_string()))
+            .is_none_or(|m| !m.contains_key(&505)),
+        "8chan.moe (You) #505 must never appear under 4chan:/v/"
+    );
+    assert_eq!(
+        loaded_you
+            .get(&(SiteId::eight_chan_moe(), "v".to_string()))
+            .and_then(|m| m.get(&505))
+            .map(String::as_str),
+        Some("pw8chan")
+    );
+    assert!(
+        loaded_you
+            .get(&(SiteId::eight_chan_moe(), "v".to_string()))
+            .is_none_or(|m| !m.contains_key(&500)),
+        "4chan (You) #500 must never appear under 8chan.moe:/v/"
+    );
+
+    // 2. Build live mixed-site Container workspace (`4chan:/v/#500` + `8chan.moe:/v/#500`)
+    let mut tabs = PluginTabStore::<TabSession>::new();
+    let mut media = bough_runtime::MediaStore::new();
+    let mut tree = TabTree::new();
+    let cid = tree.add_container(None, "Mixed /v/ Container".to_string());
+    let r_4c = PluginRoute::from_typed(
+        CHAN_PLUGIN_ID,
+        PluginRouteMeta {
+            canonical_uri: Some("https://boards.4chan.org/v/thread/500".to_string()),
+            default_title: "/v/ - #500".to_string(),
+            icon: "💬".to_string(),
+            display_type: "Thread".to_string(),
+        },
+        &ChanRoute::Thread {
+            board_code: "v".to_string(),
+            thread_no: 500,
+            title: "4chan /v/".to_string(),
+            site: "4chan".to_string(),
+        },
+    )
+    .unwrap();
+    let r_moe = PluginRoute::from_typed(
+        CHAN_PLUGIN_ID,
+        PluginRouteMeta {
+            canonical_uri: Some("https://8chan.moe/v/res/500.html".to_string()),
+            default_title: "[8chan.moe] /v/ - #500".to_string(),
+            icon: "💬".to_string(),
+            display_type: "Thread".to_string(),
+        },
+        &ChanRoute::Thread {
+            board_code: "v".to_string(),
+            thread_no: 500,
+            title: "8chan /v/".to_string(),
+            site: "8chan.moe".to_string(),
+        },
+    )
+    .unwrap();
+    let t_4c = tree.add_tab(Some(cid), "/v/ - #500".to_string(), ShellTabKind::View(r_4c));
+    let t_moe = tree.add_tab(
+        Some(cid),
+        "[8chan.moe] /v/ - #500".to_string(),
+        ShellTabKind::View(r_moe),
+    );
+    tree.select_tab(cid);
+    let (ws, _) = ShellWorkspace::from_single_tree(
+        bough_runtime::RuntimeWindowId(1),
+        tree,
+        WindowGeometry::default(),
+    );
+
+    {
+        let st = tabs.entry_or_default(cid, false);
+        st.merge_site_board_you_posts(loaded_you);
+        st.set_merged_container_thread_ids(vec![t_4c, t_moe]);
+        st.set_merged_posts(vec![
+            bough_plugin_chan::model::session::MergedPostItem {
+                site_id: SiteId::four_chan(),
+                board_code: "v".to_string(),
+                thread_no: 500,
+                post: p4c_500.clone(),
+            },
+            bough_plugin_chan::model::session::MergedPostItem {
+                site_id: SiteId::eight_chan_moe(),
+                board_code: "v".to_string(),
+                thread_no: 500,
+                post: pmoe_500.clone(),
+            },
+            bough_plugin_chan::model::session::MergedPostItem {
+                site_id: SiteId::eight_chan_moe(),
+                board_code: "v".to_string(),
+                thread_no: 500,
+                post: pmoe_505.clone(),
+            },
+        ]);
+        assert!(st.is_post_you("v", &p4c_500));
+        assert!(!st.is_post_you("v", &pmoe_500));
+        assert!(st.is_post_you("v", &pmoe_505));
+        st.focus_item(2); // focus `8chan.moe:/v/#505`!
+    }
+
+    // 2a. Quoting focused `8chan.moe:/v/#505` inside mixed `/v/#500` Container selects `8chan.moe` Reply destination!
+    let topo = PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(cid), &[]);
+    let _ = PluginCore::update(
+        &mut core,
+        PluginUpdateContext::default(),
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: topo,
+            media: &mut media,
+        },
+        Message::CommandTriggered(AppCommand::QuoteSelectedPost),
+    );
+    {
+        let draft = tabs.get(cid).unwrap().draft();
+        assert_eq!(
+            draft.destination_site.as_ref(),
+            Some(&SiteId::eight_chan_moe()),
+            "Quoting 8chan.moe:/v/#505 in mixed Container must select 8chan.moe destination_site, not 4chan"
+        );
+        assert_eq!(
+            draft.destination,
+            Some(PostDestination::Reply {
+                board_code: "v".to_string(),
+                thread_no: 500,
+            })
+        );
+    }
+
+    // 2b. Clicking `>>>/tech/` cross-board link inside `8chan.moe:/v/#505` opens `8chan.moe:/tech/` (NOT `4chan:/tech/`)!
+    let topo = PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(cid), &[]);
+    let cross_board_out = PluginCore::update(
+        &mut core,
+        PluginUpdateContext::default(),
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: topo,
+            media: &mut media,
+        },
+        Message::PostStream(PostStreamMessage::QuoteLeftClicked {
+            path: vec![505],
+            target: QuoteTarget::CrossBoard("tech".to_string()),
+        }),
+    );
+    let opened_board = cross_board_out
+        .nav_actions
+        .iter()
+        .find_map(|(_, nav)| match nav {
+            NavAction::OpenNew { route, .. } | NavAction::FocusOrOpen { route, .. } => {
+                Some(route.clone())
+            }
+            _ => None,
+        })
+        .expect("Cross-board link click must emit NavAction");
+    assert_eq!(
+        opened_board,
+        ChanRoute::Board {
+            board_code: "tech".to_string(),
+            page: 1,
+            site: "8chan.moe".to_string(),
+        }
+    );
+
+    // 2c. Right-clicking `>>>/tech/999` inside `8chan.moe:/v/#505` opens `8chan.moe:/tech/#999`!
+    let topo = PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(cid), &[]);
+    let cross_thread_out = PluginCore::update(
+        &mut core,
+        PluginUpdateContext::default(),
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: topo,
+            media: &mut media,
+        },
+        Message::PostStream(PostStreamMessage::QuoteRightClickedAt {
+            path: vec![505],
+            target: QuoteTarget::CrossThread {
+                board_code: "tech".to_string(),
+                thread_no: 999,
+                post_no: Some(999),
+            },
+        }),
+    );
+    let opened_thread = cross_thread_out
+        .nav_actions
+        .iter()
+        .find_map(|(_, nav)| match nav {
+            NavAction::FocusOrOpen { route, .. } | NavAction::OpenNew { route, .. } => {
+                Some(route.clone())
+            }
+            _ => None,
+        })
+        .expect("Cross-thread right-click must emit NavAction");
+    assert!(
+        matches!(
+            opened_thread,
+            ChanRoute::Thread {
+                ref board_code,
+                thread_no: 999,
+                ref site,
+                ..
+            } if board_code == "tech" && site == "8chan.moe"
+        ),
+        "Expected 8chan.moe:/tech/#999, got {opened_thread:?}"
+    );
+
+    // 2d. Expanding media (`ToggleInlineExpand`) on `8chan.moe:/v/#505` inside Container downloads from `8chan.moe` into `{storage}/8chan.moe/v/.../`!
+    let topo = PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(cid), &[]);
+    let media_out = PluginCore::update(
+        &mut core,
+        PluginUpdateContext::default(),
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: topo,
+            media: &mut media,
+        },
+        Message::CommandTriggered(AppCommand::ToggleInlineExpand),
+    );
+    for dl_msg in media_out.tasks.collect_all().await {
+        let topo2 = PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(cid), &[]);
+        let _ = PluginCore::update(
+            &mut core,
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: topo2,
+                media: &mut media,
+            },
+            dl_msg,
+        );
+    }
+    assert!(
+        moe_hits
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == &format!("/.media/{sha_505}.png")),
+        "Inline expand in mixed Container must fetch from 8chan.moe origin"
+    );
+    let expected_moe_orig = store_moe
+        .thread_dir("v", op_time + 1, 500)
+        .join(format!("{sha_505}.png"));
+    assert!(
+        expected_moe_orig.exists(),
+        "Downloaded 8chan.moe Container media must save under 8chan.moe/v/.../: {}",
+        expected_moe_orig.display()
+    );
+
+    // 3. Verify `RelativeToData` screenshot output paths are site-qualified (`8chan.moe` vs `4chan`) across GUI & CLI!
+    let moe_plan = bough_plugin_chan::model::session::ScreenshotPlan {
+        post_nos: vec![123],
+        single_thread: Some(("tech".to_string(), 123)),
+        filename: "tech_123_all.png".to_string(),
+        view_mode: ThreadViewMode::All,
+    };
+    let moe_shot_path = resolve_screenshot_output_path_for_site(
+        &settings,
+        &SiteId::eight_chan_moe(),
+        &moe_plan,
+        op_time,
+    );
+    assert_eq!(
+        moe_shot_path,
+        store_moe
+            .thread_screenshots_dir("tech", op_time, 123)
+            .join("tech_123_all.png")
+    );
+    assert!(
+        moe_shot_path
+            .to_string_lossy()
+            .contains("8chan.moe/tech/2023-11/123/screenshots/tech_123_all.png"),
+        "Got {}",
+        moe_shot_path.display()
+    );
+
+    // Also verify `ChanScreenshotJob::from_tab_session` on `t_moe` (`8chan.moe:/v/#500`) resolves under `8chan.moe/v/.../screenshots/`!
+    {
+        let st_moe = tabs.entry_or_default(t_moe, false);
+        st_moe.set_thread_data(Some(Thread::new(vec![pmoe_500, pmoe_505])));
+    }
+    let topo_moe = PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(t_moe), &[]);
+    let gui_job = ChanScreenshotJob::from_tab_session(
+        &mut core,
+        &mut tabs,
+        topo_moe,
+        t_moe,
+        ScreenshotScope::EntireThread,
+    )
+    .expect("8chan.moe thread screenshot job");
+    let gui_dest = gui_job.save_dest.expect("RelativeToData save_dest");
+    assert!(
+        gui_dest
+            .to_string_lossy()
+            .contains("8chan.moe/v/2023-11/500/screenshots/"),
+        "GUI RelativeToData screenshot on 8chan.moe tab must save under 8chan.moe/: got {}",
+        gui_dest.display()
+    );
+
+    stop.store(true, Ordering::Release);
+    let _ = std::net::TcpStream::connect(addr);
+    let _ = srv_handle.join();
 }

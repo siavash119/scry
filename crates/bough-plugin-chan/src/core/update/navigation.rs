@@ -591,14 +591,15 @@ impl ChanCore {
         )
     }
 
-    pub(crate) fn open_cross_board_tab(
+    pub(crate) fn open_cross_board_tab_for_site(
         &self,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
+        explicit_site: Option<crate::model::api::SiteId>,
         board_code: String,
     ) -> PluginTask<Message> {
         let clean_board = board_code.trim_matches('/').to_lowercase();
-        let site_id = self.tab_site_id(topo, topo.active_tab);
+        let site_id = explicit_site.unwrap_or_else(|| self.tab_site_id(topo, topo.active_tab));
         let sibling_parent_id = topo.active_tab.and_then(|id| topo.tab_parent(id));
         let title =
             self.format_site_tab_title(&site_id, &format!("/{}/ - Board", clean_board));

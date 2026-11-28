@@ -411,7 +411,6 @@ pub struct UniversalCardSpec<'a> {
     pub is_matched: bool,
     pub sub_header_texts: Vec<Cow<'a, str>>,
     pub extra_header_height: f32,
-    pub media: CardMediaSpec,
     pub media_items: Vec<CardMediaSpec>,
     pub heading_text: Option<Cow<'a, str>>,
     pub wrapped_pills: Option<WrappedPillsSpec<'a>>,
@@ -440,7 +439,6 @@ impl<'a> Default for UniversalCardSpec<'a> {
             is_matched: false,
             sub_header_texts: Vec::new(),
             extra_header_height: 0.0,
-            media: CardMediaSpec::None,
             media_items: Vec::new(),
             heading_text: None,
             wrapped_pills: None,
@@ -456,27 +454,52 @@ impl<'a> Default for UniversalCardSpec<'a> {
 }
 
 impl<'a> UniversalCardSpec<'a> {
+    /// Converts a single [`CardMediaSpec`] into a `0..=1`-item `Vec<CardMediaSpec>`
+    /// (returning an empty `Vec` for [`CardMediaSpec::None`]).
+    pub fn media_items_from_single(media: CardMediaSpec) -> Vec<CardMediaSpec> {
+        if matches!(media, CardMediaSpec::None) {
+            Vec::new()
+        } else {
+            vec![media]
+        }
+    }
+
+    /// Replaces the card's media specification with a single [`CardMediaSpec`].
+    pub fn with_media(mut self, media: CardMediaSpec) -> Self {
+        self.set_media(media);
+        self
+    }
+
+    /// Mutably sets the card's media specification to a single [`CardMediaSpec`].
+    pub fn set_media(&mut self, media: CardMediaSpec) {
+        self.media_items = Self::media_items_from_single(media);
+    }
+
+    /// Returns the primary (first active) [`CardMediaSpec`] on this card, or [`CardMediaSpec::None`].
+    pub fn primary_media(&self) -> CardMediaSpec {
+        self.media_items
+            .iter()
+            .copied()
+            .find(|m| !matches!(m, CardMediaSpec::None))
+            .unwrap_or(CardMediaSpec::None)
+    }
+
     /// Replaces the card's media specification with `0..N` [`CardMediaSpec`] items.
     pub fn with_media_items(mut self, items: Vec<CardMediaSpec>) -> Self {
-        self.media = CardMediaSpec::None;
         self.media_items = items;
         self
     }
 
     /// Returns the number of active (non-`None`) media entries on this card specification.
     pub fn active_media_count(&self) -> usize {
-        if !self.media_items.is_empty() {
-            self.media_items
-                .iter()
-                .filter(|m| !matches!(m, CardMediaSpec::None))
-                .count()
-        } else {
-            usize::from(!matches!(self.media, CardMediaSpec::None))
-        }
+        self.media_items
+            .iter()
+            .filter(|m| !matches!(m, CardMediaSpec::None))
+            .count()
     }
 
     /// Resolves `(has_media, media_zone_width, media_zone_height, should_push_down)` across `0..N`
-    /// media slots, preserving bit-identical `0`/`1`-item metrics and vertically stacking `>= 2`
+    /// media items, preserving bit-identical `0`/`1`-item metrics and vertically stacking `>= 2`
     /// items separated by [`MULTI_MEDIA_ITEM_GAP`].
     pub fn resolve_media_zone_dims(
         &self,
@@ -485,44 +508,40 @@ impl<'a> UniversalCardSpec<'a> {
         font_scale: f32,
         min_inner_w: f32,
     ) -> (bool, f32, f32, bool) {
-        if !self.media_items.is_empty() {
-            let mut active_count = 0usize;
-            let mut first_active = CardMediaSpec::None;
-            for &m in &self.media_items {
-                if !matches!(m, CardMediaSpec::None) {
-                    if active_count == 0 {
-                        first_active = m;
-                    }
-                    active_count += 1;
+        let mut active_count = 0usize;
+        let mut first_active = CardMediaSpec::None;
+        for &m in &self.media_items {
+            if !matches!(m, CardMediaSpec::None) {
+                if active_count == 0 {
+                    first_active = m;
                 }
+                active_count += 1;
             }
-            if active_count == 0 {
-                return (false, 0.0, 0.0, false);
-            }
-            if active_count == 1 {
-                return resolve_media_dims(first_active, max_inner_w, col_gap, font_scale, min_inner_w);
-            }
-            let mut max_w = 0.0_f32;
-            let mut total_h = 0.0_f32;
-            let mut any_push_down = false;
-            let mut seen = 0usize;
-            for &m in &self.media_items {
-                let (has, w, h, pd) =
-                    resolve_media_dims(m, max_inner_w, col_gap, font_scale, min_inner_w);
-                if has {
-                    if seen > 0 {
-                        total_h += MULTI_MEDIA_ITEM_GAP;
-                    }
-                    max_w = max_w.max(w);
-                    total_h += h;
-                    any_push_down |= pd;
-                    seen += 1;
-                }
-            }
-            (seen > 0, max_w, total_h, any_push_down)
-        } else {
-            resolve_media_dims(self.media, max_inner_w, col_gap, font_scale, min_inner_w)
         }
+        if active_count == 0 {
+            return (false, 0.0, 0.0, false);
+        }
+        if active_count == 1 {
+            return resolve_media_dims(first_active, max_inner_w, col_gap, font_scale, min_inner_w);
+        }
+        let mut max_w = 0.0_f32;
+        let mut total_h = 0.0_f32;
+        let mut any_push_down = false;
+        let mut seen = 0usize;
+        for &m in &self.media_items {
+            let (has, w, h, pd) =
+                resolve_media_dims(m, max_inner_w, col_gap, font_scale, min_inner_w);
+            if has {
+                if seen > 0 {
+                    total_h += MULTI_MEDIA_ITEM_GAP;
+                }
+                max_w = max_w.max(w);
+                total_h += h;
+                any_push_down |= pd;
+                seen += 1;
+            }
+        }
+        (seen > 0, max_w, total_h, any_push_down)
     }
 }
 
