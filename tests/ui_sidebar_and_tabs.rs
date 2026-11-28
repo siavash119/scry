@@ -1,3 +1,5 @@
+#![cfg(feature = "iced")]
+
 mod common;
 use common::{chan_tab_kind_to_shell, create_test_app, create_test_app_with_shell_tree};
 

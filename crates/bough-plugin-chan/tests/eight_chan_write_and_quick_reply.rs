@@ -971,6 +971,7 @@ async fn test_lynxchan_new_thread_reply_multi_file_bypassable_you_persistence_an
         .delete_post_in_thread(
             &DeletePostRequest {
                 board: "tech".to_string(),
+                thread_no: Some(50100),
                 post_no: 50125,
                 password: "ten_char_pw".to_string(), // must be capped to 8 chars on wire!
                 image_only: true,
@@ -984,6 +985,7 @@ async fn test_lynxchan_new_thread_reply_multi_file_bypassable_you_persistence_an
         .delete_post_in_thread(
             &DeletePostRequest {
                 board: "tech".to_string(),
+                thread_no: Some(50100),
                 post_no: 50125,
                 password: "ten_char".to_string(),
                 image_only: false,
@@ -997,6 +999,7 @@ async fn test_lynxchan_new_thread_reply_multi_file_bypassable_you_persistence_an
         .delete_post_in_thread(
             &DeletePostRequest {
                 board: "tech".to_string(),
+                thread_no: Some(50100),
                 post_no: 50100,
                 password: "ten_char".to_string(),
                 image_only: false,
@@ -1051,6 +1054,230 @@ async fn test_lynxchan_new_thread_reply_multi_file_bypassable_you_persistence_an
     let (_, ref del_op_body) = log[5];
     assert!(del_op_body.contains("name=\"action\"\r\n\r\ndelete\r\n"));
     assert!(del_op_body.contains("name=\"tech-50100\"\r\n\r\ntrue\r\n"));
+}
+
+#[tokio::test]
+async fn test_eight_chan_moe_private_tab_reply_deletion_sends_board_thread_post_key() {
+    use bough_core::{PluginTabStore, ShellTabKind, TabTree, TestSandbox, WindowGeometry};
+    use bough_plugin_chan::CHAN_PLUGIN_ID;
+    use bough_plugin_chan::core::{ChanCore, Message, PostStreamMessage, QuickReplyMessage};
+    use bough_plugin_chan::model::api::{ChanSite, Post, SiteId, Thread};
+    use bough_plugin_chan::model::session::TabSession;
+    use bough_plugin_chan::model::settings::AppSettings;
+    use bough_plugin_chan::model::tab::ChanRoute;
+    use bough_runtime::{
+        MediaStore, PluginCore, PluginRoute, PluginRouteMeta, PluginStateRef, PluginTopology,
+        PluginUpdateContext, RuntimeWindowId, ShellWorkspace,
+    };
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let sandbox = TestSandbox::new("eight_chan_private_tab_reply_delete");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let captured_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let captured_bg = Arc::clone(&captured_bodies);
+
+    let srv_handle = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(300)));
+                    let mut raw = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        match stream.read(&mut chunk) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                raw.extend_from_slice(&chunk[..n]);
+                                if let Some(hdr_end) =
+                                    raw.windows(4).position(|w| w == b"\r\n\r\n")
+                                {
+                                    let hdr_str = String::from_utf8_lossy(&raw[..hdr_end]);
+                                    let clen = hdr_str
+                                        .lines()
+                                        .find_map(|l| {
+                                            l.split_once(':').and_then(|(k, v)| {
+                                                k.trim()
+                                                    .eq_ignore_ascii_case("content-length")
+                                                    .then(|| v.trim().parse::<usize>().ok())
+                                                    .flatten()
+                                            })
+                                        })
+                                        .unwrap_or(0);
+                                    if raw.len() >= hdr_end + 4 + clen {
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    captured_bg
+                        .lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&raw).into_owned());
+                    let resp_json = "{\"status\":\"ok\",\"data\":{\"removedThreads\":0,\"removedPosts\":1}}";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_json.len(),
+                        resp_json
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let base_url = format!("http://{addr}");
+    let mut moe_site = ChanSite::eight_chan_moe();
+    moe_site.api_base = base_url.clone();
+    moe_site.image_base = base_url.clone();
+    moe_site.static_base = base_url.clone();
+    moe_site.sys_base = base_url;
+
+    let mut settings = AppSettings {
+        storage_directory: sandbox.path().to_path_buf(),
+        screenshots_directory: sandbox.path().join("screenshots"),
+        auto_update_threads: false,
+        deletion_password: "priv8pw!".to_string(),
+        ..AppSettings::default()
+    };
+    settings.site_registry.upsert_site(moe_site);
+
+    let mut core = ChanCore::with_settings(settings);
+    let mut tabs = PluginTabStore::<TabSession>::new();
+    let mut media = MediaStore::new();
+
+    // Create a PRIVATE window (`RuntimeWindowId` with `is_private = true` on tab) on `8chan.moe:/tech/#77000`
+    let route = PluginRoute::from_typed(
+        CHAN_PLUGIN_ID,
+        PluginRouteMeta {
+            canonical_uri: Some("https://8chan.moe/tech/res/77000.html".to_string()),
+            default_title: "[8chan.moe] /tech/ - #77000".to_string(),
+            icon: "💬".to_string(),
+            display_type: "Thread".to_string(),
+        },
+        &ChanRoute::Thread {
+            board_code: "tech".to_string(),
+            thread_no: 77_000,
+            title: "Private LynxChan".to_string(),
+            site: "8chan.moe".to_string(),
+        },
+    )
+    .unwrap();
+    let mut tree = TabTree::new();
+    let priv_tid = tree.add_private_tab(
+        None,
+        "[8chan.moe] /tech/ - #77000".to_string(),
+        ShellTabKind::View(route),
+    );
+    let (ws, _) =
+        ShellWorkspace::from_single_tree(RuntimeWindowId(1), tree, WindowGeometry::default());
+
+    let mut op = Post {
+        no: 77_000,
+        resto: 0,
+        time: 1_725_000_000,
+        com: Some("Private OP".to_string()),
+        ..Default::default()
+    };
+    op.stamp_context(&SiteId::eight_chan_moe(), "tech", 77_000);
+    let mut reply = Post {
+        no: 77_042,
+        resto: 77_000,
+        time: 1_725_000_010,
+        com: Some("Private reply to delete".to_string()),
+        ..Default::default()
+    };
+    reply.stamp_context(&SiteId::eight_chan_moe(), "tech", 77_000);
+
+    {
+        let st = tabs.entry_or_default(priv_tid, true);
+        st.set_active_site(SiteId::eight_chan_moe());
+        st.set_thread_data(Some(Thread::new(vec![op, reply])));
+        st.record_live_you_post_for_site(
+            &SiteId::eight_chan_moe(),
+            Some("tech"),
+            77_042,
+            "priv8pw!",
+        );
+    }
+
+    // Open delete confirmation for reply #77042 and confirm deletion inside the PrivateTab
+    let topo = PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(priv_tid), &[]);
+    let _ = PluginCore::update(
+        &mut core,
+        PluginUpdateContext::default(),
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: topo,
+            media: &mut media,
+        },
+        Message::PostStream(PostStreamMessage::OpenDeletePost(77_042)),
+    );
+    assert_eq!(
+        tabs.get(priv_tid)
+            .and_then(|s| s.delete_confirm())
+            .and_then(|d| d.thread_no),
+        Some(77_000),
+        "PrivateTab delete confirmation must capture explicit parent thread_no = 77000"
+    );
+
+    let topo = PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(priv_tid), &[]);
+    let confirm_out = PluginCore::update(
+        &mut core,
+        PluginUpdateContext::default(),
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: topo,
+            media: &mut media,
+        },
+        Message::QuickReply(QuickReplyMessage::ConfirmDelete { image_only: false }),
+    );
+    for done_msg in confirm_out.tasks.collect_all().await {
+        let topo2 = PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(priv_tid), &[]);
+        let _ = PluginCore::update(
+            &mut core,
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: topo2,
+                media: &mut media,
+            },
+            done_msg,
+        );
+    }
+
+    stop.store(true, Ordering::Release);
+    let _ = std::net::TcpStream::connect(addr);
+    let _ = srv_handle.join();
+
+    let reqs = captured_bodies.lock().unwrap();
+    assert!(
+        !reqs.is_empty(),
+        "Expected POST /contentActions.js?json=1 request from PrivateTab delete"
+    );
+    assert!(
+        reqs[0].contains("name=\"tech-77000-77042\"\r\n\r\ntrue\r\n"),
+        "PrivateTab 8chan.moe reply delete must format '{{board}}-{{thread}}-{{post}}' ('tech-77000-77042'), got:\n{}",
+        reqs[0]
+    );
+    assert!(
+        !sandbox.path().join("8chan.moe").exists(),
+        "PrivateTab reply deletion must never create 8chan.moe ArchiveStore directories on disk"
+    );
 }
 
 

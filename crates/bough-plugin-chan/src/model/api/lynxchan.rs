@@ -7,7 +7,8 @@ use super::catalog::{CatalogPage, CatalogResponse, CatalogThread};
 use super::endpoint::SiteId;
 use super::index::{IndexPage, PageThread};
 use super::post::{
-    MediaRef, Post, PostAttachment, Thread, extract_html_quote_targets, sanitize_markup_for_lynxchan,
+    LynxChanAttachmentSpec, MediaRef, Post, PostAttachment, Thread, extract_html_quote_targets,
+    fnv1a_64, sanitize_markup_for_lynxchan,
 };
 use super::posting::{
     DeletePostRequest, PostSubmissionOutcome, PostSubmissionRequest, PostWriteError,
@@ -108,13 +109,13 @@ pub(crate) fn split_lynxchan_name_and_trip(raw_name: &str) -> (String, Option<St
     let Some(hash_idx) = trimmed.find('#') else {
         return (trimmed.to_string(), None);
     };
-    let author_part = trimmed[..hash_idx].trim();
+    let author_part = trimmed.get(..hash_idx).unwrap_or("").trim();
     let author = if author_part.is_empty() {
         "Anonymous".to_string()
     } else {
         author_part.to_string()
     };
-    let after_first = &trimmed[hash_idx + 1..];
+    let after_first = trimmed.get(hash_idx + 1..).unwrap_or("");
     let trip = if let Some(secure_rest) = after_first.strip_prefix('#') {
         let t = secure_rest.trim();
         (!t.is_empty()).then(|| format!("!!{t}"))
@@ -181,11 +182,7 @@ fn extract_sha256_and_ext(path: &str, original_name: &str, mime: Option<&str>) -
     let file_id = if is_hex_64 {
         stem_raw.to_ascii_lowercase()
     } else {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for b in clean_path.bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
+        let h = fnv1a_64(clean_path.as_bytes());
         format!("{h:016x}")
     };
     (file_id, ext)
@@ -193,11 +190,13 @@ fn extract_sha256_and_ext(path: &str, original_name: &str, mime: Option<&str>) -
 
 fn strip_original_filename_ext<'a>(original_name: &'a str, dot_ext: &str) -> &'a str {
     let trimmed = original_name.trim();
+    let stem_len = trimmed.len().saturating_sub(dot_ext.len());
     if trimmed.len() > dot_ext.len()
-        && trimmed.as_bytes()[trimmed.len() - dot_ext.len()..]
-            .eq_ignore_ascii_case(dot_ext.as_bytes())
+        && let Some(suffix) = trimmed.get(stem_len..)
+        && suffix.eq_ignore_ascii_case(dot_ext)
+        && let Some(stem) = trimmed.get(..stem_len)
     {
-        &trimmed[..trimmed.len() - dot_ext.len()]
+        stem
     } else {
         trimmed
     }
@@ -278,29 +277,29 @@ impl LynxFileWire {
         } else {
             self.thumb
         };
-        let mut att = PostAttachment::from_lynxchan_sha256(
+        let mut att = PostAttachment::from_lynxchan_sha256(LynxChanAttachmentSpec {
             site_id,
             board,
             thread_no,
             post_time,
             index,
-            &sha_id,
-            if clean_stem_name.is_empty() {
+            sha256: &sha_id,
+            filename: if clean_stem_name.is_empty() {
                 "file"
             } else {
                 clean_stem_name
             },
-            &dot_ext,
-            self.mime,
-            self.size.unwrap_or(0),
-            self.width,
-            self.height,
+            ext: &dot_ext,
+            mime: self.mime,
+            fsize: self.size.unwrap_or(0),
+            w: self.width,
+            h: self.height,
             tn_w,
             tn_h,
             spoiler,
-            self.path,
-            remote_thumb,
-        );
+            remote_url: self.path,
+            remote_thumb_url: remote_thumb,
+        });
         // Ensure custom spoiler/generic thumb stem doesn't collide with unspoilered t_{sha256}
         if spoiler {
             let spoiler_stem = format!("spoiler_{sha_id}");

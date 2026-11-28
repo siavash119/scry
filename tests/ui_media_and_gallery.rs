@@ -1,3 +1,5 @@
+#![cfg(feature = "iced")]
+
 mod common;
 use common::{TestApp, create_test_app};
 

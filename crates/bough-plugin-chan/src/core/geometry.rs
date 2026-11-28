@@ -84,8 +84,8 @@ pub fn source_thread_badge(
     }
 }
 
-/// Builds a site-aware source-thread header badge (`"{site}:/{board}/#{thread}"` when `site_id`
-/// differs from `default_site`, or `"/{board}/#{thread}"` when matching `default_site`).
+/// Builds a site-aware bracketed source-thread header badge (`"[{site}:/{board}/#{thread}]"` when
+/// `site_id` differs from `default_site`, or `"[/{board}/#{thread}]"` when matching `default_site`).
 pub fn source_thread_badge_for_site(
     site_id: Option<&crate::model::api::SiteId>,
     default_site: &crate::model::api::SiteId,
@@ -97,9 +97,9 @@ pub fn source_thread_badge_for_site(
     let (font_size, horizontal_padding) = post_badge_metrics(font_scale);
     let label = match site_id {
         Some(sid) if sid != default_site => {
-            format!("{}:/{clean_board}/#{thread_no}", sid.as_str())
+            format!("[{}:/{clean_board}/#{thread_no}]", sid.as_str())
         }
-        _ => format!("/{clean_board}/#{thread_no}"),
+        _ => format!("[/{clean_board}/#{thread_no}]"),
     };
     PostHeaderBadge {
         kind: PostBadgeKind::SourceThread,
@@ -737,8 +737,7 @@ pub fn build_post_universal_card_spec<'a>(params: PostCardSpecParams<'a, '_>) ->
         is_matched: params.is_matched,
         sub_header_texts,
         extra_header_height: if params.has_delete_bar { 44.0 } else { 0.0 },
-        media: params.media,
-        media_items: Vec::new(),
+        media_items: UniversalCardSpec::media_items_from_single(params.media),
         heading_text,
         wrapped_pills,
         body_text,

@@ -411,7 +411,7 @@ fn build_feed_item_card_spec<'a>(
             horizontal_padding: 16.0,
         }],
         is_matched,
-        media,
+        media_items: UniversalCardSpec::media_items_from_single(media),
         body_text: Some(Cow::Borrowed(&item.body_summary)),
         ..UniversalCardSpec::default()
     }

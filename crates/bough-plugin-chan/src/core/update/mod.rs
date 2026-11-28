@@ -38,18 +38,22 @@ impl ChanCore {
         match message {
             Message::Noop => PluginTask::none(),
             Message::UserPostToggleReconciled {
+                site_id,
                 board_code,
                 post_no,
                 is_now_you,
                 password,
             } => {
                 let clean_b = ChanRepository::clean_board(&board_code);
-                let shared_arc = self.repo.get_public_board_you_posts_arc(&clean_b);
+                let shared_arc = self
+                    .repo
+                    .get_public_board_you_posts_arc_for_site(&site_id, &clean_b);
                 let has_board_in_ram = shared_arc.is_some();
                 self.propagate_public_you_post_change_in_ram(
                     tabs,
                     topo,
                     None,
+                    &site_id,
                     &clean_b,
                     post_no,
                     is_now_you,
@@ -361,6 +365,7 @@ impl ChanCore {
             ),
             Message::CrossQuoteResolved {
                 tab_id,
+                site_id,
                 child_key,
                 board_code,
                 post_key,
@@ -382,11 +387,24 @@ impl ChanCore {
                         thread,
                         board_you_posts,
                     } => {
+                        let resolved_site = thread
+                            .posts
+                            .first()
+                            .and_then(|p| p.site_id.clone())
+                            .unwrap_or_else(|| site_id.clone());
                         let arc_thread = std::sync::Arc::new(thread);
                         let shared_you_arc = if !is_private {
-                            self.index_public_thread(&clean_board, thread_no, &arc_thread);
-                            self.repo
-                                .set_public_board_you_posts(&clean_board, board_you_posts.clone())
+                            self.repo.index_public_thread_for_site(
+                                &resolved_site,
+                                &clean_board,
+                                thread_no,
+                                &arc_thread,
+                            );
+                            self.repo.set_public_board_you_posts_for_site(
+                                &resolved_site,
+                                &clean_board,
+                                board_you_posts.clone(),
+                            )
                         } else {
                             None
                         };
@@ -395,10 +413,17 @@ impl ChanCore {
                         {
                             if !is_private {
                                 let mut single = std::collections::HashMap::with_capacity(1);
-                                single.insert(clean_board.clone(), board_you_posts);
-                                state.merge_background_you_posts(single);
+                                single.insert(
+                                    (resolved_site.clone(), clean_board.clone()),
+                                    board_you_posts,
+                                );
+                                state.merge_site_board_you_posts(single);
                                 if let Some(you_arc) = shared_you_arc {
-                                    state.sync_cross_board_you_arc(&clean_board, you_arc);
+                                    state.sync_site_board_you_arc(
+                                        &resolved_site,
+                                        &clean_board,
+                                        you_arc,
+                                    );
                                 }
                             }
                             state.insert_cross_thread(
@@ -467,8 +492,11 @@ impl ChanCore {
                     }
                     CrossQuoteFetchOutcome::NotFound => {
                         if !is_private {
-                            self.repo
-                                .insert_public_negative_cross_post(&clean_board, raw_no);
+                            self.repo.insert_public_negative_cross_post_for_site(
+                                &site_id,
+                                &clean_board,
+                                raw_no,
+                            );
                         }
                         if let Some(state) = tabs.get_mut(tab_id) {
                             if is_private {
@@ -488,6 +516,7 @@ impl ChanCore {
             }
             Message::CrossThreadRightClickResolved {
                 source_tab_id,
+                site_id,
                 board_code,
                 post_key,
                 resolved_thread_no,
@@ -499,22 +528,28 @@ impl ChanCore {
                 let is_private = self.is_tab_private(tabs, topo, source_tab_id);
                 if let Some(t_no) = resolved_thread_no {
                     if !is_private {
-                        self.repo
-                            .record_public_post_to_thread(&clean_board, raw_no, t_no);
+                        self.repo.record_public_post_to_thread_for_site(
+                            &site_id,
+                            &clean_board,
+                            raw_no,
+                            t_no,
+                        );
                     }
-                    self.open_cross_thread_tab_from(
+                    self.open_cross_thread_tab_for_site(
                         topo,
                         out,
                         Some(source_tab_id),
+                        Some(site_id),
                         clean_board,
                         t_no,
                         Some(post_key),
                     )
                 } else {
-                    self.open_cross_thread_tab_from(
+                    self.open_cross_thread_tab_for_site(
                         topo,
                         out,
                         Some(source_tab_id),
+                        Some(site_id),
                         clean_board,
                         raw_no,
                         Some(post_key),
@@ -634,7 +669,7 @@ impl ChanCore {
                 tab_id,
                 expected_kind,
                 expected_container_child_ids,
-                mut per_board_you_posts,
+                mut per_site_board_you_posts,
             } => {
                 let route_matches = match (Self::tab_kind(topo, tab_id), &expected_kind) {
                     (Some(TabKind::View(cur_route)), TabKind::View(exp_route)) => {
@@ -653,19 +688,21 @@ impl ChanCore {
                     return PluginTask::none();
                 }
                 if !self.is_tab_private(tabs, topo, tab_id) {
-                    for (b, db_map) in &mut per_board_you_posts {
+                    for ((sid, b), db_map) in &mut per_site_board_you_posts {
                         let cb = ChanRepository::clean_board(b);
-                        if let Some(authoritative_ram) = self.repo.get_public_board_you_posts(&cb) {
+                        if let Some(authoritative_ram) =
+                            self.repo.get_public_board_you_posts_for_site(sid, &cb)
+                        {
                             *db_map = authoritative_ram;
                         }
                     }
                 }
-                self.apply_prepared_multi_board_you_posts(
+                self.apply_prepared_site_board_you_posts(
                     tabs,
                     topo,
                     out,
                     tab_id,
-                    Some(per_board_you_posts),
+                    Some(per_site_board_you_posts),
                 );
                 PluginTask::none()
             }
@@ -1636,20 +1673,15 @@ impl ChanCore {
                     .index_public_thread_for_site(site_id, b_code, *t_no, arc_t);
             }
         }
-        self.apply_prepared_multi_board_you_posts(
+        self.apply_prepared_site_board_you_posts(
             tabs,
             topo,
             out,
             tab_id,
-            prepared.per_board_you_posts,
+            prepared.per_site_board_you_posts,
         );
         let scroll_y = {
             let state = tabs.entry_or_default(tab_id, is_private);
-            if !is_private
-                && let Some(site_board_you) = prepared.per_site_board_you_posts
-            {
-                state.merge_site_board_you_posts(site_board_you);
-            }
             if let Some(ids) = expected_child_ids {
                 state.set_merged_container_thread_ids(ids);
             }

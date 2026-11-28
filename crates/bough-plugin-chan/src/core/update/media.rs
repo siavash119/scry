@@ -20,28 +20,43 @@ impl ChanCore {
             .unwrap_or(fallback_time)
     }
 
-    pub(crate) fn op_time_for_thread(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn op_time_for_post(
         &self,
         tabs: &PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
         tab_id: TabId,
         board_code: &str,
         thread_no: u64,
+        post: Option<&crate::model::api::Post>,
         fallback_time: u64,
     ) -> u64 {
         let clean = crate::model::repository::ChanRepository::clean_board(board_code);
-        if let Some(t) = tabs
-            .get(tab_id)
-            .and_then(|s| s.cross_threads().get(&(clean.clone(), thread_no)))
-            .and_then(|t| t.op().map(|op| op.time))
-            .filter(|&t| t > 0)
-        {
-            return t;
+        let site_id =
+            self.resolve_container_post_site_id(tabs, topo, tab_id, &clean, thread_no, post);
+        if let Some(state) = tabs.get(tab_id) {
+            if let Some(op_item) = state.merged_posts().iter().find(|i| {
+                i.site_id == site_id
+                    && i.thread_no == thread_no
+                    && i.post.no == thread_no
+                    && i.board_code.eq_ignore_ascii_case(&clean)
+            }) && op_item.post.time > 0
+            {
+                return op_item.post.time;
+            }
+            if let Some(t) = state
+                .cross_threads()
+                .get(&(clean.clone(), thread_no))
+                .and_then(|t| t.op().map(|op| op.time))
+                .filter(|&t| t > 0)
+            {
+                return t;
+            }
         }
         if !self.is_tab_private(tabs, topo, tab_id)
             && let Some(t) = self
                 .repo
-                .get_public_cross_thread(&clean, thread_no)
+                .get_public_cross_thread_for_site(&site_id, &clean, thread_no)
                 .and_then(|t| t.op().map(|op| op.time))
                 .filter(|&t| t > 0)
         {
@@ -153,7 +168,6 @@ impl ChanCore {
         tab_id: TabId,
         outcome: MediaToggleOutcome,
     ) -> PluginTask<Message> {
-        let scoped_repo = self.scoped_repo_for_tab(tabs, topo, tab_id);
         match outcome {
             MediaToggleOutcome::None | MediaToggleOutcome::Collapsed => PluginTask::none(),
             MediaToggleOutcome::OpenVideo {
@@ -161,8 +175,17 @@ impl ChanCore {
                 thread_no,
                 board_code,
             } => {
-                let op_time =
-                    self.op_time_for_thread(tabs, topo, tab_id, &board_code, thread_no, post.time);
+                let scoped_repo =
+                    self.scoped_repo_for_post(tabs, topo, tab_id, &board_code, thread_no, Some(&post));
+                let op_time = self.op_time_for_post(
+                    tabs,
+                    topo,
+                    tab_id,
+                    &board_code,
+                    thread_no,
+                    Some(&post),
+                    post.time,
+                );
                 if self.is_sandboxed() {
                     PluginTask::perform(
                         async move {
@@ -207,6 +230,8 @@ impl ChanCore {
                 thread_no,
                 board_code,
             } => {
+                let scoped_repo =
+                    self.scoped_repo_for_post(tabs, topo, tab_id, &board_code, thread_no, Some(&post));
                 let is_gif = post
                     .ext
                     .as_deref()
@@ -218,8 +243,15 @@ impl ChanCore {
                 {
                     return PluginTask::none();
                 }
-                let op_time =
-                    self.op_time_for_thread(tabs, topo, tab_id, &board_code, thread_no, post.time);
+                let op_time = self.op_time_for_post(
+                    tabs,
+                    topo,
+                    tab_id,
+                    &board_code,
+                    thread_no,
+                    Some(&post),
+                    post.time,
+                );
                 PluginTask::perform(
                     async move {
                         scoped_repo

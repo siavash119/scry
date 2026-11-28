@@ -1291,8 +1291,12 @@ pub fn resolve_post_card_width_with_mode(
             ..*spec
         }
         .to_universal_card_spec();
-        u_spec.media =
-            post_media_spec_from_metadata(spec.post, spec.max_thumb_box, max_exp_h, media_mode);
+        u_spec.set_media(post_media_spec_from_metadata(
+            spec.post,
+            spec.max_thumb_box,
+            max_exp_h,
+            media_mode,
+        ));
         u_spec
     }, spec.max_outer_width, spec.max_stream_width)
 }

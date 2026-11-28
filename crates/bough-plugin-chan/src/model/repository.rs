@@ -90,8 +90,14 @@ pub struct PreparedCatalogData {
 pub struct PreparedMergedData {
     pub posts: Vec<MergedPostItem>,
     pub public_threads: Vec<(SiteId, String, u64, Arc<Thread>)>,
-    pub per_board_you_posts: Option<HashMap<String, HashMap<u64, String>>>,
     pub per_site_board_you_posts: Option<HashMap<(SiteId, String), HashMap<u64, String>>>,
+}
+
+/// Dialect-unified CAPTCHA challenge fetch result returned by [`ScopedChanRepo::fetch_captcha_prompt`].
+#[derive(Debug, Clone)]
+pub enum FetchedCaptchaPrompt {
+    FourChan(Result<CaptchaChallenge, String>),
+    LynxChan(Result<crate::model::api::ImageTextCaptcha, crate::model::api::PostWriteError>),
 }
 
 #[derive(Debug, Clone)]
@@ -218,17 +224,12 @@ impl RepoStorageScope {
         }
     }
 
-    #[allow(clippy::type_complexity)]
     fn load_multi_site_board_you_posts(
         &self,
         targets: &[(SiteId, String, u64)],
-    ) -> (
-        Option<HashMap<String, HashMap<u64, String>>>,
-        Option<HashMap<(SiteId, String), HashMap<u64, String>>>,
-    ) {
+    ) -> Option<HashMap<(SiteId, String), HashMap<u64, String>>> {
         match self {
             RepoStorageScope::Public { archive, caches } => {
-                let default_site = archive.site_id().clone();
                 let mut by_site_board: HashMap<(SiteId, String), HashMap<u64, String>> =
                     HashMap::new();
                 for (sid, clean_b, thread_no) in targets {
@@ -250,15 +251,9 @@ impl RepoStorageScope {
                             .or_insert_with(|| Arc::new(bm.clone()));
                     }
                 }
-                let mut flat_default: HashMap<String, HashMap<u64, String>> = HashMap::new();
-                for ((sid, clean_b), bm) in &by_site_board {
-                    if sid == &default_site {
-                        flat_default.insert(clean_b.clone(), bm.clone());
-                    }
-                }
-                (Some(flat_default), Some(by_site_board))
+                Some(by_site_board)
             }
-            RepoStorageScope::Private => (None, None),
+            RepoStorageScope::Private => None,
         }
     }
 }
@@ -1167,6 +1162,10 @@ impl ScopedChanRepo {
 
     /// Toggles a `(You)` post in RAM (`PublicRepoCaches`) immediately on the UI thread without
     /// blocking on SQLite I/O, returning `(is_now_you, had_board_in_ram, updated_arc_map)`.
+    pub fn site_id(&self) -> &SiteId {
+        &self.client.site.id
+    }
+
     pub fn apply_user_post_toggle_in_ram(
         &self,
         board: &str,
@@ -1394,7 +1393,7 @@ impl ScopedChanRepo {
         posts: Vec<MergedPostItem>,
         children: &[ChildThreadInfo],
     ) -> PreparedMergedData {
-        let (per_board_you_posts, per_site_board_you_posts) = match &self.storage {
+        let per_site_board_you_posts = match &self.storage {
             RepoStorageScope::Public { archive, caches } => {
                 let default_sid = archive.site_id().clone();
                 let mut per_site_board: HashMap<(SiteId, String), HashMap<u64, String>> =
@@ -1437,20 +1436,13 @@ impl ScopedChanRepo {
                         entry.extend(site_store.get_user_posts_for_thread(&cb, child.thread_no));
                     }
                 }
-                let mut flat_default = HashMap::new();
-                for ((sid, cb), bm) in &per_site_board {
-                    if sid == &default_sid {
-                        flat_default.insert(cb.clone(), bm.clone());
-                    }
-                }
-                (Some(flat_default), Some(per_site_board))
+                Some(per_site_board)
             }
-            RepoStorageScope::Private => (None, None),
+            RepoStorageScope::Private => None,
         };
         PreparedMergedData {
             posts,
             public_threads: Vec::new(),
-            per_board_you_posts,
             per_site_board_you_posts,
         }
     }
@@ -2137,7 +2129,7 @@ impl ScopedChanRepo {
                 return None;
             }
 
-            let (per_board_you_posts, per_site_board_you_posts) =
+            let per_site_board_you_posts =
                 scoped.storage.load_multi_site_board_you_posts(&non_private_targets);
             let posts = TabSession::build_merged_posts_with_sites(for_merge);
             Some((
@@ -2145,7 +2137,6 @@ impl ScopedChanRepo {
                 PreparedMergedData {
                     posts,
                     public_threads,
-                    per_board_you_posts,
                     per_site_board_you_posts,
                 },
             ))
@@ -2230,13 +2221,12 @@ impl ScopedChanRepo {
                 }
                 for_merge.push((child_sid, board_code, thread_no, thread));
             }
-            let (per_board_you_posts, per_site_board_you_posts) =
+            let per_site_board_you_posts =
                 scoped.storage.load_multi_site_board_you_posts(&non_private_targets);
             let posts = TabSession::build_merged_posts_with_sites(for_merge);
             PreparedMergedData {
                 posts,
                 public_threads,
-                per_board_you_posts,
                 per_site_board_you_posts,
             }
         })
@@ -2394,49 +2384,62 @@ impl ScopedChanRepo {
         (clean_board, resolved)
     }
 
-    /// Loads SQLite `(You)` posts off-thread when `Public`; structurally returns an empty map when `Private`.
+    /// Loads `(SiteId, BoardCode)`-qualified SQLite `(You)` posts off-thread when `Public`;
+    /// structurally returns an empty map when `Private`.
     pub async fn load_you_posts_for_tab(
         &self,
         expected_kind: TabKind,
         child_threads: Vec<ChildThreadInfo>,
-    ) -> HashMap<String, HashMap<u64, String>> {
+    ) -> HashMap<(SiteId, String), HashMap<u64, String>> {
         let RepoStorageScope::Public { archive, .. } = &self.storage else {
             return HashMap::new();
         };
         let store = archive.clone();
-        let site_dialect = self.client.site.dialect;
+        let scoped = self.clone();
         tokio::task::spawn_blocking(move || {
-            let mut per_board: HashMap<String, HashMap<u64, String>> = HashMap::new();
+            let mut per_site_board: HashMap<(SiteId, String), HashMap<u64, String>> =
+                HashMap::new();
             match &expected_kind {
                 TabKind::View(ChanRoute::Thread {
                     board_code,
                     thread_no,
+                    site,
                     ..
                 }) => {
                     let clean_b = ArchiveStore::clean_board(board_code);
                     if !clean_b.is_empty() {
-                        let mut b_map = store.get_user_posts_for_board(&clean_b);
-                        b_map.extend(store.get_user_posts_for_thread(&clean_b, *thread_no));
-                        per_board.insert(clean_b, b_map);
+                        let resolved_site = scoped.resolve_child_site(site);
+                        let site_store = store.with_site_id(&resolved_site.id);
+                        let mut b_map = site_store.get_user_posts_for_board(&clean_b);
+                        b_map.extend(site_store.get_user_posts_for_thread(&clean_b, *thread_no));
+                        per_site_board.insert((resolved_site.id, clean_b), b_map);
                     }
                 }
-                TabKind::View(ChanRoute::Board { board_code, .. })
-                | TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
+                TabKind::View(ChanRoute::Board {
+                    board_code, site, ..
+                })
+                | TabKind::View(ChanRoute::Catalog {
+                    board_code, site, ..
+                }) => {
                     let clean_b = ArchiveStore::clean_board(board_code);
                     if !clean_b.is_empty() {
+                        let resolved_site = scoped.resolve_child_site(site);
+                        let sid = resolved_site.id.clone();
+                        let site_store = store.with_site_id(&sid);
                         if let Some(BoardSpec::Multi(boards)) =
-                            BoardSpec::parse_for_dialect(&clean_b, site_dialect)
+                            BoardSpec::parse_for_dialect(&clean_b, resolved_site.dialect)
                         {
                             let mut merged_map = HashMap::new();
                             for b in boards {
-                                let sub = store.get_user_posts_for_board(b.as_str());
+                                let sub = site_store.get_user_posts_for_board(b.as_str());
                                 merged_map.extend(sub.clone());
-                                per_board.insert(b.as_str().to_string(), sub);
+                                per_site_board
+                                    .insert((sid.clone(), b.as_str().to_string()), sub);
                             }
-                            per_board.insert(clean_b, merged_map);
+                            per_site_board.insert((sid, clean_b), merged_map);
                         } else {
-                            per_board
-                                .insert(clean_b.clone(), store.get_user_posts_for_board(&clean_b));
+                            per_site_board
+                                .insert((sid, clean_b.clone()), site_store.get_user_posts_for_board(&clean_b));
                         }
                     }
                 }
@@ -2449,15 +2452,18 @@ impl ScopedChanRepo {
                         if clean_b.is_empty() {
                             continue;
                         }
-                        let entry = per_board
-                            .entry(clean_b.clone())
-                            .or_insert_with(|| store.get_user_posts_for_board(&clean_b));
-                        entry.extend(store.get_user_posts_for_thread(&clean_b, child.thread_no));
+                        let child_site = scoped.resolve_child_site(&child.site);
+                        let sid = child_site.id;
+                        let site_store = store.with_site_id(&sid);
+                        let entry = per_site_board
+                            .entry((sid, clean_b.clone()))
+                            .or_insert_with(|| site_store.get_user_posts_for_board(&clean_b));
+                        entry.extend(site_store.get_user_posts_for_thread(&clean_b, child.thread_no));
                     }
                 }
                 _ => {}
             }
-            per_board
+            per_site_board
         })
         .await
         .unwrap_or_default()
@@ -2596,6 +2602,23 @@ impl ScopedChanRepo {
         (post_no, result)
     }
 
+    pub async fn fetch_captcha_prompt(
+        &self,
+        board: &str,
+        thread_no: u64,
+        ticket: Option<&str>,
+    ) -> FetchedCaptchaPrompt {
+        match self.client.site.dialect {
+            ChanDialect::LynxChan => {
+                FetchedCaptchaPrompt::LynxChan(self.fetch_lynxchan_captcha().await)
+            }
+            ChanDialect::FourChan => FetchedCaptchaPrompt::FourChan(
+                self.fetch_captcha_with_ticket(board, thread_no, ticket)
+                    .await,
+            ),
+        }
+    }
+
     pub async fn fetch_captcha_with_ticket(
         &self,
         board: &str,
@@ -2655,7 +2678,7 @@ impl ScopedChanRepo {
         del_req: &DeletePostRequest,
         thread_no: Option<u64>,
     ) -> Result<(), String> {
-        let eff_thread_no = thread_no.or_else(|| {
+        let eff_thread_no = thread_no.or(del_req.thread_no).or_else(|| {
             if let RepoStorageScope::Public { archive, caches } = &self.storage {
                 let clean_b = ArchiveStore::clean_board(&del_req.board);
                 let sid = archive.site_id();

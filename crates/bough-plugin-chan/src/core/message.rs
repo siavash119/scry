@@ -451,6 +451,7 @@ pub enum Message {
     },
     CrossQuoteResolved {
         tab_id: TabId,
+        site_id: SiteId,
         child_key: u64,
         board_code: String,
         post_key: u64,
@@ -458,6 +459,7 @@ pub enum Message {
     },
     CrossThreadRightClickResolved {
         source_tab_id: TabId,
+        site_id: SiteId,
         board_code: String,
         post_key: u64,
         resolved_thread_no: Option<u64>,
@@ -478,8 +480,10 @@ pub enum Message {
         tab_id: TabId,
         expected_kind: TabKind,
         expected_container_child_ids: Vec<TabId>,
-        per_board_you_posts:
-            std::collections::HashMap<String, std::collections::HashMap<u64, String>>,
+        per_site_board_you_posts: std::collections::HashMap<
+            (SiteId, String),
+            std::collections::HashMap<u64, String>,
+        >,
     },
     ArchiveThreadsLoaded {
         tab_id: TabId,
@@ -535,6 +539,7 @@ pub enum Message {
         report: bough_runtime::BrowserCookieImportReport,
     },
     UserPostToggleReconciled {
+        site_id: SiteId,
         board_code: String,
         post_no: u64,
         is_now_you: bool,

@@ -427,7 +427,7 @@ pub struct UniversalCardResponse {
 
 type UiSlot<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
 
-struct EguiMediaSlot<'a> {
+struct EguiMediaItem<'a> {
     should_push_down: bool,
     is_active: bool,
     render: UiSlot<'a>,
@@ -470,7 +470,7 @@ pub struct UniversalCard<'a> {
     header_left: Option<UiSlot<'a>>,
     header_right: Option<UiSlot<'a>>,
     sub_headers: Vec<UiSlot<'a>>,
-    media_items: Vec<EguiMediaSlot<'a>>,
+    media_items: Vec<EguiMediaItem<'a>>,
     heading: Option<(String, Option<Color32>)>,
     pills_row: Option<UiSlot<'a>>,
     body: CardBodySlot<'a>,
@@ -612,7 +612,7 @@ impl<'a> UniversalCard<'a> {
 
     pub fn media(mut self, should_push_down: bool, f: impl FnOnce(&mut Ui) + 'a) -> Self {
         self.media_items.clear();
-        self.media_items.push(EguiMediaSlot {
+        self.media_items.push(EguiMediaItem {
             should_push_down,
             is_active: false,
             render: Box::new(f),
@@ -626,7 +626,7 @@ impl<'a> UniversalCard<'a> {
         is_active: bool,
         f: impl FnOnce(&mut Ui) + 'a,
     ) -> Self {
-        self.media_items.push(EguiMediaSlot {
+        self.media_items.push(EguiMediaItem {
             should_push_down,
             is_active,
             render: Box::new(f),

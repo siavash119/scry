@@ -787,14 +787,29 @@ impl ChanCore {
                                 .map(|ap| (ap, t_no, b_code))
                         });
                     if let Some((post, thread_no, board_code)) = post_ctx {
-                        let scoped_repo = self.scoped_repo_for_tab(tabs, topo, id);
+                        let scoped_repo = self.scoped_repo_for_post(
+                            tabs,
+                            topo,
+                            id,
+                            &board_code,
+                            thread_no,
+                            Some(&post),
+                        );
                         if let Some(target) =
                             scoped_repo.resolve_thread_media(&board_code, thread_no, &post)
                         {
                             let _ = scoped_repo.open_resolved_media_in_player(&target, is_sandboxed);
                         } else {
                             let open_repo = scoped_repo.clone();
-                            let op_time = self.op_time_for_tab(tabs, id, post.time);
+                            let op_time = self.op_time_for_post(
+                                tabs,
+                                topo,
+                                id,
+                                &board_code,
+                                thread_no,
+                                Some(&post),
+                                post.time,
+                            );
                             return PluginTask::perform(
                                 async move {
                                     scoped_repo
@@ -888,6 +903,7 @@ impl ChanCore {
                     return PluginTask::none();
                 }
 
+                let quote_site = self.resolve_path_site_id(tabs, topo, id, &path);
                 let resolved = self.resolve_quote_for_tab_path(tabs, id, &kind, &path, &target);
                 match resolved {
                     crate::model::api::post::ResolvedQuote::Local(quoted_no) => {
@@ -908,10 +924,11 @@ impl ChanCore {
                             .entry_or_default(id, is_private)
                             .toggle_quote_at_path(path, child_key);
                         if newly_expanded {
-                            self.request_cross_quote_resolution(
+                            self.request_cross_quote_resolution_for_site(
                                 tabs,
                                 topo,
                                 id,
+                                Some(quote_site),
                                 board_code,
                                 thread_no,
                                 post_key,
@@ -922,7 +939,7 @@ impl ChanCore {
                         }
                     }
                     crate::model::api::post::ResolvedQuote::CrossBoard(board_code) => {
-                        self.open_cross_board_tab(topo, out, board_code)
+                        self.open_cross_board_tab_for_site(topo, out, Some(quote_site), board_code)
                     }
                     crate::model::api::post::ResolvedQuote::Url(url) => {
                         out.cross_url_actions.push(CrossUrlRequest {
@@ -950,6 +967,7 @@ impl ChanCore {
                 };
                 let kind = active_kind.unwrap_or(TabKind::Blank);
                 let is_private = self.is_tab_private(tabs, topo, id);
+                let quote_site = self.resolve_path_site_id(tabs, topo, id, &path);
                 let resolved = self.resolve_quote_for_tab_path(tabs, id, &kind, &path, &target);
                 match resolved {
                     crate::model::api::post::ResolvedQuote::Local(quoted_no) => {
@@ -975,8 +993,12 @@ impl ChanCore {
                             .or_else(|| {
                                 tabs.get(id).and_then(|s| {
                                     s.cross_threads().iter().find_map(|((b, t), th)| {
-                                        (b == &clean_board && th.find_post(post_key).is_some())
-                                            .then_some(*t)
+                                        (b == &clean_board
+                                            && th.posts.first().is_none_or(|p| {
+                                                p.site_id.as_ref().is_none_or(|ps| ps == &quote_site)
+                                            })
+                                            && th.find_post(post_key).is_some())
+                                        .then_some(*t)
                                     })
                                 })
                             })
@@ -984,10 +1006,16 @@ impl ChanCore {
                                 (!is_private)
                                     .then(|| {
                                         self.repo
-                                            .lookup_public_post_thread_no(&clean_board, raw_no)
+                                            .lookup_public_post_thread_no_for_site(
+                                                &quote_site,
+                                                &clean_board,
+                                                raw_no,
+                                            )
                                             .or_else(|| {
                                                 topo.open_tabs().into_iter().find_map(|open| {
-                                                    if open.is_private {
+                                                    if open.is_private
+                                                        || self.route_site_id(open.route) != quote_site
+                                                    {
                                                         return None;
                                                     }
                                                     if let crate::model::tab::ChanRoute::Thread {
@@ -1013,10 +1041,18 @@ impl ChanCore {
                                     .flatten()
                             });
                         if let Some(t_no) = known_t {
-                            self.open_cross_thread_tab(topo, out, clean_board, t_no, Some(post_key))
+                            self.open_cross_thread_tab_for_site(
+                                topo,
+                                out,
+                                topo.active_tab,
+                                Some(quote_site),
+                                clean_board,
+                                t_no,
+                                Some(post_key),
+                            )
                         } else {
                             crate::core::tasks::resolve_cross_thread_right_click(
-                                self.scoped_repo_for_tab(tabs, topo, id),
+                                self.repo.scoped_for_site(&quote_site, is_private),
                                 id,
                                 clean_board,
                                 post_key,
@@ -1024,7 +1060,7 @@ impl ChanCore {
                         }
                     }
                     crate::model::api::post::ResolvedQuote::CrossBoard(board_code) => {
-                        self.open_cross_board_tab(topo, out, board_code)
+                        self.open_cross_board_tab_for_site(topo, out, Some(quote_site), board_code)
                     }
                     crate::model::api::post::ResolvedQuote::Url(url) => {
                         out.cross_url_actions.push(CrossUrlRequest {

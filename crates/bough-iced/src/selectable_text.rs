@@ -54,6 +54,9 @@ pub enum BodyHighlight {
     Accent,
     AccentGreen,
     AccentOrange,
+    Danger,
+    Pinktext,
+    Code,
     Muted,
     CustomColor(Color),
 }
@@ -206,6 +209,8 @@ pub fn compute_body_highlighter_fingerprint(
     palette.accent.into_rgba8().hash(&mut hasher);
     palette.accent_green.into_rgba8().hash(&mut hasher);
     palette.accent_orange.into_rgba8().hash(&mut hasher);
+    palette.danger.into_rgba8().hash(&mut hasher);
+    palette.text_secondary.into_rgba8().hash(&mut hasher);
     palette.text_muted.into_rgba8().hash(&mut hasher);
     palette.text_primary.into_rgba8().hash(&mut hasher);
     extra_config_hash.hash(&mut hasher);
@@ -284,12 +289,29 @@ impl<T: 'static> iced::advanced::text::parser::Parser for BodyTextParser<T> {
     }
 }
 
+fn blend_iced_colors(a: Color, b: Color, weight_a: f32) -> Color {
+    let wa = weight_a.clamp(0.0, 1.0);
+    let wb = 1.0 - wa;
+    Color {
+        r: (a.r * wa + b.r * wb).clamp(0.0, 1.0),
+        g: (a.g * wa + b.g * wb).clamp(0.0, 1.0),
+        b: (a.b * wa + b.b * wb).clamp(0.0, 1.0),
+        a: (a.a * wa + b.a * wb).clamp(0.0, 1.0),
+    }
+}
+
 /// Maps a [`BodyHighlight`] token onto an [`AppPalette`] [`highlighter::Style`].
 pub fn format_body_highlight(highlight: BodyHighlight, palette: &AppPalette) -> highlighter::Style {
     let color = match highlight {
         BodyHighlight::Accent => palette.accent,
         BodyHighlight::AccentGreen => palette.accent_green,
         BodyHighlight::AccentOrange => palette.accent_orange,
+        BodyHighlight::Danger => palette.danger,
+        BodyHighlight::Pinktext => {
+            let rose = blend_iced_colors(palette.danger, palette.accent, 0.58);
+            blend_iced_colors(rose, palette.text_primary, 0.85)
+        }
+        BodyHighlight::Code => blend_iced_colors(palette.accent, palette.text_secondary, 0.65),
         BodyHighlight::Muted => palette.text_muted,
         BodyHighlight::CustomColor(c) => c,
     };

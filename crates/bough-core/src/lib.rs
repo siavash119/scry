@@ -1676,12 +1676,11 @@ mod tests {
         assert_eq!(expand_w, 976.0);
 
         // 4. Wide ExpandedImage push-down vs FullResImage 1:1 horizontal scrollbar allowance
-        let mut wide_media_spec = short_spec.clone();
-        wide_media_spec.media = CardMediaSpec::ExpandedImage {
+        let wide_media_spec = short_spec.clone().with_media(CardMediaSpec::ExpandedImage {
             orig_w: 1600,
             orig_h: 900,
             max_expanded_height: 600.0,
-        };
+        });
         let (_, _, pushed_down_h) = compute_universal_card_geometry(
             &wide_media_spec,
             CardWidthMode::Fixed,
@@ -1694,13 +1693,12 @@ mod tests {
         );
         assert!(pushed_down_h > 450.0, "got pushed_down_h={pushed_down_h}");
 
-        let mut full_res_spec = short_spec.clone();
-        full_res_spec.body_text = None;
-        full_res_spec.media = CardMediaSpec::FullResImage {
+        let mut full_res_spec = short_spec.clone().with_media(CardMediaSpec::FullResImage {
             orig_w: 1800,
             orig_h: 900,
             scrollbar_allowance: HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE,
-        };
+        });
+        full_res_spec.body_text = None;
         let (_, _, full_res_h) = compute_universal_card_geometry(
             &full_res_spec,
             CardWidthMode::Fixed,
@@ -1789,7 +1787,7 @@ mod tests {
             extra_height: 0.0,
         };
 
-        // 1. 0-item and 1-item `media_items` produce 100% identical geometry to legacy `media`
+        // 1. 0-item and 1-item `with_media` / `media_items` produce 100% identical geometry
         for single in [
             CardMediaSpec::None,
             thumb_a,
@@ -1804,25 +1802,25 @@ mod tests {
                 scrollbar_allowance: HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE,
             },
         ] {
-            let legacy_spec = UniversalCardSpec {
+            let helper_spec = UniversalCardSpec {
                 header_items: vec![HeaderItemSpec {
                     label: Cow::Borrowed("#500"),
                     font_size: 13.0,
                     horizontal_padding: 4.0,
                 }],
-                media: single,
                 body_text: Some(Cow::Borrowed("Post body text alongside media.")),
                 ..UniversalCardSpec::default()
-            };
+            }
+            .with_media(single);
+            assert_eq!(helper_spec.primary_media(), single);
             let multi_single_spec = UniversalCardSpec {
-                media: CardMediaSpec::None,
                 media_items: vec![single],
-                ..legacy_spec.clone()
+                ..helper_spec.clone()
             };
             for mode in [CardWidthMode::Tight, CardWidthMode::Fixed, CardWidthMode::Expand] {
                 assert_eq!(
                     compute_universal_card_geometry(
-                        &legacy_spec,
+                        &helper_spec,
                         mode,
                         760.0,
                         1024.0,
@@ -1841,10 +1839,10 @@ mod tests {
                         false,
                         None,
                     ),
-                    "1-item media_items must produce bit-identical geometry to legacy media under {mode:?}"
+                    "1-item media_items must produce bit-identical geometry to with_media under {mode:?}"
                 );
                 assert_eq!(
-                    compute_universal_card_width(&legacy_spec, 1000.0, 760.0, None),
+                    compute_universal_card_width(&helper_spec, 1000.0, 760.0, None),
                     compute_universal_card_width(&multi_single_spec, 1000.0, 760.0, None),
                 );
             }

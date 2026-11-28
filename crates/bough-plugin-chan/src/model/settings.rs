@@ -764,16 +764,32 @@ impl AppSettings {
     }
 
     /// Resolves the canonical destination path for saving a [`ScreenshotPlan`] according to
-    /// `self.screenshot_storage_mode`.
+    /// `self.screenshot_storage_mode` on `self.site_registry.default_site`.
     pub fn resolve_screenshot_output_path(
         &self,
+        plan: &ScreenshotPlan,
+        fallback_op_time: u64,
+    ) -> PathBuf {
+        self.resolve_screenshot_output_path_for_site(
+            &self.site_registry.default_site,
+            plan,
+            fallback_op_time,
+        )
+    }
+
+    /// Resolves the site-qualified destination path for saving a [`ScreenshotPlan`] according to
+    /// `self.screenshot_storage_mode` (`{storage_dir}/{site_id}/{board}/.../screenshots/` under
+    /// `ScreenshotStorageMode::RelativeToData`).
+    pub fn resolve_screenshot_output_path_for_site(
+        &self,
+        site_id: &SiteId,
         plan: &ScreenshotPlan,
         fallback_op_time: u64,
     ) -> PathBuf {
         match self.screenshot_storage_mode {
             ScreenshotStorageMode::HardPath => self.screenshots_directory.join(&plan.filename),
             ScreenshotStorageMode::RelativeToData => {
-                let store = ArchiveStore::new(&self.storage_directory);
+                let store = ArchiveStore::with_site(&self.storage_directory, site_id.clone());
                 if let Some((ref board_code, thread_no)) = plan.single_thread {
                     store
                         .resolve_thread_screenshots_dir(board_code, fallback_op_time, thread_no)
