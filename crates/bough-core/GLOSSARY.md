@@ -154,6 +154,14 @@ _Avoid_: VirtualList, InfiniteScroller
 A per-tab bounded back and forward stack of prior intra-stream focus positions recorded before quote, ancestor, or cross-reference jumps inside a `VirtualStream`, distinct from route-level `RouteHistory`.
 _Avoid_: ScrollHistory, BackStack
 
+**SharedKeybind**:
+A cross-plugin keyboard shortcut owned by Bough for universal stream navigation, edge alignment, inline reply nesting, media inspection, and draft initiation that applies uniformly across `UnifiedFeed` and every participating `ViewPlugin`.
+_Avoid_: DuplicatedStreamKey, GlobalPluginShortcut
+
+**PanelKeybind**:
+A keyboard shortcut scoped exclusively to a specific `DockablePanel` so composer controls fire only while that panel is open without leaking stream shortcuts onto unrelated tabs.
+_Avoid_: RawKeyIntercept, GlobalComposerHook
+
 **UniversalCard**:
 A domain-neutral structured card surface arranging header metadata, right-aligned actions, optional single or multi-tile `CardMediaGrid` attachments, body content, and optional nested child cards with consistent width sizing, alternating row backgrounds, and semantic focus or highlight borders across plugins and built-in feeds.
 _Avoid_: GenericPost, BaseCard
