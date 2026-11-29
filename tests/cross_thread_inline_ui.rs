@@ -280,8 +280,8 @@ fn loopback_b4k_provider(archive_base: &str) -> ExternalArchiveProvider {
 #[cfg(feature = "egui")]
 #[test]
 fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfound_and_right_click() {
-    use bough_core::{ShellTabKind, TabTree, TestSandbox};
-    use bough_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
+    use scry_core::{ShellTabKind, TabTree, TestSandbox};
+    use scry_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
     use rschan::core::PostStreamMessage;
     use rschan::model::api::post::{
         QuoteTarget, encode_cross_thread_child_key, parse_quote_target,
@@ -607,7 +607,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::bough_iced::scroll_ops::find_bounds;
+    use rschan::scry_iced::scroll_ops::find_bounds;
     use rschan::core::PostStreamMessage;
     use rschan::core::tasks::resolve_and_fetch_cross_quote;
     use rschan::gui::components::thread_view::post_path_card_id;

@@ -7,38 +7,38 @@ license.workspace = true
 [features]
 default = ["iced", "chan", "notes", "x"]
 iced = [
-    "dep:bough-iced",
+    "dep:scry-iced",
     "dep:iced",
-    "bough-plugin-chan?/iced",
-    "bough-plugin-notes?/iced",
-    "bough-plugin-x?/iced",
+    "scry-plugin-chan?/iced",
+    "scry-plugin-notes?/iced",
+    "scry-plugin-x?/iced",
 ]
 egui = [
-    "dep:bough-egui",
-    "bough-egui/wgpu",
-    "bough-plugin-chan?/egui",
-    "bough-plugin-notes?/egui",
-    "bough-plugin-x?/egui",
+    "dep:scry-egui",
+    "scry-egui/wgpu",
+    "scry-plugin-chan?/egui",
+    "scry-plugin-notes?/egui",
+    "scry-plugin-x?/egui",
 ]
 egui-glow = [
-    "dep:bough-egui",
-    "bough-egui/glow",
-    "bough-plugin-chan?/egui",
-    "bough-plugin-notes?/egui",
-    "bough-plugin-x?/egui",
+    "dep:scry-egui",
+    "scry-egui/glow",
+    "scry-plugin-chan?/egui",
+    "scry-plugin-notes?/egui",
+    "scry-plugin-x?/egui",
 ]
-chan = ["dep:bough-plugin-chan"]
-notes = ["dep:bough-plugin-notes"]
-x = ["dep:bough-plugin-x"]
+chan = ["dep:scry-plugin-chan"]
+notes = ["dep:scry-plugin-notes"]
+x = ["dep:scry-plugin-x"]
 
 [dependencies]
-bough-core.workspace = true
-bough-runtime.workspace = true
-bough-iced = { workspace = true, optional = true }
-bough-egui = { workspace = true, optional = true, default-features = false }
-bough-plugin-chan = { workspace = true, optional = true }
-bough-plugin-notes = { workspace = true, optional = true }
-bough-plugin-x = { workspace = true, optional = true }
+scry-core.workspace = true
+scry-runtime.workspace = true
+scry-iced = { workspace = true, optional = true }
+scry-egui = { workspace = true, optional = true, default-features = false }
+scry-plugin-chan = { workspace = true, optional = true }
+scry-plugin-notes = { workspace = true, optional = true }
+scry-plugin-x = { workspace = true, optional = true }
 iced = { workspace = true, optional = true }
 
 [dev-dependencies]

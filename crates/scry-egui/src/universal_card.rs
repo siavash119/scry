@@ -1,0 +1,1189 @@
+//! Domain-neutral `UniversalCard` builder, collapsible tall-body helper, header pill/action
+//! helpers, and `egui` geometry wrappers over [`scry_core::UniversalCardSpec`].
+
+use egui::{
+    Align, Color32, CornerRadius, Frame, Id, Layout, Margin, PointerButton, Pos2, Rect, RichText,
+    Sense, Stroke, Ui, UiBuilder, Vec2,
+};
+
+pub use scry_core::{
+    CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL,
+    DEFAULT_COLLAPSIBLE_EXPAND_LABEL, HeaderItemSpec, MULTI_MEDIA_ITEM_GAP, TextMeasurer,
+    UniversalCardSpec, WrappedPillsSpec,
+};
+
+use crate::theme::{AppPalette, EguiTextMeasurer, contrast_text_on_highlight};
+
+fn card_pointer_consumed_id() -> Id {
+    Id::unique("scry_egui_card_pointer_consumed")
+}
+
+fn card_middle_press_consumed_id() -> Id {
+    Id::unique("scry_egui_card_middle_press_consumed")
+}
+
+fn card_middle_reserved_autoscroll_id() -> Id {
+    Id::unique("scry_egui_card_middle_reserved_autoscroll")
+}
+
+fn hscroll_media_regions_id() -> Id {
+    Id::unique("scry_egui_hscroll_media_regions")
+}
+
+fn active_hscroll_step_id() -> Id {
+    Id::unique("scry_egui_active_hscroll_step")
+}
+
+/// Resets per-frame card click/middle-press consumption flags on `ctx`.
+pub fn reset_card_interaction_flags(ctx: &egui::Context) {
+    let pid = card_pointer_consumed_id();
+    let mid = card_middle_press_consumed_id();
+    let aid = card_middle_reserved_autoscroll_id();
+    let rid = hscroll_media_regions_id();
+    let sid = active_hscroll_step_id();
+    ctx.data_mut(|d| {
+        d.insert_temp(pid, false);
+        d.insert_temp(mid, false);
+        d.insert_temp(aid, false);
+        d.insert_temp(rid, Vec::<(u64, Rect)>::new());
+        d.remove_temp::<(u64, f32)>(sid);
+    });
+}
+
+/// Marks middle-mouse interaction over a `1:1` full-resolution media region as reserved for
+/// enclosing [`crate::virtual_stream::MiddleClickAutoScroll`] so outer cards with
+/// `sense_middle_click(true)` yield without consuming middle-press from auto-scroll.
+pub fn mark_middle_reserved_for_autoscroll(ctx: &egui::Context) {
+    let aid = card_middle_reserved_autoscroll_id();
+    ctx.data_mut(|d| d.insert_temp(aid, true));
+}
+
+/// Returns `true` if a `1:1` full-resolution media widget reserved middle-mouse for auto-scroll on this frame.
+pub fn was_middle_reserved_for_autoscroll(ctx: &egui::Context) -> bool {
+    let aid = card_middle_reserved_autoscroll_id();
+    ctx.data(|d| d.get_temp::<bool>(aid).unwrap_or(false))
+}
+
+pub(crate) fn register_hscroll_media_region(ctx: &egui::Context, id_hash: u64, rect: Rect) {
+    let rid = hscroll_media_regions_id();
+    ctx.data_mut(|d| {
+        let mut regions = d.get_temp::<Vec<(u64, Rect)>>(rid).unwrap_or_default();
+        regions.push((id_hash, rect));
+        d.insert_temp(rid, regions);
+    });
+}
+
+pub(crate) fn find_hscroll_media_at_pos(ctx: &egui::Context, pos: Pos2) -> Option<u64> {
+    let rid = hscroll_media_regions_id();
+    ctx.data(|d| {
+        d.get_temp::<Vec<(u64, Rect)>>(rid).and_then(|regions| {
+            regions
+                .into_iter()
+                .rev()
+                .find_map(|(id_hash, rect)| rect.contains(pos).then_some(id_hash))
+        })
+    })
+}
+
+pub(crate) fn set_active_hscroll_step(ctx: &egui::Context, id_hash: u64, dx: f32) {
+    let sid = active_hscroll_step_id();
+    ctx.data_mut(|d| d.insert_temp(sid, (id_hash, dx)));
+}
+
+pub(crate) fn active_hscroll_step_for(ctx: &egui::Context, id_hash: u64) -> Option<f32> {
+    let sid = active_hscroll_step_id();
+    ctx.data(|d| {
+        d.get_temp::<(u64, f32)>(sid)
+            .and_then(|(hid, dx)| (hid == id_hash).then_some(dx))
+    })
+}
+
+/// Marks the primary/secondary/middle pointer click on the current frame as consumed by an inner
+/// button, pill, media element, or nested child card so outer cards do not double-fire.
+pub fn mark_card_pointer_consumed(ctx: &egui::Context) {
+    let pid = card_pointer_consumed_id();
+    ctx.data_mut(|d| d.insert_temp(pid, true));
+}
+
+/// Returns `true` if an inner widget or nested child card already consumed pointer click on this frame.
+pub fn was_card_pointer_consumed(ctx: &egui::Context) -> bool {
+    let pid = card_pointer_consumed_id();
+    ctx.data(|d| d.get_temp::<bool>(pid).unwrap_or(false))
+}
+
+/// Marks middle-mouse press/click as consumed by a background-open action on this frame so
+/// enclosing stream middle-click auto-scroll yields cleanly.
+pub fn mark_middle_press_consumed(ctx: &egui::Context) {
+    let mid = card_middle_press_consumed_id();
+    ctx.data_mut(|d| d.insert_temp(mid, true));
+}
+
+/// Returns `true` if a child widget or card consumed middle-mouse press/click on this frame.
+pub fn was_middle_press_consumed(ctx: &egui::Context) -> bool {
+    let mid = card_middle_press_consumed_id();
+    ctx.data(|d| d.get_temp::<bool>(mid).unwrap_or(false))
+}
+
+/// Converts a toolkit-free [`CardPadding`] into an [`egui::Margin`].
+pub fn card_padding_to_margin(padding: CardPadding) -> Margin {
+    Margin {
+        top: padding.top.round().clamp(-128.0, 127.0) as i8,
+        right: padding.right.round().clamp(-128.0, 127.0) as i8,
+        bottom: padding.bottom.round().clamp(-128.0, 127.0) as i8,
+        left: padding.left.round().clamp(-128.0, 127.0) as i8,
+    }
+}
+
+/// Horizontal spacing between adjacent header items in [`UniversalCard::show`] and
+/// [`compute_egui_card_width`].
+const EGUI_HEADER_ITEM_SPACING: f32 = 6.0;
+
+/// Outer pixel budget reserved by [`compute_egui_card_width`] on top of toolkit-free
+/// [`scry_core::compute_universal_card_width_with_spacing`] to cover `egui::Frame` border strokes
+/// (`2.0 * 2.0 = 4.0`px on focused / `(You)` / matched cards) plus fractional multi-widget
+/// cursor rounding across `horizontal_wrapped` header items.
+const EGUI_CARD_BORDER_SLACK: f32 = 6.0;
+
+/// Computes the exact natural outer pixel width for a [`UniversalCard`] under [`CardWidthMode::Tight`]
+/// using `egui`'s font layout shaper.
+pub fn compute_egui_card_width(
+    ctx: &egui::Context,
+    spec: &UniversalCardSpec<'_>,
+    avail_stream_w: f32,
+    max_card_width: f32,
+) -> f32 {
+    let measurer = EguiTextMeasurer(ctx);
+    let inner_budget_avail = (avail_stream_w - EGUI_CARD_BORDER_SLACK).max(160.0);
+    let adj_max = if max_card_width > 0.0 {
+        (max_card_width - EGUI_CARD_BORDER_SLACK).max(160.0)
+    } else {
+        0.0
+    };
+    let core_w = scry_core::compute_universal_card_width_with_spacing(
+        spec,
+        inner_budget_avail,
+        adj_max,
+        EGUI_HEADER_ITEM_SPACING,
+        Some(&measurer),
+    );
+    (core_w + EGUI_CARD_BORDER_SLACK).min(avail_stream_w.max(160.0))
+}
+
+/// Computes `(CardOuterWidth, outer_width_px, outer_height_px)` for a [`UniversalCard`] from its
+/// [`UniversalCardSpec`], using exact `egui` font shaping when `exact_shaping == true`.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_egui_card_geometry(
+    ctx: &egui::Context,
+    spec: &UniversalCardSpec<'_>,
+    mode: CardWidthMode,
+    max_card_width: f32,
+    viewport_width: f32,
+    viewport_height: f32,
+    horizontal_stream_padding: f32,
+    exact_shaping: bool,
+) -> (CardOuterWidth, f32, f32) {
+    let measurer = EguiTextMeasurer(ctx);
+    scry_core::compute_universal_card_geometry(
+        spec,
+        mode,
+        max_card_width,
+        viewport_width,
+        viewport_height,
+        horizontal_stream_padding,
+        exact_shaping,
+        Some(&measurer),
+    )
+}
+
+/// Resolves the target outer pixel width for a [`UniversalCard`] inside `avail_stream_w`.
+pub fn resolve_card_outer_width(
+    ctx: &egui::Context,
+    spec: Option<&UniversalCardSpec<'_>>,
+    mode: CardWidthMode,
+    max_card_width: f32,
+    avail_stream_w: f32,
+) -> f32 {
+    let avail = avail_stream_w.max(160.0);
+    match mode {
+        CardWidthMode::Expand => avail,
+        CardWidthMode::Fixed => {
+            if max_card_width > 0.0 {
+                avail.min(max_card_width.max(200.0))
+            } else {
+                avail
+            }
+        }
+        CardWidthMode::Tight => {
+            if let Some(s) = spec {
+                compute_egui_card_width(ctx, s, avail, max_card_width).min(avail)
+            } else if max_card_width > 0.0 {
+                avail.min(max_card_width.max(200.0))
+            } else {
+                avail
+            }
+        }
+    }
+}
+
+/// Marks `ctx` card pointer interaction as consumed whenever an inner button/pill `resp` is
+/// pressed, released, or clicked so enclosing [`UniversalCard`]s do not double-fire card focus.
+pub fn note_inner_response_consumption(ctx: &egui::Context, resp: &egui::Response) {
+    if resp.clicked() || resp.secondary_clicked() {
+        mark_card_pointer_consumed(ctx);
+    }
+    if resp.hovered()
+        && ctx.input(|i| {
+            i.pointer.button_pressed(PointerButton::Primary)
+                || i.pointer.button_released(PointerButton::Primary)
+                || i.pointer.button_pressed(PointerButton::Secondary)
+                || i.pointer.button_released(PointerButton::Secondary)
+        })
+    {
+        mark_card_pointer_consumed(ctx);
+    }
+}
+
+/// Renders an inline non-selectable pill badge with exact glyph + padding bounds so it
+/// participates natively in `ui.horizontal_wrapped` without inflating row height.
+#[allow(clippy::too_many_arguments)]
+pub fn universal_card_colored_pill(
+    ui: &mut Ui,
+    label: &str,
+    font_size: f32,
+    pad: Vec2,
+    corner_radius: u8,
+    fill: Color32,
+    stroke: Stroke,
+    fg: Color32,
+) -> egui::Response {
+    let galley = ui.fonts_mut(|f| {
+        f.layout_no_wrap(
+            label.to_string(),
+            egui::FontId::proportional(font_size.max(8.0)),
+            fg,
+        )
+    });
+    let desired_size = (galley.size() + pad * 2.0).ceil();
+    let (pill_rect, resp) = ui.allocate_exact_size(desired_size, Sense::hover());
+    if ui.is_rect_visible(pill_rect) {
+        ui.painter().rect(
+            pill_rect,
+            CornerRadius::same(corner_radius),
+            fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().galley(pill_rect.min + pad, galley, fg);
+    }
+    resp
+}
+
+/// Renders a standard themed pill badge inside a [`UniversalCard`] header.
+pub fn universal_card_pill(ui: &mut Ui, label: &str, palette: &AppPalette) {
+    let p = *palette;
+    let _ = universal_card_colored_pill(
+        ui,
+        label,
+        11.0,
+        egui::vec2(5.0, 1.0),
+        4,
+        p.bg_card_alt,
+        Stroke::new(1.0, p.border_subtle),
+        p.text_primary,
+    );
+}
+
+/// Renders a compact clickable badge pill inside a [`UniversalCard`] header.
+pub fn universal_card_clickable_pill(
+    ui: &mut Ui,
+    label: &str,
+    palette: &AppPalette,
+) -> egui::Response {
+    let p = *palette;
+    let prev_pad = ui.spacing().button_padding;
+    ui.spacing_mut().button_padding = egui::vec2(5.0, 1.0);
+    let btn = egui::Button::new(RichText::new(label).size(11.0).color(p.text_secondary))
+        .small()
+        .fill(p.bg_card_alt)
+        .stroke(Stroke::new(1.0, p.border_subtle))
+        .corner_radius(CornerRadius::same(4));
+    let resp = ui.add(btn);
+    ui.spacing_mut().button_padding = prev_pad;
+    note_inner_response_consumption(ui.ctx(), &resp);
+    resp
+}
+
+/// Renders a compact right-aligned action button (such as `"Open →"`) inside a [`UniversalCard`] header.
+pub fn universal_card_action_button(
+    ui: &mut Ui,
+    label: &str,
+    enabled: bool,
+    palette: &AppPalette,
+) -> egui::Response {
+    let p = *palette;
+    let fg = if enabled { p.text_primary } else { p.text_muted };
+    let prev_pad = ui.spacing().button_padding;
+    ui.spacing_mut().button_padding = egui::vec2(7.0, 2.0);
+    let btn = egui::Button::new(RichText::new(label).size(12.0).color(fg))
+        .small()
+        .fill(p.bg_input)
+        .stroke(Stroke::new(1.0, p.border_color))
+        .corner_radius(CornerRadius::same(4));
+    let resp = ui.add_enabled(enabled, btn);
+    ui.spacing_mut().button_padding = prev_pad;
+    note_inner_response_consumption(ui.ctx(), &resp);
+    resp
+}
+
+/// Result of rendering a height-capped collapsible body inside [`UniversalCard`].
+#[derive(Debug, Clone, Copy)]
+pub struct CollapsibleBodyResponse {
+    pub toggle_clicked: bool,
+    pub overflows: bool,
+    pub full_height: f32,
+    pub visible_height: f32,
+}
+
+/// Renders `add_body` inside a height-capped collapsible container, clipping overflow beyond
+/// `max_height` when `!is_expanded` and displaying a themed expand/collapse toggle button.
+#[allow(clippy::too_many_arguments)]
+pub fn show_collapsible_body(
+    ui: &mut Ui,
+    id: Id,
+    max_height: f32,
+    is_expanded: bool,
+    labels: (&str, &str),
+    palette: &AppPalette,
+    font_scale: f32,
+    add_body: impl FnOnce(&mut Ui),
+) -> CollapsibleBodyResponse {
+    let p = *palette;
+    let avail_w = ui.available_width().max(1.0);
+    let top_left: Pos2 = ui.cursor().min;
+    let unbounded_rect = Rect::from_min_size(top_left, Vec2::new(avail_w, 100_000.0));
+
+    let mut body_ui = ui.new_child(
+        UiBuilder::new()
+            .id_salt(id)
+            .max_rect(unbounded_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    if !is_expanded && max_height.is_finite() && max_height > 0.0 {
+        let cap_rect = Rect::from_min_size(top_left, Vec2::new(avail_w, max_height));
+        body_ui.set_clip_rect(ui.clip_rect().intersect(cap_rect));
+    }
+    add_body(&mut body_ui);
+
+    let full_height = (body_ui.min_rect().max.y - top_left.y).max(0.0);
+    let overflows = max_height.is_finite() && max_height > 0.0 && full_height > max_height + 0.5;
+    let visible_height = if overflows && !is_expanded {
+        max_height
+    } else {
+        full_height
+    };
+
+    ui.allocate_exact_size(Vec2::new(avail_w, visible_height), Sense::hover());
+
+    let mut toggle_clicked = false;
+    if overflows {
+        ui.add_space(4.0);
+        let btn_label = if is_expanded { labels.1 } else { labels.0 };
+        let scale = font_scale.clamp(0.5, 3.0);
+        let btn = egui::Button::new(
+            RichText::new(btn_label)
+                .size((11.0 * scale).round())
+                .color(p.accent),
+        )
+        .fill(p.bg_input)
+        .stroke(Stroke::new(1.0, p.border_subtle))
+        .corner_radius(CornerRadius::same(4));
+        let resp = ui.add(btn);
+        note_inner_response_consumption(ui.ctx(), &resp);
+        if resp.clicked() {
+            toggle_clicked = true;
+        }
+    }
+
+    CollapsibleBodyResponse {
+        toggle_clicked,
+        overflows,
+        full_height,
+        visible_height,
+    }
+}
+
+/// Immediate-mode layout & interaction result returned by [`UniversalCard::show`].
+#[derive(Debug, Clone, Copy)]
+pub struct UniversalCardResponse {
+    pub card_rect: Rect,
+    pub body_rect: Rect,
+    pub media_rect: Option<Rect>,
+    pub attachment_clicked: Option<usize>,
+    pub clicked: bool,
+    pub middle_clicked: bool,
+    pub secondary_clicked: bool,
+    pub body_toggle_clicked: bool,
+}
+
+type UiSlot<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
+
+struct EguiMediaItem<'a> {
+    should_push_down: bool,
+    is_active: bool,
+    render: UiSlot<'a>,
+}
+
+enum CardBodySlot<'a> {
+    None,
+    Plain(UiSlot<'a>),
+    Collapsible {
+        id: Id,
+        max_height: f32,
+        is_expanded: bool,
+        labels: (&'a str, &'a str),
+        render: UiSlot<'a>,
+    },
+}
+
+/// Idiomatic `egui` structured card builder supporting [`CardWidthMode`] (`Tight` via
+/// [`scry_core::compute_universal_card_width`], `Fixed`, `Expand`), alternating `egui::Frame`
+/// backgrounds, semantic focus/match/unread/highlight borders, header badges & right actions,
+/// left-or-pushed-down media, collapsible tall bodies, and recursive nested child cards.
+pub struct UniversalCard<'a> {
+    idx: usize,
+    palette: AppPalette,
+    card_id: Option<Id>,
+    width_mode: CardWidthMode,
+    max_card_width: f32,
+    spec: Option<&'a UniversalCardSpec<'a>>,
+    explicit_outer_width: Option<f32>,
+    padding: CardPadding,
+    is_compact: bool,
+    font_scale: f32,
+    is_focused: bool,
+    is_matched: bool,
+    for_screenshot: bool,
+    semantic_border: Option<(Color32, f32)>,
+    background_override: Option<Color32>,
+    sense_click: bool,
+    sense_middle_click: bool,
+    header_left: Option<UiSlot<'a>>,
+    header_right: Option<UiSlot<'a>>,
+    sub_headers: Vec<UiSlot<'a>>,
+    media_items: Vec<EguiMediaItem<'a>>,
+    media_after_body: Option<UiSlot<'a>>,
+    heading: Option<(String, Option<Color32>)>,
+    pills_row: Option<UiSlot<'a>>,
+    body: CardBodySlot<'a>,
+    footer: Option<UiSlot<'a>>,
+    extra_children: Option<UiSlot<'a>>,
+}
+
+impl<'a> UniversalCard<'a> {
+    pub fn new(idx: usize, palette: &AppPalette) -> Self {
+        Self {
+            idx,
+            palette: *palette,
+            card_id: None,
+            width_mode: CardWidthMode::Expand,
+            max_card_width: 0.0,
+            spec: None,
+            explicit_outer_width: None,
+            padding: CardPadding {
+                top: 10.0,
+                right: 14.0,
+                bottom: 10.0,
+                left: 14.0,
+            },
+            is_compact: false,
+            font_scale: 1.0,
+            is_focused: false,
+            is_matched: false,
+            for_screenshot: false,
+            semantic_border: None,
+            background_override: None,
+            sense_click: false,
+            sense_middle_click: false,
+            header_left: None,
+            header_right: None,
+            sub_headers: Vec::new(),
+            media_items: Vec::new(),
+            media_after_body: None,
+            heading: None,
+            pills_row: None,
+            body: CardBodySlot::None,
+            footer: None,
+            extra_children: None,
+        }
+    }
+
+    pub fn id(mut self, id: Id) -> Self {
+        self.card_id = Some(id);
+        self
+    }
+
+    pub fn width_mode(
+        mut self,
+        mode: CardWidthMode,
+        max_card_width: f32,
+        spec: Option<&'a UniversalCardSpec<'a>>,
+    ) -> Self {
+        self.width_mode = mode;
+        self.max_card_width = max_card_width;
+        self.spec = spec;
+        self
+    }
+
+    pub fn outer_width(mut self, width: Option<f32>) -> Self {
+        self.explicit_outer_width = width;
+        self
+    }
+
+    pub fn padding(mut self, padding: impl Into<CardPadding>) -> Self {
+        self.padding = padding.into();
+        self
+    }
+
+    pub fn compact(mut self, is_compact: bool) -> Self {
+        self.is_compact = is_compact;
+        if is_compact {
+            self.padding = CardPadding {
+                top: 8.0,
+                right: 10.0,
+                bottom: 8.0,
+                left: 10.0,
+            };
+        }
+        self
+    }
+
+    pub fn font_scale(mut self, font_scale: f32) -> Self {
+        self.font_scale = font_scale.clamp(0.5, 3.0);
+        self
+    }
+
+    pub fn focused(mut self, is_focused: bool) -> Self {
+        self.is_focused = is_focused;
+        self
+    }
+
+    pub fn matched(mut self, is_matched: bool) -> Self {
+        self.is_matched = is_matched;
+        self
+    }
+
+    pub fn for_screenshot(mut self, for_screenshot: bool) -> Self {
+        self.for_screenshot = for_screenshot;
+        self
+    }
+
+    pub fn semantic_border(mut self, border: Option<(Color32, f32)>) -> Self {
+        self.semantic_border = border;
+        self
+    }
+
+    pub fn background_override(mut self, bg: Option<Color32>) -> Self {
+        self.background_override = bg;
+        self
+    }
+
+    pub fn sense_click(mut self, enabled: bool) -> Self {
+        self.sense_click = enabled;
+        self
+    }
+
+    pub fn sense_middle_click(mut self, enabled: bool) -> Self {
+        self.sense_middle_click = enabled;
+        self
+    }
+
+    pub fn header_left(mut self, f: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.header_left = Some(Box::new(f));
+        self
+    }
+
+    pub fn header_right(mut self, f: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.header_right = Some(Box::new(f));
+        self
+    }
+
+    pub fn push_sub_header(mut self, f: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.sub_headers.push(Box::new(f));
+        self
+    }
+
+    pub fn media(mut self, should_push_down: bool, f: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.media_items.clear();
+        self.media_items.push(EguiMediaItem {
+            should_push_down,
+            is_active: false,
+            render: Box::new(f),
+        });
+        self
+    }
+
+    pub fn push_media_item(
+        mut self,
+        should_push_down: bool,
+        is_active: bool,
+        f: impl FnOnce(&mut Ui) + 'a,
+    ) -> Self {
+        self.media_items.push(EguiMediaItem {
+            should_push_down,
+            is_active,
+            render: Box::new(f),
+        });
+        self
+    }
+
+    pub fn media_after_body(mut self, f: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.media_after_body = Some(Box::new(f));
+        self
+    }
+
+    pub fn heading(mut self, title: impl Into<String>, color_override: Option<Color32>) -> Self {
+        self.heading = Some((title.into(), color_override));
+        self
+    }
+
+    pub fn pills_row(mut self, f: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.pills_row = Some(Box::new(f));
+        self
+    }
+
+    pub fn body(mut self, f: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.body = CardBodySlot::Plain(Box::new(f));
+        self
+    }
+
+    pub fn collapsible_body(
+        self,
+        id: Id,
+        max_height: f32,
+        is_expanded: bool,
+        f: impl FnOnce(&mut Ui) + 'a,
+    ) -> Self {
+        self.collapsible_body_with_labels(
+            id,
+            max_height,
+            is_expanded,
+            (
+                DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
+                DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL,
+            ),
+            f,
+        )
+    }
+
+    pub fn collapsible_body_with_labels(
+        mut self,
+        id: Id,
+        max_height: f32,
+        is_expanded: bool,
+        labels: (&'a str, &'a str),
+        f: impl FnOnce(&mut Ui) + 'a,
+    ) -> Self {
+        self.body = CardBodySlot::Collapsible {
+            id,
+            max_height,
+            is_expanded,
+            labels,
+            render: Box::new(f),
+        };
+        self
+    }
+
+    pub fn footer(mut self, f: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.footer = Some(Box::new(f));
+        self
+    }
+
+    pub fn extra_children(mut self, f: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.extra_children = Some(Box::new(f));
+        self
+    }
+
+    pub fn show(self, ui: &mut Ui) -> UniversalCardResponse {
+        let p = self.palette;
+        let is_compact = self.is_compact;
+        let scale = self.font_scale;
+        let s_sub = ((if is_compact { 13.0 } else { 15.0 }) * scale).round();
+        let base_row_h = ((if is_compact { 14.0 } else { 16.0 }) * scale).round();
+        let header_body_gap = if is_compact { 4.0 } else { 6.0 };
+        let col_gap = if is_compact { 10.0 } else { 12.0 };
+        let right_spacing = if is_compact { 3.0 } else { 5.0 };
+
+        let avail_stream_w = ui.available_width().max(160.0);
+        let target_outer_w = self
+            .explicit_outer_width
+            .unwrap_or_else(|| {
+                resolve_card_outer_width(
+                    ui.ctx(),
+                    self.spec,
+                    self.width_mode,
+                    self.max_card_width,
+                    avail_stream_w,
+                )
+            })
+            .clamp(120.0, avail_stream_w);
+
+        let margin = card_padding_to_margin(self.padding);
+        let h_pad = f32::from(margin.left) + f32::from(margin.right);
+
+        let bg = self.background_override.unwrap_or(if self.idx.is_multiple_of(2) {
+            p.bg_card
+        } else {
+            p.bg_card_alt
+        });
+
+        let show_focus = self.is_focused && !self.for_screenshot;
+        let show_match = self.is_matched && !self.for_screenshot;
+        let (border_color, border_width) = if show_focus {
+            (p.accent, 2.0)
+        } else if show_match {
+            (p.match_highlight, 2.0)
+        } else if let Some((sem_col, sem_w)) = self.semantic_border {
+            (sem_col, sem_w)
+        } else {
+            (p.border_color, 1.0)
+        };
+        let target_inner_w = (target_outer_w - h_pad - 2.0).max(80.0);
+        let radius = CornerRadius::same(if is_compact { 4 } else { 6 });
+        let custom_border = (border_width - 1.0).abs() > 0.01;
+        let frame_border_color = if custom_border {
+            Color32::TRANSPARENT
+        } else {
+            border_color
+        };
+
+        let mut prepared = Frame::NONE
+            .fill(bg)
+            .stroke(Stroke::new(1.0, frame_border_color))
+            .corner_radius(radius)
+            .inner_margin(margin)
+            .begin(ui);
+
+        let mut media_rect: Option<Rect> = None;
+        let mut after_body_media_rect: Option<Rect> = None;
+        let mut media_slot_rects: Vec<(usize, Rect)> = Vec::new();
+        let mut body_toggle_clicked = false;
+        let mut body_content_bottom_y: Option<f32> = None;
+        let for_screenshot = self.for_screenshot;
+
+        let header_left_fn = self.header_left;
+        let header_right_fn = self.header_right;
+        let sub_headers = self.sub_headers;
+        let mut heading = self.heading;
+        let mut pills_row = self.pills_row;
+        let mut body_slot = self.body;
+        let mut media_after_body = self.media_after_body;
+        let mut footer = self.footer;
+        let media_items = self.media_items;
+        let extra_children = self.extra_children;
+        let had_extra_children = extra_children.is_some();
+
+        {
+            let root_cui = &mut prepared.content_ui;
+            root_cui.set_min_width(target_inner_w);
+            root_cui.set_max_width(target_inner_w);
+            root_cui.spacing_mut().item_spacing.y = 0.0;
+            root_cui.vertical(|cui| {
+                cui.set_min_width(target_inner_w);
+                cui.set_max_width(target_inner_w);
+                cui.spacing_mut().item_spacing.y = 0.0;
+
+                let body_top = cui.cursor().min;
+
+                let has_header =
+                    header_left_fn.is_some() || header_right_fn.is_some() || show_match;
+                if has_header {
+                    let render_left_and_match =
+                        |ui: &mut Ui, left_fn: Option<UiSlot<'_>>, min_row_h: f32| {
+                            ui.spacing_mut().interact_size =
+                                Vec2::new(0.0, min_row_h.max(base_row_h));
+                            let row_w = ui.available_width();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing =
+                                    egui::vec2(EGUI_HEADER_ITEM_SPACING, 2.0);
+                                if row_w >= 200.0 {
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                }
+                                if let Some(lfn) = left_fn {
+                                    lfn(ui);
+                                }
+                                if show_match {
+                                    let match_fg = contrast_text_on_highlight(&p);
+                                    let _ = universal_card_colored_pill(
+                                        ui,
+                                        "MATCH",
+                                        10.0,
+                                        egui::vec2(4.0, 1.0),
+                                        3,
+                                        p.match_highlight,
+                                        Stroke::NONE,
+                                        match_fg,
+                                    );
+                                }
+                            });
+                        };
+
+                    if let Some(right_fn) = header_right_fn {
+                        let header_origin = cui.cursor().min;
+                        let right_max_rect =
+                            Rect::from_min_size(header_origin, Vec2::new(target_inner_w, 48.0));
+                        let mut right_ui = cui.new_child(
+                            UiBuilder::new()
+                                .max_rect(right_max_rect)
+                                .layout(Layout::right_to_left(Align::Min)),
+                        );
+                        right_ui.spacing_mut().interact_size = Vec2::ZERO;
+                        right_ui.spacing_mut().item_spacing =
+                            egui::vec2(EGUI_HEADER_ITEM_SPACING, 2.0);
+                        right_fn(&mut right_ui);
+                        let right_rect = right_ui.min_rect();
+                        let right_has_items = right_rect.is_positive();
+                        let right_h = if right_has_items {
+                            right_rect.height().max(0.0)
+                        } else {
+                            0.0
+                        };
+                        let right_used_w = if right_has_items {
+                            (right_max_rect.max.x - right_rect.min.x).max(0.0)
+                        } else {
+                            0.0
+                        };
+
+                        if header_left_fn.is_some() || show_match {
+                            let side_avail_w = if right_used_w > 0.0 {
+                                target_inner_w - right_used_w - EGUI_HEADER_ITEM_SPACING
+                            } else {
+                                target_inner_w
+                            };
+                            let (left_origin, left_w, min_row_h) = if side_avail_w >= 110.0 {
+                                (header_origin, side_avail_w, right_h)
+                            } else {
+                                (
+                                    Pos2::new(header_origin.x, right_rect.max.y + 2.0),
+                                    target_inner_w,
+                                    0.0,
+                                )
+                            };
+                            let left_max_rect =
+                                Rect::from_min_size(left_origin, Vec2::new(left_w, 10_000.0));
+                            let mut left_ui = cui.new_child(
+                                UiBuilder::new()
+                                    .max_rect(left_max_rect)
+                                    .layout(Layout::top_down(Align::Min)),
+                            );
+                            left_ui.set_max_width(left_w);
+                            left_ui.spacing_mut().item_spacing.y = 0.0;
+                            render_left_and_match(&mut left_ui, header_left_fn, min_row_h);
+                            let combined = if right_has_items {
+                                left_ui.min_rect().union(right_rect)
+                            } else {
+                                left_ui.min_rect()
+                            };
+                            cui.advance_cursor_after_rect(combined);
+                        } else if right_has_items {
+                            cui.advance_cursor_after_rect(right_rect);
+                        }
+                    } else {
+                        cui.scope(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            render_left_and_match(ui, header_left_fn, 0.0);
+                        });
+                    }
+                }
+
+                let has_sub_headers = !sub_headers.is_empty();
+                for (sub_idx, sub_fn) in sub_headers.into_iter().enumerate() {
+                    if has_header || sub_idx > 0 {
+                        cui.add_space(1.0);
+                    }
+                    sub_fn(cui);
+                }
+
+                let has_right_items = heading.as_ref().is_some_and(|(h, _)| !h.is_empty())
+                    || pills_row.is_some()
+                    || !matches!(body_slot, CardBodySlot::None)
+                    || media_after_body.is_some()
+                    || footer.is_some();
+
+                if (has_header || has_sub_headers)
+                    && (!media_items.is_empty() || has_right_items)
+                {
+                    cui.add_space(header_body_gap);
+                }
+
+                let mut render_right_column = |ui: &mut Ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let mut first = true;
+                    let mut sep = |ui: &mut Ui| {
+                        if !first {
+                            ui.add_space(right_spacing);
+                        }
+                        first = false;
+                    };
+
+                    if let Some((heading_str, color_opt)) = heading.take()
+                        && !heading_str.is_empty()
+                    {
+                        sep(ui);
+                        ui.label(
+                            RichText::new(heading_str)
+                                .size(s_sub)
+                                .strong()
+                                .color(color_opt.unwrap_or(p.text_primary)),
+                        );
+                    }
+                    if let Some(pills_fn) = pills_row.take() {
+                        sep(ui);
+                        pills_fn(ui);
+                    }
+                    match std::mem::replace(&mut body_slot, CardBodySlot::None) {
+                        CardBodySlot::None => {}
+                        CardBodySlot::Plain(body_fn) => {
+                            sep(ui);
+                            body_fn(ui);
+                        }
+                        CardBodySlot::Collapsible {
+                            id,
+                            max_height,
+                            is_expanded,
+                            labels,
+                            render,
+                        } => {
+                            sep(ui);
+                            let c_resp = show_collapsible_body(
+                                ui,
+                                id,
+                                max_height,
+                                is_expanded,
+                                labels,
+                                &p,
+                                scale,
+                                render,
+                            );
+                            if c_resp.toggle_clicked {
+                                body_toggle_clicked = true;
+                            }
+                        }
+                    }
+                    if let Some(after_fn) = media_after_body.take() {
+                        sep(ui);
+                        let m_resp = ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            after_fn(ui);
+                        });
+                        after_body_media_rect = Some(m_resp.response.rect);
+                    }
+                    if let Some(footer_fn) = footer.take() {
+                        sep(ui);
+                        footer_fn(ui);
+                    }
+                };
+
+                if !media_items.is_empty() {
+                    let push_down = media_items.iter().any(|m| m.should_push_down);
+                    let render_media_stack = |ui: &mut Ui| -> Option<Rect> {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let mut active_slot_rect: Option<Rect> = None;
+                        let multi_count = media_items.len();
+                        for (slot_idx, slot) in media_items.into_iter().enumerate() {
+                            if slot_idx > 0 {
+                                ui.add_space(MULTI_MEDIA_ITEM_GAP);
+                            }
+                            let slot_rect = if multi_count == 1 && !slot.is_active {
+                                let top = ui.cursor().min;
+                                (slot.render)(ui);
+                                let mx = ui.min_rect().max;
+                                Rect::from_min_max(
+                                    top,
+                                    Pos2::new(
+                                        mx.x.max(top.x + 1.0),
+                                        ui.cursor().min.y.max(top.y + 1.0),
+                                    ),
+                                )
+                            } else {
+                                let inner = ui
+                                    .push_id(("scry_uc_media_slot", slot_idx), |slot_ui| {
+                                        slot_ui.vertical(|vui| {
+                                            vui.spacing_mut().item_spacing.y = 0.0;
+                                            (slot.render)(vui);
+                                        })
+                                    })
+                                    .inner;
+                                inner.response.rect
+                            };
+                            if slot.is_active && !for_screenshot {
+                                ui.painter().rect_stroke(
+                                    slot_rect,
+                                    CornerRadius::same(4),
+                                    Stroke::new(2.0, p.accent),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if slot.is_active {
+                                active_slot_rect = Some(slot_rect);
+                            }
+                            media_slot_rects.push((slot_idx, slot_rect));
+                        }
+                        active_slot_rect
+                    };
+
+                    if push_down {
+                        let m_top = cui.cursor().min;
+                        let active_slot_rect = render_media_stack(cui);
+                        let m_max = cui.min_rect().max;
+                        let zone_rect = Rect::from_min_max(
+                            m_top,
+                            Pos2::new(
+                                m_max.x.max(m_top.x + 1.0),
+                                cui.cursor().min.y.max(m_top.y + 1.0),
+                            ),
+                        );
+                        media_rect = active_slot_rect.or(Some(zone_rect));
+                        if has_right_items {
+                            cui.add_space(header_body_gap);
+                            render_right_column(cui);
+                        }
+                    } else if has_right_items {
+                        cui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(col_gap, 0.0);
+                            let mut active_slot_rect = None;
+                            let m_resp = ui.vertical(|ui| {
+                                active_slot_rect = render_media_stack(ui);
+                            });
+                            media_rect = active_slot_rect.or(Some(m_resp.response.rect));
+                            let rem_w = ui.available_width().max(40.0);
+                            ui.vertical(|ui| {
+                                ui.set_min_width(rem_w);
+                                ui.set_max_width(rem_w);
+                                render_right_column(ui);
+                            });
+                        });
+                    } else {
+                        let mut active_slot_rect = None;
+                        let m_resp = cui.vertical(|ui| {
+                            active_slot_rect = render_media_stack(ui);
+                        });
+                        media_rect = active_slot_rect.or(Some(m_resp.response.rect));
+                    }
+                } else if has_right_items {
+                    render_right_column(cui);
+                }
+                if media_rect.is_none() {
+                    media_rect = after_body_media_rect;
+                }
+
+                body_content_bottom_y = Some(cui.min_rect().max.y.max(body_top.y + 1.0));
+
+                if let Some(extra_fn) = extra_children {
+                    cui.add_space(8.0);
+                    extra_fn(cui);
+                }
+            });
+        }
+
+        let outer_resp = prepared.end(ui);
+        let card_rect = outer_resp.rect;
+        let body_rect = if had_extra_children && let Some(bottom_y) = body_content_bottom_y {
+            let own_max_y = (bottom_y + f32::from(margin.bottom))
+                .clamp(card_rect.min.y + 1.0, card_rect.max.y);
+            Rect::from_min_max(card_rect.min, Pos2::new(card_rect.max.x, own_max_y))
+        } else {
+            card_rect
+        };
+
+        if custom_border && border_width > 0.0 {
+            ui.painter().rect_stroke(
+                card_rect,
+                radius,
+                Stroke::new(border_width, border_color),
+                egui::StrokeKind::Inside,
+            );
+        }
+
+        if let Some(cid) = self.card_id {
+            ui.ctx().data_mut(|d| d.insert_temp(cid, card_rect));
+        }
+
+        let ctx = ui.ctx();
+        let pointer_inside = ui.rect_contains_pointer(card_rect);
+        let press_origin_inside = ctx.input(|i| {
+            i.pointer
+                .press_origin()
+                .is_none_or(|orig| card_rect.contains(orig))
+        });
+
+        let mut clicked = false;
+        let mut middle_clicked = false;
+        let mut secondary_clicked = false;
+
+        if pointer_inside && press_origin_inside && !was_card_pointer_consumed(ctx) {
+            // Focus/select the card immediately on primary mouse-down (matching `scry-iced`'s
+            // `UniversalCardMouseArea` `ButtonPressed(Left)`), never gating on
+            // `LabelSelectionState::has_selection()` (which stays `true` even on zero-length cursors).
+            if self.sense_click
+                && ctx.input(|i| i.pointer.button_pressed(PointerButton::Primary))
+            {
+                clicked = true;
+                mark_card_pointer_consumed(ctx);
+            }
+            if self.sense_click
+                && ctx.input(|i| i.pointer.button_clicked(PointerButton::Secondary))
+            {
+                secondary_clicked = true;
+                mark_card_pointer_consumed(ctx);
+            }
+        }
+
+        if pointer_inside
+            && self.sense_middle_click
+            && !was_middle_press_consumed(ctx)
+            && !was_middle_reserved_for_autoscroll(ctx)
+        {
+            if ctx.input(|i| {
+                i.pointer.button_pressed(PointerButton::Middle)
+                    || i.pointer.button_down(PointerButton::Middle)
+            }) {
+                mark_middle_press_consumed(ctx);
+            }
+            if ctx.input(|i| i.pointer.button_clicked(PointerButton::Middle)) {
+                middle_clicked = true;
+                mark_card_pointer_consumed(ctx);
+                mark_middle_press_consumed(ctx);
+            }
+        }
+
+        let mut attachment_clicked: Option<usize> = None;
+        if !for_screenshot
+            && !media_slot_rects.is_empty()
+            && ctx.input(|i| i.pointer.button_pressed(PointerButton::Primary))
+            && let Some(ptr) = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+        {
+            for &(slot_idx, srect) in &media_slot_rects {
+                if srect.contains(ptr) {
+                    attachment_clicked = Some(slot_idx);
+                    break;
+                }
+            }
+        }
+
+        UniversalCardResponse {
+            card_rect,
+            body_rect,
+            media_rect,
+            attachment_clicked,
+            clicked,
+            middle_clicked,
+            secondary_clicked,
+            body_toggle_clicked,
+        }
+    }
+}
+
+/// Looks up the most recently laid-out screen-space `Rect` of a `UniversalCard` tagged with `card_id`.
+pub fn card_rect_by_id(ctx: &egui::Context, card_id: Id) -> Option<Rect> {
+    ctx.data(|d| d.get_temp::<Rect>(card_id))
+}

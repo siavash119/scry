@@ -3,7 +3,7 @@
 mod common;
 use common::create_test_app;
 
-use rschan::bough_iced::{SearchBarMessage, ShellMessage, SidebarMessage};
+use rschan::scry_iced::{SearchBarMessage, ShellMessage, SidebarMessage};
 use rschan::gui::app::Message;
 use rschan::model::command::AppCommand;
 use rschan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
@@ -105,7 +105,7 @@ fn test_e_keybind_from_board_view_expands_image_and_toggles() {
     let _ = app.cmd(AppCommand::ToggleMediaZoom);
     assert_eq!(
         app.tab(board_tab_id).media_expansion_mode_at_path(&[123456]),
-        rschan::bough_core::MediaExpansionMode::Fit,
+        rschan::scry_core::MediaExpansionMode::Fit,
         "ToggleMediaZoom ('z') must not promote BoardView media to FullResolution"
     );
 
@@ -126,7 +126,7 @@ fn test_e_keybind_from_board_view_expands_image_and_toggles() {
     let _ = app.send(Message::CheckMediaExpandedBounds(vec![123456]));
 
     // 10. Verify MediaExpandedBoundsResolved calculates scroll delta for BOARD_SCROLLABLE_ID
-    let placement = rschan::bough_iced::scroll_ops::WidgetPlacement {
+    let placement = rschan::scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 0.0,
             y: 500.0,
@@ -1164,7 +1164,7 @@ fn test_catalog_in_page_search_and_filter() {
     }
 
     // 2. In-page search ('/' keybind)
-    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::OpenSearch);
+    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::OpenSearch);
     assert!(app.is_search_open());
 
     let _ = app.search_bar(SearchBarMessage::QueryChanged("bread".to_string()));
@@ -1179,7 +1179,7 @@ fn test_catalog_in_page_search_and_filter() {
     }
 
     // Navigate to next search match ('n')
-    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::FindNext);
+    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::FindNext);
     assert_eq!(app.tab(catalog_tab_id).focused_idx(), 1);
 
     // Verify view renders with match highlighting without panics
@@ -1195,6 +1195,6 @@ fn test_catalog_in_page_search_and_filter() {
         assert_eq!(matches, vec![2], "Thread 103 should match index 2");
     }
 
-    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::FindNext);
+    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::FindNext);
     assert_eq!(app.tab(catalog_tab_id).focused_idx(), 2);
 }

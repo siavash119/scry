@@ -1,6 +1,6 @@
 #![cfg(feature = "iced")]
 
-use bough_plugin_notes::{
+use scry_plugin_notes::{
     NOTES_PLUGIN_ID, NoteTabState, NotesMessage, NotesPlugin, NotesRoute, QUICK_NOTE_PANEL_KEY,
 };
 use iced::Size;
@@ -8,13 +8,13 @@ use iced::advanced::Widget as _;
 use iced::advanced::layout;
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::widget::tree::Tree;
-use rschan::bough_core::{
+use rschan::scry_core::{
     ContainerViewMode, DockablePanelPrefs, DomainKeyCode, DomainNamedKey, ExternalOpenRequest,
     KeyPressInput, ParsedShellCli, PluginThemeOverride, SettingsBundle, ShellCommand,
     ShellSettings, ShellTabKind, TabTree, ThemePreset, parse_shell_cli_args,
     sort_feed_items_chronologically,
 };
-use rschan::bough_iced::{
+use rschan::scry_iced::{
     BrowserShell, DARK_PALETTE, DOCKABLE_COLLAPSED_HEIGHT, DefaultViewMessage,
     DockablePanelAction, DockablePanelId, PendingSettingsReset, PluginCore, PluginRoute,
     ProfilePathKind, RouterHeaderAction, SETTINGS_DETAIL_PANE_ID, SETTINGS_STATUS_FOOTER_ID,
@@ -545,7 +545,7 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
 
     // Create a Container folder
     let container_id = shell
-        .modify_focused_tab(rschan::bough_core::TabModifyOp::AddContainer {
+        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddContainer {
             parent_id: None,
             title: "Research Folder".to_string(),
             select: false,
@@ -565,7 +565,7 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
         .expect("chan plugin")
         .route_meta(&chan_route_1);
     let t1_id = shell
-        .modify_focused_tab(rschan::bough_core::TabModifyOp::AddTab {
+        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
             parent_id: Some(container_id),
             title: "/g/ - Thread 1001".to_string(),
             kind: ShellTabKind::View(
@@ -589,7 +589,7 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
         .expect("chan plugin")
         .route_meta(&chan_route_2);
     let t2_id = shell
-        .modify_focused_tab(rschan::bough_core::TabModifyOp::AddTab {
+        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
             parent_id: Some(container_id),
             title: "/g/ - Thread 1002".to_string(),
             kind: ShellTabKind::View(
@@ -679,7 +679,7 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
         .expect("notes plugin")
         .route_meta(&notes_route);
     let notes_child_id = shell
-        .modify_focused_tab(rschan::bough_core::TabModifyOp::AddTab {
+        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
             parent_id: Some(container_id),
             title: "Welcome to Bough Notes".to_string(),
             kind: ShellTabKind::View(
@@ -759,7 +759,7 @@ async fn test_plugin_disable_dormant_tabs_reenable_and_priority_reordering() {
         .active_tab_id
         .expect("notes tab");
 
-    // Disable NotesPlugin in `bough://settings/plugins`
+    // Disable NotesPlugin in `scry://settings/plugins`
     let _ = shell.apply_settings(|ctrl, _| ctrl.set_plugin_enabled(NOTES_PLUGIN_ID, false));
     assert!(!shell.shell_settings().is_plugin_enabled(NOTES_PLUGIN_ID));
     assert!(
@@ -868,7 +868,7 @@ async fn test_single_instance_unix_ipc_window_privacy_targeting_and_unclaimed_lo
         Some("notes://welcome".to_string())
     );
 
-    // Unclaimed URL from CLI/IPC with NO explicit fallback browser MUST open safe `bough://unclaimed` tab (no OS xdg-open loop!)
+    // Unclaimed URL from CLI/IPC with NO explicit fallback browser MUST open safe `scry://unclaimed` tab (no OS xdg-open loop!)
     assert!(shell.shell_settings().fallback_browser_command.is_none());
     let _ = shell.update(ShellMessage::ExternalOpen(ExternalOpenRequest {
         urls: vec!["https://unknown-site.example/article".to_string()],
@@ -886,7 +886,7 @@ async fn test_single_instance_unix_ipc_window_privacy_targeting_and_unclaimed_lo
         .kind
     {
         ShellTabKind::View(r) => r.clone(),
-        other => panic!("expected bough://unclaimed View tab, got {:?}", other),
+        other => panic!("expected scry://unclaimed View tab, got {:?}", other),
     };
     assert_eq!(
         active_route.unclaimed_url(),
@@ -1028,10 +1028,10 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
         "SettingsWindow must always use Global Shell Theme regardless of PluginThemeOverride"
     );
 
-    // 4. Entering bough://settings/privacy in URL bar opens an inline SettingsTab whose active
+    // 4. Entering scry://settings/privacy in URL bar opens an inline SettingsTab whose active
     //    section is completely independent from SettingsWindow!
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
-        "bough://settings/privacy".to_string(),
+        "scry://settings/privacy".to_string(),
     )));
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
     let settings_tab_id = shell
@@ -1040,7 +1040,7 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
         .active_tab_id
         .expect("settings tab id");
     assert_ne!(settings_tab_id, notes_tab_id);
-    assert_eq!(shell.active_url_input(), "bough://settings/privacy");
+    assert_eq!(shell.active_url_input(), "scry://settings/privacy");
     assert_eq!(shell.settings_window_section(), "appearance");
 
     // Changing section in SettingsWindow does NOT touch inline SettingsTab
@@ -1052,7 +1052,7 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
             .expect("tree")
             .get_node(settings_tab_id)
             .and_then(|n| n.kind.canonical_uri()),
-        Some("bough://settings/privacy".to_string())
+        Some("scry://settings/privacy".to_string())
     );
 
     // Changing section in inline SettingsTab does NOT touch SettingsWindow
@@ -1063,7 +1063,7 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
             .expect("tree")
             .get_node(settings_tab_id)
             .and_then(|n| n.kind.canonical_uri()),
-        Some("bough://settings/keybindings".to_string())
+        Some("scry://settings/keybindings".to_string())
     );
     assert_eq!(shell.settings_window_section(), "plugins");
     assert_shell_renders_headlessly(&shell).await;
@@ -1185,7 +1185,7 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
     );
     let _ = shell.apply_settings(|ctrl, _| {
         ctrl.step_ui_scale(0.4);
-        rschan::bough_iced::SettingsOutcome::none()
+        rschan::scry_iced::SettingsOutcome::none()
     });
     if let Some(chan) = shell.plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID) {
         chan.settings.auto_update_interval_secs = 120;
@@ -1396,7 +1396,7 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
             .plugin_data_dir
             .join("storage")
     );
-    bough_plugin_chan::execute_plugin_cli(shell.profile(), "rescan", &[])
+    scry_plugin_chan::execute_plugin_cli(shell.profile(), "rescan", &[])
         .expect("CLI rescan into default profile storage");
     assert!(
         gui_storage_dir.join("archive.db").exists(),
@@ -1524,7 +1524,7 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
         .expect("write 1x1 png");
 
     let folder_id = shell
-        .modify_focused_tab(rschan::bough_core::TabModifyOp::AddContainer {
+        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddContainer {
             parent_id: None,
             title: "Mixed Research".to_string(),
             select: false,
@@ -1544,7 +1544,7 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
     let chan_route =
         PluginRoute::from_typed(CHAN_PLUGIN_ID, chan_meta, &chan_typed_route).expect("chan route");
     let chan_tid = shell
-        .modify_focused_tab(rschan::bough_core::TabModifyOp::AddTab {
+        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
             parent_id: Some(folder_id),
             title: "/g/ #99001".to_string(),
             kind: ShellTabKind::View(chan_route),
@@ -1563,7 +1563,7 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
     let note_route = PluginRoute::from_typed(NOTES_PLUGIN_ID, notes_meta, &notes_typed_route)
         .expect("note route");
     let _note_tid = shell
-        .modify_focused_tab(rschan::bough_core::TabModifyOp::AddTab {
+        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
             parent_id: Some(folder_id),
             title: "Welcome".to_string(),
             kind: ShellTabKind::View(note_route),
@@ -1656,7 +1656,7 @@ async fn test_settings_window_5_chan_sections_scrollable_responsive_top_bar_and_
     let summaries = shell
         .router()
         .settings_summaries(shell.shell_settings(), shell.profile().is_standalone);
-    let ordered = rschan::bough_iced::ordered_settings_sections(
+    let ordered = rschan::scry_iced::ordered_settings_sections(
         shell.profile().is_standalone,
         &summaries,
     );
@@ -1735,9 +1735,9 @@ async fn test_settings_window_5_chan_sections_scrollable_responsive_top_bar_and_
                 );
             }
 
-            // Also verify inline bough://settings/<sec> tab layout
+            // Also verify inline scry://settings/<sec> tab layout
             let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
-                format!("bough://settings/{sec}"),
+                format!("scry://settings/{sec}"),
             )));
             let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
             if let Some(wid) = shell.focused_window_id() {
@@ -1813,7 +1813,7 @@ async fn test_custom_theme_seeding_load_preset_per_plugin_custom_and_hex_draft_v
     );
     assert_eq!(
         shell.global_palette().accent,
-        rschan::bough_iced::hex_to_color("#abcdef").expect("hex color")
+        rschan::scry_iced::hex_to_color("#abcdef").expect("hex color")
     );
 
     // 4. Per-plugin Custom theme override: Tomorrow -> Custom seeds Tomorrow, LoadPresetIntoPluginCustom,
@@ -1845,7 +1845,7 @@ async fn test_custom_theme_seeding_load_preset_per_plugin_custom_and_hex_draft_v
         .bg_base;
     assert_eq!(
         notes_bg,
-        rschan::bough_iced::hex_to_color("#112233").expect("hex color")
+        rschan::scry_iced::hex_to_color("#112233").expect("hex color")
     );
     assert_ne!(
         notes_bg, global_bg,
@@ -2738,7 +2738,7 @@ async fn test_plugin_tab_store_route_replacement_undo_restore_and_private_purge_
         .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
         .expect("chan")
         .route_meta(&new_chan_route);
-    let _ = shell.modify_focused_tab(rschan::bough_core::TabModifyOp::UpdateRouteInPlace {
+    let _ = shell.modify_focused_tab(rschan::scry_core::TabModifyOp::UpdateRouteInPlace {
         tab_id: chan_tab_id,
         title: Some("/g/ - #9999".to_string()),
         kind: ShellTabKind::View(
@@ -3437,7 +3437,7 @@ async fn test_settings_detail_pane_single_subtraction_and_inherit_global_label()
     let mut shell = create_multi_plugin_shell(&sandbox);
 
     // 1. At 900x660, settings_detail_pane_size subtracts 210px ONCE (690px >= 520px 2-column threshold, NOT 480px)
-    let pane_size = rschan::bough_iced::settings_detail_pane_size(Size::new(900.0, 660.0));
+    let pane_size = rschan::scry_iced::settings_detail_pane_size(Size::new(900.0, 660.0));
     assert_eq!(pane_size.width, 690.0);
     assert!(
         pane_size.width >= 520.0,
@@ -3909,8 +3909,8 @@ fn test_browser_shell_keybind_override_conflict_stripping_and_multi_chord_sequen
 #[test]
 fn test_panel_visibility_escape_skips_view_panel_and_targeted_raw_keypress_dispatch() {
     use iced::Widget as _;
-    use rschan::bough_core::{NavAction, TabId};
-    use rschan::bough_iced::{
+    use rschan::scry_core::{NavAction, TabId};
+    use rschan::scry_iced::{
         AppPalette, CorePluginOutcome, CorePluginSnapshot, CorePluginStateRef, CoreUpdateContext,
         DockablePanelContent, PluginHeaderAction, PluginHeaderContext, PluginInputEvent,
         PluginPanelAction, PluginRouteMeta, PluginSnapshot, PluginTask, PluginView,
@@ -4193,7 +4193,7 @@ async fn test_focus_keyboard_capturer_alt_chords_let_through_when_input_focused(
     use iced::keyboard::key::Named;
     use iced::keyboard::{self, Key, Location, Modifiers};
     use iced::{Event, Length, Point, Rectangle};
-    use rschan::bough_iced::capture_focused_keyboard;
+    use rschan::scry_iced::capture_focused_keyboard;
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
@@ -4562,7 +4562,7 @@ async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_
         .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
         .expect("chan")
         .route_meta(&chan_board);
-    let _ = shell.modify_focused_tab(rschan::bough_core::TabModifyOp::UpdateRouteInPlace {
+    let _ = shell.modify_focused_tab(rschan::scry_core::TabModifyOp::UpdateRouteInPlace {
         tab_id: shared_tab,
         title: Some("/g/ - Board".to_string()),
         kind: ShellTabKind::View(
@@ -4586,7 +4586,7 @@ async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_
         .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
         .expect("notes")
         .route_meta(&notes_welcome);
-    let _ = shell.modify_focused_tab(rschan::bough_core::TabModifyOp::UpdateRouteInPlace {
+    let _ = shell.modify_focused_tab(rschan::scry_core::TabModifyOp::UpdateRouteInPlace {
         tab_id: shared_tab,
         title: Some("Welcome".to_string()),
         kind: ShellTabKind::View(
@@ -4671,7 +4671,7 @@ async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_
 
 #[tokio::test]
 async fn test_per_tab_quick_reply_concurrent_detached_cascade_tab_close_stash_and_route_reset() {
-    use rschan::bough_core::TabModifyOp;
+    use rschan::scry_core::TabModifyOp;
     use rschan::Message as ChanMsg;
     use rschan::core::QuickReplyMessage;
 
@@ -4900,7 +4900,7 @@ async fn test_per_tab_quick_reply_concurrent_detached_cascade_tab_close_stash_an
 
 #[tokio::test]
 async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and_isolates_windows() {
-    use rschan::bough_iced::{
+    use rschan::scry_iced::{
         FocusSelectAllRecorder, bottom_search_input_id, filter_posts_input_id,
         focus_and_select_all_operation, sidebar_url_input_id, tab_rename_input_id,
     };
@@ -4931,7 +4931,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
         .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
         .expect("chan")
         .route_meta(&board_route);
-    let _ = shell.modify_focused_tab(rschan::bough_core::TabModifyOp::UpdateRouteInPlace {
+    let _ = shell.modify_focused_tab(rschan::scry_core::TabModifyOp::UpdateRouteInPlace {
         tab_id: chan_tab_id,
         title: Some("/g/ - Technology".to_string()),
         kind: ShellTabKind::View(
@@ -5184,7 +5184,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
             .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
             .expect("chan")
             .route_meta(&route);
-        let _ = shell.modify_focused_tab(rschan::bough_core::TabModifyOp::UpdateRouteInPlace {
+        let _ = shell.modify_focused_tab(rschan::scry_core::TabModifyOp::UpdateRouteInPlace {
             tab_id: chan_tab_id,
             title: Some(title.to_string()),
             kind: ShellTabKind::View(
@@ -5372,7 +5372,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
     );
 
     // `SidebarMessage::StartRename` also selects all text on `tab_rename_input_id(Some(win1_id))`:
-    let _ = shell.modify_focused_tab(rschan::bough_core::TabModifyOp::Rename {
+    let _ = shell.modify_focused_tab(rschan::scry_core::TabModifyOp::Rename {
         tab_id: container_id,
         title: "WorkThreads".to_string(),
     });
@@ -5412,7 +5412,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
         .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
         .expect("chan")
         .route_meta(&child_thread_route);
-    let _ = shell.modify_focused_tab(rschan::bough_core::TabModifyOp::AddTab {
+    let _ = shell.modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
         parent_id: Some(container_id),
         title: "/g/ - No.200".to_string(),
         kind: ShellTabKind::View(
@@ -5631,7 +5631,7 @@ fn test_all_plugin_default_keybinds_and_open_settings_ctrl_comma_validate_cleanl
         for spec in specs {
             let csv = spec.default_sequences.join(", ");
             assert_eq!(
-                rschan::bough_core::parse_keybind_sequence_csv(&csv),
+                rschan::scry_core::parse_keybind_sequence_csv(&csv),
                 Ok(spec.default_sequences.clone()),
                 "Plugin '{pid}' action '{}' default CSV '{csv}' must validate cleanly",
                 spec.action_id
@@ -5665,8 +5665,8 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Shell};
     use iced::{Element, Point, Rectangle, Widget};
-    use rschan::bough_core::{FeedItem, MediaKey, NavAction, TabId};
-    use rschan::bough_iced::{
+    use rschan::scry_core::{FeedItem, MediaKey, NavAction, TabId};
+    use rschan::scry_iced::{
         CorePluginOutcome, CorePluginSnapshot, CorePluginStateRef, CoreUpdateContext,
         PluginRouteMeta, PluginSnapshot, PluginTask, PluginView, PluginViewContext, ViewEvent,
         WidgetPlacement, find_bounds, unified_feed_card_id, unified_feed_open_btn_id,
@@ -5764,7 +5764,7 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
 
     // Create a Container folder with a Timeline child tab + a Notes child tab -> resolves to UnifiedFeed
     let container_id = shell
-        .modify_focused_tab(rschan::bough_core::TabModifyOp::AddContainer {
+        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddContainer {
             parent_id: None,
             title: "Cross-Plugin Feed".to_string(),
             select: true,
@@ -5778,7 +5778,7 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
         .expect("timeline plugin")
         .route_meta(&tl_route);
     let tl_tab_id = shell
-        .modify_focused_tab(rschan::bough_core::TabModifyOp::AddTab {
+        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
             parent_id: Some(container_id),
             title: "Main Stream".to_string(),
             kind: ShellTabKind::View(
@@ -5798,7 +5798,7 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
         .expect("notes plugin")
         .route_meta(&notes_route);
     let _notes_tab_id = shell
-        .modify_focused_tab(rschan::bough_core::TabModifyOp::AddTab {
+        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
             parent_id: Some(container_id),
             title: "Welcome Note".to_string(),
             kind: ShellTabKind::View(
@@ -5944,7 +5944,7 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
         let _ = shell.update(ShellMessage::DefaultView(
             DefaultViewMessage::UnifiedFeedStream {
                 container_id,
-                message: rschan::bough_iced::VirtualStreamMessage::FocusItem {
+                message: rschan::scry_iced::VirtualStreamMessage::FocusItem {
                     index: step_idx,
                     sub_key: None,
                 },
@@ -6112,8 +6112,8 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
 
 #[test]
 fn test_unified_feed_history_eviction_and_private_tab_and_window_immediate_purge() {
-    use rschan::bough_core::{MAX_CLOSED_TABS, TabModifyOp};
-    use rschan::bough_iced::VirtualStreamMessage;
+    use rschan::scry_core::{MAX_CLOSED_TABS, TabModifyOp};
+    use rschan::scry_iced::VirtualStreamMessage;
 
     let sandbox = TestSandbox::new("unified_feed_privacy_and_eviction");
     let mut shell = create_multi_plugin_shell(&sandbox);
@@ -6339,10 +6339,10 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
     use iced::advanced::widget::{Operation, Tree};
     use iced::advanced::{Shell, widget};
     use iced::{Element, Rectangle, Size, Widget};
-    use rschan::bough_core::{
+    use rschan::scry_core::{
         DomainKeyCode, DomainNamedKey, FeedItem, KeyPressInput, NavAction, TabId, TabModifyOp,
     };
-    use rschan::bough_iced::{
+    use rschan::scry_iced::{
         CorePluginOutcome, CorePluginSnapshot, CorePluginStateRef, CoreUpdateContext,
         PluginRouteMeta, PluginSnapshot, PluginTask, PluginView, PluginViewContext,
         ScrollAlignmentMode, ViewEvent, ViewPlugin, VirtualStreamMessage, WidgetPlacement,
@@ -7112,10 +7112,10 @@ async fn test_unified_feed_search_bar_match_counts_badges_and_offscreen_jump() {
     use iced::advanced::widget::{Operation, Tree};
     use iced::advanced::{Shell, widget};
     use iced::{Element, Rectangle, Size, Widget};
-    use rschan::bough_core::{
+    use rschan::scry_core::{
         DomainKeyCode, FeedItem, KeyPressInput, NavAction, TabId, TabModifyOp,
     };
-    use rschan::bough_iced::{
+    use rschan::scry_iced::{
         CorePluginOutcome, CorePluginSnapshot, CorePluginStateRef, CoreUpdateContext,
         FocusSelectAllRecorder, PluginRouteMeta, PluginSnapshot, PluginTask, PluginView,
         PluginViewContext, ScrollAlignmentMode, SearchStatus, ViewEvent, ViewPlugin,

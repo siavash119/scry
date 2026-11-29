@@ -1,13 +1,13 @@
 [workspace]
 members = [
     ".",
-    "crates/bough-core",
-    "crates/bough-runtime",
-    "crates/bough-iced",
-    "crates/bough-egui",
-    "crates/bough-plugin-notes",
-    "crates/bough-plugin-chan",
-    "crates/bough-plugin-x",
+    "crates/scry-core",
+    "crates/scry-runtime",
+    "crates/scry-iced",
+    "crates/scry-egui",
+    "crates/scry-plugin-notes",
+    "crates/scry-plugin-chan",
+    "crates/scry-plugin-x",
     "crates/bough",
 ]
 resolver = "2"
@@ -18,13 +18,13 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
-bough-core = { path = "crates/bough-core" }
-bough-runtime = { path = "crates/bough-runtime" }
-bough-iced = { path = "crates/bough-iced" }
-bough-egui = { path = "crates/bough-egui" }
-bough-plugin-notes = { path = "crates/bough-plugin-notes", default-features = false }
-bough-plugin-chan = { path = "crates/bough-plugin-chan", default-features = false }
-bough-plugin-x = { path = "crates/bough-plugin-x", default-features = false }
+scry-core = { path = "crates/scry-core" }
+scry-runtime = { path = "crates/scry-runtime" }
+scry-iced = { path = "crates/scry-iced" }
+scry-egui = { path = "crates/scry-egui" }
+scry-plugin-notes = { path = "crates/scry-plugin-notes", default-features = false }
+scry-plugin-chan = { path = "crates/scry-plugin-chan", default-features = false }
+scry-plugin-x = { path = "crates/scry-plugin-x", default-features = false }
 iced = { git = "https://github.com/iced-rs/iced", branch = "master", features = ["image", "tokio", "svg", "advanced", "advanced-shaping"] }
 egui = { version = "0.37.0", default-features = false, features = ["bytemuck", "default_fonts", "monochrome_emoji_fonts"] }
 eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "x11"] }
@@ -58,22 +58,22 @@ license.workspace = true
 
 [features]
 default = ["iced"]
-iced = ["dep:bough-iced", "dep:iced", "bough-plugin-chan/iced"]
-egui = ["dep:bough-egui", "bough-egui/wgpu", "bough-plugin-chan/egui"]
-egui-glow = ["dep:bough-egui", "bough-egui/glow", "bough-plugin-chan/egui"]
+iced = ["dep:scry-iced", "dep:iced", "scry-plugin-chan/iced"]
+egui = ["dep:scry-egui", "scry-egui/wgpu", "scry-plugin-chan/egui"]
+egui-glow = ["dep:scry-egui", "scry-egui/glow", "scry-plugin-chan/egui"]
 
 [dependencies]
-bough-core.workspace = true
-bough-runtime.workspace = true
-bough-iced = { workspace = true, optional = true }
-bough-egui = { workspace = true, optional = true, default-features = false }
-bough-plugin-chan.workspace = true
+scry-core.workspace = true
+scry-runtime.workspace = true
+scry-iced = { workspace = true, optional = true }
+scry-egui = { workspace = true, optional = true, default-features = false }
+scry-plugin-chan.workspace = true
 iced = { workspace = true, optional = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [dev-dependencies]
-bough-plugin-notes = { workspace = true, features = ["iced", "egui"] }
+scry-plugin-notes = { workspace = true, features = ["iced", "egui"] }
 egui.workspace = true
 httpdate = "1.0.3"
 image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg", "webp"] }

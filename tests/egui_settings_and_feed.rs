@@ -1,11 +1,11 @@
 #![cfg(feature = "egui")]
 
-use bough_core::{ContainerViewMode, MediaKey, ShellTabKind, TabTree, TestSandbox};
-use bough_egui::{
+use scry_core::{ContainerViewMode, MediaKey, ShellTabKind, TabTree, TestSandbox};
+use scry_egui::{
     BrowserShell, PluginRoute, ShellCommand, ShellProfile, ViewRouter, media_key_to_uri,
 };
-use bough_plugin_notes::{NOTES_PLUGIN_ID, NotesPlugin};
-use bough_runtime::{SettingsEvent, ShellSettingsMessage};
+use scry_plugin_notes::{NOTES_PLUGIN_ID, NotesPlugin};
+use scry_runtime::{SettingsEvent, ShellSettingsMessage};
 use rschan::model::api::{Post, Thread};
 use rschan::{CHAN_PLUGIN_ID, ChanPlugin};
 
@@ -346,9 +346,9 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
         .media_store()
         .store_private_bytes(&ephem_key, png_1x1_bytes([40, 180, 250, 255]));
 
-    bough_egui::set_active_private_rendering_tab(&ctx, Some(priv_tid));
+    scry_egui::set_active_private_rendering_tab(&ctx, Some(priv_tid));
     let loaded = ctx.try_load_bytes(&ephem_uri);
-    bough_egui::set_active_private_rendering_tab(&ctx, None);
+    scry_egui::set_active_private_rendering_tab(&ctx, None);
     assert!(matches!(loaded, Ok(egui::load::BytesPoll::Ready { .. })));
 
     shell.close_tab_by_id(priv_tid);
@@ -546,8 +546,8 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
     // Verify `apply_palette_to_style` preserves custom integer `ui_font_size` without clobbering back to 13pt
     {
         let mut st = egui::Style::default();
-        bough_egui::apply_typography_with_size_to_style(&mut st, 17);
-        bough_egui::apply_palette_to_style(&mut st, &bough_egui::DARK_PALETTE);
+        scry_egui::apply_typography_with_size_to_style(&mut st, 17);
+        scry_egui::apply_palette_to_style(&mut st, &scry_egui::DARK_PALETTE);
         assert_eq!(
             st.text_styles.get(&egui::TextStyle::Body).map(|f| f.size),
             Some(17.0)
@@ -763,7 +763,7 @@ fn test_egui_external_archives_and_network_settings_section_mutates_rate_limiter
 
 #[test]
 fn test_egui_all_5_declarative_global_shell_sections_color_hex_row_and_keybind_capture_row() {
-    use bough_runtime::KeybindDraftKey;
+    use scry_runtime::KeybindDraftKey;
 
     let sandbox = TestSandbox::new("egui_declarative_global_sections_all_5");
     let profile =
@@ -889,7 +889,7 @@ fn test_egui_all_5_declarative_global_shell_sections_color_hex_row_and_keybind_c
 
 #[test]
 fn test_egui_unified_shell_core_settings_status_settings_tab_route_history_and_capabilities() {
-    use bough_runtime::{
+    use scry_runtime::{
         HostCapabilities, PluginCore, PluginOutcome, PluginRouteMeta, PluginStateRef, PluginTask,
         PluginUpdateContext, SettingsStatus,
     };
@@ -916,7 +916,7 @@ fn test_egui_unified_shell_core_settings_status_settings_tab_route_history_and_c
         fn apply_settings(
             &mut self,
             _settings: Self::Settings,
-            _tabs: &mut bough_core::PluginTabStore<Self::TabState>,
+            _tabs: &mut scry_core::PluginTabStore<Self::TabState>,
         ) {
         }
 
@@ -934,10 +934,10 @@ fn test_egui_unified_shell_core_settings_status_settings_tab_route_history_and_c
             input: &str,
             _active: Option<&Self::Route>,
             _is_private: bool,
-        ) -> Option<(bough_core::NavAction<Self::Route>, PluginTask<Self::Message>)> {
+        ) -> Option<(scry_core::NavAction<Self::Route>, PluginTask<Self::Message>)> {
             let slug = input.strip_prefix("banner://")?;
             Some((
-                bough_core::NavAction::FocusOrOpen {
+                scry_core::NavAction::FocusOrOpen {
                     route: slug.to_string(),
                     title: slug.to_string(),
                     focus: true,
@@ -994,30 +994,30 @@ fn test_egui_unified_shell_core_settings_status_settings_tab_route_history_and_c
     assert_eq!(shell.active_url_input(), "notes://hello");
 
     shell.open_settings_tab(Some("appearance"));
-    assert_eq!(shell.active_url_input(), "bough://settings/appearance");
+    assert_eq!(shell.active_url_input(), "scry://settings/appearance");
 
     shell.apply_settings_event(SettingsEvent::ui(
         ShellSettingsMessage::SelectSection("privacy".to_string()),
         false,
     ));
-    assert_eq!(shell.active_url_input(), "bough://settings/privacy");
+    assert_eq!(shell.active_url_input(), "scry://settings/privacy");
 
     shell.apply_settings_event(SettingsEvent::ui(
         ShellSettingsMessage::SelectSection("keybindings".to_string()),
         false,
     ));
-    assert_eq!(shell.active_url_input(), "bough://settings/keybindings");
+    assert_eq!(shell.active_url_input(), "scry://settings/keybindings");
     let _ = shell.run_headless_frame(&ctx, raw());
 
     let wid = shell.workspace().focused_id().expect("focused wid");
     shell.execute_shell_command(Some(wid), ShellCommand::NavigateBack);
-    assert_eq!(shell.active_url_input(), "bough://settings/privacy");
+    assert_eq!(shell.active_url_input(), "scry://settings/privacy");
 
     shell.execute_shell_command(Some(wid), ShellCommand::NavigateBack);
-    assert_eq!(shell.active_url_input(), "bough://settings/appearance");
+    assert_eq!(shell.active_url_input(), "scry://settings/appearance");
 
     shell.execute_shell_command(Some(wid), ShellCommand::NavigateForward);
-    assert_eq!(shell.active_url_input(), "bough://settings/privacy");
+    assert_eq!(shell.active_url_input(), "scry://settings/privacy");
 
     // 3. `HostCapabilities::single_window()` degrades `open_settings` to inline `SettingsTab`
     //    instead of opening `SettingsWindow`, and degrades `NewWindow` without opening a 2nd window!
@@ -1027,7 +1027,7 @@ fn test_egui_unified_shell_core_settings_status_settings_tab_route_history_and_c
     assert_eq!(shell.active_url_input(), "notes://after_cap");
     shell.open_settings(Some("backup"));
     assert!(!shell.is_settings_window_open());
-    assert_eq!(shell.active_url_input(), "bough://settings/backup");
+    assert_eq!(shell.active_url_input(), "scry://settings/backup");
     shell.execute_shell_command(Some(wid), ShellCommand::NewWindow);
     assert_eq!(shell.workspace().len(), 1);
 }

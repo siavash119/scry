@@ -1,8 +1,8 @@
 #![cfg(any(feature = "egui", feature = "egui-glow"))]
 
-use bough_core::{ShellCommand, TestSandbox};
-use bough_egui::{BrowserShell, DockablePanelId, DockablePanelUiAction, ShellProfile, ViewRouter};
-use bough_plugin_notes::{NOTES_PLUGIN_ID, NotesMessage, NotesPlugin, QUICK_NOTE_PANEL_KEY};
+use scry_core::{ShellCommand, TestSandbox};
+use scry_egui::{BrowserShell, DockablePanelId, DockablePanelUiAction, ShellProfile, ViewRouter};
+use scry_plugin_notes::{NOTES_PLUGIN_ID, NotesMessage, NotesPlugin, QUICK_NOTE_PANEL_KEY};
 use rschan::{CHAN_PLUGIN_ID, ChanPlugin};
 
 #[test]
@@ -115,7 +115,7 @@ fn test_multi_plugin_egui_shell_notes_cross_link_to_chan_dockable_pin_detach_and
         .router_mut()
         .encode_route::<NotesPlugin>(
             NOTES_PLUGIN_ID,
-            &bough_plugin_notes::NotesRoute {
+            &scry_plugin_notes::NotesRoute {
                 slug: "roadmap".to_string(),
             },
         );
@@ -129,7 +129,7 @@ fn test_multi_plugin_egui_shell_notes_cross_link_to_chan_dockable_pin_detach_and
     );
     shell.run_headless_frame(&ctx, egui::RawInput::default());
 
-    // Also render standalone `SettingsWindow` (`Ctrl+,` / `OpenSettings`) & `bough://settings`!
+    // Also render standalone `SettingsWindow` (`Ctrl+,` / `OpenSettings`) & `scry://settings`!
     shell.open_settings(Some("notes:general"));
     assert!(shell.settings().is_window_open());
     shell.run_headless_frame(&ctx, egui::RawInput::default());
@@ -139,7 +139,7 @@ fn test_multi_plugin_egui_shell_notes_cross_link_to_chan_dockable_pin_detach_and
 
 #[test]
 fn test_middle_click_autoscroll_on_notes_and_folder_overview_cancels_on_any_key_press() {
-    use bough_plugin_notes::NotesEguiView;
+    use scry_plugin_notes::NotesEguiView;
 
     let sandbox = TestSandbox::new("egui_autoscroll_notes_folder_any_key");
     let profile = ShellProfile::sandboxed("bough-egui-autoscroll", "Bough", false, &sandbox);
@@ -284,7 +284,7 @@ fn test_middle_click_autoscroll_on_notes_and_folder_overview_cancels_on_any_key_
     for _ in 0..25 {
         let fx = shell.workspace_mut().modify_tab(
             wid,
-            bough_core::TabModifyOp::AddBlankTab {
+            scry_core::TabModifyOp::AddBlankTab {
                 parent_id: Some(cont_tid),
                 force_private: false,
                 select: false,

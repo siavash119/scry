@@ -1,0 +1,39 @@
+[package]
+name = "scry-egui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Idiomatic egui/eframe BrowserShell and ViewRouter frontend for Scry"
+
+[features]
+default = ["wgpu"]
+wgpu = ["eframe/wgpu", "dep:egui-wgpu", "dep:wgpu", "dep:pollster"]
+glow = ["eframe/glow"]
+
+[dependencies]
+arboard.workspace = true
+scry-core.workspace = true
+scry-runtime.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui-wgpu = { workspace = true, optional = true }
+egui_extras.workspace = true
+egui_system_font_provider.workspace = true
+egui_virtual_list.workspace = true
+fontique.workspace = true
+harfrust.workspace = true
+image.workspace = true
+pollster = { workspace = true, optional = true }
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+skrifa.workspace = true
+system-fonts.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+wgpu = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle.workspace = true
+x11rb.workspace = true

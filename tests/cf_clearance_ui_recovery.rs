@@ -258,9 +258,9 @@ fn cf_archive_provider(rig: &CfLoopbackUiRig) -> ExternalArchiveProvider {
 #[test]
 fn test_egui_cf_clearance_banner_paste_clipboard_browser_import_cross_quote_and_settings_shortcuts()
 {
-    use bough_core::{ShellTabKind, TabTree, TestSandbox};
-    use bough_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
-    use bough_runtime::{PluginCore, SettingsControlSpec, seed_sandbox_gecko_profile};
+    use scry_core::{ShellTabKind, TabTree, TestSandbox};
+    use scry_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
+    use scry_runtime::{PluginCore, SettingsControlSpec, seed_sandbox_gecko_profile};
     use rschan::core::PostStreamMessage;
     use rschan::model::api::post::QuoteTarget;
     use rschan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
@@ -382,7 +382,7 @@ fn test_egui_cf_clearance_banner_paste_clipboard_browser_import_cross_quote_and_
         let auth_spec = chan.settings_section_spec("auth");
         let arch_spec = chan.settings_section_spec("external_archives");
 
-        let has_badge_substr = |spec: &bough_runtime::SettingsSectionSpec<Message>, s: &str| {
+        let has_badge_substr = |spec: &scry_runtime::SettingsSectionSpec<Message>, s: &str| {
             spec.cards.iter().any(|card| {
                 card.controls.iter().any(|ctrl| match ctrl {
                     SettingsControlSpec::StatusBadges { badges } => {
@@ -608,8 +608,8 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
     use iced::advanced::widget::{Operation, Tree};
     use iced::advanced::{Layout, Shell, Widget};
     use iced::{Point, Rectangle, Size};
-    use rschan::bough_iced::scroll_ops::find_bounds;
-    use rschan::bough_runtime::seed_sandbox_gecko_profile;
+    use rschan::scry_iced::scroll_ops::find_bounds;
+    use rschan::scry_runtime::seed_sandbox_gecko_profile;
     use rschan::gui::components::{
         cf_challenge_banner_id, cf_challenge_import_browser_btn_id,
         cf_challenge_open_browser_btn_id, cf_challenge_paste_btn_id, cf_challenge_retry_btn_id,
@@ -717,13 +717,13 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
             placement.card_screen_bounds.y + placement.card_screen_bounds.height * 0.5,
         );
         let cursor = iced::mouse::Cursor::Available(center);
-        let msgs: Vec<rschan::bough_iced::ShellMessage> = {
+        let msgs: Vec<rschan::scry_iced::ShellMessage> = {
             let mut tree = Tree::empty();
             let mut root = app.view_window(wid);
             tree.diff(&mut root);
             root.layout(&mut tree, &renderer, &limits);
             let sz = tree.size;
-            let mut bus: Bus<rschan::bough_iced::ShellMessage> = Bus::new();
+            let mut bus: Bus<rschan::scry_iced::ShellMessage> = Bus::new();
             let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
             root.update(
                 &mut tree,

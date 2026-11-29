@@ -3,8 +3,8 @@
 mod common;
 use common::{chan_tab_kind_to_shell, create_test_app, create_test_app_with_shell_tree};
 
-use rschan::bough_core::{ShellCommand, TabTree};
-use rschan::bough_iced::{
+use rschan::scry_core::{ShellCommand, TabTree};
+use rschan::scry_iced::{
     BrowserShell, DropPosition, DropTarget, PluginRoute, RouterHeaderAction, ShellMessage,
     ShellProfile, SidebarMessage, ViewRouter, is_tab_title_cut_off, key_press_input_from_iced,
     truncate_tab_title,
@@ -137,7 +137,7 @@ fn test_iced_app_session_saving_and_restoring() {
 
     // 2. Reload WorkspaceSession from that file into a new app instance
     let raw = std::fs::read_to_string(&temp_session).expect("Should read saved session");
-    let loaded_session: rschan::bough_core::WorkspaceSession<PluginRoute> =
+    let loaded_session: rschan::scry_core::WorkspaceSession<PluginRoute> =
         serde_json::from_str(&raw).expect("Should deserialize WorkspaceSession");
     let restored_tree = TabTree::<PluginRoute>::from_window_snapshot(
         loaded_session.windows.into_iter().next().expect("window snapshot"),
@@ -157,7 +157,7 @@ fn test_open_application_with_empty_tab_tree_does_not_add_tabs() {
     let empty_tree = TabTree::<PluginRoute>::new();
     assert_eq!(empty_tree.nodes.len(), 0);
     let empty_snap = empty_tree.to_window_snapshot(1280, 840, true);
-    let session = rschan::bough_core::WorkspaceSession {
+    let session = rschan::scry_core::WorkspaceSession {
         windows: vec![empty_snap],
         focused_window_index: Some(0),
         closed_tabs: Vec::new(),
@@ -167,7 +167,7 @@ fn test_open_application_with_empty_tab_tree_does_not_add_tabs() {
 
     // 2. Load session from file - must preserve empty state without adding defaults
     let raw = std::fs::read_to_string(&temp_session).unwrap();
-    let loaded_session: rschan::bough_core::WorkspaceSession<PluginRoute> =
+    let loaded_session: rschan::scry_core::WorkspaceSession<PluginRoute> =
         serde_json::from_str(&raw).expect("Empty session file must load successfully");
     let loaded_tree = TabTree::<PluginRoute>::from_window_snapshot(
         loaded_session.windows.into_iter().next().unwrap(),
@@ -1363,7 +1363,7 @@ fn test_dynamic_window_title_and_sidebar_archive_settings_controls() {
     assert_eq!(app.title(), "rschan - /v/ - Video Games");
 
     // 3. Rename tab
-    let _ = app.modify_focused_tab(rschan::bough_core::TabModifyOp::Rename {
+    let _ = app.modify_focused_tab(rschan::scry_core::TabModifyOp::Rename {
         tab_id: t2,
         title: "Custom Tab Name".to_string(),
     });
@@ -1412,7 +1412,7 @@ fn test_open_child_thread_replaces_newlines_with_space() {
     assert_eq!(app.title(), "rschan - /g/ - Multi Line Thread Subject");
 
     // 2. TabTree rename_tab with multiline title
-    let _ = app.modify_focused_tab(rschan::bough_core::TabModifyOp::Rename {
+    let _ = app.modify_focused_tab(rschan::scry_core::TabModifyOp::Rename {
         tab_id: active_id,
         title: "Renamed\nTab\r\nTitle".to_string(),
     });
@@ -1929,7 +1929,7 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
     let priv_win2_id = app.focused_window_id().unwrap();
     assert_ne!(priv_win1_id, priv_win2_id);
     let w2_tab = app.active_tab_id().unwrap();
-    let _ = app.modify_focused_tab(rschan::bough_core::TabModifyOp::UpdateRouteInPlace {
+    let _ = app.modify_focused_tab(rschan::scry_core::TabModifyOp::UpdateRouteInPlace {
         tab_id: w2_tab,
         title: Some("/a/ - Anime".to_string()),
         kind: chan_tab_kind_to_shell(TabKind::board("a", "4chan")),
@@ -2176,7 +2176,7 @@ fn test_url_visited_thread_uses_same_auto_default_title_as_catalog_and_board_ind
     );
 
     // Case 3: Manual user rename must NOT be overwritten by subsequent auto-updates
-    let _ = app.shell.modify_focused_tab(rschan::bough_core::TabModifyOp::Rename {
+    let _ = app.shell.modify_focused_tab(rschan::scry_core::TabModifyOp::Rename {
         tab_id: url_tab_body,
         title: "Pinned ThinkPad Notes".to_string(),
     });
@@ -2263,7 +2263,7 @@ fn test_url_visited_thread_uses_same_auto_default_title_as_catalog_and_board_ind
 
 #[test]
 fn test_close_child_tabs_and_close_404_threads_commands_keybinds_and_context_menu() {
-    use rschan::bough_core::{
+    use rschan::scry_core::{
         CompiledKeybinds, DomainKeyCode, KeyPressInput, TabBadge, default_shell_keybinds,
     };
 
@@ -2332,7 +2332,7 @@ fn test_close_child_tabs_and_close_404_threads_commands_keybinds_and_context_men
         ..Default::default()
     };
     for tid in [dead_parent, dead_sibling, unrelated_dead_root] {
-        let _ = app.shell.modify_focused_tab(rschan::bough_core::TabModifyOp::SetBadge {
+        let _ = app.shell.modify_focused_tab(rschan::scry_core::TabModifyOp::SetBadge {
             tab_id: tid,
             badge: dead_badge.clone(),
         });
@@ -2367,7 +2367,7 @@ fn test_close_child_tabs_and_close_404_threads_commands_keybinds_and_context_men
 
     // Select `board_tab` and trigger `CloseChildTabs` (`X` / `Shift+x`) -> closes `live_grandchild`, keeps `board_tab`!
     let _ = app.select_tab(board_tab);
-    let _ = app.shell.update(rschan::bough_iced::ShellMessage::KeyPressed {
+    let _ = app.shell.update(rschan::scry_iced::ShellMessage::KeyPressed {
         window_id: None,
         input: KeyPressInput::char("X", DomainKeyCode::KeyX).with_shift(),
         is_input_focused: false,
@@ -2398,7 +2398,7 @@ fn test_sidebar_header_new_tab_container_and_tab_style_toggle() {
     assert!(!blank_node.is_private);
     assert!(matches!(
         blank_node.kind,
-        rschan::bough_core::ShellTabKind::Blank
+        rschan::scry_core::ShellTabKind::Blank
     ));
 
     // 2. Click `📁` (NewContainer(None)) in sidebar header -> opens as sibling Container and starts inline rename
@@ -2416,7 +2416,7 @@ fn test_sidebar_header_new_tab_container_and_tab_style_toggle() {
     );
     assert!(matches!(
         container_node.kind,
-        rschan::bough_core::ShellTabKind::Container
+        rschan::scry_core::ShellTabKind::Container
     ));
     assert_eq!(
         app.focused_chrome().unwrap().renaming_tab,
@@ -2461,15 +2461,15 @@ fn test_sidebar_header_new_tab_container_and_tab_style_toggle() {
     // 5. Toggle SidebarTabStyle between Minimal (default) and Filled and verify view renders both
     assert_eq!(
         app.shell.settings().sidebar_tab_style,
-        rschan::bough_core::SidebarTabStyle::Minimal
+        rschan::scry_core::SidebarTabStyle::Minimal
     );
     let _ = app.view();
     app.shell
         .settings_mut()
-        .set_sidebar_tab_style(rschan::bough_core::SidebarTabStyle::Filled);
+        .set_sidebar_tab_style(rschan::scry_core::SidebarTabStyle::Filled);
     assert_eq!(
         app.shell.settings().sidebar_tab_style,
-        rschan::bough_core::SidebarTabStyle::Filled
+        rschan::scry_core::SidebarTabStyle::Filled
     );
     let _ = app.view();
 }
