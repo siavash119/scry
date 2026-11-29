@@ -62,6 +62,7 @@ pub enum TransportOutcome {
         domain: String,
         url: String,
         status: u16,
+        reason: Option<String>,
     },
     Unavailable,
 }
@@ -358,6 +359,77 @@ impl ChanClient {
         }
     }
 
+    pub(crate) fn is_poisoned_bundled_fixture_json(raw: &str) -> bool {
+        raw.contains("\"semantic_url\": \"official-rust-desktop-client-development\"")
+            || raw.contains("Welcome to the official thread for <strong>scry-chan</strong>")
+            || (raw.contains("\"no\": 100000000")
+                && raw.contains("Official Rust Desktop Client Development"))
+    }
+
+    pub(crate) fn is_poisoned_bundled_fixture_thread(thread: &Thread) -> bool {
+        let Some(op) = thread.op() else {
+            return false;
+        };
+        if op.no == 100_000_000
+            && op.sub.as_deref() == Some("Official Rust Desktop Client Development")
+        {
+            return true;
+        }
+        op.com.as_deref().is_some_and(|c| {
+            c.contains("Welcome to the official thread for <strong>scry-chan</strong>")
+                || (c.starts_with("Discussion thread #")
+                    && thread
+                        .posts
+                        .get(1)
+                        .and_then(|r| r.com.as_deref())
+                        .is_some_and(|rc| rc.contains("First reply in the thread!")))
+        })
+    }
+
+    fn challenge_message_for_status(status: u16, reason: Option<String>) -> String {
+        reason.unwrap_or_else(|| format!("HTTP {status} Cloudflare challenge"))
+    }
+
+    fn browser_open_url_for_challenge(&self, raw_url: &str) -> String {
+        if self.site.dialect != ChanDialect::LynxChan {
+            return raw_url.to_string();
+        }
+        let base = self.site.api_base.trim_end_matches('/');
+        let Some(rest) = raw_url.strip_prefix(base) else {
+            return raw_url.to_string();
+        };
+        if rest == "/webring.json" || rest == "/index.json" || rest.starts_with("/boards.js") {
+            return format!("{base}/");
+        }
+        if let Some(board) = rest
+            .strip_prefix('/')
+            .and_then(|s| s.strip_suffix("/catalog.json"))
+            && !board.is_empty()
+        {
+            return format!("{base}/{board}/catalog.html");
+        }
+        if let Some(mid) = rest.strip_prefix('/').and_then(|s| s.strip_suffix(".json")) {
+            if let Some((board, tno)) = mid.split_once("/res/")
+                && !board.is_empty()
+                && !tno.is_empty()
+            {
+                return format!("{base}/{board}/res/{tno}.html");
+            }
+            if let Some((board, page_str)) = mid.rsplit_once('/')
+                && !board.is_empty()
+                && !page_str.is_empty()
+                && page_str.chars().all(|c| c.is_ascii_digit())
+            {
+                return if page_str == "1" {
+                    format!("{base}/{board}/")
+                } else {
+                    format!("{base}/{board}/{page_str}.html")
+                };
+            }
+        }
+        raw_url.to_string()
+    }
+
     fn is_powblock_challenge_response(headers: &reqwest::header::HeaderMap, body: &str) -> bool {
         if headers
             .get("x-powblock-status")
@@ -370,7 +442,11 @@ impl ChanClient {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html"));
-        is_html && (body.contains("<title>POWBlock Check") || body.contains("/.NULL/POW"))
+        is_html
+            && (body.contains("<title>POWBlock Check")
+                || body.contains("/.NULL/POW")
+                || body.contains("<title>Terms of Service")
+                || body.contains("/.static/pages/disclaimer.html"))
     }
 
     fn is_cloudflare_challenge_response(
@@ -386,6 +462,9 @@ impl ChanClient {
         {
             return false;
         }
+        if body.to_ascii_lowercase().contains("powblock") {
+            return true;
+        }
         if headers
             .get("cf-mitigated")
             .and_then(|v| v.to_str().ok())
@@ -399,6 +478,89 @@ impl ChanClient {
             || body.contains("cf-browser-verification")
             || body.contains("Attention Required! | Cloudflare")
             || body.contains("challenge-platform")
+    }
+
+    fn detect_site_html_or_pow_gate(
+        &self,
+        url: &str,
+        headers: &reqwest::header::HeaderMap,
+        body: &str,
+    ) -> Option<&'static str> {
+        if headers
+            .get("x-powblock-status")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("required"))
+        {
+            return Some("HTTP 200 anti-bot POWBlock check required");
+        }
+        let is_html = headers
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html"));
+        if is_html && (body.contains("<title>POWBlock Check") || body.contains("/.NULL/POW")) {
+            return Some("HTTP 200 anti-bot POWBlock check required");
+        }
+        if is_html
+            && (body.contains("<title>Terms of Service")
+                || body.contains("/.static/pages/disclaimer.html"))
+        {
+            return Some(
+                "Terms of Service gate — open in browser, accept Terms of Service, then import cookies",
+            );
+        }
+        if self.site.dialect == ChanDialect::LynxChan
+            && is_html
+            && (url.ends_with(".json") || url.contains("json=1"))
+            && !body.trim_start().starts_with(['{', '['])
+        {
+            return Some(
+                "HTML site gate returned instead of JSON — open in browser, complete verification, then import cookies",
+            );
+        }
+        None
+    }
+
+    fn detect_challenge_response(
+        &self,
+        url: &str,
+        status: reqwest::StatusCode,
+        headers: &reqwest::header::HeaderMap,
+        body: &str,
+    ) -> Option<String> {
+        if let Some(reason) = self.detect_site_html_or_pow_gate(url, headers, body) {
+            return Some(reason.to_string());
+        }
+        if status != reqwest::StatusCode::FORBIDDEN
+            && status != reqwest::StatusCode::SERVICE_UNAVAILABLE
+        {
+            return None;
+        }
+        if body.to_ascii_lowercase().contains("powblock") {
+            return Some(format!(
+                "HTTP {} anti-bot POWBlock challenge",
+                status.as_u16()
+            ));
+        }
+        if headers
+            .get("cf-mitigated")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().contains("challenge"))
+            || body.contains("Just a moment...")
+            || body.contains("__cf_chl_opt")
+            || body.contains("_cf_chl_opt")
+            || body.contains("cf-browser-verification")
+            || body.contains("Attention Required! | Cloudflare")
+            || body.contains("challenge-platform")
+        {
+            return Some(format!("HTTP {} Cloudflare challenge", status.as_u16()));
+        }
+        if status == reqwest::StatusCode::FORBIDDEN && self.site.dialect == ChanDialect::LynxChan {
+            return Some(
+                "HTTP 403 site gate — open in browser, complete verification, then import cookies"
+                    .to_string(),
+            );
+        }
+        None
     }
 
     fn resolve_ims_validator(
@@ -1237,13 +1399,16 @@ impl ChanClient {
                                 .map(str::to_string);
                             let body = resp.text().await.unwrap_or_default();
                             self.ingest_response_cookies_from_headers(url, &headers, false);
-                            if Self::is_cloudflare_challenge_response(status, &headers, &body) {
+                            if let Some(reason) =
+                                self.detect_challenge_response(url, status, &headers, &body)
+                            {
                                 let domain = self.cookie_domain_for_url(url);
                                 self.cookie_store.mark_cf_challenged(&domain);
                                 return TransportOutcome::CloudflareChallenge {
                                     domain,
-                                    url: url.to_string(),
+                                    url: self.browser_open_url_for_challenge(url),
                                     status: status.as_u16(),
+                                    reason: Some(reason),
                                 };
                             }
                             if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
@@ -1289,14 +1454,17 @@ impl ChanClient {
                             let Ok(text) = resp.text().await else {
                                 return TransportOutcome::Unavailable;
                             };
-                            if Self::is_powblock_challenge_response(&headers, &text) {
+                            if let Some(reason) =
+                                self.detect_site_html_or_pow_gate(url, &headers, &text)
+                            {
                                 self.ingest_response_cookies_from_headers(url, &headers, false);
                                 let domain = self.cookie_domain_for_url(url);
                                 self.cookie_store.mark_cf_challenged(&domain);
                                 return TransportOutcome::CloudflareChallenge {
                                     domain,
-                                    url: url.to_string(),
+                                    url: self.browser_open_url_for_challenge(url),
                                     status: status.as_u16(),
+                                    reason: Some(reason.to_string()),
                                 };
                             }
                             self.ingest_response_cookies_from_headers(url, &headers, true);
@@ -1337,26 +1505,34 @@ impl ChanClient {
     where
         F: Fn(&str) -> Result<T, ApiError>,
     {
+        let is_fixture = self.is_fixture();
+        let has_poisoned_cache = !is_fixture
+            && self.site.dialect == ChanDialect::LynxChan
+            && store
+                .and_then(|s| s.load_cached_file(cache_scope, cache_filename))
+                .is_some_and(|c| Self::is_poisoned_bundled_fixture_json(&c));
         let fallback_path = store.map(|s| s.cached_file_path(cache_scope, cache_filename));
-        let ims = if store.is_some() {
+        let ims = if store.is_some() && !has_poisoned_cache {
             self.resolve_ims_validator(url, store, fallback_path.as_deref())
         } else {
             None
         };
         let outcome = self.send_conditional_get(url, ims).await;
         let saw_not_found = matches!(outcome, TransportOutcome::NotFound);
+        let mut last_parse_err: Option<ApiError> = None;
 
         match outcome {
             TransportOutcome::NotModified => {
-                if let Some(s) = store
+                if !has_poisoned_cache
+                    && let Some(s) = store
                     && let Some(cached) = s.load_cached_file(cache_scope, cache_filename)
                     && let Ok(parsed) = parser(&cached)
                 {
                     return Ok(parsed);
                 }
             }
-            TransportOutcome::Ok(text) => {
-                if let Ok(parsed) = parser(&text) {
+            TransportOutcome::Ok(text) => match parser(&text) {
+                Ok(parsed) => {
                     self.flush_validator_to_store(url, store);
                     if let Some(s) = store {
                         s.save_cached_file(cache_scope, cache_filename, &text);
@@ -1368,7 +1544,10 @@ impl ChanClient {
                     }
                     return Ok(parsed);
                 }
-            }
+                Err(e) => {
+                    last_parse_err = Some(e);
+                }
+            },
             TransportOutcome::RateLimited(msg) => {
                 return Err(ApiError::InvalidFormat(msg));
             }
@@ -1376,25 +1555,31 @@ impl ChanClient {
                 domain,
                 url,
                 status,
+                reason,
             } => {
                 return Err(ApiError::CloudflareChallenge {
                     domain,
                     url,
-                    message: format!("HTTP {status} Cloudflare challenge"),
+                    message: Self::challenge_message_for_status(status, reason),
                 });
             }
             TransportOutcome::NotFound | TransportOutcome::Unavailable => {}
         }
 
-        if let Some(s) = store
+        if !has_poisoned_cache
+            && let Some(s) = store
             && let Some(cached) = s.load_cached_file(cache_scope, cache_filename)
             && let Ok(parsed) = parser(&cached)
         {
             return Ok(parsed);
         }
 
-        if saw_not_found && !self.is_fixture() && self.site.dialect == ChanDialect::LynxChan {
-            return Err(ApiError::NotFound(format!("404 Not Found: {url}")));
+        if !is_fixture {
+            if saw_not_found {
+                return Err(ApiError::NotFound(format!("404 Not Found: {url}")));
+            }
+            return Err(last_parse_err
+                .unwrap_or_else(|| ApiError::InvalidFormat(format!("Failed to fetch {url}"))));
         }
 
         let parsed = parser(fixture_json)?;
@@ -1437,11 +1622,12 @@ impl ChanClient {
                         domain,
                         url,
                         status,
+                        reason,
                     } => {
                         return Err(ApiError::CloudflareChallenge {
                             domain,
                             url,
-                            message: format!("HTTP {status} Cloudflare challenge"),
+                            message: Self::challenge_message_for_status(status, reason),
                         });
                     }
                     TransportOutcome::RateLimited(msg) => {
@@ -1494,11 +1680,12 @@ impl ChanClient {
                             domain,
                             url,
                             status,
+                            reason,
                         } => {
                             return Err(ApiError::CloudflareChallenge {
                                 domain,
                                 url,
-                                message: format!("HTTP {status} Cloudflare challenge"),
+                                message: Self::challenge_message_for_status(status, reason),
                             });
                         }
                         TransportOutcome::RateLimited(msg) => {
@@ -1692,10 +1879,11 @@ impl ChanClient {
                     domain,
                     url,
                     status,
+                    reason,
                 } => Err(ApiError::CloudflareChallenge {
                     domain,
                     url,
-                    message: format!("HTTP {status} Cloudflare challenge"),
+                    message: Self::challenge_message_for_status(status, reason),
                 }),
                 TransportOutcome::RateLimited(msg) => Err(ApiError::InvalidFormat(msg)),
                 _ => Err(ApiError::NotFound(format!(
@@ -1737,12 +1925,13 @@ impl ChanClient {
                     domain,
                     url,
                     status,
+                    reason,
                 } => {
                     if first_cf_challenge.is_none() {
                         first_cf_challenge = Some(ApiError::CloudflareChallenge {
                             domain,
                             url,
-                            message: format!("HTTP {status} Cloudflare challenge"),
+                            message: Self::challenge_message_for_status(status, reason),
                         });
                     }
                 }
@@ -1812,12 +2001,13 @@ impl ChanClient {
                     domain,
                     url,
                     status,
+                    reason,
                 } => {
                     if first_cf_challenge.is_none() {
                         first_cf_challenge = Some(ApiError::CloudflareChallenge {
                             domain,
                             url,
-                            message: format!("HTTP {status} Cloudflare challenge"),
+                            message: Self::challenge_message_for_status(status, reason),
                         });
                     }
                 }
@@ -1929,10 +2119,18 @@ impl ChanClient {
         goal: ThreadFetchGoal,
         inflight: Option<&InflightThreadHandle>,
     ) -> Result<Thread, ApiError> {
-        let disk_existing = store.and_then(|s| s.load_thread(clean_board, thread_no));
+        let is_fixture = matches!(self.transport, HttpTransport::Fixture);
+        let raw_disk_existing = store.and_then(|s| s.load_thread(clean_board, thread_no));
+        let had_poisoned_disk_thread = !is_fixture
+            && self.site.dialect == ChanDialect::LynxChan
+            && raw_disk_existing
+                .as_ref()
+                .is_some_and(Self::is_poisoned_bundled_fixture_thread);
+        let disk_existing = raw_disk_existing.filter(|_| !had_poisoned_disk_thread);
         let has_disk_json = disk_existing.is_some();
         let has_disk_archive = has_disk_json
-            || store.is_some_and(|s| s.find_thread_dir(clean_board, thread_no).is_some());
+            || (!had_poisoned_disk_thread
+                && store.is_some_and(|s| s.find_thread_dir(clean_board, thread_no).is_some()));
         let save_store = store.filter(|_| self.auto_archive() || has_disk_archive);
 
         if let ThreadFetchGoal::CrossQuote {
@@ -1977,7 +2175,6 @@ impl ChanClient {
             return Ok(existing.clone());
         }
 
-        let is_fixture = matches!(self.transport, HttpTransport::Fixture);
         let skip_ims_and_poll_guard = !is_fixture
             && matches!(
                 goal,
@@ -1990,7 +2187,10 @@ impl ChanClient {
                 .await;
         }
         let url = self.site.thread_url(clean_board, thread_no);
-        let ims = if skip_ims_and_poll_guard || (store.is_none() && existing_opt.is_none()) {
+        let ims = if had_poisoned_disk_thread
+            || skip_ims_and_poll_guard
+            || (store.is_none() && existing_opt.is_none())
+        {
             None
         } else {
             let fallback_thread_json = store
@@ -1998,6 +2198,7 @@ impl ChanClient {
                 .map(|d| d.join("thread.json"));
             self.resolve_ims_validator(&url, store, fallback_thread_json.as_deref())
         };
+        let mut last_parse_err: Option<ApiError> = None;
 
         match self
             .send_conditional_get_internal(
@@ -2013,6 +2214,7 @@ impl ChanClient {
                 self.rate_limiter.record_thread_poll(clean_board, thread_no);
                 let mut loaded = store
                     .and_then(|s| s.load_thread(clean_board, thread_no))
+                    .filter(|_| !had_poisoned_disk_thread)
                     .or_else(|| existing_opt.clone());
                 if let Some(ref mut thread) = loaded {
                     if let ThreadFetchGoal::CrossQuote {
@@ -2103,7 +2305,9 @@ impl ChanClient {
                     Err(e) if matches!(goal, ThreadFetchGoal::CrossQuote { .. }) => {
                         return Err(e);
                     }
-                    Err(_) => {}
+                    Err(e) => {
+                        last_parse_err = Some(e);
+                    }
                 }
             }
             TransportOutcome::NotFound => {
@@ -2168,7 +2372,8 @@ impl ChanClient {
                     }
                 }
 
-                if matches!(goal, ThreadFetchGoal::Standard)
+                if is_fixture
+                    && matches!(goal, ThreadFetchGoal::Standard)
                     && let Some(thread) =
                         self.load_bundled_thread_fixture(store, clean_board, thread_no)
                 {
@@ -2183,11 +2388,12 @@ impl ChanClient {
                 domain,
                 url,
                 status,
+                reason,
             } => {
                 return Err(ApiError::CloudflareChallenge {
                     domain,
                     url,
-                    message: format!("HTTP {status} Cloudflare challenge"),
+                    message: Self::challenge_message_for_status(status, reason),
                 });
             }
             TransportOutcome::RateLimited(msg) => {
@@ -2204,12 +2410,22 @@ impl ChanClient {
             }
         }
 
-        if let Some(s) = store
+        if !had_poisoned_disk_thread
+            && let Some(s) = store
             && let Some(thread) = s.load_thread(clean_board, thread_no)
         {
             s.promote_board_thumbnails_for_thread(clean_board, &thread);
             self.download_thread_thumbnails(Some(s), clean_board, &thread);
             return Ok(thread);
+        }
+
+        if !is_fixture {
+            return Err(last_parse_err.unwrap_or_else(|| {
+                ApiError::InvalidFormat(format!(
+                    "Failed to fetch thread /{clean_board}/{thread_no} from {}",
+                    self.site.id
+                ))
+            }));
         }
 
         if let Some(thread) = self.load_bundled_thread_fixture(store, clean_board, thread_no) {

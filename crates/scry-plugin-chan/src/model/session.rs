@@ -695,6 +695,7 @@ pub struct TabSession {
     screenshot_status_set_at: Option<std::time::Instant>,
     latest_screenshot_seq: u64,
     cf_challenge: Option<CloudflareChallengeBanner>,
+    load_error: Option<String>,
     show_archive_subposts: bool,
     cross_quote_states: HashMap<u64, CrossQuoteState>,
     cross_threads: HashMap<(String, u64), std::sync::Arc<Thread>>,
@@ -738,6 +739,7 @@ impl Default for TabSession {
             screenshot_status_set_at: None,
             latest_screenshot_seq: 0,
             cf_challenge: None,
+            load_error: None,
             show_archive_subposts: true,
             cross_quote_states: HashMap::new(),
             cross_threads: HashMap::new(),
@@ -906,6 +908,10 @@ impl TabSession {
 
     pub fn cf_challenge(&self) -> Option<&CloudflareChallengeBanner> {
         self.cf_challenge.as_ref()
+    }
+
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
     }
 
     pub fn show_archive_subposts(&self) -> bool {
@@ -1307,6 +1313,32 @@ impl TabSession {
         self.cf_challenge = banner;
         if changed {
             self.invalidate_all_layouts();
+        }
+    }
+
+    pub fn set_load_error(&mut self, err: Option<String>) {
+        if self.load_error != err {
+            self.load_error = err;
+            self.invalidate_all_layouts();
+        }
+    }
+
+    pub fn ingest_route_load_error(&mut self, error: &crate::model::api::ChanTaskError) {
+        if let crate::model::api::ChanTaskError::CloudflareChallenge {
+            domain,
+            url,
+            message,
+        } = error
+        {
+            self.load_error = None;
+            self.set_cf_challenge(Some(CloudflareChallengeBanner {
+                domain: domain.clone(),
+                url: url.clone(),
+                message: message.clone(),
+            }));
+        } else {
+            self.cf_challenge = None;
+            self.set_load_error(Some(error.to_string()));
         }
     }
 
@@ -2170,6 +2202,7 @@ impl TabSession {
     pub fn set_thread_data(&mut self, thread: Option<Thread>) {
         if thread.is_some() {
             self.cf_challenge = None;
+            self.load_error = None;
         }
         self.thread_session_mut().thread = thread;
         self.bump_route_epoch();
@@ -2251,6 +2284,10 @@ impl TabSession {
     }
 
     pub fn set_board_data(&mut self, page: Option<IndexPage>) {
+        if page.is_some() {
+            self.cf_challenge = None;
+            self.load_error = None;
+        }
         self.board_session_mut().page = page;
         self.bump_route_epoch();
     }
@@ -2277,6 +2314,10 @@ impl TabSession {
     }
 
     pub fn set_catalog_data(&mut self, threads: Option<Vec<CatalogThread>>) {
+        if threads.is_some() {
+            self.cf_challenge = None;
+            self.load_error = None;
+        }
         self.catalog_session_mut().threads = threads;
         self.bump_route_epoch();
     }

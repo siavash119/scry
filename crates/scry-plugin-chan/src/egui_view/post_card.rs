@@ -807,6 +807,7 @@ fn render_projected_nested_replies(
                                     ui,
                                     domain,
                                     url,
+                                    None,
                                     has_unverified_ua,
                                     Some(quoted_no),
                                     env.font_scale,

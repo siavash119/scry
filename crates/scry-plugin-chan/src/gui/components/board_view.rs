@@ -91,6 +91,55 @@ impl BoardView {
         let available_stream_w = (ctx.viewport_width - 24.0).max(240.0);
         let is_multiboard = crate::model::api::BoardSpec::is_multiboard_code(board_code);
 
+        if let Some(cf) = ctx.tab_state.cf_challenge() {
+            let banner = crate::gui::components::post_stream_view::render_cf_challenge_banner_iced(
+                &cf.domain,
+                &cf.url,
+                Some(cf.message.as_str()),
+                ctx.repo
+                    .cookie_store()
+                    .has_unverified_clearance_ua_in_context(&cf.domain, ctx.is_private),
+                None,
+                ctx.font_scale,
+                palette,
+            );
+            thread_list = thread_list.push(
+                container(banner)
+                    .padding(if index_page.is_some() { 4 } else { 20 })
+                    .center_x(Length::Fill)
+                    .boxed(),
+            );
+        } else if let Some(err) = ctx.tab_state.load_error() {
+            let retry_btn = toolbar_button("↻ Retry", palette, board_event(BoardMessage::Refresh));
+            let err_card = container(
+                column![
+                    text("⚠ Unable to load board index")
+                        .size(14)
+                        .color(p.danger),
+                    text(err.to_string()).size(12).color(p.text_secondary),
+                    retry_btn,
+                ]
+                .spacing(8),
+            )
+            .padding([14, 16])
+            .width(Length::Fill)
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_card.into()),
+                border: iced::Border {
+                    color: p.danger,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            });
+            thread_list = thread_list.push(
+                container(err_card)
+                    .padding(if index_page.is_some() { 4 } else { 20 })
+                    .center_x(Length::Fill)
+                    .boxed(),
+            );
+        }
+
         if let Some(index) = index_page {
             for (idx, thread) in index.threads.iter().enumerate() {
                 if !crate::gui::app::state::is_thread_visible(
@@ -365,7 +414,7 @@ impl BoardView {
                     thread_list = thread_list.push(op_card.view());
                 }
             }
-        } else {
+        } else if ctx.tab_state.cf_challenge().is_none() && ctx.tab_state.load_error().is_none() {
             thread_list = thread_list.push(
                 container(text("Loading board index...").size(14).color(p.text_muted))
                     .padding(24)

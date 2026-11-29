@@ -1468,7 +1468,13 @@ impl ScopedChanRepo {
             let b_for_disk = clean_b.clone();
             let disk_hit = tokio::task::spawn_blocking(move || {
                 archive_cloned.invalidate_negative_caches();
-                let cached = archive_cloned.load_thread(&b_for_disk, thread_no)?;
+                let cached = archive_cloned
+                    .load_thread(&b_for_disk, thread_no)
+                    .filter(|t| {
+                        !(!client_cloned.is_fixture()
+                            && client_cloned.site.dialect == ChanDialect::LynxChan
+                            && ChanClient::is_poisoned_bundled_fixture_thread(t))
+                    })?;
                 if !cached.external_archive_synced {
                     client_cloned.download_thread_media(
                         Some(&archive_cloned),
@@ -1531,7 +1537,13 @@ impl ScopedChanRepo {
             let b_for_disk = clean_b.clone();
             let disk_hit = tokio::task::spawn_blocking(move || {
                 archive_cloned.invalidate_negative_caches();
-                let cached = archive_cloned.load_thread(&b_for_disk, thread_no)?;
+                let cached = archive_cloned
+                    .load_thread(&b_for_disk, thread_no)
+                    .filter(|t| {
+                        !(!client_cloned.is_fixture()
+                            && client_cloned.site.dialect == ChanDialect::LynxChan
+                            && ChanClient::is_poisoned_bundled_fixture_thread(t))
+                    })?;
                 if !cached.external_archive_synced {
                     client_cloned.download_thread_media(
                         Some(&archive_cloned),
@@ -1741,7 +1753,12 @@ impl ScopedChanRepo {
             let disk_hit = tokio::task::spawn_blocking(move || {
                 archive_cloned.invalidate_negative_caches();
                 let cached_text = archive_cloned
-                    .load_cached_file(&b_for_disk, &format!("index_page_{page}.json"))?;
+                    .load_cached_file(&b_for_disk, &format!("index_page_{page}.json"))
+                    .filter(|c| {
+                        !(!client_cloned.is_fixture()
+                            && client_cloned.site.dialect == ChanDialect::LynxChan
+                            && ChanClient::is_poisoned_bundled_fixture_json(c))
+                    })?;
                 let index =
                     parse_site_index_page(&cached_text, &client_cloned.site, &b_for_disk).ok()?;
                 client_cloned.download_index_thumbnails(
@@ -1872,7 +1889,13 @@ impl ScopedChanRepo {
             let b_for_disk = clean_b.clone();
             let disk_hit = tokio::task::spawn_blocking(move || {
                 archive_cloned.invalidate_negative_caches();
-                let cached_text = archive_cloned.load_cached_file(&b_for_disk, "catalog.json")?;
+                let cached_text = archive_cloned
+                    .load_cached_file(&b_for_disk, "catalog.json")
+                    .filter(|c| {
+                        !(!client_cloned.is_fixture()
+                            && client_cloned.site.dialect == ChanDialect::LynxChan
+                            && ChanClient::is_poisoned_bundled_fixture_json(c))
+                    })?;
                 let catalog =
                     parse_site_catalog(&cached_text, &client_cloned.site, &b_for_disk).ok()?;
                 client_cloned.download_catalog_thumbnails(

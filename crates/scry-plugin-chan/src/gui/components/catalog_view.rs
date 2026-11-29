@@ -498,6 +498,157 @@ impl CatalogView {
             palette,
         )
     }
+
+    pub fn view_iced<'a>(
+        board_code: &str,
+        threads: Vec<&'a CatalogThread>,
+        ctx: ViewContext<'a, '_>,
+    ) -> Element<'a, crate::gui::iced_view::ChanIcedEvent> {
+        let palette = ctx.palette;
+        let p = *palette;
+        let search_filter = ctx.tab_state.search_filter();
+        let active_sort = ctx.tab_state.catalog_sort();
+        let is_refreshing = ctx.is_refreshing;
+        let focused_idx = ctx.tab_state.focused_idx();
+        let highlight_matches = ctx.highlight_matches;
+        let cat_ev = |m: CatalogMessage| -> crate::gui::iced_view::ChanIcedEvent {
+            scry_iced::ViewEvent::Core(crate::core::Message::Catalog(m))
+        };
+
+        let sort_btn = |sort_type: CatalogSort, label: &'static str| {
+            toolbar_toggle_button(
+                label,
+                active_sort == sort_type,
+                palette,
+                cat_ev(CatalogMessage::SortChanged(sort_type)),
+            )
+        };
+
+        let total_count = threads.len();
+        let new_thread_btn = toolbar_toggle_button(
+            "✏ New Thread",
+            ctx.tab_state.draft().is_open,
+            palette,
+            cat_ev(CatalogMessage::ToggleQuickReply),
+        );
+
+        let toolbar = Toolbar::new(palette)
+            .title(format!("/{}/ - Catalog", board_code))
+            .push_pill(format!("{} threads", total_count))
+            .push_left(toolbar_button(
+                "📌 Index",
+                palette,
+                cat_ev(CatalogMessage::BackToBoard),
+            ))
+            .push_left(new_thread_btn)
+            .push_right(sort_btn(CatalogSort::BumpOrder, "Bump Order"))
+            .push_right(sort_btn(CatalogSort::Date, "Creation Date"))
+            .push_right(sort_btn(CatalogSort::Replies, "Reply Count"))
+            .push_right(sort_btn(CatalogSort::Images, "Image Count"))
+            .search_for_tab(ctx.tab_id, "Filter", search_filter, move |q| {
+                cat_ev(CatalogMessage::FilterChanged(q))
+            })
+            .refresh(is_refreshing, cat_ev(CatalogMessage::Refresh))
+            .view();
+
+        let banner_opt: Option<Element<'a, crate::gui::iced_view::ChanIcedEvent>> =
+            if let Some(cf) = ctx.tab_state.cf_challenge() {
+                Some(
+                    crate::gui::components::post_stream_view::render_cf_challenge_banner_iced(
+                        &cf.domain,
+                        &cf.url,
+                        Some(cf.message.as_str()),
+                        ctx.repo
+                            .cookie_store()
+                            .has_unverified_clearance_ua_in_context(&cf.domain, ctx.is_private),
+                        None,
+                        ctx.font_scale,
+                        palette,
+                    ),
+                )
+            } else if let Some(err) = ctx.tab_state.load_error() {
+                let retry_btn =
+                    toolbar_button("↻ Retry", palette, cat_ev(CatalogMessage::Refresh));
+                Some(
+                    container(
+                        column![
+                            text("⚠ Unable to load catalog").size(14).color(p.danger),
+                            text(err.to_string()).size(12).color(p.text_secondary),
+                            retry_btn,
+                        ]
+                        .spacing(8),
+                    )
+                    .padding([14, 16])
+                    .width(Length::Fill)
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.bg_card.into()),
+                        border: iced::Border {
+                            color: p.danger,
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..Default::default()
+                    })
+                    .boxed(),
+                )
+            } else {
+                None
+            };
+
+        let mut cards: Vec<Element<'a, crate::gui::iced_view::ChanIcedEvent>> =
+            Vec::with_capacity(threads.len());
+        for (idx, thread) in threads.iter().enumerate() {
+            let is_focused = idx == focused_idx;
+            let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
+            cards.push(
+                Self::card(board_code, thread, is_focused, is_matched, &ctx)
+                    .map(cat_ev)
+                    .boxed(),
+            );
+        }
+
+        let body_content: Element<'a, crate::gui::iced_view::ChanIcedEvent> = if cards.is_empty() {
+            if let Some(banner) = banner_opt {
+                scrollable(container(banner).padding(24).center_x(Length::Fill))
+                    .id(iced::widget::Id::new(CATALOG_SCROLLABLE_ID))
+                    .auto_scroll(true)
+                    .smooth_scroll(ctx.smooth_wheel_scrolling)
+                    .height(Length::Fill)
+                    .boxed()
+            } else {
+                container(
+                    column![
+                        text("No catalog threads found matching filter.")
+                            .size(14)
+                            .color(p.text_muted)
+                    ]
+                    .align_x(Alignment::Center),
+                )
+                .padding(40)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .boxed()
+            }
+        } else {
+            let grid = row(cards)
+                .spacing(GRID_CARD_GAP)
+                .wrap()
+                .vertical_spacing(GRID_CARD_GAP);
+            let mut inner_col = column![].spacing(12);
+            if let Some(banner) = banner_opt {
+                inner_col = inner_col.push(banner);
+            }
+            inner_col = inner_col.push(container(grid).center_x(Length::Fill).boxed());
+            scrollable(container(inner_col).padding(GRID_VIEWPORT_PADDING))
+                .id(iced::widget::Id::new(CATALOG_SCROLLABLE_ID))
+                .auto_scroll(true)
+                .smooth_scroll(ctx.smooth_wheel_scrolling)
+                .height(Length::Fill)
+                .boxed()
+        };
+
+        PageLayout::view(toolbar, body_content, palette)
+    }
 }
 
 #[cfg(test)]

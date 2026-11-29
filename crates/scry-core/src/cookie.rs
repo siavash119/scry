@@ -28,9 +28,11 @@ impl CookieClass {
         let lower = cookie_name.trim().to_ascii_lowercase();
         matches!(
             lower.as_str(),
-            "cf_clearance" | "__cf_bm" | "_cfuvid" | "_tcs"
+            "cf_clearance" | "__cf_bm" | "_cfuvid" | "_tcs" | "pb_clearance"
         ) || lower.starts_with("cf_chl_")
             || lower.starts_with("__ddg")
+            || lower.starts_with("powblock")
+            || lower.starts_with("pow_")
     }
 
     pub fn classify_default(

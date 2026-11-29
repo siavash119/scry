@@ -153,6 +153,16 @@ impl From<&ApiError> for ChanTaskError {
 
 impl From<String> for ChanTaskError {
     fn from(s: String) -> Self {
+        if let Some(after) = s.strip_prefix("Cloudflare challenge on ")
+            && let Some((domain_part, rest)) = after.split_once(" (")
+            && let Some((url_part, msg_part)) = rest.split_once("): ")
+        {
+            return Self::CloudflareChallenge {
+                domain: domain_part.trim().to_string(),
+                url: url_part.trim().to_string(),
+                message: msg_part.trim().to_string(),
+            };
+        }
         if s.contains("404") || s.contains("Not Found") {
             Self::NotFound(s)
         } else {

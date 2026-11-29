@@ -554,6 +554,11 @@ impl ChanSite {
             spec.with_access_cookies([
                 "powblock",
                 "powblock_clearance",
+                "POW_FP",
+                "pow_fp",
+                "pb_clearance",
+                "terms",
+                "disclaimer",
                 "captchaid",
                 "captchaexpiration",
                 "bypass",
@@ -1212,6 +1217,7 @@ impl SiteRegistry {
 
         let mut from_external_archive = false;
         let mut is_explicit_http_url = false;
+        let mut has_explicit_site = false;
         let (site_id, path) = if let Some(rest) = trimmed.strip_prefix("chan://") {
             (self.default_site.clone(), rest)
         } else if let Some(rest) = trimmed
@@ -1220,6 +1226,7 @@ impl SiteRegistry {
         {
             is_explicit_http_url = true;
             if let Some((matched_id, chan_rest)) = self.strip_registered_site_host(rest) {
+                has_explicit_site = true;
                 (matched_id, chan_rest)
             } else {
                 let arch_rest = strip_recognized_archive_host(rest, archives)?;
@@ -1231,9 +1238,11 @@ impl SiteRegistry {
                 .strip_prefix("//")
                 .or_else(|| after_colon.strip_prefix('/'))?;
             let matched_id = self.resolve_site_alias(prefix)?;
+            has_explicit_site = true;
             (matched_id, rest)
         } else if let Some((matched_id, rest)) = self.strip_registered_site_host(trimmed) {
             is_explicit_http_url = true;
+            has_explicit_site = true;
             (matched_id, rest)
         } else if let Some(arch_rest) = strip_recognized_archive_host(trimmed, archives) {
             from_external_archive = true;
@@ -1255,6 +1264,16 @@ impl SiteRegistry {
             .collect();
 
         let (target, implied_post) = match segments.as_slice() {
+            [] if has_explicit_site && !from_external_archive && dialect == ChanDialect::LynxChan => (
+                Some(SiteParsedTarget::Board {
+                    target: BoardTarget {
+                        site: site_id,
+                        spec: BoardSpec::Overboard(OverboardKind::All),
+                    },
+                    page: 1,
+                }),
+                None,
+            ),
             [cmd]
                 if !from_external_archive
                     && (cmd.eq_ignore_ascii_case("archive")
@@ -1454,9 +1473,18 @@ impl SiteRegistry {
     }
 
     fn strip_registered_site_host<'a>(&self, s: &'a str) -> Option<(SiteId, &'a str)> {
-        let slash_idx = s.find('/')?;
-        let host_part = s.get(..slash_idx)?;
-        let rest = s.get(slash_idx + 1..)?;
+        let (host_part, rest) = match s.find(['/', '?', '#']) {
+            Some(idx) => {
+                let host = s.get(..idx)?;
+                let after = if s.as_bytes().get(idx) == Some(&b'/') {
+                    s.get(idx + 1..)?
+                } else {
+                    s.get(idx..)?
+                };
+                (host, after)
+            }
+            None => (s, ""),
+        };
 
         if strip_recognized_chan_host(s).is_some() {
             return Some((SiteId::four_chan(), rest));
