@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bytes.workspace = true
 scry-core = { path = "../scry-core" }
 scry-runtime = { path = "../scry-runtime" }
 iced.workspace = true

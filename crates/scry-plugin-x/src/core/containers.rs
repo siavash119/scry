@@ -418,7 +418,17 @@ impl XCore {
                     .map(|(t_idx, att)| {
                         let dims = att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
                         let tk = tab.media_thumbs.get(&att.media_id).cloned();
-                        let fk = tab.media_origs.get(&att.media_id).cloned();
+                        let fk = tab
+                            .media_origs
+                            .get(&att.media_id)
+                            .filter(|k| {
+                                !k.is_ephemeral()
+                                    || self
+                                        .media_store
+                                        .as_ref()
+                                        .is_none_or(|ms| ms.has_private_bytes(k))
+                            })
+                            .cloned();
                         let blurred = post.possibly_sensitive
                             && self.settings.blur_sensitive_media
                             && !tab.stream.is_sensitive_revealed(

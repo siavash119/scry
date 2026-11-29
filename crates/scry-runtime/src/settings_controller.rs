@@ -291,6 +291,11 @@ pub enum ShellSettingsMessage {
     ToggleKeepSidebarGlobal(bool),
     SetSidebarTabStyle(SidebarTabStyle),
     SetImageScalingMode(ImageScalingMode),
+    SetMediaResidencyPolicy(scry_core::MediaResidencyPolicy),
+    SetMediaPinScope(scry_core::MediaPinScope),
+    StepMediaWarmBudgetMib(i32),
+    ResetMediaResidency,
+    PurgeMediaCaches,
     SetUnifiedFeedCardWidthMode(Option<scry_core::CardWidthMode>),
     StepUnifiedFeedMaxCardWidth(i32),
     ResetUnifiedFeedCardWidth,
@@ -532,6 +537,7 @@ pub struct SettingsOutcome {
     pub activate_current_tab: bool,
     pub save_session: bool,
     pub unfocus_inputs: bool,
+    pub purge_media_caches: bool,
 }
 
 impl std::fmt::Debug for SettingsOutcome {
@@ -548,6 +554,7 @@ impl std::fmt::Debug for SettingsOutcome {
             .field("activate_current_tab", &self.activate_current_tab)
             .field("save_session", &self.save_session)
             .field("unfocus_inputs", &self.unfocus_inputs)
+            .field("purge_media_caches", &self.purge_media_caches)
             .finish()
     }
 }
@@ -566,6 +573,7 @@ impl SettingsOutcome {
             activate_current_tab: false,
             save_session: false,
             unfocus_inputs: false,
+            purge_media_caches: false,
         }
     }
 
@@ -1928,6 +1936,26 @@ impl SettingsController {
         self.persist_shell_settings();
     }
 
+    pub fn set_media_residency_policy(&mut self, policy: scry_core::MediaResidencyPolicy) {
+        self.settings.media_residency_policy = policy;
+        self.persist_shell_settings();
+    }
+
+    pub fn set_media_pin_scope(&mut self, scope: scry_core::MediaPinScope) {
+        self.settings.media_pin_scope = scope;
+        self.persist_shell_settings();
+    }
+
+    pub fn step_media_warm_budget_mib(&mut self, delta_mib: i32) {
+        self.settings.step_media_warm_budget_mib(delta_mib);
+        self.persist_shell_settings();
+    }
+
+    pub fn reset_media_residency(&mut self) {
+        self.settings.reset_media_residency();
+        self.persist_shell_settings();
+    }
+
     pub fn set_smooth_wheel_scrolling(&mut self, enabled: bool) {
         self.settings.smooth_wheel_scrolling = enabled;
         self.persist_shell_settings();
@@ -2977,6 +3005,27 @@ impl SettingsController {
             ShellSettingsMessage::SetImageScalingMode(mode) => {
                 self.set_image_scaling_mode(mode);
                 SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetMediaResidencyPolicy(policy) => {
+                self.set_media_residency_policy(policy);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetMediaPinScope(scope) => {
+                self.set_media_pin_scope(scope);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::StepMediaWarmBudgetMib(delta) => {
+                self.step_media_warm_budget_mib(delta);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetMediaResidency => {
+                self.reset_media_residency();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::PurgeMediaCaches => {
+                let mut out = SettingsOutcome::none();
+                out.purge_media_caches = true;
+                out
             }
             ShellSettingsMessage::SetUnifiedFeedCardWidthMode(mode) => {
                 self.set_unified_feed_card_width_mode(mode);
@@ -4410,6 +4459,119 @@ impl SettingsController {
             );
         }
         cards.push(scaling_card);
+
+        // 4b. Media Memory & Residency
+        let cur_res_policy = self.settings.media_residency_policy;
+        let cur_pin_scope = self.settings.media_pin_scope;
+        let warm_mib =
+            scry_core::normalize_media_warm_budget_mib(self.settings.media_warm_budget_mib);
+        let res_policy_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> =
+            scry_core::MediaResidencyPolicy::ALL
+                .iter()
+                .map(|&pol| {
+                    SettingsChoiceOption::new(
+                        format!("scry_settings_media_residency_{}", pol.id()),
+                        pol.label(),
+                        cur_res_policy == pol,
+                        ShellSettingsMessage::SetMediaResidencyPolicy(pol),
+                    )
+                })
+                .collect();
+        let pin_scope_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> =
+            scry_core::MediaPinScope::ALL
+                .iter()
+                .map(|&scope| {
+                    SettingsChoiceOption::new(
+                        format!("scry_settings_media_pin_scope_{}", scope.id()),
+                        scope.label(),
+                        cur_pin_scope == scope,
+                        ShellSettingsMessage::SetMediaPinScope(scope),
+                    )
+                })
+                .collect();
+        let mut residency_controls = vec![
+            SettingsControlSpec::SegmentedChoices {
+                label: Some("Collapse & Retention Policy".to_string()),
+                description: Some(
+                    "Warm LRU Budget keeps collapsed full-resolution media warm up to a byte ceiling for instant re-expansion; Evict on Collapse drops full-resolution assets immediately when unpinned."
+                        .to_string(),
+                ),
+                options: res_policy_opts,
+                trailing_badges: Vec::new(),
+                reset: None,
+            },
+            SettingsControlSpec::SegmentedChoices {
+                label: Some("Active Pinning Scope".to_string()),
+                description: Some(
+                    "Visible Viewport Only pins expanded media mounted in an active viewport so Expand All stays bounded; All Active-Tab Expanded keeps off-screen expanded items on active tabs pinned."
+                        .to_string(),
+                ),
+                options: pin_scope_opts,
+                trailing_badges: Vec::new(),
+                reset: None,
+            },
+        ];
+        if cur_res_policy == scry_core::MediaResidencyPolicy::WarmLru {
+            residency_controls.push(SettingsControlSpec::Stepper {
+                label: "Warm Media Budget".to_string(),
+                description: Some(
+                    "Maximum warm memory ceiling for collapsed or off-screen full-resolution media (32 MiB – 2048 MiB, default 256 MiB; thumbnails use an isolated 64 MiB floor)."
+                        .to_string(),
+                ),
+                value_display: format!("{warm_mib} MiB"),
+                inline_input: None,
+                decrement_label: format!("−{} MiB", scry_core::MEDIA_WARM_BUDGET_STEP_MIB),
+                on_decrement: (warm_mib > scry_core::MIN_MEDIA_WARM_BUDGET_MIB).then_some(
+                    ShellSettingsMessage::StepMediaWarmBudgetMib(
+                        -scry_core::MEDIA_WARM_BUDGET_STEP_MIB,
+                    ),
+                ),
+                increment_label: format!("+{} MiB", scry_core::MEDIA_WARM_BUDGET_STEP_MIB),
+                on_increment: (warm_mib < scry_core::MAX_MEDIA_WARM_BUDGET_MIB).then_some(
+                    ShellSettingsMessage::StepMediaWarmBudgetMib(
+                        scry_core::MEDIA_WARM_BUDGET_STEP_MIB,
+                    ),
+                ),
+                extra_chips: Vec::new(),
+                reset: (warm_mib != scry_core::DEFAULT_MEDIA_WARM_BUDGET_MIB).then(|| {
+                    SettingsButtonSpec::chip(
+                        "Reset",
+                        ShellSettingsMessage::StepMediaWarmBudgetMib(
+                            scry_core::DEFAULT_MEDIA_WARM_BUDGET_MIB as i32 - warm_mib as i32,
+                        ),
+                    )
+                }),
+            });
+        }
+        residency_controls.push(SettingsControlSpec::ButtonRow {
+            label: Some("Immediate Reclamation".to_string()),
+            description: Some(
+                "Drop all cached decoded previews, resampled tiles, streamed GIF frames, and GPU textures while preserving private-tab source bytes and disk archives."
+                    .to_string(),
+            ),
+            buttons: vec![
+                SettingsButtonSpec::secondary(
+                    "Purge Cached Media Now",
+                    ShellSettingsMessage::PurgeMediaCaches,
+                )
+                .with_id("scry_settings_purge_media_caches"),
+            ],
+        });
+        let mut residency_card = SettingsCardSpec::new(
+            "Media Memory & Residency",
+            residency_controls,
+        )
+        .with_subtitle(
+            "Bounds resident memory across expanded images, physical tiles, streamed GIF rings, GPU textures, and unpinned original downloads.",
+        );
+        if cur_res_policy != scry_core::MediaResidencyPolicy::default()
+            || cur_pin_scope != scry_core::MediaPinScope::default()
+            || warm_mib != scry_core::DEFAULT_MEDIA_WARM_BUDGET_MIB
+        {
+            residency_card =
+                residency_card.with_reset("Reset", ShellSettingsMessage::ResetMediaResidency);
+        }
+        cards.push(residency_card);
 
         // 5. Unified Feed Cards
         let uf_mode = self.settings.unified_feed_card_width_mode;

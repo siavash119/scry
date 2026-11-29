@@ -19,6 +19,11 @@ pub const MAX_UI_FONT_SIZE_PT: u16 = 24;
 pub const DEFAULT_TAB_FONT_SIZE_PT: u16 = 12;
 pub const MIN_TAB_FONT_SIZE_PT: u16 = 9;
 pub const MAX_TAB_FONT_SIZE_PT: u16 = 22;
+pub const DEFAULT_MEDIA_WARM_BUDGET_MIB: u32 = 256;
+pub const MIN_MEDIA_WARM_BUDGET_MIB: u32 = 32;
+pub const MAX_MEDIA_WARM_BUDGET_MIB: u32 = 2048;
+pub const MEDIA_WARM_BUDGET_STEP_MIB: i32 = 32;
+pub const DEFAULT_THUMBNAIL_CACHE_BUDGET_MIB: u32 = 64;
 pub const SETTINGS_BUNDLE_VERSION: u32 = 1;
 pub const DEFAULT_SHELL_USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0";
@@ -49,6 +54,19 @@ pub fn normalize_tab_font_size(size_pt: u16) -> u16 {
     } else {
         size_pt.clamp(MIN_TAB_FONT_SIZE_PT, MAX_TAB_FONT_SIZE_PT)
     }
+}
+
+/// Normalizes a warm media residency budget (in MiB) into `[MIN_MEDIA_WARM_BUDGET_MIB, MAX_MEDIA_WARM_BUDGET_MIB]`.
+pub fn normalize_media_warm_budget_mib(mib: u32) -> u32 {
+    if mib == 0 {
+        DEFAULT_MEDIA_WARM_BUDGET_MIB
+    } else {
+        mib.clamp(MIN_MEDIA_WARM_BUDGET_MIB, MAX_MEDIA_WARM_BUDGET_MIB)
+    }
+}
+
+fn default_media_warm_budget_mib() -> u32 {
+    DEFAULT_MEDIA_WARM_BUDGET_MIB
 }
 
 fn default_ui_scale() -> f32 {
@@ -217,6 +235,104 @@ impl ImageScalingMode {
     }
 }
 
+/// User-configurable rule governing how collapsed or demoted full-resolution media is retained or evicted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaResidencyPolicy {
+    /// Demote collapsed or off-screen full-resolution media into a byte-weighted LRU budget.
+    #[default]
+    WarmLru,
+    /// Evict full-resolution CPU buffers, GPU textures, and unpinned originals as soon as unpinned.
+    EvictOnCollapse,
+}
+
+impl MediaResidencyPolicy {
+    pub const ALL: &'static [Self] = &[Self::WarmLru, Self::EvictOnCollapse];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::WarmLru => "warm_lru",
+            Self::EvictOnCollapse => "evict_on_collapse",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WarmLru => "Warm LRU Budget",
+            Self::EvictOnCollapse => "Evict on Collapse",
+        }
+    }
+}
+
+/// Active pinning scope governing which expanded media items remain exempt from eviction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaPinScope {
+    /// Pin only expanded media items currently mounted in an active visible viewport slice.
+    #[default]
+    ViewportVisible,
+    /// Pin all expanded media items across active tabs even while scrolled off-screen.
+    ActiveTabExpanded,
+}
+
+impl MediaPinScope {
+    pub const ALL: &'static [Self] = &[Self::ViewportVisible, Self::ActiveTabExpanded];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::ViewportVisible => "viewport_visible",
+            Self::ActiveTabExpanded => "active_tab_expanded",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ViewportVisible => "Visible Viewport Only",
+            Self::ActiveTabExpanded => "All Active-Tab Expanded",
+        }
+    }
+}
+
+/// Lifecycle role of an in-memory ephemeral media payload associated with a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EphemeralMediaRole {
+    /// Compact card or grid thumbnail kept resident while its owning tab remains open.
+    #[default]
+    Thumbnail,
+    /// Full-resolution original payload eligible for demotion under [`MediaResidencyPolicy`] when unpinned.
+    FullOriginal,
+}
+
+/// Resolved byte-budgeted media residency configuration derived from [`ShellSettings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaResidencyConfig {
+    pub policy: MediaResidencyPolicy,
+    pub pin_scope: MediaPinScope,
+    pub warm_budget_bytes: usize,
+    pub thumbnail_budget_bytes: usize,
+}
+
+impl Default for MediaResidencyConfig {
+    fn default() -> Self {
+        Self {
+            policy: MediaResidencyPolicy::WarmLru,
+            pin_scope: MediaPinScope::ViewportVisible,
+            warm_budget_bytes: (DEFAULT_MEDIA_WARM_BUDGET_MIB as usize) * 1024 * 1024,
+            thumbnail_budget_bytes: (DEFAULT_THUMBNAIL_CACHE_BUDGET_MIB as usize) * 1024 * 1024,
+        }
+    }
+}
+
+impl MediaResidencyConfig {
+    pub fn effective_warm_budget_bytes(self) -> usize {
+        match self.policy {
+            MediaResidencyPolicy::WarmLru => self.warm_budget_bytes,
+            MediaResidencyPolicy::EvictOnCollapse => 0,
+        }
+    }
+}
+
 /// Visual background style for tab rows in the Tree Style Tab sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -272,6 +388,12 @@ pub struct ShellSettings {
     pub sidebar_tab_style: SidebarTabStyle,
     #[serde(default)]
     pub image_scaling_mode: ImageScalingMode,
+    #[serde(default)]
+    pub media_residency_policy: MediaResidencyPolicy,
+    #[serde(default)]
+    pub media_pin_scope: MediaPinScope,
+    #[serde(default = "default_media_warm_budget_mib")]
+    pub media_warm_budget_mib: u32,
     /// Whether discrete mouse-wheel notches and scrollbar rail clicks smoothly interpolate across
     /// frames. Disabled (`false`) by default for immediate 1:1 scrolling.
     #[serde(default)]
@@ -342,6 +464,9 @@ impl Default for ShellSettings {
             keep_sidebar_global_theme: false,
             sidebar_tab_style: SidebarTabStyle::default(),
             image_scaling_mode: ImageScalingMode::default(),
+            media_residency_policy: MediaResidencyPolicy::default(),
+            media_pin_scope: MediaPinScope::default(),
+            media_warm_budget_mib: DEFAULT_MEDIA_WARM_BUDGET_MIB,
             smooth_wheel_scrolling: false,
             smooth_keyboard_scrolling: false,
             plugin_themes: HashMap::new(),
@@ -380,6 +505,7 @@ impl ShellSettings {
         self.window_height = self.window_height.max(360.0);
         self.settings_window_width = self.settings_window_width.max(MIN_SETTINGS_WINDOW_WIDTH);
         self.settings_window_height = self.settings_window_height.max(MIN_SETTINGS_WINDOW_HEIGHT);
+        self.media_warm_budget_mib = normalize_media_warm_budget_mib(self.media_warm_budget_mib);
         self.unified_feed_max_card_width = if self.unified_feed_max_card_width == 0 {
             default_unified_feed_max_card_width()
         } else {
@@ -514,6 +640,37 @@ impl ShellSettings {
     /// Resets `ui_font_size` to [`DEFAULT_UI_FONT_SIZE_PT`] (`13`).
     pub fn reset_ui_font_size(&mut self) {
         self.ui_font_size = DEFAULT_UI_FONT_SIZE_PT;
+    }
+
+    /// Resolves the byte-budgeted [`MediaResidencyConfig`] for [`Self`].
+    pub fn media_residency_config(&self) -> MediaResidencyConfig {
+        let warm_mib = normalize_media_warm_budget_mib(self.media_warm_budget_mib);
+        MediaResidencyConfig {
+            policy: self.media_residency_policy,
+            pin_scope: self.media_pin_scope,
+            warm_budget_bytes: (warm_mib as usize).saturating_mul(1024 * 1024),
+            thumbnail_budget_bytes: (DEFAULT_THUMBNAIL_CACHE_BUDGET_MIB as usize)
+                .saturating_mul(1024 * 1024),
+        }
+    }
+
+    /// Steps `media_warm_budget_mib` by `delta_mib`, clamping into
+    /// `[MIN_MEDIA_WARM_BUDGET_MIB, MAX_MEDIA_WARM_BUDGET_MIB]`.
+    pub fn step_media_warm_budget_mib(&mut self, delta_mib: i32) -> u32 {
+        let cur = normalize_media_warm_budget_mib(self.media_warm_budget_mib) as i64;
+        let next = (cur + i64::from(delta_mib)).clamp(
+            i64::from(MIN_MEDIA_WARM_BUDGET_MIB),
+            i64::from(MAX_MEDIA_WARM_BUDGET_MIB),
+        ) as u32;
+        self.media_warm_budget_mib = next;
+        next
+    }
+
+    /// Resets media residency settings to defaults (`WarmLru`, `ViewportVisible`, `256 MiB`).
+    pub fn reset_media_residency(&mut self) {
+        self.media_residency_policy = MediaResidencyPolicy::default();
+        self.media_pin_scope = MediaPinScope::default();
+        self.media_warm_budget_mib = DEFAULT_MEDIA_WARM_BUDGET_MIB;
     }
 
     /// Steps `tab_font_size` by `delta` points, clamping to `[MIN_TAB_FONT_SIZE_PT, MAX_TAB_FONT_SIZE_PT]`.

@@ -40,6 +40,8 @@ system-fonts = "0.1.2"
 wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "vulkan", "gles", "metal", "dx12"] }
 pollster = "0.4"
 arboard = "3.7"
+bytes = "1.12"
+mimalloc = { version = "0.1.52", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.54", features = ["rt", "time", "sync", "net", "io-util", "fs", "macros"] }
@@ -88,6 +90,7 @@ notes = ["dep:scry-plugin-notes"]
 x = ["dep:scry-plugin-x"]
 
 [dependencies]
+mimalloc.workspace = true
 scry-core.workspace = true
 scry-runtime.workspace = true
 scry-iced = { workspace = true, optional = true }

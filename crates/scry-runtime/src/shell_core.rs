@@ -888,13 +888,15 @@ where
         }
 
         let init_tasks = router.as_mut().init_all(settings.profile(), &settings);
+        let media = MediaStore::new();
+        media.set_residency_config(settings.media_residency_config());
         let mut core = Self {
             capabilities: boot.capabilities,
             custom_container_plugins: boot.custom_container_plugins,
             settings,
             router,
             workspace,
-            media: MediaStore::new(),
+            media,
             screenshot_pool: ScreenshotWorkerPool::new_lazy(screenshot_worker_concurrency()),
             chrome,
             sidebar_widths,
@@ -1105,6 +1107,33 @@ where
 
     pub fn unified_feed_stream(&self, container_id: TabId) -> Option<&VirtualStream<u8>> {
         self.unified_feeds.get(container_id)
+    }
+
+    pub fn sync_unified_feed_media_residency(&self, container_id: TabId, feed_items: &[FeedItem]) {
+        let Some(uf) = self.unified_feeds.get(container_id) else {
+            self.media.demote_tab_expanded(container_id);
+            return;
+        };
+        if uf.expanded_media.is_empty() {
+            self.media.demote_tab_expanded(container_id);
+            return;
+        }
+        let mut expanded_keys = HashSet::new();
+        for item in feed_items {
+            if !item.has_media() {
+                continue;
+            }
+            let ik = item.stable_u64_key();
+            for (ti, att) in item.effective_media().iter().enumerate().take(u8::MAX as usize) {
+                let sub = (ti > 0).then_some(ti as u8);
+                if uf.media_expansion_mode(ik, sub.as_ref()).is_expanded()
+                    && let Some(ref fk) = att.full_media
+                {
+                    expanded_keys.insert(fk.clone());
+                }
+            }
+        }
+        self.media.sync_tab_expanded_keys(container_id, expanded_keys);
     }
 
     pub fn unified_feed_stream_mut(
@@ -4225,6 +4254,7 @@ where
         for wid in &ws_fx.closed_windows {
             self.chrome.remove(wid);
             self.sidebar_widths.remove(wid);
+            self.media.remove_surface_pass(wid.as_u64());
             fx.closed_windows.push(*wid);
         }
         for (wid, geom) in &ws_fx.opened_windows {
@@ -4258,11 +4288,15 @@ where
                     self.unified_feeds.remove(*tid);
                     self.unified_feed_jumps.remove(*tid);
                     self.folder_overview_scrolls.remove(*tid);
+                    let purged = self.media.purge_tab_ephemeral(*tid);
+                    fx.purged_private_media_keys.extend(purged);
                 }
             } else {
                 self.unified_feeds.stash_tab(*tid, false);
                 self.unified_feed_jumps.stash_tab(*tid, false);
                 self.folder_overview_scrolls.stash_tab(*tid, false);
+                let purged_origs = self.media.purge_tab_ephemeral_originals(*tid);
+                fx.purged_private_media_keys.extend(purged_origs);
             }
             for ch in self.chrome.values_mut() {
                 ch.clear_tab_ephemeral(*tid);
@@ -4299,6 +4333,8 @@ where
             self.unified_feeds.remove(*tid);
             self.unified_feed_jumps.remove(*tid);
             self.folder_overview_scrolls.remove(*tid);
+            let purged = self.media.purge_tab_ephemeral(*tid);
+            fx.purged_private_media_keys.extend(purged);
             for ch in self.chrome.values_mut() {
                 ch.clear_tab_ephemeral(*tid);
             }
@@ -4404,6 +4440,10 @@ where
             self.unified_feeds.prune_closed(&retained);
             self.unified_feed_jumps.prune_closed(&retained);
             self.folder_overview_scrolls.prune_closed(&retained);
+            let mut keep_ephemeral_tabs = live_tab_ids.clone();
+            keep_ephemeral_tabs.extend(retained.iter().copied());
+            let pruned_ephem = self.media.prune_closed_ephemeral_tabs(&keep_ephemeral_tabs);
+            fx.purged_private_media_keys.extend(pruned_ephem);
             fx.view_events.push(ViewLifecycleStep::PruneClosed);
         }
         if ws_fx.all_private_closed {
@@ -4423,6 +4463,7 @@ where
                     .sync_url_from_tree(win.tab_tree());
             }
         }
+        self.sync_media_active_tabs();
         if let Some(affected) = ws_fx.affected_tab
             && let Some(wid) = self.workspace.window_containing_tab(affected)
             && let Some(win) = self.workspace.window(wid)
@@ -4667,8 +4708,36 @@ where
         fx
     }
 
+    fn sync_media_active_tabs(&self) {
+        let mut active_tabs = HashSet::new();
+        for &wid in self.workspace.window_ids() {
+            if let Some(win) = self.workspace.window(wid)
+                && let Some(aid) = win.active_tab_id()
+            {
+                active_tabs.insert(aid);
+                if win
+                    .tab_tree()
+                    .nodes
+                    .get(&aid)
+                    .is_some_and(|n| n.is_container())
+                {
+                    let mut desc = Vec::new();
+                    crate::router::collect_view_descendants(win.tab_tree(), aid, &mut desc);
+                    active_tabs.extend(desc.into_iter().map(|(tid, _)| tid));
+                }
+            }
+        }
+        self.media.set_active_tabs(active_tabs);
+    }
+
     fn apply_settings_outcome_internal(&mut self, out: SettingsOutcome) -> HostEffects {
         let mut fx = HostEffects::none();
+        self.media
+            .set_residency_config(self.settings.media_residency_config());
+        if out.purge_media_caches {
+            let purged = self.media.purge_cached_media();
+            fx.purged_private_media_keys.extend(purged);
+        }
         self.router.as_mut().sync_shell_settings(&self.settings);
         fx.view_events.push(ViewLifecycleStep::ShellSettingsChanged);
         fx.view_events.push(ViewLifecycleStep::PluginSettingsSynced);
@@ -5598,6 +5667,7 @@ where
                     }
                 }
                 let is_expanded = uf.toggle_media_expanded(item_key, uf_tile_sub(tile_idx));
+                self.sync_unified_feed_media_residency(container_id, &feed_items);
                 fx.unified_feed_scroll_ops.push((
                     container_id,
                     ScrollOp::AlignItem {
@@ -5638,6 +5708,7 @@ where
                         }
                         uf.set_media_expanded(item_key, uf_tile_sub(ti), target);
                     }
+                    self.sync_unified_feed_media_residency(container_id, &feed_items);
                     fx.unified_feed_scroll_ops.push((
                         container_id,
                         ScrollOp::AlignItem {
@@ -5684,6 +5755,7 @@ where
                 let focused_key = feed_items
                     .get(uf.focused_idx)
                     .map_or(uf.focused_idx as u64, FeedItem::stable_u64_key);
+                self.sync_unified_feed_media_residency(container_id, &feed_items);
                 fx.unified_feed_scroll_ops.push((
                     container_id,
                     ScrollOp::AlignItem {
@@ -5715,6 +5787,7 @@ where
                 }
                 uf.reveal_sensitive_media(item_key, Some(tile_idx));
                 let mode = uf.toggle_media_zoom(item_key, uf_tile_sub(tile_idx));
+                self.sync_unified_feed_media_residency(container_id, &feed_items);
                 fx.unified_feed_scroll_ops.push((
                     container_id,
                     ScrollOp::AlignItem {

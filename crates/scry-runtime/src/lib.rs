@@ -43,9 +43,9 @@ pub use ipc::{
 };
 pub use media::{
     DecodedRgbaBuffer, GifAnimation, GifFrameRgba, MAX_ATLAS_TILE_WIDTH, MAX_SYNC_RGBA_PIXELS,
-    MediaCacheEpoch, MediaStore, RgbaTile, SharedPrivateBytes, TiledRgbaImage, cap_rgba_buffer,
-    load_capped_rgba_from_bytes, slice_rgba_into_sync_tiles, snapshot_shared_private_bytes,
-    try_load_capped_rgba_from_path,
+    MediaCacheEpoch, MediaResidencyStats, MediaStore, RgbaTile, STREAMING_GIF_RING_FRAMES,
+    SharedPrivateBytes, TiledRgbaImage, cap_rgba_buffer, load_capped_rgba_from_bytes,
+    slice_rgba_into_sync_tiles, snapshot_shared_private_bytes, try_load_capped_rgba_from_path,
 };
 pub use player::{
     ExternalMediaPlayer, ephemeral_runtime_base_dir, open_ephemeral_media_player,
@@ -708,7 +708,11 @@ mod tests {
         }
         assert!(store.wait_for_background_idle(Duration::from_secs(5)));
         assert!(store.has_cached_tiled_render(&pub_key, 900, 600));
-        assert_eq!(store.cached_tiled_render_count_for(&pub_key), 2);
+        assert!(
+            !store.has_cached_tiled_render(&pub_key, 2400, 1600),
+            "Superseded 2400x1600 tile render must be pruned immediately once 900x600 completes"
+        );
+        assert_eq!(store.cached_tiled_render_count_for(&pub_key), 1);
 
         // 5. PrivateTab epoch invalidation rejects in-flight worker decode and purges all private caches,
         // while a point-in-time `snapshot_shared_private_bytes` remains detached & immutable for off-thread screenshots!

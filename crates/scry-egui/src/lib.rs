@@ -4934,7 +4934,7 @@ mod tests {
             &scry_runtime::DecodedRgbaBuffer {
                 width: 4,
                 height: 4,
-                rgba: std::sync::Arc::new(vec![0u8; 4 * 4 * 4]),
+                rgba: std::sync::Arc::from(vec![0u8; 4 * 4 * 4]),
             },
             [lr, lg, lb],
         );

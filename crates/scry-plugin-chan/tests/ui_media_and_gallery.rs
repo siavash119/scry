@@ -1992,12 +1992,24 @@ fn test_animated_gif_playback_across_virtual_stream_warm_downloaded_and_private_
         post_no: 500,
         result: Ok(priv_key.clone()),
     });
-    assert!(app.media_cache().get_gif(&priv_key).is_some());
+    assert!(
+        app.media_cache().gif_frame_handle(&priv_key).is_some(),
+        "Expanded private ephemeral GIF must stream via bounded 4-frame GIF ring"
+    );
+    assert!(
+        app.media_cache()
+            .store()
+            .residency_stats()
+            .streaming_gif_frames_buffered
+            <= scry_runtime::STREAMING_GIF_RING_FRAMES * 3 + 3
+    );
     let _ = app.update(scry_iced::ShellMessage::WindowClosed(priv_win));
     assert!(
-        app.media_cache().get_gif(&priv_key).is_none()
+        !app.media_cache().has_private_bytes(&priv_key)
+            && app.media_cache().gif_frame_handle(&priv_key).is_none()
+            && app.media_cache().get_gif(&priv_key).is_none()
             && app.media_cache().store().get_gif(&priv_key).is_none(),
-        "Closing last private window must purge ephemeral GIF from both MediaCache and MediaStore"
+        "Closing last private window must purge ephemeral GIF bytes and streaming handles from both MediaCache and MediaStore"
     );
 
     // 4. Board and Archive views also report has_expanded_gif() so AnimationTick stays active

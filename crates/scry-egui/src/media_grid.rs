@@ -20,7 +20,7 @@ use egui::{
 use crate::media::{
     active_private_rendering_tab, media_hscroll_offset_slot, media_key_to_uri,
     record_tab_private_media, render_exact_media_image_with_fallback, render_media_placeholder,
-    trilinear_mipmap_texture_options,
+    render_streamed_gif_media, trilinear_mipmap_texture_options,
 };
 use crate::theme::AppPalette;
 use crate::universal_card::{
@@ -357,6 +357,7 @@ impl CardMediaGrid {
                         ui,
                         idx,
                         tile_hash,
+                        effective_tid,
                         &tile,
                         slot,
                         store,
@@ -455,6 +456,7 @@ fn show_expanded_flow_tile(
     ui: &mut Ui,
     tile_index: usize,
     tile_hash: u64,
+    tab_id: Option<TabId>,
     tile: &CardMediaGridTile,
     slot: CardMediaTileLayout,
     store: &MediaStore,
@@ -516,6 +518,10 @@ fn show_expanded_flow_tile(
     };
 
     if let Some(key) = chosen_key {
+        let use_streamed_gif = matches!(tile.kind, CardMediaTileKind::Gif) && full_ready;
+        if !for_screenshot && full_ready && tile.full_key != tile.thumbnail_key {
+            store.mark_expanded_visible(tab_id, key, Some((ow, oh)));
+        }
         let uri = media_key_to_uri(key);
         let fallback_uri = if full_ready {
             thumb_ready_key.map(media_key_to_uri)
@@ -542,16 +548,32 @@ fn show_expanded_flow_tile(
                 ui.ctx().input_mut(|i| i.smooth_scroll_delta.x = 0.0);
             }
             let sa_out = hscroll.show(ui, |ui| {
-                let r = render_exact_media_image_with_fallback(
-                    ui,
-                    hit_id,
-                    &uri,
-                    fallback_uri.as_deref(),
-                    Vec2::new(disp_w, disp_h),
-                    CornerRadius::ZERO,
-                    tex_opts,
-                    p,
-                );
+                let r = if use_streamed_gif {
+                    render_streamed_gif_media(
+                        ui,
+                        hit_id,
+                        store,
+                        tab_id,
+                        key,
+                        fallback_uri.as_deref(),
+                        Vec2::new(disp_w, disp_h),
+                        CornerRadius::ZERO,
+                        tex_opts,
+                        p,
+                        for_screenshot,
+                    )
+                } else {
+                    render_exact_media_image_with_fallback(
+                        ui,
+                        hit_id,
+                        &uri,
+                        fallback_uri.as_deref(),
+                        Vec2::new(disp_w, disp_h),
+                        CornerRadius::ZERO,
+                        tex_opts,
+                        p,
+                    )
+                };
                 img_resp_opt = Some(r);
             });
             let used_h = (ui.cursor().min.y - top_y).max(0.0);
@@ -565,16 +587,32 @@ fn show_expanded_flow_tile(
             register_hscroll_media_region(ui.ctx(), tile_hash, sa_out.inner_rect);
             sa_out.inner_rect
         } else {
-            let r = render_exact_media_image_with_fallback(
-                ui,
-                hit_id,
-                &uri,
-                fallback_uri.as_deref(),
-                Vec2::new(disp_w, disp_h),
-                CornerRadius::same(4),
-                tex_opts,
-                p,
-            );
+            let r = if use_streamed_gif {
+                render_streamed_gif_media(
+                    ui,
+                    hit_id,
+                    store,
+                    tab_id,
+                    key,
+                    fallback_uri.as_deref(),
+                    Vec2::new(disp_w, disp_h),
+                    CornerRadius::same(4),
+                    tex_opts,
+                    p,
+                    for_screenshot,
+                )
+            } else {
+                render_exact_media_image_with_fallback(
+                    ui,
+                    hit_id,
+                    &uri,
+                    fallback_uri.as_deref(),
+                    Vec2::new(disp_w, disp_h),
+                    CornerRadius::same(4),
+                    tex_opts,
+                    p,
+                )
+            };
             let rect = r.rect;
             img_resp_opt = Some(r);
             rect
@@ -759,7 +797,7 @@ pub fn blur_rgba_box(
 ) -> Vec<u8> {
     let sw = buf.width.max(1);
     let sh = buf.height.max(1);
-    let src = buf.rgba.as_slice();
+    let src = buf.rgba.as_ref();
     let expected = (sw as usize).saturating_mul(sh as usize).saturating_mul(4);
     if src.len() < expected {
         return Vec::new();

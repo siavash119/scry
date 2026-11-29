@@ -12,32 +12,6 @@ use crate::model::store::{
 use super::{XCore, XMessage};
 
 impl XCore {
-    pub(crate) fn purge_private_tab_ephemeral_media(&self, tab_id: TabId) {
-        let Some(ref ms) = self.media_store else {
-            return;
-        };
-        let prefix = format!("x_{tab_id}_");
-        let keys_to_purge: Vec<String> = match ms.private_bytes().read() {
-            Ok(guard) => guard
-                .keys()
-                .filter(|k| k.starts_with(&prefix))
-                .cloned()
-                .collect(),
-            Err(_) => Vec::new(),
-        };
-        if keys_to_purge.is_empty() {
-            return;
-        }
-        if let Ok(mut guard) = ms.private_bytes().write() {
-            for k in &keys_to_purge {
-                guard.remove(k);
-            }
-        }
-        for k in keys_to_purge {
-            ms.invalidate_key(MediaKey::ephemeral(k));
-        }
-    }
-
     pub(crate) fn spawn_thumbnail_downloads_for_posts(
         &self,
         tab_id: TabId,

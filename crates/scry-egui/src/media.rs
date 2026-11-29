@@ -73,12 +73,12 @@ pub fn record_tab_private_media(ctx: &egui::Context, tab_id: TabId, key: &MediaK
     }
 }
 
-/// Custom [`egui::load::BytesLoader`] serving `private://` URIs exclusively from RAM-backed
-/// [`SharedPrivateBytes`] so `PrivateTab` and `PrivateWindow` media never touch disk or direct HTTP.
+/// Custom [`egui::load::BytesLoader`] serving `private://` URIs zero-copy from RAM-backed
+/// [`SharedPrivateBytes`] so `PrivateTab` and unpinned media never touch disk, direct HTTP, or a
+/// duplicate loader slice cache.
 pub struct PrivateMediaBytesLoader {
     private_bytes: SharedPrivateBytes,
     tab_media: SharedTabPrivateMedia,
-    slice_cache: RwLock<HashMap<String, Arc<[u8]>>>,
 }
 
 impl PrivateMediaBytesLoader {
@@ -93,7 +93,6 @@ impl PrivateMediaBytesLoader {
         Self {
             private_bytes,
             tab_media,
-            slice_cache: RwLock::new(HashMap::new()),
         }
     }
 }
@@ -125,51 +124,25 @@ impl egui::load::BytesLoader for PrivateMediaBytesLoader {
                 "jpg" | "jpeg" => Some("image/jpeg".to_string()),
                 _ => None,
             });
-        if let Ok(guard) = self.slice_cache.read()
-            && let Some(cached) = guard.get(ephem_key)
-        {
-            return Ok(egui::load::BytesPoll::Ready {
-                size: None,
-                bytes: egui::load::Bytes::Shared(Arc::clone(cached)),
-                mime,
-            });
-        }
         let raw_arc = self
             .private_bytes
             .read()
             .ok()
             .and_then(|g| g.get(ephem_key).cloned())
             .ok_or_else(|| egui::load::LoadError::Loading("private media missing".to_string()))?;
-        let shared_slice: Arc<[u8]> = Arc::from(raw_arc.as_slice());
-        if let Ok(mut guard) = self.slice_cache.write() {
-            guard.insert(ephem_key.to_string(), Arc::clone(&shared_slice));
-        }
         Ok(egui::load::BytesPoll::Ready {
             size: None,
-            bytes: egui::load::Bytes::Shared(shared_slice),
+            bytes: egui::load::Bytes::Shared(raw_arc),
             mime,
         })
     }
 
-    fn forget(&self, uri: &str) {
-        if let Some(ephem_key) = uri.strip_prefix("private://")
-            && let Ok(mut guard) = self.slice_cache.write()
-        {
-            guard.remove(ephem_key);
-        }
-    }
+    fn forget(&self, _uri: &str) {}
 
-    fn forget_all(&self) {
-        if let Ok(mut guard) = self.slice_cache.write() {
-            guard.clear();
-        }
-    }
+    fn forget_all(&self) {}
 
     fn byte_size(&self) -> usize {
-        self.slice_cache
-            .read()
-            .ok()
-            .map_or(0, |g| g.values().map(|b| b.len()).sum())
+        0
     }
 }
 
@@ -219,8 +192,32 @@ pub fn install_scry_image_loaders_with_registry(
     }
 }
 
-/// Evicts all `private://` textures and byte-loader entries for `purged_keys` from `ctx`.
+type StreamingGifTextureMap = Arc<std::sync::Mutex<HashMap<MediaKey, (u64, egui::TextureHandle)>>>;
+
+fn streaming_gif_texture_slot() -> Id {
+    Id::unique("scry_egui_streaming_gif_textures")
+}
+
+fn streaming_gif_textures_for(ctx: &egui::Context) -> StreamingGifTextureMap {
+    let slot = streaming_gif_texture_slot();
+    ctx.data_mut(|d| {
+        Arc::clone(d.get_temp_mut_or_insert_with(slot, || {
+            Arc::new(std::sync::Mutex::new(HashMap::new()))
+        }))
+    })
+}
+
+/// Evicts all `file://`, `private://`, and streamed GIF textures for `purged_keys` from `ctx`.
 pub fn forget_private_media_keys(ctx: &egui::Context, purged_keys: &HashSet<MediaKey>) {
+    if purged_keys.is_empty() {
+        return;
+    }
+    let gif_map = streaming_gif_textures_for(ctx);
+    if let Ok(mut guard) = gif_map.lock() {
+        for key in purged_keys {
+            guard.remove(key);
+        }
+    }
     for key in purged_keys {
         let uri = media_key_to_uri(key);
         ctx.forget_image(&uri);
@@ -651,12 +648,19 @@ impl CardMedia {
                 let can_shift_zoom = is_oversized || is_full_res;
 
                 if let Some(key) = chosen_key {
+                    if !self.for_screenshot
+                        && full_ready
+                        && self.full_key != self.thumbnail_key
+                    {
+                        store.mark_expanded_visible(effective_tid, key, Some((ow, oh)));
+                    }
                     let uri = media_key_to_uri(key);
                     let fallback_uri = if full_ready {
                         thumb_ready_key.map(media_key_to_uri)
                     } else {
                         None
                     };
+                    let use_gif_stream = matches!(self.kind, CardMediaKind::AnimatedGif) && full_ready;
                     let mut img_resp_opt: Option<egui::Response> = None;
                     let slot_rect = if is_full_res && disp_w > avail_w + 0.5 {
                         out.hscroll_active = true;
@@ -676,16 +680,32 @@ impl CardMedia {
                             ui.ctx().input_mut(|i| i.smooth_scroll_delta.x = 0.0);
                         }
                         let sa_out = hscroll.show(ui, |ui| {
-                            let r = render_exact_media_image_with_fallback(
-                                ui,
-                                media_hit_id,
-                                &uri,
-                                fallback_uri.as_deref(),
-                                Vec2::new(disp_w, disp_h),
-                                CornerRadius::ZERO,
-                                tex_opts,
-                                &p,
-                            );
+                            let r = if use_gif_stream {
+                                render_streamed_gif_media(
+                                    ui,
+                                    media_hit_id,
+                                    store,
+                                    effective_tid,
+                                    key,
+                                    fallback_uri.as_deref(),
+                                    Vec2::new(disp_w, disp_h),
+                                    CornerRadius::ZERO,
+                                    tex_opts,
+                                    &p,
+                                    self.for_screenshot,
+                                )
+                            } else {
+                                render_exact_media_image_with_fallback(
+                                    ui,
+                                    media_hit_id,
+                                    &uri,
+                                    fallback_uri.as_deref(),
+                                    Vec2::new(disp_w, disp_h),
+                                    CornerRadius::ZERO,
+                                    tex_opts,
+                                    &p,
+                                )
+                            };
                             img_resp_opt = Some(r);
                         });
                         let clamped_x = sa_out.state.clamped_offset().x.max(0.0);
@@ -695,16 +715,32 @@ impl CardMedia {
                         register_hscroll_media_region(ui.ctx(), self.id_hash, sa_out.inner_rect);
                         sa_out.inner_rect
                     } else {
-                        let r = render_exact_media_image_with_fallback(
-                            ui,
-                            media_hit_id,
-                            &uri,
-                            fallback_uri.as_deref(),
-                            Vec2::new(disp_w, disp_h),
-                            CornerRadius::same(4),
-                            tex_opts,
-                            &p,
-                        );
+                        let r = if use_gif_stream {
+                            render_streamed_gif_media(
+                                ui,
+                                media_hit_id,
+                                store,
+                                effective_tid,
+                                key,
+                                fallback_uri.as_deref(),
+                                Vec2::new(disp_w, disp_h),
+                                CornerRadius::same(4),
+                                tex_opts,
+                                &p,
+                                self.for_screenshot,
+                            )
+                        } else {
+                            render_exact_media_image_with_fallback(
+                                ui,
+                                media_hit_id,
+                                &uri,
+                                fallback_uri.as_deref(),
+                                Vec2::new(disp_w, disp_h),
+                                CornerRadius::same(4),
+                                tex_opts,
+                                &p,
+                            )
+                        };
                         let rect = r.rect;
                         img_resp_opt = Some(r);
                         rect
@@ -873,6 +909,84 @@ fn render_exact_media_image(
         tex_opts,
         p,
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_streamed_gif_media(
+    ui: &mut Ui,
+    hit_id: Id,
+    store: &MediaStore,
+    tab_id: Option<TabId>,
+    key: &MediaKey,
+    fallback_uri: Option<&str>,
+    exact_size: Vec2,
+    corner_radius: CornerRadius,
+    tex_opts: egui::TextureOptions,
+    p: &AppPalette,
+    for_screenshot: bool,
+) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(exact_size, Sense::hover());
+    let resp = ui.interact(rect, hit_id, Sense::click());
+    if ui.is_rect_visible(rect) {
+        ui.painter_at(rect).rect_filled(rect, corner_radius, p.bg_input);
+        if let Some((seq, frame, next_delay)) = store.poll_gif_stream_frame(tab_id, key) {
+            let gif_map = streaming_gif_textures_for(ui.ctx());
+            let mut tex_id_opt = None;
+            if let Ok(mut guard) = gif_map.lock() {
+                let needs_upload = guard
+                    .get(key)
+                    .is_none_or(|(cached_seq, _)| *cached_seq != seq);
+                if needs_upload {
+                    let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                        [frame.width.max(1) as usize, frame.height.max(1) as usize],
+                        &frame.rgba,
+                    );
+                    if let Some((cached_seq, tex)) = guard.get_mut(key) {
+                        tex.set(color_img, egui::TextureOptions::LINEAR);
+                        *cached_seq = seq;
+                        tex_id_opt = Some(tex.id());
+                    } else {
+                        let tex = ui.ctx().load_texture(
+                            format!("scry_gif_ring_{}", media_key_to_uri(key)),
+                            color_img,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        let id = tex.id();
+                        guard.insert(key.clone(), (seq, tex));
+                        tex_id_opt = Some(id);
+                    }
+                } else if let Some((_, tex)) = guard.get(key) {
+                    tex_id_opt = Some(tex.id());
+                }
+            }
+            if let Some(tex_id) = tex_id_opt {
+                Image::from_texture((tex_id, exact_size))
+                    .fit_to_exact_size(exact_size)
+                    .maintain_aspect_ratio(false)
+                    .corner_radius(corner_radius)
+                    .paint_at(ui, rect);
+            }
+            if !for_screenshot {
+                ui.ctx().request_repaint_after(next_delay);
+            }
+        } else if let Some(fb) = fallback_uri {
+            Image::from_uri(fb.to_string())
+                .texture_options(tex_opts)
+                .fit_to_exact_size(exact_size)
+                .maintain_aspect_ratio(false)
+                .corner_radius(corner_radius)
+                .show_loading_spinner(false)
+                .paint_at(ui, rect);
+            if !for_screenshot {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(20));
+            }
+        } else if !for_screenshot {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(20));
+        }
+    }
+    resp
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -48,6 +48,7 @@ impl ChanCore {
         self.default_state
             .set_show_archive_subposts(self.settings.show_archive_subposts);
         self.repo.bind_private_bytes(media.private_bytes().clone());
+        self.media_store = Some(media.shallow_static_clone());
     }
 
     fn apply_pending_fragment_post(
@@ -337,6 +338,11 @@ impl ChanCore {
                 || state.view_mode() != ThreadViewMode::All;
             if had_overlay {
                 state.clear_active_overlays(&tab_kind, &self.compiled_filters, false);
+                if state.stream().expanded_media.is_empty()
+                    && let Some(ref ms) = self.media_store
+                {
+                    ms.demote_tab_expanded(id);
+                }
                 handled = true;
             }
         }

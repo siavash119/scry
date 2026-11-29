@@ -33,8 +33,8 @@ fn fallback_background_runtime() -> Option<&'static tokio::runtime::Runtime> {
 }
 
 /// Shared in-memory byte map for ephemeral private-tab media (`MediaKey::Ephemeral` keys),
-/// matching `scry_iced::SharedPrivateBytes` without introducing any GUI dependency.
-pub type EphemeralMediaBytes = Arc<RwLock<HashMap<String, Arc<Vec<u8>>>>>;
+/// matching `scry_runtime::SharedPrivateBytes` without introducing any GUI dependency.
+pub type EphemeralMediaBytes = Arc<RwLock<HashMap<String, Arc<[u8]>>>>;
 
 type SharedHttpValidators = Arc<RwLock<HashMap<(SiteId, bool, String), String>>>;
 
@@ -599,7 +599,7 @@ impl ChanClient {
     pub fn store_private_media(
         &self,
         key: impl Into<MediaKey>,
-        bytes: impl Into<Arc<Vec<u8>>>,
+        bytes: impl Into<Arc<[u8]>>,
     ) {
         if let MediaKey::Ephemeral(k) = key.into()
             && let Ok(mut guard) = self.private_bytes.write()
@@ -609,7 +609,7 @@ impl ChanClient {
         self.mark_media_updated(None);
     }
 
-    pub fn get_private_media(&self, key: &MediaKey) -> Option<Arc<Vec<u8>>> {
+    pub fn get_private_media(&self, key: &MediaKey) -> Option<Arc<[u8]>> {
         let k = key.as_ephemeral_key()?;
         self.private_bytes.read().ok()?.get(k).cloned()
     }

@@ -1449,6 +1449,11 @@ impl BrowserShell {
         {
             self.feed_ui.purge_all_private();
         }
+        if !fx.purged_private_media_keys.is_empty() {
+            self.media_cache
+                .purge_private_keys(&fx.purged_private_media_keys);
+        }
+        self.media_cache.sync_evictions();
         tasks.push(self.sync_panel_ui_from_core());
         self.sync_feed_ui_from_core();
 
@@ -3241,6 +3246,8 @@ impl BrowserShell {
                     (out, t, src_tab, ctrl.stream.clone())
                 };
                 *self.core.unified_feed_stream_mut(container_id, is_priv) = synced_stream;
+                self.core
+                    .sync_unified_feed_media_residency(container_id, &feed_items);
                 if let crate::virtual_stream::VirtualStreamOutcome::LinkClicked(url) = outcome {
                     let eff_source = focused_source_tab
                         .filter(|&sid| self.core.workspace().window_containing_tab(sid).is_some())
@@ -4118,6 +4125,8 @@ impl BrowserShell {
         let runtime_wid = window_id
             .and_then(|wid| self.to_runtime_wid(wid))
             .or_else(|| self.core.workspace().focused_id());
+        let surf_id = runtime_wid.map_or(0, |rid| rid.as_u64());
+        self.media_cache.store().begin_surface_pass(surf_id);
         let chrome = runtime_wid.map(|rid| self.core.window_chrome(rid));
         let is_search_open = chrome.is_some_and(|c| c.is_search_open);
 
@@ -4405,6 +4414,8 @@ impl BrowserShell {
             }
         }
 
+        self.media_cache.store().finish_surface_pass(surf_id);
+        self.media_cache.sync_evictions();
         crate::media::wrap_iced_autoscroll_root(
             iced::widget::Stack::with_children(layers)
                 .width(Length::Fill)

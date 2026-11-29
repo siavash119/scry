@@ -12,6 +12,7 @@ egui = ["dep:scry-egui", "scry-egui/wgpu", "scry-plugin-chan/egui"]
 egui-glow = ["dep:scry-egui", "scry-egui/glow", "scry-plugin-chan/egui"]
 
 [dependencies]
+mimalloc.workspace = true
 scry-egui = { workspace = true, optional = true, default-features = false }
 scry-iced = { workspace = true, optional = true }
 scry-plugin-chan.workspace = true

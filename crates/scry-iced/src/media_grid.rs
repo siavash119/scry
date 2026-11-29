@@ -52,7 +52,7 @@ const BLUR_DIM: u32 = 16;
 pub fn blur_rgba_box(buf: &DecodedRgbaBuffer, bg_surface_rgba: [u8; 4]) -> Vec<u8> {
     let sw = buf.width.max(1);
     let sh = buf.height.max(1);
-    let src = buf.rgba.as_slice();
+    let src = buf.rgba.as_ref();
     let expected = (sw as usize).saturating_mul(sh as usize).saturating_mul(4);
     if src.len() < expected {
         return Vec::new();
@@ -690,6 +690,12 @@ fn build_single_grid_tile<'a, Message: Clone + 'a>(
 
     if slot.is_expanded_slot {
         let resolved_dims = tile.resolve_natural_dims(cache);
+        if !for_screenshot
+            && let Some(ref fk) = tile.full_key
+            && Some(fk) != tile.thumbnail_key.as_ref()
+        {
+            cache.store().mark_expanded_visible(None, fk, resolved_dims);
+        }
         let (ow, oh) = resolved_dims.unwrap_or((320, 240));
         let (handle, is_thumb_fallback) = if matches!(tile.kind, CardMediaTileKind::Gif)
             && let Some(ref fk) = tile.full_key
