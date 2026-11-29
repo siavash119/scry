@@ -163,7 +163,7 @@ impl LoopbackChanHarness {
     async fn new(name: &str) -> Self {
         let (base_url, server) = spawn_ingestion_loopback_server().await;
         let sandbox = TestSandbox::new(name);
-        let profile = ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+        let profile = ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
         let shell_settings = ShellSettings::default();
         let mut router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
         let _ = router.init_all(&profile, &shell_settings);
@@ -960,7 +960,7 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
 
     // 4. PrivateTab isolation: warms Thread index & keeps in-RAM (You) across AutoUpdateTick with zero disk/DB writes
     let priv_sandbox = TestSandbox::new("private_tab_offthread_zero_disk");
-    let priv_profile = ShellProfile::sandboxed("bough", "Bough", false, &priv_sandbox);
+    let priv_profile = ShellProfile::sandboxed("scry", "Scry", false, &priv_sandbox);
     let mut priv_router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
     let _ = priv_router.init_all(&priv_profile, &h.shell_settings);
     let priv_storage = {
@@ -1136,7 +1136,7 @@ async fn test_warm_and_cached_tab_switches_defer_sqlite_you_queries_off_thread_a
     use scry_runtime::PluginEvent;
 
     let sandbox = TestSandbox::new("chan_warm_switch_offthread_you");
-    let profile = ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
     let shell_settings = ShellSettings::default();
     let mut router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
     let _ = router.init_all(&profile, &shell_settings);

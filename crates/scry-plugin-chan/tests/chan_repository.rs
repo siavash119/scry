@@ -523,7 +523,7 @@ async fn test_chan_core_two_phase_offthread_cached_disk_then_remote_synced_acros
     }
 
     let sandbox = TestSandbox::new("chan_core_two_phase_disk_then_remote");
-    let profile = ShellProfile::sandboxed("rschan-test", "rschan", true, &sandbox);
+    let profile = ShellProfile::sandboxed("scry-chan-test", "Scry Chan", true, &sandbox);
     let shell_settings = ShellSettings::default();
     let chan_settings = AppSettings {
         site_registry: scry_plugin_chan::model::api::SiteRegistry::with_default_site(
@@ -1027,7 +1027,7 @@ async fn test_restored_background_thread_tabs_detect_404_and_auto_update_without
     });
 
     let sandbox = TestSandbox::new("restored_bg_thread_tabs_detect_404");
-    let profile = ShellProfile::sandboxed("rschan", "rschan", true, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, sandbox.path());
 
     // Pre-write chan plugin config pointing to our loopback server (rate limits disabled for fast test)
     let plugin_ctx = profile.load_resolved_plugin_context(CHAN_PLUGIN_ID);

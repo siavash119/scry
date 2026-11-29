@@ -995,7 +995,7 @@ pub(crate) fn build_lynxchan_multipart_fields(fields: &[(&str, &str)]) -> (Strin
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(987654321);
-    let boundary = format!("----boughLynxBoundary{nanos:x}");
+    let boundary = format!("----scryLynxBoundary{nanos:x}");
     let mut body = Vec::with_capacity(512);
     for (name, val) in fields {
         body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
@@ -1143,7 +1143,7 @@ pub(crate) fn build_lynxchan_multipart_post_body(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(123456789);
-    let boundary = format!("----boughLynxPostBoundary{nanos:x}");
+    let boundary = format!("----scryLynxPostBoundary{nanos:x}");
     let mut body = Vec::with_capacity(4096);
 
     let mut push_field = |name: &str, val: &str| {

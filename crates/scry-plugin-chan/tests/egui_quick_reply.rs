@@ -2,11 +2,11 @@
 
 use scry_core::{ShellTabKind, TabTree, TestSandbox};
 use scry_egui::{BrowserShell, DockablePanelId, PluginRoute, ShellProfile, ViewRouter};
-use rschan::core::{PostStreamMessage, QuickReplyMessage};
-use rschan::model::api::{Post, Thread};
-use rschan::model::draft::PostDestination;
-use rschan::model::settings::SettingsMessage;
-use rschan::{CHAN_PLUGIN_ID, ChanPlugin, Message, QUICK_REPLY_PANEL_KEY};
+use scry_plugin_chan::core::{PostStreamMessage, QuickReplyMessage};
+use scry_plugin_chan::model::api::{Post, Thread};
+use scry_plugin_chan::model::draft::PostDestination;
+use scry_plugin_chan::model::settings::SettingsMessage;
+use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanPlugin, Message, QUICK_REPLY_PANEL_KEY};
 
 fn collect_shape_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
     match shape {
@@ -125,7 +125,7 @@ fn press_key(
 fn create_sandboxed_chan_egui_shell(test_name: &str) -> (TestSandbox, BrowserShell, egui::Context) {
     let sandbox = TestSandbox::new(test_name);
     let profile =
-        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
 
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
@@ -392,8 +392,8 @@ fn make_solid_png_bytes(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
 
 #[test]
 fn test_quick_reply_ctrl_v_clipboard_text_and_png_paste() {
-    use rschan::model::archive_store::ArchiveStore;
-    use rschan::model::command::AppCommand;
+    use scry_plugin_chan::model::archive_store::ArchiveStore;
+    use scry_plugin_chan::model::command::AppCommand;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_qr_ctrl_v_text_and_png_paste");
@@ -548,8 +548,8 @@ fn test_quick_reply_ctrl_v_clipboard_text_and_png_paste() {
 
 #[test]
 fn test_interactive_two_layer_captcha_slider_mouse_drag_arrow_nudging_and_submission() {
-    use rschan::model::api::{CaptchaChallenge, PostSubmissionOutcome};
-    use rschan::model::archive_store::ArchiveStore;
+    use scry_plugin_chan::model::api::{CaptchaChallenge, PostSubmissionOutcome};
+    use scry_plugin_chan::model::archive_store::ArchiveStore;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_qr_two_layer_captcha_slider_and_submit");
@@ -812,8 +812,8 @@ fn test_interactive_two_layer_captcha_slider_mouse_drag_arrow_nudging_and_submis
 #[test]
 fn test_multi_task_captcha_wizard_and_private_tab_texture_eviction() {
     use scry_core::ShellCommand;
-    use rschan::model::api::posting::CaptchaTask;
-    use rschan::model::api::CaptchaChallenge;
+    use scry_plugin_chan::model::api::posting::CaptchaTask;
+    use scry_plugin_chan::model::api::CaptchaChallenge;
 
     let (sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_qr_multitask_captcha_private_eviction");
@@ -1393,7 +1393,7 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
 
 #[test]
 fn test_quick_reply_trilinear_mipmap_textures_and_custom_site_signin_label() {
-    use rschan::model::api::CaptchaChallenge;
+    use scry_plugin_chan::model::api::CaptchaChallenge;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_qr_mipmaps_and_custom_signin");
@@ -1537,7 +1537,7 @@ fn test_quick_reply_trilinear_mipmap_textures_and_custom_site_signin_label() {
 #[test]
 fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_quick_reply() {
     use scry_core::ShellCommand;
-    use rschan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::AppCommand;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_multi_viewport_key_routing");
@@ -1865,7 +1865,7 @@ fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_q
             g_tid,
             QuickReplyMessage::CaptchaLoaded {
                 tab_id: g_tid,
-                result: Ok(rschan::model::api::CaptchaChallenge {
+                result: Ok(scry_plugin_chan::model::api::CaptchaChallenge {
                     challenge: "noop".to_string(),
                     ..Default::default()
                 }),
@@ -1960,10 +1960,10 @@ fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_q
 }
 
 #[test]
-fn test_quick_reply_detached_panel_declares_post_window_instance_and_rschan_class() {
+fn test_quick_reply_detached_panel_declares_post_window_instance_and_scry_chan_class() {
     let sandbox = TestSandbox::new("egui_qr_wm_class");
     let profile =
-        ShellProfile::sandboxed("rschan", "rschan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     let mut tree: TabTree<PluginRoute> = TabTree::new();
@@ -1998,7 +1998,7 @@ fn test_quick_reply_detached_panel_declares_post_window_instance_and_rschan_clas
     );
     shell.run_headless_frame(&ctx, frame_input());
 
-    assert_eq!(shell.settings().profile().app_id, "rschan");
+    assert_eq!(shell.settings().profile().app_id, "scry-chan");
     assert_eq!(
         shell.panel_meta(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, Some(tid)),
         None,
@@ -2021,11 +2021,11 @@ fn test_quick_reply_detached_panel_declares_post_window_instance_and_rschan_clas
             meta.window_instance.as_deref().unwrap_or(QUICK_REPLY_PANEL_KEY),
             &shell.settings().profile().app_id,
         ),
-        b"post\0rschan\0"
+        b"post\0scry-chan\0"
     );
     assert_eq!(
         scry_egui::format_wm_class_bytes("settings", &shell.settings().profile().app_id),
-        b"settings\0rschan\0"
+        b"settings\0scry-chan\0"
     );
 }
 
@@ -2165,8 +2165,8 @@ fn test_egui_quoting_posts_inserts_at_cursor_position_not_at_end() {
 
 #[test]
 fn test_egui_quick_reply_min_dimensions_narrow_wrapping_and_dismissible_notifications() {
-    use rschan::core::{QUICK_REPLY_MIN_HEIGHT, QUICK_REPLY_MIN_WIDTH};
-    use rschan::model::api::PostSubmissionOutcome;
+    use scry_plugin_chan::core::{QUICK_REPLY_MIN_HEIGHT, QUICK_REPLY_MIN_WIDTH};
+    use scry_plugin_chan::model::api::PostSubmissionOutcome;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_qr_min_size_wrap_dismiss");
@@ -2435,9 +2435,9 @@ fn test_egui_quick_reply_min_dimensions_narrow_wrapping_and_dismissible_notifica
 
 #[test]
 fn test_egui_eight_chan_quick_reply_multiboard_multi_attachments_image_captcha_and_bypass() {
-    use rschan::model::api::index::{IndexPage, PageThread};
-    use rschan::model::api::posting::{ImageTextCaptcha, PostWriteError};
-    use rschan::model::api::SiteId;
+    use scry_plugin_chan::model::api::index::{IndexPage, PageThread};
+    use scry_plugin_chan::model::api::posting::{ImageTextCaptcha, PostWriteError};
+    use scry_plugin_chan::model::api::SiteId;
 
     let (sandbox, mut shell, ctx) = create_sandboxed_chan_egui_shell("egui_qr_8chan_moe_full");
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));

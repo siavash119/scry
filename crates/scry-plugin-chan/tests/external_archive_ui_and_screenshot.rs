@@ -1,3 +1,5 @@
+#![cfg(any(feature = "iced", feature = "egui"))]
+
 #[cfg(feature = "iced")]
 mod common;
 
@@ -6,9 +8,9 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use rschan::model::api::post::encode_archive_subpost_key;
-use rschan::model::api::{ChanSite, ExternalArchiveKind, ExternalArchiveProvider};
-use rschan::model::archive_store::{VALID_1X1_JPEG, VALID_1X1_PNG};
+use scry_plugin_chan::model::api::post::encode_archive_subpost_key;
+use scry_plugin_chan::model::api::{ChanSite, ExternalArchiveKind, ExternalArchiveProvider};
+use scry_plugin_chan::model::archive_store::{VALID_1X1_JPEG, VALID_1X1_PNG};
 
 struct LoopbackArchiveRig {
     pub chan_base: String,
@@ -242,12 +244,12 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
     use scry_core::{ShellTabKind, TabTree, TestSandbox};
     use scry_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
     use scry_runtime::{SettingsEvent, ShellSettingsMessage};
-    use rschan::cli::{CliArgs, CliCommand};
-    use rschan::core::{PostStreamMessage, QuickReplyMessage};
-    use rschan::model::command::AppCommand;
-    use rschan::model::session::{PostDestination, ThreadViewMode};
-    use rschan::model::settings::{AppSettings, SettingsMessage};
-    use rschan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
+    use scry_plugin_chan::cli::{CliArgs, CliCommand};
+    use scry_plugin_chan::core::{PostStreamMessage, QuickReplyMessage};
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::session::{PostDestination, ThreadViewMode};
+    use scry_plugin_chan::model::settings::{AppSettings, SettingsMessage};
+    use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
 
     fn collect_shape_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
         match shape {
@@ -275,7 +277,7 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
     let sandbox = TestSandbox::new("egui_ext_archive_404_provenance_and_shot");
 
     let profile =
-        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     let mut init_tree: TabTree<PluginRoute> = TabTree::new();
@@ -520,7 +522,7 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
         enforce_rate_limits: false,
         storage_directory: cli_sandbox.path().join("archives"),
         screenshots_directory: cli_sandbox.path().join("screenshots"),
-        site_registry: rschan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
+        site_registry: scry_plugin_chan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
             "loopback",
             &rig.chan_base,
             &rig.chan_base,
@@ -536,7 +538,7 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
         .expect("tokio runtime for CLI screenshot");
     let summary = rt
         .block_on(
-            rschan::egui_view::screenshot::execute_cli_screenshot_with_context_options(
+            scry_plugin_chan::egui_view::screenshot::execute_cli_screenshot_with_context_options(
                 CliArgs {
                     command: Some(CliCommand::Screenshot {
                         target: post_url,
@@ -576,16 +578,16 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::scry_iced::scroll_ops::find_bounds;
-    use rschan::cli::{CliArgs, CliCommand};
-    use rschan::core::{PostStreamMessage, QuickReplyMessage};
-    use rschan::model::settings::SettingsMessage;
-    use rschan::model::command::AppCommand;
-    use rschan::gui::components::thread_view::post_card_id;
-    use rschan::model::session::{PostDestination, ThreadViewMode};
-    use rschan::model::settings::{AppSettings, TestSandbox};
-    use rschan::model::tab::{ChanTabKindExt, TabKind};
-    use rschan::Message;
+    use scry_iced::scroll_ops::find_bounds;
+    use scry_plugin_chan::cli::{CliArgs, CliCommand};
+    use scry_plugin_chan::core::{PostStreamMessage, QuickReplyMessage};
+    use scry_plugin_chan::model::settings::SettingsMessage;
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::gui::components::thread_view::post_card_id;
+    use scry_plugin_chan::model::session::{PostDestination, ThreadViewMode};
+    use scry_plugin_chan::model::settings::{AppSettings, TestSandbox};
+    use scry_plugin_chan::model::tab::{ChanTabKindExt, TabKind};
+    use scry_plugin_chan::Message;
 
     let rig = spawn_loopback_404_and_foolfuuka();
     let mut app = common::create_test_app();
@@ -615,7 +617,7 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
             "g",
             77700,
             None,
-            rschan::model::api::RequestPriority::Interactive,
+            scry_plugin_chan::model::api::RequestPriority::Interactive,
         )
         .await
         .expect("recover 404 thread from loopback FoolFuuka")
@@ -757,7 +759,7 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
         enforce_rate_limits: false,
         storage_directory: cli_sandbox.path().join("archives"),
         screenshots_directory: cli_sandbox.path().join("screenshots"),
-        site_registry: rschan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
+        site_registry: scry_plugin_chan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
             "loopback",
             &rig.chan_base,
             &rig.chan_base,
@@ -768,7 +770,7 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
     };
 
     let post_url = format!("{}/g/post/77702/", rig.archive_base);
-    let summary = rschan::gui::screenshot::execute_cli_screenshot_with_context_options(
+    let summary = scry_plugin_chan::gui::screenshot::execute_cli_screenshot_with_context_options(
         CliArgs {
             command: Some(CliCommand::Screenshot {
                 target: post_url,
@@ -802,11 +804,11 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
 #[cfg(feature = "iced")]
 #[tokio::test]
 async fn test_cli_screenshot_warm_404_catchup_finds_tail_post_and_honors_auto_archive_false() {
-    use rschan::cli::{CliArgs, CliCommand};
-    use rschan::model::api::post::{Post, Thread};
-    use rschan::model::archive_store::ArchiveStore;
-    use rschan::model::session::ThreadViewMode;
-    use rschan::model::settings::{AppSettings, TestSandbox};
+    use scry_plugin_chan::cli::{CliArgs, CliCommand};
+    use scry_plugin_chan::model::api::post::{Post, Thread};
+    use scry_plugin_chan::model::archive_store::ArchiveStore;
+    use scry_plugin_chan::model::session::ThreadViewMode;
+    use scry_plugin_chan::model::settings::{AppSettings, TestSandbox};
 
     let rig = spawn_loopback_404_and_foolfuuka();
 
@@ -840,7 +842,7 @@ async fn test_cli_screenshot_warm_404_catchup_finds_tail_post_and_honors_auto_ar
         enforce_rate_limits: false,
         storage_directory: warm_storage_dir.clone(),
         screenshots_directory: warm_sandbox.path().join("screenshots"),
-        site_registry: rschan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
+        site_registry: scry_plugin_chan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
             "loopback",
             &rig.chan_base,
             &rig.chan_base,
@@ -850,7 +852,7 @@ async fn test_cli_screenshot_warm_404_catchup_finds_tail_post_and_honors_auto_ar
         ..Default::default()
     };
 
-    let warm_summary = rschan::gui::screenshot::execute_cli_screenshot_with_context_options(
+    let warm_summary = scry_plugin_chan::gui::screenshot::execute_cli_screenshot_with_context_options(
         CliArgs {
             command: Some(CliCommand::Screenshot {
                 target: "/g/77700".to_string(),
@@ -888,7 +890,7 @@ async fn test_cli_screenshot_warm_404_catchup_finds_tail_post_and_honors_auto_ar
         enforce_rate_limits: false,
         storage_directory: untouched_storage_dir.clone(),
         screenshots_directory: eph_sandbox.path().join("screenshots"),
-        site_registry: rschan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
+        site_registry: scry_plugin_chan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
             "loopback",
             &rig.chan_base,
             &rig.chan_base,
@@ -898,7 +900,7 @@ async fn test_cli_screenshot_warm_404_catchup_finds_tail_post_and_honors_auto_ar
         ..Default::default()
     };
 
-    let eph_summary = rschan::gui::screenshot::execute_cli_screenshot_with_context_options(
+    let eph_summary = scry_plugin_chan::gui::screenshot::execute_cli_screenshot_with_context_options(
         CliArgs {
             command: Some(CliCommand::Screenshot {
                 target: "/g/77700".to_string(),

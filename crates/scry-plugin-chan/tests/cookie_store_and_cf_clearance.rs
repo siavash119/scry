@@ -7,7 +7,7 @@ use scry_runtime::{
 #[test]
 fn test_chan_plugin_migrates_legacy_flat_cookies_exposes_domain_specs_and_syncs_shell_privacy() {
     let sandbox = scry_core::TestSandbox::new("chan_cookie_slice1");
-    let profile = ShellProfile::sandboxed("bough", "bough", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
 
     // 1. Seed a legacy flat `plugins/chan/cookies.json` before `init_all`
     let chan_data_dir = profile.data_dir.join("plugins").join(CHAN_PLUGIN_ID);
@@ -99,9 +99,9 @@ fn test_chan_plugin_migrates_legacy_flat_cookies_exposes_domain_specs_and_syncs_
         .expect("private 4cdn header");
     assert_eq!(priv_hdr, "cf_clearance=legacy_cf_tok");
 
-    // 4. Verify clean default User-Agent (no `rschan/0.1.0`) and live ShellSettings sync
+    // 4. Verify clean default User-Agent (no custom app/0.1.0 token) and live ShellSettings sync
     assert_eq!(chan.repo.default_user_agent(), DEFAULT_SHELL_USER_AGENT);
-    assert!(!chan.repo.default_user_agent().contains("rschan"));
+    assert!(!chan.repo.default_user_agent().contains("/0.1.0"));
     assert!(!chan.repo.use_account_cookies_in_private_tabs());
 
     let _ = settings.handle(
@@ -546,8 +546,8 @@ async fn test_chan_client_loopback_cf_challenge_multi_archive_fallback_private_i
             .get("user-agent")
             .map(String::as_str)
             .unwrap_or("")
-            .contains("rschan"),
-        "User-Agent must never contain rschan/0.1.0"
+            .contains("/0.1.0"),
+        "User-Agent must never contain a custom app/0.1.0 token"
     );
     // PrivateTab rolling Set-Cookie (`__cf_bm=chan_rolling_bm_priv_or_pub`) lives in RAM overlay, NOT on disk!
     let disk_after_priv = std::fs::read_to_string(&cookie_file).expect("read cookies.json after priv");
@@ -651,7 +651,7 @@ fn test_cli_import_cookies_file_browser_curl_and_cf_gated_download() {
     );
 
     let sandbox = scry_core::TestSandbox::new("chan_cli_cookies");
-    let profile = ShellProfile::sandboxed("bough", "bough", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
     let chan_ctx = profile.load_resolved_plugin_context(CHAN_PLUGIN_ID);
 
     // Spawn loopback ChanSite (404), CF-gated ExternalArchive (127.0.0.2), and separate CDN (127.0.0.4)
@@ -845,12 +845,12 @@ fn test_cli_raw_flag_sqlite_file_default_path_isolation_bare_tokens_and_strict_d
     use scry_plugin_chan::model::cookie_store::ChanCookieStore;
 
     let sandbox = scry_core::TestSandbox::new("chan_cookie_review_regressions");
-    let profile = ShellProfile::sandboxed("bough", "bough", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
 
     // 1. Default CLI options (`cookie_file: None`) MUST resolve inside `test_process_temp_dir()`
-    //    and NEVER touch `~/.local/share/rschan/cookies.json`!
+    //    and NEVER touch `~/.local/share/scry-chan/cookies.json`!
     let parsed_raw = CliArgs::parse([
-        "rschan",
+        "scry-chan",
         "import-cookies",
         "--raw",
         "curl 'https://desuarchive.org/g/' -H 'User-Agent: RawFlagUA/1.0' -H 'Cookie: cf_clearance=raw_flag_tok'",
@@ -1113,7 +1113,7 @@ fn test_private_tab_inline_banner_imports_stay_in_ephemeral_overlay_and_purge_on
     };
 
     let sandbox = scry_core::TestSandbox::new("chan_private_banner_overlay");
-    let profile = ShellProfile::sandboxed("bough", "bough", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
     let shell_settings = ShellSettings::default();
 
     let mut router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
@@ -1340,7 +1340,7 @@ fn test_private_tab_inline_banner_imports_stay_in_ephemeral_overlay_and_purge_on
 #[tokio::test]
 async fn test_global_ua_two_tier_precedence_login_pass_reset_all_and_request_cookies_json() {
     let sandbox = scry_core::TestSandbox::new("chan_two_tier_ua_pass_and_request_cookies");
-    let profile = ShellProfile::sandboxed("bough", "bough", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
 
     let auth_server = LoopbackMockServer::spawn("127.0.0.1", |_req| {
         (

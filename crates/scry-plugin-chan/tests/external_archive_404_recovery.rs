@@ -615,7 +615,7 @@ async fn test_direct_archive_url_routing_cold_404_fallback_foolfuuka_subposts_an
 
     // 5. Verify RuntimeRouter GUI URL bar / IPC routing claims & resolves direct ExternalArchive /post/ URL into ChanRoute::Thread(77700)!
     let gui_sandbox = TestSandbox::new("gui_direct_archive_post_url");
-    let profile = ShellProfile::sandboxed("rschan", "rschan", false, &gui_sandbox);
+    let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", false, &gui_sandbox);
     let mut gui_settings = settings.clone();
     gui_settings.storage_directory = gui_sandbox.path().join("archives");
     gui_settings
@@ -956,7 +956,7 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
     });
 
     let sandbox = TestSandbox::new("warm_404_files_fallback_and_private");
-    let profile = ShellProfile::sandboxed("rschan", "rschan", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", false, &sandbox);
     let settings = AppSettings {
         enforce_rate_limits: false,
         site_registry: scry_plugin_chan::model::api::SiteRegistry::with_default_site(
@@ -1586,7 +1586,7 @@ fn test_sandboxed_chan_core_never_leaks_non_loopback_external_archives_across_up
     use scry_runtime::{PluginEvent, RuntimeRouter, RuntimeWindowId, ShellProfile, ShellWorkspace};
 
     let sandbox = TestSandbox::new("sandbox_no_live_archives_leak");
-    let profile = ShellProfile::sandboxed("rschan", "rschan", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", false, &sandbox);
 
     let mut settings = AppSettings::default();
     assert!(
@@ -1697,7 +1697,7 @@ async fn test_quote_right_click_deadlink_resolves_post_index_asynchronously_off_
     use scry_runtime::{PluginCore as _, RuntimeRouter, RuntimeWindowId, ShellProfile, ShellWorkspace};
 
     let sandbox = TestSandbox::new("async_right_click_deadlink");
-    let profile = ShellProfile::sandboxed("rschan", "rschan", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", false, &sandbox);
     let storage_dir = sandbox.path().join("archives");
     let store = ArchiveStore::new(&storage_dir);
 
@@ -2032,7 +2032,7 @@ async fn test_warm_404_catchup_in_private_tab_and_without_auto_archive_preserves
     ) {
         phase.store(1, Ordering::SeqCst);
         let sandbox = TestSandbox::new(&format!("warm_404_ram_{label}"));
-        let profile = ShellProfile::sandboxed("rschan", "rschan", false, &sandbox);
+        let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", false, &sandbox);
         let storage_dir = sandbox.path().join("archives");
         let store = ArchiveStore::new(&storage_dir);
 

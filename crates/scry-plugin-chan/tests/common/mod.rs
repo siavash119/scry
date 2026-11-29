@@ -3,16 +3,16 @@
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 
-use rschan::scry_core::{
+use scry_core::{
     KeyPressInput, PluginTabStore, RouteMeta, ShellCommand, ShellTabKind, TabId, TabModifyOp,
     TabNode, TabTree,
 };
-use rschan::scry_iced::{
+use scry_iced::{
     BrowserShell, PluginRoute, PluginRouteMeta, PluginTopology, RouterHeaderAction, RouterMessage,
     SearchBarMessage, ShellMessage, ShellProfile, SidebarMessage, ViewEvent, ViewRouter,
     key_press_input_from_iced,
 };
-use rschan::gui::app::{
+use scry_plugin_chan::gui::app::{
     CHAN_PLUGIN_ID, ChanIcedEvent, ChanIcedView, ChanPlugin, ChanTopology, ChanViewMessage,
     Message, QUICK_REPLY_PANEL_KEY, TabSession,
 };
@@ -27,7 +27,7 @@ impl IntoChanTestEvent for Message {
     }
 }
 
-impl IntoChanTestEvent for rschan::core::Message {
+impl IntoChanTestEvent for scry_plugin_chan::core::Message {
     fn into_chan_event(self) -> ChanIcedEvent {
         ViewEvent::Core(self)
     }
@@ -44,9 +44,9 @@ impl IntoChanTestEvent for ChanIcedEvent {
         self
     }
 }
-use rschan::model::command::AppCommand;
-use rschan::model::settings::TestSandbox;
-use rschan::model::tab::{ChanRoute, TabKind};
+use scry_plugin_chan::model::command::AppCommand;
+use scry_plugin_chan::model::settings::TestSandbox;
+use scry_plugin_chan::model::tab::{ChanRoute, TabKind};
 
 pub struct TestApp {
     pub shell: BrowserShell,
@@ -72,10 +72,10 @@ pub fn parse_shell_key_command(
     input: &KeyPressInput,
     is_input_focused: bool,
 ) -> Option<ShellCommand> {
-    rschan::scry_core::parse_action_with_compiled(
+    scry_core::parse_action_with_compiled(
         input,
         is_input_focused,
-        &rschan::scry_core::CompiledKeybinds::<ShellCommand>::default(),
+        &scry_core::CompiledKeybinds::<ShellCommand>::default(),
     )
 }
 
@@ -165,7 +165,7 @@ fn is_tab_disk_seeded_in(shell: &BrowserShell, _temp_dir: &std::path::Path, tab_
         Some(TabKind::View(ChanRoute::Board {
             board_code, page, ..
         })) => {
-            let clean_b = rschan::model::repository::ChanRepository::clean_board(&board_code);
+            let clean_b = scry_plugin_chan::model::repository::ChanRepository::clean_board(&board_code);
             archives_dir
                 .join(&clean_b)
                 .join("index")
@@ -177,7 +177,7 @@ fn is_tab_disk_seeded_in(shell: &BrowserShell, _temp_dir: &std::path::Path, tab_
                     .exists()
         }
         Some(TabKind::View(ChanRoute::Catalog { board_code, .. })) => {
-            let clean_b = rschan::model::repository::ChanRepository::clean_board(&board_code);
+            let clean_b = scry_plugin_chan::model::repository::ChanRepository::clean_board(&board_code);
             archives_dir
                 .join(&clean_b)
                 .join("index")
@@ -194,7 +194,7 @@ fn is_tab_disk_seeded_in(shell: &BrowserShell, _temp_dir: &std::path::Path, tab_
                 return false;
             }
             let topo = PluginTopology::new(shell.workspace(), CHAN_PLUGIN_ID, Some(tab_id), &[]);
-            let children = rschan::ChanCore::collect_child_threads(topo, tab_id);
+            let children = scry_plugin_chan::ChanCore::collect_child_threads(topo, tab_id);
             let has_in_ram = shell
                 .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
                 .is_some_and(|tabs| {
@@ -255,7 +255,7 @@ pub fn create_test_app() -> TestApp {
     let sandbox = TestSandbox::lazy("env");
     let temp_dir = sandbox.path().to_path_buf();
 
-    let profile = ShellProfile::sandboxed("rschan", "rschan", true, &temp_dir);
+    let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, &temp_dir);
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
 
@@ -286,7 +286,7 @@ pub fn create_test_app_with_shell_tree(
     temp_dir: PathBuf,
     tree: TabTree<PluginRoute>,
 ) -> TestApp {
-    let profile = ShellProfile::sandboxed("rschan", "rschan", true, &temp_dir);
+    let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, &temp_dir);
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     let (mut shell, _) = BrowserShell::new_with_tree(profile, router, tree);
@@ -374,7 +374,7 @@ impl TestApp {
     pub fn recompute_thread_unread_count(&mut self, tab_id: TabId) {
         let badge_updates = {
             let (chan, tabs, topo) = self.chan_with_tabs_and_topology_mut();
-            let mut out = rschan::gui::app::ChanOutcome::none();
+            let mut out = scry_plugin_chan::gui::app::ChanOutcome::none();
             chan.update_thread_unread_count(tabs, topo, &mut out, tab_id);
             out.badge_updates
         };
@@ -388,7 +388,7 @@ impl TestApp {
     pub fn recompute_container_unread_counts(&mut self, container_id: TabId) {
         let badge_updates = {
             let (chan, tabs, topo) = self.chan_with_tabs_and_topology_mut();
-            let mut out = rschan::gui::app::ChanOutcome::none();
+            let mut out = scry_plugin_chan::gui::app::ChanOutcome::none();
             chan.update_container_unread_counts(tabs, topo, &mut out, container_id);
             out.badge_updates
         };
@@ -436,11 +436,11 @@ impl TestApp {
             .expect("ChanIcedView registered")
     }
 
-    pub fn view_cache(&self, id: TabId) -> &rschan::gui::app::ChanTabViewCache {
+    pub fn view_cache(&self, id: TabId) -> &scry_plugin_chan::gui::app::ChanTabViewCache {
         self.chan_view().view_caches.get_or_default(id)
     }
 
-    pub fn view_cache_mut(&mut self, id: TabId) -> &mut rschan::gui::app::ChanTabViewCache {
+    pub fn view_cache_mut(&mut self, id: TabId) -> &mut scry_plugin_chan::gui::app::ChanTabViewCache {
         let is_priv = self.is_tab_private(id);
         self.chan_view_mut().view_caches.entry_mut(id, is_priv)
     }
@@ -472,7 +472,7 @@ impl TestApp {
     }
 
     pub fn reset_empty_tree(&mut self) {
-        let profile = ShellProfile::sandboxed("rschan", "rschan", true, &self.temp_dir);
+        let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, &self.temp_dir);
         let mut router = ViewRouter::new();
         router.register_plugin(ChanPlugin::new_plugin());
         let (mut shell, _) = BrowserShell::new_with_tree(profile, router, TabTree::new());
@@ -627,17 +627,17 @@ impl TestApp {
         let is_timer_only_completion = matches!(
             &ev,
             ViewEvent::Core(
-                rschan::core::Message::ScreenshotCompleted { .. }
-                    | rschan::core::Message::SequenceScreenshotCompleted(_)
-                    | rschan::core::Message::CommandTriggered(
+                scry_plugin_chan::core::Message::ScreenshotCompleted { .. }
+                    | scry_plugin_chan::core::Message::SequenceScreenshotCompleted(_)
+                    | scry_plugin_chan::core::Message::CommandTriggered(
                         AppCommand::ScreenshotSelectedPosts | AppCommand::ScreenshotThread
                     )
-                    | rschan::core::Message::QuickReply(
-                        rschan::core::QuickReplyMessage::CaptchaLoaded { .. }
+                    | scry_plugin_chan::core::Message::QuickReply(
+                        scry_plugin_chan::core::QuickReplyMessage::CaptchaLoaded { .. }
                     )
-                    | rschan::core::Message::QuickReplyForTab(
+                    | scry_plugin_chan::core::Message::QuickReplyForTab(
                         _,
-                        rschan::core::QuickReplyMessage::CaptchaLoaded { .. }
+                        scry_plugin_chan::core::QuickReplyMessage::CaptchaLoaded { .. }
                     )
             )
         );
@@ -645,23 +645,23 @@ impl TestApp {
             && matches!(
                 &ev,
                 ViewEvent::Core(
-                    rschan::core::Message::Archive(_)
-                        | rschan::core::Message::OpenArchive { .. }
-                        | rschan::core::Message::PostStream(
-                            rschan::core::PostStreamMessage::TogglePostYou(_)
+                    scry_plugin_chan::core::Message::Archive(_)
+                        | scry_plugin_chan::core::Message::OpenArchive { .. }
+                        | scry_plugin_chan::core::Message::PostStream(
+                            scry_plugin_chan::core::PostStreamMessage::TogglePostYou(_)
                         )
-                        | rschan::core::Message::Board(
-                            rschan::core::BoardMessage::TogglePostYou(_)
-                                | rschan::core::BoardMessage::OpenArchive(_)
+                        | scry_plugin_chan::core::Message::Board(
+                            scry_plugin_chan::core::BoardMessage::TogglePostYou(_)
+                                | scry_plugin_chan::core::BoardMessage::OpenArchive(_)
                         )
-                        | rschan::core::Message::QuickReply(
-                            rschan::core::QuickReplyMessage::ToggleYouPost { .. }
+                        | scry_plugin_chan::core::Message::QuickReply(
+                            scry_plugin_chan::core::QuickReplyMessage::ToggleYouPost { .. }
                         )
-                        | rschan::core::Message::QuickReplyForTab(
+                        | scry_plugin_chan::core::Message::QuickReplyForTab(
                             _,
-                            rschan::core::QuickReplyMessage::ToggleYouPost { .. }
+                            scry_plugin_chan::core::QuickReplyMessage::ToggleYouPost { .. }
                         )
-                        | rschan::core::Message::CommandTriggered(
+                        | scry_plugin_chan::core::Message::CommandTriggered(
                             AppCommand::TogglePostYou | AppCommand::OpenArchive
                         )
                 )
@@ -669,11 +669,11 @@ impl TestApp {
         let is_post_submitted = matches!(
             &ev,
             ViewEvent::Core(
-                rschan::core::Message::QuickReply(
-                    rschan::core::QuickReplyMessage::PostSubmitted { .. }
-                ) | rschan::core::Message::QuickReplyForTab(
+                scry_plugin_chan::core::Message::QuickReply(
+                    scry_plugin_chan::core::QuickReplyMessage::PostSubmitted { .. }
+                ) | scry_plugin_chan::core::Message::QuickReplyForTab(
                     _,
-                    rschan::core::QuickReplyMessage::PostSubmitted { .. }
+                    scry_plugin_chan::core::QuickReplyMessage::PostSubmitted { .. }
                 )
             )
         );
@@ -718,7 +718,7 @@ impl TestApp {
     pub fn send_thread_loaded(
         &mut self,
         tab_id: TabId,
-        result: Result<rschan::model::api::Thread, rschan::model::api::ChanTaskError>,
+        result: Result<scry_plugin_chan::model::api::Thread, scry_plugin_chan::model::api::ChanTaskError>,
     ) -> iced::Task<ShellMessage> {
         let (board_code, thread_no) = match self.chan_route_of(tab_id) {
             Some(ChanRoute::Thread {
@@ -753,7 +753,7 @@ impl TestApp {
         tab_id: TabId,
         board_code: impl Into<String>,
         thread_no: u64,
-        result: Result<rschan::model::api::Thread, rschan::model::api::ChanTaskError>,
+        result: Result<scry_plugin_chan::model::api::Thread, scry_plugin_chan::model::api::ChanTaskError>,
     ) -> iced::Task<ShellMessage> {
         let is_priv = self.is_tab_private(tab_id);
         let repo = self.chan().repo.clone();
@@ -771,7 +771,7 @@ impl TestApp {
     pub fn send_board_loaded(
         &mut self,
         tab_id: TabId,
-        result: Result<rschan::model::api::index::IndexPage, String>,
+        result: Result<scry_plugin_chan::model::api::index::IndexPage, String>,
     ) -> iced::Task<ShellMessage> {
         let (board_code, page) = match self.chan_route_of(tab_id) {
             Some(ChanRoute::Board {
@@ -795,7 +795,7 @@ impl TestApp {
     pub fn send_catalog_loaded(
         &mut self,
         tab_id: TabId,
-        result: Result<rschan::model::api::catalog::CatalogResponse, String>,
+        result: Result<scry_plugin_chan::model::api::catalog::CatalogResponse, String>,
     ) -> iced::Task<ShellMessage> {
         let board_code = match self.chan_route_of(tab_id) {
             Some(ChanRoute::Catalog { board_code, .. }) => board_code,
@@ -818,9 +818,9 @@ impl TestApp {
     pub fn send_merged_loaded(
         &mut self,
         tab_id: TabId,
-        result: Result<Vec<rschan::model::session::MergedPostItem>, String>,
+        result: Result<Vec<scry_plugin_chan::model::session::MergedPostItem>, String>,
     ) -> iced::Task<ShellMessage> {
-        let children = rschan::ChanCore::collect_child_threads(self.chan_topology(), tab_id);
+        let children = scry_plugin_chan::ChanCore::collect_child_threads(self.chan_topology(), tab_id);
         let is_priv = self.is_tab_private(tab_id);
         let repo = self.chan().repo.clone();
         let msg = Message::prepared_merged(&repo, is_priv, tab_id, &children, result);
@@ -847,10 +847,10 @@ impl TestApp {
     #[allow(dead_code)]
     pub fn shell_settings_msg(
         &mut self,
-        msg: rschan::scry_iced::ShellSettingsMessage,
+        msg: scry_iced::ShellSettingsMessage,
     ) -> iced::Task<ShellMessage> {
         self.shell.update(ShellMessage::Settings(
-            rschan::scry_iced::SettingsEvent::ui(msg, true),
+            scry_iced::SettingsEvent::ui(msg, true),
         ))
     }
 

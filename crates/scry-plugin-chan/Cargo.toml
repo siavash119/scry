@@ -3,7 +3,7 @@ name = "scry-plugin-chan"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Imageboard and local SQLite archive ViewPlugin for Bough (4chan & compatible sites)"
+description = "Imageboard and local SQLite archive ViewPlugin for Scry (4chan & compatible sites)"
 
 [features]
 default = ["iced"]
@@ -31,4 +31,42 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing = "0.1"
 
 [dev-dependencies]
-scry-plugin-notes = { path = "../scry-plugin-notes", default-features = false }
+scry-egui = { workspace = true, features = ["wgpu"] }
+scry-plugin-notes.workspace = true
+tokio.workspace = true
+
+[[test]]
+name = "egui_chan_reading_views"
+required-features = ["egui"]
+
+[[test]]
+name = "egui_quick_reply"
+required-features = ["egui"]
+
+[[test]]
+name = "egui_screenshots_and_guards"
+required-features = ["egui"]
+
+[[test]]
+name = "ui_archive_and_settings"
+required-features = ["iced"]
+
+[[test]]
+name = "ui_board_and_catalog"
+required-features = ["iced"]
+
+[[test]]
+name = "ui_container_merged"
+required-features = ["iced"]
+
+[[test]]
+name = "ui_media_and_gallery"
+required-features = ["iced"]
+
+[[test]]
+name = "ui_sidebar_and_tabs"
+required-features = ["iced"]
+
+[[test]]
+name = "ui_thread_and_posts"
+required-features = ["iced"]

@@ -1,3 +1,5 @@
+#![cfg(any(feature = "iced", feature = "egui"))]
+
 #[cfg(feature = "iced")]
 mod common;
 
@@ -6,8 +8,8 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rschan::model::api::{ChanSite, ExternalArchiveKind, ExternalArchiveProvider};
-use rschan::model::archive_store::{VALID_1X1_JPEG, VALID_1X1_PNG};
+use scry_plugin_chan::model::api::{ChanSite, ExternalArchiveKind, ExternalArchiveProvider};
+use scry_plugin_chan::model::archive_store::{VALID_1X1_JPEG, VALID_1X1_PNG};
 
 struct CrossThreadUiRig {
     pub chan_base: String,
@@ -282,13 +284,13 @@ fn loopback_b4k_provider(archive_base: &str) -> ExternalArchiveProvider {
 fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfound_and_right_click() {
     use scry_core::{ShellTabKind, TabTree, TestSandbox};
     use scry_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
-    use rschan::core::PostStreamMessage;
-    use rschan::model::api::post::{
+    use scry_plugin_chan::core::PostStreamMessage;
+    use scry_plugin_chan::model::api::post::{
         QuoteTarget, encode_cross_thread_child_key, parse_quote_target,
     };
-    use rschan::model::command::AppCommand;
-    use rschan::model::tab::ChanRoute;
-    use rschan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::tab::ChanRoute;
+    use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
 
     fn collect_shape_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
         match shape {
@@ -316,7 +318,7 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
     let sandbox = TestSandbox::new("egui_cross_thread_inline_cards");
 
     let profile =
-        ShellProfile::sandboxed("rschan-egui-ct", "rschan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui-ct", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     let mut init_tree: TabTree<PluginRoute> = TabTree::new();
@@ -607,18 +609,18 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::scry_iced::scroll_ops::find_bounds;
-    use rschan::core::PostStreamMessage;
-    use rschan::core::tasks::resolve_and_fetch_cross_quote;
-    use rschan::gui::components::thread_view::post_path_card_id;
-    use rschan::model::api::{RequestPriority, Thread};
-    use rschan::model::api::post::{
+    use scry_iced::scroll_ops::find_bounds;
+    use scry_plugin_chan::core::PostStreamMessage;
+    use scry_plugin_chan::core::tasks::resolve_and_fetch_cross_quote;
+    use scry_plugin_chan::gui::components::thread_view::post_path_card_id;
+    use scry_plugin_chan::model::api::{RequestPriority, Thread};
+    use scry_plugin_chan::model::api::post::{
         QuoteTarget, encode_cross_thread_child_key, parse_quote_target,
     };
-    use rschan::model::command::AppCommand;
-    use rschan::model::session::CrossQuoteState;
-    use rschan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
-    use rschan::Message;
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::session::CrossQuoteState;
+    use scry_plugin_chan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
+    use scry_plugin_chan::Message;
 
     async fn resolve_pending_cross_quotes(app: &mut common::TestApp, tab_id: u64) {
         let pending: Vec<(u64, String, Option<u64>, u64)> = app
