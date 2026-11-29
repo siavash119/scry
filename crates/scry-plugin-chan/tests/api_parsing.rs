@@ -1,4 +1,4 @@
-use rschan::model::api::*;
+use scry_plugin_chan::model::api::*;
 
 const BOARDS_JSON: &str = include_str!("fixtures/boards.json");
 const CATALOG_JSON: &str = include_str!("fixtures/catalog.json");
@@ -229,9 +229,9 @@ fn test_post_video_and_webm_detection() {
 
 #[test]
 fn test_thread_archive_folder_and_media_storage() {
-    use rschan::model::archive_store::{ArchiveStore, VALID_1X1_JPEG};
-    use rschan::model::api::post::Post;
-    use rschan::model::settings::TestSandbox;
+    use scry_plugin_chan::model::archive_store::{ArchiveStore, VALID_1X1_JPEG};
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::settings::TestSandbox;
 
     let temp_dir = TestSandbox::new("thread_arch");
     let store = ArchiveStore::new(&temp_dir);
@@ -298,8 +298,8 @@ fn test_thread_archive_folder_and_media_storage() {
 
 #[tokio::test]
 async fn test_if_modified_since_header_formatting_and_304_cache_handling() {
-    use rschan::model::archive_store::ArchiveStore;
-    use rschan::model::settings::TestSandbox;
+    use scry_plugin_chan::model::archive_store::ArchiveStore;
+    use scry_plugin_chan::model::settings::TestSandbox;
 
     let temp_dir = TestSandbox::new("ims");
     let store = ArchiveStore::new(&temp_dir);
@@ -324,10 +324,10 @@ async fn test_if_modified_since_header_formatting_and_304_cache_handling() {
 
 #[tokio::test]
 async fn test_download_and_save_original_media_pipeline() {
-    use rschan::model::api::endpoint::ChanSite;
-    use rschan::model::archive_store::ArchiveStore;
-    use rschan::model::repository::ChanRepository;
-    use rschan::model::settings::TestSandbox;
+    use scry_plugin_chan::model::api::endpoint::ChanSite;
+    use scry_plugin_chan::model::archive_store::ArchiveStore;
+    use scry_plugin_chan::model::repository::ChanRepository;
+    use scry_plugin_chan::model::settings::TestSandbox;
 
     let temp_dir = TestSandbox::new("orig_download");
     let store = ArchiveStore::new(&temp_dir);
@@ -371,7 +371,7 @@ async fn test_download_and_save_original_media_pipeline() {
 
 #[test]
 fn test_html_entity_decoding_single_quotes_and_special_chars() {
-    use rschan::model::api::post::{clean_html_comment, decode_html_entities, Post};
+    use scry_plugin_chan::model::api::post::{clean_html_comment, decode_html_entities, Post};
 
     // 1. Test single quotes entities
     assert_eq!(decode_html_entities("What&#039;s your OS?"), "What's your OS?");
@@ -417,14 +417,14 @@ fn test_html_entity_decoding_single_quotes_and_special_chars() {
 
 #[test]
 fn test_tab_title_replaces_newlines_with_space() {
-    let p1 = rschan::model::api::post::Post {
+    let p1 = scry_plugin_chan::model::api::post::Post {
         no: 12345,
         sub: Some("First Line\r\nSecond Line\nThird Line".to_string()),
         ..Default::default()
     };
     assert_eq!(p1.tab_title(), "First Line Second Line Third Line");
 
-    let p2 = rschan::model::api::post::Post {
+    let p2 = scry_plugin_chan::model::api::post::Post {
         no: 12346,
         sub: None,
         com: Some("Comment line 1<br>Comment line 2\nComment line 3".to_string()),
@@ -436,7 +436,7 @@ fn test_tab_title_replaces_newlines_with_space() {
     );
 
     // CatalogThread display_title
-    let cat = rschan::model::api::catalog::CatalogThread {
+    let cat = scry_plugin_chan::model::api::catalog::CatalogThread {
         no: 99999,
         sub: Some("Multi\nLine\r\nCatalog\nSubject".to_string()),
         ..Default::default()
@@ -511,7 +511,7 @@ fn test_op_tab_title_fallback_to_untruncated_body() {
 
 #[tokio::test]
 async fn test_merge_thread_posts_preserves_deleted_posts_and_adds_new_posts() {
-    use rschan::model::api::post::{merge_thread_posts, Post, Thread};
+    use scry_plugin_chan::model::api::post::{merge_thread_posts, Post, Thread};
 
     let existing = Thread {
         posts: vec![
@@ -565,9 +565,9 @@ async fn test_merge_thread_posts_preserves_deleted_posts_and_adds_new_posts() {
 
 #[tokio::test]
 async fn test_thread_archive_json_preserves_deleted_posts_across_updates() {
-    use rschan::model::api::{merge_thread_posts, parse_thread, Post, Thread};
-    use rschan::model::archive_store::ArchiveStore;
-    use rschan::model::settings::TestSandbox;
+    use scry_plugin_chan::model::api::{merge_thread_posts, parse_thread, Post, Thread};
+    use scry_plugin_chan::model::archive_store::ArchiveStore;
+    use scry_plugin_chan::model::settings::TestSandbox;
 
     let temp_dir = TestSandbox::new("thread_archive_deleted");
     let store = ArchiveStore::new(&temp_dir);
@@ -639,11 +639,11 @@ async fn test_thread_archive_json_preserves_deleted_posts_across_updates() {
 
 #[tokio::test]
 async fn test_original_images_only_downloaded_on_demand_when_expanded() {
-    use rschan::model::api::endpoint::ChanSite;
-    use rschan::model::api::parse_thread;
-    use rschan::model::archive_store::ArchiveStore;
-    use rschan::model::repository::ChanRepository;
-    use rschan::model::settings::TestSandbox;
+    use scry_plugin_chan::model::api::endpoint::ChanSite;
+    use scry_plugin_chan::model::api::parse_thread;
+    use scry_plugin_chan::model::archive_store::ArchiveStore;
+    use scry_plugin_chan::model::repository::ChanRepository;
+    use scry_plugin_chan::model::settings::TestSandbox;
 
     let temp_dir = TestSandbox::new("on_demand_orig");
     let store = ArchiveStore::new(&temp_dir);
@@ -694,7 +694,7 @@ async fn test_original_images_only_downloaded_on_demand_when_expanded() {
 
 #[tokio::test]
 async fn test_web_res_error_diagnostic_logging() {
-    use rschan::model::api::{log_web_error, log_web_request, log_web_response};
+    use scry_plugin_chan::model::api::{log_web_error, log_web_request, log_web_response};
 
     // 1. Verify log_web_request runs cleanly
     log_web_request("GET", "https://a.4cdn.org/g/1.json");
@@ -719,10 +719,10 @@ async fn test_web_res_error_diagnostic_logging() {
 
 #[test]
 fn test_is_real_media_file_strict_magic_bytes() {
-    use rschan::model::archive_store::{
+    use scry_plugin_chan::model::archive_store::{
         ArchiveStore, VALID_1X1_GIF, VALID_1X1_JPEG, VALID_1X1_PNG, VALID_1X1_WEBP,
     };
-    use rschan::model::settings::TestSandbox;
+    use scry_plugin_chan::model::settings::TestSandbox;
 
     let temp_dir = TestSandbox::new("magic");
 

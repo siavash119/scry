@@ -27,7 +27,7 @@ pub enum BypassRenewOutcome {
     /// Non-PoW `bypass` cookie (`bypass.len() <= 372`) is immediately active.
     Active { set_cookies: Vec<String> },
     /// Attack-mode PoW `bypass` cookie (`bypass.len() > 372`) requires browser `/validateBypass.js`
-    /// clearance (never computed automatically by Bough).
+    /// clearance (never computed automatically by Scry).
     RequiresBrowserPow {
         domain: String,
         open_url: String,
@@ -650,7 +650,7 @@ pub fn build_multipart_post_body(req: &PostSubmissionRequest) -> Result<(String,
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(123456789);
-    let boundary = format!("----rschanBoundary{:x}", nanos);
+    let boundary = format!("----scryChanBoundary{:x}", nanos);
     let mut body = Vec::with_capacity(4096);
 
     let mut push_field = |name: &str, value: &str| {

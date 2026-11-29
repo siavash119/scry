@@ -1128,7 +1128,7 @@ pub struct PostCardWidthSpec<'a> {
 }
 
 impl<'a> PostCardWidthSpec<'a> {
-    /// Converts this imageboard [`PostCardWidthSpec`] into Bough's declarative [`UniversalCardSpec`]
+    /// Converts this imageboard [`PostCardWidthSpec`] into Scry's declarative [`UniversalCardSpec`]
     /// via the shared `ChanCore` [`build_post_universal_card_spec`] projector.
     pub fn to_universal_card_spec(&self) -> UniversalCardSpec<'a> {
         let half_h_pad = (self.horizontal_padding * 0.5).max(0.0);

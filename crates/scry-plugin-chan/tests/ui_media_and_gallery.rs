@@ -3,14 +3,14 @@
 mod common;
 use common::{TestApp, create_test_app};
 
-use rschan::gui::app::Message;
-use rschan::model::tab::{ChanTabKindExt, TabKind};
+use scry_plugin_chan::gui::app::Message;
+use scry_plugin_chan::model::tab::{ChanTabKindExt, TabKind};
 
 #[test]
 fn test_original_media_only_retrieved_when_expanding() {
-    let temp_dir = rschan::model::settings::TestSandbox::new("expand_media");
+    let temp_dir = scry_plugin_chan::model::settings::TestSandbox::new("expand_media");
 
-    let post = rschan::model::api::post::Post {
+    let post = scry_plugin_chan::model::api::post::Post {
         no: 777,
         tim: Some(1700000000),
         ext: Some(".webm".to_string()),
@@ -18,9 +18,9 @@ fn test_original_media_only_retrieved_when_expanding() {
         ..Default::default()
     };
 
-    let store = rschan::model::archive_store::ArchiveStore::new(&temp_dir);
-    let repo = rschan::model::repository::ChanRepository::with_fixtures(
-        rschan::model::api::ChanSite::four_chan(),
+    let store = scry_plugin_chan::model::archive_store::ArchiveStore::new(&temp_dir);
+    let repo = scry_plugin_chan::model::repository::ChanRepository::with_fixtures(
+        scry_plugin_chan::model::api::ChanSite::four_chan(),
         &temp_dir,
     );
     let scoped = repo.scoped(false);
@@ -56,27 +56,27 @@ fn test_e_keybind_downloads_and_expands_images_gifs_not_videos() {
         TabKind::thread("wsg", 6244233, "", "4chan"),
     );
 
-    let thread = rschan::model::api::Thread {
+    let thread = scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 101,
                 tim: Some(101),
                 ext: Some(".jpg".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 102,
                 tim: Some(102),
                 ext: Some(".gif".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 103,
                 tim: Some(103),
                 ext: Some(".webm".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 104,
                 tim: Some(104),
                 ext: Some(".mp4".to_string()),
@@ -92,7 +92,7 @@ fn test_e_keybind_downloads_and_expands_images_gifs_not_videos() {
     assert!(app.tab(t1).is_media_expansion_empty());
 
     // 2. Press 'E' (ToggleAllInlineExpand)
-    let _ = app.cmd(rschan::model::command::AppCommand::ToggleAllInlineExpand);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleAllInlineExpand);
 
     // Images and gifs (101, 102) must be expanded
     assert!(app.tab(t1).is_media_path_expanded(&[101]));
@@ -104,7 +104,7 @@ fn test_e_keybind_downloads_and_expands_images_gifs_not_videos() {
     assert_eq!(app.tab(t1).expanded_media_paths().len(), 2);
 
     // 3. Press 'E' again -> collapses all
-    let _ = app.cmd(rschan::model::command::AppCommand::ToggleAllInlineExpand);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleAllInlineExpand);
     assert!(app.tab(t1).is_media_expansion_empty());
 }
 
@@ -116,7 +116,7 @@ fn test_tall_image_expansion_aligns_within_viewport_bounds() {
 
     // 1. Case A: Card is taller than viewport (card_height 800 >= win_height 684)
     // Must align card top to win_top
-    let tall_placement = rschan::scry_iced::scroll_ops::WidgetPlacement {
+    let tall_placement = scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 50.0,
             y: 350.0,
@@ -134,7 +134,7 @@ fn test_tall_image_expansion_aligns_within_viewport_bounds() {
     let _ = app.send(Message::MediaExpandedBoundsResolved(Some(tall_placement)));
 
     // 2. Case B: Card fits within viewport (card_height 500 < win_height 684)
-    let normal_placement = rschan::scry_iced::scroll_ops::WidgetPlacement {
+    let normal_placement = scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 50.0,
             y: 250.0,
@@ -160,7 +160,7 @@ fn test_unexpanding_image_bounds_and_scroll_adjustment() {
 
     // When a post un-expands and its top was pulled above the viewport (e.g. card_top = 10.0, win_top = 50.0),
     // MediaExpandedBoundsResolved scrolls up (delta = -40.0) so the post header remains in view at win_top!
-    let collapsed_above_viewport = rschan::scry_iced::scroll_ops::WidgetPlacement {
+    let collapsed_above_viewport = scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 50.0,
             y: 10.0,
@@ -186,7 +186,7 @@ fn test_expanding_video_triggers_local_download_and_save() {
 
     let t1 = app.add_tab(None, "/wsg/ - #600", TabKind::thread("wsg", 600, "", "4chan"));
 
-    let post = rschan::model::api::post::Post {
+    let post = scry_plugin_chan::model::api::post::Post {
         no: 601,
         tim: Some(1792502739356999),
         ext: Some(".webm".to_string()),
@@ -196,20 +196,20 @@ fn test_expanding_video_triggers_local_download_and_save() {
         ..Default::default()
     };
 
-    let thread = rschan::model::api::Thread::new(vec![post]);
+    let thread = scry_plugin_chan::model::api::Thread::new(vec![post]);
     app.tab_mut(t1).set_thread_data(Some(thread));
     app.tab_mut(t1).focus_item(0);
 
     // 1. Expanding the video via ToggleExpandMedia triggers local download
     let _task = app.send(Message::PostStream(
-        rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![601]),
+        scry_plugin_chan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![601]),
     ));
 
     // 2. Expanding the video via OpenSelected ('o') triggers local download
-    let _task_o = app.cmd(rschan::model::command::AppCommand::OpenSelected);
+    let _task_o = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
 
     // 3. Expanding the video via ToggleInlineExpand ('e') triggers local download
-    let _task_e = app.cmd(rschan::model::command::AppCommand::ToggleInlineExpand);
+    let _task_e = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleInlineExpand);
 }
 
 #[test]
@@ -218,7 +218,7 @@ fn test_o_keybind_image_expansion_does_not_double_request() {
 
     let t1 = app.add_tab(None, "/g/ - #1001", TabKind::thread("g", 1001, "", "4chan"));
 
-    let post = rschan::model::api::post::Post {
+    let post = scry_plugin_chan::model::api::post::Post {
         no: 1001,
         tim: Some(1700000001),
         ext: Some(".jpg".to_string()),
@@ -227,7 +227,7 @@ fn test_o_keybind_image_expansion_does_not_double_request() {
         h: Some(600),
         ..Default::default()
     };
-    let thread = rschan::model::api::Thread::new(vec![post]);
+    let thread = scry_plugin_chan::model::api::Thread::new(vec![post]);
     app.tab_mut(t1).set_thread_data(Some(thread));
     app.tab_mut(t1).focus_item(0);
 
@@ -235,7 +235,7 @@ fn test_o_keybind_image_expansion_does_not_double_request() {
     assert!(app.tab(t1).is_media_expansion_empty());
 
     // 2. Press 'o' (OpenSelected) -> expands image
-    let _ = app.cmd(rschan::model::command::AppCommand::OpenSelected);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
     assert!(app.tab(t1).is_media_path_expanded(&[1001]));
 
     // 3. View renders expanded post card: uses get_existing_thread_media without spawning duplicate background download
@@ -243,7 +243,7 @@ fn test_o_keybind_image_expansion_does_not_double_request() {
     drop(_view);
 
     // 4. Press 'o' again -> collapses image
-    let _ = app.cmd(rschan::model::command::AppCommand::OpenSelected);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
     assert!(!app.tab(t1).is_media_path_expanded(&[1001]));
 }
 
@@ -257,15 +257,15 @@ fn test_thread_with_video_post_scrollable_does_not_panic_size_hint() {
         TabKind::thread("wsg", 6244233, "", "4chan"),
     );
 
-    let thread = rschan::model::api::Thread {
+    let thread = scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 6244233,
                 tim: Some(1792736487229345),
                 ext: Some(".webm".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 6257207,
                 tim: Some(1792736487229346),
                 ext: Some(".mp4".to_string()),
@@ -288,7 +288,7 @@ fn test_viewing_thread_does_not_download_original_media_until_expanded() {
 
     let t1 = app.add_tab(None, "/g/ - #500", TabKind::thread("g", 500, "", "4chan"));
 
-    let post = rschan::model::api::post::Post {
+    let post = scry_plugin_chan::model::api::post::Post {
         no: 501,
         tim: Some(1792502739356166),
         ext: Some(".jpg".to_string()),
@@ -298,10 +298,10 @@ fn test_viewing_thread_does_not_download_original_media_until_expanded() {
         ..Default::default()
     };
 
-    let thread = rschan::model::api::Thread::new(vec![post.clone()]);
+    let thread = scry_plugin_chan::model::api::Thread::new(vec![post.clone()]);
     app.tab_mut(t1).set_thread_data(Some(thread));
 
-    let original_file = rschan::model::archive_store::ArchiveStore::new(&temp_dir)
+    let original_file = scry_plugin_chan::model::archive_store::ArchiveStore::new(&temp_dir)
         .thread_dir("g", post.time, 500)
         .join("1792502739356166.jpg");
     assert!(
@@ -318,7 +318,7 @@ fn test_viewing_thread_does_not_download_original_media_until_expanded() {
 
     // 2. Expand the image
     let _ = app.send(Message::PostStream(
-        rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![501]),
+        scry_plugin_chan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![501]),
     ));
     assert!(app.tab(t1).is_media_path_expanded(&[501]));
 
@@ -333,7 +333,7 @@ fn test_downloaded_original_displays_immediately_on_message() {
 
     let t1 = app.add_tab(None, "/g/ - #999", TabKind::thread("g", 999, "", "4chan"));
 
-    let post = rschan::model::api::post::Post {
+    let post = scry_plugin_chan::model::api::post::Post {
         no: 999,
         tim: Some(1792502739356166),
         ext: Some(".jpg".to_string()),
@@ -343,27 +343,27 @@ fn test_downloaded_original_displays_immediately_on_message() {
         ..Default::default()
     };
 
-    let thread = rschan::model::api::Thread::new(vec![post.clone()]);
+    let thread = scry_plugin_chan::model::api::Thread::new(vec![post.clone()]);
     app.tab_mut(t1).set_thread_data(Some(thread));
 
     // 1. Expand the image (starts async download task)
     let _ = app.send(Message::PostStream(
-        rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![999]),
+        scry_plugin_chan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![999]),
     ));
     assert!(app.tab(t1).is_media_path_expanded(&[999]));
 
     // 2. Create the mock downloaded original file on disk
-    let original_file = rschan::model::archive_store::ArchiveStore::new(&temp_dir)
+    let original_file = scry_plugin_chan::model::archive_store::ArchiveStore::new(&temp_dir)
         .thread_dir("g", post.time, 999)
         .join("1792502739356166.jpg");
     let _ = std::fs::create_dir_all(original_file.parent().unwrap());
-    std::fs::write(&original_file, rschan::model::archive_store::VALID_1X1_JPEG).unwrap();
+    std::fs::write(&original_file, scry_plugin_chan::model::archive_store::VALID_1X1_JPEG).unwrap();
 
     // 3. Receive OriginalMediaDownloaded message: triggers immediate re-render of full image
     let _ = app.send(Message::OriginalMediaDownloaded {
         tab_id: t1,
         post_no: 999,
-        result: Ok(rschan::scry_core::MediaKey::Disk(original_file)),
+        result: Ok(scry_core::MediaKey::Disk(original_file)),
     });
 
     // 4. view() now renders with full-size downloaded media without waiting for whole thread to update
@@ -373,7 +373,7 @@ fn test_downloaded_original_displays_immediately_on_message() {
 #[test]
 fn test_thumbnail_sizing_and_borderless_rendering() {
     use iced::Length;
-    use rschan::gui::components::thread_view::calculate_thumbnail_size;
+    use scry_plugin_chan::gui::components::thread_view::calculate_thumbnail_size;
 
     // 1. Landscape 16:9 thumbnail with max size 200px (top-level post)
     let (w, h) = calculate_thumbnail_size(Some(200), Some(113), Some(1920), Some(1080), 200.0);
@@ -398,9 +398,9 @@ fn test_thumbnail_sizing_and_borderless_rendering() {
 
 #[test]
 fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
-    use rschan::model::api::Thread;
-    use rschan::model::api::post::Post;
-    use rschan::model::archive_store::VALID_1X1_JPEG;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::archive_store::VALID_1X1_JPEG;
 
     let mut app = create_test_app();
     app.reset_empty_tree();
@@ -469,18 +469,18 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
         app.chan()
             .repo
             .peek_media(false, &post.thread_thumb_ref("g", 500)),
-        Some(rschan::scry_core::MediaKey::Disk(thumb_file))
+        Some(scry_core::MediaKey::Disk(thumb_file))
     );
     let _ = app.view();
 }
 
 #[test]
 fn test_toggle_images_only_navigation_and_scroll_preservation() {
-    use rschan::gui::components::PostStreamMessage;
-    use rschan::gui::components::thread_view::ThreadViewMode;
-    use rschan::model::api::Thread;
-    use rschan::model::api::post::Post;
-    use rschan::model::command::AppCommand;
+    use scry_plugin_chan::gui::components::PostStreamMessage;
+    use scry_plugin_chan::gui::components::thread_view::ThreadViewMode;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::command::AppCommand;
 
     let mut app = create_test_app();
     app.reset_empty_tree();
@@ -587,9 +587,9 @@ fn test_toggle_images_only_navigation_and_scroll_preservation() {
 
 #[test]
 fn test_expanded_image_pushes_text_under_image() {
-    use rschan::model::api::Thread;
-    use rschan::model::api::post::Post;
-    use rschan::model::archive_store::{ArchiveStore, VALID_1X1_JPEG};
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::archive_store::{ArchiveStore, VALID_1X1_JPEG};
 
     let mut app = create_test_app();
     let temp_dir = app.chan().settings.storage_directory.clone();
@@ -678,7 +678,7 @@ fn test_expanded_image_pushes_text_under_image() {
 #[test]
 fn test_expanded_image_size_calculation_prevents_excess_padding() {
     use iced::Length;
-    use rschan::gui::components::thread_view::calculate_expanded_image_size;
+    use scry_plugin_chan::gui::components::thread_view::calculate_expanded_image_size;
 
     // Post 110180370 in /g/ thread 110180341 is an ultrawide 2560x1080 image
     let orig_w = Some(2560);
@@ -701,7 +701,7 @@ fn test_expanded_image_size_calculation_prevents_excess_padding() {
 
 #[test]
 fn test_thread_view_media_right_click_opens_external() {
-    use rschan::gui::components::PostStreamMessage;
+    use scry_plugin_chan::gui::components::PostStreamMessage;
 
     let mut app = create_test_app();
     let thread_id = app.add_tab(
@@ -710,7 +710,7 @@ fn test_thread_view_media_right_click_opens_external() {
         TabKind::thread("g", 2000, "Media Open Test", "4chan"),
     );
 
-    let p1 = rschan::model::api::post::Post {
+    let p1 = scry_plugin_chan::model::api::post::Post {
         no: 2000,
         resto: 0,
         time: 1700000000,
@@ -725,7 +725,7 @@ fn test_thread_view_media_right_click_opens_external() {
         ..Default::default()
     };
 
-    let thread = rschan::model::api::Thread::new(vec![p1]);
+    let thread = scry_plugin_chan::model::api::Thread::new(vec![p1]);
 
     let _ = app.send_thread_loaded(thread_id, Ok(thread));
 
@@ -741,10 +741,10 @@ fn test_thread_view_media_right_click_opens_external() {
 
 #[test]
 fn test_gallery_mode_selection_external_open_and_keybinds() {
-    use rschan::gui::components::PostStreamMessage;
-    use rschan::gui::components::thread_view::ThreadViewMode;
-    use rschan::model::api::post::Post;
-    use rschan::model::command::AppCommand;
+    use scry_plugin_chan::gui::components::PostStreamMessage;
+    use scry_plugin_chan::gui::components::thread_view::ThreadViewMode;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::command::AppCommand;
 
     let mut app = create_test_app();
     let thread_id = app.add_tab(
@@ -794,7 +794,7 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
         ..Default::default()
     };
 
-    let thread = rschan::model::api::Thread::new(vec![p1, p2, p3]);
+    let thread = scry_plugin_chan::model::api::Thread::new(vec![p1, p2, p3]);
 
     let _ = app.send_thread_loaded(thread_id, Ok(thread));
 
@@ -809,21 +809,21 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
         let filters = &app.chan().compiled_filters;
         let state = app.tab(thread_id);
         let thread_data = state.thread_data().unwrap();
-        assert!(rschan::gui::app::state::is_post_visible(
+        assert!(scry_plugin_chan::gui::app::state::is_post_visible(
             &thread_data.posts[0],
             "g",
             ThreadViewMode::Gallery,
             "",
             filters,
         ));
-        assert!(!rschan::gui::app::state::is_post_visible(
+        assert!(!scry_plugin_chan::gui::app::state::is_post_visible(
             &thread_data.posts[1],
             "g",
             ThreadViewMode::Gallery,
             "",
             filters,
         ));
-        assert!(rschan::gui::app::state::is_post_visible(
+        assert!(scry_plugin_chan::gui::app::state::is_post_visible(
             &thread_data.posts[2],
             "g",
             ThreadViewMode::Gallery,
@@ -900,9 +900,9 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
 
 #[tokio::test]
 async fn test_download_and_open_video_opens_local_file() {
-    let temp_dir = rschan::model::settings::TestSandbox::new("video_local_open");
+    let temp_dir = scry_plugin_chan::model::settings::TestSandbox::new("video_local_open");
 
-    let post = rschan::model::api::post::Post {
+    let post = scry_plugin_chan::model::api::post::Post {
         no: 701,
         tim: Some(1792502739356701),
         ext: Some(".webm".to_string()),
@@ -911,8 +911,8 @@ async fn test_download_and_open_video_opens_local_file() {
     };
 
     // Pre-create local video file to verify it opens existing local file
-    let repo = rschan::model::repository::ChanRepository::with_fixtures(
-        rschan::model::api::ChanSite::four_chan(),
+    let repo = scry_plugin_chan::model::repository::ChanRepository::with_fixtures(
+        scry_plugin_chan::model::api::ChanSite::four_chan(),
         &temp_dir,
     );
     let op_time = post.time;
@@ -932,20 +932,20 @@ async fn test_download_and_open_video_opens_local_file() {
         .await;
     assert_eq!(post_no, 701);
     assert!(res.is_ok());
-    assert_eq!(res.unwrap(), rschan::scry_core::MediaKey::Disk(target));
+    assert_eq!(res.unwrap(), scry_core::MediaKey::Disk(target));
 }
 
 #[test]
 fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_in_viewport() {
     use iced::advanced::Widget;
     use iced::advanced::widget::Operation;
-    use rschan::gui::components::PostStreamMessage;
-    use rschan::gui::components::post_card::post_media_id;
-    use rschan::gui::components::thread_view::{THREAD_SCROLLABLE_ID, post_body_card_id};
-    use rschan::scry_iced::scroll_ops::find_expanded_media_bounds;
-    use rschan::model::api::Thread;
-    use rschan::model::api::post::Post;
-    use rschan::model::command::AppCommand;
+    use scry_plugin_chan::gui::components::PostStreamMessage;
+    use scry_plugin_chan::gui::components::post_card::post_media_id;
+    use scry_plugin_chan::gui::components::thread_view::{THREAD_SCROLLABLE_ID, post_body_card_id};
+    use scry_iced::scroll_ops::find_expanded_media_bounds;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::command::AppCommand;
 
     let mut app = create_test_app();
     let _ = app.set_focused_sidebar_visible(false);
@@ -1045,7 +1045,7 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
     );
 
     let resolve_bounds =
-        |app: &TestApp, post_no: u64| -> rschan::scry_iced::scroll_ops::ExpandedMediaPlacement {
+        |app: &TestApp, post_no: u64| -> scry_iced::scroll_ops::ExpandedMediaPlacement {
             let mut elem = app.view();
             let mut tree = iced::advanced::widget::Tree::empty();
             tree.diff(&mut elem);
@@ -1181,15 +1181,15 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
 fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
     use iced::advanced::Widget;
     use iced::advanced::widget::Operation;
-    use rschan::gui::app::state::ScreenshotScope;
-    use rschan::gui::components::post_card::post_media_id;
-    use rschan::model::settings::{SettingsMessage, SettingsNumericField};
-    use rschan::gui::components::thread_view::post_body_card_id;
-    use rschan::scry_iced::scroll_ops::find_expanded_media_bounds;
-    use rschan::gui::screenshot::capture_tab_screenshot;
-    use rschan::model::api::Thread;
-    use rschan::model::api::post::Post;
-    use rschan::model::settings::PostCardWidthMode;
+    use scry_plugin_chan::gui::app::state::ScreenshotScope;
+    use scry_plugin_chan::gui::components::post_card::post_media_id;
+    use scry_plugin_chan::model::settings::{SettingsMessage, SettingsNumericField};
+    use scry_plugin_chan::gui::components::thread_view::post_body_card_id;
+    use scry_iced::scroll_ops::find_expanded_media_bounds;
+    use scry_plugin_chan::gui::screenshot::capture_tab_screenshot;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::settings::PostCardWidthMode;
 
     let mut app = create_test_app();
     let _ = app.set_focused_sidebar_visible(false);
@@ -1242,7 +1242,7 @@ fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
 
     // Write local images so ExpandedImage decodes exact handles
     let store =
-        rschan::model::archive_store::ArchiveStore::new(&app.chan().settings.storage_directory);
+        scry_plugin_chan::model::archive_store::ArchiveStore::new(&app.chan().settings.storage_directory);
     let thread_dir = store.thread_dir("g", 1700000600, 600);
     std::fs::create_dir_all(&thread_dir).unwrap();
     image::RgbaImage::from_pixel(436, 458, image::Rgba([45, 95, 165, 255]))
@@ -1393,11 +1393,11 @@ fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
         post_600_scale_1_0.height
     );
     assert!(
-        !rschan::scry_core::should_push_down_expanded_media(804.0, 436.0, 8.0, 1.0, 0.0),
+        !scry_core::should_push_down_expanded_media(804.0, 436.0, 8.0, 1.0, 0.0),
         "1.0x scale leaves 360px >= 300px -> side-by-side"
     );
     assert!(
-        rschan::scry_core::should_push_down_expanded_media(804.0, 436.0, 8.0, 1.5, 0.0),
+        scry_core::should_push_down_expanded_media(804.0, 436.0, 8.0, 1.5, 0.0),
         "1.5x scale requires 450px > 360px -> push down underneath"
     );
 }
@@ -1409,13 +1409,13 @@ fn test_post_110426552_media_expand_ui_scale_and_collapse_dimensions() {
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::scry_core::{MediaKey, ShellCommand};
-    use rschan::scry_iced::scroll_ops::find_expanded_media_bounds;
-    use rschan::gui::components::PostStreamMessage;
-    use rschan::gui::components::post_card::post_media_id;
-    use rschan::gui::components::thread_view::post_body_card_id;
-    use rschan::model::api::Thread;
-    use rschan::model::api::post::Post;
+    use scry_core::{MediaKey, ShellCommand};
+    use scry_iced::scroll_ops::find_expanded_media_bounds;
+    use scry_plugin_chan::gui::components::PostStreamMessage;
+    use scry_plugin_chan::gui::components::post_card::post_media_id;
+    use scry_plugin_chan::gui::components::thread_view::post_body_card_id;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
 
     fn encode_fast_png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
         use image::ImageEncoder as _;
@@ -1502,7 +1502,7 @@ fn test_post_110426552_media_expand_ui_scale_and_collapse_dimensions() {
     let thread = Thread::new(posts);
 
     let store =
-        rschan::model::archive_store::ArchiveStore::new(&app.chan().settings.storage_directory);
+        scry_plugin_chan::model::archive_store::ArchiveStore::new(&app.chan().settings.storage_directory);
     store
         .save_thread("g", 110_413_134, &thread)
         .expect("save thread");
@@ -1717,15 +1717,15 @@ fn test_animated_gif_playback_across_virtual_stream_warm_downloaded_and_private_
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::scry_core::MediaKey;
-    use rschan::scry_iced::scroll_ops::find_expanded_media_bounds;
-    use rschan::gui::components::PostStreamMessage;
-    use rschan::gui::components::post_card::post_media_id;
-    use rschan::gui::components::thread_view::post_body_card_id;
-    use rschan::model::api::index::{IndexPage, PageThread};
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::db::ArchivedThreadRecord;
+    use scry_core::MediaKey;
+    use scry_iced::scroll_ops::find_expanded_media_bounds;
+    use scry_plugin_chan::gui::components::PostStreamMessage;
+    use scry_plugin_chan::gui::components::post_card::post_media_id;
+    use scry_plugin_chan::gui::components::thread_view::post_body_card_id;
+    use scry_plugin_chan::model::api::index::{IndexPage, PageThread};
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::db::ArchivedThreadRecord;
 
     fn make_two_frame_gif_bytes(w: u32, h: u32) -> Vec<u8> {
         use image::codecs::gif::{GifEncoder, Repeat};
@@ -1857,7 +1857,7 @@ fn test_animated_gif_playback_across_virtual_stream_warm_downloaded_and_private_
     let thread = Thread::new(posts);
 
     let store =
-        rschan::model::archive_store::ArchiveStore::new(&app.chan().settings.storage_directory);
+        scry_plugin_chan::model::archive_store::ArchiveStore::new(&app.chan().settings.storage_directory);
     store.save_thread("wsg", 100, &thread).expect("save thread");
     let tdir = store.resolve_thread_dir("wsg", 1_795_000_100, 100);
     std::fs::create_dir_all(tdir.join("thumbnails")).expect("mkdir thumbnails");
@@ -1960,7 +1960,7 @@ fn test_animated_gif_playback_across_virtual_stream_warm_downloaded_and_private_
     );
 
     // 3. PrivateWindow ephemeral GIF animates and is completely purged from both MediaStore & MediaCache on close
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::NewPrivateWindow);
+    let _ = app.shell_cmd(scry_core::ShellCommand::NewPrivateWindow);
     let priv_win = app.focused_window_id().expect("priv win");
     let priv_tab = app.add_private_tab(
         None,
@@ -1993,7 +1993,7 @@ fn test_animated_gif_playback_across_virtual_stream_warm_downloaded_and_private_
         result: Ok(priv_key.clone()),
     });
     assert!(app.media_cache().get_gif(&priv_key).is_some());
-    let _ = app.update(rschan::scry_iced::ShellMessage::WindowClosed(priv_win));
+    let _ = app.update(scry_iced::ShellMessage::WindowClosed(priv_win));
     assert!(
         app.media_cache().get_gif(&priv_key).is_none()
             && app.media_cache().store().get_gif(&priv_key).is_none(),

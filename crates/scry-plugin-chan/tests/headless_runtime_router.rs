@@ -1454,7 +1454,7 @@ async fn test_zero_gui_non_iced_plugin_view_harness_with_chan_and_notes_cores() 
     impl MockNonIcedShell {
         async fn new() -> Self {
             let sandbox = TestSandbox::new("zero_gui_mock_view_shell");
-            let profile = ShellProfile::sandboxed("bough-mock", "Bough Mock", false, &sandbox);
+            let profile = ShellProfile::sandboxed("scry-mock", "Scry Mock", false, &sandbox);
             let router = RuntimeRouter::new()
                 .with_plugin(ChanCore::new_plugin())
                 .with_plugin(NotesCore::new());
@@ -2469,7 +2469,7 @@ async fn test_seam_2_reconcile_settings_across_ui_profile_rebind_and_settings_bu
 
     let sandbox = TestSandbox::new("seam2_reconcile_ui_profile_bundle");
     let boot_chan = |root: &std::path::Path| {
-        let profile = ShellProfile::sandboxed("rschan", "rschan", true, root);
+        let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, root);
         let router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
         let (mut core, _fx) = ShellCore::boot(ShellBoot::new(profile, router));
         core.set_settle_capture(true);
@@ -2610,7 +2610,7 @@ async fn test_chan_shared_stream_keybinds_opt_in_specs_and_live_rebind_propagati
     use std::collections::HashSet;
 
     let sandbox = TestSandbox::new("chan_shared_stream_keybinds_opt_in");
-    let profile = ShellProfile::sandboxed("rschan", "rschan", true, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, sandbox.path());
     let router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
     let (mut core, _fx) = ShellCore::boot(ShellBoot::new(profile, router));
     core.set_settle_capture(true);
@@ -2935,7 +2935,7 @@ async fn test_chan_open_in_browser_w_and_composer_alt_v_paste_alt_a_attach() {
     use scry_runtime::ClipboardReadData;
 
     let sandbox = TestSandbox::new("chan_w_browser_alt_v_alt_a");
-    let profile = ShellProfile::sandboxed("rschan", "rschan", true, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, sandbox.path());
     let router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
     let (mut core, _fx) = ShellCore::boot(ShellBoot::new(profile, router));
     core.set_settle_capture(true);
@@ -3199,7 +3199,7 @@ async fn test_chan_quick_reply_panel_keybinds_remappable_and_zero_alt_p_alt_s_hi
     use scry_runtime::{KeybindDraftKey, LogicalPanelId, SettingsEvent, ShellSettingsMessage};
 
     let sandbox = TestSandbox::new("chan_qr_panel_keybinds_no_hijack");
-    let profile = ShellProfile::sandboxed("rschan", "rschan", true, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, sandbox.path());
     let router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
     let (mut core, _fx) = ShellCore::boot(ShellBoot::new(profile, router));
     core.set_settle_capture(true);

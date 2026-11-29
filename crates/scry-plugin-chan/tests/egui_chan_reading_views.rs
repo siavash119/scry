@@ -2,9 +2,9 @@
 
 use scry_core::{ShellTabKind, TabTree, TestSandbox};
 use scry_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
-use rschan::model::api::{Post, Thread};
-use rschan::model::settings::{PostCardWidthMode, SettingsMessage};
-use rschan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
+use scry_plugin_chan::model::api::{Post, Thread};
+use scry_plugin_chan::model::settings::{PostCardWidthMode, SettingsMessage};
+use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
 
 fn collect_shape_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
     match shape {
@@ -35,7 +35,7 @@ fn contains_rendered_substr(output: &egui::FullOutput, needle: &str) -> bool {
 fn create_sandboxed_chan_egui_shell(test_name: &str) -> (TestSandbox, BrowserShell, egui::Context) {
     let sandbox = TestSandbox::new(test_name);
     let profile =
-        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
 
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
@@ -110,7 +110,7 @@ fn open_url_and_settle(
 fn send_egui_thread_loaded(
     shell: &mut BrowserShell,
     tab_id: scry_core::TabId,
-    result: Result<Thread, rschan::model::api::ChanTaskError>,
+    result: Result<Thread, scry_plugin_chan::model::api::ChanTaskError>,
 ) {
     let (board, thread_no, is_priv) = shell
         .workspace()
@@ -118,8 +118,8 @@ fn send_egui_thread_loaded(
         .map(|n| {
             let is_priv = n.is_private;
             match &n.kind {
-                ShellTabKind::View(r) => match r.decode_payload::<rschan::model::tab::ChanRoute>() {
-                    Some(rschan::model::tab::ChanRoute::Thread {
+                ShellTabKind::View(r) => match r.decode_payload::<scry_plugin_chan::model::tab::ChanRoute>() {
+                    Some(scry_plugin_chan::model::tab::ChanRoute::Thread {
                         board_code,
                         thread_no,
                         ..
@@ -144,7 +144,7 @@ fn send_egui_thread_loaded(
 fn send_egui_board_loaded(
     shell: &mut BrowserShell,
     tab_id: scry_core::TabId,
-    result: Result<rschan::model::api::IndexPage, String>,
+    result: Result<scry_plugin_chan::model::api::IndexPage, String>,
 ) {
     let (board, page, is_priv) = shell
         .workspace()
@@ -152,8 +152,8 @@ fn send_egui_board_loaded(
         .map(|n| {
             let is_priv = n.is_private;
             match &n.kind {
-                ShellTabKind::View(r) => match r.decode_payload::<rschan::model::tab::ChanRoute>() {
-                    Some(rschan::model::tab::ChanRoute::Board {
+                ShellTabKind::View(r) => match r.decode_payload::<scry_plugin_chan::model::tab::ChanRoute>() {
+                    Some(scry_plugin_chan::model::tab::ChanRoute::Board {
                         board_code, page, ..
                     }) => (board_code, page, is_priv),
                     _ => ("g".to_string(), 1, is_priv),
@@ -176,7 +176,7 @@ fn send_egui_board_loaded(
 fn send_egui_catalog_loaded(
     shell: &mut BrowserShell,
     tab_id: scry_core::TabId,
-    result: Result<rschan::model::api::catalog::CatalogResponse, String>,
+    result: Result<scry_plugin_chan::model::api::catalog::CatalogResponse, String>,
 ) {
     let (board, is_priv) = shell
         .workspace()
@@ -184,8 +184,8 @@ fn send_egui_catalog_loaded(
         .map(|n| {
             let is_priv = n.is_private;
             match &n.kind {
-                ShellTabKind::View(r) => match r.decode_payload::<rschan::model::tab::ChanRoute>() {
-                    Some(rschan::model::tab::ChanRoute::Catalog { board_code, .. }) => {
+                ShellTabKind::View(r) => match r.decode_payload::<scry_plugin_chan::model::tab::ChanRoute>() {
+                    Some(scry_plugin_chan::model::tab::ChanRoute::Catalog { board_code, .. }) => {
                         (board_code, is_priv)
                     }
                     _ => ("g".to_string(), is_priv),
@@ -255,7 +255,7 @@ fn test_thread_post_stream_renders_post_cards_width_modes_and_vim_navigation() {
     // Mark #500101 as `(You)` so #500101 renders `(You)` and #500102 renders `↩ (You)`
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::TogglePostYou(500_101)),
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::TogglePostYou(500_101)),
     );
 
     let out_initial = shell.run_headless_frame(&ctx, frame_input());
@@ -285,7 +285,7 @@ fn test_thread_post_stream_renders_post_cards_width_modes_and_vim_navigation() {
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
         Message::Settings(SettingsMessage::NumericInputChanged {
-            field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+            field: scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
             value: "680".to_string(),
         }),
     );
@@ -416,7 +416,7 @@ fn click_pos(
 #[test]
 fn test_board_index_renders_op_omitted_summary_preview_replies_collapsible_comment_and_pagination()
 {
-    use rschan::model::api::index::{IndexPage, PageThread};
+    use scry_plugin_chan::model::api::index::{IndexPage, PageThread};
 
     let (_sandbox, mut shell, ctx) = create_sandboxed_chan_egui_shell("egui_board_index_view");
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
@@ -486,7 +486,7 @@ fn test_board_index_renders_op_omitted_summary_preview_replies_collapsible_comme
     // Middle-click "Open Thread →" or OP card opens thread in a background child tab while keeping board_tab active!
     let op_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_board_thread_card_id(board_tab, 700_001),
+        scry_plugin_chan::egui_view::egui_board_thread_card_id(board_tab, 700_001),
     )
     .expect("board OP card rect");
     click_pos(
@@ -510,7 +510,7 @@ fn test_board_index_renders_op_omitted_summary_preview_replies_collapsible_comme
     // Pagination: NextPage -> Page 2
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::Board(rschan::core::BoardMessage::NextPage),
+        Message::Board(scry_plugin_chan::core::BoardMessage::NextPage),
     );
     std::thread::sleep(std::time::Duration::from_millis(15));
     let out_p2 = shell.run_headless_frame(&ctx, frame_input());
@@ -519,8 +519,8 @@ fn test_board_index_renders_op_omitted_summary_preview_replies_collapsible_comme
 
 #[test]
 fn test_catalog_grid_renders_2d_wrapping_cards_sort_filter_and_child_background_open() {
-    use rschan::model::api::catalog::{CatalogPage, CatalogThread};
-    use rschan::model::session::CatalogSort;
+    use scry_plugin_chan::model::api::catalog::{CatalogPage, CatalogThread};
+    use scry_plugin_chan::model::session::CatalogSort;
 
     let (_sandbox, mut shell, ctx) = create_sandboxed_chan_egui_shell("egui_catalog_grid_view");
     let wide_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
@@ -567,11 +567,11 @@ fn test_catalog_grid_renders_2d_wrapping_cards_sort_filter_and_child_background_
 
     // Verify 2D multi-column wrapping: at wide_screen (~1150px content), card #0 and card #1 sit on row 0 (same y, increasing x)
     // and later cards wrap onto row 1 (larger y)!
-    let r0 = scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_catalog_card_id(cat_tab, 800_000))
+    let r0 = scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 800_000))
         .expect("catalog card 800000");
-    let r1 = scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_catalog_card_id(cat_tab, 800_001))
+    let r1 = scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 800_001))
         .expect("catalog card 800001");
-    let r7 = scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_catalog_card_id(cat_tab, 800_007))
+    let r7 = scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 800_007))
         .expect("catalog card 800007");
     assert!((r0.min.y - r1.min.y).abs() < 2.0 && r1.min.x > r0.min.x + 150.0);
     assert!(r7.min.y > r0.min.y + 100.0, "8 cards must wrap onto multiple rows");
@@ -586,10 +586,10 @@ fn test_catalog_grid_renders_2d_wrapping_cards_sort_filter_and_child_background_
         },
     );
     let r2_narrow =
-        scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_catalog_card_id(cat_tab, 800_002))
+        scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 800_002))
             .expect("catalog card 800002 narrow");
     let r0_narrow =
-        scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_catalog_card_id(cat_tab, 800_000))
+        scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 800_000))
             .expect("catalog card 800000 narrow");
     assert!(
         r2_narrow.min.y > r0_narrow.min.y + 80.0,
@@ -599,7 +599,7 @@ fn test_catalog_grid_renders_2d_wrapping_cards_sort_filter_and_child_background_
     // Sort selector: Replies places #800007 (108 replies) first at top-left!
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::Catalog(rschan::core::CatalogMessage::SortChanged(
+        Message::Catalog(scry_plugin_chan::core::CatalogMessage::SortChanged(
             CatalogSort::Replies,
         )),
     );
@@ -612,10 +612,10 @@ fn test_catalog_grid_renders_2d_wrapping_cards_sort_filter_and_child_background_
         },
     );
     let r7_sorted =
-        scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_catalog_card_id(cat_tab, 800_007))
+        scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 800_007))
             .expect("card 800007 sorted");
     let r0_sorted =
-        scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_catalog_card_id(cat_tab, 800_000))
+        scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 800_000))
             .expect("card 800000 sorted");
     assert!(
         r7_sorted.min.y <= r0_sorted.min.y && r7_sorted.min.x < r0_sorted.min.x + 1.0,
@@ -625,7 +625,7 @@ fn test_catalog_grid_renders_2d_wrapping_cards_sort_filter_and_child_background_
     // Search filter narrows catalog to matching thread #800005
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::Catalog(rschan::core::CatalogMessage::FilterChanged(
+        Message::Catalog(scry_plugin_chan::core::CatalogMessage::FilterChanged(
             "rust-kernel-zig".to_string(),
         )),
     );
@@ -642,7 +642,7 @@ fn test_catalog_grid_renders_2d_wrapping_cards_sort_filter_and_child_background_
     assert!(!contains_rendered_substr(&out_filtered, "Catalog Topic #0"));
 
     // Middle-click opens background child tab; left-click opens and activates child tab!
-    let r5 = scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_catalog_card_id(cat_tab, 800_005))
+    let r5 = scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 800_005))
         .expect("card 800005");
     click_pos(
         &mut shell,
@@ -676,8 +676,8 @@ fn test_catalog_grid_renders_2d_wrapping_cards_sort_filter_and_child_background_
 
 #[test]
 fn test_archive_explorer_virtualizes_threads_filters_boards_full_media_collapsible_op_and_rescan() {
-    use rschan::egui_view::ChanEguiView;
-    use rschan::model::db::ArchivedThreadRecord;
+    use scry_plugin_chan::egui_view::ChanEguiView;
+    use scry_plugin_chan::model::db::ArchivedThreadRecord;
 
     let (_sandbox, mut shell, ctx) = create_sandboxed_chan_egui_shell("egui_archive_explorer_view");
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
@@ -775,7 +775,7 @@ fn test_archive_explorer_virtualizes_threads_filters_boards_full_media_collapsib
     // Toggle FullMediaArchive filter -> 120 / 5 = 24 threads!
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::Archive(rschan::core::ArchiveMessage::ToggleFullMediaOnly),
+        Message::Archive(scry_plugin_chan::core::ArchiveMessage::ToggleFullMediaOnly),
     );
     let out_full = shell.run_headless_frame(&ctx, frame_input());
     assert!(contains_rendered_substr(&out_full, "24 Threads"));
@@ -783,7 +783,7 @@ fn test_archive_explorer_virtualizes_threads_filters_boards_full_media_collapsib
     // Open Board Picker dropdown -> renders board options ("All Boards", "g", "a")
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::Archive(rschan::core::ArchiveMessage::ToggleBoardPicker),
+        Message::Archive(scry_plugin_chan::core::ArchiveMessage::ToggleBoardPicker),
     );
     let out_picker = shell.run_headless_frame(&ctx, frame_input());
     assert!(contains_rendered_substr(&out_picker, "All Boards"));
@@ -791,7 +791,7 @@ fn test_archive_explorer_virtualizes_threads_filters_boards_full_media_collapsib
     // Select board "g" via BoardSelected
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::Archive(rschan::core::ArchiveMessage::BoardSelected(
+        Message::Archive(scry_plugin_chan::core::ArchiveMessage::BoardSelected(
             "g".to_string(),
         )),
     );
@@ -805,7 +805,7 @@ fn test_archive_explorer_virtualizes_threads_filters_boards_full_media_collapsib
     // Trigger RescanArchive control cleanly in sandboxed archive
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::Archive(rschan::core::ArchiveMessage::RescanArchive),
+        Message::Archive(scry_plugin_chan::core::ArchiveMessage::RescanArchive),
     );
     std::thread::sleep(std::time::Duration::from_millis(20));
     let _out_rescan = shell.run_headless_frame(&ctx, frame_input());
@@ -813,8 +813,8 @@ fn test_archive_explorer_virtualizes_threads_filters_boards_full_media_collapsib
 
 #[test]
 fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_wheel_passthrough() {
-    use rschan::egui_view::rich_comment::{RenderedCommentInspection, find_span_screen_rect};
-    use rschan::model::api::post::QuoteTarget;
+    use scry_plugin_chan::egui_view::rich_comment::{RenderedCommentInspection, find_span_screen_rect};
+    use scry_plugin_chan::model::api::post::QuoteTarget;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_layout_job_quotes_and_nesting");
@@ -871,13 +871,13 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
     send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(posts)));
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::TogglePostYou(510_001)),
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::TogglePostYou(510_001)),
     );
 
     shell.run_headless_frame(&ctx, frame_input());
 
     let palette = shell.global_palette();
-    let com_id = rschan::egui_view::egui_post_comment_id(tab_id, &[510_002]);
+    let com_id = scry_plugin_chan::egui_view::egui_post_comment_id(tab_id, &[510_002]);
     let inspection: RenderedCommentInspection = ctx
         .data(|d| d.get_temp::<RenderedCommentInspection>(com_id))
         .expect("post 510002 comment inspection");
@@ -923,7 +923,7 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
 
     let nested_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_nested_post_card_id(tab_id, &[510_002, 510_000]),
+        scry_plugin_chan::egui_view::egui_nested_post_card_id(tab_id, &[510_002, 510_000]),
     )
     .expect("inline nested reply card [510002, 510000] must be mounted");
     assert!(nested_rect.width() > 100.0);
@@ -950,7 +950,7 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
     // Focus post #510002 (idx 2) then press `J` (Shift+J) to step into nested [510002, 510000]!
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::PostFocused(2)),
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::PostFocused(2)),
     );
     shell.run_headless_frame(&ctx, frame_input());
     press_key_mods(
@@ -1062,7 +1062,7 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
     // 5. Clicking `#510001` post number inserts `>>510001` into Quick Reply draft!
     let num_rect: egui::Rect = ctx
         .data(|d| {
-            d.get_temp::<egui::Rect>(rschan::egui_view::egui_post_number_id(
+            d.get_temp::<egui::Rect>(scry_plugin_chan::egui_view::egui_post_number_id(
                 Some(tab_id),
                 510_001,
                 false,
@@ -1131,7 +1131,7 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
 
     let com_0 = ctx
         .data(|d| {
-            d.get_temp::<RenderedCommentInspection>(rschan::egui_view::egui_post_comment_id(
+            d.get_temp::<RenderedCommentInspection>(scry_plugin_chan::egui_view::egui_post_comment_id(
                 tab_id,
                 &[510_000],
             ))
@@ -1139,7 +1139,7 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
         .expect("OP comment inspection");
     let com_1 = ctx
         .data(|d| {
-            d.get_temp::<RenderedCommentInspection>(rschan::egui_view::egui_post_comment_id(
+            d.get_temp::<RenderedCommentInspection>(scry_plugin_chan::egui_view::egui_post_comment_id(
                 tab_id,
                 &[510_001],
             ))
@@ -1211,7 +1211,7 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
 fn test_post_stream_modes_media_zoom_search_and_plugin_merged_container() {
     use scry_core::MediaExpansionMode;
     use scry_egui::ShellCommand;
-    use rschan::model::session::ThreadViewMode;
+    use scry_plugin_chan::model::session::ThreadViewMode;
     use std::io::Cursor;
 
     let (_sandbox, mut shell, ctx) =
@@ -1325,7 +1325,7 @@ fn test_post_stream_modes_media_zoom_search_and_plugin_merged_container() {
     // Expand media (`Thumbnail -> Fit`) -> renders `[1:1]` zoom overlay button!
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::ToggleExpandMedia(vec![
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::ToggleExpandMedia(vec![
             610_000,
         ])),
     );
@@ -1338,7 +1338,7 @@ fn test_post_stream_modes_media_zoom_search_and_plugin_merged_container() {
     // Toggle full-resolution zoom (`Fit -> 1:1`) -> renders `[Fit]` button!
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::ToggleZoomMedia(vec![
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::ToggleZoomMedia(vec![
             610_000,
         ])),
     );
@@ -1358,7 +1358,7 @@ fn test_post_stream_modes_media_zoom_search_and_plugin_merged_container() {
     // Test ImagesOnly, SelectedOnly, and Gallery modes
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::ViewModeChanged(
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::ViewModeChanged(
             ThreadViewMode::ImagesOnly,
         )),
     );
@@ -1371,11 +1371,11 @@ fn test_post_stream_modes_media_zoom_search_and_plugin_merged_container() {
 
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::ToggleSelectPost(610_001)),
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::ToggleSelectPost(610_001)),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::ViewModeChanged(
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::ViewModeChanged(
             ThreadViewMode::SelectedOnly,
         )),
     );
@@ -1388,7 +1388,7 @@ fn test_post_stream_modes_media_zoom_search_and_plugin_merged_container() {
     // Switch to Gallery mode -> right-click gallery card #610002 -> switches back to All mode focused on #610002!
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::ViewModeChanged(
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::ViewModeChanged(
             ThreadViewMode::Gallery,
         )),
     );
@@ -1398,7 +1398,7 @@ fn test_post_stream_modes_media_zoom_search_and_plugin_merged_container() {
 
     let gal_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_gallery_card_id(thread1_tab, 610_002),
+        scry_plugin_chan::egui_view::egui_gallery_card_id(thread1_tab, 610_002),
     )
     .expect("gallery card 610002 rect");
     click_pos(
@@ -1454,7 +1454,7 @@ fn test_post_stream_modes_media_zoom_search_and_plugin_merged_container() {
 
 #[test]
 fn test_egui_autoscroll_1200_post_400_image_100_scroll_benchmark() {
-    use rschan::egui_view::ChanEguiView;
+    use scry_plugin_chan::egui_view::ChanEguiView;
     use std::io::Cursor;
     use std::time::Instant;
 
@@ -1599,7 +1599,7 @@ fn test_egui_autoscroll_1200_post_400_image_100_scroll_benchmark() {
 
     let op_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(thread_tab, thread_no),
+        scry_plugin_chan::egui_view::egui_post_card_id(thread_tab, thread_no),
     )
     .expect("OP card rect on initial mount");
 
@@ -1739,7 +1739,7 @@ fn test_egui_reply_backlink_pills_wrap_cleanly_within_card_width() {
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
         Message::Settings(SettingsMessage::NumericInputChanged {
-            field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+            field: scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
             value: "500".to_string(),
         }),
     );
@@ -1773,14 +1773,14 @@ fn test_egui_reply_backlink_pills_wrap_cleanly_within_card_width() {
 
     let op_card_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 810_000),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 810_000),
     )
     .expect("OP card rect");
 
     let mut pill_rects = Vec::new();
     for i in 1..=18_u64 {
         let reply_no = 810_000 + i;
-        let bid = rschan::egui_view::egui_post_backlink_id(Some(tab_id), &[810_000], reply_no);
+        let bid = scry_plugin_chan::egui_view::egui_post_backlink_id(Some(tab_id), &[810_000], reply_no);
         let r: egui::Rect = ctx
             .data(|d| d.get_temp::<egui::Rect>(bid))
             .unwrap_or_else(|| panic!("expected backlink pill rect for >>{reply_no}"));
@@ -2049,7 +2049,7 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
     for _ in 0..40 {
         if let Some(r40) = scry_egui::card_rect_by_id(
             &ctx,
-            rschan::egui_view::egui_post_card_id(tab_id, 830_040),
+            scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 830_040),
         ) && r40.min.y >= 90.0
             && r40.min.y <= 160.0
         {
@@ -2057,7 +2057,7 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
         }
         let step_dy = if let Some(r40) = scry_egui::card_rect_by_id(
             &ctx,
-            rschan::egui_view::egui_post_card_id(tab_id, 830_040),
+            scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 830_040),
         ) {
             -(r40.min.y - 120.0)
         } else {
@@ -2087,12 +2087,12 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
 
     let card_39_before = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 830_039),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 830_039),
     )
     .expect("post #830039 mounted above #830040");
     let card_40_before = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 830_040),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 830_040),
     )
     .expect("post #830040 mounted");
     let scroll_before = shell
@@ -2153,7 +2153,7 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
 
     let card_40_expanded = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 830_040),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 830_040),
     )
     .expect("post #830040 still mounted in viewport after expanding!");
     assert!(
@@ -2172,7 +2172,7 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
         .expect("scroll_after_expand");
     let card_39_after = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 830_039),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 830_039),
     )
     .expect("post #830039 must remain mounted right above #830040 without scroll jump");
     assert!(
@@ -2203,7 +2203,7 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
 
     let card_40_collapsed = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 830_040),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 830_040),
     )
     .expect("post #830040 after collapse");
     click_pos(
@@ -2224,7 +2224,7 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
     // Collapse #830040 again so #830042 is visible right below it
     let card_40_reexpanded = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 830_040),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 830_040),
     )
     .expect("post #830040 re-expanded");
     click_pos(
@@ -2240,7 +2240,7 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
     // fallback, then swaps to full PNG when OriginalMediaDownloaded completes!
     let card_42_before = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 830_042),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 830_042),
     )
     .expect("post #830042 mounted");
     click_pos(
@@ -2273,7 +2273,7 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
 
     let card_42_after = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 830_042),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 830_042),
     )
     .expect("post #830042 mounted after async download");
     assert!(
@@ -2284,7 +2284,7 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
 
 #[test]
 fn test_egui_catalog_post_header_wraps_and_never_overflows_card_bounds() {
-    use rschan::model::api::catalog::{CatalogPage, CatalogThread};
+    use scry_plugin_chan::model::api::catalog::{CatalogPage, CatalogThread};
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_catalog_header_wrapping_bounds");
@@ -2347,17 +2347,17 @@ fn test_egui_catalog_post_header_wraps_and_never_overflows_card_bounds() {
 
     let card_0 = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_catalog_card_id(cat_tab, 840_000),
+        scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 840_000),
     )
     .expect("catalog card 840000");
     let card_1 = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_catalog_card_id(cat_tab, 840_001),
+        scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 840_001),
     )
     .expect("catalog card 840001");
     let card_2 = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_catalog_card_id(cat_tab, 840_002),
+        scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 840_002),
     )
     .expect("catalog card 840002");
 
@@ -2653,7 +2653,7 @@ fn test_egui_expanding_image_never_loses_selected_post_to_posts_above() {
 
     let card_50_collapsed = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 850_050),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 850_050),
     )
     .expect("post #850050 mounted after collapse");
     click_pos(
@@ -2675,7 +2675,7 @@ fn test_egui_expanding_image_never_loses_selected_post_to_posts_above() {
     // Click #850050 thumbnail to expand -> must NEVER jump selection to posts above!
     let card_50_for_thumb = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 850_050),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 850_050),
     )
     .expect("post #850050 before thumb click");
     click_pos(
@@ -2701,7 +2701,7 @@ fn test_egui_expanding_image_never_loses_selected_post_to_posts_above() {
 
 #[test]
 fn test_egui_gallery_cards_layout_vertically_wrap_rows_and_fit_within_190px() {
-    use rschan::model::session::ThreadViewMode;
+    use scry_plugin_chan::model::session::ThreadViewMode;
     use std::io::Cursor;
 
     let (_sandbox, mut shell, ctx) =
@@ -2780,7 +2780,7 @@ fn test_egui_gallery_cards_layout_vertically_wrap_rows_and_fit_within_190px() {
     send_egui_thread_loaded(&mut shell, tab_id, Ok(thread));
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::ViewModeChanged(
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::ViewModeChanged(
             ThreadViewMode::Gallery,
         )),
     );
@@ -2799,7 +2799,7 @@ fn test_egui_gallery_cards_layout_vertically_wrap_rows_and_fit_within_190px() {
             let no = 860_000 + i;
             let r = scry_egui::card_rect_by_id(
                 &ctx,
-                rschan::egui_view::egui_gallery_card_id(tab_id, no),
+                scry_plugin_chan::egui_view::egui_gallery_card_id(tab_id, no),
             )
             .unwrap_or_else(|| panic!("expected gallery card rect for #{no}"));
             assert!(
@@ -2834,7 +2834,7 @@ fn test_egui_gallery_cards_layout_vertically_wrap_rows_and_fit_within_190px() {
 
 #[test]
 fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_selected_post() {
-    use rschan::model::session::ThreadViewMode;
+    use scry_plugin_chan::model::session::ThreadViewMode;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_view_mode_switching_selection");
@@ -2883,7 +2883,7 @@ fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_sel
         |shell: &mut BrowserShell, ctx: &egui::Context, mode: ThreadViewMode| {
             shell.send_plugin_message::<ChanPlugin>(
                 CHAN_PLUGIN_ID,
-                Message::PostStream(rschan::core::PostStreamMessage::ViewModeChanged(mode)),
+                Message::PostStream(scry_plugin_chan::core::PostStreamMessage::ViewModeChanged(mode)),
             );
             for _ in 0..6 {
                 shell.run_headless_frame(ctx, frame_input());
@@ -2893,11 +2893,11 @@ fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_sel
     // 1. Focus image post #870085 (`idx = 85`, deep in the thread) in All Posts
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::PostFocused(85)),
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::PostFocused(85)),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::SelectPostAndSwitchView {
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::SelectPostAndSwitchView {
             post_no: 870_085,
             mode: ThreadViewMode::All,
         }),
@@ -2925,7 +2925,7 @@ fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_sel
         "switching All -> ImagesOnly must keep image post #870085 (idx 85) selected!"
     );
     assert!(
-        scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 870_085))
+        scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 870_085))
             .is_some_and(|r| r.max.y > 40.0 && r.min.y < screen.max.y),
         "#870085 must be scrolled into viewport in ImagesOnly mode"
     );
@@ -2955,7 +2955,7 @@ fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_sel
         "switching Gallery -> All Posts lost selection #870085 (idx 85), got {focused_back_in_all:?}!"
     );
     assert!(
-        scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 870_085))
+        scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 870_085))
             .is_some_and(|r| r.max.y > 40.0 && r.min.y < screen.max.y),
         "#870085 must be mounted and visible in viewport after switching back to All Posts!"
     );
@@ -2966,7 +2966,7 @@ fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_sel
     // Focus #870000 at top first, then wheel-scroll Gallery to the very bottom
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(rschan::model::command::AppCommand::NavigateTop),
+        Message::CommandTriggered(scry_plugin_chan::model::command::AppCommand::NavigateTop),
     );
     for _ in 0..3 {
         shell.run_headless_frame(&ctx, frame_input());
@@ -3008,7 +3008,7 @@ fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_sel
 
 #[test]
 fn test_egui_toggle_all_inline_expand_and_contract_keeps_selected_post_in_view() {
-    use rschan::model::session::ThreadViewMode;
+    use scry_plugin_chan::model::session::ThreadViewMode;
     use std::io::Cursor;
 
     let (_sandbox, mut shell, ctx) =
@@ -3115,7 +3115,7 @@ fn test_egui_toggle_all_inline_expand_and_contract_keeps_selected_post_in_view()
     // so #880065 sits in the lower half of the viewport with multiple image posts in the overscan above!
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::SelectPostAndSwitchView {
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::SelectPostAndSwitchView {
             post_no: 880_060,
             mode: ThreadViewMode::All,
         }),
@@ -3205,7 +3205,7 @@ fn test_egui_toggle_all_inline_expand_and_contract_keeps_selected_post_in_view()
     // visibly inside the screen viewport (never stranded at the bottom of the thread)!
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::SelectPostAndSwitchView {
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::SelectPostAndSwitchView {
             post_no: 880_065,
             mode: ThreadViewMode::All,
         }),
@@ -3264,7 +3264,7 @@ fn test_egui_toggle_all_inline_expand_and_contract_keeps_selected_post_in_view()
     // Case 3: Focus image post #880070 (`idx = 70`), expand all (`E`) and contract all (`E`)
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::SelectPostAndSwitchView {
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::SelectPostAndSwitchView {
             post_no: 880_070,
             mode: ThreadViewMode::All,
         }),
@@ -3296,7 +3296,7 @@ fn test_egui_toggle_all_inline_expand_and_contract_keeps_selected_post_in_view()
 #[test]
 fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_view() {
     use scry_core::MediaExpansionMode;
-    use rschan::model::session::ThreadViewMode;
+    use scry_plugin_chan::model::session::ThreadViewMode;
     use std::io::Cursor;
 
     let (_sandbox, mut shell, ctx) =
@@ -3387,7 +3387,7 @@ fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_vie
     shell.run_headless_frame(&ctx, frame_input());
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::SelectPostAndSwitchView {
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::SelectPostAndSwitchView {
             post_no: 885_092,
             mode: ThreadViewMode::All,
         }),
@@ -3439,7 +3439,7 @@ fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_vie
     }
     let mounted_92 = shell
         .router()
-        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .plugin_view::<scry_plugin_chan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
         .and_then(|v| v.post_stream_mounted_range(tab_id))
         .expect("mounted range 92");
     let rect_92 = scry_egui::card_rect_by_id(
@@ -3467,7 +3467,7 @@ fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_vie
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
         Message::Settings(SettingsMessage::NumericInputChanged {
-            field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+            field: scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
             value: "440".to_string(),
         }),
     );
@@ -3509,7 +3509,7 @@ fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_vie
     shell.run_headless_frame(&ctx, frame_input());
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::SelectPostAndSwitchView {
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::SelectPostAndSwitchView {
             post_no: 886_080,
             mode: ThreadViewMode::All,
         }),
@@ -3586,7 +3586,7 @@ fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_vie
     }
     let mounted_80 = shell
         .router()
-        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .plugin_view::<scry_plugin_chan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
         .and_then(|v| v.post_stream_mounted_range(tab_b))
         .expect("mounted range 80");
     let rect_80 = scry_egui::card_rect_by_id(
@@ -3763,7 +3763,7 @@ fn test_egui_scrollbar_drag_hold_still_never_flashes_between_scroll_positions() 
             shell.run_headless_frame(&ctx, frame_input());
             let mr = shell
                 .router()
-                .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+                .plugin_view::<scry_plugin_chan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
                 .and_then(|v| v.post_stream_mounted_range(tab_id))
                 .unwrap_or(0..0);
             max_reached_idx = max_reached_idx.max(mr.end);
@@ -3879,7 +3879,7 @@ fn test_egui_expanded_original_never_flashes_back_to_thumbnail_after_loading() {
     for _ in 0..30 {
         let out = shell.run_headless_frame(&ctx, frame_input());
         if let Some(card_rect) =
-            scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 910_000))
+            scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 910_000))
         {
             let ids = painted_user_textures_in_rect(&ctx, out.shapes, card_rect);
             if let Some(&tid) = ids.first() {
@@ -3918,7 +3918,7 @@ fn test_egui_expanded_original_never_flashes_back_to_thumbnail_after_loading() {
         let out = shell.run_headless_frame(&ctx, frame_input());
         let card_rect = scry_egui::card_rect_by_id(
             &ctx,
-            rschan::egui_view::egui_post_card_id(tab_id, 910_000),
+            scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 910_000),
         )
         .expect("card rect");
         let ids = painted_user_textures_in_rect(&ctx, out.shapes, card_rect);
@@ -3949,7 +3949,7 @@ fn test_egui_expanded_original_never_flashes_back_to_thumbnail_after_loading() {
         let out = shell.run_headless_frame(&ctx, frame_input());
         let card_rect = scry_egui::card_rect_by_id(
             &ctx,
-            rschan::egui_view::egui_post_card_id(tab_id, 910_000),
+            scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 910_000),
         )
         .expect("card rect on re-expand");
         let ids = painted_user_textures_in_rect(&ctx, out.shapes, card_rect);
@@ -3966,7 +3966,7 @@ fn test_egui_expanded_original_never_flashes_back_to_thumbnail_after_loading() {
         let out = shell.run_headless_frame(&ctx, frame_input());
         let card_rect = scry_egui::card_rect_by_id(
             &ctx,
-            rschan::egui_view::egui_post_card_id(tab_id, 910_000),
+            scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 910_000),
         )
         .expect("card rect on zoom");
         let ids = painted_user_textures_in_rect(&ctx, out.shapes, card_rect);
@@ -3981,10 +3981,10 @@ fn test_egui_expanded_original_never_flashes_back_to_thumbnail_after_loading() {
 #[test]
 fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     use scry_core::ShellCommand;
-    use rschan::core::{BoardMessage, PostStreamMessage, SettingsMessage};
-    use rschan::model::api::index::{IndexPage, PageThread};
-    use rschan::model::api::post::QuoteTarget;
-    use rschan::model::settings::PostCardWidthMode;
+    use scry_plugin_chan::core::{BoardMessage, PostStreamMessage, SettingsMessage};
+    use scry_plugin_chan::model::api::index::{IndexPage, PageThread};
+    use scry_plugin_chan::model::api::post::QuoteTarget;
+    use scry_plugin_chan::model::settings::PostCardWidthMode;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_tight_single_row_headers_short_posts");
@@ -4110,7 +4110,7 @@ fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits
             .iter()
             .map(|&no| {
                 let r =
-                    scry_egui::card_rect_by_id(ctx, rschan::egui_view::egui_post_card_id(tid, no))
+                    scry_egui::card_rect_by_id(ctx, scry_plugin_chan::egui_view::egui_post_card_id(tid, no))
                         .unwrap_or_else(|| panic!("missing card_rect for post #{no}"));
                 (no, r)
             })
@@ -4127,7 +4127,7 @@ fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits
     let expand_rects = measure_posts(&mut shell, &ctx, thread_tab, wide_screen);
     let expand_nested_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_nested_post_card_id(thread_tab, &[920_002, 920_001]),
+        scry_plugin_chan::egui_view::egui_nested_post_card_id(thread_tab, &[920_002, 920_001]),
     )
     .expect("nested reply card rect in Expand mode");
 
@@ -4144,14 +4144,14 @@ fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits
             shell.send_plugin_message::<ChanPlugin>(
                 CHAN_PLUGIN_ID,
                 Message::Settings(SettingsMessage::SetNumericZero(
-                    rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+                    scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
                 )),
             );
         } else {
             shell.send_plugin_message::<ChanPlugin>(
                 CHAN_PLUGIN_ID,
                 Message::Settings(SettingsMessage::NumericInputChanged {
-                    field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+                    field: scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
                     value: cap_str.to_string(),
                 }),
             );
@@ -4174,7 +4174,7 @@ fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits
         }
         let tight_nested_rect = scry_egui::card_rect_by_id(
             &ctx,
-            rschan::egui_view::egui_nested_post_card_id(thread_tab, &[920_002, 920_001]),
+            scry_plugin_chan::egui_view::egui_nested_post_card_id(thread_tab, &[920_002, 920_001]),
         )
         .expect("nested reply card rect in Tight mode");
         assert!(
@@ -4209,7 +4209,7 @@ fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
         Message::Settings(SettingsMessage::SetNumericZero(
-            rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+            scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
         )),
     );
     for _ in 0..3 {
@@ -4312,12 +4312,12 @@ fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits
     settle_on(&mut shell, &ctx, wide_screen);
     let board_op_exp = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_board_thread_card_id(board_tab, 920_000),
+        scry_plugin_chan::egui_view::egui_board_thread_card_id(board_tab, 920_000),
     )
     .expect("board OP rect in Expand");
     let board_reply_exp = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_nested_post_card_id(board_tab, &[920_000, 920_001]),
+        scry_plugin_chan::egui_view::egui_nested_post_card_id(board_tab, &[920_000, 920_001]),
     )
     .expect("board preview reply rect in Expand");
 
@@ -4330,12 +4330,12 @@ fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits
     settle_on(&mut shell, &ctx, wide_screen);
     let board_op_tight = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_board_thread_card_id(board_tab, 920_000),
+        scry_plugin_chan::egui_view::egui_board_thread_card_id(board_tab, 920_000),
     )
     .expect("board OP rect in Tight");
     let board_reply_tight = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_nested_post_card_id(board_tab, &[920_000, 920_001]),
+        scry_plugin_chan::egui_view::egui_nested_post_card_id(board_tab, &[920_000, 920_001]),
     )
     .expect("board preview reply rect in Tight");
     assert!(
@@ -4413,12 +4413,12 @@ fn test_egui_post_selection_includes_post_number_skips_replies_label_and_post_fo
 
     let op_card_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 550_001),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 550_001),
     )
     .expect("OP card rect");
     let num_rect: egui::Rect = ctx
         .data(|d| {
-            d.get_temp(rschan::egui_view::egui_post_number_id(
+            d.get_temp(scry_plugin_chan::egui_view::egui_post_number_id(
                 Some(tab_id),
                 550_001,
                 false,
@@ -4510,7 +4510,7 @@ fn test_egui_post_selection_includes_post_number_skips_replies_label_and_post_fo
     // 3. Changing `Post Font Size` (`13pt -> 22pt`) invalidates virtual stream heights immediately
     let h_13pt = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 550_001),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 550_001),
     )
     .expect("OP card 13pt")
     .height();
@@ -4523,7 +4523,7 @@ fn test_egui_post_selection_includes_post_number_skips_replies_label_and_post_fo
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
         Message::Settings(SettingsMessage::NumericInputChanged {
-            field: rschan::model::settings::SettingsNumericField::PostFontSizePt,
+            field: scry_plugin_chan::model::settings::SettingsNumericField::PostFontSizePt,
             value: "22".to_string(),
         }),
     );
@@ -4531,7 +4531,7 @@ fn test_egui_post_selection_includes_post_number_skips_replies_label_and_post_fo
 
     let h_22pt = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 550_001),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 550_001),
     )
     .expect("OP card 22pt")
     .height();
@@ -4549,8 +4549,8 @@ fn test_egui_post_selection_includes_post_number_skips_replies_label_and_post_fo
 #[test]
 fn test_egui_post_header_and_filename_compact_spacing_on_you_and_search_match_posts() {
     use scry_core::ShellCommand;
-    use rschan::core::{PostStreamMessage, SettingsMessage};
-    use rschan::model::settings::PostCardWidthMode;
+    use scry_plugin_chan::core::{PostStreamMessage, SettingsMessage};
+    use scry_plugin_chan::model::settings::PostCardWidthMode;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_compact_header_filename_you_match");
@@ -4639,16 +4639,16 @@ fn test_egui_post_header_and_filename_compact_spacing_on_you_and_search_match_po
         settle(&mut shell, &ctx);
 
         let r_plain =
-            scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 960_000))
+            scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 960_000))
                 .expect("plain post #960000");
         let r_you =
-            scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 960_001))
+            scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 960_001))
                 .expect("(You) post #960001");
         let r_match =
-            scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 960_002))
+            scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 960_002))
                 .expect("MATCH post #960002");
         let r_you_match =
-            scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 960_003))
+            scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 960_003))
                 .expect("(You)+MATCH post #960003");
 
         // Thumbnail is 200x150 (scaled from 120x90 to max_thumb_box=200 -> 200x150).
@@ -4680,8 +4680,8 @@ fn test_egui_post_header_and_filename_compact_spacing_on_you_and_search_match_po
 fn test_egui_comment_galleys_never_corrupt_atlas_uvs_across_scaling_and_style_updates() {
     use scry_core::ShellCommand;
     use scry_runtime::{SettingsEvent, ShellSettingsMessage};
-    use rschan::core::SettingsMessage;
-    use rschan::egui_view::rich_comment::{RenderedCommentInspection, build_comment_layout_job};
+    use scry_plugin_chan::core::SettingsMessage;
+    use scry_plugin_chan::egui_view::rich_comment::{RenderedCommentInspection, build_comment_layout_job};
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_comment_galley_uv_corruption_repro");
@@ -4726,7 +4726,7 @@ fn test_egui_comment_galleys_never_corrupt_atlas_uvs_across_scaling_and_style_up
 
     let check_uvs = |ctx: &egui::Context, stage: &str| {
         let atlas_img = ctx.fonts(|f| f.image());
-        let cid = rschan::egui_view::egui_post_comment_id(tab_id, &[110_389_708]);
+        let cid = scry_plugin_chan::egui_view::egui_post_comment_id(tab_id, &[110_389_708]);
         let inspected: RenderedCommentInspection = ctx
             .data(|d| d.get_temp(cid))
             .unwrap_or_else(|| panic!("[{stage}] missing RenderedCommentInspection"));
@@ -4800,7 +4800,7 @@ fn test_egui_comment_galleys_never_corrupt_atlas_uvs_across_scaling_and_style_up
         shell.send_plugin_message::<ChanPlugin>(
             CHAN_PLUGIN_ID,
             Message::Settings(SettingsMessage::NumericInputChanged {
-                field: rschan::model::settings::SettingsNumericField::PostFontSizePt,
+                field: scry_plugin_chan::model::settings::SettingsNumericField::PostFontSizePt,
                 value: pt.to_string(),
             }),
         );
@@ -4821,7 +4821,7 @@ fn test_egui_comment_galleys_never_corrupt_atlas_uvs_across_scaling_and_style_up
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
         Message::Settings(SettingsMessage::NumericInputChanged {
-            field: rschan::model::settings::SettingsNumericField::PostFontSizePt,
+            field: scry_plugin_chan::model::settings::SettingsNumericField::PostFontSizePt,
             value: "13".to_string(),
         }),
     );
@@ -4857,9 +4857,9 @@ fn visible_clipped_texts(output: &egui::FullOutput) -> Vec<String> {
 #[test]
 fn test_egui_gallery_and_catalog_j_at_last_item_never_flashes_blank_frame() {
     use scry_runtime::{SettingsEvent, ShellSettingsMessage};
-    use rschan::core::PostStreamMessage;
-    use rschan::model::api::catalog::{CatalogPage, CatalogThread};
-    use rschan::model::session::ThreadViewMode;
+    use scry_plugin_chan::core::PostStreamMessage;
+    use scry_plugin_chan::model::api::catalog::{CatalogPage, CatalogThread};
+    use scry_plugin_chan::model::session::ThreadViewMode;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_gallery_catalog_j_last_flash");
@@ -4922,13 +4922,13 @@ fn test_egui_gallery_and_catalog_j_at_last_item_never_flashes_blank_frame() {
     let _ = shell.run_headless_frame(&ctx, raw());
     let single_before = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_gallery_card_id(single_gal_tab, 969_000),
+        scry_plugin_chan::egui_view::egui_gallery_card_id(single_gal_tab, 969_000),
     )
     .expect("sole gallery card rect");
     let out_single_gal = press_key_ev(&mut shell, &ctx, egui::Key::J, false);
     let single_during = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_gallery_card_id(single_gal_tab, 969_000),
+        scry_plugin_chan::egui_view::egui_gallery_card_id(single_gal_tab, 969_000),
     )
     .expect("sole gallery card rect on j");
     assert!(
@@ -4974,7 +4974,7 @@ fn test_egui_gallery_and_catalog_j_at_last_item_never_flashes_blank_frame() {
     }
     let before_gal_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_gallery_card_id(gal_tab, 970_023),
+        scry_plugin_chan::egui_view::egui_gallery_card_id(gal_tab, 970_023),
     )
     .expect("last gallery card rect before j at end");
     assert!(
@@ -4986,7 +4986,7 @@ fn test_egui_gallery_and_catalog_j_at_last_item_never_flashes_blank_frame() {
     let out_gal_j_end = press_key_ev(&mut shell, &ctx, egui::Key::J, false);
     let during_gal_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_gallery_card_id(gal_tab, 970_023),
+        scry_plugin_chan::egui_view::egui_gallery_card_id(gal_tab, 970_023),
     )
     .expect("last gallery card rect on frame j pressed at end");
     let vis_gal_texts = visible_clipped_texts(&out_gal_j_end);
@@ -5019,7 +5019,7 @@ fn test_egui_gallery_and_catalog_j_at_last_item_never_flashes_blank_frame() {
     }
     let before_cat_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_catalog_card_id(cat_tab, 980_023),
+        scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 980_023),
     )
     .expect("last catalog card rect before j at end");
     assert!(
@@ -5031,7 +5031,7 @@ fn test_egui_gallery_and_catalog_j_at_last_item_never_flashes_blank_frame() {
     let out_cat_j_end = press_key_ev(&mut shell, &ctx, egui::Key::J, false);
     let during_cat_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_catalog_card_id(cat_tab, 980_023),
+        scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 980_023),
     )
     .expect("last catalog card rect on frame j pressed at end");
     let vis_cat_texts = visible_clipped_texts(&out_cat_j_end);
@@ -5095,7 +5095,7 @@ fn test_egui_gallery_and_catalog_j_at_last_item_never_flashes_blank_frame() {
     let out_smooth_j_end = press_key_ev(&mut shell, &ctx, egui::Key::J, false);
     let smooth_end_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_catalog_card_id(cat_tab, 980_023),
+        scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 980_023),
     )
     .expect("last catalog card rect after smooth G + j");
     let smooth_end_texts = visible_clipped_texts(&out_smooth_j_end);
@@ -5228,7 +5228,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
 
     let before_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 990_049),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 990_049),
     )
     .expect("bottom post #990049 mounted at bottom");
 
@@ -5237,7 +5237,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let frames_a = run_reactive_until_idle(&mut shell, &ctx, out_a);
     let after_a_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 990_049),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 990_049),
     )
     .expect("bottom post #990049 after Enter expand");
 
@@ -5249,7 +5249,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
 
     let collapsed_49 = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 990_049),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 990_049),
     )
     .expect("collapsed #990049 before click");
     let thumb_click_pt = egui::pos2(collapsed_49.min.x + 50.0, collapsed_49.min.y + 85.0);
@@ -5290,7 +5290,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let frames_b = run_reactive_until_idle(&mut shell, &ctx, out_click_release);
     let after_b_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 990_049),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 990_049),
     )
     .expect("bottom post #990049 after click expand");
 
@@ -5338,7 +5338,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
 
     let collapsed_c = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 990_049),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 990_049),
     )
     .expect("collapsed #990049 before warm-cache click");
     let warm_click_pt = egui::pos2(collapsed_c.min.x + 50.0, collapsed_c.min.y + 85.0);
@@ -5379,7 +5379,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let frames_c = run_reactive_until_idle(&mut shell, &ctx, out_warm_release);
     let after_c_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_id, 990_049),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 990_049),
     )
     .expect("bottom post #990049 after warm-cache click");
 
@@ -5411,7 +5411,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
 
     let media_c_rect = shell
         .router()
-        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .plugin_view::<scry_plugin_chan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
         .and_then(|v| v.post_stream_media_rect(tab_id, 990_049, None))
         .expect("media_rect for #990049");
     assert!(
@@ -5454,7 +5454,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let _ = run_reactive_until_idle(&mut shell, &ctx, out_short_init);
     let short_before = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(short_tab, 991_001),
+        scry_plugin_chan::egui_view::egui_post_card_id(short_tab, 991_001),
     )
     .expect("short thread bottom post #991001");
     let short_pt = egui::pos2(short_before.min.x + 40.0, short_before.min.y + 85.0);
@@ -5495,7 +5495,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let frames_d = run_reactive_until_idle(&mut shell, &ctx, out_short_rel);
     let media_d_rect = shell
         .router()
-        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .plugin_view::<scry_plugin_chan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
         .and_then(|v| v.post_stream_media_rect(short_tab, 991_001, None))
         .expect("media_rect for #991001");
     assert!(
@@ -5525,7 +5525,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
         .expect("small screen session vp");
     let media_e_rect = shell
         .router()
-        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .plugin_view::<scry_plugin_chan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
         .and_then(|v| v.post_stream_media_rect(short_tab, 991_001, None))
         .expect("media_rect on small scaled screen");
     assert!(
@@ -5608,7 +5608,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     );
     let wheel_199_before = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(wheel_tab, 992_199),
+        scry_plugin_chan::egui_view::egui_post_card_id(wheel_tab, 992_199),
     )
     .expect("#992199 visible after wheel scroll to bottom");
 
@@ -5650,7 +5650,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let _ = run_reactive_until_idle(&mut shell, &ctx, out_f_rel);
     let media_f_rect = shell
         .router()
-        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .plugin_view::<scry_plugin_chan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
         .and_then(|v| v.post_stream_media_rect(wheel_tab, 992_199, None))
         .expect("media_rect for #992199");
 
@@ -5745,7 +5745,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let _ = run_timed_until_idle(&mut shell, out_h_enter);
     let media_h_rect = shell
         .router()
-        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .plugin_view::<scry_plugin_chan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
         .and_then(|v| v.post_stream_media_rect(wheel_tab, 992_199, None))
         .expect("media_rect for #992199 under smooth_keyboard_scrolling");
 
@@ -5803,7 +5803,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let _ = run_timed_until_idle(&mut shell, out_i_enter);
     let media_i_rect = shell
         .router()
-        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .plugin_view::<scry_plugin_chan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
         .and_then(|v| {
             v.post_stream_media_rect(wheel_tab, 992_199, Some(vec![992_199, 992_000]))
         });
@@ -5874,7 +5874,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let _ = run_timed_until_idle(&mut shell, out_j_g);
     let j_before = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(img_only_tab, 993_029),
+        scry_plugin_chan::egui_view::egui_post_card_id(img_only_tab, 993_029),
     )
     .expect("#993029 image-only bottom card");
     let j_click_pt = egui::pos2(j_before.min.x + 50.0, j_before.min.y + 75.0);
@@ -5905,7 +5905,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let _ = run_timed_until_idle(&mut shell, out_j_rel);
     let media_j_rect = shell
         .router()
-        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .plugin_view::<scry_plugin_chan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
         .and_then(|v| v.post_stream_media_rect(img_only_tab, 993_029, None))
         .expect("media_rect for #993029");
 
@@ -5949,7 +5949,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     // Immediately click #993029's thumbnail right as the user finishes wheel-scrolling to the bottom!
     let l_before = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(img_only_tab, 993_029),
+        scry_plugin_chan::egui_view::egui_post_card_id(img_only_tab, 993_029),
     )
     .expect("#993029 at bottom after smooth wheel scroll");
     let l_click_pt = egui::pos2(l_before.min.x + 50.0, l_before.min.y + 75.0);
@@ -5980,7 +5980,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let _ = run_timed_until_idle(&mut shell, out_l_rel);
     let media_l_rect = shell
         .router()
-        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .plugin_view::<scry_plugin_chan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
         .and_then(|v| v.post_stream_media_rect(img_only_tab, 993_029, None))
         .expect("media_rect for #993029 after smooth wheel + click");
     shell.apply_settings_event(scry_runtime::SettingsEvent::ui(
@@ -5994,10 +5994,10 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
         false,
     ));
     let board_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/");
-    let board_threads: Vec<rschan::model::api::PageThread> = (0..5_u64)
+    let board_threads: Vec<scry_plugin_chan::model::api::PageThread> = (0..5_u64)
         .map(|ti| {
             let op_no = 994_000 + ti * 10;
-            rschan::model::api::PageThread {
+            scry_plugin_chan::model::api::PageThread {
                 posts: vec![
                     Post {
                         no: op_no,
@@ -6048,7 +6048,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
             }
         })
         .collect();
-    send_egui_board_loaded(&mut shell, board_tab, Ok(rschan::model::api::IndexPage {
+    send_egui_board_loaded(&mut shell, board_tab, Ok(scry_plugin_chan::model::api::IndexPage {
                 threads: board_threads,
             }));
     let out_k_init = run_timed(&mut shell, Vec::new());
@@ -6070,7 +6070,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let _ = run_timed_until_idle(&mut shell, out_k_g);
     let board_reply_before = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_nested_post_card_id(board_tab, &[994_040, 994_042]),
+        scry_plugin_chan::egui_view::egui_nested_post_card_id(board_tab, &[994_040, 994_042]),
     )
     .expect("bottom preview reply #994042 on board");
     let k_click_pt = egui::pos2(board_reply_before.min.x + 40.0, board_reply_before.min.y + 70.0);
@@ -6101,7 +6101,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let _ = run_timed_until_idle(&mut shell, out_k_rel);
     let board_reply_after = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_nested_post_card_id(board_tab, &[994_040, 994_042]),
+        scry_plugin_chan::egui_view::egui_nested_post_card_id(board_tab, &[994_040, 994_042]),
     )
     .expect("bottom preview reply #994042 after expand");
 
@@ -6130,12 +6130,12 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
 #[test]
 fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_views() {
     use scry_core::ShellCommand;
-    use rschan::core::{PostStreamMessage, SettingsMessage};
-    use rschan::egui_view::ChanEguiView;
-    use rschan::model::api::catalog::{CatalogPage, CatalogThread};
-    use rschan::model::db::ArchivedThreadRecord;
-    use rschan::model::session::ThreadViewMode;
-    use rschan::model::settings::PostCardWidthMode;
+    use scry_plugin_chan::core::{PostStreamMessage, SettingsMessage};
+    use scry_plugin_chan::egui_view::ChanEguiView;
+    use scry_plugin_chan::model::api::catalog::{CatalogPage, CatalogThread};
+    use scry_plugin_chan::model::db::ArchivedThreadRecord;
+    use scry_plugin_chan::model::session::ThreadViewMode;
+    use scry_plugin_chan::model::settings::PostCardWidthMode;
 
     fn card_text_layout_snapshot(
         output: &egui::FullOutput,
@@ -6316,17 +6316,17 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
         let out_op_focused = press_key(&mut shell, &ctx, egui::Key::G, false);
 
         let r0_focused =
-            scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(thread_tab, 995_000))
+            scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(thread_tab, 995_000))
                 .expect("OP card");
         let r1_unfocused =
-            scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(thread_tab, 995_001))
+            scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(thread_tab, 995_001))
                 .expect("reply 1 card unfocused");
         let r2_unfocused =
-            scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(thread_tab, 995_002))
+            scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(thread_tab, 995_002))
                 .expect("reply 2 card unfocused");
         let num1_unfocused = scry_egui::card_rect_by_id(
             &ctx,
-            rschan::egui_view::egui_post_number_id(Some(thread_tab), 995_001, false),
+            scry_plugin_chan::egui_view::egui_post_number_id(Some(thread_tab), 995_001, false),
         )
         .expect("#995001 number rect unfocused");
         let media1_unfocused = shell
@@ -6341,17 +6341,17 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
         // Press `j` -> unfocuses #995000 and focuses #995001!
         let out_r1_focused = press_key(&mut shell, &ctx, egui::Key::J, false);
         let r0_unfocused =
-            scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(thread_tab, 995_000))
+            scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(thread_tab, 995_000))
                 .expect("OP card unfocused");
         let r1_focused =
-            scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(thread_tab, 995_001))
+            scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(thread_tab, 995_001))
                 .expect("reply 1 card focused");
         let r2_after_j =
-            scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(thread_tab, 995_002))
+            scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(thread_tab, 995_002))
                 .expect("reply 2 card after j");
         let num1_focused = scry_egui::card_rect_by_id(
             &ctx,
-            rschan::egui_view::egui_post_number_id(Some(thread_tab), 995_001, false),
+            scry_plugin_chan::egui_view::egui_post_number_id(Some(thread_tab), 995_001, false),
         )
         .expect("#995001 number rect focused");
         let media1_focused = shell
@@ -6391,11 +6391,11 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
         );
         let out_r1_selected = settle(&mut shell, &ctx);
         let r1_selected =
-            scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(thread_tab, 995_001))
+            scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(thread_tab, 995_001))
                 .expect("reply 1 card selected");
         let num1_selected = scry_egui::card_rect_by_id(
             &ctx,
-            rschan::egui_view::egui_post_number_id(Some(thread_tab), 995_001, false),
+            scry_plugin_chan::egui_view::egui_post_number_id(Some(thread_tab), 995_001, false),
         )
         .expect("#995001 number rect selected");
         assert_zero_card_shift(
@@ -6417,7 +6417,7 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
 
         // Expand inline nested reply on #995001 (`c`), then focus nested reply (`J`) and unfocus (`K`)!
         let out_nested_unfocused = press_key(&mut shell, &ctx, egui::Key::C, false);
-        let nested_id = rschan::egui_view::egui_nested_post_card_id(thread_tab, &[995_001, 995_000]);
+        let nested_id = scry_plugin_chan::egui_view::egui_nested_post_card_id(thread_tab, &[995_001, 995_000]);
         let rn_unfocused =
             scry_egui::card_rect_by_id(&ctx, nested_id).expect("nested card unfocused");
         let tn_unfocused = card_text_layout_snapshot(&out_nested_unfocused, rn_unfocused);
@@ -6443,20 +6443,20 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     );
     let out_gal_0 = press_key(&mut shell, &ctx, egui::Key::G, false);
     let g0_focused =
-        scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_gallery_card_id(thread_tab, 995_000))
+        scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_gallery_card_id(thread_tab, 995_000))
             .expect("gallery card 0 focused");
     let g1_unfocused =
-        scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_gallery_card_id(thread_tab, 995_001))
+        scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_gallery_card_id(thread_tab, 995_001))
             .expect("gallery card 1 unfocused");
     let tg0_focused = card_text_layout_snapshot(&out_gal_0, g0_focused);
     let tg1_unfocused = card_text_layout_snapshot(&out_gal_0, g1_unfocused);
 
     let out_gal_1 = press_key(&mut shell, &ctx, egui::Key::J, false);
     let g0_unfocused =
-        scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_gallery_card_id(thread_tab, 995_000))
+        scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_gallery_card_id(thread_tab, 995_000))
             .expect("gallery card 0 unfocused");
     let g1_focused =
-        scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_gallery_card_id(thread_tab, 995_001))
+        scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_gallery_card_id(thread_tab, 995_001))
             .expect("gallery card 1 focused");
     assert_zero_card_shift(
         "Gallery #995000 unfocus",
@@ -6479,7 +6479,7 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     );
     let out_gal_1_sel = settle(&mut shell, &ctx);
     let g1_selected =
-        scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_gallery_card_id(thread_tab, 995_001))
+        scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_gallery_card_id(thread_tab, 995_001))
             .expect("gallery card 1 selected");
     assert_zero_card_shift(
         "Gallery #995001 checkbox select",
@@ -6507,7 +6507,7 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     let out_cont_0 = press_key(&mut shell, &ctx, egui::Key::G, false);
     let c1_unfocused = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(container_tab, 995_001),
+        scry_plugin_chan::egui_view::egui_post_card_id(container_tab, 995_001),
     )
     .expect("container card #995001 unfocused");
     let tc1_unfocused = card_text_layout_snapshot(&out_cont_0, c1_unfocused);
@@ -6515,7 +6515,7 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     let out_cont_1 = press_key(&mut shell, &ctx, egui::Key::J, false);
     let c1_focused = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(container_tab, 995_001),
+        scry_plugin_chan::egui_view::egui_post_card_id(container_tab, 995_001),
     )
     .expect("container card #995001 focused");
     assert_zero_card_shift(
@@ -6532,7 +6532,7 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     let out_cont_1_sel = settle(&mut shell, &ctx);
     let c1_selected = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(container_tab, 995_001),
+        scry_plugin_chan::egui_view::egui_post_card_id(container_tab, 995_001),
     )
     .expect("container card #995001 selected");
     assert_zero_card_shift(
@@ -6548,7 +6548,7 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     let board_threads = (0..2_u64)
         .map(|ti| {
             let op_no = 996_000 + ti * 10;
-            rschan::model::api::PageThread {
+            scry_plugin_chan::model::api::PageThread {
                 posts: vec![
                     Post {
                         no: op_no,
@@ -6576,23 +6576,23 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
             }
         })
         .collect();
-    send_egui_board_loaded(&mut shell, board_tab, Ok(rschan::model::api::IndexPage {
+    send_egui_board_loaded(&mut shell, board_tab, Ok(scry_plugin_chan::model::api::IndexPage {
                 threads: board_threads,
             }));
     let out_brd_0 = press_key(&mut shell, &ctx, egui::Key::G, false);
     let bop0_focused = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_board_thread_card_id(board_tab, 996_000),
+        scry_plugin_chan::egui_view::egui_board_thread_card_id(board_tab, 996_000),
     )
     .expect("board OP 0 focused");
     let brep0_unfocused = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_nested_post_card_id(board_tab, &[996_000, 996_001]),
+        scry_plugin_chan::egui_view::egui_nested_post_card_id(board_tab, &[996_000, 996_001]),
     )
     .expect("board preview reply 0 unfocused");
     let bop1_unfocused = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_board_thread_card_id(board_tab, 996_010),
+        scry_plugin_chan::egui_view::egui_board_thread_card_id(board_tab, 996_010),
     )
     .expect("board OP 1 unfocused");
     let tbop0_focused = card_text_layout_snapshot(&out_brd_0, bop0_focused);
@@ -6603,12 +6603,12 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     let out_brd_rep = press_key(&mut shell, &ctx, egui::Key::J, true);
     let bop0_after_big_j = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_board_thread_card_id(board_tab, 996_000),
+        scry_plugin_chan::egui_view::egui_board_thread_card_id(board_tab, 996_000),
     )
     .expect("board OP 0 after J");
     let brep0_focused = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_nested_post_card_id(board_tab, &[996_000, 996_001]),
+        scry_plugin_chan::egui_view::egui_nested_post_card_id(board_tab, &[996_000, 996_001]),
     )
     .expect("board preview reply 0 focused");
     assert_zero_card_shift(
@@ -6630,7 +6630,7 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     let out_brd_1 = press_key(&mut shell, &ctx, egui::Key::J, false);
     let bop1_focused = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_board_thread_card_id(board_tab, 996_010),
+        scry_plugin_chan::egui_view::egui_board_thread_card_id(board_tab, 996_010),
     )
     .expect("board OP 1 focused");
     assert_zero_card_shift(
@@ -6661,12 +6661,12 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     let out_cat_0 = press_key(&mut shell, &ctx, egui::Key::G, false);
     let cat0_focused = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_catalog_card_id(cat_tab, 997_000),
+        scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 997_000),
     )
     .expect("catalog card 0 focused");
     let cat1_unfocused = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_catalog_card_id(cat_tab, 997_001),
+        scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 997_001),
     )
     .expect("catalog card 1 unfocused");
     let tcat0_focused = card_text_layout_snapshot(&out_cat_0, cat0_focused);
@@ -6675,12 +6675,12 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     let out_cat_1 = press_key(&mut shell, &ctx, egui::Key::J, false);
     let cat0_unfocused = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_catalog_card_id(cat_tab, 997_000),
+        scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 997_000),
     )
     .expect("catalog card 0 unfocused");
     let cat1_focused = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_catalog_card_id(cat_tab, 997_001),
+        scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 997_001),
     )
     .expect("catalog card 1 focused");
     assert_zero_card_shift(
@@ -6734,12 +6734,12 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     let out_arc_0 = press_key(&mut shell, &ctx, egui::Key::G, false);
     let arc0_focused = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_archive_card_id(archive_tab, 998_000),
+        scry_plugin_chan::egui_view::egui_archive_card_id(archive_tab, 998_000),
     )
     .expect("archive card 0 focused");
     let arc1_unfocused = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_archive_card_id(archive_tab, 998_001),
+        scry_plugin_chan::egui_view::egui_archive_card_id(archive_tab, 998_001),
     )
     .expect("archive card 1 unfocused");
     let tarc0_focused = card_text_layout_snapshot(&out_arc_0, arc0_focused);
@@ -6748,12 +6748,12 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     let out_arc_1 = press_key(&mut shell, &ctx, egui::Key::J, false);
     let arc0_unfocused = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_archive_card_id(archive_tab, 998_000),
+        scry_plugin_chan::egui_view::egui_archive_card_id(archive_tab, 998_000),
     )
     .expect("archive card 0 unfocused");
     let arc1_focused = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_archive_card_id(archive_tab, 998_001),
+        scry_plugin_chan::egui_view::egui_archive_card_id(archive_tab, 998_001),
     )
     .expect("archive card 1 focused");
     assert_zero_card_shift(
@@ -6872,8 +6872,8 @@ fn test_egui_settings_4chan_x_filters_active_rules_pill_wraps_cleanly_inside_car
 
 #[test]
 fn test_egui_middle_mouse_click_toggles_autoscroll_and_hold_drag_exits_on_release() {
-    use rschan::egui_view::ChanEguiView;
-    use rschan::model::api::catalog::{CatalogPage, CatalogThread};
+    use scry_plugin_chan::egui_view::ChanEguiView;
+    use scry_plugin_chan::model::api::catalog::{CatalogPage, CatalogThread};
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_middle_click_toggle_vs_hold_drag_autoscroll");
@@ -7090,7 +7090,7 @@ fn test_egui_middle_mouse_click_toggles_autoscroll_and_hold_drag_exits_on_releas
     let tabs_before = shell.focused_tree().map_or(0, |t| t.nodes.len());
     let cat_card_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_catalog_card_id(cat_tab, 999_500),
+        scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 999_500),
     )
     .expect("catalog card 0");
     let margin_pt = egui::pos2(cat_card_rect.min.x - 8.0, cat_card_rect.center().y);
@@ -7295,7 +7295,7 @@ fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_
     // Expand all 18 nested replies under #930000 with `c`
     press_key(&mut shell, egui::Key::C, false);
     let op_outer_rect =
-        scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 930_000))
+        scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 930_000))
             .expect("OP outer card mounted");
     assert!(
         op_outer_rect.height() > 1600.0,
@@ -7324,7 +7324,7 @@ fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_
         assert_eq!(sess.focused_nested_path(), None);
         let op_rect_after_k = scry_egui::card_rect_by_id(
             &ctx,
-            rschan::egui_view::egui_post_card_id(tab_id, 930_000),
+            scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 930_000),
         )
         .expect("OP mounted after K");
         assert!(
@@ -7362,7 +7362,7 @@ fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_
         assert_eq!(sess.focused_nested_path(), None);
         let op_rect_after_wrap = scry_egui::card_rect_by_id(
             &ctx,
-            rschan::egui_view::egui_post_card_id(tab_id, 930_000),
+            scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 930_000),
         )
         .expect("OP mounted after J wrap");
         assert!(
@@ -7386,7 +7386,7 @@ fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::NestedPostFocused(vec![
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::NestedPostFocused(vec![
             930_000, 930_001,
         ])),
     );
@@ -7415,7 +7415,7 @@ fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_
         assert_eq!(sess.focused_nested_path(), None);
         let op_rect_after_prev = scry_egui::card_rect_by_id(
             &ctx,
-            rschan::egui_view::egui_post_card_id(tab_id, 930_000),
+            scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 930_000),
         )
         .expect("OP mounted after k");
         assert!(
@@ -7430,7 +7430,7 @@ fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_
 #[test]
 fn test_egui_one_to_one_expanded_image_2d_middle_click_autoscroll() {
     use scry_core::MediaExpansionMode;
-    use rschan::egui_view::ChanEguiView;
+    use scry_plugin_chan::egui_view::ChanEguiView;
     use std::io::Cursor;
 
     let (_sandbox, mut shell, ctx) =
@@ -7549,7 +7549,7 @@ fn test_egui_one_to_one_expanded_image_2d_middle_click_autoscroll() {
     );
 
     let op_card =
-        scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 950_000))
+        scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_post_card_id(tab_id, 950_000))
             .expect("OP card rect");
     let img_origin = egui::pos2(op_card.min.x + 220.0, op_card.min.y + 220.0);
 
@@ -7652,7 +7652,7 @@ fn test_egui_one_to_one_expanded_image_2d_middle_click_autoscroll() {
 #[test]
 fn test_egui_post_110426552_media_expand_ui_scale_and_collapse_dimensions() {
     use scry_core::{MediaKey, ShellCommand};
-    use rschan::egui_view::ChanEguiView;
+    use scry_plugin_chan::egui_view::ChanEguiView;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_post_110426552_expand_scale_collapse");
@@ -7736,7 +7736,7 @@ fn test_egui_post_110426552_media_expand_ui_scale_and_collapse_dimensions() {
     // Expand while missing on disk, then deliver OriginalMediaDownloaded
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::ToggleExpandMedia(vec![
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::ToggleExpandMedia(vec![
             110_426_552,
         ])),
     );
@@ -7806,7 +7806,7 @@ fn test_egui_post_110426552_media_expand_ui_scale_and_collapse_dimensions() {
     // Collapse back to thumbnail -> must restore 200x133
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::ToggleExpandMedia(vec![
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::ToggleExpandMedia(vec![
             110_426_552,
         ])),
     );
@@ -7828,9 +7828,9 @@ fn test_egui_post_110426552_media_expand_ui_scale_and_collapse_dimensions() {
 
 #[test]
 fn test_egui_gallery_tight_vs_fixed_layout_and_pill_size_spacing_invariance() {
-    use rschan::egui_view::egui_gallery_card_id;
-    use rschan::model::session::ThreadViewMode;
-    use rschan::model::settings::{GalleryLayoutMode, SettingsMessage};
+    use scry_plugin_chan::egui_view::egui_gallery_card_id;
+    use scry_plugin_chan::model::session::ThreadViewMode;
+    use scry_plugin_chan::model::settings::{GalleryLayoutMode, SettingsMessage};
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_gallery_tight_fixed_pills");
@@ -7898,7 +7898,7 @@ fn test_egui_gallery_tight_vs_fixed_layout_and_pill_size_spacing_invariance() {
     send_egui_thread_loaded(&mut shell, tab_id, Ok(thread));
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::ViewModeChanged(
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::ViewModeChanged(
             ThreadViewMode::Gallery,
         )),
     );
@@ -7974,8 +7974,8 @@ fn test_egui_gallery_tight_vs_fixed_layout_and_pill_size_spacing_invariance() {
 
 #[test]
 fn test_egui_catalog_tight_vs_fixed_layout_and_title_ratio_invariance() {
-    use rschan::model::api::catalog::{CatalogPage, CatalogThread};
-    use rschan::model::settings::{GalleryLayoutMode, SettingsMessage};
+    use scry_plugin_chan::model::api::catalog::{CatalogPage, CatalogThread};
+    use scry_plugin_chan::model::settings::{GalleryLayoutMode, SettingsMessage};
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_catalog_tight_fixed_title_ratio");
@@ -8125,7 +8125,7 @@ fn test_egui_catalog_tight_vs_fixed_layout_and_title_ratio_invariance() {
     }
 
     let cat_rect = |ctx: &egui::Context, no: u64| {
-        scry_egui::card_rect_by_id(ctx, rschan::egui_view::egui_catalog_card_id(cat_tab, no))
+        scry_egui::card_rect_by_id(ctx, scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, no))
             .unwrap_or_else(|| panic!("expected catalog card rect for #{no}"))
     };
 
@@ -8352,7 +8352,7 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
 #[test]
 fn test_egui_container_child_refresh_never_flashes_blank_or_loses_selected_post_and_scroll() {
     use scry_egui::ShellCommand;
-    use rschan::egui_view::ChanEguiView;
+    use scry_plugin_chan::egui_view::ChanEguiView;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_container_child_refresh_stability");
@@ -8510,7 +8510,7 @@ fn test_egui_container_child_refresh_never_flashes_blank_or_loses_selected_post_
     );
     let card_rect_before = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(container_id, selected_post_no),
+        scry_plugin_chan::egui_view::egui_post_card_id(container_id, selected_post_no),
     )
     .expect("selected post card rect before child refresh");
 
@@ -8546,7 +8546,7 @@ fn test_egui_container_child_refresh_never_flashes_blank_or_loses_selected_post_
     );
     let card_rect_a = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(container_id, selected_post_no),
+        scry_plugin_chan::egui_view::egui_post_card_id(container_id, selected_post_no),
     )
     .expect("selected post card rect after Subtest A");
     assert!(
@@ -8664,7 +8664,7 @@ fn test_egui_container_child_refresh_never_flashes_blank_or_loses_selected_post_
     assert_eq!(focused_idx_c, focused_idx_before + 1);
     let card_rect_c = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(container_id, selected_post_no),
+        scry_plugin_chan::egui_view::egui_post_card_id(container_id, selected_post_no),
     )
     .expect("selected post card rect after Subtest C");
     assert!(
@@ -8699,7 +8699,7 @@ fn test_egui_container_child_refresh_never_flashes_blank_or_loses_selected_post_
 #[test]
 fn test_active_only_bottom_autoscroll_and_egui_mouse_post_and_text_selection_parity() {
     use scry_egui::ShellCommand;
-    use rschan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::AppCommand;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_active_autoscroll_and_mouse_selection");
@@ -8946,31 +8946,31 @@ fn test_active_only_bottom_autoscroll_and_egui_mouse_post_and_text_selection_par
 
     let card0 = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_a, 910_000),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_a, 910_000),
     )
     .expect("card 0");
     let card1 = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_a, 910_001),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_a, 910_001),
     )
     .expect("card 1");
     let card2 = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_post_card_id(tab_a, 910_002),
+        scry_plugin_chan::egui_view::egui_post_card_id(tab_a, 910_002),
     )
     .expect("card 2");
     let com1_rect = ctx
         .data(|d| {
-            d.get_temp::<rschan::egui_view::rich_comment::RenderedCommentInspection>(
-                rschan::egui_view::egui_post_comment_id(tab_a, &[910_001]),
+            d.get_temp::<scry_plugin_chan::egui_view::rich_comment::RenderedCommentInspection>(
+                scry_plugin_chan::egui_view::egui_post_comment_id(tab_a, &[910_001]),
             )
         })
         .expect("com 1")
         .rect;
     let com2_rect = ctx
         .data(|d| {
-            d.get_temp::<rschan::egui_view::rich_comment::RenderedCommentInspection>(
-                rschan::egui_view::egui_post_comment_id(tab_a, &[910_002]),
+            d.get_temp::<scry_plugin_chan::egui_view::rich_comment::RenderedCommentInspection>(
+                scry_plugin_chan::egui_view::egui_post_comment_id(tab_a, &[910_002]),
             )
         })
         .expect("com 2")
@@ -9106,8 +9106,8 @@ fn test_active_only_bottom_autoscroll_and_egui_mouse_post_and_text_selection_par
 
 #[test]
 fn test_egui_catalog_1500_threads_row_virtualizes_o_visible_rows_and_jumps_cleanly() {
-    use rschan::model::api::catalog::{CatalogPage, CatalogThread};
-    use rschan::model::settings::{GalleryLayoutMode, SettingsMessage};
+    use scry_plugin_chan::model::api::catalog::{CatalogPage, CatalogThread};
+    use scry_plugin_chan::model::settings::{GalleryLayoutMode, SettingsMessage};
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_catalog_1500_row_virtualized");
@@ -9160,7 +9160,7 @@ fn test_egui_catalog_1500_threads_row_virtualizes_o_visible_rows_and_jumps_clean
         |shell: &mut scry_egui::BrowserShell, ctx: &egui::Context| -> usize {
             ctx.data_mut(|d| {
                 for i in 0..1_500_u64 {
-                    d.remove::<egui::Rect>(rschan::egui_view::egui_catalog_card_id(
+                    d.remove::<egui::Rect>(scry_plugin_chan::egui_view::egui_catalog_card_id(
                         cat_tab,
                         800_000 + i,
                     ));
@@ -9171,7 +9171,7 @@ fn test_egui_catalog_1500_threads_row_virtualizes_o_visible_rows_and_jumps_clean
                 .filter(|&i| {
                     scry_egui::card_rect_by_id(
                         ctx,
-                        rschan::egui_view::egui_catalog_card_id(cat_tab, 800_000 + i),
+                        scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 800_000 + i),
                     )
                     .is_some()
                 })
@@ -9187,14 +9187,14 @@ fn test_egui_catalog_1500_threads_row_virtualizes_o_visible_rows_and_jumps_clean
     assert!(
         scry_egui::card_rect_by_id(
             &ctx,
-            rschan::egui_view::egui_catalog_card_id(cat_tab, 800_000)
+            scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 800_000)
         )
         .is_some()
     );
     assert!(
         scry_egui::card_rect_by_id(
             &ctx,
-            rschan::egui_view::egui_catalog_card_id(cat_tab, 801_499)
+            scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 801_499)
         )
         .is_none()
     );
@@ -9222,14 +9222,14 @@ fn test_egui_catalog_1500_threads_row_virtualizes_o_visible_rows_and_jumps_clean
     assert!(
         scry_egui::card_rect_by_id(
             &ctx,
-            rschan::egui_view::egui_catalog_card_id(cat_tab, 800_000)
+            scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 800_000)
         )
         .is_none(),
         "Row 0 must not be mounted when scrolled to bottom of 1,500-thread catalog"
     );
     let last_rect = scry_egui::card_rect_by_id(
         &ctx,
-        rschan::egui_view::egui_catalog_card_id(cat_tab, 801_499),
+        scry_plugin_chan::egui_view::egui_catalog_card_id(cat_tab, 801_499),
     )
     .expect("Tail thread #801499 must be mounted after pressing G");
     assert!(
@@ -9275,8 +9275,8 @@ fn test_egui_catalog_1500_threads_row_virtualizes_o_visible_rows_and_jumps_clean
     send_egui_thread_loaded(&mut shell, gal_tab, Ok(Thread::new(gal_posts)));
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::ViewModeChanged(
-            rschan::model::session::ThreadViewMode::Gallery,
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::ViewModeChanged(
+            scry_plugin_chan::model::session::ThreadViewMode::Gallery,
         )),
     );
     for _ in 0..2 {
@@ -9284,7 +9284,7 @@ fn test_egui_catalog_1500_threads_row_virtualizes_o_visible_rows_and_jumps_clean
     }
     ctx.data_mut(|d| {
         for i in 0..1_500_u64 {
-            d.remove::<egui::Rect>(rschan::egui_view::egui_gallery_card_id(
+            d.remove::<egui::Rect>(scry_plugin_chan::egui_view::egui_gallery_card_id(
                 gal_tab,
                 850_000 + i,
             ));
@@ -9295,7 +9295,7 @@ fn test_egui_catalog_1500_threads_row_virtualizes_o_visible_rows_and_jumps_clean
         .filter(|&i| {
             scry_egui::card_rect_by_id(
                 &ctx,
-                rschan::egui_view::egui_gallery_card_id(gal_tab, 850_000 + i),
+                scry_plugin_chan::egui_view::egui_gallery_card_id(gal_tab, 850_000 + i),
             )
             .is_some()
         })
@@ -9310,15 +9310,15 @@ fn test_egui_catalog_1500_threads_row_virtualizes_o_visible_rows_and_jumps_clean
 fn test_egui_multi_attachment_cards_keybinds_gallery_archive_filters_and_8chan_markup() {
     use scry_core::MediaExpansionMode;
     use scry_egui::theme::DARK_PALETTE;
-    use rschan::core::ArchiveMessage;
-    use rschan::egui_view::rich_comment::{
+    use scry_plugin_chan::core::ArchiveMessage;
+    use scry_plugin_chan::egui_view::rich_comment::{
         build_comment_layout_job, egui_code_text_color, egui_pinktext_color,
     };
-    use rschan::model::api::endpoint::SiteId;
-    use rschan::model::api::post::{PostAttachment, QuoteTarget, clean_html_comment};
-    use rschan::model::archive_store::ArchiveStore;
-    use rschan::model::command::AppCommand;
-    use rschan::model::session::{TabSession, ThreadViewMode};
+    use scry_plugin_chan::model::api::endpoint::SiteId;
+    use scry_plugin_chan::model::api::post::{PostAttachment, QuoteTarget, clean_html_comment};
+    use scry_plugin_chan::model::archive_store::ArchiveStore;
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::session::{TabSession, ThreadViewMode};
 
     // 1. Verify `build_comment_layout_job` styles all 8chan.moe rich comment constructs with exact spans
     let raw_8chan_html = concat!(
@@ -9393,7 +9393,7 @@ fn test_egui_multi_attachment_cards_keybinds_gallery_archive_filters_and_8chan_m
     let sha_1: String = std::iter::repeat_n('2', 64).collect();
     let sha_2: String = std::iter::repeat_n('3', 64).collect();
     let mk_att = |idx: usize, sha: &str, name: &str, w: u32, h: u32| {
-        PostAttachment::from_lynxchan_sha256(rschan::model::api::LynxChanAttachmentSpec {
+        PostAttachment::from_lynxchan_sha256(scry_plugin_chan::model::api::LynxChanAttachmentSpec {
             site_id: &site_id,
             board: "tech",
             thread_no: 500_100,
@@ -9492,7 +9492,7 @@ fn test_egui_multi_attachment_cards_keybinds_gallery_archive_filters_and_8chan_m
     // Switch to Gallery mode -> verify 3 distinct tiles (`#500100 [1/3]`, `[2/3]`, `[3/3]`)
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::ViewModeChanged(
+        Message::PostStream(scry_plugin_chan::core::PostStreamMessage::ViewModeChanged(
             ThreadViewMode::Gallery,
         )),
     );
@@ -9504,7 +9504,7 @@ fn test_egui_multi_attachment_cards_keybinds_gallery_archive_filters_and_8chan_m
     for att_idx in 0..3 {
         let tk = TabSession::gallery_tile_item_key(500_100, att_idx);
         assert!(
-            scry_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_gallery_card_id(tab_id, tk))
+            scry_egui::card_rect_by_id(&ctx, scry_plugin_chan::egui_view::egui_gallery_card_id(tab_id, tk))
                 .is_some(),
             "ChanEguiView Gallery must mount tile {att_idx} for multi-attachment post #500100"
         );

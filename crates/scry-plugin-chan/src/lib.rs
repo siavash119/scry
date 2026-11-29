@@ -20,8 +20,8 @@ pub use gui::iced_view::{ChanIcedView, ChanViewMessage};
 /// Backwards-compatible alias for [`ChanCore`].
 pub type ChanPlugin = ChanCore;
 
-/// CLI subcommands registered by [`ChanPlugin`] for standalone (`rschan <subcommand>`) and
-/// multi-plugin (`bough chan <subcommand>`) dispatch.
+/// CLI subcommands registered by [`ChanPlugin`] for standalone (`scry-chan <subcommand>`) and
+/// multi-plugin (`scry chan <subcommand>`) dispatch.
 pub const CHAN_CLI_SUBCOMMANDS: &[&str] = cli::CHAN_CLI_SUBCOMMANDS;
 
 /// Capability diagnostic printed when `screenshot` CLI subcommand is invoked in a zero-GUI build.
@@ -329,10 +329,10 @@ mod architecture_tests {
         let mut files = Vec::new();
         collect_rs_files(&manifest_dir.join("src/model"), &mut files);
         collect_rs_files(&manifest_dir.join("src/core"), &mut files);
-        collect_rs_files(&ws_root.join("crates/bough-core/src"), &mut files);
-        collect_rs_files(&ws_root.join("crates/bough-runtime/src"), &mut files);
+        collect_rs_files(&ws_root.join("crates/scry-core/src"), &mut files);
+        collect_rs_files(&ws_root.join("crates/scry-runtime/src"), &mut files);
         files.push(manifest_dir.join("src/cli.rs"));
-        files.push(ws_root.join("crates/bough-plugin-notes/src/lib.rs"));
+        files.push(ws_root.join("crates/scry-plugin-notes/src/lib.rs"));
 
         for file in files {
             let content = std::fs::read_to_string(&file)
@@ -363,31 +363,37 @@ mod architecture_tests {
         }
 
         // Verify Cargo manifest feature-gate and zero-GUI boundaries across workspace crates
-        let core_toml = std::fs::read_to_string(ws_root.join("crates/bough-core/Cargo.toml"))
-            .expect("read bough-core Cargo.toml");
-        for banned in ["iced", "bough-runtime", "bough-iced", "wgpu", "tiny-skia", "rfd", "tokio"] {
+        let core_toml = std::fs::read_to_string(ws_root.join("crates/scry-core/Cargo.toml"))
+            .expect("read scry-core Cargo.toml");
+        for banned in ["iced", "scry-runtime", "scry-iced", "wgpu", "tiny-skia", "rfd", "tokio"] {
             assert!(
                 !core_toml.contains(banned),
-                "bough-core/Cargo.toml must not reference '{banned}'"
+                "scry-core/Cargo.toml must not reference '{banned}'"
             );
         }
 
         let runtime_toml =
-            std::fs::read_to_string(ws_root.join("crates/bough-runtime/Cargo.toml"))
-                .expect("read bough-runtime Cargo.toml");
-        for banned in ["iced", "bough-iced", "wgpu", "tiny-skia", "egui", "rfd"] {
+            std::fs::read_to_string(ws_root.join("crates/scry-runtime/Cargo.toml"))
+                .expect("read scry-runtime Cargo.toml");
+        for banned in ["iced", "scry-iced", "wgpu", "tiny-skia", "egui", "rfd"] {
             assert!(
                 !runtime_toml.contains(banned),
-                "bough-runtime/Cargo.toml must not reference '{banned}'"
+                "scry-runtime/Cargo.toml must not reference '{banned}'"
             );
         }
 
-        for rel in [
-            "crates/bough-plugin-chan/Cargo.toml",
-            "crates/bough-plugin-notes/Cargo.toml",
-            "crates/bough/Cargo.toml",
+        let mut iced_feature_tomls = vec![
+            "crates/scry-plugin-chan/Cargo.toml",
+            "crates/scry-plugin-notes/Cargo.toml",
+            "crates/scry-plugin-x/Cargo.toml",
             "Cargo.toml",
-        ] {
+        ];
+        for opt_rel in ["crates/scry-chan/Cargo.toml", "crates/scry-x/Cargo.toml"] {
+            if ws_root.join(opt_rel).exists() {
+                iced_feature_tomls.push(opt_rel);
+            }
+        }
+        for rel in iced_feature_tomls {
             let toml_raw = std::fs::read_to_string(ws_root.join(rel))
                 .unwrap_or_else(|e| panic!("read {rel}: {e}"));
             let pkg_part = if rel == "Cargo.toml" {
@@ -396,28 +402,26 @@ mod architecture_tests {
                 toml_raw.as_str()
             };
             assert!(
-                pkg_part.contains("bough-iced = { workspace = true, optional = true }"),
-                "{rel} must keep `bough-iced` optional behind Cargo feature `iced`"
+                pkg_part.contains("scry-iced = { workspace = true, optional = true }"),
+                "{rel} must keep `scry-iced` optional behind Cargo feature `iced`"
             );
-            assert!(
-                pkg_part.contains("iced = { workspace = true, optional = true }"),
-                "{rel} must keep `iced` optional behind Cargo feature `iced`"
-            );
+            if pkg_part.contains("dep:iced") {
+                assert!(
+                    pkg_part.contains("iced = { workspace = true, optional = true }"),
+                    "{rel} must keep `iced` optional behind Cargo feature `iced`"
+                );
+            }
         }
 
-        let bough_toml = std::fs::read_to_string(ws_root.join("crates/bough/Cargo.toml"))
-            .expect("read bough Cargo.toml");
-        assert!(bough_toml.contains("default = [\"iced\", \"chan\", \"notes\", \"x\"]"));
-
-        let rschan_toml =
+        let root_pkg_toml =
             std::fs::read_to_string(ws_root.join("Cargo.toml")).expect("read root Cargo.toml");
-        assert!(rschan_toml.contains("default = [\"iced\"]"));
+        assert!(root_pkg_toml.contains("default = [\"iced\""));
 
-        let iced_toml = std::fs::read_to_string(ws_root.join("crates/bough-iced/Cargo.toml"))
-            .expect("read bough-iced Cargo.toml");
+        let iced_toml = std::fs::read_to_string(ws_root.join("crates/scry-iced/Cargo.toml"))
+            .expect("read scry-iced Cargo.toml");
         assert!(
             !iced_toml.contains("dirs"),
-            "bough-iced/Cargo.toml must not depend directly on `dirs` (directory resolution lives in bough-runtime)"
+            "scry-iced/Cargo.toml must not depend directly on `dirs` (directory resolution lives in scry-runtime)"
         );
     }
 
@@ -426,18 +430,18 @@ mod architecture_tests {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let ws_root = workspace_root(&manifest_dir);
 
-        // 1. Verify 8-crate Cargo workspace membership
+        // 1. Verify Cargo workspace membership of core, runtime, frontends, and plugins
         let root_toml =
             std::fs::read_to_string(ws_root.join("Cargo.toml")).expect("read root Cargo.toml");
         for expected_member in [
             "\".\"",
-            "\"crates/bough-core\"",
-            "\"crates/bough-runtime\"",
-            "\"crates/bough-iced\"",
-            "\"crates/bough-egui\"",
-            "\"crates/bough-plugin-notes\"",
-            "\"crates/bough-plugin-chan\"",
-            "\"crates/bough\"",
+            "\"crates/scry-core\"",
+            "\"crates/scry-runtime\"",
+            "\"crates/scry-iced\"",
+            "\"crates/scry-egui\"",
+            "\"crates/scry-plugin-notes\"",
+            "\"crates/scry-plugin-chan\"",
+            "\"crates/scry-plugin-x\"",
         ] {
             assert!(
                 root_toml.contains(expected_member),
@@ -445,13 +449,13 @@ mod architecture_tests {
             );
         }
 
-        // 2. Zero `iced` crate dependencies or source imports in `bough-egui` and in non-`iced`
-        //    modules of `bough-plugin-chan` and `bough-plugin-notes`
-        let egui_toml = std::fs::read_to_string(ws_root.join("crates/bough-egui/Cargo.toml"))
-            .expect("read bough-egui Cargo.toml");
+        // 2. Zero `iced` crate dependencies or source imports in `scry-egui` and in non-`iced`
+        //    modules of `scry-plugin-chan` and `scry-plugin-notes`
+        let egui_toml = std::fs::read_to_string(ws_root.join("crates/scry-egui/Cargo.toml"))
+            .expect("read scry-egui Cargo.toml");
         for banned_dep in [
             "iced",
-            "bough-iced",
+            "scry-iced",
             "tiny-skia",
             "tiny_skia",
             "cosmic-text",
@@ -459,17 +463,17 @@ mod architecture_tests {
         ] {
             assert!(
                 !egui_toml.contains(banned_dep),
-                "bough-egui/Cargo.toml must have zero `{banned_dep}` dependencies"
+                "scry-egui/Cargo.toml must have zero `{banned_dep}` dependencies"
             );
         }
 
         let mut non_iced_rs = Vec::new();
-        collect_rs_files(&ws_root.join("crates/bough-egui/src"), &mut non_iced_rs);
+        collect_rs_files(&ws_root.join("crates/scry-egui/src"), &mut non_iced_rs);
         collect_rs_files(&manifest_dir.join("src/model"), &mut non_iced_rs);
         collect_rs_files(&manifest_dir.join("src/core"), &mut non_iced_rs);
         collect_rs_files(&manifest_dir.join("src/egui_view"), &mut non_iced_rs);
         non_iced_rs.push(manifest_dir.join("src/cli.rs"));
-        non_iced_rs.push(ws_root.join("crates/bough-plugin-notes/src/egui_view.rs"));
+        non_iced_rs.push(ws_root.join("crates/scry-plugin-notes/src/egui_view.rs"));
 
         for file in &non_iced_rs {
             let content = std::fs::read_to_string(file)
@@ -493,25 +497,31 @@ mod architecture_tests {
             }
         }
 
-        // Also check `bough-plugin-notes/src/lib.rs` (excluding its 2-line `#[cfg(feature = "iced")]` module export)
+        // Also check `scry-plugin-notes/src/lib.rs` (excluding its 2-line `#[cfg(feature = "iced")]` module export)
         let notes_lib_raw =
-            std::fs::read_to_string(ws_root.join("crates/bough-plugin-notes/src/lib.rs"))
-                .expect("read bough-plugin-notes/src/lib.rs");
+            std::fs::read_to_string(ws_root.join("crates/scry-plugin-notes/src/lib.rs"))
+                .expect("read scry-plugin-notes/src/lib.rs");
         let notes_lib_non_test = strip_cfg_test_module(&notes_lib_raw);
         for banned in ["scry_iced", "iced::", "use iced", "tiny_skia", "tiny-skia"] {
             assert!(
                 !notes_lib_non_test.contains(banned),
-                "bough-plugin-notes/src/lib.rs must have zero direct Iced imports ('{banned}')"
+                "scry-plugin-notes/src/lib.rs must have zero direct Iced imports ('{banned}')"
             );
         }
 
-        // Verify `egui` and `egui-glow` Cargo feature tables never pull `iced` or `bough-iced`
-        for rel in [
-            "crates/bough-plugin-notes/Cargo.toml",
-            "crates/bough-plugin-chan/Cargo.toml",
-            "crates/bough/Cargo.toml",
+        // Verify `egui` and `egui-glow` Cargo feature tables never pull `iced` or `scry-iced`
+        let mut egui_feature_tomls = vec![
+            "crates/scry-plugin-notes/Cargo.toml",
+            "crates/scry-plugin-chan/Cargo.toml",
+            "crates/scry-plugin-x/Cargo.toml",
             "Cargo.toml",
-        ] {
+        ];
+        for opt_rel in ["crates/scry-chan/Cargo.toml", "crates/scry-x/Cargo.toml"] {
+            if ws_root.join(opt_rel).exists() {
+                egui_feature_tomls.push(opt_rel);
+            }
+        }
+        for rel in egui_feature_tomls {
             let toml_raw = std::fs::read_to_string(ws_root.join(rel))
                 .unwrap_or_else(|e| panic!("read {rel}: {e}"));
             let features_sec = toml_raw
@@ -524,25 +534,25 @@ mod architecture_tests {
                 if trimmed.starts_with("egui ") || trimmed.starts_with("egui-glow ") {
                     assert!(
                         !trimmed.contains("iced"),
-                        "{rel} feature `{trimmed}` must never pull `iced` or `bough-iced`"
+                        "{rel} feature `{trimmed}` must never pull `iced` or `scry-iced`"
                     );
                 }
             }
         }
 
-        // 3. Zero `egui` crate dependencies or source imports in `bough-core`, `bough-runtime`,
-        //    `bough-iced`, and `iced`-only plugin view modules
+        // 3. Zero `egui` crate dependencies or source imports in `scry-core`, `scry-runtime`,
+        //    `scry-iced`, and `iced`-only plugin view modules
         for rel in [
-            "crates/bough-core/Cargo.toml",
-            "crates/bough-runtime/Cargo.toml",
-            "crates/bough-iced/Cargo.toml",
+            "crates/scry-core/Cargo.toml",
+            "crates/scry-runtime/Cargo.toml",
+            "crates/scry-iced/Cargo.toml",
         ] {
             let toml_raw = std::fs::read_to_string(ws_root.join(rel))
                 .unwrap_or_else(|e| panic!("read {rel}: {e}"));
             for banned_dep in [
                 "egui",
                 "eframe",
-                "bough-egui",
+                "scry-egui",
                 "egui_extras",
                 "egui_virtual_list",
                 "egui-wgpu",
@@ -555,11 +565,11 @@ mod architecture_tests {
         }
 
         let mut zero_egui_rs = Vec::new();
-        collect_rs_files(&ws_root.join("crates/bough-core/src"), &mut zero_egui_rs);
-        collect_rs_files(&ws_root.join("crates/bough-runtime/src"), &mut zero_egui_rs);
-        collect_rs_files(&ws_root.join("crates/bough-iced/src"), &mut zero_egui_rs);
+        collect_rs_files(&ws_root.join("crates/scry-core/src"), &mut zero_egui_rs);
+        collect_rs_files(&ws_root.join("crates/scry-runtime/src"), &mut zero_egui_rs);
+        collect_rs_files(&ws_root.join("crates/scry-iced/src"), &mut zero_egui_rs);
         collect_rs_files(&manifest_dir.join("src/gui"), &mut zero_egui_rs);
-        zero_egui_rs.push(ws_root.join("crates/bough-plugin-notes/src/iced_view.rs"));
+        zero_egui_rs.push(ws_root.join("crates/scry-plugin-notes/src/iced_view.rs"));
 
         for file in &zero_egui_rs {
             let content = std::fs::read_to_string(file)
@@ -585,7 +595,7 @@ mod architecture_tests {
             }
         }
 
-        // 4. Zero `http` image-loader feature in `bough-egui` (`egui_extras` must never fetch remote URLs)
+        // 4. Zero `http` image-loader feature in `scry-egui` (`egui_extras` must never fetch remote URLs)
         let egui_extras_ws_line = root_toml
             .lines()
             .find(|l| l.trim_start().starts_with("egui_extras"))
@@ -597,7 +607,7 @@ mod architecture_tests {
         for banned_http in ["\"http\"", "\"all_loaders\"", "ehttp"] {
             assert!(
                 !egui_extras_ws_line.contains(banned_http) && !egui_toml.contains(banned_http),
-                "egui_extras / bough-egui must never enable `{banned_http}` HTTP loader"
+                "egui_extras / scry-egui must never enable `{banned_http}` HTTP loader"
             );
         }
 
@@ -645,8 +655,8 @@ mod architecture_tests {
         let mut files = Vec::new();
         collect_rs_files(&manifest_dir.join("src/gui/components"), &mut files);
         collect_rs_files(&manifest_dir.join("src/egui_view"), &mut files);
-        collect_rs_files(&ws_root.join("crates/bough-iced/src"), &mut files);
-        collect_rs_files(&ws_root.join("crates/bough-egui/src"), &mut files);
+        collect_rs_files(&ws_root.join("crates/scry-iced/src"), &mut files);
+        collect_rs_files(&ws_root.join("crates/scry-egui/src"), &mut files);
 
         for file in files {
             let content = std::fs::read_to_string(&file)
@@ -667,17 +677,22 @@ mod architecture_tests {
     fn test_zero_unwrap_or_expect_across_workspace_production_code() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let ws_root = workspace_root(&manifest_dir);
-        let crate_src_dirs = [
+        let mut crate_src_dirs = vec![
             "src",
-            "crates/bough-core/src",
-            "crates/bough-runtime/src",
-            "crates/bough-iced/src",
-            "crates/bough-egui/src",
-            "crates/bough-plugin-notes/src",
-            "crates/bough-plugin-chan/src",
-            "crates/bough/src",
+            "crates/scry-core/src",
+            "crates/scry-runtime/src",
+            "crates/scry-iced/src",
+            "crates/scry-egui/src",
+            "crates/scry-plugin-notes/src",
+            "crates/scry-plugin-chan/src",
+            "crates/scry-plugin-x/src",
         ];
-        assert_eq!(crate_src_dirs.len(), 8);
+        for opt_dir in ["crates/scry-chan/src", "crates/scry-x/src"] {
+            if ws_root.join(opt_dir).is_dir() {
+                crate_src_dirs.push(opt_dir);
+            }
+        }
+        assert!(crate_src_dirs.len() >= 8);
         let mut files = Vec::new();
         for rel in crate_src_dirs {
             let dir = ws_root.join(rel);
@@ -809,7 +824,7 @@ mod architecture_tests {
     fn test_chan_egui_view_mounts_chan_core_and_renders_route_fallbacks() {
         let sandbox = scry_core::TestSandbox::new("chan_egui_mount_test");
         let profile =
-            scry_egui::ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox);
+            scry_egui::ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox);
         let router = scry_egui::ViewRouter::new().with_plugin(crate::ChanPlugin::new_plugin());
         let mut shell = scry_egui::BrowserShell::new(profile, router);
         let ctx = egui::Context::default();

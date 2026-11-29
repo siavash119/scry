@@ -3,24 +3,24 @@
 mod common;
 use common::{create_test_app, TestApp};
 
-use rschan::gui::app::Message;
-use rschan::gui::components::board_view::BoardMessage;
-use rschan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
+use scry_plugin_chan::gui::app::Message;
+use scry_plugin_chan::gui::components::board_view::BoardMessage;
+use scry_plugin_chan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
 
 fn parse_chan_key_command(
-    input: &rschan::scry_core::KeyPressInput,
+    input: &scry_core::KeyPressInput,
     is_input_focused: bool,
-) -> Option<rschan::model::command::AppCommand> {
-    use rschan::scry_core::{
+) -> Option<scry_plugin_chan::model::command::AppCommand> {
+    use scry_core::{
         CompiledPluginKeybinds, KeySequenceState, SequenceMatchOutcome,
         default_stream_keybind_specs,
     };
-    use rschan::scry_runtime::PluginCore;
-    use rschan::model::command::AppCommand;
+    use scry_runtime::PluginCore;
+    use scry_plugin_chan::model::command::AppCommand;
     use std::collections::HashMap;
 
     let empty = HashMap::new();
-    let chan_specs = rschan::ChanCore::new_plugin().keybind_specs();
+    let chan_specs = scry_plugin_chan::ChanCore::new_plugin().keybind_specs();
     let chan_compiled = CompiledPluginKeybinds::compile(&chan_specs, &empty);
     let mut seq = KeySequenceState::default();
     if let SequenceMatchOutcome::Matched(act) =
@@ -72,11 +72,11 @@ fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
 
     // Initial load succeeds with 3 posts
     let posts = vec![
-        rschan::model::api::post::Post { no: 88888, name: "Anon".to_string(), ..Default::default() },
-        rschan::model::api::post::Post { no: 88889, resto: 88888, name: "Anon".to_string(), ..Default::default() },
-        rschan::model::api::post::Post { no: 88890, resto: 88888, name: "Anon".to_string(), ..Default::default() },
+        scry_plugin_chan::model::api::post::Post { no: 88888, name: "Anon".to_string(), ..Default::default() },
+        scry_plugin_chan::model::api::post::Post { no: 88889, resto: 88888, name: "Anon".to_string(), ..Default::default() },
+        scry_plugin_chan::model::api::post::Post { no: 88890, resto: 88888, name: "Anon".to_string(), ..Default::default() },
     ];
-    let _ = app.send_thread_loaded(t1, Ok(rschan::model::api::Thread::new(posts)));
+    let _ = app.send_thread_loaded(t1, Ok(scry_plugin_chan::model::api::Thread::new(posts)));
 
     assert!(!app.tab(t1).is_dead());
     assert_ne!(
@@ -126,14 +126,14 @@ fn test_archived_thread_marked_dead_and_stops_auto_update() {
 
     // Thread OP has archived: Some(1)
     let posts = vec![
-        rschan::model::api::post::Post {
+        scry_plugin_chan::model::api::post::Post {
             no: 77777,
             name: "Anon".to_string(),
             archived: Some(1),
             ..Default::default()
         },
     ];
-    let thread = rschan::model::api::Thread::new(posts);
+    let thread = scry_plugin_chan::model::api::Thread::new(posts);
     assert!(thread.is_dead());
     assert!(thread.is_archived());
 
@@ -168,7 +168,7 @@ fn test_jk_scroll_alignment_for_large_posts() {
     let _ = app.select_tab(t1);
 
     // Large post: height 900 > viewport height (700 - 16 = 684)
-    let large_placement = rschan::scry_iced::scroll_ops::WidgetPlacement {
+    let large_placement = scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 50.0,
             y: 250.0,
@@ -188,7 +188,7 @@ fn test_jk_scroll_alignment_for_large_posts() {
     let _task_j = app.send(Message::PostBoundsResolved {
         placement: Some(large_placement),
         is_nav_down: true,
-        scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
+        scroller_id: iced::widget::Id::new(scry_plugin_chan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
     });
 
     // 2. When scrolling up using 'k' (is_nav_down = false):
@@ -196,7 +196,7 @@ fn test_jk_scroll_alignment_for_large_posts() {
     let _task_k = app.send(Message::PostBoundsResolved {
         placement: Some(large_placement),
         is_nav_down: false,
-        scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
+        scroller_id: iced::widget::Id::new(scry_plugin_chan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
     });
 }
 
@@ -211,16 +211,16 @@ fn test_quote_reply_left_click_nests_and_unnests_post() {
     );
     let _ = app.select_tab(t1);
 
-    let thread = rschan::model::api::Thread::new(vec![
-        rschan::model::api::post::Post { no: 100, resto: 0, com: Some("OP post".to_string()), ..Default::default() },
-        rschan::model::api::post::Post { no: 101, resto: 100, com: Some(">>100 this is reply".to_string()), ..Default::default() },
+    let thread = scry_plugin_chan::model::api::Thread::new(vec![
+        scry_plugin_chan::model::api::post::Post { no: 100, resto: 0, com: Some("OP post".to_string()), ..Default::default() },
+        scry_plugin_chan::model::api::post::Post { no: 101, resto: 100, com: Some(">>100 this is reply".to_string()), ..Default::default() },
     ]);
     app.tab_mut(t1).set_thread_data(Some(thread));
 
     // 1. Left-click quote >>100 on post 101: nests post 100
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![101],
-        target: rschan::model::api::post::QuoteTarget::Local(100),
+        target: scry_plugin_chan::model::api::post::QuoteTarget::Local(100),
     }));
     assert!(app.tab(t1).nested_quotes().contains(&(vec![101], 100)), "Left click must nest reply post");
 
@@ -228,9 +228,9 @@ fn test_quote_reply_left_click_nests_and_unnests_post() {
     let _ = app.view();
 
     // 2. Left-click again: un-nests post 100
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![101],
-        target: rschan::model::api::post::QuoteTarget::Local(100),
+        target: scry_plugin_chan::model::api::post::QuoteTarget::Local(100),
     }));
     assert!(!app.tab(t1).nested_quotes().contains(&(vec![101], 100)), "Second left click must un-nest reply post");
 }
@@ -246,17 +246,17 @@ fn test_quote_reply_right_click_selects_and_scrolls_to_post() {
     );
     let _ = app.select_tab(t1);
 
-    let thread = rschan::model::api::Thread::new(vec![
-        rschan::model::api::post::Post { no: 200, resto: 0, ..Default::default() },
-        rschan::model::api::post::Post { no: 201, resto: 200, ..Default::default() },
-        rschan::model::api::post::Post { no: 202, resto: 200, com: Some(">>200 check this".to_string()), ..Default::default() },
+    let thread = scry_plugin_chan::model::api::Thread::new(vec![
+        scry_plugin_chan::model::api::post::Post { no: 200, resto: 0, ..Default::default() },
+        scry_plugin_chan::model::api::post::Post { no: 201, resto: 200, ..Default::default() },
+        scry_plugin_chan::model::api::post::Post { no: 202, resto: 200, com: Some(">>200 check this".to_string()), ..Default::default() },
     ]);
     app.tab_mut(t1).set_thread_data(Some(thread));
     app.tab_mut(t1).focus_item(2);
 
     // Right-click quote >>200: selects and scrolls to post 200 (focused_idx = 0)
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteRightClicked {
-        target: rschan::model::api::post::QuoteTarget::Local(200),
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::QuoteRightClicked {
+        target: scry_plugin_chan::model::api::post::QuoteTarget::Local(200),
     }));
     assert_eq!(app.tab(t1).focused_idx(), 0, "Right click must select and scroll to quoted post");
 }
@@ -280,15 +280,15 @@ fn test_cross_thread_quote_opens_sibling_tab_and_selects_post() {
     let _ = app.select_tab(current_thread_id);
 
     // 1. Left-click cross reply to >>>/v/999#p9999 expands inline inside the current thread tab
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![301],
-        target: rschan::model::api::post::QuoteTarget::CrossThread {
+        target: scry_plugin_chan::model::api::post::QuoteTarget::CrossThread {
             board_code: "v".to_string(),
             thread_no: 999,
             post_no: Some(9999),
         },
     }));
-    let expected_child_key = rschan::model::api::post::encode_cross_thread_child_key("v", 9999);
+    let expected_child_key = scry_plugin_chan::model::api::post::encode_cross_thread_child_key("v", 9999);
     assert_eq!(
         app.tree().get_active_tab().unwrap().id,
         current_thread_id,
@@ -302,8 +302,8 @@ fn test_cross_thread_quote_opens_sibling_tab_and_selects_post() {
     );
 
     // 2. Right-click cross reply to >>>/v/999#p9999 opens sibling tab and scrolls to post 9999
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteRightClicked {
-        target: rschan::model::api::post::QuoteTarget::CrossThread {
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::QuoteRightClicked {
+        target: scry_plugin_chan::model::api::post::QuoteTarget::CrossThread {
             board_code: "v".to_string(),
             thread_no: 999,
             post_no: Some(9999),
@@ -335,25 +335,25 @@ fn test_recursive_deeper_nested_comments() {
     let _ = app.select_tab(t1);
 
     // Chain of posts: 1 <- 2 <- 3 <- 4
-    let thread = rschan::model::api::Thread::new(vec![
-        rschan::model::api::post::Post { no: 1, resto: 0, com: Some("Root OP".to_string()), ..Default::default() },
-        rschan::model::api::post::Post { no: 2, resto: 1, com: Some(">>1 reply to 1".to_string()), ..Default::default() },
-        rschan::model::api::post::Post { no: 3, resto: 1, com: Some(">>2 reply to 2".to_string()), ..Default::default() },
-        rschan::model::api::post::Post { no: 4, resto: 1, com: Some(">>3 reply to 3".to_string()), ..Default::default() },
+    let thread = scry_plugin_chan::model::api::Thread::new(vec![
+        scry_plugin_chan::model::api::post::Post { no: 1, resto: 0, com: Some("Root OP".to_string()), ..Default::default() },
+        scry_plugin_chan::model::api::post::Post { no: 2, resto: 1, com: Some(">>1 reply to 1".to_string()), ..Default::default() },
+        scry_plugin_chan::model::api::post::Post { no: 3, resto: 1, com: Some(">>2 reply to 2".to_string()), ..Default::default() },
+        scry_plugin_chan::model::api::post::Post { no: 4, resto: 1, com: Some(">>3 reply to 3".to_string()), ..Default::default() },
     ]);
     app.tab_mut(t1).set_thread_data(Some(thread));
 
     // 1. Click >>3 inside Post 4: nests Post 3 inside Post 4 [path: vec![4]]
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![4],
-        target: rschan::model::api::post::QuoteTarget::Local(3),
+        target: scry_plugin_chan::model::api::post::QuoteTarget::Local(3),
     }));
     assert!(app.tab(t1).nested_quotes().contains(&(vec![4], 3)));
 
     // 2. Click >>2 inside the now-nested Post 3: nests Post 2 inside Post 3 under branch [4, 3]!
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![4, 3],
-        target: rschan::model::api::post::QuoteTarget::Local(2),
+        target: scry_plugin_chan::model::api::post::QuoteTarget::Local(2),
     }));
     assert!(app.tab(t1).nested_quotes().contains(&(vec![4, 3], 2)));
 
@@ -364,9 +364,9 @@ fn test_recursive_deeper_nested_comments() {
     );
 
     // 3. Click >>1 inside the deeper-nested Post 2: nests Post 1 inside Post 2 under branch [4, 3, 2]!
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![4, 3, 2],
-        target: rschan::model::api::post::QuoteTarget::Local(1),
+        target: scry_plugin_chan::model::api::post::QuoteTarget::Local(1),
     }));
     assert!(app.tab(t1).nested_quotes().contains(&(vec![4, 3, 2], 1)));
 
@@ -380,9 +380,9 @@ fn test_recursive_deeper_nested_comments() {
     let _ = app.view();
 
     // 5. Un-nest Post 2 by clicking quote again on Post 3 [path: vec![4, 3]]
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![4, 3],
-        target: rschan::model::api::post::QuoteTarget::Local(2),
+        target: scry_plugin_chan::model::api::post::QuoteTarget::Local(2),
     }));
     assert!(!app.tab(t1).nested_quotes().contains(&(vec![4, 3], 2)));
     assert!(!app.tab(t1).nested_quotes().contains(&(vec![4, 3, 2], 1)), "Descendants of un-nested branch must be cleaned up");
@@ -400,10 +400,10 @@ fn test_expand_images_in_nested_replies() {
     );
     let _ = app.select_tab(t1);
 
-    let thread = rschan::model::api::Thread {
+    let thread = scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post { no: 10, resto: 0, com: Some("OP post".to_string()), ..Default::default() },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post { no: 10, resto: 0, com: Some("OP post".to_string()), ..Default::default() },
+            scry_plugin_chan::model::api::post::Post {
                 no: 20,
                 resto: 10,
                 com: Some(">>10 nested reply with image".to_string()),
@@ -420,14 +420,14 @@ fn test_expand_images_in_nested_replies() {
     app.tab_mut(t1).set_thread_data(Some(thread));
 
     // 1. Nest Post 20 under Post 10
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![10],
-        target: rschan::model::api::post::QuoteTarget::Local(20),
+        target: scry_plugin_chan::model::api::post::QuoteTarget::Local(20),
     }));
     assert!(app.tab(t1).nested_quotes().contains(&(vec![10], 20)));
 
     // 2. Expand image inside nested reply (Post 20 under Post 10)
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![10, 20])));
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![10, 20])));
     assert!(app.tab(t1).is_media_path_expanded(&[10, 20]), "Nested reply media must be marked expanded");
 
     // CRUCIAL: Original reply image MUST NOT be expanded!
@@ -437,7 +437,7 @@ fn test_expand_images_in_nested_replies() {
     let _ = app.view();
 
     // 4. Toggle expand again: collapses back to thumbnail
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![10, 20])));
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![10, 20])));
     assert!(!app.tab(t1).is_media_path_expanded(&[10, 20]), "Second toggle collapses nested reply media");
 
     let _ = app.view();
@@ -445,7 +445,7 @@ fn test_expand_images_in_nested_replies() {
 
 #[test]
 fn test_nested_reply_media_expansion_targets_nested_card_not_original() {
-    use rschan::gui::components::thread_view::post_path_card_id;
+    use scry_plugin_chan::gui::components::thread_view::post_path_card_id;
 
     // Verify ID for top-level post vs nested post
     let original_id = post_path_card_id(&[20]);
@@ -470,9 +470,9 @@ fn test_greentext_full_line_rendering() {
     );
     let _ = app.select_tab(t1);
 
-    let thread = rschan::model::api::Thread {
+    let thread = scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 50,
                 resto: 0,
                 com: Some(">be me\n>browsing 4chan desktop client\nregular text here\n>quoting >>50 inside greentext".to_string()),
@@ -498,21 +498,21 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
     );
     let _ = app.select_tab(t1);
 
-    let thread = rschan::model::api::Thread {
+    let thread = scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 10,
                 resto: 0,
                 com: Some("Original post text that must never disappear".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 20,
                 resto: 10,
                 com: Some(">>10 reply one".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 30,
                 resto: 10,
                 com: Some(">>10 reply two".to_string()),
@@ -535,7 +535,7 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
     assert_eq!(content_10.text(), "Original post text that must never disappear");
 
     // Select text on Post 10: selection is active and copyable
-    let _ = app.send(rschan::ChanViewMessage::PostStreamCommentAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::PostStreamCommentAction {
         path: vec![10],
         post_no: 10,
         action: iced::widget::text_editor::Action::SelectAll,
@@ -544,9 +544,9 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
     assert_eq!(content_10_selected.selection(), Some("Original post text that must never disappear".to_string()));
 
     // 3. Click the reply button for >>20 on Post 10 to nest it
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![10],
-        target: rschan::model::api::post::QuoteTarget::Local(20),
+        target: scry_plugin_chan::model::api::post::QuoteTarget::Local(20),
     }));
     assert!(app.tab(t1).nested_quotes().contains(&(vec![10], 20)));
 
@@ -562,18 +562,18 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
 
     // 5. Verify quote target detection at column in text editor
     assert_eq!(
-        rschan::model::api::post::quote_target_at_col(">>10 reply one", 1),
-        Some(rschan::model::api::post::QuoteTarget::Local(10))
+        scry_plugin_chan::model::api::post::quote_target_at_col(">>10 reply one", 1),
+        Some(scry_plugin_chan::model::api::post::QuoteTarget::Local(10))
     );
     assert_eq!(
-        rschan::model::api::post::quote_target_at_col(">>10 reply one", 8),
+        scry_plugin_chan::model::api::post::quote_target_at_col(">>10 reply one", 8),
         None
     );
 
     // 6. Click inline quote >>10 inside Post 20 to un-nest
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![10],
-        target: rschan::model::api::post::QuoteTarget::Local(20),
+        target: scry_plugin_chan::model::api::post::QuoteTarget::Local(20),
     }));
     assert!(!app.tab(t1).nested_quotes().contains(&(vec![10], 20)));
 
@@ -582,7 +582,7 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
 
 #[test]
 fn test_quote_target_at_col_bounds_safety_and_whitespace() {
-    use rschan::model::api::post::{quote_target_at_col, QuoteTarget};
+    use scry_plugin_chan::model::api::post::{quote_target_at_col, QuoteTarget};
 
     // 1. Click far to the right of the actual quote (reproduces col=33 panic condition)
     assert_eq!(quote_target_at_col(">>110111460", 33), None);
@@ -627,15 +627,15 @@ fn test_quote_replies_clickable_in_nested_replies() {
     );
     let _ = app.select_tab(t1);
 
-    let thread = rschan::model::api::Thread {
+    let thread = scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 10,
                 resto: 0,
                 com: Some("Root OP post".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 20,
                 resto: 10,
                 com: Some(">>10 nested reply that quotes OP".to_string()),
@@ -651,16 +651,16 @@ fn test_quote_replies_clickable_in_nested_replies() {
     app.ensure_comment_contents(t1);
 
     // 1. Nest Post 20 under Post 10
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![10],
-        target: rschan::model::api::post::QuoteTarget::Local(20),
+        target: scry_plugin_chan::model::api::post::QuoteTarget::Local(20),
     }));
     assert!(app.tab(t1).nested_quotes().contains(&(vec![10], 20)));
 
     // 2. Click quote reply >>10 inside the nested Post 20!
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![10, 20],
-        target: rschan::model::api::post::QuoteTarget::Local(10),
+        target: scry_plugin_chan::model::api::post::QuoteTarget::Local(10),
     }));
     assert!(
         app.tab(t1).nested_quotes().contains(&(vec![10, 20], 10)),
@@ -682,15 +682,15 @@ fn test_clicking_post_card_selects_it() {
     );
     let _ = app.select_tab(t1);
 
-    let thread = rschan::model::api::Thread {
+    let thread = scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 10,
                 resto: 0,
                 com: Some("Post ten comment".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 20,
                 resto: 10,
                 com: Some("Post twenty comment".to_string()),
@@ -707,11 +707,11 @@ fn test_clicking_post_card_selects_it() {
     app.ensure_comment_contents(t1);
 
     // 1. Clicking on Post 20's card selects it (focused_idx = 1)
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(1)));
+    let _ = app.send(Message::PostStream(scry_plugin_chan::gui::components::PostStreamMessage::PostFocused(1)));
     assert_eq!(app.tab(t1).focused_idx(), 1);
 
     // 2. Clicking inside Post 10's comment area also selects it (focused_idx = 0)
-    let _ = app.send(rschan::ChanViewMessage::PostStreamCommentAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::PostStreamCommentAction {
         path: vec![10],
         post_no: 10,
         action: iced::widget::text_editor::Action::Click(
@@ -736,27 +736,27 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
     );
     let _ = app.select_tab(t1);
 
-    let thread = rschan::model::api::Thread {
+    let thread = scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 10,
                 resto: 0,
                 com: Some("OP post quoting >>5".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 5,
                 resto: 10,
                 com: Some("Prior post 5".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 20,
                 resto: 10,
                 com: Some(">>10 Reply twenty".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 30,
                 resto: 10,
                 com: Some(">>10 Reply thirty".to_string()),
@@ -779,7 +779,7 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
     assert!(app.tab(t1).is_media_path_expanded(&[10]));
 
     // 2. Press 'c' keybind: nests all replies (20, 30) and quotes (5) for selected post 10 (just 1 level)
-    let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
 
     // Verify sorted ascending by post number: 5, then 20, then 30!
     assert_eq!(
@@ -794,7 +794,7 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
     let _ = app.view();
 
     // 4. Press 'c' keybind again: closes all nested posts since some were already nested under post 10
-    let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
     assert!(
         app.tab(t1).nested_quotes().is_empty(),
         "Pressing 'c' again must close all nested posts under selected post"
@@ -819,15 +819,15 @@ fn test_k_on_top_post_scrolls_to_top_and_j_on_bottom_post_scrolls_to_bottom() {
     );
     let _ = app.select_tab(t1);
 
-    let thread = rschan::model::api::Thread {
+    let thread = scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 10,
                 resto: 0,
                 com: Some("Top post".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 20,
                 resto: 10,
                 com: Some("Bottom post".to_string()),
@@ -846,7 +846,7 @@ fn test_k_on_top_post_scrolls_to_top_and_j_on_bottom_post_scrolls_to_bottom() {
     app.ensure_comment_contents(t1);
 
     // 1. Pressing 'k' on top post when scrolled down resets scroll_y to 0.0 and scrolls to top
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrev);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigatePrev);
     assert_eq!(app.tab(t1).focused_idx(), 0);
     assert_eq!(
         app.tab(t1).scroll_y(), 0.0,
@@ -858,7 +858,7 @@ fn test_k_on_top_post_scrolls_to_top_and_j_on_bottom_post_scrolls_to_bottom() {
     app.tab_mut(t1).set_unread_counts(5, 0);
 
     // 3. Pressing 'j' on bottom post scrolls all the way down and clears unread counter
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNext);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNext);
     assert_eq!(app.tab(t1).focused_idx(), 1);
     assert_eq!(
         app.tab(t1).unread_count(), 0,
@@ -868,9 +868,9 @@ fn test_k_on_top_post_scrolls_to_top_and_j_on_bottom_post_scrolls_to_bottom() {
 
 #[test]
 fn test_post_country_flags_rendering_and_emoji_conversion() {
-    use rschan::gui::components::country_code_to_emoji;
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
+    use scry_plugin_chan::gui::components::country_code_to_emoji;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
 
     // 1. Test ISO country code to Unicode flag emoji conversion
     assert_eq!(country_code_to_emoji("US"), "🇺🇸");
@@ -926,9 +926,9 @@ fn test_post_country_flags_rendering_and_emoji_conversion() {
 
 #[test]
 fn test_alternating_odd_even_post_and_nested_background_colors() {
-    use rschan::scry_iced::theme::{BG_CARD, BG_CARD_ALT, BG_INPUT, BG_INPUT_ALT};
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
+    use scry_iced::theme::{BG_CARD, BG_CARD_ALT, BG_INPUT, BG_INPUT_ALT};
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
 
     // 1. Verify theme constants are distinct subtle shades
     assert_ne!(BG_CARD, BG_CARD_ALT, "BG_CARD and BG_CARD_ALT must be distinct shades");
@@ -984,8 +984,8 @@ fn test_alternating_odd_even_post_and_nested_background_colors() {
 
 #[test]
 fn test_post_with_many_replies_wraps_cleanly() {
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
 
     let mut app = create_test_app();
 
@@ -1030,10 +1030,10 @@ fn test_post_with_many_replies_wraps_cleanly() {
 
 #[test]
 fn test_refactored_post_card_builder() {
-    use rschan::gui::components::post_card::PostCard;
-    use rschan::gui::components::rich_comment::render_comment_static;
-    use rschan::scry_iced::theme::DARK_PALETTE;
-    use rschan::model::api::post::Post;
+    use scry_plugin_chan::gui::components::post_card::PostCard;
+    use scry_plugin_chan::gui::components::rich_comment::render_comment_static;
+    use scry_iced::theme::DARK_PALETTE;
+    use scry_plugin_chan::model::api::post::Post;
 
     #[derive(Debug, Clone)]
     #[allow(dead_code)]
@@ -1066,8 +1066,8 @@ fn test_refactored_post_card_builder() {
 
 #[test]
 fn test_refactored_rich_comment_rendering() {
-    use rschan::gui::components::rich_comment::{render_comment_static, render_comment_with_clickable_quotes, QuoteAction};
-    use rschan::scry_iced::theme::DARK_PALETTE;
+    use scry_plugin_chan::gui::components::rich_comment::{render_comment_static, render_comment_with_clickable_quotes, QuoteAction};
+    use scry_iced::theme::DARK_PALETTE;
 
     #[derive(Debug, Clone)]
     #[allow(dead_code)]
@@ -1104,7 +1104,7 @@ fn test_large_thread_virtualization_and_performance() {
 
     let mut posts = Vec::new();
     for i in 0..350 {
-        posts.push(rschan::model::api::post::Post {
+        posts.push(scry_plugin_chan::model::api::post::Post {
             no: 545472844 + i as u64,
             resto: if i == 0 { 0 } else { 545472844 },
             sub: if i == 0 { Some("Sticky Mega Thread".to_string()) } else { None },
@@ -1114,7 +1114,7 @@ fn test_large_thread_virtualization_and_performance() {
         });
     }
 
-    let _ = app.send_thread_loaded(thread_tab, Ok(rschan::model::api::Thread::new(posts)));
+    let _ = app.send_thread_loaded(thread_tab, Ok(scry_plugin_chan::model::api::Thread::new(posts)));
 
     assert_eq!(app.tab(thread_tab).thread_data().unwrap().posts.len(), 350);
 
@@ -1126,28 +1126,28 @@ fn test_large_thread_virtualization_and_performance() {
 
     // 3. Navigation with 'j' steps through posts with exact heights (zero jitter)
     for _ in 0..15 {
-        let _ = app.cmd(rschan::model::command::AppCommand::NavigateNext);
+        let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNext);
     }
     assert_eq!(app.tab(thread_tab).focused_idx(), 15);
 
     // 4. Jump to bottom 'G' jumps to post 349 smoothly with exact bounds
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateBottom);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateBottom);
     assert_eq!(app.tab(thread_tab).focused_idx(), 349);
 
     // 5. Jump back to top 'g'
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateTop);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateTop);
     assert_eq!(app.tab(thread_tab).focused_idx(), 0);
     let _ = app.view();
 }
 
 #[test]
 fn test_pol_545472844_render_speed() {
-    let thread_path = std::path::Path::new("/home/arya/.rschan/archives/pol/545472844/thread.json");
+    let thread_path = std::path::Path::new("/home/arya/.scry-chan/archives/pol/545472844/thread.json");
     if !thread_path.exists() {
         return;
     }
     let raw = std::fs::read_to_string(thread_path).unwrap();
-    let thread = rschan::model::api::parse_thread(&raw).unwrap();
+    let thread = scry_plugin_chan::model::api::parse_thread(&raw).unwrap();
     eprintln!("Loaded {} posts from /pol/ 545472844", thread.posts.len());
 
     let mut app = create_test_app();
@@ -1167,9 +1167,9 @@ fn test_pol_545472844_render_speed() {
 
 #[test]
 fn test_clickable_url_highlighting_and_actions() {
-    use rschan::scry_iced::{BodyHighlight, BodyLineHighlighter};
-    use rschan::gui::components::rich_comment::ChanLineHighlighter;
-    use rschan::model::api::post::{quote_target_at_col, QuoteTarget};
+    use scry_iced::{BodyHighlight, BodyLineHighlighter};
+    use scry_plugin_chan::gui::components::rich_comment::ChanLineHighlighter;
+    use scry_plugin_chan::model::api::post::{quote_target_at_col, QuoteTarget};
 
     // 1. Verify ChanLineHighlighter produces BodyHighlight::Accent for URLs
     let highlighter = ChanLineHighlighter;
@@ -1210,7 +1210,7 @@ fn test_jk_navigation_uses_instant_scroll_animation() {
     );
     let _ = app.select_tab(t1);
 
-    let placement = rschan::scry_iced::scroll_ops::WidgetPlacement {
+    let placement = scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 0.0,
             y: 400.0,
@@ -1229,19 +1229,19 @@ fn test_jk_navigation_uses_instant_scroll_animation() {
     let _task_j = app.send(Message::PostBoundsResolved {
         placement: Some(placement),
         is_nav_down: true,
-        scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
+        scroller_id: iced::widget::Id::new(scry_plugin_chan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
     });
 
     let _task_k = app.send(Message::PostBoundsResolved {
         placement: Some(placement),
         is_nav_down: false,
-        scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
+        scroller_id: iced::widget::Id::new(scry_plugin_chan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
     });
 }
 
 #[test]
 fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
-    use rschan::model::api::post::Post;
+    use scry_plugin_chan::model::api::post::Post;
     let mut app = create_test_app();
 
     let t_id = app.add_tab(
@@ -1284,14 +1284,14 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
         ..Default::default()
     };
 
-    let thread = rschan::model::api::Thread::new(vec![p100, p105, p108, p110]);
+    let thread = scry_plugin_chan::model::api::Thread::new(vec![p100, p105, p108, p110]);
 
     let _ = app.send_thread_loaded(t_id, Ok(thread));
 
     app.tab_mut(t_id).focus_item(0);
 
     // 1. Keybind 'c' (TogglePostNesting) nests direct replies to root post 100
-    let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
     {
         let state = app.tab(t_id);
         assert!(state.nested_quotes().contains(&(vec![100], 105)));
@@ -1300,48 +1300,48 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
     }
 
     // 2. Keybind 'J' (NavigateNextNested) selects the first nested reply: [100, 105]
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNextNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // 3. Keybind 'C' (ToggleSubNesting) nests replies to the selected nested reply 105
-    let _ = app.cmd(rschan::model::command::AppCommand::ToggleSubNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleSubNesting);
     assert!(app.tab(t_id).nested_quotes().contains(&(vec![100, 105], 108)));
 
     // 4. Keybind 'J' navigates recursively down into [100, 105, 108]
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNextNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105, 108][..]));
 
     // 5. Next 'J' moves to sibling branch [100, 110]
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNextNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 110][..]));
 
     // 6. Next 'J' reaches the end and loops back to root post (None)
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNextNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), None);
 
     // 7. Keybind 'K' (NavigatePrevNested) loops backwards to last nested reply: [100, 110]
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrevNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigatePrevNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 110][..]));
 
     // 8. Keybind 'K' moves back to [100, 105, 108]
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrevNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigatePrevNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105, 108][..]));
 
     // 9. Keybind 'K' moves back to [100, 105]
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrevNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigatePrevNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // 10. When nested reply is selected, 'o' (OpenSelected) expands image inline
     assert!(!app.tab(t_id).is_media_path_expanded(&[100, 105]));
-    let _ = app.cmd(rschan::model::command::AppCommand::OpenSelected);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
     assert!(app.tab(t_id).is_media_path_expanded(&[100, 105]));
 
     // Pressing 'o' again collapses the nested reply image
-    let _ = app.cmd(rschan::model::command::AppCommand::OpenSelected);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
     assert!(!app.tab(t_id).is_media_path_expanded(&[100, 105]));
 
     // 11. When nested reply 105 is selected, 'O' (OpenImageExternal) visits the reply in the thread
-    let _ = app.cmd(rschan::model::command::AppCommand::OpenImageExternal);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenImageExternal);
     assert_eq!(
         app.tab(t_id).focused_idx(), 1,
         "'O' must visit the reply post (index 1 for post 105) in the thread"
@@ -1353,11 +1353,11 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
 
     // 12. Move focus back to post 100, select nested reply [100, 105], then press 'c'
     app.tab_mut(t_id).focus_item(0);
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNextNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // 'c' always un-nests at the root level:
-    let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
     assert!(
         app.tab(t_id).nested_quotes().is_empty(),
         "'c' must always un-nest all replies at root level"
@@ -1369,12 +1369,12 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
 
     // 12b. Test 'd' (`CloseFocusedNestedPost`):
     //      Re-nest root 100 (`[100, 105]`, `[100, 110]`) and sub-nest `[100, 105, 108]`.
-    let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested); // [100, 105]
-    let _ = app.cmd(rschan::model::command::AppCommand::ToggleSubNesting); // adds [100, 105, 108]
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNextNested); // [100, 105]
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleSubNesting); // adds [100, 105, 108]
     // Pressing 'd' on root post (`sub_focus == None`) is a clean no-op:
     app.tab_mut(t_id).set_focused_nested_path(None);
-    let _ = app.cmd(rschan::model::command::AppCommand::CloseFocusedNestedPost);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::CloseFocusedNestedPost);
     assert!(app.tab(t_id).nested_quotes().contains(&(vec![100], 105)));
     assert!(app.tab(t_id).nested_quotes().contains(&(vec![100, 105], 108)));
     assert!(app.tab(t_id).nested_quotes().contains(&(vec![100], 110)));
@@ -1383,23 +1383,23 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
     // closes `[100, 105, 108]` and steps `sub_focus` up to parent nested card `[100, 105]`!
     app.tab_mut(t_id)
         .set_focused_nested_path(Some(vec![100, 105, 108]));
-    let _ = app.cmd(rschan::model::command::AppCommand::CloseFocusedNestedPost);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::CloseFocusedNestedPost);
     assert!(!app.tab(t_id).nested_quotes().contains(&(vec![100, 105], 108)));
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // Now press 'd' on `[100, 105]`: closes `[100, 105]` and advances `sub_focus` to next sibling `[100, 110]`!
-    let _ = app.cmd(rschan::model::command::AppCommand::CloseFocusedNestedPost);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::CloseFocusedNestedPost);
     assert!(!app.tab(t_id).nested_quotes().contains(&(vec![100], 105)));
     assert!(app.tab(t_id).nested_quotes().contains(&(vec![100], 110)));
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 110][..]));
 
     // Now press 'd' on last remaining nested reply `[100, 110]`: closes it and returns `sub_focus` to `None` (root post)!
-    let _ = app.cmd(rschan::model::command::AppCommand::CloseFocusedNestedPost);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::CloseFocusedNestedPost);
     assert!(app.tab(t_id).nested_quotes().is_empty());
     assert_eq!(app.tab(t_id).focused_nested_path(), None);
 
     // 13. Keybind configuration parsing checks
-    use rschan::scry_iced::key_press_input_from_iced;
+    use scry_iced::key_press_input_from_iced;
     assert_eq!(
         parse_chan_key_command(
             &key_press_input_from_iced(
@@ -1409,7 +1409,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
             ),
             false,
         ),
-        Some(rschan::model::command::AppCommand::CloseFocusedNestedPost)
+        Some(scry_plugin_chan::model::command::AppCommand::CloseFocusedNestedPost)
     );
     assert_eq!(
         parse_chan_key_command(
@@ -1420,7 +1420,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
             ),
             false,
         ),
-        Some(rschan::model::command::AppCommand::NavigateNextNested)
+        Some(scry_plugin_chan::model::command::AppCommand::NavigateNextNested)
     );
     assert_eq!(
         parse_chan_key_command(
@@ -1431,7 +1431,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
             ),
             false,
         ),
-        Some(rschan::model::command::AppCommand::NavigatePrevNested)
+        Some(scry_plugin_chan::model::command::AppCommand::NavigatePrevNested)
     );
     assert_eq!(
         parse_chan_key_command(
@@ -1442,7 +1442,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
             ),
             false,
         ),
-        Some(rschan::model::command::AppCommand::ToggleSubNesting)
+        Some(scry_plugin_chan::model::command::AppCommand::ToggleSubNesting)
     );
     assert_eq!(
         parse_chan_key_command(
@@ -1453,15 +1453,15 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
             ),
             false,
         ),
-        Some(rschan::model::command::AppCommand::TogglePostNesting)
+        Some(scry_plugin_chan::model::command::AppCommand::TogglePostNesting)
     );
 }
 
 #[test]
 fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
-    use rschan::gui::app::state::{JumpList, JumpPosition};
-    use rschan::model::api::post::{Post, QuoteTarget};
-    use rschan::model::command::AppCommand;
+    use scry_plugin_chan::gui::app::state::{JumpList, JumpPosition};
+    use scry_plugin_chan::model::api::post::{Post, QuoteTarget};
+    use scry_plugin_chan::model::command::AppCommand;
 
     // 1. Test JumpList unit semantics (cap at 100 entries, backward and forward traversal)
     let mut jl = JumpList::default();
@@ -1491,7 +1491,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     let p110 = Post { no: 110, resto: 100, com: Some(">>105 Reply 110".to_string()), ..Default::default() };
     let p120 = Post { no: 120, resto: 100, com: Some(">>110 Reply 120".to_string()), ..Default::default() };
 
-    let thread = rschan::model::api::Thread::new(vec![p100, p105, p110, p120]);
+    let thread = scry_plugin_chan::model::api::Thread::new(vec![p100, p105, p110, p120]);
 
     let _ = app.send_thread_loaded(t_id, Ok(thread));
 
@@ -1517,7 +1517,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     );
 
     // Step B: Right-click quote >>120 to jump to post 120 (index 3)
-    use rschan::gui::components::PostStreamMessage;
+    use scry_plugin_chan::gui::components::PostStreamMessage;
     let _ = app.send(Message::PostStream(PostStreamMessage::QuoteRightClicked {
         target: QuoteTarget::Local(120),
     }));
@@ -1561,7 +1561,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     assert_eq!(app.tab(t_id).focused_idx(), 0, "Mouse Back button must return to post 100");
 
     // 3. Keybinding chord parsing checks
-    use rschan::scry_iced::key_press_input_from_iced;
+    use scry_iced::key_press_input_from_iced;
     assert_eq!(
         parse_chan_key_command(
             &key_press_input_from_iced(
@@ -1589,8 +1589,8 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
 #[test]
 fn test_selectable_comment_text_and_vim_keybind_preservation() {
     use iced::widget::text_editor::{Action, Binding, KeyPress, Motion};
-    use rschan::gui::components::rich_comment::read_only_comment_key_binding;
-    use rschan::model::api::post::Post;
+    use scry_plugin_chan::gui::components::rich_comment::read_only_comment_key_binding;
+    use scry_plugin_chan::model::api::post::Post;
 
     // 1. Verify read_only_comment_key_binding allows Copy, SelectAll, Select(Motion), and Unfocus
     let make_keypress = |key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers| KeyPress {
@@ -1668,14 +1668,14 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
         ..Default::default()
     };
 
-    let _ = app.send_thread_loaded(t_id, Ok(rschan::model::api::Thread::new(vec![p100.clone(), p105.clone()])));
+    let _ = app.send_thread_loaded(t_id, Ok(scry_plugin_chan::model::api::Thread::new(vec![p100.clone(), p105.clone()])));
 
     // Both root comments are pre-populated in comment_contents
     assert!(app.view_cache(t_id).comment_contents.contains_key(&[100]));
     assert!(app.view_cache(t_id).comment_contents.contains_key(&[105]));
 
     // Perform SelectAll on OP comment [100] and verify selection text matches
-    let _ = app.send(rschan::ChanViewMessage::PostStreamCommentAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::PostStreamCommentAction {
         path: vec![100],
         post_no: 100,
         action: Action::SelectAll,
@@ -1693,7 +1693,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
 
     // Right-clicking >>100 in post 105 via CommentRightClicked jumps to post 100 and records in JumpList
     app.tab_mut(t_id).focus_item(1); // Focus post 105
-    let _ = app.send(rschan::ChanViewMessage::PostStreamCommentRightClicked {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::PostStreamCommentRightClicked {
         path: vec![105],
         post_no: 105,
         point: iced::Point::new(1.0, 0.5),
@@ -1710,7 +1710,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
 
     // Double-click word selection on >>100 in post 105 selects the word without triggering QuoteLeftClicked
     assert!(app.tab(t_id).nested_quotes().is_empty());
-    let _ = app.send(rschan::ChanViewMessage::PostStreamCommentAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::PostStreamCommentAction {
         path: vec![105],
         post_no: 105,
         action: Action::Click(
@@ -1728,14 +1728,14 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
     let _ = app.select_tab(merged_cid);
     let _ = app.send_merged_loaded(
         merged_cid,
-        Ok(vec![rschan::gui::components::container_merged_view::MergedPostItem {
+        Ok(vec![scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
             board_code: "g".to_string(),
             thread_no: 100,
             post: p100.clone(),
             ..Default::default()
         }]),
     );
-    let _ = app.send(rschan::ChanViewMessage::PostStreamCommentAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::PostStreamCommentAction {
         path: vec![100],
         post_no: 100,
         action: Action::SelectWord,
@@ -1743,7 +1743,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
     assert!(app.view_cache(merged_cid).comment_contents.contains_key(&[100]));
     let _ = app.select_tab(t_id);
 
-    let _ = app.send(rschan::ChanViewMessage::BoardCommentAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::BoardCommentAction {
         path: vec![100],
         post_no: 100,
         action: Action::SelectAll,
@@ -1757,7 +1757,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
             .is_some()
     );
 
-    let _ = app.send(rschan::ChanViewMessage::ArchiveCommentAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::ArchiveCommentAction {
         path: vec![100],
         thread_no: 100,
         action: Action::SelectAll,
@@ -1775,8 +1775,8 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
 #[test]
 fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     use iced::keyboard::{Key, Modifiers, key::Code};
-    use rschan::gui::app::CHAN_PLUGIN_ID;
-    use rschan::model::api::post::Post;
+    use scry_plugin_chan::gui::app::CHAN_PLUGIN_ID;
+    use scry_plugin_chan::model::api::post::Post;
 
     let mut app = create_test_app();
     let temp_dir = app.chan().settings.storage_directory.clone();
@@ -1812,7 +1812,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         ..Default::default()
     };
 
-    let archive_dir = rschan::model::archive_store::ArchiveStore::new(&temp_dir).thread_dir("g", p500.time, 500);
+    let archive_dir = scry_plugin_chan::model::archive_store::ArchiveStore::new(&temp_dir).thread_dir("g", p500.time, 500);
     std::fs::create_dir_all(&archive_dir).unwrap();
     let orig_media_path = archive_dir.join("1700000000123.png");
 
@@ -1822,7 +1822,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     img_buf.put_pixel(1, 1, image::Rgba([0, 255, 0, 255]));
     img_buf.save(&orig_media_path).unwrap();
 
-    let _ = app.send_thread_loaded(t_id, Ok(rschan::model::api::Thread::new(vec![p500, p505])));
+    let _ = app.send_thread_loaded(t_id, Ok(scry_plugin_chan::model::api::Thread::new(vec![p500, p505])));
 
     // 1. Press 'y' -> copies focused root post (500) cleaned comment text to clipboard
     let _ = app.press_iced_key(
@@ -1833,7 +1833,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     );
     assert!(app.last_clipboard_content().is_some());
     match &app.chan().last_clipboard_payload {
-        Some(rschan::scry_runtime::ClipboardPayload::Text(txt)) => {
+        Some(scry_runtime::ClipboardPayload::Text(txt)) => {
             assert_eq!(txt, "Root post cleaned comment\nsecond line");
         }
         other => panic!("Expected ClipboardPayload::Text, got {:?}", other),
@@ -1848,7 +1848,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         false,
     );
     match &app.chan().last_clipboard_payload {
-        Some(rschan::scry_runtime::ClipboardPayload::Text(txt)) => {
+        Some(scry_runtime::ClipboardPayload::Text(txt)) => {
             assert_eq!(txt, ">>500 Nested reply comment text");
         }
         other => panic!(
@@ -1866,7 +1866,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         false,
     );
     match &app.chan().last_clipboard_payload {
-        Some(rschan::scry_runtime::ClipboardPayload::RgbaImage {
+        Some(scry_runtime::ClipboardPayload::RgbaImage {
             width,
             height,
             rgba,
@@ -1885,7 +1885,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     let _ = app.apply_settings(|ctrl, router| {
         ctrl.set_stream_keybind("copy_post_text", "Ctrl+y");
         ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "copy_post_media", "Ctrl+p", router);
-        rschan::scry_iced::SettingsOutcome::none()
+        scry_iced::SettingsOutcome::none()
     });
 
     // Plain 'y' and 'p' no longer trigger copy when rebound
@@ -1906,7 +1906,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     );
     assert!(matches!(
         &app.chan().last_clipboard_payload,
-        Some(rschan::scry_runtime::ClipboardPayload::Text(t)) if t == "Root post cleaned comment\nsecond line"
+        Some(scry_runtime::ClipboardPayload::Text(t)) if t == "Root post cleaned comment\nsecond line"
     ));
 
     // Ctrl+p triggers CopyPostMedia
@@ -1918,7 +1918,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     );
     assert!(matches!(
         &app.chan().last_clipboard_payload,
-        Some(rschan::scry_runtime::ClipboardPayload::RgbaImage { width: 2, height: 2, .. })
+        Some(scry_runtime::ClipboardPayload::RgbaImage { width: 2, height: 2, .. })
     ));
 }
 
@@ -1926,10 +1926,10 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
 fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
     use iced::keyboard::key::Code;
     use iced::keyboard::{Key, Modifiers};
-    use rschan::gui::components::quick_reply::QuickReplyMessage;
-    use rschan::model::api::post::Post;
-    use rschan::model::api::{CaptchaChallenge, PostSubmissionOutcome};
-    use rschan::model::command::AppCommand;
+    use scry_plugin_chan::gui::components::quick_reply::QuickReplyMessage;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::{CaptchaChallenge, PostSubmissionOutcome};
+    use scry_plugin_chan::model::command::AppCommand;
 
     let mut app = create_test_app();
     let temp_dir = app.chan().settings.storage_directory.clone();
@@ -1956,7 +1956,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
         com: Some(">>700 First reply".to_string()),
         ..Default::default()
     };
-    let _ = app.send_thread_loaded(t_id, Ok(rschan::model::api::Thread::new(vec![p700.clone(), p701.clone()])));
+    let _ = app.send_thread_loaded(t_id, Ok(scry_plugin_chan::model::api::Thread::new(vec![p700.clone(), p701.clone()])));
 
     // 1. Focus post 701 and press 'q' (QuoteSelectedPost) -> opens Quick Reply and quotes >>701
     app.tab_mut(t_id).focus_item(1);
@@ -2029,7 +2029,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
 
     assert!(!app.tab(t_id).draft().is_open);
     assert!(app.tab(t_id).is_you_post(702));
-    let store = rschan::model::archive_store::ArchiveStore::new(&temp_dir);
+    let store = scry_plugin_chan::model::archive_store::ArchiveStore::new(&temp_dir);
     assert_eq!(
         store.get_user_posts_for_thread("g", 700).get(&702).map(|s| s.as_str()),
         Some("my_secret_pwd")
@@ -2056,7 +2056,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
         let vw = state.viewport_width();
         state.set_viewport_size(vw, 500.0);
     }
-    let _ = app.send_thread_loaded(t_id, Ok(rschan::model::api::Thread::new(vec![p700, p701, p702, p703])));
+    let _ = app.send_thread_loaded(t_id, Ok(scry_plugin_chan::model::api::Thread::new(vec![p700, p701, p702, p703])));
 
     {
         let state = app.tab(t_id);
@@ -2133,11 +2133,11 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
 
 #[test]
 fn test_quick_reply_detached_window_and_auth_settings() {
-    use rschan::scry_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
-    use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
-    use rschan::gui::components::quick_reply::QuickReplyMessage;
-    use rschan::model::settings::SettingsMessage;
-    use rschan::model::api::PassAuthOutcome;
+    use scry_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
+    use scry_plugin_chan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
+    use scry_plugin_chan::gui::components::quick_reply::QuickReplyMessage;
+    use scry_plugin_chan::model::settings::SettingsMessage;
+    use scry_plugin_chan::model::api::PassAuthOutcome;
 
     let mut app = create_test_app();
     let t_id = app.add_tab(
@@ -2172,7 +2172,7 @@ fn test_quick_reply_detached_window_and_auth_settings() {
     let _ = app.view_window(detached_id);
     assert_eq!(
         app.window_title(detached_id),
-        "rschan — ✏ Reply — /g/ #800"
+        "Scry Chan — ✏ Reply — /g/ #800"
     );
 
     // 2. Switching active tab keeps detached Quick Reply bound to #800 (never blank or hijacked!)
@@ -2184,7 +2184,7 @@ fn test_quick_reply_detached_window_and_auth_settings() {
     let _ = app.select_tab(other_id);
     assert_eq!(
         app.window_title(detached_id),
-        "rschan — ✏ Reply — /g/ #800"
+        "Scry Chan — ✏ Reply — /g/ #800"
     );
     assert!(app.is_quick_reply_panel_open_for_tab(t_id));
     assert!(!app.is_quick_reply_panel_open_for_tab(other_id));
@@ -2259,8 +2259,8 @@ fn test_quick_reply_detached_window_and_auth_settings() {
 
 #[test]
 fn test_new_thread_submission_auto_opens_child_thread_tab() {
-    use rschan::gui::components::quick_reply::QuickReplyMessage;
-    use rschan::model::api::PostSubmissionOutcome;
+    use scry_plugin_chan::gui::components::quick_reply::QuickReplyMessage;
+    use scry_plugin_chan::model::api::PostSubmissionOutcome;
 
     let mut app = create_test_app();
     let b_id = app.add_tab(
@@ -2314,9 +2314,9 @@ fn test_new_thread_submission_auto_opens_child_thread_tab() {
 
 #[test]
 fn test_kuroba_multi_task_captcha_ticket_and_firefox_headers_import() {
-    use rschan::gui::components::quick_reply::QuickReplyMessage;
-    use rschan::model::settings::SettingsMessage;
-    use rschan::model::api::posting::parse_captcha_json;
+    use scry_plugin_chan::gui::components::quick_reply::QuickReplyMessage;
+    use scry_plugin_chan::model::settings::SettingsMessage;
+    use scry_plugin_chan::model::api::posting::parse_captcha_json;
 
     let mut app = create_test_app();
     let t_id = app.add_tab(
@@ -2357,7 +2357,7 @@ fn test_kuroba_multi_task_captcha_ticket_and_firefox_headers_import() {
             .repo
             .scoped(false)
             .effective_user_agent_for_url("https://desuarchive.org/g/"),
-        rschan::scry_core::DEFAULT_SHELL_USER_AGENT
+        scry_core::DEFAULT_SHELL_USER_AGENT
     );
     assert_eq!(
         app.chan().cookie_store.chan_cookie_value("cf_clearance").as_deref(),
@@ -2404,7 +2404,7 @@ fn test_kuroba_multi_task_captcha_ticket_and_firefox_headers_import() {
 #[test]
 fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
     use iced::widget::text_editor::{Action, Edit, Motion};
-    use rschan::gui::components::quick_reply::QuickReplyMessage;
+    use scry_plugin_chan::gui::components::quick_reply::QuickReplyMessage;
     use std::sync::Arc;
 
     let mut app = create_test_app();
@@ -2429,15 +2429,15 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
     );
 
     // 2. Typing, pressing Enter, and moving cursor with arrow keys inside the multi-line comment editor
-    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::QuickReplyCommentEditorAction {
         tab_id: None,
         action: Action::Edit(Edit::Paste(Arc::new(">greentext line".to_string()))),
     });
-    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::QuickReplyCommentEditorAction {
         tab_id: None,
         action: Action::Edit(Edit::Enter),
     });
-    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::QuickReplyCommentEditorAction {
         tab_id: None,
         action: Action::Edit(Edit::Paste(Arc::new("normal reply line".to_string()))),
     });
@@ -2447,15 +2447,15 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
     );
 
     // Move cursor up one line and insert character in the middle without losing lines
-    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::QuickReplyCommentEditorAction {
         tab_id: None,
         action: Action::Move(Motion::Up),
     });
-    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::QuickReplyCommentEditorAction {
         tab_id: None,
         action: Action::Move(Motion::End),
     });
-    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::QuickReplyCommentEditorAction {
         tab_id: None,
         action: Action::Edit(Edit::Insert('!')),
     });
@@ -2482,7 +2482,7 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
     let _ = app.view();
 
     // 5. Move cursor to DocumentStart and quote #110203799 -> inserts at cursor (top) and keeps cursor right after quote!
-    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::QuickReplyCommentEditorAction {
         tab_id: None,
         action: Action::Move(Motion::DocumentStart),
     });
@@ -2491,7 +2491,7 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
         app.tab(t_id).draft().comment,
         ">>110203799\n>>110203754\n>greentext line!\nnormal reply line"
     );
-    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::QuickReplyCommentEditorAction {
         tab_id: None,
         action: Action::Edit(Edit::Paste(Arc::new("top reply\n".to_string()))),
     });
@@ -2505,14 +2505,14 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
 #[test]
 fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
     use iced::keyboard::{key::Code, key::Named, Key, Modifiers};
-    use rschan::scry_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
-    use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
-    use rschan::gui::components::quick_reply::QuickReplyMessage;
-    use rschan::gui::components::PostStreamMessage;
-    use rschan::model::api::post::Post;
-    use rschan::model::api::posting::parse_captcha_json;
-    use rschan::model::api::{PostSubmissionOutcome, Thread};
-    use rschan::model::command::AppCommand;
+    use scry_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
+    use scry_plugin_chan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
+    use scry_plugin_chan::gui::components::quick_reply::QuickReplyMessage;
+    use scry_plugin_chan::gui::components::PostStreamMessage;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::posting::parse_captcha_json;
+    use scry_plugin_chan::model::api::{PostSubmissionOutcome, Thread};
+    use scry_plugin_chan::model::command::AppCommand;
 
     let mut app = create_test_app();
     let t_id = app.add_tab(
@@ -2813,9 +2813,9 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
 
 #[test]
 fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realigns() {
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::command::AppCommand;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::command::AppCommand;
 
     let mut app = create_test_app();
     let t_id = app.add_tab(
@@ -2881,7 +2881,7 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
     );
     assert_eq!(
         app.tab(t_id).stream().pending_scroll_realign,
-        Some(rschan::scry_core::StreamScrollTarget::AlignEdge {
+        Some(scry_core::StreamScrollTarget::AlignEdge {
             index: 2200,
             sub_key: None,
             align_top: true,
@@ -2891,9 +2891,9 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
 
 #[test]
 fn test_detached_quick_reply_saves_and_restores_window_size() {
-    use rschan::scry_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
-    use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
-    use rschan::gui::components::quick_reply::QuickReplyMessage;
+    use scry_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
+    use scry_plugin_chan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
+    use scry_plugin_chan::gui::components::quick_reply::QuickReplyMessage;
 
     let mut app = create_test_app();
 
@@ -2956,7 +2956,7 @@ fn test_detached_quick_reply_saves_and_restores_window_size() {
     let shell_cfg_path = app.profile().shell_settings_path();
     let raw_shell_cfg = std::fs::read_to_string(&shell_cfg_path)
         .expect("Saved shell_settings.json should exist");
-    let reloaded: rschan::scry_core::ShellSettings =
+    let reloaded: scry_core::ShellSettings =
         serde_json::from_str(&raw_shell_cfg).expect("Saved shell settings should load");
     let reloaded_pref = reloaded
         .dockable_panels
@@ -2989,9 +2989,9 @@ fn test_detached_quick_reply_saves_and_restores_window_size() {
 
 #[test]
 fn test_quick_reply_comment_minimum_height_and_resize_floor() {
-    use rschan::scry_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
-    use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
-    use rschan::gui::components::quick_reply::{
+    use scry_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
+    use scry_plugin_chan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
+    use scry_plugin_chan::gui::components::quick_reply::{
         QuickReplyMessage, QUICK_REPLY_COMMENT_MIN_HEIGHT,
     };
 
@@ -3068,7 +3068,7 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
     // the 12px column bottom padding places the last card's bottom at viewport_bottom - 12.0.
     // Pressing 'b' (ScrollSelectedToBottomResolved) or 'j' (PostBoundsResolved) must not shift scroll_y.
     app.tab_mut(t_id).set_scroll_y(500.0);
-    let bottom_placement = rschan::scry_iced::scroll_ops::WidgetPlacement {
+    let bottom_placement = scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 12.0,
             y: 538.0,
@@ -3086,7 +3086,7 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
     let _ = app.send(Message::ScrollSelectedToBottomResolved {
         placement: Some(bottom_placement),
         scroller_id: iced::widget::Id::new(
-            rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID,
+            scry_plugin_chan::gui::components::thread_view::THREAD_SCROLLABLE_ID,
         ),
     });
     assert_eq!(
@@ -3098,7 +3098,7 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
         placement: Some(bottom_placement),
         is_nav_down: true,
         scroller_id: iced::widget::Id::new(
-            rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID,
+            scry_plugin_chan::gui::components::thread_view::THREAD_SCROLLABLE_ID,
         ),
     });
     assert_eq!(
@@ -3109,7 +3109,7 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
     // 2. At the very top of a thread (scroll_y = 0.0), the 12px column top padding places
     // the first card's top at viewport_top + 12.0. Pressing 't' or 'k' must not shift scroll_y.
     app.tab_mut(t_id).set_scroll_y(0.0);
-    let top_placement = rschan::scry_iced::scroll_ops::WidgetPlacement {
+    let top_placement = scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 12.0,
             y: 62.0, // card_top = 62.0 == viewport_top (50.0) + 12.0
@@ -3127,7 +3127,7 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
     let _ = app.send(Message::ScrollSelectedToTopResolved {
         placement: Some(top_placement),
         scroller_id: iced::widget::Id::new(
-            rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID,
+            scry_plugin_chan::gui::components::thread_view::THREAD_SCROLLABLE_ID,
         ),
     });
     assert_eq!(
@@ -3139,10 +3139,10 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
 #[test]
 fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_setting() {
     use iced::keyboard::{key::Code, Key, Modifiers};
-    use rschan::scry_iced::key_press_input_from_iced;
-    use rschan::model::settings::SettingsMessage;
-    use rschan::gui::components::PostStreamMessage;
-    use rschan::model::command::AppCommand;
+    use scry_iced::key_press_input_from_iced;
+    use scry_plugin_chan::model::settings::SettingsMessage;
+    use scry_plugin_chan::gui::components::PostStreamMessage;
+    use scry_plugin_chan::model::command::AppCommand;
     use std::time::{Duration, Instant};
 
     let mut app = create_test_app();
@@ -3245,19 +3245,19 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
 
     // 7. User-configurable auto_update_interval_secs in Settings (clamped 10..=3600)
     let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
-        field: rschan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
+        field: scry_plugin_chan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
         value: "45".to_string(),
     }));
     assert_eq!(app.chan().settings.effective_auto_update_interval_secs(), 45);
 
     let _ = app.send(Message::Settings(SettingsMessage::StepNumeric {
-        field: rschan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
+        field: scry_plugin_chan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
         steps: 1,
     }));
     assert_eq!(app.chan().settings.effective_auto_update_interval_secs(), 50);
 
     let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
-        field: rschan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
+        field: scry_plugin_chan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
         value: "3".to_string(),
     }));
     assert_eq!(
@@ -3267,20 +3267,20 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
     );
 
     let _ = app.send(Message::Settings(SettingsMessage::ResetNumeric(
-        rschan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
+        scry_plugin_chan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
     )));
     assert_eq!(app.chan().settings.effective_auto_update_interval_secs(), 30);
 }
 
 #[test]
 fn test_post_and_thread_screenshots_across_modes_and_selection() {
-    use rschan::model::settings::SettingsMessage;
-    use rschan::gui::components::PostStreamMessage;
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::archive_store::ArchiveStore;
-    use rschan::model::command::AppCommand;
-    use rschan::model::settings::{ScreenshotStorageMode, TestSandbox};
+    use scry_plugin_chan::model::settings::SettingsMessage;
+    use scry_plugin_chan::gui::components::PostStreamMessage;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::archive_store::ArchiveStore;
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::settings::{ScreenshotStorageMode, TestSandbox};
 
     let sandbox = TestSandbox::new("screenshot_gui");
     let mut app = create_test_app();
@@ -3354,13 +3354,13 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     // 2. Snapshots the job via `prepare_tab_screenshot_job`, runs `job.execute()`, and delivers `Message::ScreenshotCompleted`.
     let run_async_screenshot =
         |app: &mut TestApp,
-          tab_id: rschan::model::tab::TabId,
+          tab_id: scry_plugin_chan::model::tab::TabId,
           cmd: AppCommand,
-          scope: rschan::gui::app::state::ScreenshotScope|
+          scope: scry_plugin_chan::gui::app::state::ScreenshotScope|
           -> String {
              let job = {
                  let (chan, tabs, topo) = app.chan_with_tabs_and_topology_mut();
-                 rschan::gui::screenshot::prepare_tab_screenshot_job(
+                 scry_plugin_chan::gui::screenshot::prepare_tab_screenshot_job(
                      chan, tabs, topo, tab_id, scope,
                  )
                  .expect("should prepare screenshot job")
@@ -3393,7 +3393,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         &mut app,
         t_id,
         AppCommand::ScreenshotSelectedPosts,
-        rschan::gui::app::state::ScreenshotScope::SelectedOrFocused,
+        scry_plugin_chan::gui::app::state::ScreenshotScope::SelectedOrFocused,
     );
     assert!(
         single_filename.ends_with("-g-5000-p5000.png"),
@@ -3417,7 +3417,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     assert!(decoded_single.width() > 200 && decoded_single.height() > 50);
     assert!(matches!(
         &app.chan().last_clipboard_payload,
-        Some(rschan::scry_runtime::ClipboardPayload::RgbaImage { .. })
+        Some(scry_runtime::ClipboardPayload::RgbaImage { .. })
     ));
     assert!(matches!(
         app.last_clipboard_content(),
@@ -3443,7 +3443,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         &mut app,
         t_id,
         AppCommand::ScreenshotSelectedPosts,
-        rschan::gui::app::state::ScreenshotScope::SelectedOrFocused,
+        scry_plugin_chan::gui::app::state::ScreenshotScope::SelectedOrFocused,
     );
     assert!(multi_filename.ends_with("-g-5000-selected-5000-5002.png"));
     let multi_path = thread_screenshots_dir.join(&multi_filename);
@@ -3463,7 +3463,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         &mut app,
         t_id,
         AppCommand::ScreenshotThread,
-        rschan::gui::app::state::ScreenshotScope::EntireThread,
+        scry_plugin_chan::gui::app::state::ScreenshotScope::EntireThread,
     );
     assert!(gallery_filename.ends_with("-g-5000-gallery.png"));
     let gallery_path = thread_screenshots_dir.join(&gallery_filename);
@@ -3475,18 +3475,18 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     assert!(decoded_gallery.width() > 200 && decoded_gallery.height() > 100);
 
     // 4. First Escape clears selected_posts without leaving Gallery mode
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::CloseOverlay);
+    let _ = app.shell_cmd(scry_core::ShellCommand::CloseOverlay);
     assert!(app.tab(t_id).selected_posts().is_empty());
     assert_eq!(
         app.tab(t_id).view_mode(),
-        rschan::gui::components::thread_view::ThreadViewMode::Gallery
+        scry_plugin_chan::gui::components::thread_view::ThreadViewMode::Gallery
     );
 
     // 5. Multi-thread Container view screenshot in RelativeToData mode saves to {archives_folder}/screenshots/
     let c_id = app.add_container(None, "Rust & Go");
     let _ = app.select_tab(c_id);
     let _ = app.send_merged_loaded(c_id, Ok(vec![
-            rschan::model::session::MergedPostItem {
+            scry_plugin_chan::model::session::MergedPostItem {
                 board_code: "g".to_string(),
                 thread_no: 5000,
                 post: Post {
@@ -3497,7 +3497,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
                 },
                 ..Default::default()
             },
-            rschan::model::session::MergedPostItem {
+            scry_plugin_chan::model::session::MergedPostItem {
                 board_code: "g".to_string(),
                 thread_no: 6000,
                 post: Post {
@@ -3513,7 +3513,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         &mut app,
         c_id,
         AppCommand::ScreenshotThread,
-        rschan::gui::app::state::ScreenshotScope::EntireThread,
+        scry_plugin_chan::gui::app::state::ScreenshotScope::EntireThread,
     );
     assert!(container_filename.ends_with("-container-rust-go-all.png"));
     let container_path = archives_dir
@@ -3538,7 +3538,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         &mut app,
         c_id,
         AppCommand::ScreenshotThread,
-        rschan::gui::app::state::ScreenshotScope::EntireThread,
+        scry_plugin_chan::gui::app::state::ScreenshotScope::EntireThread,
     );
     assert_eq!(custom_container_filename, "custom-box-rust-go-view-all.png");
     assert!(
@@ -3552,7 +3552,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     ));
     assert_eq!(
         app.chan().settings.screenshot_filename_config,
-        rschan::model::settings::ScreenshotFilenameConfig::default()
+        scry_plugin_chan::model::settings::ScreenshotFilenameConfig::default()
     );
 }
 
@@ -3564,14 +3564,14 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
     use iced::advanced::widget::Operation;
     use iced::advanced::Widget;
     use iced::Size;
-    use rschan::gui::components::post_card::PostCard;
-    use rschan::gui::components::thread_view::{post_card_id, ThreadViewMode};
-    use rschan::gui::components::PostStreamMessage;
-    use rschan::scry_iced::scroll_ops::find_bounds;
-    use rschan::scry_iced::theme::DARK_PALETTE;
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::command::AppCommand;
+    use scry_plugin_chan::gui::components::post_card::PostCard;
+    use scry_plugin_chan::gui::components::thread_view::{post_card_id, ThreadViewMode};
+    use scry_plugin_chan::gui::components::PostStreamMessage;
+    use scry_iced::scroll_ops::find_bounds;
+    use scry_iced::theme::DARK_PALETTE;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::command::AppCommand;
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
@@ -3725,11 +3725,11 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
 
 #[test]
 fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance() {
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::archive_store::{ArchiveStore, VALID_1X1_JPEG};
-    use rschan::model::command::AppCommand;
-    use rschan::model::session::compute_virtual_stream_plan;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::archive_store::{ArchiveStore, VALID_1X1_JPEG};
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::session::compute_virtual_stream_plan;
 
     // 1. Unit-verify `compute_virtual_stream_plan` 2-slice union (scroll_range ∪ focus_range)
     let heights = vec![120.0f32; 2500];
@@ -3874,9 +3874,9 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
 
 #[test]
 fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::command::AppCommand;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::command::AppCommand;
 
     let mut app = create_test_app();
     let thread_tab = app.add_tab(
@@ -3955,10 +3955,10 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
 
 #[test]
 fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass() {
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::command::AppCommand;
-    use rschan::model::session::compute_virtual_stream_plan;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::session::compute_virtual_stream_plan;
 
     let mut app = create_test_app();
     let thread_tab = app.add_tab(
@@ -4033,7 +4033,7 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
     let _ = app.view();
 
     // 2. Simulate RedrawRequested Pass 1: Scrollable snaps to RelativeOffset::END and emits Scrolled(viewport)
-    let _ = app.send(rschan::ChanViewMessage::PostStreamScrolled(
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::PostStreamScrolled(
         iced::widget::scrollable::Viewport {
             x: iced::widget::scrollable::Offset::Absolute(0.0),
             y: iced::widget::scrollable::Offset::Relative(1.0),
@@ -4095,9 +4095,9 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
     use iced::advanced::widget::tree::Tree;
     use iced::advanced::Widget;
     use iced::Size;
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::command::AppCommand;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::command::AppCommand;
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
@@ -4170,7 +4170,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
     let _ = app.cmd(AppCommand::NavigatePrev);
     let _ = app.send(Message::ProcessPendingFrameLifecycle);
     let _ = app.send(Message::PostBoundsResolved {
-        placement: Some(rschan::scry_iced::scroll_ops::WidgetPlacement {
+        placement: Some(scry_iced::scroll_ops::WidgetPlacement {
             card_screen_bounds: iced::Rectangle {
                 x: 12.0,
                 y: -80.0,
@@ -4185,7 +4185,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
             },
         }),
         scroller_id: iced::widget::Id::new(
-            rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID,
+            scry_plugin_chan::gui::components::thread_view::THREAD_SCROLLABLE_ID,
         ),
         is_nav_down: false,
     });
@@ -4206,7 +4206,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
 
     // 3. Simulate RedrawRequested Pass 1 where Scrollable reports that exact scroll offset:
     // It must be a complete no-op (`Task::none()`, no focus clamp, no realign task).
-    let _ = app.send(rschan::ChanViewMessage::PostStreamScrolled(
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::PostStreamScrolled(
         iced::widget::scrollable::Viewport {
             x: iced::widget::scrollable::Offset::Absolute(0.0),
             y: iced::widget::scrollable::Offset::Absolute(expected_scroll_y),
@@ -4230,13 +4230,13 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
 #[test]
 fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     use iced::advanced::Widget;
-    use rschan::scry_iced::ShellMessage;
-    use rschan::gui::app::state::ScreenshotScope;
-    use rschan::model::settings::SettingsMessage;
-    use rschan::gui::screenshot::capture_tab_screenshot;
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::settings::{
+    use scry_iced::ShellMessage;
+    use scry_plugin_chan::gui::app::state::ScreenshotScope;
+    use scry_plugin_chan::model::settings::SettingsMessage;
+    use scry_plugin_chan::gui::screenshot::capture_tab_screenshot;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::settings::{
         PostCardWidthMode, DEFAULT_POST_CARD_MAX_WIDTH, MIN_POST_CARD_MAX_WIDTH,
     };
 
@@ -4253,7 +4253,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
 
     // 2. Test SettingsModal messages: steppers (±40px), custom input, no upper limit, 0 (No Cap), Reset
     // Stepping up from 0px starts at 800px
-    let w_field = rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx;
+    let w_field = scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx;
     let _ = app.send(Message::Settings(SettingsMessage::StepNumeric {
         field: w_field,
         steps: 1,
@@ -4413,7 +4413,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
         .settings_window_id()
         .expect("Dedicated settings window should be open");
     let _ = app.send(Message::Settings(SettingsMessage::SetNumericZero(
-        rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
     )));
     let (_, w101_in_settings, _) = measure_card_widths(&app);
     assert!(w101_in_settings > 850.0);
@@ -4448,7 +4448,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Fixed),
     ));
     let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
-        field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        field: scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
         value: "600".to_string(),
     }));
     let (w100_fixed, w101_fixed, w102_fixed) = measure_card_widths(&app);
@@ -4458,7 +4458,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
 
     // Case D: Fixed mode with `post_card_max_width = 0` behaves like Expand
     let _ = app.send(Message::Settings(SettingsMessage::SetNumericZero(
-        rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
     )));
     let (w100_fixed_zero, w101_fixed_zero, w102_fixed_zero) = measure_card_widths(&app);
     assert!(
@@ -4518,12 +4518,12 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
 #[test]
 fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertical_blank_space() {
     use iced::advanced::Widget;
-    use rschan::gui::app::state::ScreenshotScope;
-    use rschan::model::settings::SettingsMessage;
-    use rschan::gui::screenshot::capture_tab_screenshot;
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::settings::PostCardWidthMode;
+    use scry_plugin_chan::gui::app::state::ScreenshotScope;
+    use scry_plugin_chan::model::settings::SettingsMessage;
+    use scry_plugin_chan::gui::screenshot::capture_tab_screenshot;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::settings::PostCardWidthMode;
 
     let mut app = create_test_app();
 
@@ -4571,7 +4571,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
 
     // Write dummy local images so expanded media resolves a real image path
     let store =
-        rschan::model::archive_store::ArchiveStore::new(&app.chan().settings.storage_directory);
+        scry_plugin_chan::model::archive_store::ArchiveStore::new(&app.chan().settings.storage_directory);
     let thread_dir = store.thread_dir("g", 1700000100, 100);
     std::fs::create_dir_all(&thread_dir).unwrap();
     let img_100 = image::RgbaImage::from_pixel(192, 108, image::Rgba([40, 120, 200, 255]));
@@ -4634,7 +4634,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
     ));
     let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
-        field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        field: scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
         value: "600".to_string(),
     }));
     let ((w100_tight, h100_tight), (w101_tight, h101_tight)) = measure_cards(&app);
@@ -4740,7 +4740,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     // Uncapped Tight(0) on 1600x1400 window: scroll viewport below wrapped toolbar is ~1308px,
     // available_h = 1308 - 140 = 1168px => 1080x1920 scales to 657x1168; card = ~674x1223px
     let _ = app.send(Message::Settings(SettingsMessage::SetNumericZero(
-        rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
     )));
     {
         let mut elem = app.view();
@@ -4771,7 +4771,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     // Tight(400) on 1600x1400 window: inner width = 384px => 1080x1920 scales to 384x683,
     // so card height must shrink to ~738px (NOT stay at 1315px with 577px of blank padding!)
     let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
-        field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        field: scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
         value: "400".to_string(),
     }));
     {
@@ -4800,11 +4800,11 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
 #[test]
 fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     use iced::advanced::Widget;
-    use rschan::model::settings::SettingsMessage;
-    use rschan::gui::components::PostStreamMessage;
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::settings::PostCardWidthMode;
+    use scry_plugin_chan::model::settings::SettingsMessage;
+    use scry_plugin_chan::gui::components::PostStreamMessage;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::settings::PostCardWidthMode;
 
     let mut app = create_test_app();
     let _ = app.set_focused_sidebar_visible(false);
@@ -4882,7 +4882,7 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     .expect("tiny-skia renderer");
 
     let measure_tab = |app: &TestApp,
-                       tab_id: rschan::model::tab::TabId,
+                       tab_id: scry_plugin_chan::model::tab::TabId,
                        vp_w: f32,
                        vp_h: f32|
      -> Vec<(u64, f32, f32)> {
@@ -4922,7 +4922,7 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
     ));
     let _ = app.send(Message::Settings(SettingsMessage::SetNumericZero(
-        rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
     )));
     let tight_zero_metrics = measure_tab(&app, thread_tab, 1400.0, 900.0);
     for ((no, w_exp, h_exp), (_, w_tight, h_tight)) in
@@ -4948,7 +4948,7 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     // 2. Tight(260) (narrow max width cap) on a wide 1400px window must STILL expand just enough
     // to keep each post header on one row rather than wrapping timestamps/badges to a second row!
     let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
-        field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        field: scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
         value: "260".to_string(),
     }));
     let tight_260_metrics = measure_tab(&app, thread_tab, 1400.0, 900.0);
@@ -4973,7 +4973,7 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
 
     // 3. ContainerMergedView (adds leading `/{board}/#{thread}` badge)
     let _ = app.send(Message::Settings(SettingsMessage::SetNumericZero(
-        rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
     )));
     let _ = app.select_tab(container_tab);
     {
@@ -5023,16 +5023,16 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
 
 #[test]
 fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_tab_reply_refresh() {
-    use rschan::scry_core::TabModifyOp;
-    use rschan::gui::components::PostStreamMessage;
-    use rschan::gui::components::board_view::BoardMessage;
-    use rschan::gui::components::quick_reply::QuickReplyMessage;
-    use rschan::model::api::catalog::CatalogThread;
-    use rschan::model::api::post::Post;
-    use rschan::model::api::posting::{PostSubmissionOutcome, parse_captcha_json};
-    use rschan::model::api::{IndexPage, PageThread, Thread};
-    use rschan::model::command::AppCommand;
-    use rschan::model::session::{CatalogSort, PostDestination};
+    use scry_core::TabModifyOp;
+    use scry_plugin_chan::gui::components::PostStreamMessage;
+    use scry_plugin_chan::gui::components::board_view::BoardMessage;
+    use scry_plugin_chan::gui::components::quick_reply::QuickReplyMessage;
+    use scry_plugin_chan::model::api::catalog::CatalogThread;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::posting::{PostSubmissionOutcome, parse_captcha_json};
+    use scry_plugin_chan::model::api::{IndexPage, PageThread, Thread};
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::session::{CatalogSort, PostDestination};
 
     let mut app = create_test_app();
 
@@ -5526,7 +5526,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
     app.tab_mut(child_g1).mark_dead();
     let _ = app.shell.modify_focused_tab(TabModifyOp::SetBadge {
         tab_id: child_g1,
-        badge: rschan::scry_core::TabBadge {
+        badge: scry_core::TabBadge {
             alert_label: Some("404".to_string()),
             ..Default::default()
         },
@@ -5624,11 +5624,11 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
     use iced::advanced::renderer::Headless;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::model::api::catalog::{CatalogPage, CatalogThread};
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::command::AppCommand;
-    use rschan::model::settings::PostCardWidthMode;
+    use scry_plugin_chan::model::api::catalog::{CatalogPage, CatalogThread};
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::settings::PostCardWidthMode;
 
     let mut renderer = iced::futures::executor::block_on(
         <iced::Renderer as Headless>::new(
@@ -5781,17 +5781,17 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Shell, Widget};
     use iced::{Rectangle, Size};
-    use rschan::scry_iced::scroll_ops::{
+    use scry_iced::scroll_ops::{
         compute_placement_scroll_delta, find_bounds, ScrollAlignmentMode, WidgetPlacement,
     };
-    use rschan::gui::components::container_merged_view::{
+    use scry_plugin_chan::gui::components::container_merged_view::{
         container_post_card_id, CONTAINER_SCROLLABLE_ID,
     };
-    use rschan::gui::components::thread_view::{post_card_id, THREAD_SCROLLABLE_ID};
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::command::AppCommand;
-    use rschan::model::settings::PostCardWidthMode;
+    use scry_plugin_chan::gui::components::thread_view::{post_card_id, THREAD_SCROLLABLE_ID};
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::settings::PostCardWidthMode;
 
     let renderer = iced::futures::executor::block_on(
         <iced::Renderer as Headless>::new(
@@ -5801,7 +5801,7 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
     )
     .expect("tiny-skia renderer");
 
-    let resolve_card = |root: &mut iced::Element<'_, rschan::scry_iced::ShellMessage>,
+    let resolve_card = |root: &mut iced::Element<'_, scry_iced::ShellMessage>,
                         tree: &mut iced::advanced::widget::Tree,
                         win_size: Size,
                         card_id: iced::widget::Id|
@@ -5821,7 +5821,7 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
         }
     };
 
-    let scroll_by_y = |root: &mut iced::Element<'_, rschan::scry_iced::ShellMessage>,
+    let scroll_by_y = |root: &mut iced::Element<'_, scry_iced::ShellMessage>,
                        tree: &mut iced::advanced::widget::Tree,
                        scroller_id: iced::widget::Id,
                        dy: f32| {
@@ -5865,7 +5865,7 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
         );
     };
 
-    let snap_end = |root: &mut iced::Element<'_, rschan::scry_iced::ShellMessage>,
+    let snap_end = |root: &mut iced::Element<'_, scry_iced::ShellMessage>,
                     tree: &mut iced::advanced::widget::Tree,
                     scroller_id: iced::widget::Id| {
         struct SnapEnd {
@@ -6102,17 +6102,17 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::scry_core::CardWidthMode;
-    use rschan::scry_iced::scroll_ops::find_bounds;
-    use rschan::scry_iced::{compute_universal_card_geometry, compute_universal_card_width};
-    use rschan::gui::components::post_card::{
+    use scry_core::CardWidthMode;
+    use scry_iced::scroll_ops::find_bounds;
+    use scry_iced::{compute_universal_card_geometry, compute_universal_card_width};
+    use scry_plugin_chan::gui::components::post_card::{
         HeaderItemSpec, PostCardWidthSpec, StreamPostGeometryParams,
         build_stream_post_universal_card_spec, compute_natural_post_card_width,
         compute_stream_post_card_geometry,
     };
-    use rschan::gui::components::thread_view::post_card_id;
-    use rschan::model::api::Thread;
-    use rschan::model::api::post::Post;
+    use scry_plugin_chan::gui::components::thread_view::post_card_id;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
 
     let renderer = iced::futures::executor::block_on(
         <iced::Renderer as Headless>::new(
@@ -6295,17 +6295,17 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
     use iced::advanced::widget::operation::Outcome;
     use iced::advanced::{Shell, Widget};
     use iced::{Point, Rectangle, Size};
-    use rschan::scry_core::{CardWidthMode, MediaExpansionMode};
-    use rschan::scry_iced::HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE;
-    use rschan::scry_iced::scroll_ops::{WidgetPlacement, find_bounds};
-    use rschan::gui::components::container_merged_view::container_post_card_id;
-    use rschan::gui::components::post_card::{
+    use scry_core::{CardWidthMode, MediaExpansionMode};
+    use scry_iced::HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE;
+    use scry_iced::scroll_ops::{WidgetPlacement, find_bounds};
+    use scry_plugin_chan::gui::components::container_merged_view::container_post_card_id;
+    use scry_plugin_chan::gui::components::post_card::{
         post_media_hscroll_id, post_media_id, post_media_zoom_id,
     };
-    use rschan::gui::components::thread_view::post_card_id;
-    use rschan::model::api::Thread;
-    use rschan::model::api::post::Post;
-    use rschan::model::command::AppCommand;
+    use scry_plugin_chan::gui::components::thread_view::post_card_id;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::command::AppCommand;
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -6640,12 +6640,12 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
     use iced::advanced::widget::operation::Outcome;
     use iced::advanced::{Shell, Widget};
     use iced::{Point, Rectangle, Size};
-    use rschan::scry_iced::{BodyClickedToken, BodyHighlight, BodyLineHighlighter, find_bounds};
-    use rschan::gui::components::rich_comment::{ChanLineHighlighter, chan_body_highlighter};
-    use rschan::gui::components::thread_view::post_card_id;
-    use rschan::model::api::Thread;
-    use rschan::model::api::post::{Post, QuoteTarget};
-    use rschan::model::command::AppCommand;
+    use scry_iced::{BodyClickedToken, BodyHighlight, BodyLineHighlighter, find_bounds};
+    use scry_plugin_chan::gui::components::rich_comment::{ChanLineHighlighter, chan_body_highlighter};
+    use scry_plugin_chan::gui::components::thread_view::post_card_id;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::{Post, QuoteTarget};
+    use scry_plugin_chan::model::command::AppCommand;
 
     // 1. ChanLineHighlighter plugs >>quote, >>>/board/thread, URL, and >greentext into BodyLineHighlighter<QuoteTarget>
     let hl = ChanLineHighlighter;
@@ -6868,9 +6868,9 @@ async fn test_post_stream_projects_virtual_stream_subkey_and_mounts_keyed_virtua
     use iced::advanced::renderer::Headless;
     use iced::advanced::Widget;
     use iced::Size;
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::command::AppCommand;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::command::AppCommand;
 
     let renderer = <iced::Renderer as Headless>::new(
         iced::advanced::renderer::Settings::default(),
@@ -6981,10 +6981,10 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Shell, Widget};
     use iced::{Point, Rectangle, Size, Vector};
-    use rschan::scry_iced::scroll_ops::find_bounds;
-    use rschan::gui::components::thread_view::post_card_id;
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
+    use scry_iced::scroll_ops::find_bounds;
+    use scry_plugin_chan::gui::components::thread_view::post_card_id;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
     use std::io::Cursor;
     use std::time::{Duration, Instant};
 
@@ -7133,12 +7133,12 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
     let mut sim_now = Instant::now();
 
     // Helper mirroring iced_runtime::UserInterface::update (overlay + root + Layout/Overlay relayout)
-    let update_ui_once = |root: &mut iced::Element<'_, rschan::scry_iced::ShellMessage>,
+    let update_ui_once = |root: &mut iced::Element<'_, scry_iced::ShellMessage>,
                           tree: &mut iced::advanced::widget::Tree,
                           renderer: &mut iced::Renderer,
                           ev: &iced::Event,
                           cur: iced::mouse::Cursor|
-     -> (Vec<rschan::scry_iced::ShellMessage>, iced::advanced::shell::Invalidation) {
+     -> (Vec<scry_iced::ShellMessage>, iced::advanced::shell::Invalidation) {
         let mut status = iced::advanced::shell::Invalidation::None;
         let mut layout = Layout::new(tree.size);
         let mut bus = Bus::new();
@@ -7452,15 +7452,15 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
 
 #[test]
 fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_on_close_reset_and_private_teardown() {
-    use rschan::scry_core::{PluginTabStore, ShellCommand, TabModifyOp};
-    use rschan::gui::components::quick_reply::QuickReplyMessage;
-    use rschan::model::api::Thread;
-    use rschan::model::api::post::Post;
+    use scry_core::{PluginTabStore, ShellCommand, TabModifyOp};
+    use scry_plugin_chan::gui::components::quick_reply::QuickReplyMessage;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
 
     let mut app = create_test_app();
 
-    // 1. PluginTabStore for ChanPlugin holds pure toolkit-free `rschan::model::session::TabSession` directly
-    let _pure_store: &PluginTabStore<rschan::model::session::TabSession> = app.tabs();
+    // 1. PluginTabStore for ChanPlugin holds pure toolkit-free `scry_plugin_chan::model::session::TabSession` directly
+    let _pure_store: &PluginTabStore<scry_plugin_chan::model::session::TabSession> = app.tabs();
 
     // 2. Public tab populates TabId-keyed presentation cache (`ChanBodyPool` + Quick Reply editor)
     let pub_tab = app.add_tab(
@@ -7576,7 +7576,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
     // Populate private clipboard & CAPTCHA GPU handle cache on priv_1
     let _ = app.select_tab(priv_1);
     let _ = app.send(Message::CommandTriggered(
-        rschan::model::command::AppCommand::CopyPostText,
+        scry_plugin_chan::model::command::AppCommand::CopyPostText,
     ));
     assert!(app.last_clipboard_content().is_some());
     assert!(app.chan().last_clipboard_payload.is_some());
@@ -7586,7 +7586,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
         img.write_to(&mut std::io::Cursor::new(&mut one_px_png), image::ImageFormat::Png)
             .expect("encode 1x1 png");
     }
-    let sample_captcha = rschan::model::api::CaptchaChallenge {
+    let sample_captcha = scry_plugin_chan::model::api::CaptchaChallenge {
         challenge: "priv-chal-1".to_string(),
         ttl: 120,
         img_width: 1,
@@ -7595,10 +7595,10 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
         ..Default::default()
     };
     let _ = app.send(Message::QuickReply(
-        rschan::gui::components::quick_reply::QuickReplyMessage::Open,
+        scry_plugin_chan::gui::components::quick_reply::QuickReplyMessage::Open,
     ));
     let _ = app.send(Message::QuickReply(
-        rschan::gui::components::quick_reply::QuickReplyMessage::CaptchaLoaded {
+        scry_plugin_chan::gui::components::quick_reply::QuickReplyMessage::CaptchaLoaded {
             tab_id: priv_1,
             result: Ok(sample_captcha),
         },
@@ -7660,15 +7660,15 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
             ..Default::default()
         }));
     let _ = app.send(Message::CommandTriggered(
-        rschan::model::command::AppCommand::CopyPostText,
+        scry_plugin_chan::model::command::AppCommand::CopyPostText,
     ));
     let _ = app.send(Message::QuickReply(
-        rschan::gui::components::quick_reply::QuickReplyMessage::Open,
+        scry_plugin_chan::gui::components::quick_reply::QuickReplyMessage::Open,
     ));
     let _ = app.send(Message::QuickReply(
-        rschan::gui::components::quick_reply::QuickReplyMessage::CaptchaLoaded {
+        scry_plugin_chan::gui::components::quick_reply::QuickReplyMessage::CaptchaLoaded {
             tab_id: pw_tab,
-            result: Ok(rschan::model::api::CaptchaChallenge {
+            result: Ok(scry_plugin_chan::model::api::CaptchaChallenge {
                 challenge: "priv-chal-2".to_string(),
                 ttl: 120,
                 img_width: 1,
@@ -7688,7 +7688,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
             .expect("lock")
             .is_some()
     );
-    let _ = app.update(rschan::scry_iced::ShellMessage::WindowClosed(priv_win));
+    let _ = app.update(scry_iced::ShellMessage::WindowClosed(priv_win));
     assert!(
         app.last_clipboard_content().is_none() && app.chan().last_clipboard_payload.is_none(),
         "AllPrivateClosed must purge BrowserShell & ChanCore clipboard caches"
@@ -7713,11 +7713,11 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::scry_iced::scroll_ops::find_bounds;
-    use rschan::gui::components::thread_view::post_card_id;
-    use rschan::model::api::Thread;
-    use rschan::model::api::post::Post;
-    use rschan::model::command::AppCommand;
+    use scry_iced::scroll_ops::find_bounds;
+    use scry_plugin_chan::gui::components::thread_view::post_card_id;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::command::AppCommand;
 
     let mut renderer = <iced::Renderer as Headless>::new(
         iced::advanced::renderer::Settings::default(),
@@ -7731,7 +7731,7 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
     let win_size = Size::new(win_w as f32, win_h as f32);
     let viewport = Rectangle::with_size(win_size);
     let limits = Limits::new(Size::ZERO, win_size);
-    let palette = rschan::scry_iced::theme::DARK_PALETTE;
+    let palette = scry_iced::theme::DARK_PALETTE;
 
     let mut app = create_test_app();
     let thread_no = 700_000u64;
@@ -7773,7 +7773,7 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
     };
 
     let _ = app.send_thread_loaded(thread_tab, Ok(Thread::new(posts)));
-    let _ = app.send(rschan::ChanViewMessage::PostStreamScrolled(mk_iced_vp(0.0)));
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::PostStreamScrolled(mk_iced_vp(0.0)));
     app.ensure_comment_contents(thread_tab);
 
     let mut tree = iced::advanced::widget::Tree::empty();
@@ -7858,7 +7858,7 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
     // 2. Scroll to bottom of 120-post thread -> post #700001 is evicted from HydratedBodyPool
     // while KeyedVirtualColumn caches its laid-out Widget::Tree.
     let _ = app.cmd(AppCommand::NavigateBottom);
-    let _ = app.send(rschan::ChanViewMessage::PostStreamScrolled(mk_iced_vp(
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::PostStreamScrolled(mk_iced_vp(
         16_000.0,
     )));
     app.ensure_comment_contents(thread_tab);
@@ -7878,7 +7878,7 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
     // 3. Scroll back to top -> post #700001 gets a brand-new text_editor::Content while
     // KeyedVirtualColumn recycles its cached Widget::Tree at the SAME geometry_key!
     let _ = app.cmd(AppCommand::NavigateTop);
-    let _ = app.send(rschan::ChanViewMessage::PostStreamScrolled(mk_iced_vp(0.0)));
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::PostStreamScrolled(mk_iced_vp(0.0)));
     app.ensure_comment_contents(thread_tab);
 
     let (returned_glyphs, returned_bounds) = count_body_glyph_pixels(&app, &mut tree, &mut renderer);
@@ -7899,10 +7899,10 @@ async fn test_iced_returning_to_main_post_from_many_nested_posts_targets_main_po
     use iced::advanced::widget::Tree;
     use iced::advanced::widget::operation::Outcome;
     use iced::{Rectangle, Size};
-    use rschan::scry_iced::scroll_ops::{
+    use scry_iced::scroll_ops::{
         ScrollAlignmentMode, WidgetPlacement, compute_placement_scroll_delta, find_bounds,
     };
-    use rschan::gui::components::thread_view::{post_body_card_id, post_card_id};
+    use scry_plugin_chan::gui::components::thread_view::{post_body_card_id, post_card_id};
 
     let mut app = create_test_app();
     let thread_no = 940_000u64;
@@ -7918,7 +7918,7 @@ async fn test_iced_returning_to_main_post_from_many_nested_posts_targets_main_po
     );
     let _ = app.select_tab(tab_id);
 
-    let mut posts = vec![rschan::model::api::post::Post {
+    let mut posts = vec![scry_plugin_chan::model::api::post::Post {
         no: thread_no,
         resto: 0,
         time: 1_716_940_000,
@@ -7928,7 +7928,7 @@ async fn test_iced_returning_to_main_post_from_many_nested_posts_targets_main_po
         ..Default::default()
     }];
     for i in 1..=16_u64 {
-        posts.push(rschan::model::api::post::Post {
+        posts.push(scry_plugin_chan::model::api::post::Post {
             no: thread_no + i,
             resto: thread_no,
             time: 1_716_940_000 + i,
@@ -7944,11 +7944,11 @@ async fn test_iced_returning_to_main_post_from_many_nested_posts_targets_main_po
     }
 
     app.tab_mut(tab_id)
-        .set_thread_data(Some(rschan::model::api::Thread::new(posts)));
+        .set_thread_data(Some(scry_plugin_chan::model::api::Thread::new(posts)));
     app.tab_mut(tab_id).set_viewport_size(1000.0, 680.0);
 
     // Expand all 16 nested replies under #940000 via `c`
-    let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
     assert_eq!(app.tab(tab_id).nested_quotes().len(), 16);
     app.ensure_comment_contents(tab_id);
 
@@ -8000,18 +8000,18 @@ async fn test_iced_returning_to_main_post_from_many_nested_posts_targets_main_po
     );
 
     // Step `J` into first nested post `[940000, 940001]`, then `K` back to main post (`None`):
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNextNested);
     assert_eq!(
         app.tab(tab_id).focused_nested_path(),
         Some(&[thread_no, thread_no + 1][..])
     );
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrevNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigatePrevNested);
     assert_eq!(app.tab(tab_id).focused_nested_path(), None);
 
     // `pending_scroll_realign` must record `FocusBody` (not `FocusStep` on the 1,500px outer card!)
     assert_eq!(
         app.tab(tab_id).stream().pending_scroll_realign,
-        Some(rschan::scry_core::StreamScrollTarget::FocusBody {
+        Some(scry_core::StreamScrollTarget::FocusBody {
             index: thread_no as usize,
             sub_key: None,
             is_down: false,
@@ -8059,9 +8059,9 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
     use iced::advanced::widget::Tree;
     use iced::advanced::widget::operation::Outcome;
     use iced::{Point, Rectangle, Size, Vector};
-    use rschan::scry_core::MediaExpansionMode;
-    use rschan::scry_iced::scroll_ops::find_bounds;
-    use rschan::gui::components::post_card::{post_media_hscroll_id, post_media_id};
+    use scry_core::MediaExpansionMode;
+    use scry_iced::scroll_ops::find_bounds;
+    use scry_plugin_chan::gui::components::post_card::{post_media_hscroll_id, post_media_id};
     use std::io::Cursor;
     use std::time::{Duration, Instant};
 
@@ -8115,7 +8115,7 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
 
     let op_time = 1_717_960_000u64;
     let tim = 1_717_960_000_001u64;
-    let thread = rschan::model::api::Thread::new(vec![rschan::model::api::post::Post {
+    let thread = scry_plugin_chan::model::api::Thread::new(vec![scry_plugin_chan::model::api::post::Post {
         no: thread_no,
         resto: 0,
         time: op_time,
@@ -8147,7 +8147,7 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
     }
 
     app.tab_mut(tab_id).set_thread_data(Some(thread));
-    let _ = app.cmd(rschan::model::command::AppCommand::ToggleMediaZoom);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleMediaZoom);
     assert_eq!(
         app.tab(tab_id).media_expansion_mode_at_path(&[thread_no]),
         MediaExpansionMode::FullResolution
@@ -8392,11 +8392,11 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
 
 #[test]
 fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_clipboard() {
-    use rschan::model::settings::SettingsMessage;
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::command::AppCommand;
-    use rschan::model::tab::ChanTabKindExt;
+    use scry_plugin_chan::model::settings::SettingsMessage;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::tab::ChanTabKindExt;
 
     let mut app = common::create_test_app();
     let shots_dir = app.temp_dir.join("iced_async_shots");
@@ -8445,7 +8445,7 @@ fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png
     assert_eq!(
         app.tab(t_id).screenshot_status(),
         Some("⏳ Capturing screenshot..."),
-        "Pressing Shift+S in bough-iced must immediately set in-progress status before worker completion drains"
+        "Pressing Shift+S in scry-iced must immediately set in-progress status before worker completion drains"
     );
     assert!(
         app.tab(t_id).screenshot_status_set_at().is_none(),
@@ -8487,18 +8487,18 @@ fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png
 
 #[test]
 fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_both_files() {
-    use rschan::scry_iced::{
+    use scry_iced::{
         BrowserShell, OffscreenScreenshotRenderer, PluginSnapshot, PluginView, PluginViewContext,
         ShellProfile, ViewEvent, ViewRouter,
     };
-    use rschan::core::ChanCore;
-    use rschan::gui::app::{CHAN_PLUGIN_ID, ChanIcedView, ChanViewMessage, TabSession};
-    use rschan::model::settings::SettingsMessage;
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::command::AppCommand;
-    use rschan::model::settings::TestSandbox;
-    use rschan::model::tab::ChanRoute;
+    use scry_plugin_chan::core::ChanCore;
+    use scry_plugin_chan::gui::app::{CHAN_PLUGIN_ID, ChanIcedView, ChanViewMessage, TabSession};
+    use scry_plugin_chan::model::settings::SettingsMessage;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::settings::TestSandbox;
+    use scry_plugin_chan::model::tab::ChanRoute;
     use std::sync::{Arc, Condvar, Mutex};
 
     struct ReorderingIcedChanView {
@@ -8512,11 +8512,11 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
         fn view<'a>(
             &'a self,
             core: &'a ChanCore,
-            tab_id: rschan::scry_core::TabId,
+            tab_id: scry_core::TabId,
             route: &ChanRoute,
             snap: PluginSnapshot<'a, ChanRoute, TabSession>,
             ctx: PluginViewContext<'a>,
-        ) -> iced::Element<'a, ViewEvent<rschan::core::Message, ChanViewMessage>> {
+        ) -> iced::Element<'a, ViewEvent<scry_plugin_chan::core::Message, ChanViewMessage>> {
             self.inner.view(core, tab_id, route, snap, ctx)
         }
 
@@ -8524,10 +8524,10 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
             let fast_finished = Arc::clone(&self.fast_finished);
             Some(Arc::new(move |payload, _private_bytes, _palette| {
                 let job = payload
-                    .downcast_ref::<rschan::core::screenshot::ChanScreenshotJob>()
+                    .downcast_ref::<scry_plugin_chan::core::screenshot::ChanScreenshotJob>()
                     .ok_or_else(|| "invalid job".to_string())?;
                 let is_multi_post = job.plan.post_nos.len() > 1;
-                if is_multi_post && rschan::scry_runtime::screenshot_worker_concurrency() >= 2 {
+                if is_multi_post && scry_runtime::screenshot_worker_concurrency() >= 2 {
                     let (lock, cvar) = &*fast_finished;
                     let mut done = lock.lock().expect("lock");
                     let deadline =
@@ -8564,7 +8564,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
                     *lock.lock().expect("lock") = true;
                     cvar.notify_all();
                 }
-                Ok(rschan::scry_runtime::RenderedScreenshot {
+                Ok(scry_runtime::RenderedScreenshot {
                     width: w,
                     height: h,
                     rgba: Arc::new(img.into_raw()),
@@ -8574,14 +8574,14 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
         }
     }
 
-    if rschan::scry_runtime::screenshot_worker_concurrency() < 2 {
+    if scry_runtime::screenshot_worker_concurrency() < 2 {
         return;
     }
 
     let sandbox = TestSandbox::new("iced_out_of_order_screenshots");
     let shots_dir = sandbox.join("iced_reordered_shots");
     std::fs::create_dir_all(&shots_dir).expect("create iced_reordered_shots");
-    let profile = ShellProfile::sandboxed("rschan-iced", "rschan", true, &sandbox);
+    let profile = ShellProfile::sandboxed("scry-chan-iced", "Scry Chan", true, &sandbox);
     let thread_route = ChanRoute::Thread {
         board_code: "g".to_string(),
         thread_no: 940_200,
@@ -8605,13 +8605,13 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
 
     let _ = shell.send_plugin_message::<ChanCore>(
         CHAN_PLUGIN_ID,
-        rschan::core::Message::Settings(SettingsMessage::ScreenshotsInputChanged(
+        scry_plugin_chan::core::Message::Settings(SettingsMessage::ScreenshotsInputChanged(
             shots_dir.to_string_lossy().to_string(),
         )),
     );
     let _ = shell.send_plugin_message::<ChanCore>(
         CHAN_PLUGIN_ID,
-        rschan::core::Message::Settings(SettingsMessage::SaveScreenshotsDirectory),
+        scry_plugin_chan::core::Message::Settings(SettingsMessage::SaveScreenshotsDirectory),
     );
     let core_repo = shell
         .plugin::<ChanCore>(CHAN_PLUGIN_ID)
@@ -8620,7 +8620,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
         .clone();
     let _ = shell.send_plugin_message::<ChanCore>(
         CHAN_PLUGIN_ID,
-        rschan::core::Message::prepared_thread(
+        scry_plugin_chan::core::Message::prepared_thread(
             &core_repo,
             false,
             tid,
@@ -8652,11 +8652,11 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
     // Trigger seq 1 (full thread -> 28x52, finishes second) then seq 2 (single post -> 14x16, finishes first)
     let _ = shell.send_plugin_message::<ChanCore>(
         CHAN_PLUGIN_ID,
-        rschan::core::Message::CommandTriggered(AppCommand::ScreenshotThread),
+        scry_plugin_chan::core::Message::CommandTriggered(AppCommand::ScreenshotThread),
     );
     let _ = shell.send_plugin_message::<ChanCore>(
         CHAN_PLUGIN_ID,
-        rschan::core::Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts),
+        scry_plugin_chan::core::Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts),
     );
     assert!(shell.wait_for_pending_screenshots(std::time::Duration::from_secs(10)));
 
@@ -8694,11 +8694,11 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
 
 #[test]
 fn test_iced_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_without_leak() {
-    use rschan::scry_core::ShellCommand;
-    use rschan::model::settings::SettingsMessage;
-    use rschan::model::api::post::Post;
-    use rschan::model::api::Thread;
-    use rschan::model::tab::ChanTabKindExt;
+    use scry_core::ShellCommand;
+    use scry_plugin_chan::model::settings::SettingsMessage;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::tab::ChanTabKindExt;
 
     let mut app = common::create_test_app();
     let shots_dir = app.temp_dir.join("iced_priv_epoch_shots");
@@ -8739,7 +8739,7 @@ fn test_iced_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
 
     // Close the PrivateWindow (`AllPrivateClosed`) BEFORE draining background screenshot worker!
     let priv_wid = app.focused_window_id().expect("private window id");
-    let _ = app.update(rschan::scry_iced::ShellMessage::WindowClosed(priv_wid));
+    let _ = app.update(scry_iced::ShellMessage::WindowClosed(priv_wid));
     assert!(app.workspace().all_private_live_tab_ids().is_empty());
 
     // Now drain background screenshot worker completion
@@ -8765,13 +8765,13 @@ fn test_iced_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
 
 #[test]
 fn test_iced_quick_reply_min_dimensions_and_dismissible_notifications() {
-    use rschan::scry_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
-    use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
-    use rschan::gui::components::quick_reply::{
+    use scry_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
+    use scry_plugin_chan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
+    use scry_plugin_chan::gui::components::quick_reply::{
         QUICK_REPLY_DEFAULT_HEIGHT, QUICK_REPLY_DEFAULT_WIDTH, QUICK_REPLY_MIN_HEIGHT,
         QUICK_REPLY_MIN_WIDTH, QuickReplyMessage,
     };
-    use rschan::model::api::PostSubmissionOutcome;
+    use scry_plugin_chan::model::api::PostSubmissionOutcome;
 
     let mut app = create_test_app();
     let t_id = app.add_tab(
@@ -8882,21 +8882,21 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
     use iced::advanced::widget::tree::Tree;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::scry_core::{
+    use scry_core::{
         CompiledKeybinds, CompiledPluginKeybinds, KeybindAction, MediaExpansionMode, ShellCommand,
          compile_action_map, default_stream_keybind_specs,
     };
-    use rschan::scry_iced::ClipboardPayload;
-    use rschan::gui::components::post_card::{
+    use scry_iced::ClipboardPayload;
+    use scry_plugin_chan::gui::components::post_card::{
         post_attachment_media_hscroll_id, post_attachment_media_id, post_attachment_media_zoom_id,
     };
-    use rschan::gui::components::thread_view::gallery_post_card_id;
-    use rschan::gui::screenshot::ScreenshotRenderJob;
-    use rschan::model::api::endpoint::SiteId;
-    use rschan::model::api::post::{Post, PostAttachment};
-    use rschan::model::archive_store::ArchiveStore;
-    use rschan::model::command::AppCommand;
-    use rschan::model::session::{ScreenshotScope, TabSession, ThreadViewMode};
+    use scry_plugin_chan::gui::components::thread_view::gallery_post_card_id;
+    use scry_plugin_chan::gui::screenshot::ScreenshotRenderJob;
+    use scry_plugin_chan::model::api::endpoint::SiteId;
+    use scry_plugin_chan::model::api::post::{Post, PostAttachment};
+    use scry_plugin_chan::model::archive_store::ArchiveStore;
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::session::{ScreenshotScope, TabSession, ThreadViewMode};
 
     // 1. Verify multi-attachment keybinds exist in SharedKeybind and have ZERO chord collisions with ShellCommand
     let stream_specs = default_stream_keybind_specs();
@@ -8939,7 +8939,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
             "AppCommand must handle shared action '{action_key}'"
         );
         for seq_str in find_stream_seqs(action_key) {
-            let chord = rschan::scry_core::KeybindChord::parse(&seq_str)
+            let chord = scry_core::KeybindChord::parse(&seq_str)
                 .unwrap_or_else(|| panic!("valid chord {seq_str}"));
             assert!(
                 !compiled_shell.contains_key(&chord),
@@ -8970,7 +8970,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
     let sha_d = make_sha('d');
     let sha_e = make_sha('e');
 
-    let att_0 = PostAttachment::from_lynxchan_sha256(rschan::model::api::LynxChanAttachmentSpec {
+    let att_0 = PostAttachment::from_lynxchan_sha256(scry_plugin_chan::model::api::LynxChanAttachmentSpec {
         site_id: &site_id,
         board: "tech",
         thread_no: 4400,
@@ -8989,7 +8989,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
         remote_url: format!("/.media/{sha_a}.png"),
         remote_thumb_url: format!("/.media/t_{sha_a}"),
     });
-    let att_1 = PostAttachment::from_lynxchan_sha256(rschan::model::api::LynxChanAttachmentSpec {
+    let att_1 = PostAttachment::from_lynxchan_sha256(scry_plugin_chan::model::api::LynxChanAttachmentSpec {
         site_id: &site_id,
         board: "tech",
         thread_no: 4400,
@@ -9008,7 +9008,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
         remote_url: format!("/.media/{sha_b}.png"),
         remote_thumb_url: format!("/.media/t_{sha_b}"),
     });
-    let att_2 = PostAttachment::from_lynxchan_sha256(rschan::model::api::LynxChanAttachmentSpec {
+    let att_2 = PostAttachment::from_lynxchan_sha256(scry_plugin_chan::model::api::LynxChanAttachmentSpec {
         site_id: &site_id,
         board: "tech",
         thread_no: 4400,
@@ -9045,7 +9045,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
     };
     op_post.sync_legacy_fields_from_primary_attachment();
 
-    let rep_att_0 = PostAttachment::from_lynxchan_sha256(rschan::model::api::LynxChanAttachmentSpec {
+    let rep_att_0 = PostAttachment::from_lynxchan_sha256(scry_plugin_chan::model::api::LynxChanAttachmentSpec {
         site_id: &site_id,
         board: "tech",
         thread_no: 4400,
@@ -9064,7 +9064,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
         remote_url: format!("/.media/{sha_d}.png"),
         remote_thumb_url: format!("/.media/t_{sha_d}"),
     });
-    let rep_att_1 = PostAttachment::from_lynxchan_sha256(rschan::model::api::LynxChanAttachmentSpec {
+    let rep_att_1 = PostAttachment::from_lynxchan_sha256(scry_plugin_chan::model::api::LynxChanAttachmentSpec {
         site_id: &site_id,
         board: "tech",
         thread_no: 4400,
@@ -9099,7 +9099,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
     };
     reply_post.sync_legacy_fields_from_primary_attachment();
 
-    let mut thread = rschan::model::api::Thread::new(vec![op_post, reply_post]);
+    let mut thread = scry_plugin_chan::model::api::Thread::new(vec![op_post, reply_post]);
     thread.stamp_context(&site_id, "tech", 4400);
     store.save_thread("tech", 4400, &thread).unwrap();
 
@@ -9302,7 +9302,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
 
     // 9. Offscreen Iced `ScreenshotRenderJob` in `All` mode & `Gallery` mode (5 tiles across 2 posts)
     let ws = app.workspace().clone();
-    let topo = rschan::scry_iced::PluginTopology::new(&ws, rschan::CHAN_PLUGIN_ID, Some(tid), &[]);
+    let topo = scry_iced::PluginTopology::new(&ws, scry_plugin_chan::CHAN_PLUGIN_ID, Some(tid), &[]);
     let all_shot = {
         let (chan, tabs) = app.chan_with_tabs_mut();
         let mut job =
@@ -9332,7 +9332,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
     }
 
     let topo_gal =
-        rschan::scry_iced::PluginTopology::new(&ws, rschan::CHAN_PLUGIN_ID, Some(tid), &[]);
+        scry_iced::PluginTopology::new(&ws, scry_plugin_chan::CHAN_PLUGIN_ID, Some(tid), &[]);
     let gal_shot = {
         let (chan, tabs) = app.chan_with_tabs_mut();
         let mut job = ScreenshotRenderJob::from_tab_session(

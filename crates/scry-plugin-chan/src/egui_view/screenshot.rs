@@ -84,7 +84,7 @@ pub fn inspect_screenshot_rendered_texts(job: &ChanScreenshotJob) -> Vec<String>
     texts
 }
 
-/// Renders a [`ChanScreenshotJob`] offscreen via `bough-egui`'s headless `wgpu` rasterizer,
+/// Renders a [`ChanScreenshotJob`] offscreen via `scry-egui`'s headless `wgpu` rasterizer,
 /// optionally falling back to `fallback_private_bytes` for RAM-only `PrivateTab` media.
 pub fn render_chan_screenshot_job_with_private_bytes(
     job: &ChanScreenshotJob,
@@ -134,7 +134,7 @@ pub fn chan_screenshot_job_from_cli_request(
     ChanScreenshotJob::from_cli_request(prep)
 }
 
-/// Renders a standalone [`crate::model::api::Thread`] screenshot offscreen via `bough-egui` (`wgpu`)
+/// Renders a standalone [`crate::model::api::Thread`] screenshot offscreen via `scry-egui` (`wgpu`)
 /// without writing to disk.
 pub fn render_cli_thread_screenshot(
     prep: &crate::cli::PreparedScreenshotInput,
@@ -147,7 +147,7 @@ pub fn render_cli_thread_screenshot(
     Ok((plan, rendered))
 }
 
-/// Called by `execute_cli_with_context` in `crates/bough-plugin-chan/src/lib.rs` when `egui` is active.
+/// Called by `execute_cli_with_context` in `crates/scry-plugin-chan/src/lib.rs` when `egui` is active.
 pub async fn execute_cli_screenshot_with_execution_options(
     args: crate::cli::CliArgs,
     effective_theme: Option<scry_core::CustomColors>,
@@ -169,7 +169,7 @@ pub async fn execute_cli_screenshot_with_execution_options(
     .await
 }
 
-/// Executes the CLI `screenshot` command via `bough-egui` with explicit sandbox control for external clipboard utilities.
+/// Executes the CLI `screenshot` command via `scry-egui` with explicit sandbox control for external clipboard utilities.
 pub async fn execute_cli_screenshot_with_context_options(
     args: crate::cli::CliArgs,
     effective_theme: Option<scry_core::CustomColors>,
@@ -186,7 +186,7 @@ pub async fn execute_cli_screenshot_with_context_options(
     .await
 }
 
-/// Executes the CLI `screenshot` command via `bough-egui` with an optional theme override and fallback settings.
+/// Executes the CLI `screenshot` command via `scry-egui` with an optional theme override and fallback settings.
 pub async fn execute_cli_screenshot_with_theme_and_fallback(
     args: crate::cli::CliArgs,
     effective_theme: Option<scry_core::CustomColors>,
@@ -202,7 +202,7 @@ pub async fn execute_cli_screenshot_with_theme_and_fallback(
     .await
 }
 
-/// Executes the CLI `screenshot` command via `bough-egui` with an optional theme override.
+/// Executes the CLI `screenshot` command via `scry-egui` with an optional theme override.
 pub async fn execute_cli_screenshot_with_theme(
     args: crate::cli::CliArgs,
     effective_theme: Option<scry_core::CustomColors>,
@@ -210,7 +210,7 @@ pub async fn execute_cli_screenshot_with_theme(
     execute_cli_screenshot_with_theme_and_fallback(args, effective_theme, None).await
 }
 
-/// Executes the CLI `screenshot` command via `bough-egui`.
+/// Executes the CLI `screenshot` command via `scry-egui`.
 pub async fn execute_cli_screenshot(
     args: crate::cli::CliArgs,
 ) -> Result<crate::cli::ScreenshotSummary, String> {
