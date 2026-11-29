@@ -2,6 +2,34 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hash::Hash;
 
+/// Fixed height of every non-stacked 3-track keybind capture row (`36.0`px).
+pub const KEYBIND_ROW_HEIGHT: f32 = 36.0;
+
+/// Fixed inner control height (`28.0`px) inside a `36.0`px keybind capture row.
+pub const KEYBIND_CONTROL_HEIGHT: f32 = 28.0;
+
+/// Fixed horizontal width (`220.0`px) of Track 2 (direct-type chord input / live capture readout).
+pub const KEYBIND_TRACK2_WIDTH: f32 = 220.0;
+
+/// Fixed horizontal width (`64.0`px) of Track 3 Slot A (`Record` / `✓ Save`).
+pub const KEYBIND_TRACK3_RECORD_WIDTH: f32 = 64.0;
+
+/// Fixed horizontal gap (`6.0`px) between Slot A and Slot B inside Track 3.
+pub const KEYBIND_TRACK3_GAP: f32 = 6.0;
+
+/// Fixed horizontal width (`54.0`px) of Track 3 Slot B (`Reset` / `Cancel` — permanent, never omitted).
+pub const KEYBIND_TRACK3_RESET_WIDTH: f32 = 54.0;
+
+/// Fixed total width (`124.0`px) of Track 3 (`64px + 6px + 54px`).
+pub const KEYBIND_TRACK3_WIDTH: f32 =
+    KEYBIND_TRACK3_RECORD_WIDTH + KEYBIND_TRACK3_GAP + KEYBIND_TRACK3_RESET_WIDTH;
+
+/// Fixed horizontal gap (`8.0`px) between Track 1, Track 2, and Track 3.
+pub const KEYBIND_TRACK_GAP: f32 = 8.0;
+
+/// Locked header row height (`24.0`px) for settings cards so unmodified and modified headers never shift vertically.
+pub const SETTINGS_CARD_HEADER_HEIGHT: f32 = 24.0;
+
 /// Toolkit-independent representation of named non-character keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DomainNamedKey {
@@ -376,7 +404,52 @@ impl KeybindSequence {
 }
 
 impl KeybindChord {
+    fn canonical_key_display(key: &str) -> &str {
+        match key {
+            "escape" => "Escape",
+            "arrowup" => "ArrowUp",
+            "arrowdown" => "ArrowDown",
+            "arrowleft" => "ArrowLeft",
+            "arrowright" => "ArrowRight",
+            "pageup" => "PageUp",
+            "pagedown" => "PageDown",
+            "home" => "Home",
+            "end" => "End",
+            "space" => "Space",
+            "enter" => "Enter",
+            "backspace" => "Backspace",
+            "delete" => "Delete",
+            "tab" => "Tab",
+            "f1" => "F1",
+            "f2" => "F2",
+            "f3" => "F3",
+            "f4" => "F4",
+            "f5" => "F5",
+            "f6" => "F6",
+            "f7" => "F7",
+            "f8" => "F8",
+            "f9" => "F9",
+            "f10" => "F10",
+            "f11" => "F11",
+            "f12" => "F12",
+            other => other,
+        }
+    }
+
     pub fn format_display(&self) -> String {
+        if !self.ctrl && !self.alt && self.shift {
+            if self.key == "]" {
+                return "}".to_string();
+            }
+            if self.key == "[" {
+                return "{".to_string();
+            }
+            if self.key.len() == 1
+                && self.key.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            {
+                return self.key.to_ascii_uppercase();
+            }
+        }
         let mut parts = Vec::new();
         if self.ctrl {
             parts.push("Ctrl".to_string());
@@ -385,16 +458,9 @@ impl KeybindChord {
             parts.push("Alt".to_string());
         }
         if self.shift {
-            if self.key.len() == 1
-                && self.key.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-                && !self.ctrl
-                && !self.alt
-            {
-                return self.key.to_ascii_uppercase();
-            }
             parts.push("Shift".to_string());
         }
-        parts.push(self.key.clone());
+        parts.push(Self::canonical_key_display(&self.key).to_string());
         parts.join("+")
     }
 }
@@ -483,16 +549,17 @@ impl PluginKeybindSpec {
 }
 
 /// Parses each string via [`KeybindSequence::parse`], keeping only the first entry for each unique
-/// [`KeybindSequence`] while preserving valid canonical formatting.
+/// [`KeybindSequence`] formatted in canonical display casing via [`KeybindSequence::format_display`].
 pub fn deduplicate_keybind_sequences(raw: &[String]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::with_capacity(raw.len());
     for entry in raw {
         let trimmed = entry.trim();
-        if let Some(parsed) = KeybindSequence::parse(trimmed)
-            && seen.insert(parsed)
-        {
-            out.push(trimmed.to_string());
+        if let Some(parsed) = KeybindSequence::parse(trimmed) {
+            let formatted = parsed.format_display();
+            if seen.insert(parsed) {
+                out.push(formatted);
+            }
         }
     }
     out
@@ -515,17 +582,50 @@ pub enum SequenceMatchOutcome<A = String> {
     Matched(A),
 }
 
+/// Strongly-typed dispatch scope owning a pending multi-chord prefix in [`KeySequenceState`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum KeySequenceScope {
+    Shell,
+    SharedStream,
+    SharedPanel,
+    UnifiedFeed,
+    PluginTab(String),
+    PluginPanel {
+        plugin_id: String,
+        panel_key: String,
+        detached: bool,
+    },
+    DetachedSharedPanel(String),
+    Custom(String),
+}
+
+impl KeySequenceScope {
+    pub fn from_id(scope_id: &str) -> Self {
+        match scope_id {
+            "__shell__" => Self::Shell,
+            "__shared_stream__" => Self::SharedStream,
+            "__shared_panel__" => Self::SharedPanel,
+            "__unified_feed__" => Self::UnifiedFeed,
+            other => Self::Custom(other.to_string()),
+        }
+    }
+}
+
 /// Per-window or per-shell pending multi-key chord prefix buffer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeySequenceState {
     pub pending: Vec<KeybindChord>,
-    pub plugin_id: Option<String>,
+    pub scope: Option<KeySequenceScope>,
 }
 
 impl KeySequenceState {
     pub fn clear(&mut self) {
         self.pending.clear();
-        self.plugin_id = None;
+        self.scope = None;
+    }
+
+    pub fn matches_scope(&self, target: &KeySequenceScope) -> bool {
+        self.scope.as_ref() == Some(target)
     }
 }
 
@@ -686,6 +786,26 @@ impl<A: Clone> CompiledSequenceMap<A> {
     where
         F: Fn(&A, &KeybindChord, bool) -> bool,
     {
+        self.match_input_scoped_with(
+            &KeySequenceScope::from_id(scope_id),
+            input,
+            is_input_focused,
+            state,
+            is_blocked_when_focused,
+        )
+    }
+
+    pub fn match_input_scoped_with<F>(
+        &self,
+        scope: &KeySequenceScope,
+        input: &KeyPressInput,
+        is_input_focused: bool,
+        state: &mut KeySequenceState,
+        is_blocked_when_focused: F,
+    ) -> SequenceMatchOutcome<A>
+    where
+        F: Fn(&A, &KeybindChord, bool) -> bool,
+    {
         if matches!(input.key, DomainKey::Named(DomainNamedKey::Escape))
             || input.code == DomainKeyCode::Escape
         {
@@ -693,7 +813,7 @@ impl<A: Clone> CompiledSequenceMap<A> {
             return SequenceMatchOutcome::None;
         }
 
-        if state.plugin_id.as_deref() != Some(scope_id) {
+        if !state.matches_scope(scope) {
             state.clear();
         }
 
@@ -714,7 +834,7 @@ impl<A: Clone> CompiledSequenceMap<A> {
                     return SequenceMatchOutcome::Matched(act);
                 }
                 Err(next_chord) => {
-                    state.plugin_id = Some(scope_id.to_string());
+                    state.scope = Some(scope.clone());
                     state.pending.push(next_chord);
                     return SequenceMatchOutcome::PendingPrefix;
                 }
@@ -730,7 +850,7 @@ impl<A: Clone> CompiledSequenceMap<A> {
                 SequenceMatchOutcome::Matched(act)
             }
             Err(first_chord) => {
-                state.plugin_id = Some(scope_id.to_string());
+                state.scope = Some(scope.clone());
                 state.pending.push(first_chord);
                 SequenceMatchOutcome::PendingPrefix
             }
@@ -814,8 +934,8 @@ impl<C: KeybindAction> CompiledKeybinds<C> {
             state.clear();
             return SequenceMatchOutcome::Matched(close_cmd);
         }
-        self.sequences.match_input_with(
-            "__shell__",
+        self.sequences.match_input_scoped_with(
+            &KeySequenceScope::Shell,
             input,
             is_input_focused,
             state,
@@ -904,8 +1024,23 @@ impl CompiledPluginKeybinds {
         is_input_focused: bool,
         state: &mut KeySequenceState,
     ) -> SequenceMatchOutcome {
-        self.sequences.match_input_with(
-            plugin_id,
+        self.match_input_scoped(
+            &KeySequenceScope::from_id(plugin_id),
+            input,
+            is_input_focused,
+            state,
+        )
+    }
+
+    pub fn match_input_scoped(
+        &self,
+        scope: &KeySequenceScope,
+        input: &KeyPressInput,
+        is_input_focused: bool,
+        state: &mut KeySequenceState,
+    ) -> SequenceMatchOutcome {
+        self.sequences.match_input_scoped_with(
+            scope,
             input,
             is_input_focused,
             state,
@@ -1699,7 +1834,7 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "move_tab_up".to_string(),
         vec![
-            "Alt+K".to_string(),
+            "Alt+Shift+k".to_string(),
             "Ctrl+Shift+ArrowUp".to_string(),
             "Alt+ArrowUp".to_string(),
         ],
@@ -1707,7 +1842,7 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "move_tab_down".to_string(),
         vec![
-            "Alt+J".to_string(),
+            "Alt+Shift+j".to_string(),
             "Ctrl+Shift+ArrowDown".to_string(),
             "Alt+ArrowDown".to_string(),
         ],
@@ -1715,7 +1850,7 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "increase_indent".to_string(),
         vec![
-            "Alt+L".to_string(),
+            "Alt+Shift+l".to_string(),
             "Ctrl+]".to_string(),
             "Ctrl+ArrowRight".to_string(),
             "Alt+ArrowRight".to_string(),
@@ -1724,7 +1859,7 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "decrease_indent".to_string(),
         vec![
-            "Alt+H".to_string(),
+            "Alt+Shift+h".to_string(),
             "Ctrl+[".to_string(),
             "Ctrl+ArrowLeft".to_string(),
             "Alt+ArrowLeft".to_string(),

@@ -139,6 +139,8 @@ pub use settings_controller::{
     SettingsPluginHost, SettingsSurface, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
 };
 pub use settings_form::{
+    KEYBIND_ROW_HEIGHT, KEYBIND_TRACK2_WIDTH, KEYBIND_TRACK3_GAP, KEYBIND_TRACK3_RECORD_WIDTH,
+    KEYBIND_TRACK3_RESET_WIDTH, KEYBIND_TRACK3_WIDTH, SETTINGS_CARD_HEADER_HEIGHT,
     SETTINGS_ROW_STACK_BREAKPOINT, SettingsPathRowSpec, settings_card, settings_danger_button,
     settings_path_row, settings_reset_chip, settings_row, settings_segmented_buttons,
     settings_stepper, settings_toggle_row,

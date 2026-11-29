@@ -363,7 +363,8 @@ fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_a
         }
     }
 
-    // 4. Live multi-plugin SettingsController + RuntimeRouter reports 0 shell collisions and 0 UI overlap badges
+    // 4. Live multi-plugin SettingsController + RuntimeRouter reports 0 shell collisions and only the
+    //    documented cross-plugin Panel("quick_note") <-> Chan::Tab("jump_to_new_posts") Alt+n overlap badge
     let router = build_all_plugins_router();
     let ctrl = SettingsController::in_memory();
     assert!(
@@ -373,7 +374,7 @@ fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_a
         "All factory default plugin shortcuts must have 0 ShellCommand leading-chord collisions"
     );
     let section_spec = ctrl.global_section_spec("keybindings", &router);
-    let unexpected_badges: Vec<(String, String)> = section_spec
+    let overlap_badges: Vec<(String, String)> = section_spec
         .iter_controls()
         .filter_map(|c| match c {
             SettingsControlSpec::KeybindCaptureRow {
@@ -384,9 +385,16 @@ fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_a
             _ => None,
         })
         .collect();
-    assert!(
-        unexpected_badges.is_empty(),
-        "Factory defaults across Shell + Shared + Chan + X + Notes must render 0 overlap badges, got: {unexpected_badges:?}"
+    assert_eq!(
+        overlap_badges,
+        vec![
+            ("Jump to First New Post".to_string(), "⚠ Notes".to_string()),
+            (
+                "Toggle Quick Note Scratchpad".to_string(),
+                "⚠ 4chan".to_string()
+            ),
+        ],
+        "Factory defaults across Shell + Shared + Chan + X + Notes must have zero Shell/Shared/X overlaps and surface only the cross-plugin Panel('quick_note') Alt+n badge"
     );
 }
 
@@ -1460,5 +1468,491 @@ async fn test_strict_panel_keybind_isolation_across_quick_reply_x_composer_and_q
                 && id.panel_key == QUICK_NOTE_PANEL_KEY
                 && st.is_open),
         "Open Panel('quick_note') Alt+n must execute at Stage 2 ahead of Chan Tab-scoped Alt+n"
+    );
+}
+
+#[tokio::test]
+async fn test_legacy_shell_json_and_bundle_keybind_migration_with_gg_normalization_across_all_plugins()
+ {
+    let sandbox = bough_core::TestSandbox::new("legacy_plugin_keybind_migration_all");
+    let profile = bough_runtime::ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    std::fs::create_dir_all(&profile.config_dir).expect("create config_dir");
+
+    // 1. Write legacy shell.json with pre-unification plugin_keybinds + legacy factory "g g" on stream_top
+    let legacy_json = serde_json::json!({
+        "stream_keybinds": {
+            "scroll_top": ["g g", "Home"]
+        },
+        "plugin_keybinds": {
+            "chan": {
+                "navigate_next": ["ctrl+j"],
+                "toggle_images_only": ["Alt+i"],
+                "submit_post": ["Ctrl+Shift+Enter"],
+                "scroll_top": ["g g"],
+                "toggle_gallery": ["Alt+v"]
+            },
+            "x": {
+                "open_external_player": ["Alt+o"],
+                "scroll_top": ["g g", "Home"],
+                "toggle_thread_mode": ["Alt+w"]
+            },
+            "notes": {
+                "new_note": ["Ctrl+Shift+a"],
+                "scroll_top": ["g g"]
+            }
+        }
+    });
+    std::fs::write(
+        profile.shell_settings_path(),
+        serde_json::to_string_pretty(&legacy_json).expect("json"),
+    )
+    .expect("write shell.json");
+
+    let (mut core, boot_fx) = ShellCore::boot(bough_runtime::ShellBoot::new(
+        profile.clone(),
+        build_all_plugins_router(),
+    ));
+    core.set_settle_capture(true);
+    drop(boot_fx);
+    let _ = core.settle().await;
+
+    let migrated = core.settings().shell_settings();
+    assert!(
+        !migrated.stream_keybinds.contains_key(STREAM_ACTION_TOP),
+        "Legacy factory ['g g'] / ['g g', 'Home'] must upgrade to ['g', 'Home'] by clearing stream_top override"
+    );
+    assert_eq!(
+        migrated.stream_keybinds.get(STREAM_ACTION_NEXT),
+        Some(&vec!["Ctrl+j".to_string()])
+    );
+    assert_eq!(
+        migrated
+            .stream_keybinds
+            .get(bough_core::STREAM_ACTION_TOGGLE_MEDIA_ONLY),
+        Some(&vec!["Alt+i".to_string()])
+    );
+    assert_eq!(
+        migrated.stream_keybinds.get(STREAM_ACTION_SUBMIT_COMPOSER),
+        Some(&vec!["Ctrl+Shift+Enter".to_string()])
+    );
+    assert_eq!(
+        migrated
+            .stream_keybinds
+            .get(bough_core::STREAM_ACTION_OPEN_EXTERNAL_MEDIA),
+        Some(&vec!["Alt+o".to_string()])
+    );
+    assert_eq!(
+        migrated.stream_keybinds.get(STREAM_ACTION_OPEN_COMPOSER),
+        Some(&vec!["Ctrl+Shift+a".to_string()])
+    );
+    assert_eq!(
+        migrated
+            .plugin_keybinds
+            .get(CHAN_PLUGIN_ID)
+            .and_then(|m| m.keys().cloned().collect::<Vec<_>>().into()),
+        Some(vec!["toggle_gallery".to_string()]),
+        "Chan legacy shared keys must move out of plugin_keybinds['chan'], preserving unique 'toggle_gallery'"
+    );
+    assert_eq!(
+        migrated
+            .plugin_keybinds
+            .get(X_PLUGIN_ID)
+            .and_then(|m| m.keys().cloned().collect::<Vec<_>>().into()),
+        Some(vec!["toggle_thread_mode".to_string()]),
+        "X legacy shared keys must move out of plugin_keybinds['x'], preserving unique 'toggle_thread_mode'"
+    );
+    assert!(
+        !migrated.plugin_keybinds.contains_key(NOTES_PLUGIN_ID),
+        "Notes plugin_keybinds map must be removed once empty after migrating 'new_note' and 'scroll_top'"
+    );
+
+    // 2. Custom stream_top (e.g. "Ctrl+Home") is preserved across reload AND SettingsBundle import!
+    let custom_bundle_json = serde_json::json!({
+        "format_version": 1,
+        "shell": {
+            "stream_keybinds": {
+                "scroll_top": ["ctrl+home"]
+            },
+            "plugin_keybinds": {
+                "notes": {
+                    "new_note": ["Alt+Shift+a"]
+                }
+            }
+        },
+        "plugins": {}
+    });
+    let bundle_path = sandbox.path().join("legacy_bundle.json");
+    std::fs::write(
+        &bundle_path,
+        serde_json::to_string_pretty(&custom_bundle_json).expect("bundle json"),
+    )
+    .expect("write bundle");
+    let _ = core.dispatch(ShellAction::Settings(SettingsEvent::import_file_picked(
+        Some(bundle_path),
+    )));
+    let _ = core.settle().await;
+    assert_eq!(
+        core.settings()
+            .shell_settings()
+            .stream_keybinds
+            .get(STREAM_ACTION_TOP),
+        Some(&vec!["Ctrl+Home".to_string()]),
+        "User-customized stream_top ('Ctrl+Home') must be preserved during bundle import"
+    );
+    assert_eq!(
+        core.settings()
+            .shell_settings()
+            .stream_keybinds
+            .get(STREAM_ACTION_OPEN_COMPOSER),
+        Some(&vec!["Alt+Shift+a".to_string()])
+    );
+    assert!(
+        !core
+            .settings()
+            .shell_settings()
+            .plugin_keybinds
+            .contains_key(NOTES_PLUGIN_ID)
+    );
+}
+
+#[tokio::test]
+async fn test_shell_command_stage1_precedes_quick_reply_raw_key_press_while_preserving_modal_and_captcha_keys()
+ {
+    let (_sandbox, mut core) =
+        ShellCore::sandboxed("shell_cmd_before_raw_keypress", build_all_plugins_router());
+    let _ = core.settle().await;
+    let wid = core.workspace().focused_id().expect("window");
+
+    let chan_route = parse_plugin_route(&mut core, "https://boards.4chan.org/g/thread/95001");
+    let chan_tid = add_plugin_tab(&mut core, wid, None, "/g/ #95001", chan_route, true);
+    let repo = core
+        .router()
+        .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    let chan_thread = Thread::new(vec![Post {
+        no: 95001,
+        resto: 0,
+        time: 1_750_020_100,
+        sub: Some("OP".to_string()),
+        com: Some("Stage 1 vs RawKeyPress".to_string()),
+        ..Default::default()
+    }]);
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        CHAN_PLUGIN_ID,
+        ChanMessage::prepared_thread(&repo, false, chan_tid, "g", 95001, false, Ok(chan_thread)),
+    )));
+
+    // Disable settle_capture so `dispatch` returns immediate `HostEffects` (`focus_requests` / `clipboard_reads`) directly
+    core.set_settle_capture(false);
+
+    // Open QuickReply ('a')
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("a", DomainKeyCode::KeyA),
+        is_input_focused: false,
+    });
+
+    // 1. Default Tab / Shift+Tab still cycles focus when unbound to any ShellCommand
+    let tab_fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::named(DomainNamedKey::Tab, DomainKeyCode::Tab),
+        is_input_focused: false,
+    });
+    assert!(
+        tab_fx
+            .focus_requests
+            .contains(&bough_runtime::ShellFocusRequest::Cycle { reverse: false }),
+        "Default Tab with QuickReply open must emit forward Cycle focus request"
+    );
+    let shift_tab_fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::named(DomainNamedKey::Tab, DomainKeyCode::Tab).with_shift(),
+        is_input_focused: false,
+    });
+    assert!(
+        shift_tab_fx
+            .focus_requests
+            .contains(&bough_runtime::ShellFocusRequest::Cycle { reverse: true })
+    );
+
+    // 2. Load fixture CAPTCHA challenge -> auto-focuses CAPTCHA control -> unmodified 'l' steps CAPTCHA tile instead of expanding sidebar tree!
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let html = format!(
+        r#"<html><body><script>window.parent.postMessage({{"twister":{{"challenge":"tw_wiz_1","ttl":120,"ticket":"tkt_wiz","tasks":[{{"str":"Task 1","items":["{0}","{0}","{0}"]}}]}}}}, '*');</script></body></html>"#,
+        png_b64
+    );
+    let challenge = bough_plugin_chan::model::api::posting::parse_captcha_json(&html)
+        .expect("fixture captcha json");
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        CHAN_PLUGIN_ID,
+        ChanMessage::QuickReply(bough_plugin_chan::core::QuickReplyMessage::CaptchaLoaded {
+            tab_id: chan_tid,
+            result: Ok(challenge),
+        }),
+    )));
+    assert!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tid))
+            .is_some_and(|s| s.draft().captcha_focused)
+    );
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("l", DomainKeyCode::KeyL),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tid))
+            .map(|s| s.draft().focused_captcha_item_idx),
+        Some(1),
+        "Unmodified 'l' while CAPTCHA is focused must step CAPTCHA tile focus instead of firing ShellCommand::ExpandActiveTab"
+    );
+    // Escape ('CloseOverlay') unfocuses CAPTCHA first while keeping QuickReply open!
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+        is_input_focused: false,
+    });
+    assert!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tid))
+            .is_some_and(|s| s.draft().is_open && !s.draft().captcha_focused),
+        "First Escape while CAPTCHA is focused must unfocus CAPTCHA without closing QuickReply"
+    );
+
+    // 3. Bind ShellCommand::ToggleSidebar to "Ctrl+v" -> Stage 1 ShellCommand fires BEFORE QuickReply RawKeyPress Ctrl+v paste!
+    let rebind_toggle_sidebar = |core: &mut ShellCore, raw_csv: &str| {
+        let target = KeybindDraftKey::Shell("toggle_sidebar".to_string());
+        let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::UpdateKeybindDraft {
+                target: target.clone(),
+                raw_csv: raw_csv.to_string(),
+            },
+            false,
+        )));
+        let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::CommitKeybindDraft(target),
+            false,
+        )));
+    };
+
+    let sidebar_before = core
+        .workspace()
+        .window(wid)
+        .expect("win")
+        .geometry
+        .sidebar_visible;
+    rebind_toggle_sidebar(&mut core, "Ctrl+v");
+    let ctrl_v_fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("v", DomainKeyCode::KeyV).with_ctrl(),
+        is_input_focused: false,
+    });
+    assert!(
+        ctrl_v_fx.clipboard_reads.is_empty(),
+        "QuickReply RawKeyPress Ctrl+v must NOT hijack ShellCommand::ToggleSidebar bound to Ctrl+v"
+    );
+    assert_eq!(
+        core.workspace()
+            .window(wid)
+            .expect("win")
+            .geometry
+            .sidebar_visible,
+        !sidebar_before,
+        "ShellCommand::ToggleSidebar bound to Ctrl+v must toggle sidebar at Stage 1"
+    );
+
+    // 4. Bind ShellCommand::ToggleSidebar to "Tab" -> Stage 1 ShellCommand fires BEFORE QuickReply RawKeyPress Tab focus cycle!
+    rebind_toggle_sidebar(&mut core, "Tab");
+    let sidebar_mid = core
+        .workspace()
+        .window(wid)
+        .expect("win")
+        .geometry
+        .sidebar_visible;
+    let tab_shell_fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::named(DomainNamedKey::Tab, DomainKeyCode::Tab),
+        is_input_focused: false,
+    });
+    assert!(
+        !tab_shell_fx
+            .focus_requests
+            .iter()
+            .any(|r| matches!(r, bough_runtime::ShellFocusRequest::Cycle { .. })),
+        "QuickReply RawKeyPress Tab must NOT hijack ShellCommand::ToggleSidebar bound to Tab"
+    );
+    assert_eq!(
+        core.workspace()
+            .window(wid)
+            .expect("win")
+            .geometry
+            .sidebar_visible,
+        !sidebar_mid,
+        "ShellCommand::ToggleSidebar bound to Tab must toggle sidebar at Stage 1"
+    );
+}
+
+#[tokio::test]
+async fn test_unified_feed_open_external_media_launches_local_file_or_remote_url_in_sandbox() {
+    let (sandbox, mut core) =
+        ShellCore::sandboxed("uf_open_external_media", build_all_plugins_router());
+    let _ = core.settle().await;
+    let wid = core.workspace().focused_id().expect("window");
+
+    let container_id = {
+        let before: HashSet<TabId> = core
+            .workspace()
+            .window(wid)
+            .expect("win")
+            .tab_tree()
+            .nodes
+            .keys()
+            .copied()
+            .collect();
+        let _ = core.dispatch(ShellAction::ModifyTab {
+            window_id: wid,
+            op: TabModifyOp::AddContainer {
+                parent_id: None,
+                title: "Media Feed".to_string(),
+                select: false,
+            },
+        });
+        core.workspace()
+            .window(wid)
+            .expect("win")
+            .tab_tree()
+            .nodes
+            .keys()
+            .copied()
+            .find(|id| !before.contains(id))
+            .expect("container")
+    };
+    let _ = core.dispatch(ShellAction::SetContainerViewMode {
+        container_id,
+        mode: ContainerViewMode::UnifiedFeed,
+    });
+
+    let chan_route = parse_plugin_route(&mut core, "https://boards.4chan.org/g/thread/99001");
+    let x_route = parse_plugin_route(&mut core, "https://x.com/alice/status/99002");
+    let chan_tid = add_plugin_tab(
+        &mut core,
+        wid,
+        Some(container_id),
+        "/g/ #99001",
+        chan_route,
+        false,
+    );
+    let x_tid = add_plugin_tab(
+        &mut core,
+        wid,
+        Some(container_id),
+        "@alice #99002",
+        x_route,
+        false,
+    );
+
+    // Hydrate X post #99002 (newer timestamp 1_750_030_300, 1 media tile backed by local disk file)
+    // and Chan post #99001 (timestamp 1_750_030_100, no local thumbnail -> falls back to target_url)!
+    let repo = core
+        .router()
+        .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    let chan_post = Post {
+        no: 99001,
+        resto: 0,
+        time: 1_750_030_100,
+        sub: Some("Remote Fallback Item".to_string()),
+        com: Some("No local file cached".to_string()),
+        ..Default::default()
+    };
+    let chan_thread = Thread::new(vec![chan_post]);
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        CHAN_PLUGIN_ID,
+        ChanMessage::prepared_thread(&repo, false, chan_tid, "g", 99001, false, Ok(chan_thread)),
+    )));
+
+    let local_thumb_path = sandbox.path().join("cached_x_99002_thumb.png");
+    std::fs::write(&local_thumb_path, b"fake-png-bytes").expect("write local thumb");
+    let x_thread = ConversationThreadData {
+        focal_status_id: 99002,
+        ancestors: Vec::new(),
+        focal_post: Some(make_x_post(
+            99002,
+            "alice",
+            "Local cached X media post",
+            1_750_030_300,
+            None,
+            1,
+        )),
+        replies: Vec::new(),
+        reply_cursors: Vec::new(),
+        bottom_cursor: None,
+    };
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        X_PLUGIN_ID,
+        XMessage::ConversationLoaded {
+            tab_id: x_tid,
+            status_id: 99002,
+            result: Ok(Box::new(ConversationFetchOutcome {
+                thread: x_thread,
+                auth_recovery: None,
+            })),
+        },
+    )));
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        X_PLUGIN_ID,
+        XMessage::MediaFetched {
+            tab_id: x_tid,
+            media_id: "m_99002_0".to_string(),
+            is_orig: false,
+            is_private: false,
+            disk_path: Some(local_thumb_path.clone()),
+            bytes: None,
+        },
+    )));
+
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: container_id,
+    });
+    assert!(core.recorded_external_media().is_empty());
+
+    // Item 0 (newest timestamp 1_750_030_300 = X #99002 with existing local thumbnail file): press 'O' (Shift+o)
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("O", DomainKeyCode::KeyO).with_shift(),
+        is_input_focused: false,
+    });
+    assert_eq!(core.recorded_external_media().len(), 1);
+    assert_eq!(
+        core.recorded_external_media()[0],
+        local_thumb_path.to_string_lossy().to_string(),
+        "Pressing 'O' on UnifiedFeed item with cached local thumbnail must pass local path to ExternalMediaPlayer"
+    );
+
+    // Advance to Item 1 ('j' -> Chan #99001 without local file) and press 'O' -> falls back to target_url!
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("O", DomainKeyCode::KeyO).with_shift(),
+        is_input_focused: false,
+    });
+    assert_eq!(core.recorded_external_media().len(), 2);
+    assert!(
+        core.recorded_external_media()[1].contains("99001"),
+        "Pressing 'O' on UnifiedFeed item without local file must fall back to target_url, got: {}",
+        core.recorded_external_media()[1]
     );
 }

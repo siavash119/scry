@@ -373,6 +373,7 @@ mod tests {
                 vec![PluginSettingsSummary {
                     plugin_id: "notes".to_string(),
                     plugin_name: "Notes".to_string(),
+                    short_name: "Notes".to_string(),
                     description: "Reference notes".to_string(),
                     enabled: settings.is_plugin_enabled("notes"),
                     sections: vec![("general".to_string(), "General".to_string())],

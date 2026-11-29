@@ -12,6 +12,7 @@ use bough_runtime::{
 struct MockPlugin {
     id: &'static str,
     name: &'static str,
+    short_name: Option<&'static str>,
     specs: Vec<PluginKeybindSpec>,
 }
 
@@ -27,6 +28,10 @@ impl PluginCore for MockPlugin {
 
     fn name(&self) -> &'static str {
         self.name
+    }
+
+    fn short_display_name(&self) -> &str {
+        self.short_name.unwrap_or(self.name)
     }
 
     fn init(
@@ -75,6 +80,7 @@ fn build_test_router() -> RuntimeRouter {
         .with_plugin(MockPlugin {
             id: "chan",
             name: "4chan & Archives",
+            short_name: Some("4chan"),
             specs: vec![
                 PluginKeybindSpec::tab(
                     "toggle_gallery",
@@ -95,6 +101,7 @@ fn build_test_router() -> RuntimeRouter {
         .with_plugin(MockPlugin {
             id: "x",
             name: "X",
+            short_name: None,
             specs: vec![PluginKeybindSpec::tab(
                 "toggle_thread_mode",
                 "Toggle Thread Mode",
@@ -112,6 +119,7 @@ fn test_shared_stream_and_composer_card_always_shown_including_standalone_rschan
     let router = RuntimeRouter::new().with_plugin(MockPlugin {
         id: "chan",
         name: "4chan & Archives",
+        short_name: Some("4chan"),
         specs: vec![PluginKeybindSpec::tab(
             "toggle_gallery",
             "Toggle Gallery Mode",
@@ -550,4 +558,165 @@ fn test_cross_scope_overlap_badges_have_compact_labels_tooltips_and_zero_top_war
             .as_deref()
             .is_some_and(|t| t.contains("Shared Stream & Composer") && t.contains("Next Item"))
     );
+}
+
+#[test]
+fn test_cross_plugin_panel_keybind_overlap_badges_emitted_while_tab_only_pairs_stay_clean() {
+    let mut ctrl = SettingsController::in_memory();
+    let mut router = build_test_router().with_plugin(MockPlugin {
+        id: "notes",
+        name: "Workspace Notes",
+        short_name: Some("Notes"),
+        specs: vec![PluginKeybindSpec::panel(
+            "quick_note",
+            "toggle_scratchpad",
+            "Toggle Quick Note Scratchpad",
+            ["Alt+n"],
+            true,
+            Some("Quick Note Panel"),
+        )],
+    });
+
+    // 1. Disjoint plugins sharing Tab-scoped 'v' have 0 overlap badges
+    let clean_spec = ctrl.global_section_spec("keybindings", &router);
+    assert!(!clean_spec.iter_controls().any(|c| matches!(
+        c,
+        SettingsControlSpec::KeybindCaptureRow {
+            collision_badge: Some(_),
+            ..
+        }
+    )));
+
+    // 2. Bind Notes Panel("quick_note") to "Alt+g" (conflicts with Chan Panel("quick_reply") "qr_toggle_sage")
+    //    AND bind Notes Panel("quick_note") second sequence to "v" (conflicts with Chan Tab "toggle_gallery" & X Tab "toggle_thread_mode")!
+    ctrl.set_plugin_keybind("notes", "toggle_scratchpad", "Alt+g, v", &mut router);
+
+    let spec = ctrl.global_section_spec("keybindings", &router);
+    let find_badge = |target_label: &str| {
+        spec.iter_controls().find_map(|c| match c {
+            SettingsControlSpec::KeybindCaptureRow {
+                label,
+                collision_badge: Some(b),
+                ..
+            } if label == target_label => Some(b.clone()),
+            _ => None,
+        })
+    };
+
+    // Panel("quick_note") vs Panel("quick_reply") -> badge with short plugin name ("⚠ 4chan")!
+    let notes_badge = find_badge("Toggle Quick Note Scratchpad").expect("notes panel overlap badge");
+    assert_eq!(notes_badge.tone, SettingsTone::Warning);
+    assert_eq!(notes_badge.label, "⚠ 4chan");
+    assert!(
+        notes_badge.tooltip.as_deref().is_some_and(|t| {
+            t.contains("4chan & Archives")
+                && (t.contains("Toggle Gallery Mode") || t.contains("Toggle Sage"))
+        }),
+        "Unexpected notes overlap tooltip: {:?}",
+        notes_badge.tooltip
+    );
+
+    // Chan Panel("quick_reply") "Toggle Sage" receives "⚠ Notes" (from short_display_name(), not hardcoded!)
+    let sage_badge = find_badge("Toggle Sage").expect("chan panel overlap badge");
+    assert_eq!(sage_badge.label, "⚠ Notes");
+
+    // X Tab "Toggle Thread Mode" receives "⚠ Notes" because open Panel("quick_note") can coexist over X tabs!
+    let x_tab_badge = find_badge("Toggle Thread Mode").expect("x tab vs notes panel overlap badge");
+    assert_eq!(x_tab_badge.label, "⚠ Notes");
+}
+
+#[test]
+fn test_canonical_chord_normalization_marks_matching_factory_defaults_unmodified() {
+    let mut ctrl = SettingsController::in_memory();
+    let mut router = build_test_router();
+
+    let commit_draft = |ctrl: &mut SettingsController,
+                        router: &mut RuntimeRouter,
+                        target: KeybindDraftKey,
+                        raw_csv: &str| {
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::UpdateKeybindDraft {
+                    target: target.clone(),
+                    raw_csv: raw_csv.to_string(),
+                },
+                false,
+            ),
+            router,
+        );
+        let _ = ctrl.handle(
+            SettingsEvent::ui(ShellSettingsMessage::CommitKeybindDraft(target), false),
+            router,
+        );
+    };
+
+    // 1. "Shift+g, End" -> canonical "G, End", matching STREAM_ACTION_BOTTOM factory default ["G", "End"]!
+    commit_draft(
+        &mut ctrl,
+        &mut router,
+        KeybindDraftKey::Stream(bough_core::STREAM_ACTION_BOTTOM.to_string()),
+        "Shift+g, End",
+    );
+    // 2. "ctrl+t" -> canonical "Ctrl+t", matching ShellCommand::NewTab factory default ["Ctrl+t"]!
+    commit_draft(
+        &mut ctrl,
+        &mut router,
+        KeybindDraftKey::Shell("new_tab".to_string()),
+        "ctrl+t",
+    );
+    // 3. "Down" -> canonical "ArrowDown", matching STREAM_ACTION_SCROLL_DOWN factory default ["ArrowDown"]!
+    commit_draft(
+        &mut ctrl,
+        &mut router,
+        KeybindDraftKey::Stream(bough_core::STREAM_ACTION_SCROLL_DOWN.to_string()),
+        "Down",
+    );
+
+    assert_eq!(
+        ctrl.shell_settings()
+            .stream_keybinds
+            .get(bough_core::STREAM_ACTION_BOTTOM),
+        Some(&vec!["G".to_string(), "End".to_string()]),
+        "'Shift+g, End' must canonicalize to ['G', 'End']"
+    );
+    assert_eq!(
+        ctrl.shell_settings().shell_keybinds.get("new_tab"),
+        Some(&vec!["Ctrl+t".to_string()]),
+        "'ctrl+t' must canonicalize to ['Ctrl+t']"
+    );
+    assert_eq!(
+        ctrl.shell_settings()
+            .stream_keybinds
+            .get(bough_core::STREAM_ACTION_SCROLL_DOWN),
+        Some(&vec!["ArrowDown".to_string()]),
+        "'Down' must canonicalize to ['ArrowDown']"
+    );
+
+    let spec = ctrl.global_section_spec("keybindings", &router);
+    for (target_label, expected_csv) in [
+        ("Jump to Bottom", "G, End"),
+        ("New Tab", "Ctrl+t"),
+        ("Scroll View Down", "ArrowDown"),
+    ] {
+        let (csv_val, is_mod, has_rst) = spec
+            .iter_controls()
+            .find_map(|c| match c {
+                SettingsControlSpec::KeybindCaptureRow {
+                    label,
+                    csv_value,
+                    is_modified,
+                    on_reset,
+                    ..
+                } if label == target_label => {
+                    Some((csv_value.clone(), *is_modified, on_reset.is_some()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing row '{target_label}'"));
+        assert_eq!(csv_val, expected_csv);
+        assert!(
+            !is_mod && !has_rst,
+            "Row '{target_label}' should report is_modified == false after canonical normalization"
+        );
+    }
 }

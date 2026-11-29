@@ -25,17 +25,11 @@ use super::{XCore, XMessage, XTabState};
 
 pub const X_COMPOSER_PANEL_KEY: &str = "x_composer";
 
-pub const ACTION_OPEN_COMPOSER: &str = "open_composer";
-pub const ACTION_REPLY_FOCUSED: &str = "reply_focused_post";
 pub const ACTION_QUOTE_FOCUSED: &str = "quote_focused_post";
 pub const ACTION_LIKE_FOCUSED: &str = "like_focused_post";
 pub const ACTION_BOOKMARK_FOCUSED: &str = "bookmark_focused_post";
 pub const ACTION_REPOST_FOCUSED: &str = "repost_focused_post";
-pub const ACTION_DELETE_FOCUSED: &str = "delete_focused_post";
-pub const ACTION_SUBMIT_COMPOSER: &str = "submit_composer";
 pub const ACTION_TOGGLE_LONG_FORM: &str = "toggle_composer_long_form";
-pub const ACTION_PASTE_COMPOSER_CLIPBOARD: &str = "paste_composer_clipboard";
-pub const ACTION_ATTACH_COMPOSER_FILE: &str = "attach_composer_file";
 
 #[derive(Debug, Clone, Default)]
 pub struct XComposerLane {

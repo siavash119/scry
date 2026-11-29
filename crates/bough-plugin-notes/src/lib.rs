@@ -355,6 +355,10 @@ impl PluginCore for NotesCore {
         "Workspace Notes"
     }
 
+    fn short_display_name(&self) -> &str {
+        "Notes"
+    }
+
     fn description(&self) -> &'static str {
         "Starter reference plugin for local notes (notes://<slug>, note:<slug>, https://notes.local/<slug>)."
     }
@@ -424,6 +428,19 @@ impl PluginCore for NotesCore {
 
     fn supports_shared_stream_keybinds(&self) -> bool {
         true
+    }
+
+    fn legacy_shared_keybind_migrations(&self) -> &'static [(&'static str, &'static str)] {
+        &[
+            ("scroll_top", STREAM_ACTION_TOP),
+            (STREAM_ACTION_TOP, STREAM_ACTION_TOP),
+            ("scroll_bottom", STREAM_ACTION_BOTTOM),
+            (STREAM_ACTION_BOTTOM, STREAM_ACTION_BOTTOM),
+            ("new_note", STREAM_ACTION_OPEN_COMPOSER),
+            (STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_COMPOSER),
+            (STREAM_ACTION_REPLY_POST, STREAM_ACTION_REPLY_POST),
+            (STREAM_ACTION_SUBMIT_COMPOSER, STREAM_ACTION_SUBMIT_COMPOSER),
+        ]
     }
 
     fn update(
@@ -593,7 +610,7 @@ impl PluginCore for NotesCore {
             PluginEvent::KeybindAction(action_id) => {
                 self.last_action_log = Some(action_id.clone());
                 match action_id.as_str() {
-                    STREAM_ACTION_TOP | "scroll_top" => {
+                    STREAM_ACTION_TOP => {
                         let mut out = PluginOutcome::none();
                         if let Some(tid) = ctx.active_tab {
                             out = out.with_scroll_intent(ScrollIntent {
@@ -604,7 +621,7 @@ impl PluginCore for NotesCore {
                         }
                         out
                     }
-                    STREAM_ACTION_BOTTOM | "scroll_bottom" => {
+                    STREAM_ACTION_BOTTOM => {
                         let mut out = PluginOutcome::none();
                         if let Some(tid) = ctx.active_tab {
                             out = out.with_scroll_intent(ScrollIntent {
@@ -615,7 +632,7 @@ impl PluginCore for NotesCore {
                         }
                         out
                     }
-                    STREAM_ACTION_OPEN_COMPOSER | "new_note" => {
+                    STREAM_ACTION_OPEN_COMPOSER => {
                         let slug = format!("quick-note-{}", self.next_note_seq);
                         self.next_note_seq = self.next_note_seq.saturating_add(1);
                         let doc = self.ensure_note(&slug, ctx.is_private);

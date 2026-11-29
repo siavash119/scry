@@ -87,7 +87,9 @@ pub use scroll_ops::{
     store_known_max_scroll_y,
 };
 pub use settings_view::{
-    PathRowInteraction, SETTINGS_ROW_STACK_BREAKPOINT, SETTINGS_STATUS_FOOTER_HEIGHT,
+    KEYBIND_ROW_HEIGHT, KEYBIND_TRACK2_WIDTH, KEYBIND_TRACK3_GAP, KEYBIND_TRACK3_RECORD_WIDTH,
+    KEYBIND_TRACK3_RESET_WIDTH, KEYBIND_TRACK3_WIDTH, PathRowInteraction,
+    SETTINGS_CARD_HEADER_HEIGHT, SETTINGS_ROW_STACK_BREAKPOINT, SETTINGS_STATUS_FOOTER_HEIGHT,
     SETTINGS_TOP_NAV_BREAKPOINT, render_settings_section_spec, ui_settings_badge_spec,
     ui_settings_button, ui_settings_button_spec, ui_settings_card, ui_settings_danger_button,
     ui_settings_disabled_button, ui_settings_path_row_controls, ui_settings_pill,

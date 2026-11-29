@@ -12,18 +12,19 @@ use std::path::PathBuf;
 
 use bough_core::{
     ContainerViewMode, CustomColors, DomainKey, DomainKeyCode, DomainNamedKey, ExternalOpenRequest,
-    FeedItem, HistoryDirection, HistoryPruneOp, KeyModifiers, KeyPressInput, KeySequenceState,
-    MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, MediaKey, NavAction, PluginTabStore,
-    RouteMeta, STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP,
-    STREAM_ACTION_BOTTOM, STREAM_ACTION_COPY_TEXT, STREAM_ACTION_JUMP_BACK,
-    STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT, STREAM_ACTION_OPEN_IN_BROWSER,
-    STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP, STREAM_ACTION_PREV, STREAM_ACTION_REFRESH,
-    STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
+    FeedItem, HistoryDirection, HistoryPruneOp, KeyModifiers, KeyPressInput, KeySequenceScope,
+    KeySequenceState, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, MediaKey, NavAction,
+    PluginTabStore, RouteMeta, STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM,
+    STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM, STREAM_ACTION_COPY_TEXT,
+    STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT,
+    STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_PAGE_DOWN,
+    STREAM_ACTION_PAGE_UP, STREAM_ACTION_PREV, STREAM_ACTION_REFRESH, STREAM_ACTION_SCROLL_DOWN,
+    STREAM_ACTION_SCROLL_UP, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
     STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOP,
-    STREAM_ACTION_ZOOM_MEDIA, SequenceMatchOutcome,
-    ShellCommand, ShellTabKind, Size2D, SubtreeDropPos, TabId, TabModifyOp, TabStep, TabTree,
-    TestSandbox, TreeArrange, UI_SCALE_STEP, VirtualStream, WindowGeometry, WorkspaceEffects,
-    matching_feed_item_indices, sort_feed_items_chronologically,
+    STREAM_ACTION_ZOOM_MEDIA, SequenceMatchOutcome, ShellCommand, ShellTabKind, Size2D,
+    SubtreeDropPos, TabId, TabModifyOp, TabStep, TabTree, TestSandbox, TreeArrange, UI_SCALE_STEP,
+    VirtualStream, WindowGeometry, WorkspaceEffects, matching_feed_item_indices,
+    sort_feed_items_chronologically, stream_page_scroll_delta,
 };
 
 use crate::chrome_models::{
@@ -46,7 +47,7 @@ use crate::route::{PluginHeaderAction, PluginRoute, SYSTEM_PLUGIN_ID, SettingsSt
 use crate::router::{RouterHeaderAction, RouterMessage, RuntimeRouter};
 use crate::settings_controller::{
     PendingSettingsReset, SettingsAsyncFuture, SettingsController, SettingsEvent, SettingsOutcome,
-    SettingsPickerKind, SettingsPluginHost, UNIFIED_FEED_KEYBIND_SCOPE,
+    SettingsPickerKind, SettingsPluginHost,
 };
 use crate::settings_spec::FileDialogRequest;
 use crate::workspace::{RuntimeWindowId, ShellWorkspace};
@@ -813,6 +814,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     key_seq_state: KeySequenceState,
     sandbox_clipboard: Option<ClipboardPayload>,
     recorded_external_urls: Vec<String>,
+    recorded_external_media: Vec<String>,
     empty_chrome: RuntimeWindowChrome,
     settle_capture: bool,
     queued_effects: HostEffects,
@@ -826,13 +828,14 @@ where
     /// `initial_tree` is `None`), initializing all registered plugins, and reconciling the initial
     /// workspace topology.
     pub fn boot(boot: ShellBoot<R>) -> (Self, HostEffects) {
-        let settings = SettingsController::load(boot.profile);
+        let mut settings = SettingsController::load(boot.profile);
         let default_geom = WindowGeometry {
             width: settings.window_width.max(480.0),
             height: settings.window_height.max(360.0),
             sidebar_visible: true,
         };
         let mut router = boot.router;
+        let _ = settings.apply_plugin_keybind_migrations(&mut router);
         let is_standalone = settings.profile().is_standalone;
 
         let (workspace, init_ws_fx) = if let Some(tree) = boot.initial_tree {
@@ -904,6 +907,7 @@ where
             key_seq_state: KeySequenceState::default(),
             sandbox_clipboard: None,
             recorded_external_urls: Vec::new(),
+            recorded_external_media: Vec::new(),
             empty_chrome: RuntimeWindowChrome::default(),
             settle_capture: false,
             queued_effects: HostEffects::none(),
@@ -1050,6 +1054,18 @@ where
 
     pub fn recorded_external_urls(&self) -> &[String] {
         &self.recorded_external_urls
+    }
+
+    pub fn recorded_external_media(&self) -> &[String] {
+        &self.recorded_external_media
+    }
+
+    /// Reloads `shell.json` from the active profile I/O store and applies all registered plugins'
+    /// legacy shared keybind migrations onto the refreshed settings.
+    pub fn reload_settings_from_io(&mut self) {
+        self.settings = self.settings.reload_from_io_with_host(&mut self.router);
+        self.router.as_mut().recompile_plugin_keybinds(&self.settings);
+        self.router.as_mut().sync_shell_settings(&self.settings);
     }
 
     pub fn dockable_panels(&self) -> &HashMap<LogicalPanelId, LogicalPanelState> {
@@ -3492,6 +3508,59 @@ where
             .and_then(|w| self.workspace.window(w))
             .and_then(|w| self.active_plugin_for_tree(w.tab_tree()))
             .map(str::to_string);
+        let open_panel_pids = self.docked_panel_plugin_ids_in_window(eff_wid, active_pid.as_deref());
+        let custom_control_focused = active_pid.as_deref().is_some_and(|pid| {
+            self.router.as_ref().has_focused_custom_control(
+                &self.workspace,
+                pid,
+                ctx.active_tab,
+                &self.media,
+            )
+        }) || open_panel_pids.iter().any(|pid| {
+            self.router.as_ref().has_focused_custom_control(
+                &self.workspace,
+                pid,
+                ctx.active_tab,
+                &self.media,
+            )
+        });
+
+        // Stage 1: Global ShellCommand evaluation (evaluated BEFORE plugin RawKeyPress)
+        let (had_shell_prefix, shell_match) = self
+            .settings
+            .match_shell_input(&input, is_input_focused || custom_control_focused);
+        match shell_match {
+            SequenceMatchOutcome::Matched(cmd) => {
+                if matches!(cmd, ShellCommand::CloseOverlay) {
+                    if had_shell_prefix || !self.key_seq_state.pending.is_empty() {
+                        self.settings.clear_key_sequence();
+                        self.key_seq_state.clear();
+                        fx.key_consumed = true;
+                        return fx;
+                    }
+                    self.settings.clear_key_sequence();
+                    self.key_seq_state.clear();
+                    fx.merge(self.execute_close_overlay_internal(
+                        eff_wid,
+                        is_input_focused || custom_control_focused,
+                    ));
+                } else {
+                    self.settings.clear_key_sequence();
+                    self.key_seq_state.clear();
+                    fx.merge(self.execute_shell_command_internal(eff_wid, cmd));
+                }
+                fx.key_consumed = true;
+                return fx;
+            }
+            SequenceMatchOutcome::PendingPrefix => {
+                self.key_seq_state.clear();
+                fx.key_consumed = true;
+                return fx;
+            }
+            SequenceMatchOutcome::None => {}
+        }
+
+        // Stage 2: Modal / Composer RawKeyPress arbitration
         if let Some(ref pid) = active_pid
             && let Some(pout) = self.router.as_mut().dispatch_input(
                 &self.workspace,
@@ -3516,7 +3585,6 @@ where
             return fx;
         }
 
-        let open_panel_pids = self.docked_panel_plugin_ids_in_window(eff_wid, active_pid.as_deref());
         for panel_pid in &open_panel_pids {
             if let Some(pout) = self.router.as_mut().dispatch_input(
                 &self.workspace,
@@ -3541,36 +3609,6 @@ where
             }
         }
 
-        let (had_shell_prefix, shell_match) =
-            self.settings.match_shell_input(&input, is_input_focused);
-        match shell_match {
-            SequenceMatchOutcome::Matched(cmd) => {
-                if matches!(cmd, ShellCommand::CloseOverlay) {
-                    if had_shell_prefix || !self.key_seq_state.pending.is_empty() {
-                        self.settings.clear_key_sequence();
-                        self.key_seq_state.clear();
-                        fx.key_consumed = true;
-                        return fx;
-                    }
-                    self.settings.clear_key_sequence();
-                    self.key_seq_state.clear();
-                    fx.merge(self.execute_close_overlay_internal(eff_wid, is_input_focused));
-                } else {
-                    self.settings.clear_key_sequence();
-                    self.key_seq_state.clear();
-                    fx.merge(self.execute_shell_command_internal(eff_wid, cmd));
-                }
-                fx.key_consumed = true;
-                return fx;
-            }
-            SequenceMatchOutcome::PendingPrefix => {
-                self.key_seq_state.clear();
-                fx.key_consumed = true;
-                return fx;
-            }
-            _ => {}
-        }
-
         let has_modal = eff_wid.and_then(|w| self.chrome.get(&w)).is_some_and(|c| {
             c.renaming_tab.is_some() || c.context_menu_tab.is_some() || c.is_history_open
         });
@@ -3585,16 +3623,20 @@ where
         }
 
         impl DispatchStage {
-            fn scope_key(&self) -> String {
+            fn sequence_scope(&self) -> KeySequenceScope {
                 match self {
                     Self::PanelSpecific {
                         plugin_id,
                         panel_key,
-                    } => format!("panel:{plugin_id}:{panel_key}"),
-                    Self::SharedAnyPanel { .. } => "__shared_panel__".to_string(),
-                    Self::UnifiedFeed { .. } => UNIFIED_FEED_KEYBIND_SCOPE.to_string(),
-                    Self::PluginTab { plugin_id } => plugin_id.clone(),
-                    Self::SharedStreamTab { .. } => "__shared_stream__".to_string(),
+                    } => KeySequenceScope::PluginPanel {
+                        plugin_id: plugin_id.clone(),
+                        panel_key: panel_key.clone(),
+                        detached: false,
+                    },
+                    Self::SharedAnyPanel { .. } => KeySequenceScope::SharedPanel,
+                    Self::UnifiedFeed { .. } => KeySequenceScope::UnifiedFeed,
+                    Self::PluginTab { plugin_id } => KeySequenceScope::PluginTab(plugin_id.clone()),
+                    Self::SharedStreamTab { .. } => KeySequenceScope::SharedStream,
                 }
             }
         }
@@ -3642,7 +3684,7 @@ where
                           stage: &DispatchStage,
                           seq_state: &mut KeySequenceState|
          -> SequenceMatchOutcome {
-            let scope_key = stage.scope_key();
+            let scope = stage.sequence_scope();
             match stage {
                 DispatchStage::PanelSpecific {
                     plugin_id,
@@ -3652,22 +3694,22 @@ where
                     .as_ref()
                     .compiled_panel_keybinds_for(plugin_id, panel_key)
                     .map_or(SequenceMatchOutcome::None, |c| {
-                        c.match_input(&scope_key, &input, is_input_focused, seq_state)
+                        c.match_input_scoped(&scope, &input, is_input_focused, seq_state)
                     }),
                 DispatchStage::SharedAnyPanel { .. } => this
                     .settings
                     .compiled_shared_panel_keybinds()
-                    .match_input(&scope_key, &input, is_input_focused, seq_state),
+                    .match_input_scoped(&scope, &input, is_input_focused, seq_state),
                 DispatchStage::UnifiedFeed { .. } | DispatchStage::SharedStreamTab { .. } => this
                     .settings
                     .compiled_stream_keybinds()
-                    .match_input(&scope_key, &input, is_input_focused, seq_state),
+                    .match_input_scoped(&scope, &input, is_input_focused, seq_state),
                 DispatchStage::PluginTab { plugin_id } => this
                     .router
                     .as_ref()
                     .compiled_tab_keybinds_for(plugin_id)
                     .map_or(SequenceMatchOutcome::None, |c| {
-                        c.match_input(&scope_key, &input, is_input_focused, seq_state)
+                        c.match_input_scoped(&scope, &input, is_input_focused, seq_state)
                     }),
             }
         };
@@ -3691,10 +3733,10 @@ where
 
         // Continue any active multi-chord prefix in its originating stage first
         if !self.key_seq_state.pending.is_empty() {
-            let pending_scope = self.key_seq_state.plugin_id.clone();
+            let pending_scope = self.key_seq_state.scope.clone();
             if let Some(pending_stage) = stages
                 .iter()
-                .find(|s| Some(s.scope_key()) == pending_scope)
+                .find(|s| Some(s.sequence_scope()) == pending_scope)
                 .cloned()
             {
                 let mut seq_copy = self.key_seq_state.clone();
@@ -3887,18 +3929,22 @@ where
             return close_fx;
         }
 
-        let panel_scope = format!("detached_panel:{}:{}", panel_id.plugin_id, panel_id.panel_key);
+        let panel_scope = KeySequenceScope::PluginPanel {
+            plugin_id: panel_id.plugin_id.clone(),
+            panel_key: panel_id.panel_key.clone(),
+            detached: true,
+        };
         let detached_panel_compiled = self
             .router
             .as_ref()
             .compiled_panel_keybinds_for(&panel_id.plugin_id, &panel_id.panel_key);
         if let Some(compiled) = detached_panel_compiled {
-            let mut local_seq = if self.key_seq_state.plugin_id.as_deref() == Some(panel_scope.as_str()) {
+            let mut local_seq = if self.key_seq_state.matches_scope(&panel_scope) {
                 self.key_seq_state.clone()
             } else {
                 KeySequenceState::default()
             };
-            match compiled.match_input(&panel_scope, &input, is_input_focused, &mut local_seq) {
+            match compiled.match_input_scoped(&panel_scope, &input, is_input_focused, &mut local_seq) {
                 SequenceMatchOutcome::Matched(action_id) => {
                     self.key_seq_state.clear();
                     fx.merge(self.dispatch_plugin_event_and_record(
@@ -3915,7 +3961,7 @@ where
                     return fx;
                 }
                 SequenceMatchOutcome::None => {
-                    if self.key_seq_state.plugin_id.as_deref() == Some(panel_scope.as_str()) {
+                    if self.key_seq_state.matches_scope(&panel_scope) {
                         self.key_seq_state.clear();
                     }
                 }
@@ -3927,13 +3973,13 @@ where
             .as_ref()
             .plugin_supports_shared_stream_keybinds(&panel_id.plugin_id)
         {
-            let shared_scope = format!("detached_shared_panel:{}", panel_id.plugin_id);
-            let mut local_seq = if self.key_seq_state.plugin_id.as_deref() == Some(shared_scope.as_str()) {
+            let shared_scope = KeySequenceScope::DetachedSharedPanel(panel_id.plugin_id.clone());
+            let mut local_seq = if self.key_seq_state.matches_scope(&shared_scope) {
                 self.key_seq_state.clone()
             } else {
                 KeySequenceState::default()
             };
-            match self.settings.compiled_shared_panel_keybinds().match_input(
+            match self.settings.compiled_shared_panel_keybinds().match_input_scoped(
                 &shared_scope,
                 &input,
                 is_input_focused,
@@ -3955,7 +4001,7 @@ where
                     return fx;
                 }
                 SequenceMatchOutcome::None => {
-                    if self.key_seq_state.plugin_id.as_deref() == Some(shared_scope.as_str()) {
+                    if self.key_seq_state.matches_scope(&shared_scope) {
                         self.key_seq_state.clear();
                     }
                 }
@@ -5237,6 +5283,37 @@ where
             return fx;
         }
 
+        if action_id == STREAM_ACTION_OPEN_EXTERNAL_MEDIA {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items.get(uf.focused_idx) {
+                let is_sandboxed = self.settings.profile().is_sandboxed;
+                if let Some(disk_path) = item
+                    .thumbnail_path
+                    .as_ref()
+                    .and_then(MediaKey::as_disk_path)
+                    .filter(|p| p.is_file())
+                {
+                    let path_str = disk_path.to_string_lossy().into_owned();
+                    if crate::player::ExternalMediaPlayer::new()
+                        .play(&path_str, is_sandboxed)
+                        .is_ok()
+                    {
+                        self.recorded_external_media.push(path_str);
+                    }
+                } else if !item.target_url.trim().is_empty() {
+                    let target = item.target_url.trim().to_string();
+                    if crate::player::ExternalMediaPlayer::new()
+                        .play_url(&target, is_sandboxed)
+                        .is_ok()
+                    {
+                        self.recorded_external_media.push(target);
+                    }
+                }
+            }
+            return fx;
+        }
+
         if action_id == STREAM_ACTION_COPY_TEXT {
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
@@ -5364,12 +5441,7 @@ where
                     break;
                 }
                 stepped = if action_id == STREAM_ACTION_JUMP_BACK {
-                    if jump_list.cursor() > 0 {
-                        let cur = jump_list.entries()[jump_list.cursor()].clone();
-                        jump_list.jump_backward(cur)
-                    } else {
-                        None
-                    }
+                    jump_list.step_backward_from_cursor()
                 } else {
                     jump_list.jump_forward()
                 };
@@ -5394,14 +5466,14 @@ where
                 return fx;
             }
             STREAM_ACTION_PAGE_UP => {
-                let dy = (uf.viewport_height.max(240.0) * 0.8).max(80.0);
+                let dy = stream_page_scroll_delta(uf.viewport_height);
                 uf.scroll_y = (uf.scroll_y - dy).max(0.0);
                 fx.unified_feed_scroll_ops
                     .push((container_id, ScrollOp::ScrollBy(-dy)));
                 return fx;
             }
             STREAM_ACTION_PAGE_DOWN => {
-                let dy = (uf.viewport_height.max(240.0) * 0.8).max(80.0);
+                let dy = stream_page_scroll_delta(uf.viewport_height);
                 uf.scroll_y = (uf.scroll_y + dy).max(0.0);
                 fx.unified_feed_scroll_ops
                     .push((container_id, ScrollOp::ScrollBy(dy)));

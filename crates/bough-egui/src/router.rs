@@ -700,6 +700,16 @@ impl SettingsPluginHost for ViewRouterMut<'_> {
         self.runtime.plugin_keybind_specs(plugin_id)
     }
 
+    fn legacy_shared_keybind_migrations(
+        &self,
+    ) -> Vec<(&str, &'static [(&'static str, &'static str)])> {
+        self.runtime
+            .legacy_shared_keybind_migrations()
+            .into_iter()
+            .map(|(pid, m)| (pid as &str, m))
+            .collect()
+    }
+
     fn recompile_plugin_keybinds(&mut self, settings: &ShellSettings) {
         self.runtime.recompile_plugin_keybinds(settings);
     }
@@ -1260,6 +1270,16 @@ impl SettingsPluginHost for ViewRouter {
 
     fn plugin_keybind_specs(&self, plugin_id: &str) -> Vec<PluginKeybindSpec> {
         self.runtime.plugin_keybind_specs(plugin_id)
+    }
+
+    fn legacy_shared_keybind_migrations(
+        &self,
+    ) -> Vec<(&str, &'static [(&'static str, &'static str)])> {
+        self.runtime
+            .legacy_shared_keybind_migrations()
+            .into_iter()
+            .map(|(pid, m)| (pid as &str, m))
+            .collect()
     }
 
     fn recompile_plugin_keybinds(&mut self, settings: &ShellSettings) {

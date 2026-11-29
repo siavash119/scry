@@ -337,6 +337,16 @@ impl SettingsPluginHost for ViewRouterMut<'_> {
         self.runtime().plugin_keybind_specs(plugin_id)
     }
 
+    fn legacy_shared_keybind_migrations(
+        &self,
+    ) -> Vec<(&str, &'static [(&'static str, &'static str)])> {
+        self.runtime()
+            .legacy_shared_keybind_migrations()
+            .into_iter()
+            .map(|(pid, m)| (pid as &str, m))
+            .collect()
+    }
+
     fn recompile_plugin_keybinds(&mut self, settings: &bough_core::ShellSettings) {
         self.runtime_mut().recompile_plugin_keybinds(settings);
     }
@@ -622,12 +632,12 @@ mod tests {
             ctrl.set_shell_keybind("new_tab", "Ctrl+B");
             assert_eq!(
                 ctrl.shell_keybinds.get("new_tab"),
-                Some(&vec!["Ctrl+B".to_string()])
+                Some(&vec!["Ctrl+Shift+b".to_string()])
             );
             ctrl.set_shell_keybind("open_search", "Ctrl+B");
             assert_eq!(
                 ctrl.shell_keybinds.get("open_search"),
-                Some(&vec!["Ctrl+B".to_string()])
+                Some(&vec!["Ctrl+Shift+b".to_string()])
             );
             assert_eq!(ctrl.shell_keybinds.get("new_tab"), Some(&Vec::new()));
             assert_eq!(ctrl.shell_keybind_draft("new_tab"), None);
