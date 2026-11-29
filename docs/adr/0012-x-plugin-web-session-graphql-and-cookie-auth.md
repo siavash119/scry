@@ -1,6 +1,6 @@
 # Target X Web-Session GraphQL & Cookie Import Over Official X API v2 in `XPlugin`
 
-`XPlugin` (`crates/bough-plugin-x`) authenticates and communicates with X (`x.com`) exclusively via X's first-party Responsive Web GraphQL endpoints (`/i/api/graphql/...`) and chunked media upload endpoint (`upload.x.com/i/media/upload.json`) backed by personal browser-session `AccountCookie`s (`auth_token`, `ct0`) imported into `XPlugin`'s isolated `CookieStore` (with unauthenticated guest/syndication fallback for logged-out tabs and `PrivateTab`s), rather than Official X API v2 (`api.x.com/2/*`) with OAuth 2.0 PKCE.
+`XPlugin` (`crates/scry-plugin-x`) authenticates and communicates with X (`x.com`) exclusively via X's first-party Responsive Web GraphQL endpoints (`/i/api/graphql/...`) and chunked media upload endpoint (`upload.x.com/i/media/upload.json`) backed by personal browser-session `AccountCookie`s (`auth_token`, `ct0`) imported into `XPlugin`'s isolated `CookieStore` (with unauthenticated guest/syndication fallback for logged-out tabs and `PrivateTab`s), rather than Official X API v2 (`api.x.com/2/*`) with OAuth 2.0 PKCE.
 
 ## Considered Options
 

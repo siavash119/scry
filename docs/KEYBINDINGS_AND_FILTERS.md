@@ -1,10 +1,10 @@
 # Keybindings & Post Filter Engines Specification
 
-This document specifies the four-stage scoped keyboard command engine (`Browser Shell` → `PanelKeybind`s → Plugin `Tab` → `SharedKeybind`s), multi-key chord sequence rules (`KeybindSequence`), `StreamJumpList` & viewport scroll state machines, the 4chan X-compatible post filter engine (`ChanPlugin`), and the local `XFilterRule` engine (`XPlugin`) in `bough` and `rschan`.
+This document specifies the four-stage scoped keyboard command engine (`Browser Shell` → `PanelKeybind`s → Plugin `Tab` → `SharedKeybind`s), multi-key chord sequence rules (`KeybindSequence`), `StreamJumpList` & viewport scroll state machines, the 4chan X-compatible post filter engine (`ChanPlugin`), and the local `XFilterRule` engine (`XPlugin`) in `scry`, `scry-chan`, and `scry-x`.
 
 ---
 
-## 1. Four-Stage Scoped Keybinding Engine (`bough-core`, `bough-runtime` & Plugins)
+## 1. Four-Stage Scoped Keybinding Engine (`scry-core`, `scry-runtime` & Plugins)
 
 ### Dispatch Priority
 1. **Standalone `SettingsWindow` Layer (when `SettingsWindow` holds OS focus):** Isolated from background browser windows: `Ctrl+Tab` / `Ctrl+PageDown` and `Ctrl+Shift+Tab` / `Ctrl+PageUp` cycle sections; `Escape` cancels an active `PendingSettingsReset` confirmation, live keybind recording, or uncommitted text draft first, else unfocuses an active text input, else closes `SettingsWindow`; `Ctrl+w` closes `SettingsWindow`.
@@ -24,9 +24,9 @@ This document specifies the four-stage scoped keyboard command engine (`Browser 
 
 ---
 
-## 2. Canonical 36-Action `SharedKeybind` Registry (`bough_core::default_stream_keybind_specs()`)
+## 2. Canonical 36-Action `SharedKeybind` Registry (`scry_core::default_stream_keybind_specs()`)
 
-Single-binding universal registry (`ShellSettings::stream_keybinds`) shared across `ContainerViewMode::UnifiedFeed`, `ChanPlugin`, `XPlugin`, and `NotesPlugin` (always visible in `Settings → Keybindings` under **Shared Stream & Composer**, including in standalone `rschan`):
+Single-binding universal registry (`ShellSettings::stream_keybinds`) shared across `ContainerViewMode::UnifiedFeed`, `ChanPlugin`, `XPlugin`, and `NotesPlugin` (always visible in `Settings → Keybindings` under **Shared Stream & Composer**, including in standalone `scry-chan` and `scry-x`):
 
 ### Stream Navigation (`category: "Stream Navigation"`, `KeybindScope::Tab` — 12 actions)
 | Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
@@ -82,7 +82,7 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 
 ---
 
-## 3. `ChanPlugin`-Unique Keybindings (`bough-plugin-chan::model::command`)
+## 3. `ChanPlugin`-Unique Keybindings (`scry-plugin-chan::model::command`)
 
 `ChanPlugin` opts into all 36 `SharedKeybind`s above and declares **33 imageboard-specific actions** across 6 Title-Case sections:
 
@@ -122,7 +122,7 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 
 ## 4. `XPlugin`-Unique & `NotesPlugin`-Unique Scoped Keybindings
 
-### 4.1 `XPlugin` (`bough-plugin-x::core` — opts into all 36 `SharedKeybind`s + 19 unique actions)
+### 4.1 `XPlugin` (`scry-plugin-x::core` — opts into all 36 `SharedKeybind`s + 19 unique actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |
 | :--- | :--- | :--- | :--- | :--- |
 | **X Stream & Media** | `media_tile_1` .. `media_tile_4` | `Tab` | `["1"]` .. `["4"]` | Focuses and expands/collapses media grid tile `1`–`4` on focused root or nested `XCard` (revealing sensitive blur first if blurred) |
@@ -140,15 +140,15 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | | `repost_focused_post` | `Tab` | `["R"]` | Opens inline `[Repost]` / `[Quote]` confirmation bar (or unreposts) on focused post |
 | **X Composer Panel** | `toggle_composer_long_form` | `Panel("x_composer")` | `["Alt+m"]` | Toggles `280`-char standard mode vs `25,000`-char `CreateNoteTweet` long-form mode (`allow_while_input_focused: true`) |
 
-### 4.2 `NotesPlugin` (`bough-plugin-notes` — opts into `SharedKeybind` + 1 unique panel action)
+### 4.2 `NotesPlugin` (`scry-plugin-notes` — opts into `SharedKeybind` + 1 unique panel action)
 - Uses `SharedKeybind` `stream_top` (`g, Home`), `stream_bottom` (`G, End`), `open_composer` (`a`, opens new note child tab), `reply_focused_post` (`q`, toggles `"quick_note"` scratchpad panel), and `submit_composer` (`Ctrl+Enter, Ctrl+s`, appends `"quick_note"` draft to active note).
 - Unique `Panel("quick_note")` action (`category: "Quick Note Panel"`): `toggle_scratchpad` (`["Alt+n"]`, `allow_while_input_focused: true`) — toggles the `"quick_note"` `DockablePanel`.
 
 ---
 
-## 5. Global Browser Shell Shortcuts (`bough_core::ShellCommand`)
+## 5. Global Browser Shell Shortcuts (`scry_core::ShellCommand`)
 
-Grouped under 4 Title-Case `SectionHeader` categories (`bough_core::shell_command_category`):
+Grouped under 4 Title-Case `SectionHeader` categories (`scry_core::shell_command_category`):
 
 | Category | Action Key (`shell.json`) | Default Chords | Behavior |
 | :--- | :--- | :--- | :--- |
@@ -177,12 +177,12 @@ Grouped under 4 Title-Case `SectionHeader` categories (`bough_core::shell_comman
 
 ## 6. Post Filter Engines
 
-### 6.1 `ChanPlugin` 4chan X Filter Engine (`bough-plugin-chan::model::filter`)
+### 6.1 `ChanPlugin` 4chan X Filter Engine (`scry-plugin-chan::model::filter`)
 - **14 Categories (`FilterField`):** `general`, `comment`, `subject`, `name`, `tripcode`, `uniqueid`, `postid`, `pass`, `capcode`, `flag`, `filename`, `dimensions`, `filesize`, `md5` (plus SHA-256 content hashes on LynxChan attachments).
 - **Syntax & Qualifiers:** `/pattern/flags; [sites:4chan,8chan.moe; boards:g,v; exclude:b; op:only|no; file:only|no; type:subject,comment; highlight; top:yes;]`.
 - **Behavior:** Matching `hide == true` rules omit posts/OP threads from `visible_post_indices` (skipped by `j`/`k`/`g`/`G`); `highlight` rules outline cards in `match_highlight`.
 
-### 6.2 `XPlugin` Local Filter Engine (`bough-plugin-x::model::filter`)
+### 6.2 `XPlugin` Local Filter Engine (`scry-plugin-x::model::filter`)
 - **Rule Kinds (`XFilterKind`):** `Keyword` (case-insensitive substring across post & quoted-post text), `Regex` (`regex::RegexBuilder` with `size_limit(1 << 20)` validated on entry), `Hashtag` (`#tag` normalized case-insensitively), and `Handle` (`@handle` matched against author, `reposted_by`, and quoted-post author).
 - **Match Actions (`XFilterAction`):**
   - `Hide`: Completely omits matching `XCard`s from projected stream items (`j`/`k` skip them seamlessly).
