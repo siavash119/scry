@@ -261,15 +261,18 @@ fn x_plugin_zero_unwrap_zero_cross_toolkit_contamination_and_zero_keybind_collis
         !chan_plugin_toml.contains("scry-plugin-x"),
         "scry-plugin-chan must remain independent of scry-plugin-x"
     );
-    let scry_chan_toml_path = crate_root.join("../scry-chan/Cargo.toml");
-    if scry_chan_toml_path.is_file() {
-        let scry_chan_toml =
-            std::fs::read_to_string(&scry_chan_toml_path).expect("scry-chan Cargo.toml");
-        assert!(
-            !scry_chan_toml.contains("scry-plugin-x"),
-            "Standalone scry-chan must remain locked exclusively to ChanPlugin"
-        );
-    }
+    let scry_chan_toml =
+        std::fs::read_to_string(crate_root.join("../scry-chan/Cargo.toml")).expect("scry-chan Cargo.toml");
+    assert!(
+        !scry_chan_toml.contains("scry-plugin-x") && !scry_chan_toml.contains("scry-plugin-notes"),
+        "Standalone scry-chan must remain locked exclusively to ChanPlugin"
+    );
+    let scry_x_toml =
+        std::fs::read_to_string(crate_root.join("../scry-x/Cargo.toml")).expect("scry-x Cargo.toml");
+    assert!(
+        !scry_x_toml.contains("scry-plugin-chan") && !scry_x_toml.contains("scry-plugin-notes"),
+        "Standalone scry-x must remain locked exclusively to XPlugin"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

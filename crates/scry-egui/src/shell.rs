@@ -395,6 +395,27 @@ impl BrowserShell {
         ))))
     }
 
+    /// Concise `egui` desktop entry point for single-plugin standalone binaries (`scry-chan`, `scry-x`).
+    pub fn run_standalone<P: crate::router::IntoRegisteredPlugin>(
+        profile: ShellProfile,
+        build_plugin: impl Fn() -> P + Send + Sync + 'static,
+    ) -> eframe::Result {
+        Self::run(profile.with_toolkit_id("egui"), move || {
+            ViewRouter::new().with_plugin(build_plugin())
+        })
+    }
+
+    /// Constructs a single-plugin standalone [`BrowserShell`] registered with `plugin`.
+    pub fn new_standalone<P: crate::router::IntoRegisteredPlugin>(
+        profile: ShellProfile,
+        plugin: P,
+    ) -> Self {
+        Self::new(
+            Self::ensure_egui_toolkit_profile(profile),
+            ViewRouter::new().with_plugin(plugin),
+        )
+    }
+
     pub fn new(profile: ShellProfile, router: ViewRouter) -> Self {
         Self::from_boot(profile, router, None, false)
     }

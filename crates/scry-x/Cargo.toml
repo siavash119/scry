@@ -1,0 +1,21 @@
+[package]
+name = "scry-x"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Standalone personal-session X browser, trends reader, publisher, and archiver built on Scry"
+
+[features]
+default = ["iced"]
+iced = ["dep:scry-iced", "scry-plugin-x/iced"]
+egui = ["dep:scry-egui", "scry-egui/wgpu", "scry-plugin-x/egui"]
+egui-glow = ["dep:scry-egui", "scry-egui/glow", "scry-plugin-x/egui"]
+
+[dependencies]
+scry-egui = { workspace = true, optional = true, default-features = false }
+scry-iced = { workspace = true, optional = true }
+scry-plugin-x.workspace = true
+scry-runtime.workspace = true
+
+[dev-dependencies]
+scry-core.workspace = true

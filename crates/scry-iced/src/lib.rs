@@ -8831,4 +8831,35 @@ mod tests {
         let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
         assert_eq!(shell.active_url_input(), "scry://settings/privacy");
     }
+
+    #[test]
+    fn test_standalone_launcher_iced_shell_profile_and_single_plugin_chrome() {
+        let sandbox = scry_core::TestSandbox::new("scry_iced_standalone_launcher");
+        let profile = ShellProfile::standalone("scry-notes", "Scry Notes")
+            .with_url_placeholder("Open note://slug...")
+            .with_profile_dir(sandbox.path())
+            .with_ipc_enabled(false);
+        let (shell, _) =
+            BrowserShell::new_standalone(profile, (DummyNotesPlugin::default(), DummyNotesView));
+
+        assert!(shell.profile().is_standalone);
+        assert_eq!(shell.profile().toolkit_id, "iced");
+        assert_eq!(shell.profile().url_placeholder, "Open note://slug...");
+        assert!(
+            shell
+                .profile()
+                .runtime_socket_path
+                .ends_with("scry-notes-iced.sock")
+        );
+        let summaries = shell
+            .shell_core()
+            .router()
+            .settings_summaries(shell.settings(), true);
+        let sections = ordered_settings_sections(true, &summaries);
+        assert!(!sections.iter().any(|id| id == "plugins"));
+
+        type DummyBuilder = fn() -> (DummyNotesPlugin, DummyNotesView);
+        let run_ptr: fn(ShellProfile, DummyBuilder) -> iced::Result = BrowserShell::run_standalone;
+        let _ = run_ptr;
+    }
 }

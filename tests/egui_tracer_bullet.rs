@@ -1,14 +1,18 @@
-#![cfg(any(feature = "egui", feature = "egui-glow"))]
+#![cfg(all(
+    any(feature = "egui", feature = "egui-glow"),
+    feature = "chan",
+    feature = "notes"
+))]
 
 use scry_core::{ShellCommand, TestSandbox};
 use scry_egui::{BrowserShell, DockablePanelId, DockablePanelUiAction, ShellProfile, ViewRouter};
+use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanPlugin};
 use scry_plugin_notes::{NOTES_PLUGIN_ID, NotesMessage, NotesPlugin, QUICK_NOTE_PANEL_KEY};
-use rschan::{CHAN_PLUGIN_ID, ChanPlugin};
 
 #[test]
 fn test_multi_plugin_egui_shell_notes_cross_link_to_chan_dockable_pin_detach_and_containers() {
     let sandbox = TestSandbox::new("egui_multi_plugin_tracer_bullet");
-    let profile = ShellProfile::sandboxed("bough-egui-e2e", "Bough", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry-egui-e2e", "Scry", false, &sandbox);
     let router = ViewRouter::new()
         .with_plugin(ChanPlugin::new_plugin())
         .with_plugin(NotesPlugin::new());
@@ -142,7 +146,7 @@ fn test_middle_click_autoscroll_on_notes_and_folder_overview_cancels_on_any_key_
     use scry_plugin_notes::NotesEguiView;
 
     let sandbox = TestSandbox::new("egui_autoscroll_notes_folder_any_key");
-    let profile = ShellProfile::sandboxed("bough-egui-autoscroll", "Bough", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry-egui-autoscroll", "Scry", false, &sandbox);
     let router = ViewRouter::new()
         .with_plugin(ChanPlugin::new_plugin())
         .with_plugin(NotesPlugin::new());

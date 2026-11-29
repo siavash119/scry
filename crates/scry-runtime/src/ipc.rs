@@ -101,6 +101,20 @@ pub fn resolve_launch_toolkit(
     }
 }
 
+/// Resolves the UI toolkit (`Some("iced")`, `Some("egui")`, or `None` for headless zero-GUI
+/// builds) from `std::env::args()`, printing a diagnostic and exiting with status `1` when an
+/// unavailable or invalid `--toolkit` flag is passed.
+pub fn resolve_process_launch_toolkit(has_iced: bool, has_egui: bool) -> Option<&'static str> {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    match resolve_launch_toolkit(&raw_args, has_iced, has_egui) {
+        Ok(tk) => tk,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
 /// Extracts any `--no-ipc` flags occurring before `--`, returning `(no_ipc, remaining_args)`.
 pub fn strip_no_ipc_args<I, S>(args: I) -> (bool, Vec<String>)
 where

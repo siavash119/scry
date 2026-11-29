@@ -37,8 +37,9 @@ pub use cookies::{
 
 pub use ipc::{
     IpcListener, bind_ipc_listener, bind_ipc_listener_for_profile, peek_cli_toolkit,
-    resolve_launch_toolkit, send_external_open_if_running, strip_no_ipc_args, strip_toolkit_args,
-    try_forward_for_profile, try_send_urls_to_running_instance,
+    resolve_launch_toolkit, resolve_process_launch_toolkit, send_external_open_if_running,
+    strip_no_ipc_args, strip_toolkit_args, try_forward_for_profile,
+    try_send_urls_to_running_instance,
 };
 pub use media::{
     DecodedRgbaBuffer, GifAnimation, GifFrameRgba, MAX_ATLAS_TILE_WIDTH, MAX_SYNC_RGBA_PIXELS,
@@ -4232,5 +4233,93 @@ mod tests {
             filter,
             "warn,scry=info,scry_core=info,scry_runtime=info,scry_iced=info,scry_plugin_chan=info,scry_plugin_notes=info,scry_plugin_x=info"
         );
+    }
+
+    #[test]
+    fn test_standalone_launcher_router_help_and_settings_chrome() {
+        use scry_core::PluginCliSubcommand;
+
+        const DEMO_SUBS: &[PluginCliSubcommand] = &[PluginCliSubcommand {
+            name: "sync",
+            args_synopsis: "[--full]",
+            summary: "Synchronize demo store",
+        }];
+
+        #[derive(Default)]
+        struct StandaloneDemoPlugin;
+
+        impl PluginCore for StandaloneDemoPlugin {
+            type Route = SampleRoute;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                "demo"
+            }
+
+            fn name(&self) -> &'static str {
+                "Demo"
+            }
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("demo://{}/{}", route.board, route.thread_id)),
+                    default_title: format!("Demo {}", route.thread_id),
+                    icon: "🧪".to_string(),
+                    display_type: "Demo".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                _input: &str,
+                _active_route: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(scry_core::NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                None
+            }
+
+            fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
+                DEMO_SUBS
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                PluginOutcome::none()
+            }
+        }
+
+        let sandbox = TestSandbox::new("scry_runtime_standalone_launcher");
+        let profile = ShellProfile::standalone("scry-demo", "Scry Demo")
+            .with_url_placeholder("Open demo URL...")
+            .with_profile_dir(sandbox.path())
+            .with_ipc_enabled(false);
+
+        let router = RuntimeRouter::standalone(StandaloneDemoPlugin);
+        let help = router
+            .dispatch_headless_cli_args(profile.clone(), &["--help".to_string()])
+            .expect("standalone --help")
+            .expect("help text");
+        assert!(help.contains("scry-demo [OPTIONS] [URL...]"));
+        assert!(help.contains("scry-demo sync [--full]"));
+        assert!(!help.contains("scry-demo demo sync"));
+
+        let summaries = router.settings_summaries(&scry_core::ShellSettings::default(), true);
+        let sections = ordered_settings_sections(true, &summaries);
+        assert!(
+            !sections.iter().any(|id| id == "plugins"),
+            "Standalone single-plugin settings must omit multi-plugin 'plugins' toggle section: {sections:?}"
+        );
+
+        let fn_ptr: fn(ShellProfile, fn() -> StandaloneDemoPlugin) =
+            RuntimeRouter::run_headless_standalone;
+        let _ = fn_ptr;
+        let tk_ptr: fn(bool, bool) -> Option<&'static str> = resolve_process_launch_toolkit;
+        let _ = tk_ptr;
     }
 }
