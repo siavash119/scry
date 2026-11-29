@@ -1,10 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
-use scry_core::{AuthRecoveryState, FeedItem, MediaKey, TabBadge, TabId};
+use scry_core::{
+    AuthRecoveryState, FeedItem, FeedMediaAttachment, FeedMediaLayout, FeedQuotedCard, MediaKey,
+    TabBadge, TabId,
+};
 use scry_runtime::{PluginSnapshot, PluginStateRef};
 
+use crate::core::card_spec::{format_compact_count, to_core_tile_kind};
 use crate::model::filter::{XFilterAction, evaluate_filter_rules};
-use crate::model::post::{ConversationDisplayMode, XPost, XStreamItem};
+use crate::model::post::{ConversationDisplayMode, XPost, XStreamItem, XSubKey};
 use crate::model::route::{HomeTimelineMode, UserProfileTab, XRoute};
 use crate::model::timeline::TimelineData;
 
@@ -133,6 +137,70 @@ impl XCore {
             .collect();
         for (cid, descs) in open_containers {
             self.rebuild_merged_container_tab(cid, &descs, state);
+        }
+    }
+
+    pub(crate) fn propagate_media_key_to_merged_containers(
+        &self,
+        source_tab_id: TabId,
+        media_id: &str,
+        key: &MediaKey,
+        is_orig: bool,
+        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+    ) {
+        let matching_containers: Vec<TabId> = state
+            .tabs
+            .live_ids()
+            .into_iter()
+            .filter(|&cid| {
+                cid != source_tab_id
+                    && state.tab(cid).is_some_and(|ctab| {
+                        ctab.is_merged_container
+                            && ctab
+                                .container_descendants
+                                .iter()
+                                .any(|(child_id, _)| *child_id == source_tab_id)
+                    })
+            })
+            .collect();
+        for cid in matching_containers {
+            if let Some(ctab) = state.tab_mut(cid) {
+                if is_orig {
+                    ctab.media_origs.insert(media_id.to_string(), key.clone());
+                } else {
+                    ctab.media_thumbs.insert(media_id.to_string(), key.clone());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn propagate_sensitive_reveal_to_merged_containers(
+        &self,
+        source_tab_id: TabId,
+        status_id: u64,
+        tile_idx: u8,
+        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+    ) {
+        let matching_containers: Vec<TabId> = state
+            .tabs
+            .live_ids()
+            .into_iter()
+            .filter(|&cid| {
+                cid != source_tab_id
+                    && state.tab(cid).is_some_and(|ctab| {
+                        ctab.is_merged_container
+                            && ctab
+                                .container_descendants
+                                .iter()
+                                .any(|(child_id, _)| *child_id == source_tab_id)
+                    })
+            })
+            .collect();
+        for cid in matching_containers {
+            if let Some(ctab) = state.tab_mut(cid) {
+                ctab.stream
+                    .reveal_sensitive_media(status_id, Some(XSubKey::MediaTile(tile_idx)));
+            }
         }
     }
 
@@ -274,6 +342,40 @@ impl XCore {
         changed.then(|| tab.compute_badge())
     }
 
+    pub(crate) fn tab_has_feed_items(
+        &self,
+        tab_id: TabId,
+        snap: PluginSnapshot<'_, XRoute, XTabState>,
+    ) -> bool {
+        let Some(tab) = snap.tab(tab_id) else {
+            return false;
+        };
+        let is_post_visible = |post: &XPost| -> bool {
+            if post.status_id == 0 || post.is_tombstone {
+                return false;
+            }
+            if tab.hide_reposts && post.reposted_by.is_some() {
+                return false;
+            }
+            if tab.media_only && post.media.is_empty() {
+                return false;
+            }
+            !matches!(
+                evaluate_filter_rules(&self.settings.filter_rules, post),
+                Some((XFilterAction::Hide, _))
+            )
+        };
+        if let Some(ref th) = tab.thread {
+            return th.ancestors.iter().any(is_post_visible)
+                || th.focal_post.as_ref().is_some_and(is_post_visible)
+                || th.replies.iter().any(|(p, _)| is_post_visible(p));
+        }
+        if let Some(ref tl) = tab.timeline {
+            return tl.posts.iter().any(is_post_visible);
+        }
+        false
+    }
+
     pub(crate) fn build_feed_items(
         &self,
         tab_id: TabId,
@@ -308,23 +410,114 @@ impl XCore {
                     .media
                     .first()
                     .and_then(|m| tab.media_thumbs.get(&m.media_id).cloned());
+                let media: Vec<FeedMediaAttachment> = post
+                    .media
+                    .iter()
+                    .take(4)
+                    .enumerate()
+                    .map(|(t_idx, att)| {
+                        let dims = att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
+                        let tk = tab.media_thumbs.get(&att.media_id).cloned();
+                        let fk = tab.media_origs.get(&att.media_id).cloned();
+                        let blurred = post.possibly_sensitive
+                            && self.settings.blur_sensitive_media
+                            && !tab.stream.is_sensitive_revealed(
+                                post.status_id,
+                                Some(&XSubKey::MediaTile(t_idx as u8)),
+                            );
+                        let ext_url = att
+                            .video_mp4_url
+                            .clone()
+                            .or_else(|| att.full_urls.first().cloned())
+                            .or_else(|| (!att.thumb_url.is_empty()).then(|| att.thumb_url.clone()));
+                        FeedMediaAttachment {
+                            thumbnail: tk,
+                            full_media: fk,
+                            kind: to_core_tile_kind(att.kind),
+                            thumb_dims: dims,
+                            natural_dims: dims,
+                            external_url: ext_url,
+                            file_info: None,
+                            sensitive_blurred: blurred,
+                        }
+                    })
+                    .collect();
+
+                let author_lbl = if post.author.verified {
+                    format!("{} ✓", post.author.name)
+                } else if post.author.protected {
+                    format!("{} 🔒", post.author.name)
+                } else {
+                    post.author.name.clone()
+                };
+                let mut header_badges = Vec::new();
+                if post.is_note_tweet {
+                    header_badges.push("Long-Form".to_string());
+                }
+                if post.deleted {
+                    header_badges.push("👻 Deleted".to_string());
+                }
+                let mut sub_headers = Vec::new();
+                if let Some(ref reposter) = post.reposted_by {
+                    sub_headers.push(format!(
+                        "🔁 Reposted by {} (@{})",
+                        reposter.name, reposter.handle
+                    ));
+                }
+                if let Some(ref r_handle) = post.in_reply_to_handle {
+                    sub_headers.push(format!("↩ Replying to @{r_handle}"));
+                }
+                let quoted_card = post.quoted_post.as_ref().map(|qp| {
+                    Box::new(FeedQuotedCard {
+                        author_label: format!("{} (@{})", qp.author.name, qp.author.handle),
+                        body_text: qp.text.clone(),
+                        target_url: XRoute::ConversationThread {
+                            status_id: qp.status_id,
+                            author_hint: Some(qp.author.handle.clone()),
+                        }
+                        .canonical_url(),
+                    })
+                });
+                let mut footer_badges = Vec::new();
+                if post.reply_count > 0 {
+                    footer_badges.push(format!("💬 {}", format_compact_count(post.reply_count)));
+                }
+                if post.repost_count > 0 {
+                    footer_badges.push(format!("🔁 {}", format_compact_count(post.repost_count)));
+                }
+                if post.like_count > 0 {
+                    footer_badges.push(format!("♥ {}", format_compact_count(post.like_count)));
+                }
+                if let Some(views) = post.view_count.filter(|&v| v > 0) {
+                    footer_badges.push(format!("👁 {}", format_compact_count(views)));
+                }
+
                 out.push(FeedItem {
                     id: format!("x:{}", post.status_id),
                     plugin_id: X_PLUGIN_ID.to_string(),
                     plugin_badge: "𝕏".to_string(),
                     source_tab_id: tab_id,
                     source_label: format!("@{}", post.author.handle),
-                    author: Some(format!("{} (@{})", post.author.name, post.author.handle)),
+                    author: Some(author_lbl),
+                    handle_or_subtitle: Some(format!("@{}", post.author.handle)),
                     title: None,
+                    header_badges,
+                    sub_headers,
                     body_summary: post.text.clone(),
                     timestamp_unix: post.created_at_unix,
                     timestamp_display: post.created_at_display.clone(),
                     thumbnail_path: thumb,
+                    media_layout: FeedMediaLayout::PostBodyGrid,
+                    media,
+                    quoted_card,
+                    footer_badges,
                     is_unread: tab.unread_status_ids.contains(&post.status_id),
                     is_highlighted: tab.highlighted_status_ids.contains(&post.status_id),
-                    target_url: self
-                        .endpoints
-                        .user_status_url(&post.author.handle, post.status_id),
+                    target_url: XRoute::ConversationThread {
+                        status_id: post.status_id,
+                        author_hint: Some(post.author.handle.clone()),
+                    }
+                    .canonical_url(),
                 });
             }
         }

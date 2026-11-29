@@ -351,7 +351,7 @@ fn test_egui_cf_clearance_banner_paste_clipboard_browser_import_cross_quote_and_
     .expect("seed sandbox gecko profile");
 
     let profile =
-        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "scry-chan", true, &sandbox).with_toolkit_id("egui");
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     let mut init_tree: TabTree<PluginRoute> = TabTree::new();

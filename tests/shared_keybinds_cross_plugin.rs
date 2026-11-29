@@ -211,12 +211,12 @@ fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_a
     let shell_seqs = assert_no_internal_sequence_conflicts("Browser Shell", &shell_items);
     let shell_compiled = CompiledKeybinds::<ShellCommand>::default();
 
-    // 2. SharedKeybind (`default_stream_keybind_specs()` - 36 actions: 33 Tab + 3 AnyOpenPanel)
+    // 2. SharedKeybind (`default_stream_keybind_specs()` - 39 actions: 36 Tab + 3 AnyOpenPanel)
     let shared_specs = default_stream_keybind_specs();
     assert_eq!(
         shared_specs.len(),
-        36,
-        "SharedKeybind registry must contain all 36 universal stream & composer actions"
+        39,
+        "SharedKeybind registry must contain all 39 universal stream & composer actions"
     );
 
     let shared_tab_items: Vec<(String, Vec<String>)> = shared_specs
@@ -229,7 +229,7 @@ fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_a
         .filter(|s| matches!(s.scope, KeybindScope::AnyOpenPanel))
         .map(|s| (s.action_id.clone(), s.default_sequences.clone()))
         .collect();
-    assert_eq!(shared_tab_items.len(), 33);
+    assert_eq!(shared_tab_items.len(), 36);
     assert_eq!(shared_any_panel_items.len(), 3);
 
     let shared_tab_seqs =
@@ -1475,7 +1475,7 @@ async fn test_strict_panel_keybind_isolation_across_quick_reply_x_composer_and_q
 async fn test_legacy_shell_json_and_bundle_keybind_migration_with_gg_normalization_across_all_plugins()
  {
     let sandbox = scry_core::TestSandbox::new("legacy_plugin_keybind_migration_all");
-    let profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
     std::fs::create_dir_all(&profile.config_dir).expect("create config_dir");
 
     // 1. Write legacy shell.json with pre-unification plugin_keybinds + legacy factory "g g" on stream_top
@@ -1955,4 +1955,284 @@ async fn test_unified_feed_open_external_media_launches_local_file_or_remote_url
         "Pressing 'O' on UnifiedFeed item without local file must fall back to target_url, got: {}",
         core.recorded_external_media()[1]
     );
+}
+
+#[test]
+fn test_open_background_private_and_private_background_keybinds_across_chan_x_and_unified_feed() {
+    use scry_plugin_chan::model::api::IndexPage;
+
+    let sandbox = scry_core::TestSandbox::new("open_bg_and_private_keybinds");
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
+    let router = build_all_plugins_router();
+    let (mut core, _) = ShellCore::boot(scry_runtime::ShellBoot::new(profile, router));
+    let wid = core.workspace().focused_id().expect("wid");
+
+    // 1. Legacy `plugin_keybinds["chan"]["open_thread_background"]` migrates cleanly onto SharedKeybind `stream_open_background`
+    let mig_sandbox = scry_core::TestSandbox::new("open_bg_legacy_migration");
+    let mig_profile =
+        scry_runtime::ShellProfile::sandboxed("scry", "scry", false, mig_sandbox.path());
+    std::fs::create_dir_all(&mig_profile.config_dir).expect("mkdir config");
+    std::fs::write(
+        mig_profile.config_dir.join("shell.json"),
+        r#"{"plugin_keybinds":{"chan":{"open_thread_background":["Alt+b"]}}}"#,
+    )
+    .expect("write legacy shell.json");
+    let mig_router = build_all_plugins_router();
+    let (mig_core, _) = ShellCore::boot(scry_runtime::ShellBoot::new(mig_profile, mig_router));
+    assert_eq!(
+        mig_core
+            .settings()
+            .shell_settings()
+            .stream_keybinds
+            .get(scry_core::STREAM_ACTION_OPEN_BACKGROUND),
+        Some(&vec!["Alt+b".to_string()]),
+        "Legacy chan.open_thread_background must migrate to stream_keybinds[stream_open_background]"
+    );
+
+    // 2. ChanPlugin Board Index: Alt+o (background), Ctrl+Alt+o (private foreground), Alt+Shift+o (private background)
+    let chan_board_route = parse_plugin_route(&mut core, "https://boards.4chan.org/g/");
+    let board_tid = add_plugin_tab(&mut core, wid, None, "/g/ - Board", chan_board_route, true);
+    let repo = core
+        .router()
+        .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    let board_idx: IndexPage = serde_json::from_value(serde_json::json!({
+        "threads": [
+            { "posts": [{ "no": 5001, "resto": 0, "sub": "First Thread", "com": "Body 5001", "time": 1_750_000_001 }] },
+            { "posts": [{ "no": 5002, "resto": 0, "sub": "Second Thread", "com": "Body 5002", "time": 1_750_000_002 }] },
+            { "posts": [{ "no": 5003, "resto": 0, "sub": "Third Thread", "com": "Body 5003", "time": 1_750_000_003 }] }
+        ]
+    }))
+    .expect("deserialize IndexPage");
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        CHAN_PLUGIN_ID,
+        ChanMessage::prepared_board(&repo, false, board_tid, "g", 1, Ok(board_idx)),
+    )));
+
+    // Alt+o -> opens #5001 as non-private background child tab, keeping `board_tid` active
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("o", DomainKeyCode::KeyO).with_alt(),
+        is_input_focused: false,
+    });
+    let tree = core.workspace().window(wid).unwrap().tab_tree();
+    assert_eq!(tree.active_tab_id, Some(board_tid));
+    let bg_chan_tid = *tree.get_node(board_tid).unwrap().children.last().unwrap();
+    assert!(!tree.get_node(bg_chan_tid).unwrap().is_private);
+
+    // Step to #5002 (`j`), press Ctrl+Alt+o -> opens #5002 as PRIVATE foreground child tab!
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("o", DomainKeyCode::KeyO)
+            .with_ctrl()
+            .with_alt(),
+        is_input_focused: false,
+    });
+    let tree = core.workspace().window(wid).unwrap().tab_tree();
+    let priv_fg_chan_tid = tree.active_tab_id.expect("active tab");
+    assert_ne!(priv_fg_chan_tid, board_tid);
+    assert!(
+        tree.get_node(priv_fg_chan_tid).unwrap().is_private,
+        "Ctrl+Alt+o must open Chan thread in a PrivateTab"
+    );
+
+    // Return to `board_tid`, step to #5003 (`j`), press Alt+Shift+o -> opens #5003 as PRIVATE background child tab!
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: board_tid,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("O", DomainKeyCode::KeyO)
+            .with_alt()
+            .with_shift(),
+        is_input_focused: false,
+    });
+    let tree = core.workspace().window(wid).unwrap().tab_tree();
+    assert_eq!(
+        tree.active_tab_id,
+        Some(board_tid),
+        "Alt+Shift+o must keep board_tid active while opening private tab in background"
+    );
+    let priv_bg_chan_tid = *tree.get_node(board_tid).unwrap().children.last().unwrap();
+    assert!(
+        tree.get_node(priv_bg_chan_tid).unwrap().is_private,
+        "Alt+Shift+o must open Chan thread as a PrivateTab in background"
+    );
+
+    // 3. XPlugin ConversationThread: Alt+o, Ctrl+Alt+Shift+o, and Ctrl+Alt+o
+    let x_thread_route = parse_plugin_route(&mut core, "https://x.com/alice/status/8100");
+    let x_tid = add_plugin_tab(&mut core, wid, None, "@alice #8100", x_thread_route, true);
+    let conv_data = ConversationThreadData {
+        focal_status_id: 8100,
+        ancestors: Vec::new(),
+        focal_post: Some(make_x_post(8100, "alice", "Focal 8100", 1_750_010_000, None, 0)),
+        replies: vec![
+            (make_x_post(8101, "bob", "Reply 8101", 1_750_010_001, Some(8100), 0), 0),
+            (make_x_post(8102, "carol", "Reply 8102", 1_750_010_002, Some(8100), 0), 0),
+            (make_x_post(8103, "dave", "Reply 8103", 1_750_010_003, Some(8100), 0), 0),
+        ],
+        reply_cursors: Vec::new(),
+        bottom_cursor: None,
+    };
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        X_PLUGIN_ID,
+        XMessage::ConversationLoaded {
+            tab_id: x_tid,
+            status_id: 8100,
+            result: Ok(Box::new(ConversationFetchOutcome {
+                thread: conv_data,
+                auth_recovery: None,
+            })),
+        },
+    )));
+
+    // Step from focal #8100 to non-focal reply #8101 (`j`), press Alt+o -> non-private background child tab
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("o", DomainKeyCode::KeyO).with_alt(),
+        is_input_focused: false,
+    });
+    let tree = core.workspace().window(wid).unwrap().tab_tree();
+    assert_eq!(tree.active_tab_id, Some(x_tid));
+    let x_bg_tid = *tree.get_node(x_tid).unwrap().children.last().unwrap();
+    assert!(!tree.get_node(x_bg_tid).unwrap().is_private);
+
+    // Step to reply #8102 (`j`), press Ctrl+Alt+Shift+o -> private background child tab
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("O", DomainKeyCode::KeyO)
+            .with_ctrl()
+            .with_alt()
+            .with_shift(),
+        is_input_focused: false,
+    });
+    let tree = core.workspace().window(wid).unwrap().tab_tree();
+    assert_eq!(tree.active_tab_id, Some(x_tid));
+    let x_priv_bg_tid = *tree.get_node(x_tid).unwrap().children.last().unwrap();
+    assert!(
+        tree.get_node(x_priv_bg_tid).unwrap().is_private,
+        "Ctrl+Alt+Shift+o on XPlugin stream must open ConversationThread in private background tab"
+    );
+
+    // Step to reply #8103 (`j`), press Ctrl+Alt+o -> private foreground child tab
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("o", DomainKeyCode::KeyO)
+            .with_ctrl()
+            .with_alt(),
+        is_input_focused: false,
+    });
+    let tree = core.workspace().window(wid).unwrap().tab_tree();
+    let x_priv_fg_tid = tree.active_tab_id.unwrap();
+    assert_ne!(x_priv_fg_tid, x_tid);
+    assert!(
+        tree.get_node(x_priv_fg_tid).unwrap().is_private,
+        "Ctrl+Alt+o on XPlugin stream must focus newly opened private ConversationThread tab"
+    );
+
+    // 4. UnifiedFeed Container: Alt+Shift+o (private background) and Ctrl+Alt+o (private foreground)
+    let cid = {
+        let fx = core.workspace_mut().modify_tab(
+            wid,
+            TabModifyOp::AddContainer {
+                parent_id: None,
+                title: "UF Folder".to_string(),
+                select: true,
+            },
+        );
+        let id = fx.affected_tab.expect("container id");
+        let _ = core.commit_workspace(fx);
+        id
+    };
+    let _ = core.dispatch(ShellAction::SetContainerViewMode {
+        container_id: cid,
+        mode: ContainerViewMode::UnifiedFeed,
+    });
+    let uf_x_route = parse_plugin_route(&mut core, "https://x.com/dana/status/9201");
+    let uf_x_tid = add_plugin_tab(&mut core, wid, Some(cid), "@dana #9201", uf_x_route, false);
+    let uf_note_route = parse_plugin_route(&mut core, "note:uf-alpha");
+    let _uf_note_tid = add_plugin_tab(&mut core, wid, Some(cid), "UF Note", uf_note_route, false);
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        X_PLUGIN_ID,
+        XMessage::ConversationLoaded {
+            tab_id: uf_x_tid,
+            status_id: 9201,
+            result: Ok(Box::new(ConversationFetchOutcome {
+                thread: ConversationThreadData {
+                    focal_status_id: 9201,
+                    ancestors: Vec::new(),
+                    focal_post: Some(make_x_post(
+                        9201,
+                        "dana",
+                        "UF Post 9201",
+                        2_000_000_000,
+                        None,
+                        0,
+                    )),
+                    replies: Vec::new(),
+                    reply_cursors: Vec::new(),
+                    bottom_cursor: None,
+                },
+                auth_recovery: None,
+            })),
+        },
+    )));
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: cid,
+    });
+
+    // Alt+Shift+o -> opens UF Post 9201 as private background child under `uf_x_tid`, keeping `cid` active
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("O", DomainKeyCode::KeyO)
+            .with_alt()
+            .with_shift(),
+        is_input_focused: false,
+    });
+    let tree = core.workspace().window(wid).unwrap().tab_tree();
+    assert_eq!(tree.active_tab_id, Some(cid));
+    let uf_priv_bg_child = *tree.get_node(uf_x_tid).unwrap().children.last().unwrap();
+    assert!(tree.get_node(uf_priv_bg_child).unwrap().is_private);
+
+    // Ctrl+Alt+o -> focuses UF Post 9201 private child tab!
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("o", DomainKeyCode::KeyO)
+            .with_ctrl()
+            .with_alt(),
+        is_input_focused: false,
+    });
+    let tree = core.workspace().window(wid).unwrap().tab_tree();
+    let uf_priv_fg_child = tree.active_tab_id.unwrap();
+    assert_ne!(uf_priv_fg_child, cid);
+    assert!(tree.get_node(uf_priv_fg_child).unwrap().is_private);
 }

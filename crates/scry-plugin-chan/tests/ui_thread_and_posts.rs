@@ -2172,7 +2172,7 @@ fn test_quick_reply_detached_window_and_auth_settings() {
     let _ = app.view_window(detached_id);
     assert_eq!(
         app.window_title(detached_id),
-        "Scry Chan — ✏ Reply — /g/ #800"
+        "scry-chan — ✏ Reply — /g/ #800"
     );
 
     // 2. Switching active tab keeps detached Quick Reply bound to #800 (never blank or hijacked!)
@@ -2184,7 +2184,7 @@ fn test_quick_reply_detached_window_and_auth_settings() {
     let _ = app.select_tab(other_id);
     assert_eq!(
         app.window_title(detached_id),
-        "Scry Chan — ✏ Reply — /g/ #800"
+        "scry-chan — ✏ Reply — /g/ #800"
     );
     assert!(app.is_quick_reply_panel_open_for_tab(t_id));
     assert!(!app.is_quick_reply_panel_open_for_tab(other_id));
@@ -8581,7 +8581,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
     let sandbox = TestSandbox::new("iced_out_of_order_screenshots");
     let shots_dir = sandbox.join("iced_reordered_shots");
     std::fs::create_dir_all(&shots_dir).expect("create iced_reordered_shots");
-    let profile = ShellProfile::sandboxed("scry-chan-iced", "Scry Chan", true, &sandbox);
+    let profile = ShellProfile::sandboxed("scry-chan-iced", "scry-chan", true, &sandbox);
     let thread_route = ChanRoute::Thread {
         board_code: "g".to_string(),
         thread_no: 940_200,

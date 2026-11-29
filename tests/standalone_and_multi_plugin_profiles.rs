@@ -33,25 +33,25 @@ async fn test_scry_scry_chan_and_scry_x_simultaneous_profile_directory_and_ipc_s
         p
     };
 
-    let scry_iced = make_xdg_profile(ShellProfile::multi_plugin("scry", "Scry"), "iced");
-    let scry_egui = make_xdg_profile(ShellProfile::multi_plugin("scry", "Scry"), "egui");
+    let scry_iced = make_xdg_profile(ShellProfile::multi_plugin("scry", "scry"), "iced");
+    let scry_egui = make_xdg_profile(ShellProfile::multi_plugin("scry", "scry"), "egui");
     let chan_iced = make_xdg_profile(
-        ShellProfile::standalone("scry-chan", "Scry Chan")
+        ShellProfile::standalone("scry-chan", "scry-chan")
             .with_url_placeholder("Open /board/ or URL..."),
         "iced",
     );
     let chan_egui = make_xdg_profile(
-        ShellProfile::standalone("scry-chan", "Scry Chan")
+        ShellProfile::standalone("scry-chan", "scry-chan")
             .with_url_placeholder("Open /board/ or URL..."),
         "egui",
     );
     let x_iced = make_xdg_profile(
-        ShellProfile::standalone("scry-x", "Scry X")
+        ShellProfile::standalone("scry-x", "scry-x")
             .with_url_placeholder("Open x.com URL, @handle, or search..."),
         "iced",
     );
     let x_egui = make_xdg_profile(
-        ShellProfile::standalone("scry-x", "Scry X")
+        ShellProfile::standalone("scry-x", "scry-x")
             .with_url_placeholder("Open x.com URL, @handle, or search..."),
         "egui",
     );
@@ -162,7 +162,7 @@ fn test_scry_root_binary_multi_plugin_cli_help_and_subcommand_dispatch() {
         String::from_utf8_lossy(&help_out.stderr)
     );
     let help_stdout = String::from_utf8_lossy(&help_out.stdout);
-    assert!(help_stdout.contains("Scry"));
+    assert!(help_stdout.contains("scry"));
     assert!(help_stdout.contains("scry [OPTIONS] [URL...]"));
     assert!(help_stdout.contains("scry <PLUGIN_ID> <SUBCOMMAND> [ARGS...]"));
     assert!(help_stdout.contains("scry chan download "));

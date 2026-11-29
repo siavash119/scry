@@ -449,6 +449,7 @@ trait ErasedPluginCore: Send + 'static {
     ) -> Option<PluginOutcome<PluginRoute, RouterMessage>>;
 
     fn supports_custom_container(&self) -> bool;
+    fn preferred_card_width(&self) -> Option<(scry_core::CardWidthMode, f32)>;
 
     fn feed_items_erased(
         &self,
@@ -587,6 +588,11 @@ impl<C: PluginCore> CoreSlotWrapper<C> {
             .into_iter()
             .filter_map(|(src, nav)| Some((src, self.map_nav(nav)?)))
             .collect();
+        let private_nav_actions = outcome
+            .private_nav_actions
+            .into_iter()
+            .filter_map(|(src, nav)| Some((src, self.map_nav(nav)?)))
+            .collect();
         let mut route_updates = Vec::with_capacity(outcome.route_updates.len());
         for upd in outcome.route_updates {
             if let Some(encoded) = self.encode_route(&upd.route) {
@@ -620,6 +626,7 @@ impl<C: PluginCore> CoreSlotWrapper<C> {
                 .map(|s| s.map(move |m| RouterMessage::new(pid, m)))
                 .collect(),
             nav_actions,
+            private_nav_actions,
             cross_url_actions: outcome.cross_url_actions,
             badge_updates: outcome.badge_updates,
             title_updates: outcome.title_updates,
@@ -994,6 +1001,10 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.core.supports_custom_container()
     }
 
+    fn preferred_card_width(&self) -> Option<(scry_core::CardWidthMode, f32)> {
+        self.core.preferred_card_width()
+    }
+
     fn feed_items_erased(
         &self,
         workspace: &ShellWorkspace,
@@ -1300,6 +1311,16 @@ impl RuntimeRouter {
             .iter()
             .find(|e| e.plugin.id() == plugin_id)
             .map(|e| e.plugin.name())
+    }
+
+    pub fn plugin_preferred_card_width(
+        &self,
+        plugin_id: &str,
+    ) -> Option<(scry_core::CardWidthMode, f32)> {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .and_then(|e| e.plugin.preferred_card_width())
     }
 
     pub fn plugin_cookie_store(

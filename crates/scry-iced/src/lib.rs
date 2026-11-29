@@ -160,9 +160,10 @@ pub use settings_view::{
 pub use shell::{BrowserShell, ShellMessage};
 pub use sidebar::{
     DropPosition, DropTarget, SIDEBAR_NEW_CONTAINER_BTN_ID, SIDEBAR_NEW_PRIVATE_TAB_BTN_ID,
-    SIDEBAR_NEW_TAB_BTN_ID, SIDEBAR_TAB_CONTEXT_MENU_ID, SIDEBAR_URL_INPUT_ID, Sidebar,
-    SidebarActionSpec, SidebarHeaderButton, SidebarMessage, SidebarViewParams,
-    TAB_RENAME_INPUT_ID, TabBlinkState, is_tab_title_cut_off, sidebar_url_input_id,
+    SIDEBAR_NEW_TAB_BTN_ID, SIDEBAR_TAB_CONTEXT_MENU_ID, SIDEBAR_TABS_SCROLLABLE_ID,
+    SIDEBAR_URL_INPUT_ID, Sidebar, SidebarActionSpec, SidebarHeaderButton, SidebarMessage,
+    SidebarViewParams, TAB_RENAME_INPUT_ID, TabBlinkState, is_tab_title_cut_off,
+    sidebar_tab_row_id, sidebar_tabs_scrollable_id, sidebar_url_input_id,
     tab_rename_input_id, truncate_tab_title,
 };
 pub use theme::{
@@ -449,7 +450,7 @@ mod tests {
                 .map(|d| d.as_nanos())
                 .unwrap_or(1)
         ));
-        let profile = ShellProfile::sandboxed("scry-test", "Scry Test", false, &tmp);
+        let profile = ShellProfile::sandboxed("scry-test", "scry Test", false, &tmp);
         let router = ViewRouter::new()
             .with_plugin((DummyNotesPlugin::default(), DummyNotesView))
             .with_initial_typed_tab::<DummyNotesPlugin>(
@@ -5344,6 +5345,7 @@ mod tests {
                     is_highlighted: false,
                     // Intentionally matches the ALREADY OPEN source_tab_id route!
                     target_url: format!("{}://{}", self.id, route.0),
+                    ..Default::default()
                 }]
             }
 
@@ -5529,6 +5531,7 @@ mod tests {
             is_unread: false,
             is_highlighted: false,
             target_url: String::new(),
+            ..Default::default()
         }
         .stable_u64_key();
         assert_eq!(
@@ -7349,7 +7352,7 @@ mod tests {
         )
         .expect("seed chromium");
 
-        let profile = ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
+        let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
         let router = ViewRouter::new()
             .with_core_and_view(
                 IcedCookieCore::new("alpha", "Alpha", "alpha.example"),
@@ -7677,7 +7680,7 @@ mod tests {
     #[tokio::test]
     async fn test_iced_browser_shell_declarative_global_sections_and_live_keybind_recording() {
         let sandbox = TestSandbox::new("iced_declarative_global_sections_keybind_rec");
-        let profile = ShellProfile::sandboxed("scry-iced-rec", "Scry", false, &sandbox)
+        let profile = ShellProfile::sandboxed("scry-iced-rec", "scry", false, &sandbox)
             .with_toolkit_id("iced");
         let router = ViewRouter::new()
             .with_plugin((DummyNotesPlugin::default(), DummyNotesView))
@@ -7823,7 +7826,7 @@ mod tests {
     #[test]
     fn test_iced_browser_shell_window_scoped_commands_and_single_window_capabilities() {
         let sandbox = TestSandbox::new("iced_window_scoped_cmds_and_caps");
-        let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
         let router =
             ViewRouter::new().with_plugin((DummyNotesPlugin::default(), DummyNotesView));
         let (mut shell, _) = BrowserShell::new(profile, router);
@@ -8602,6 +8605,7 @@ mod tests {
                         is_unread: false,
                         is_highlighted: false,
                         target_url: format!("https://example.org/{}/{i}", self.id),
+                        ..Default::default()
                     })
                     .collect()
             }
@@ -8823,7 +8827,7 @@ mod tests {
         assert_eq!(SETTINGS_STATUS_FOOTER_ID, "scry_settings_status_footer");
 
         let sandbox = scry_core::TestSandbox::new("scry_iced_route_seam");
-        let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
         let (mut shell, _) = BrowserShell::new(profile, ViewRouter::new());
         let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
             "scry://settings/privacy".to_string(),
@@ -8835,7 +8839,7 @@ mod tests {
     #[test]
     fn test_standalone_launcher_iced_shell_profile_and_single_plugin_chrome() {
         let sandbox = scry_core::TestSandbox::new("scry_iced_standalone_launcher");
-        let profile = ShellProfile::standalone("scry-notes", "Scry Notes")
+        let profile = ShellProfile::standalone("scry-notes", "scry Notes")
             .with_url_placeholder("Open note://slug...")
             .with_profile_dir(sandbox.path())
             .with_ipc_enabled(false);
@@ -8861,5 +8865,178 @@ mod tests {
         type DummyBuilder = fn() -> (DummyNotesPlugin, DummyNotesView);
         let run_ptr: fn(ShellProfile, DummyBuilder) -> iced::Result = BrowserShell::run_standalone;
         let _ = run_ptr;
+    }
+
+    #[tokio::test]
+    async fn test_sidebar_scrolls_to_reveal_offscreen_selected_tab() {
+        use iced::advanced::graphics::core::Widget as _;
+        use iced::advanced::layout::Limits;
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::{Operation, Tree, operation::Outcome};
+        use iced::advanced::Layout;
+        use iced::widget::operation::scrollable::AbsoluteOffset;
+
+        let sandbox = scry_core::TestSandbox::new("iced_sidebar_offscreen_tab_scroll");
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
+        let (mut shell, _) = BrowserShell::new(profile, ViewRouter::new());
+
+        // Open 75 tabs so the bottom tab sits well below a 600px window's sidebar viewport
+        for _ in 0..74 {
+            let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewTab));
+        }
+        let visible_ids: Vec<scry_core::TabId> = shell
+            .focused_tree()
+            .expect("tree")
+            .flatten_visible()
+            .iter()
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(visible_ids.len(), 75);
+        let first_tid = visible_ids[0];
+        let last_tid = *visible_ids.last().expect("last tid");
+
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(first_tid)));
+
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("headless renderer");
+        let win_size = iced::Size::new(1200.0, 600.0);
+        let limits = Limits::new(iced::Size::ZERO, win_size);
+        let vp = iced::Rectangle::with_size(win_size);
+        let mut tree = Tree::empty();
+
+        let query_row_placement =
+            |shell: &BrowserShell, tree: &mut Tree, tid: scry_core::TabId| -> WidgetPlacement {
+                let mut root = shell.view();
+                tree.diff(&mut root);
+                root.layout(tree, &renderer, &limits);
+                let sz = tree.size;
+                let mut op = find_bounds(sidebar_tab_row_id(shell.focused_window_id(), tid));
+                root.operate(
+                    tree,
+                    Layout::new(sz),
+                    &vp,
+                    &renderer,
+                    &mut iced::advanced::widget::operation::black_box(&mut op),
+                );
+                match op.finish() {
+                    Outcome::Some(Some(pl)) => pl,
+                    other => panic!("expected sidebar row placement for {tid}, got {other:?}"),
+                }
+            };
+
+        // At scroll_y = 0, first_tid is visible while last_tid is far below the sidebar viewport
+        let first_pl = query_row_placement(&shell, &mut tree, first_tid);
+        assert_eq!(
+            compute_placement_scroll_delta_with_inset(
+                &first_pl,
+                ScrollAlignmentMode::CollapsedCard,
+                0.0,
+            ),
+            None
+        );
+        let last_pl_before = query_row_placement(&shell, &mut tree, last_tid);
+        let delta_to_last = compute_placement_scroll_delta_with_inset(
+            &last_pl_before,
+            ScrollAlignmentMode::CollapsedCard,
+            0.0,
+        )
+        .expect("last_tid must initially be off-screen below sidebar viewport");
+        assert!(delta_to_last > 1200.0, "expected large positive delta, got {delta_to_last}");
+
+        // Switching to `last_tid` via `SelectPrevTab` emits a non-empty sidebar scroll Task
+        let scroll_task = shell.update(ShellMessage::ShellCmd(ShellCommand::SelectPrevTab));
+        assert_eq!(
+            shell.focused_tree().and_then(|t| t.active_tab_id),
+            Some(last_tid)
+        );
+        assert!(
+            scroll_task.units() > 0,
+            "Switching to off-screen tab must emit a sidebar scroll Task"
+        );
+
+        let pump_scroll =
+            |shell: &mut BrowserShell, tree: &mut Tree, dy: f32| {
+                let mut root = shell.view();
+                tree.diff(&mut root);
+                root.layout(tree, &renderer, &limits);
+                let sz = tree.size;
+                let mut op = scroll_by_offset_op(
+                    sidebar_tabs_scrollable_id(shell.focused_window_id()),
+                    AbsoluteOffset { x: 0.0, y: dy },
+                );
+                root.operate(
+                    tree,
+                    Layout::new(sz),
+                    &vp,
+                    &renderer,
+                    &mut iced::advanced::widget::operation::black_box(&mut op),
+                );
+                let mut bus = iced::advanced::shell::Bus::new();
+                let mut ui_shell = iced::advanced::Shell::new(
+                    &iced::window::Headless,
+                    iced::advanced::shell::Waker::noop(),
+                    &mut bus,
+                );
+                root.update(
+                    tree,
+                    &iced::Event::Window(iced::window::Event::RedrawRequested(
+                        std::time::Instant::now(),
+                    )),
+                    Layout::new(sz),
+                    iced::mouse::Cursor::Unavailable,
+                    &renderer,
+                    &mut ui_shell,
+                    &vp,
+                );
+                drop(ui_shell);
+                drop(root);
+                for m in bus {
+                    let _ = shell.update(m);
+                }
+            };
+
+        pump_scroll(&mut shell, &mut tree, delta_to_last);
+
+        let last_pl_after = query_row_placement(&shell, &mut tree, last_tid);
+        assert_eq!(
+            compute_placement_scroll_delta_with_inset(
+                &last_pl_after,
+                ScrollAlignmentMode::CollapsedCard,
+                0.0,
+            ),
+            None,
+            "After sidebar scroll, last_tid must sit cleanly inside sidebar viewport: {last_pl_after:?}"
+        );
+
+        // Switching back to `first_tid` via `SelectNextTab` emits a negative scroll delta back to top
+        let back_task = shell.update(ShellMessage::ShellCmd(ShellCommand::SelectNextTab));
+        assert_eq!(
+            shell.focused_tree().and_then(|t| t.active_tab_id),
+            Some(first_tid)
+        );
+        assert!(back_task.units() > 0);
+        let first_pl_scrolled = query_row_placement(&shell, &mut tree, first_tid);
+        let delta_to_first = compute_placement_scroll_delta_with_inset(
+            &first_pl_scrolled,
+            ScrollAlignmentMode::CollapsedCard,
+            0.0,
+        )
+        .expect("first_tid must be above viewport while scrolled to bottom");
+        assert!(delta_to_first < -1200.0);
+        pump_scroll(&mut shell, &mut tree, delta_to_first);
+        let first_pl_restored = query_row_placement(&shell, &mut tree, first_tid);
+        assert_eq!(
+            compute_placement_scroll_delta_with_inset(
+                &first_pl_restored,
+                ScrollAlignmentMode::CollapsedCard,
+                0.0,
+            ),
+            None,
+            "After scrolling back up, first_tid must sit cleanly inside sidebar viewport"
+        );
     }
 }

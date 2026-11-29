@@ -3562,7 +3562,12 @@ impl PluginCore for XCore {
                     tab.stream
                         .reveal_sensitive_media(status_id, Some(XSubKey::MediaTile(tile_idx)));
                 }
-                self.sync_open_merged_containers(&mut state);
+                self.propagate_sensitive_reveal_to_merged_containers(
+                    tab_id,
+                    status_id,
+                    tile_idx,
+                    &mut state,
+                );
                 PluginOutcome::none()
             }
             XMessage::MediaFetched {
@@ -3587,12 +3592,18 @@ impl PluginCore for XCore {
                 };
                 if let Some(tab) = state.tab_mut(tab_id) {
                     if is_orig {
-                        tab.media_origs.insert(media_id, key);
+                        tab.media_origs.insert(media_id.clone(), key.clone());
                     } else {
-                        tab.media_thumbs.insert(media_id, key);
+                        tab.media_thumbs.insert(media_id.clone(), key.clone());
                     }
                 }
-                self.sync_open_merged_containers(&mut state);
+                self.propagate_media_key_to_merged_containers(
+                    tab_id,
+                    &media_id,
+                    &key,
+                    is_orig,
+                    &mut state,
+                );
                 PluginOutcome::none()
             }
             XMessage::ActivateQuotedPost {
@@ -4697,16 +4708,32 @@ impl PluginCore for XCore {
                         tab.stream.suppress_next_scroll_focus_clamp = false;
                         let vp_w = tab.stream.viewport_width.max(320.0);
                         let vp_h = tab.stream.viewport_height.max(240.0);
+                        let (by_id, backlinks_map) = if !tab.nested_expansions.is_empty()
+                            || tab.thread.is_some()
+                            || tab.timeline.is_some()
+                        {
+                            nested_replies::build_tab_reply_index_filtered(
+                                tab,
+                                settings_snap.hide_posts_before_op,
+                            )
+                        } else {
+                            (HashMap::new(), HashMap::new())
+                        };
+                        let empty_own = HashSet::new();
                         let est_heights: Vec<f32> = items
                             .iter()
                             .map(|it| {
-                                let spec = card_spec::build_stream_item_card_spec(
+                                let spec = card_spec::build_stream_item_card_spec_with_index(
                                     it,
                                     tab,
                                     &settings_snap,
                                     1.0,
                                     false,
-                                    |_| false,
+                                    &by_id,
+                                    &backlinks_map,
+                                    &empty_own,
+                                    ctx.is_private,
+                                    &|_| false,
                                 );
                                 scry_core::compute_universal_card_geometry(
                                     &spec,
@@ -4733,30 +4760,59 @@ impl PluginCore for XCore {
                             op: ScrollOp::ScrollBy(delta),
                         })
                     }
-                    STREAM_ACTION_ACTIVATE => {
-                        if let Some(sid) =
-                            state.tab(tab_id).and_then(|t| t.pending_repost_confirm)
-                        {
-                            return self.update(
-                                ctx,
-                                state,
-                                XMessage::ConfirmRepost {
-                                    tab_id,
-                                    status_id: sid,
-                                },
-                            );
-                        }
-                        if let Some(sid) =
-                            state.tab(tab_id).and_then(|t| t.pending_delete_confirm)
-                        {
-                            return self.update(
-                                ctx,
-                                state,
-                                XMessage::ConfirmDeletePost {
-                                    tab_id,
-                                    status_id: sid,
-                                },
-                            );
+                    STREAM_ACTION_ACTIVATE
+                    | scry_core::STREAM_ACTION_OPEN_BACKGROUND
+                    | scry_core::STREAM_ACTION_OPEN_PRIVATE
+                    | scry_core::STREAM_ACTION_OPEN_PRIVATE_BACKGROUND => {
+                        let is_plain_activate = action_id == STREAM_ACTION_ACTIVATE;
+                        let in_background = matches!(
+                            action_id.as_str(),
+                            scry_core::STREAM_ACTION_OPEN_BACKGROUND
+                                | scry_core::STREAM_ACTION_OPEN_PRIVATE_BACKGROUND
+                        );
+                        let force_private = matches!(
+                            action_id.as_str(),
+                            scry_core::STREAM_ACTION_OPEN_PRIVATE
+                                | scry_core::STREAM_ACTION_OPEN_PRIVATE_BACKGROUND
+                        );
+                        let make_nav_outcome =
+                            |title: String, route: XRoute| -> PluginOutcome<XRoute, XMessage> {
+                                let nav = if in_background {
+                                    NavAction::OpenBackground { title, route }
+                                } else {
+                                    NavAction::OpenNew { title, route }
+                                };
+                                if force_private {
+                                    PluginOutcome::none().with_private_nav(Some(tab_id), nav)
+                                } else {
+                                    PluginOutcome::none().with_nav(Some(tab_id), nav)
+                                }
+                            };
+                        if is_plain_activate {
+                            if let Some(sid) =
+                                state.tab(tab_id).and_then(|t| t.pending_repost_confirm)
+                            {
+                                return self.update(
+                                    ctx,
+                                    state,
+                                    XMessage::ConfirmRepost {
+                                        tab_id,
+                                        status_id: sid,
+                                    },
+                                );
+                            }
+                            if let Some(sid) =
+                                state.tab(tab_id).and_then(|t| t.pending_delete_confirm)
+                            {
+                                return self.update(
+                                    ctx,
+                                    state,
+                                    XMessage::ConfirmDeletePost {
+                                        tab_id,
+                                        status_id: sid,
+                                    },
+                                );
+                            }
                         }
                         if let Some(nested_post) = state.tab(tab_id).and_then(|t| {
                             let Some(XSubKey::NestedPost { path, .. }) = t.stream.sub_focus else {
@@ -4769,49 +4825,68 @@ impl PluginCore for XCore {
                                 author_hint: Some(nested_post.author.handle),
                             };
                             let title = route.default_title();
-                            return PluginOutcome::none()
-                                .with_nav(Some(tab_id), NavAction::OpenNew { title, route });
+                            return make_nav_outcome(title, route);
                         }
                         let item_opt = state.tab(tab_id).and_then(|t| {
                             let items = self.projected_items_for_tab(t);
                             items.get(t.stream.focused_idx).cloned()
                         });
                         match item_opt {
-                            Some(XStreamItem::CollapsedFilterStub { post, .. }) => self.update(
-                                ctx,
-                                state,
-                                XMessage::ToggleFilterStubExpanded {
-                                    tab_id,
-                                    status_id: post.status_id,
-                                },
-                            ),
-                            Some(XStreamItem::ShowMoreReplies { cursor_item }) => self.update(
-                                ctx,
-                                state,
-                                XMessage::ExpandReplyCursor {
-                                    tab_id,
-                                    cursor: cursor_item.cursor,
-                                },
-                            ),
-                            Some(XStreamItem::LoadMoreTimeline { .. }) => {
+                            Some(XStreamItem::CollapsedFilterStub { post, .. })
+                                if is_plain_activate =>
+                            {
+                                self.update(
+                                    ctx,
+                                    state,
+                                    XMessage::ToggleFilterStubExpanded {
+                                        tab_id,
+                                        status_id: post.status_id,
+                                    },
+                                )
+                            }
+                            Some(XStreamItem::ShowMoreReplies { cursor_item })
+                                if is_plain_activate =>
+                            {
+                                self.update(
+                                    ctx,
+                                    state,
+                                    XMessage::ExpandReplyCursor {
+                                        tab_id,
+                                        cursor: cursor_item.cursor,
+                                    },
+                                )
+                            }
+                            Some(XStreamItem::LoadMoreTimeline { .. }) if is_plain_activate => {
                                 self.update(ctx, state, XMessage::LoadNextTimelinePage(tab_id))
                             }
-                            Some(XStreamItem::Trend { trend }) => self.update(
-                                ctx,
-                                state,
-                                XMessage::ActivateTrend {
-                                    tab_id,
-                                    query: trend.query,
-                                },
-                            ),
-                            Some(XStreamItem::Post { post, is_focal, .. }) if !is_focal => {
+                            Some(XStreamItem::Trend { trend }) => {
+                                if is_plain_activate {
+                                    self.update(
+                                        ctx,
+                                        state,
+                                        XMessage::ActivateTrend {
+                                            tab_id,
+                                            query: trend.query,
+                                        },
+                                    )
+                                } else {
+                                    let route = XRoute::Search {
+                                        query: trend.query,
+                                        tab: Default::default(),
+                                    };
+                                    let title = route.default_title();
+                                    make_nav_outcome(title, route)
+                                }
+                            }
+                            Some(XStreamItem::Post { post, is_focal, .. })
+                                if !is_focal || force_private =>
+                            {
                                 let route = XRoute::ConversationThread {
                                     status_id: post.status_id,
                                     author_hint: Some(post.author.handle.clone()),
                                 };
                                 let title = route.default_title();
-                                PluginOutcome::none()
-                                    .with_nav(Some(tab_id), NavAction::OpenNew { title, route })
+                                make_nav_outcome(title, route)
                             }
                             _ => PluginOutcome::none(),
                         }
@@ -5472,6 +5547,22 @@ impl PluginCore for XCore {
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Vec<FeedItem> {
         self.build_feed_items(tab_id, snap)
+    }
+
+    fn has_feed_items(
+        &self,
+        tab_id: TabId,
+        _route: &Self::Route,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> bool {
+        self.tab_has_feed_items(tab_id, snap)
+    }
+
+    fn preferred_card_width(&self) -> Option<(scry_core::CardWidthMode, f32)> {
+        Some((
+            self.settings.card_width_mode,
+            self.settings.max_card_width as f32,
+        ))
     }
 
     fn on_tab_closed(&mut self, tab_id: TabId, is_private: bool) {

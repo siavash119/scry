@@ -24,7 +24,7 @@ This document specifies the four-stage scoped keyboard command engine (`Browser 
 
 ---
 
-## 2. Canonical 36-Action `SharedKeybind` Registry (`scry_core::default_stream_keybind_specs()`)
+## 2. Canonical 39-Action `SharedKeybind` Registry (`scry_core::default_stream_keybind_specs()`)
 
 Single-binding universal registry (`ShellSettings::stream_keybinds`) shared across `ContainerViewMode::UnifiedFeed`, `ChanPlugin`, `XPlugin`, and `NotesPlugin` (always visible in `Settings → Keybindings` under **Shared Stream & Composer**, including in standalone `scry-chan` and `scry-x`):
 
@@ -53,10 +53,13 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | `navigate_prev_nested` | `["K", "Shift+ArrowUp"]` | Steps `sub_focus` DFS backward through open inline nested replies |
 | `close_focused_nested_post` | `["d"]` | Collapses the currently focused inline nested reply and advances focus to next sibling or parent |
 
-### Media & Stream Actions (`category: "Media & Stream Actions"`, `KeybindScope::Tab` — 14 actions)
+### Media & Stream Actions (`category: "Media & Stream Actions"`, `KeybindScope::Tab` — 17 actions)
 | Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
 | :--- | :--- | :--- |
 | `stream_activate` | `["Enter", "o"]` | Opens focused item/thread, expands collapsed filter/more-replies stub, or activates focused media |
+| `stream_open_background` | `["Alt+o"]` | Opens focused item/thread in an unfocused background child tab |
+| `stream_open_private` | `["Ctrl+Alt+o"]` | Opens focused item/thread in a focused `PrivateTab` (`🕶️`) child tab |
+| `stream_open_private_background` | `["Alt+Shift+o", "Ctrl+Alt+Shift+o"]` | Opens focused item/thread in an unfocused background `PrivateTab` (`🕶️`) child tab |
 | `toggle_inline_expand` | `["e"]` | Expands/collapses focused media attachment or tile (`Thumbnail ↔ Fit`) |
 | `toggle_post_attachments_expand` | `["Alt+e"]` | Expands/collapses all media attachments/tiles on the focused card |
 | `toggle_all_inline_expand` | `["E"]` | Expands/collapses all inline media across the active stream (`UnifiedFeed`, `ChanPlugin`, `XPlugin`) |
@@ -84,12 +87,11 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 
 ## 3. `ChanPlugin`-Unique Keybindings (`scry-plugin-chan::model::command`)
 
-`ChanPlugin` opts into all 36 `SharedKeybind`s above and declares **33 imageboard-specific actions** across 6 Title-Case sections:
+`ChanPlugin` opts into all 39 `SharedKeybind`s above and declares **32 imageboard-specific actions** across 6 Title-Case sections:
 
 | Section | Action ID | Scope | Default Sequences | Behavior |
 | :--- | :--- | :--- | :--- | :--- |
 | **Post & Thread Navigation** | `jump_to_new_posts` | `Tab` | `["Alt+n"]` | Jumps to first unread post in active thread |
-| | `open_thread_background` | `Tab` | `["Alt+o"]` | Opens selected thread in a background child tab |
 | | `next_page` / `prev_page` | `Tab` | `["L"]` / `["H"]` | Steps Board Index pages forward / backward |
 | | `navigate_next_you_reply` / `prev` | `Tab` | `["]"]` / `["["]` | Jumps to next / previous `(You)` post or reply quoting `(You)` |
 | **View Modes, Media & Appearance** | `toggle_catalog` | `Tab` | `["V"]` | Toggles Board Index ↔ Catalog grid |
@@ -122,7 +124,7 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 
 ## 4. `XPlugin`-Unique & `NotesPlugin`-Unique Scoped Keybindings
 
-### 4.1 `XPlugin` (`scry-plugin-x::core` — opts into all 36 `SharedKeybind`s + 19 unique actions)
+### 4.1 `XPlugin` (`scry-plugin-x::core` — opts into all 39 `SharedKeybind`s + 19 unique actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |
 | :--- | :--- | :--- | :--- | :--- |
 | **X Stream & Media** | `media_tile_1` .. `media_tile_4` | `Tab` | `["1"]` .. `["4"]` | Focuses and expands/collapses media grid tile `1`–`4` on focused root or nested `XCard` (revealing sensitive blur first if blurred) |

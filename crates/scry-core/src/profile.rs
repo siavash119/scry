@@ -95,6 +95,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_unified_feed_max_card_width() -> u32 {
+    860
+}
+
 fn default_shell_user_agent() -> String {
     DEFAULT_SHELL_USER_AGENT.to_string()
 }
@@ -308,6 +312,17 @@ pub struct ShellSettings {
     pub use_account_cookies_in_private_tabs: bool,
     #[serde(default = "default_true")]
     pub unified_feed_newest_first: bool,
+    /// Explicit card width mode for `UnifiedFeed` containers (`None` = `Auto`, inheriting the
+    /// preferred card width mode of participating plugins in the container).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unified_feed_card_width_mode: Option<crate::virtual_stream::CardWidthMode>,
+    /// Maximum card width in logical pixels (`320..=2400`) when `unified_feed_card_width_mode`
+    /// is explicitly set to `Tight` or `Fixed`.
+    #[serde(default = "default_unified_feed_max_card_width")]
+    pub unified_feed_max_card_width: u32,
+    /// Whether `UnifiedFeed` filters to media-bearing items only (`i` / `🖼 Media Only` toggle).
+    #[serde(default)]
+    pub unified_feed_media_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_config_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -345,6 +360,9 @@ impl Default for ShellSettings {
             default_user_agent: default_shell_user_agent(),
             use_account_cookies_in_private_tabs: false,
             unified_feed_newest_first: true,
+            unified_feed_card_width_mode: None,
+            unified_feed_max_card_width: default_unified_feed_max_card_width(),
+            unified_feed_media_only: false,
             custom_config_dir: None,
             custom_data_dir: None,
             custom_session_file: None,
@@ -362,6 +380,11 @@ impl ShellSettings {
         self.window_height = self.window_height.max(360.0);
         self.settings_window_width = self.settings_window_width.max(MIN_SETTINGS_WINDOW_WIDTH);
         self.settings_window_height = self.settings_window_height.max(MIN_SETTINGS_WINDOW_HEIGHT);
+        self.unified_feed_max_card_width = if self.unified_feed_max_card_width == 0 {
+            default_unified_feed_max_card_width()
+        } else {
+            self.unified_feed_max_card_width.clamp(320, 2400)
+        };
         let sanitized_ua: String = self
             .default_user_agent
             .chars()
@@ -1171,7 +1194,7 @@ mod tests {
         ];
 
         let standalone_help =
-            format_shell_help("scry-chan", "Scry Chan - Imageboard Browser", true, &[("chan", CHAN_SUBS)]);
+            format_shell_help("scry-chan", "scry-chan - Imageboard Browser", true, &[("chan", CHAN_SUBS)]);
         assert!(standalone_help.contains("USAGE:"));
         assert!(standalone_help.contains("scry-chan [OPTIONS] [URL...]"));
         assert!(standalone_help.contains("scry-chan <SUBCOMMAND> [ARGS...]"));
@@ -1188,7 +1211,7 @@ mod tests {
 
         let multi_help = format_shell_help(
             "scry",
-            "Scry - Tree Style Tab Desktop Browser Shell",
+            "scry - Tree Style Tab Desktop Browser Shell",
             false,
             &[("chan", CHAN_SUBS), ("notes", &[])],
         );

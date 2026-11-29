@@ -7,7 +7,7 @@ use scry_runtime::{
 #[test]
 fn test_chan_plugin_migrates_legacy_flat_cookies_exposes_domain_specs_and_syncs_shell_privacy() {
     let sandbox = scry_core::TestSandbox::new("chan_cookie_slice1");
-    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
 
     // 1. Seed a legacy flat `plugins/chan/cookies.json` before `init_all`
     let chan_data_dir = profile.data_dir.join("plugins").join(CHAN_PLUGIN_ID);
@@ -651,7 +651,7 @@ fn test_cli_import_cookies_file_browser_curl_and_cf_gated_download() {
     );
 
     let sandbox = scry_core::TestSandbox::new("chan_cli_cookies");
-    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
     let chan_ctx = profile.load_resolved_plugin_context(CHAN_PLUGIN_ID);
 
     // Spawn loopback ChanSite (404), CF-gated ExternalArchive (127.0.0.2), and separate CDN (127.0.0.4)
@@ -845,7 +845,7 @@ fn test_cli_raw_flag_sqlite_file_default_path_isolation_bare_tokens_and_strict_d
     use scry_plugin_chan::model::cookie_store::ChanCookieStore;
 
     let sandbox = scry_core::TestSandbox::new("chan_cookie_review_regressions");
-    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
 
     // 1. Default CLI options (`cookie_file: None`) MUST resolve inside `test_process_temp_dir()`
     //    and NEVER touch `~/.local/share/scry-chan/cookies.json`!
@@ -1113,7 +1113,7 @@ fn test_private_tab_inline_banner_imports_stay_in_ephemeral_overlay_and_purge_on
     };
 
     let sandbox = scry_core::TestSandbox::new("chan_private_banner_overlay");
-    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
     let shell_settings = ShellSettings::default();
 
     let mut router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
@@ -1340,7 +1340,7 @@ fn test_private_tab_inline_banner_imports_stay_in_ephemeral_overlay_and_purge_on
 #[tokio::test]
 async fn test_global_ua_two_tier_precedence_login_pass_reset_all_and_request_cookies_json() {
     let sandbox = scry_core::TestSandbox::new("chan_two_tier_ua_pass_and_request_cookies");
-    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
 
     let auth_server = LoopbackMockServer::spawn("127.0.0.1", |_req| {
         (

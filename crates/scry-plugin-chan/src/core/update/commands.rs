@@ -213,6 +213,42 @@ impl ChanCore {
                     }
                 }
             }
+            AppCommand::OpenThreadPrivate | AppCommand::OpenThreadPrivateBackground => {
+                let focus = matches!(cmd, AppCommand::OpenThreadPrivate);
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let target = tabs
+                        .entry_or_default(id, is_priv)
+                        .resolve_open_thread_target_for_mode(
+                            &tab_kind,
+                            &self.compiled_filters,
+                            true,
+                        );
+                    if let Some((site, board_code, thread_no, subject)) = target {
+                        let title = format!("/{}/ - {}", board_code, subject);
+                        if let Some(s) = site.filter(|s| !s.trim().is_empty()) {
+                            let site_id = self
+                                .settings
+                                .site_registry
+                                .site_for_route_str(&s)
+                                .id
+                                .clone();
+                            return self.open_private_child_thread_tab_from_site(
+                                topo.active_tab,
+                                site_id,
+                                out,
+                                board_code,
+                                thread_no,
+                                title,
+                                focus,
+                            );
+                        }
+                        return self.open_private_child_thread_tab(
+                            topo, out, board_code, thread_no, title, focus,
+                        );
+                    }
+                }
+            }
             AppCommand::OpenImageExternal => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);

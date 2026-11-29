@@ -39,8 +39,8 @@ pub use universal_card::{
 };
 
 pub use feed::{
-    ContainerViewMode, FeedItem, MediaKey, matching_feed_item_indices,
-    sort_feed_items_chronologically,
+    ContainerViewMode, FeedItem, FeedMediaAttachment, FeedMediaLayout, FeedQuotedCard, MediaKey,
+    UNIFIED_FEED_THUMB_MAX_BOX, matching_feed_item_indices, sort_feed_items_chronologically,
 };
 pub use virtual_stream::{
     CardWidthMode, DEFAULT_CARD_MAX_WIDTH, DEFAULT_GRID_OVERSCAN_PX, MAX_STREAM_JUMP_ENTRIES,
@@ -63,8 +63,9 @@ pub use keybind::{
     STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLOSE_NESTED,
     STREAM_ACTION_COPY_TEXT, STREAM_ACTION_DELETE_POST, STREAM_ACTION_JUMP_BACK,
     STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT,
-    STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
-    STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
+    STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_BACKGROUND, STREAM_ACTION_OPEN_COMPOSER,
+    STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_PRIVATE,
+    STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
     STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT,
     STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH, STREAM_ACTION_REPLY_POST,
     STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP, STREAM_ACTION_SUBMIT_COMPOSER,
@@ -564,6 +565,7 @@ mod tests {
                 is_unread: false,
                 is_highlighted: false,
                 target_url: "https://boards.4chan.org/g/".to_string(),
+                ..Default::default()
             },
             FeedItem {
                 id: "2".to_string(),
@@ -580,6 +582,7 @@ mod tests {
                 is_unread: true,
                 is_highlighted: false,
                 target_url: "note:2".to_string(),
+                ..Default::default()
             },
         ];
         sort_feed_items_chronologically(&mut items, true);
@@ -934,6 +937,7 @@ mod tests {
             is_unread: false,
             is_highlighted: false,
             target_url: "https://boards.4chan.org/g/thread/101".to_string(),
+            ..Default::default()
         };
         let mut item_b = item_a.clone();
         item_b.id = "102".to_string();
@@ -1160,6 +1164,7 @@ mod tests {
                 is_unread: false,
                 is_highlighted: false,
                 target_url: format!("demo://{id}"),
+                ..Default::default()
             }
         };
         let feed = vec![
@@ -1533,6 +1538,7 @@ mod tests {
                 is_unread: false,
                 is_highlighted: false,
                 target_url: format!("note:{id}"),
+                ..Default::default()
             }
         };
 
@@ -2239,9 +2245,9 @@ mod tests {
 
     #[test]
     fn test_shared_stream_keybind_registry_scoped_compilation_dedup_categories_and_legacy_migration() {
-        // 1. All 36 canonical SharedKeybind actions with exact scopes, g/Home top, t/b align, zero conflicts
+        // 1. All 39 canonical SharedKeybind actions with exact scopes, g/Home top, t/b align, zero conflicts
         let specs = default_stream_keybind_specs();
-        assert_eq!(specs.len(), 36);
+        assert_eq!(specs.len(), 39);
 
         let expected_actions = [
             (STREAM_ACTION_NEXT, "stream_next", KeybindScope::Tab, &["j"][..]),
@@ -2262,6 +2268,9 @@ mod tests {
             (STREAM_ACTION_PREV_NESTED, "navigate_prev_nested", KeybindScope::Tab, &["K", "Shift+ArrowUp"][..]),
             (STREAM_ACTION_CLOSE_NESTED, "close_focused_nested_post", KeybindScope::Tab, &["d"][..]),
             (STREAM_ACTION_ACTIVATE, "stream_activate", KeybindScope::Tab, &["Enter", "o"][..]),
+            (STREAM_ACTION_OPEN_BACKGROUND, "stream_open_background", KeybindScope::Tab, &["Alt+o"][..]),
+            (STREAM_ACTION_OPEN_PRIVATE, "stream_open_private", KeybindScope::Tab, &["Ctrl+Alt+o"][..]),
+            (STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, "stream_open_private_background", KeybindScope::Tab, &["Alt+Shift+o", "Ctrl+Alt+Shift+o"][..]),
             (STREAM_ACTION_TOGGLE_INLINE_EXPAND, "toggle_inline_expand", KeybindScope::Tab, &["e"][..]),
             (STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, "toggle_post_attachments_expand", KeybindScope::Tab, &["Alt+e"][..]),
             (STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND, "toggle_all_inline_expand", KeybindScope::Tab, &["E"][..]),
@@ -2506,8 +2515,8 @@ mod tests {
             test_process_temp_dir().file_name().and_then(|n| n.to_str()),
             Some("scry")
         );
-        let help = format_shell_help("scry", "Scry", false, &[]);
-        assert!(help.contains("Scry"));
+        let help = format_shell_help("scry", "scry", false, &[]);
+        assert!(help.contains("scry"));
         assert!(help.contains("scry [OPTIONS] [URL...]"));
     }
 }

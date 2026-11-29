@@ -5,22 +5,25 @@ use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 use scry_core::{
-    CardMediaSpec, CardWidthMode, ContainerViewMode, FeedItem, HeaderItemSpec, TabId, TabModifyOp,
-    UniversalCardSpec, VIRTUAL_STREAM_CARD_SPACING, compute_universal_card_geometry,
-    is_within_geometry_lookahead, matching_feed_item_indices,
+    CardMediaSpec, CardMediaTileKind, CardWidthMode, ContainerViewMode, FeedItem,
+    FeedMediaAttachment, FeedMediaLayout, HeaderItemSpec, MAX_CARD_MEDIA_GRID_TILES, TabId,
+    TabModifyOp, UNIFIED_FEED_THUMB_MAX_BOX, UniversalCardSpec, VIRTUAL_STREAM_CARD_SPACING,
+    compute_universal_card_geometry, is_within_geometry_lookahead, matching_feed_item_indices,
 };
 use scry_runtime::{
-    CrossUrlMode, CrossUrlRequest, FolderOverviewChildModel, RuntimeWindowId, ScrollAlignMode,
-    ScrollOp, ScrollSlot, ShellAction, collect_view_descendants,
+    ContainerSurfaceViewModel, CrossUrlMode, CrossUrlRequest, FolderOverviewChildModel,
+    RuntimeWindowId, ScrollAlignMode, ScrollOp, ScrollSlot, ShellAction, collect_view_descendants,
 };
 use egui::{Align, CornerRadius, Frame, Id, Label, Layout, Margin, RichText, ScrollArea, Stroke};
 
-use crate::media::CardMedia;
+use crate::media::{CardMedia, CardMediaKind};
+use crate::media_grid::{CardMediaGrid, CardMediaGridTile};
 use crate::plugin::EguiViewContext;
 use crate::shell::BrowserShell;
 use crate::theme::{AppPalette, EguiTextMeasurer};
 use crate::universal_card::{
-    UniversalCard, universal_card_action_button, universal_card_clickable_pill, universal_card_pill,
+    UniversalCard, note_inner_response_consumption, universal_card_action_button,
+    universal_card_clickable_pill, universal_card_pill,
 };
 use crate::virtual_stream::{
     CardSlotRects, MiddleClickAutoScroll, compute_egui_stream_geometry_key,
@@ -306,16 +309,7 @@ pub fn ui_container_tab(
             );
         }
         ContainerViewMode::UnifiedFeed => {
-            render_unified_feed(
-                shell,
-                ui,
-                wid,
-                container_id,
-                &surface_vm.folder_title,
-                &surface_vm.feed_items,
-                surface_vm.newest_first,
-                view_ctx,
-            );
+            render_unified_feed(shell, ui, wid, container_id, &surface_vm, view_ctx);
         }
         ContainerViewMode::FolderOverview | ContainerViewMode::Auto => {
             let child_rows = shell.core.folder_overview_rows(wid, container_id);
@@ -335,6 +329,52 @@ pub fn ui_container_tab(
 
 pub use scry_runtime::resolve_container_view_mode;
 
+const fn uf_tile_sub_key(tile_idx: u8) -> Option<u8> {
+    if tile_idx == 0 { None } else { Some(tile_idx) }
+}
+
+fn uf_attachment_card_media_kind(att: &FeedMediaAttachment) -> CardMediaKind {
+    match att.kind {
+        CardMediaTileKind::Video => CardMediaKind::Video {
+            badge_label: att
+                .full_media
+                .as_ref()
+                .and_then(|k| k.extension())
+                .map(str::to_ascii_uppercase)
+                .unwrap_or_else(|| "VIDEO".to_string()),
+        },
+        CardMediaTileKind::Gif => CardMediaKind::AnimatedGif,
+        CardMediaTileKind::Image => {
+            let is_gif = att
+                .full_media
+                .as_ref()
+                .or(att.thumbnail.as_ref())
+                .and_then(|k| k.extension())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"));
+            if is_gif {
+                CardMediaKind::AnimatedGif
+            } else {
+                CardMediaKind::StaticImage
+            }
+        }
+    }
+}
+
+fn unified_feed_est_inner_width(
+    vp_w: f32,
+    h_pad: f32,
+    card_width_mode: CardWidthMode,
+    max_card_width: f32,
+) -> f32 {
+    let avail_outer = (vp_w - h_pad * 2.0).max(188.0);
+    let max_outer = if matches!(card_width_mode, CardWidthMode::Expand) || max_card_width <= 0.0 {
+        avail_outer
+    } else {
+        avail_outer.min(max_card_width).max(188.0)
+    };
+    (max_outer - 28.0).max(160.0)
+}
+
 fn unified_feed_header_text(item: &FeedItem) -> String {
     match (&item.author, &item.title) {
         (Some(a), Some(t)) if !t.is_empty() => format!("{a} — {t}"),
@@ -344,22 +384,51 @@ fn unified_feed_header_text(item: &FeedItem) -> String {
     }
 }
 
+fn unified_feed_sub_header_lines(item: &FeedItem) -> Vec<String> {
+    let mut lines = item.sub_headers.clone();
+    if item.media_layout == FeedMediaLayout::SideBySideThumbs {
+        for att in &item.media {
+            if let Some(ref info) = att.file_info
+                && !info.trim().is_empty()
+            {
+                lines.push(info.clone());
+            }
+        }
+    }
+    lines
+}
+
 fn unified_feed_state_hash(
     newest_first: bool,
+    media_only: bool,
     items: &[FeedItem],
     highlight_query: Option<&str>,
     expansion_hash: u64,
+    sub_focus: Option<u8>,
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     newest_first.hash(&mut hasher);
+    media_only.hash(&mut hasher);
     items.len().hash(&mut hasher);
     highlight_query.hash(&mut hasher);
     expansion_hash.hash(&mut hasher);
+    sub_focus.hash(&mut hasher);
     let mut content_mix: u64 = 0;
     for (i, it) in items.iter().enumerate() {
+        let media_ready_bits: u64 = it
+            .media
+            .iter()
+            .enumerate()
+            .fold(0u64, |acc, (mi, m)| {
+                let t_bit = u64::from(m.thumbnail.is_some()) << ((mi * 2) & 62);
+                let f_bit = u64::from(m.full_media.is_some()) << (((mi * 2) + 1) & 62);
+                acc ^ t_bit ^ f_bit
+            });
         let len_sig = (it.body_summary.len() as u64)
             ^ ((it.title.as_deref().map_or(0, str::len) as u64) << 16)
-            ^ ((u64::from(it.thumbnail_path.is_some())) << 32);
+            ^ ((u64::from(it.thumbnail_path.is_some())) << 32)
+            ^ ((it.media.len() as u64) << 36)
+            ^ media_ready_bits.rotate_left(7);
         content_mix = content_mix.wrapping_add(len_sig.rotate_left((i & 63) as u32));
     }
     content_mix.hash(&mut hasher);
@@ -369,65 +438,171 @@ fn unified_feed_state_hash(
 fn build_feed_item_card_spec<'a>(
     item: &'a FeedItem,
     is_matched: bool,
-    uf_stream: &scry_core::VirtualStream<()>,
+    uf_stream: &scry_core::VirtualStream<u8>,
     media_store: &scry_runtime::MediaStore,
     est_inner_w: f32,
     max_exp_h: f32,
 ) -> UniversalCardSpec<'a> {
     let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
-    let header_str = unified_feed_header_text(item);
     let item_key = item.stable_u64_key();
-    let media = match &item.thumbnail_path {
-        Some(thumb_key) => CardMedia::for_item(item_key)
-            .thumbnail(thumb_key.clone())
-            .full_media(thumb_key.clone())
-            .max_thumbnail_box(56.0)
-            .expansion_mode(uf_stream.root_media_expansion_mode(item_key))
+
+    let mut header_items = vec![HeaderItemSpec {
+        label: Cow::Owned(badge_str),
+        font_size: 11.0,
+        horizontal_padding: 12.0,
+    }];
+    if let Some(ref handle) = item.handle_or_subtitle {
+        if let Some(ref a) = item.author
+            && !a.is_empty()
+        {
+            header_items.push(HeaderItemSpec {
+                label: Cow::Borrowed(a.as_str()),
+                font_size: 13.5,
+                horizontal_padding: 0.0,
+            });
+        }
+        if !handle.is_empty() {
+            header_items.push(HeaderItemSpec {
+                label: Cow::Borrowed(handle.as_str()),
+                font_size: 12.5,
+                horizontal_padding: 0.0,
+            });
+        }
+        if let Some(ref t) = item.title
+            && !t.is_empty()
+        {
+            header_items.push(HeaderItemSpec {
+                label: Cow::Borrowed(t.as_str()),
+                font_size: 13.5,
+                horizontal_padding: 0.0,
+            });
+        }
+    } else {
+        header_items.push(HeaderItemSpec {
+            label: Cow::Owned(unified_feed_header_text(item)),
+            font_size: 13.5,
+            horizontal_padding: 0.0,
+        });
+    }
+    if !item.timestamp_display.is_empty() {
+        header_items.push(HeaderItemSpec {
+            label: Cow::Borrowed(&item.timestamp_display),
+            font_size: 11.5,
+            horizontal_padding: 0.0,
+        });
+    }
+    for hb in &item.header_badges {
+        header_items.push(HeaderItemSpec {
+            label: Cow::Borrowed(hb.as_str()),
+            font_size: 11.0,
+            horizontal_padding: 12.0,
+        });
+    }
+
+    let sub_lines = unified_feed_sub_header_lines(item);
+    let sub_header_texts: Vec<Cow<'a, str>> = sub_lines.into_iter().map(Cow::Owned).collect();
+
+    let eff_media = item.effective_media();
+    let media_items: Vec<CardMediaSpec> = if eff_media.is_empty() {
+        Vec::new()
+    } else if item.media_layout == FeedMediaLayout::PostBodyGrid {
+        let mut grid = CardMediaGrid::for_item(item_key)
             .layout_bounds(est_inner_w, max_exp_h)
-            .resolve_spec(media_store),
-        None => CardMediaSpec::None,
+            .after_body(true);
+        for (t_idx, att) in eff_media.iter().take(MAX_CARD_MEDIA_GRID_TILES).enumerate() {
+            let ti = t_idx as u8;
+            let exp = uf_stream.media_expansion_mode(item_key, uf_tile_sub_key(ti).as_ref());
+            let blurred =
+                att.sensitive_blurred && !uf_stream.is_sensitive_revealed(item_key, Some(&ti));
+            grid = grid.push_tile(
+                CardMediaGridTile::new()
+                    .thumbnail_maybe(att.thumbnail.clone())
+                    .full_media_maybe(att.full_media.clone())
+                    .thumbnail_dims(att.thumb_dims)
+                    .natural_dims(att.natural_dims)
+                    .kind(att.kind)
+                    .expansion_mode(exp)
+                    .sensitive_blurred(blurred),
+            );
+        }
+        UniversalCardSpec::media_items_from_single(grid.resolve_spec(media_store))
+    } else {
+        eff_media
+            .iter()
+            .enumerate()
+            .map(|(att_idx, att)| {
+                let ti = att_idx.min(u8::MAX as usize) as u8;
+                let exp = uf_stream.media_expansion_mode(item_key, uf_tile_sub_key(ti).as_ref());
+                let full_or_thumb = att.full_media.clone().or_else(|| att.thumbnail.clone());
+                CardMedia::for_item_attachment(item_key, att_idx)
+                    .thumbnail_maybe(att.thumbnail.clone())
+                    .full_media_maybe(full_or_thumb)
+                    .thumbnail_dims(att.thumb_dims)
+                    .natural_dims(att.natural_dims)
+                    .kind(uf_attachment_card_media_kind(att))
+                    .max_thumbnail_box(UNIFIED_FEED_THUMB_MAX_BOX)
+                    .expansion_mode(exp)
+                    .layout_bounds(est_inner_w, max_exp_h)
+                    .resolve_spec(media_store)
+            })
+            .collect()
     };
+
+    let mut extra_children_height = 0.0_f32;
+    let mut min_inner_width = 0.0_f32;
+    if let Some(ref qc) = item.quoted_card {
+        let lines = (qc.body_text.chars().count() / 68).clamp(1, 6) as f32;
+        extra_children_height += 36.0 + lines * 18.0;
+        min_inner_width = min_inner_width.max(300.0);
+    }
+
+    let (footer_min_width, footer_height) = if item.footer_badges.is_empty() {
+        (0.0, 0.0)
+    } else {
+        let pills_w: f32 = item
+            .footer_badges
+            .iter()
+            .map(|s| (s.chars().count() as f32) * 6.8 + 16.0)
+            .sum::<f32>()
+            + (item.footer_badges.len().saturating_sub(1) as f32) * 8.0;
+        (pills_w.min(360.0), 22.0)
+    };
+
     UniversalCardSpec {
-        header_items: vec![
-            HeaderItemSpec {
-                label: Cow::Owned(badge_str),
-                font_size: 11.0,
-                horizontal_padding: 12.0,
-            },
-            HeaderItemSpec {
-                label: Cow::Owned(header_str),
-                font_size: 13.0,
-                horizontal_padding: 0.0,
-            },
-            HeaderItemSpec {
-                label: Cow::Borrowed(&item.timestamp_display),
-                font_size: 11.0,
-                horizontal_padding: 0.0,
-            },
-        ],
+        header_items,
         right_header_items: vec![HeaderItemSpec {
             label: Cow::Borrowed("Open →"),
             font_size: 12.0,
             horizontal_padding: 16.0,
         }],
         is_matched,
-        media_items: UniversalCardSpec::media_items_from_single(media),
-        body_text: Some(Cow::Borrowed(&item.body_summary)),
+        sub_header_texts,
+        media_items,
+        body_text: (!item.body_summary.is_empty()).then_some(Cow::Borrowed(&item.body_summary)),
+        extra_children_height,
+        footer_min_width,
+        footer_height,
+        min_inner_width,
         ..UniversalCardSpec::default()
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_unified_feed(
     shell: &mut BrowserShell,
     ui: &mut egui::Ui,
     wid: RuntimeWindowId,
     container_id: TabId,
-    folder_title: &str,
-    feed_items: &[FeedItem],
-    newest_first: bool,
+    surface_vm: &ContainerSurfaceViewModel,
     view_ctx: &EguiViewContext<'_>,
 ) {
+    let folder_title = surface_vm.folder_title.as_str();
+    let feed_items = surface_vm.feed_items.as_slice();
+    let newest_first = surface_vm.newest_first;
+    let media_only = surface_vm.media_only;
+    let card_width_mode = surface_vm.card_width_mode;
+    let max_card_width = surface_vm.max_card_width;
+    let child_tab_count = surface_vm.child_tab_count;
+
     let p = view_ctx.palette;
     let is_private = view_ctx.is_private;
     let (body_pt, _, _, title_pt) = crate::theme::ui_chrome_font_sizes(ui);
@@ -435,7 +610,14 @@ fn render_unified_feed(
 
     // Container Feed Toolbar
     let mut toggle_sort = false;
+    let mut toggle_media_only = false;
+    let mut refresh_clicked = false;
     let mut add_child = false;
+    let title_str = if child_tab_count > 0 {
+        format!("📁 {folder_title} ({child_tab_count} tabs)")
+    } else {
+        format!("📁 {folder_title}")
+    };
     Frame::NONE
         .fill(p.bg_surface)
         .stroke(Stroke::new(1.0, p.border_subtle))
@@ -443,12 +625,15 @@ fn render_unified_feed(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("📁 {folder_title}"))
+                    RichText::new(title_str)
                         .size(title_pt + 1.0)
                         .strong()
                         .color(p.text_primary),
                 );
-                universal_card_pill(ui, &format!("{} feed items", feed_items.len()), &p);
+                universal_card_pill(ui, &format!("{} items", feed_items.len()), &p);
+                if ui.selectable_label(media_only, "🖼 Media Only").clicked() {
+                    toggle_media_only = true;
+                }
                 let sort_label = if newest_first {
                     "Sort: Newest"
                 } else {
@@ -456,6 +641,9 @@ fn render_unified_feed(
                 };
                 if ui.small_button(sort_label).clicked() {
                     toggle_sort = true;
+                }
+                if ui.small_button("↻ Refresh").clicked() {
+                    refresh_clicked = true;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.small_button("+ New Child Tab").clicked() {
@@ -465,11 +653,25 @@ fn render_unified_feed(
             });
         });
 
+    if toggle_media_only {
+        let _ = shell.core.settings_mut().toggle_feed_media_only();
+        if let Some(uf) = shell.feed_ui.get_mut(container_id) {
+            uf.reset_virtual_list();
+        }
+        return;
+    }
     if toggle_sort {
         let _ = shell.core.settings_mut().toggle_feed_sort_order();
         if let Some(uf) = shell.feed_ui.get_mut(container_id) {
             uf.reset_virtual_list();
         }
+        return;
+    }
+    if refresh_clicked {
+        let _ = shell.dispatch_shell(ShellAction::UnifiedFeedStreamAction {
+            container_id,
+            action_id: scry_core::STREAM_ACTION_REFRESH.to_string(),
+        });
         return;
     }
     if add_child {
@@ -480,21 +682,26 @@ fn render_unified_feed(
     if feed_items.is_empty() {
         let _ = shell.core.unified_feed_stream_mut(container_id, is_private);
         let _ = shell.feed_ui.entry_or_default(container_id, is_private);
+        let (empty_heading, empty_sub) = if media_only {
+            (
+                "No Media Items Match",
+                "Disable Media Only (i) or refresh tabs inside this container.",
+            )
+        } else {
+            (
+                "No Unified Feed Items Yet",
+                "Open or refresh tabs inside this container to populate the cross-plugin timeline.",
+            )
+        };
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.28).max(20.0));
             ui.label(
-                RichText::new("No Unified Feed Items Yet")
+                RichText::new(empty_heading)
                     .size(16.0)
                     .color(p.text_primary),
             );
             ui.add_space(4.0);
-            ui.label(
-                RichText::new(
-                    "Open or refresh tabs inside this container to populate the cross-plugin timeline.",
-                )
-                .size(13.0)
-                .color(p.text_muted),
-            );
+            ui.label(RichText::new(empty_sub).size(13.0).color(p.text_muted));
         });
         return;
     }
@@ -517,8 +724,8 @@ fn render_unified_feed(
     let vp_h = avail_rect.height().max(240.0);
     let h_pad = 16.0;
     let v_pad = 12.0;
-    let est_inner_w = (vp_w - h_pad * 2.0 - 28.0).max(160.0);
-    let max_exp_h = (vp_h * 0.82).max(200.0);
+    let est_inner_w = unified_feed_est_inner_width(vp_w, h_pad, card_width_mode, max_card_width);
+    let max_exp_h = (vp_h * 0.82).clamp(200.0, 560.0);
 
     {
         let core_uf = shell.core.unified_feed_stream_mut(container_id, is_private);
@@ -544,8 +751,8 @@ fn render_unified_feed(
         vp_w,
         vp_h,
         ui_font_scale,
-        CardWidthMode::Expand,
-        0.0,
+        card_width_mode,
+        max_card_width,
         width_hasher.finish(),
         false,
     );
@@ -553,6 +760,7 @@ fn render_unified_feed(
     let mut filter_hasher = std::collections::hash_map::DefaultHasher::new();
     width_geom_key.hash(&mut filter_hasher);
     newest_first.hash(&mut filter_hasher);
+    media_only.hash(&mut filter_hasher);
     let filter_geom_key = filter_hasher.finish();
     uf_state.ensure_geometry_keys(width_geom_key, filter_geom_key);
 
@@ -567,9 +775,11 @@ fn render_unified_feed(
 
     let items_state_key = unified_feed_state_hash(
         newest_first,
+        media_only,
         feed_items,
         highlight_query,
         uf_state.stream.expansion_state_hash(),
+        uf_state.stream.sub_focus,
     );
 
     let egui_ctx = ui.ctx().clone();
@@ -577,15 +787,18 @@ fn render_unified_feed(
     let cur_focused_idx =
         uf_state.peek_anchored_focused_idx(feed_items.len(), |i| feed_items[i].stable_u64_key());
     let media_store = shell.core.media_store();
+    let is_sandboxed = shell.core.settings().profile().is_sandboxed;
     let est_scroll_y = uf_state.stream.scroll_y;
     let est_content_h = uf_state.stream.content_height;
     let stream_snapshot = uf_state.stream.clone();
 
     let mut focus_child_tab: Option<TabId> = None;
     let mut open_url: Option<(TabId, String, CrossUrlMode)> = None;
-    let mut clicked_focus_idx: Option<usize> = None;
-    let mut media_toggle_item: Option<(usize, u64)> = None;
-    let mut media_zoom_item: Option<(usize, u64)> = None;
+    let mut clicked_focus_idx: Option<(usize, Option<u8>)> = None;
+    let mut media_toggle_item: Option<(usize, u64, u8)> = None;
+    let mut media_zoom_item: Option<(usize, u64, u8)> = None;
+    let mut media_reveal_item: Option<(u64, u8)> = None;
+    let mut play_external_media: Option<(String, bool)> = None;
 
     uf_state.set_smooth_keyboard_scrolling(view_ctx.smooth_keyboard_scrolling);
 
@@ -616,8 +829,8 @@ fn render_unified_feed(
             );
             let (_, _, h) = compute_universal_card_geometry(
                 &spec,
-                CardWidthMode::Expand,
-                0.0,
+                card_width_mode,
+                max_card_width,
                 vp_w,
                 vp_h,
                 h_pad * 2.0,
@@ -633,9 +846,17 @@ fn render_unified_feed(
         |row_ui, idx| {
             let item = &feed_items[idx];
             let item_key = item.stable_u64_key();
+            let is_focused = idx == cur_focused_idx;
             let is_matched = matched_flags.get(idx).copied().unwrap_or(false);
-            let header_str = unified_feed_header_text(item);
             let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
+            let spec = build_feed_item_card_spec(
+                item,
+                is_matched,
+                &stream_snapshot,
+                media_store,
+                est_inner_w,
+                max_exp_h,
+            );
 
             let semantic_border = if item.is_highlighted {
                 Some((p.accent_orange, 2.0))
@@ -645,10 +866,23 @@ fn render_unified_feed(
                 None
             };
 
+            let mut inner_media_acted = false;
+            let inner_media_acted_cell = std::cell::Cell::new(false);
+            let grid_toggle_cell: std::cell::Cell<Option<(usize, u64, u8)>> =
+                std::cell::Cell::new(None);
+            let grid_zoom_cell: std::cell::Cell<Option<(usize, u64, u8)>> =
+                std::cell::Cell::new(None);
+            let grid_reveal_cell: std::cell::Cell<Option<(u64, u8)>> =
+                std::cell::Cell::new(None);
+            let play_ext_cell: std::cell::Cell<Option<(String, bool)>> =
+                std::cell::Cell::new(None);
+            let quoted_open_cell: std::cell::Cell<Option<(TabId, String, CrossUrlMode)>> =
+                std::cell::Cell::new(None);
+
             let mut card = UniversalCard::new(idx, &p)
                 .id(unified_feed_card_id(container_id, idx))
-                .width_mode(CardWidthMode::Expand, 0.0, None)
-                .focused(idx == cur_focused_idx)
+                .width_mode(card_width_mode, max_card_width, Some(&spec))
+                .focused(is_focused)
                 .matched(is_matched)
                 .semantic_border(semantic_border)
                 .sense_click(true)
@@ -658,12 +892,43 @@ fn render_unified_feed(
                     if pill_resp.clicked() {
                         focus_child_tab = Some(item.source_tab_id);
                     }
-                    ui.label(RichText::new(&header_str).size(13.0).color(p.accent).strong());
-                    ui.label(
-                        RichText::new(&item.timestamp_display)
-                            .size(11.0)
-                            .color(p.text_muted),
-                    );
+                    if let Some(ref handle) = item.handle_or_subtitle {
+                        if let Some(ref a) = item.author
+                            && !a.is_empty()
+                        {
+                            ui.label(
+                                RichText::new(a)
+                                    .size(13.5)
+                                    .color(p.text_primary)
+                                    .strong(),
+                            );
+                        }
+                        if !handle.is_empty() {
+                            ui.label(
+                                RichText::new(handle)
+                                    .size(12.5)
+                                    .color(p.text_secondary),
+                            );
+                        }
+                        if let Some(ref t) = item.title
+                            && !t.is_empty()
+                        {
+                            ui.label(RichText::new(t).size(13.5).color(p.accent).strong());
+                        }
+                    } else {
+                        let header_str = unified_feed_header_text(item);
+                        ui.label(RichText::new(&header_str).size(13.5).color(p.accent).strong());
+                    }
+                    if !item.timestamp_display.is_empty() {
+                        ui.label(
+                            RichText::new(&item.timestamp_display)
+                                .size(11.5)
+                                .color(p.text_muted),
+                        );
+                    }
+                    for hb in &item.header_badges {
+                        universal_card_pill(ui, hb, &p);
+                    }
                 })
                 .header_right(|ui| {
                     let open_resp = universal_card_action_button(ui, "Open →", true, &p);
@@ -681,8 +946,16 @@ fn render_unified_feed(
                             CrossUrlMode::OpenChildBackground,
                         ));
                     }
-                })
-                .body(|ui| {
+                });
+
+            for sub_line in unified_feed_sub_header_lines(item) {
+                card = card.push_sub_header(move |ui| {
+                    ui.label(RichText::new(sub_line).size(11.5).color(p.text_secondary));
+                });
+            }
+
+            if !item.body_summary.is_empty() {
+                card = card.body(|ui| {
                     ui.add(
                         Label::new(
                             RichText::new(&item.body_summary)
@@ -693,31 +966,227 @@ fn render_unified_feed(
                         .selectable(true),
                     );
                 });
+            }
 
-            if let Some(ref thumb_key) = item.thumbnail_path {
-                let inner_w = (row_ui.available_width() - 28.0).max(160.0);
-                let cm = CardMedia::for_item(item_key)
-                    .tab_id(is_private.then_some(container_id))
-                    .thumbnail(thumb_key.clone())
-                    .full_media(thumb_key.clone())
-                    .max_thumbnail_box(56.0)
-                    .expansion_mode(stream_snapshot.root_media_expansion_mode(item_key))
-                    .image_scaling_mode(view_ctx.image_scaling_mode)
-                    .layout_bounds(inner_w, max_exp_h);
-                let push_down = cm.should_push_down(media_store);
-                card = card.media(push_down, |ui| {
-                    let m_resp = cm.show(ui, media_store, &p);
-                    if m_resp.toggle_zoom_clicked {
-                        media_zoom_item = Some((idx, item_key));
-                    } else if m_resp.toggle_expand_clicked {
-                        media_toggle_item = Some((idx, item_key));
+            let eff_media = item.effective_media();
+
+            if !eff_media.is_empty() {
+                if item.media_layout == FeedMediaLayout::PostBodyGrid {
+                    let eff_owned: Vec<FeedMediaAttachment> = eff_media.into_owned();
+                    let inner_acted_ref = &inner_media_acted_cell;
+                    let toggle_ref = &grid_toggle_cell;
+                    let zoom_ref = &grid_zoom_cell;
+                    let reveal_ref = &grid_reveal_cell;
+                    let play_ref = &play_ext_cell;
+                    let fallback_target_url = item.target_url.clone();
+                    let stream_for_grid = &stream_snapshot;
+                    card = card.media_after_body(move |ui| {
+                        let avail_w = ui.available_width().max(160.0);
+                        let mut grid = CardMediaGrid::for_item(item_key)
+                            .tab_id(is_private.then_some(container_id))
+                            .layout_bounds(avail_w, max_exp_h)
+                            .after_body(true);
+                        for (t_idx, att) in
+                            eff_owned.iter().take(MAX_CARD_MEDIA_GRID_TILES).enumerate()
+                        {
+                            let tile_u8 = t_idx as u8;
+                            let exp = stream_for_grid
+                                .media_expansion_mode(item_key, uf_tile_sub_key(tile_u8).as_ref());
+                            let blurred = att.sensitive_blurred
+                                && !stream_for_grid
+                                    .is_sensitive_revealed(item_key, Some(&tile_u8));
+                            let is_sub =
+                                is_focused && stream_for_grid.sub_focus == Some(tile_u8);
+                            grid = grid.push_tile(
+                                CardMediaGridTile::new()
+                                    .thumbnail_maybe(att.thumbnail.clone())
+                                    .full_media_maybe(att.full_media.clone())
+                                    .thumbnail_dims(att.thumb_dims)
+                                    .natural_dims(att.natural_dims)
+                                    .kind(att.kind)
+                                    .expansion_mode(exp)
+                                    .sensitive_blurred(blurred)
+                                    .sub_focused(is_sub),
+                            );
+                        }
+                        let g_resp = grid.show(ui, media_store, &p);
+                        for t_resp in g_resp.tiles {
+                            let ti = t_resp.tile_index as u8;
+                            if t_resp.reveal_sensitive_clicked {
+                                inner_acted_ref.set(true);
+                                reveal_ref.set(Some((item_key, ti)));
+                            } else if t_resp.toggle_zoom_clicked {
+                                inner_acted_ref.set(true);
+                                zoom_ref.set(Some((idx, item_key, ti)));
+                            } else if t_resp.clicked {
+                                inner_acted_ref.set(true);
+                                if let Some(att) = eff_owned.get(t_resp.tile_index)
+                                    && att.kind == CardMediaTileKind::Video
+                                {
+                                    if let Some(p_disk) = att
+                                        .full_media
+                                        .as_ref()
+                                        .and_then(|k| k.as_disk_path())
+                                        .filter(|p_disk| p_disk.is_file())
+                                    {
+                                        play_ref.set(Some((
+                                            p_disk.to_string_lossy().into_owned(),
+                                            true,
+                                        )));
+                                    } else {
+                                        play_ref.set(Some((
+                                            att.external_url
+                                                .clone()
+                                                .unwrap_or_else(|| fallback_target_url.clone()),
+                                            false,
+                                        )));
+                                    }
+                                } else {
+                                    toggle_ref.set(Some((idx, item_key, ti)));
+                                }
+                            }
+                        }
+                    });
+                } else {
+                    let eff_owned: Vec<FeedMediaAttachment> = eff_media.into_owned();
+                    let multi_count = eff_owned.len();
+                    let inner_w = est_inner_w.min((row_ui.available_width() - 28.0).max(160.0));
+                    for (att_idx, att) in eff_owned.into_iter().enumerate() {
+                        let tile_u8 = att_idx.min(u8::MAX as usize) as u8;
+                        let exp = stream_snapshot
+                            .media_expansion_mode(item_key, uf_tile_sub_key(tile_u8).as_ref());
+                        let full_or_thumb =
+                            att.full_media.clone().or_else(|| att.thumbnail.clone());
+                        let cm = CardMedia::for_item_attachment(item_key, att_idx)
+                            .tab_id(is_private.then_some(container_id))
+                            .thumbnail_maybe(att.thumbnail.clone())
+                            .full_media_maybe(full_or_thumb)
+                            .thumbnail_dims(att.thumb_dims)
+                            .natural_dims(att.natural_dims)
+                            .kind(uf_attachment_card_media_kind(&att))
+                            .max_thumbnail_box(UNIFIED_FEED_THUMB_MAX_BOX)
+                            .expansion_mode(exp)
+                            .image_scaling_mode(view_ctx.image_scaling_mode)
+                            .layout_bounds(inner_w, max_exp_h);
+                        let push_down = cm.should_push_down(media_store);
+                        let is_active_slot = multi_count > 1
+                            && is_focused
+                            && stream_snapshot.sub_focus == Some(tile_u8);
+                        let inner_acted_ref = &inner_media_acted_cell;
+                        let toggle_ref = &grid_toggle_cell;
+                        let zoom_ref = &grid_zoom_cell;
+                        let play_ref = &play_ext_cell;
+                        let fallback_target_url = item.target_url.clone();
+                        let att_kind = att.kind;
+                        let att_full = att.full_media.clone();
+                        let att_ext_url = att.external_url.clone();
+                        card = card.push_media_item(push_down, is_active_slot, move |ui| {
+                            let m_resp = cm.show(ui, media_store, &p);
+                            if m_resp.toggle_zoom_clicked {
+                                inner_acted_ref.set(true);
+                                zoom_ref.set(Some((idx, item_key, tile_u8)));
+                            } else if m_resp.toggle_expand_clicked {
+                                inner_acted_ref.set(true);
+                                if att_kind == CardMediaTileKind::Video {
+                                    if let Some(p_disk) = att_full
+                                        .as_ref()
+                                        .and_then(|k| k.as_disk_path())
+                                        .filter(|p_disk| p_disk.is_file())
+                                    {
+                                        play_ref.set(Some((
+                                            p_disk.to_string_lossy().into_owned(),
+                                            true,
+                                        )));
+                                    } else {
+                                        play_ref.set(Some((
+                                            att_ext_url
+                                                .unwrap_or_else(|| fallback_target_url.clone()),
+                                            false,
+                                        )));
+                                    }
+                                } else {
+                                    toggle_ref.set(Some((idx, item_key, tile_u8)));
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+
+            if let Some(ref qc) = item.quoted_card {
+                let q_author = qc.author_label.clone();
+                let q_body = qc.body_text.clone();
+                let q_target = if qc.target_url.trim().is_empty() {
+                    item.target_url.clone()
+                } else {
+                    qc.target_url.clone()
+                };
+                let src_tid = item.source_tab_id;
+                let q_open_ref = &quoted_open_cell;
+                card = card.extra_children(move |ui| {
+                    let resp = Frame::NONE
+                        .fill(p.bg_surface)
+                        .stroke(Stroke::new(1.0, p.border_color))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(
+                                RichText::new(&q_author)
+                                    .size(12.0)
+                                    .color(p.text_primary)
+                                    .strong(),
+                            );
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(&q_body)
+                                    .size(12.5)
+                                    .color(p.text_secondary),
+                            );
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    note_inner_response_consumption(ui.ctx(), &resp);
+                    if resp.clicked() {
+                        q_open_ref.set(Some((src_tid, q_target.clone(), CrossUrlMode::OpenChild)));
                     }
                 });
             }
 
+            if !item.footer_badges.is_empty() {
+                let badges = item.footer_badges.clone();
+                card = card.footer(move |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        for fb in &badges {
+                            universal_card_pill(ui, fb, &p);
+                        }
+                    });
+                });
+            }
+
             let c_resp = card.show(row_ui);
-            if c_resp.clicked {
-                clicked_focus_idx = Some(idx);
+            inner_media_acted |= inner_media_acted_cell.get();
+            if let Some(q_open) = quoted_open_cell.take() {
+                inner_media_acted = true;
+                open_url = Some(q_open);
+            }
+            if let Some(rev) = grid_reveal_cell.take() {
+                media_reveal_item = Some(rev);
+            }
+            if let Some(zm) = grid_zoom_cell.take() {
+                media_zoom_item = Some(zm);
+            }
+            if let Some(tg) = grid_toggle_cell.take() {
+                media_toggle_item = Some(tg);
+            }
+            if let Some(pl) = play_ext_cell.take() {
+                play_external_media = Some(pl);
+            }
+            if let Some(att_idx) = c_resp.attachment_clicked {
+                clicked_focus_idx = Some((idx, Some(att_idx.min(u8::MAX as usize) as u8)));
+            } else if !inner_media_acted && c_resp.clicked {
+                clicked_focus_idx = Some((idx, None));
             }
             if c_resp.middle_clicked {
                 open_url = Some((
@@ -738,16 +1207,25 @@ fn render_unified_feed(
         },
     );
 
-    if let Some(idx) = clicked_focus_idx {
-        let _ = uf_state.stream.set_focus(idx, None);
+    if let Some((idx, sub_opt)) = clicked_focus_idx {
+        let _ = uf_state.stream.set_focus(idx, sub_opt);
     }
-    if let Some((idx, item_key)) = media_toggle_item {
-        let is_exp = uf_state.stream.toggle_media_expanded(item_key, None);
+    if let Some((item_key, tile_u8)) = media_reveal_item {
+        uf_state
+            .stream
+            .reveal_sensitive_media(item_key, Some(tile_u8));
+        uf_state.invalidate_measured_height(item_key);
+        uf_state.virtual_list.reset();
+        ui.ctx().request_repaint();
+    } else if let Some((idx, item_key, tile_u8)) = media_toggle_item {
+        let is_exp = uf_state
+            .stream
+            .toggle_media_expanded(item_key, uf_tile_sub_key(tile_u8));
         uf_state.invalidate_measured_height(item_key);
         uf_state.virtual_list.reset();
         uf_state.queue_scroll_op(ScrollOp::AlignItem {
             item_key,
-            sub_path: None,
+            sub_path: (tile_u8 > 0).then(|| vec![u64::from(tile_u8)]),
             slot: ScrollSlot::Media,
             mode: ScrollAlignMode::ExpandedMedia {
                 is_expanded: is_exp,
@@ -755,13 +1233,15 @@ fn render_unified_feed(
             },
         });
         ui.ctx().request_repaint();
-    } else if let Some((idx, item_key)) = media_zoom_item {
-        let mode = uf_state.stream.toggle_media_zoom(item_key, None);
+    } else if let Some((idx, item_key, tile_u8)) = media_zoom_item {
+        let mode = uf_state
+            .stream
+            .toggle_media_zoom(item_key, uf_tile_sub_key(tile_u8));
         uf_state.invalidate_measured_height(item_key);
         uf_state.virtual_list.reset();
         uf_state.queue_scroll_op(ScrollOp::AlignItem {
             item_key,
-            sub_path: None,
+            sub_path: (tile_u8 > 0).then(|| vec![u64::from(tile_u8)]),
             slot: ScrollSlot::Media,
             mode: ScrollAlignMode::ExpandedMedia {
                 is_expanded: mode.is_expanded(),
@@ -769,6 +1249,15 @@ fn render_unified_feed(
             },
         });
         ui.ctx().request_repaint();
+    }
+    if let Some((target, is_file)) = play_external_media
+        && !target.trim().is_empty()
+    {
+        if is_file {
+            let _ = scry_runtime::ExternalMediaPlayer::new().play(&target, is_sandboxed);
+        } else {
+            let _ = scry_runtime::ExternalMediaPlayer::new().play_url(&target, is_sandboxed);
+        }
     }
     let updated_stream = uf_state.stream.clone();
     *shell.core.unified_feed_stream_mut(container_id, is_private) = updated_stream;

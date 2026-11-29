@@ -255,7 +255,7 @@ pub fn create_test_app() -> TestApp {
     let sandbox = TestSandbox::lazy("env");
     let temp_dir = sandbox.path().to_path_buf();
 
-    let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, &temp_dir);
+    let profile = ShellProfile::sandboxed("scry-chan", "scry-chan", true, &temp_dir);
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
 
@@ -286,7 +286,7 @@ pub fn create_test_app_with_shell_tree(
     temp_dir: PathBuf,
     tree: TabTree<PluginRoute>,
 ) -> TestApp {
-    let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, &temp_dir);
+    let profile = ShellProfile::sandboxed("scry-chan", "scry-chan", true, &temp_dir);
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     let (mut shell, _) = BrowserShell::new_with_tree(profile, router, tree);
@@ -472,7 +472,7 @@ impl TestApp {
     }
 
     pub fn reset_empty_tree(&mut self) {
-        let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, &self.temp_dir);
+        let profile = ShellProfile::sandboxed("scry-chan", "scry-chan", true, &self.temp_dir);
         let mut router = ViewRouter::new();
         router.register_plugin(ChanPlugin::new_plugin());
         let (mut shell, _) = BrowserShell::new_with_tree(profile, router, TabTree::new());

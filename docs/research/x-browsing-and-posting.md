@@ -209,7 +209,7 @@ Cookie-authenticated web sessions do **not** use `/2/media/upload`; they use X's
 {
   "queryId": "<CreateTweet_queryId>",
   "variables": {
-    "tweet_text": "Hello from Scry!",
+    "tweet_text": "Hello from scry!",
     "dark_request": false,
     "media": {
       "media_entities": [
@@ -247,7 +247,7 @@ Measured from X's `x-rate-limit-limit`, `x-rate-limit-remaining`, and `x-rate-li
 
 Note that both `gallery-dl` (`remaining < 6`) and `nitter` (`remaining <= 10`) proactively pause before hitting `0` to avoid triggering account flags ([`gallery-dl` `twitter.py#L1911-L1915`](https://github.com/mikf/gallery-dl/blob/ceeb5bc6a402d3528ec58014ac379e0acfa95f1b/gallery_dl/extractor/twitter.py#L1911-L1915); [`nitter` `auth.nim#L158-L161`](https://github.com/zedeus/nitter/blob/145ca9eb68d195a74598ae39a4d6da002b252c38/src/auth.nim#L158-L161)).
 
-#### Anti-Automation Error Codes & Mandatory Scry Handling
+#### Anti-Automation Error Codes & Mandatory scry Handling
 
 Note that X GraphQL endpoints frequently return HTTP `200 OK` with an `errors: [{ "code": N, "message": "..." }]` JSON payload ([`twikit` `client.py#L157-L170`](https://github.com/d60/twikit/blob/c3b7220866f8582009fe2d1155b6fe92192a2711/twikit/client/client.py#L157-L170); [`twikit` `errors.py#L87-L110`](https://github.com/d60/twikit/blob/c3b7220866f8582009fe2d1155b6fe92192a2711/twikit/errors.py#L87-L110); [`Rettiwt-API` `FetcherService.ts#L316-L333`](https://github.com/Rishikant181/Rettiwt-API/blob/a996064a29c01d2c72b2e51faea8744bd3b482f3/src/services/public/FetcherService.ts#L316-L333)):
 

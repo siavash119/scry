@@ -1,4 +1,4 @@
-//! Idiomatic `egui` / `eframe` `0.37` `BrowserShell`, `ViewRouter`, and `PluginView` frontend for Scry.
+//! Idiomatic `egui` / `eframe` `0.37` `BrowserShell`, `ViewRouter`, and `PluginView` frontend for scry.
 
 pub mod auth_recovery;
 pub mod default_views;
@@ -24,11 +24,12 @@ pub use scry_core::{
     AuthRecoveryKind, AuthRecoveryState, CARD_MEDIA_GRID_GAP, CardMediaGridLayout,
     CardMediaGridSpec, CardMediaTileKind, CardMediaTileLayout, CardMediaTileSpec, CookieClass,
     CookieDomainSpec, CookieImportBatch, CookieImportFormat, CookieStore,
-    DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT, DomainKey, DomainKeyCode, DomainNamedKey, KeyModifiers,
-    KeyPressInput, MAX_CARD_MEDIA_GRID_TILES, MAX_STREAM_JUMP_ENTRIES, OriginCookieJar,
+    DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT, DomainKey, DomainKeyCode, DomainNamedKey,
+    FeedMediaAttachment, FeedMediaLayout, FeedQuotedCard, KeyModifiers, KeyPressInput,
+    MAX_CARD_MEDIA_GRID_TILES, MAX_STREAM_JUMP_ENTRIES, OriginCookieJar,
     STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, ShellCommand, SidebarTabStyle,
     StoredCookie, StreamJumpEntry, StreamJumpList, TabId, TestSandbox,
-    compute_card_media_grid_layout, compute_cover_uv_bounds,
+    UNIFIED_FEED_THUMB_MAX_BOX, compute_card_media_grid_layout, compute_cover_uv_bounds,
 };
 pub use scry_runtime::{
     ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, ActiveSurface,
@@ -624,11 +625,11 @@ mod tests {
         use scry_runtime::{bind_ipc_listener, try_forward_for_profile};
 
         let sandbox = TestSandbox::new("egui_shell_live_ipc_isolation");
-        let iced_prof = ShellProfile::multi_plugin("scry", "Scry")
+        let iced_prof = ShellProfile::multi_plugin("scry", "scry")
             .with_toolkit_id("iced")
             .with_profile_dir(sandbox.path())
             .with_ipc_enabled(true);
-        let egui_prof = ShellProfile::multi_plugin("scry", "Scry")
+        let egui_prof = ShellProfile::multi_plugin("scry", "scry")
             .with_toolkit_id("egui")
             .with_profile_dir(sandbox.path())
             .with_ipc_enabled(true);
@@ -1317,6 +1318,7 @@ mod tests {
                             target_url: format!("{}://item-{global_n}", self.scheme),
                             is_unread: global_n % 5 == 0,
                             is_highlighted: global_n % 17 == 0,
+                            ..Default::default()
                         }
                     })
                     .collect()
@@ -1342,7 +1344,7 @@ mod tests {
         }
 
         let sandbox = TestSandbox::new("egui_virtual_unified_feed_340");
-        let profile = ShellProfile::sandboxed("scry-feed", "Scry Feed", false, &sandbox);
+        let profile = ShellProfile::sandboxed("scry-feed", "scry Feed", false, &sandbox);
         let router = ViewRouter::new()
             .with_core_only(FeedProducerCore {
                 id_str: "alpha_feed",
@@ -1721,7 +1723,7 @@ mod tests {
 
         let sandbox = TestSandbox::new("egui-settings-full");
         let profile =
-            ShellProfile::sandboxed("scry", "Scry", false, &sandbox).with_toolkit_id("egui");
+            ShellProfile::sandboxed("scry", "scry", false, &sandbox).with_toolkit_id("egui");
 
         let router = ViewRouter::new()
             .with_core_only(StubSettingsCore {
@@ -3571,7 +3573,7 @@ mod tests {
         )
         .expect("seed chromium");
 
-        let profile = ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
+        let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
         let router = ViewRouter::new()
             .with_core_only(CookiePlugin::new("alpha", "Alpha", "alpha.example"))
             .with_core_only(CookiePlugin::new("beta", "Beta", "beta.example"));
@@ -3878,7 +3880,7 @@ mod tests {
     #[test]
     fn test_egui_close_child_tabs_and_close_404_threads_context_menu_and_keybinds() {
         let sandbox = TestSandbox::new("egui_close_children_and_404");
-        let profile = ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
+        let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
         let router = ViewRouter::new().with_core_only(DemoCore::default());
         let mut shell = BrowserShell::new(profile, router);
         let ctx = egui::Context::default();
@@ -4109,7 +4111,7 @@ mod tests {
     #[test]
     fn test_egui_primary_and_secondary_window_titles_follow_active_tab() {
         let sandbox = TestSandbox::new("egui_dynamic_window_title");
-        let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, &sandbox);
+        let profile = ShellProfile::sandboxed("scry-chan", "scry-chan", true, &sandbox);
         let mut shell = BrowserShell::new(
             profile,
             ViewRouter::new().with_core_only(DemoCore::default()),
@@ -4121,7 +4123,7 @@ mod tests {
             .expect("initial active tab")
             .title
             .clone();
-        let expected_init = format!("Scry Chan - {init_tab_title}");
+        let expected_init = format!("scry-chan - {init_tab_title}");
 
         let make_demo_route = |slug: &str| {
             scry_core::ShellTabKind::View(
@@ -4185,10 +4187,10 @@ mod tests {
         let tech_tid = fx_add.affected_tab.expect("tech tab");
         shell.commit(fx_add);
         let out2 = shell.run_headless_frame(&ctx, base_input());
-        assert_eq!(shell.title(), "Scry Chan - /g/ - Technology");
+        assert_eq!(shell.title(), "scry-chan - /g/ - Technology");
         assert_eq!(
             extract_root_title_cmd(&out2).as_deref(),
-            Some("Scry Chan - /g/ - Technology")
+            Some("scry-chan - /g/ - Technology")
         );
 
         // 3. Renaming the active tab updates the window title
@@ -4203,7 +4205,7 @@ mod tests {
         let out3 = shell.run_headless_frame(&ctx, base_input());
         assert_eq!(
             extract_root_title_cmd(&out3).as_deref(),
-            Some("Scry Chan - Custom Thread Name")
+            Some("scry-chan - Custom Thread Name")
         );
 
         // 4. Opening & selecting a PrivateTab inside the normal window prefixes `🕶️`
@@ -4221,7 +4223,7 @@ mod tests {
         let out4 = shell.run_headless_frame(&ctx, base_input());
         assert_eq!(
             extract_root_title_cmd(&out4).as_deref(),
-            Some("Scry Chan - 🕶️ /wsg/ - #700")
+            Some("scry-chan - 🕶️ /wsg/ - #700")
         );
 
         // 5. Opening a secondary PrivateWindow tracks its own active tab title independently
@@ -4264,8 +4266,8 @@ mod tests {
             shell.execute_shell_command(Some(wid), scry_core::ShellCommand::NewPrivateWindow);
             let priv_wid = shell.workspace().focused_id().expect("private wid");
             assert_ne!(priv_wid, wid);
-            assert_eq!(shell.window_title(priv_wid), "Scry Chan [Private] - New Tab");
-            assert_eq!(shell.window_title(wid), "Scry Chan - 🕶️ /wsg/ - #700");
+            assert_eq!(shell.window_title(priv_wid), "scry-chan [Private] - New Tab");
+            assert_eq!(shell.window_title(wid), "scry-chan - 🕶️ /wsg/ - #700");
 
             let priv_vp = shell.viewport_id_for_window(priv_wid);
             shell.run_headless_frame(&ctx, base_input());
@@ -4275,7 +4277,7 @@ mod tests {
                     .expect("lock")
                     .get(&priv_vp)
                     .and_then(Option::as_deref),
-                Some("Scry Chan [Private] - New Tab")
+                Some("scry-chan [Private] - New Tab")
             );
 
             // Navigating/adding a tab in the secondary PrivateWindow updates its title
@@ -4297,7 +4299,7 @@ mod tests {
                     .expect("lock")
                     .get(&priv_vp)
                     .and_then(Option::as_deref),
-                Some("Scry Chan [Private] - /a/ - Anime")
+                Some("scry-chan [Private] - /a/ - Anime")
             );
         })
         .join()
@@ -4307,7 +4309,7 @@ mod tests {
     #[test]
     fn test_egui_sidebar_left_aligned_minimal_vs_filled_tab_style_and_no_route_emoji() {
         let sandbox = TestSandbox::new("egui_sidebar_tab_style");
-        let profile = ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
+        let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
         let router = ViewRouter::new().with_core_only(DemoCore::default());
         let mut shell = BrowserShell::new(profile, router);
         let ctx = egui::Context::default();
@@ -4453,7 +4455,7 @@ mod tests {
     #[test]
     fn test_egui_renaming_tab_never_expands_sidebar_and_reset_syncs_panel() {
         let sandbox = TestSandbox::new("egui_sidebar_rename_no_expand");
-        let profile = ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
+        let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
         let router = ViewRouter::new().with_core_only(DemoCore::default());
         let mut shell = BrowserShell::new(profile, router);
         let ctx = egui::Context::default();
@@ -5253,6 +5255,7 @@ mod tests {
                         target_url: format!("{}://prepended-{p}", self.scheme),
                         is_unread: true,
                         is_highlighted: false,
+                        ..Default::default()
                     });
                 }
                 for i in 0..self.base_count {
@@ -5271,6 +5274,7 @@ mod tests {
                         target_url: format!("{}://base-{i}", self.scheme),
                         is_unread: false,
                         is_highlighted: false,
+                        ..Default::default()
                     });
                 }
                 out
@@ -5297,7 +5301,7 @@ mod tests {
         }
 
         let sandbox = TestSandbox::new("egui_unified_feed_self_anchor");
-        let profile = ShellProfile::sandboxed("scry-uf-anchor", "Scry UF", false, &sandbox);
+        let profile = ShellProfile::sandboxed("scry-uf-anchor", "scry UF", false, &sandbox);
         let router = ViewRouter::new()
             .with_core_only(DynamicFeedCore {
                 id_str: "feed_a",
@@ -5572,6 +5576,7 @@ mod tests {
                         is_unread: false,
                         is_highlighted: false,
                         target_url: format!("https://example.org/{}/{i}", self.id),
+                        ..Default::default()
                     })
                     .collect()
             }
@@ -5811,7 +5816,7 @@ mod tests {
     fn test_scry_egui_settings_route_and_wgpu_diagnostic_branding() {
         assert!(NO_WGPU_SCREENSHOT_ERROR.contains("`scry-egui`"));
         let sandbox = scry_core::TestSandbox::new("scry_egui_route_seam");
-        let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
         let mut shell = BrowserShell::new(profile, ViewRouter::new());
         shell.submit_url("scry://settings/privacy");
         assert_eq!(shell.active_url_input(), "scry://settings/privacy");
@@ -5820,7 +5825,7 @@ mod tests {
     #[test]
     fn test_standalone_launcher_egui_shell_profile_and_single_plugin_chrome() {
         let sandbox = scry_core::TestSandbox::new("scry_egui_standalone_launcher");
-        let profile = ShellProfile::standalone("scry-demo", "Scry Demo")
+        let profile = ShellProfile::standalone("scry-demo", "scry Demo")
             .with_url_placeholder("Open demo://slug...")
             .with_profile_dir(sandbox.path())
             .with_ipc_enabled(false);

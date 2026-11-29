@@ -514,6 +514,57 @@ impl ChanCore {
         PluginTask::none()
     }
 
+    pub(crate) fn open_private_child_thread_tab(
+        &self,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        board_code: String,
+        thread_no: u64,
+        title: String,
+        focus: bool,
+    ) -> PluginTask<Message> {
+        let parent_id = topo.active_tab;
+        let site_id = self.tab_site_id(topo, parent_id);
+        self.open_private_child_thread_tab_from_site(
+            parent_id,
+            site_id,
+            out,
+            board_code,
+            thread_no,
+            title,
+            focus,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_private_child_thread_tab_from_site(
+        &self,
+        parent_id: Option<TabId>,
+        site_id: crate::model::api::SiteId,
+        out: &mut ChanOutcome,
+        board_code: String,
+        thread_no: u64,
+        title: String,
+        focus: bool,
+    ) -> PluginTask<Message> {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        let formatted_title = self.format_site_tab_title(&site_id, &title);
+        out.private_nav_actions.push((
+            parent_id,
+            NavAction::FocusOrOpen {
+                route: ChanRoute::Thread {
+                    board_code: clean_board,
+                    thread_no,
+                    title: title.clone(),
+                    site: site_id.as_str().to_string(),
+                },
+                title: formatted_title,
+                focus,
+            },
+        ));
+        PluginTask::none()
+    }
+
     pub(crate) fn open_cross_thread_tab(
         &mut self,
         topo: ChanTopology<'_>,

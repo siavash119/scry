@@ -675,7 +675,7 @@ fn cli_scry_x_post_publishes_with_media_reply_quote_and_long_form_and_rejects_in
         }
     }));
 
-    let profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &sandbox);
     let x_ctx = profile.plugin_context("x");
     std::fs::create_dir_all(&x_ctx.plugin_data_dir).expect("mkdir");
     let cstore = XCookieStore::load_from_path(x_ctx.plugin_data_dir.join("cookies.json"));
@@ -707,7 +707,7 @@ fn cli_scry_x_post_publishes_with_media_reply_quote_and_long_form_and_rejects_in
         &[
             "x".into(),
             "post".into(),
-            "CLI hello from Scry!".into(),
+            "CLI hello from scry!".into(),
             "--reply-to".into(),
             "https://fxtwitter.com/focal_rust/status/200".into(),
             "--media".into(),
@@ -1009,7 +1009,7 @@ async fn x_core_persists_normal_draft_keeps_private_ram_only_preserves_draft_on_
     })
     .await;
 
-    let profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &sandbox);
     let pctx = profile.plugin_context(X_PLUGIN_ID);
     let draft_json_path = pctx.plugin_data_dir.join("draft.json");
 
@@ -1426,7 +1426,7 @@ async fn publish_draft_never_fabricates_status_id_1_when_rest_id_missing_and_pre
     );
 
     // Also verify XCore::SubmitComposerDraft preserves the user's draft text intact on missing rest_id!
-    let profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &sandbox);
     let pctx = profile.plugin_context(X_PLUGIN_ID);
     let mut core = XCore::new().with_endpoints(XEndpoints::with_loopback_base(&base));
     let mut tabs = PluginTabStore::default();

@@ -199,7 +199,7 @@ fn test_symptom1_occluded_second_window_does_not_force_synchronous_present_and_s
 
         // Part A: Non-shared headless mode skips ImmediateViewport presents when child is occluded
         let sandbox = TestSandbox::new("symptom1_occluded_second_window");
-        let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, &sandbox);
+        let profile = ShellProfile::sandboxed("scry-chan", "scry-chan", true, &sandbox);
         let tab_renders = Arc::new(Mutex::new(Vec::new()));
         let router = ViewRouter::new().with_core_and_view(
             MiniCore,
@@ -381,7 +381,7 @@ fn test_symptom1_occluded_second_window_does_not_force_synchronous_present_and_s
             });
         assert_eq!(
             w2_title_cmd.as_deref(),
-            Some("Scry Chan - New Tab"),
+            Some("scry-chan - New Tab"),
             "Deferred Window 2 must emit ViewportCommand::Title directly on its own pass when Window 1 is hidden"
         );
     })
@@ -397,7 +397,7 @@ fn test_symptom2_switching_between_windows_and_shared_commands_schedule_immediat
 
     std::thread::spawn(move || {
         let sandbox = TestSandbox::new("symptom2_focus_switch_refresh");
-        let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, &sandbox);
+        let profile = ShellProfile::sandboxed("scry-chan", "scry-chan", true, &sandbox);
         let router = ViewRouter::new().with_core_and_view(
             MiniCore,
             MiniView {

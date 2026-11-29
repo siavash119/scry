@@ -31,7 +31,7 @@ use scry_plugin_chan::{
 };
 
 fn create_multi_plugin_shell(sandbox: &TestSandbox) -> BrowserShell {
-    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     router.register_plugin(NotesPlugin::new());
@@ -40,7 +40,7 @@ fn create_multi_plugin_shell(sandbox: &TestSandbox) -> BrowserShell {
 }
 
 fn create_standalone_chan_shell(sandbox: &TestSandbox) -> BrowserShell {
-    let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry-chan", "scry-chan", true, sandbox.path());
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     let (shell, _) = BrowserShell::new(profile, router);
@@ -140,7 +140,7 @@ async fn test_standalone_scry_chan_browser_shell_tabs_keybinds_stash_and_setting
                 time: 1_710_000_100,
                 now: Some("03/09/24(Sat)12:00:00".to_string()),
                 name: "Anonymous".to_string(),
-                sub: Some("Unified Scry Shell Thread".to_string()),
+                sub: Some("Unified scry Shell Thread".to_string()),
                 com: Some("Testing ChanPlugin inside BrowserShell".to_string()),
                 ..Default::default()
             },
@@ -681,7 +681,7 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
     let notes_child_id = shell
         .modify_focused_tab(scry_core::TabModifyOp::AddTab {
             parent_id: Some(container_id),
-            title: "Welcome to Scry Notes".to_string(),
+            title: "Welcome to scry Notes".to_string(),
             kind: ShellTabKind::View(
                 PluginRoute::from_typed(NOTES_PLUGIN_ID, notes_meta, &notes_route)
                     .expect("typed notes route"),
@@ -961,7 +961,7 @@ fn test_cli_subcommand_routing_standalone_vs_multi_plugin_and_isolated_rescan() 
 
     // 3. End-to-end `execute_plugin_cli` rescan writes archive.db inside `<profile.data_dir>/plugins/chan/storage/`
     let sandbox = TestSandbox::new("plugin_cli_rescan");
-    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
     let expected_storage = profile
         .plugin_context(CHAN_PLUGIN_ID)
         .plugin_data_dir
@@ -1011,7 +1011,7 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
         shell.focused_tree().expect("tree").active_tab_id,
         Some(notes_tab_id)
     );
-    assert_eq!(shell.window_title(settings_wid), "Scry — Settings");
+    assert_eq!(shell.window_title(settings_wid), "scry — Settings");
     assert_settings_window_renders_headlessly(&shell).await;
 
     // 3. Global Shell Theme isolation on SettingsWindow even when active plugin has PluginThemeOverride
@@ -1338,7 +1338,7 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
     let sandbox = TestSandbox::new("code_review_regressions");
 
     // 1. `<runtime_dir>/<profile>/<app>-<toolkit>.sock` path & `--profile-dir` override & no-arg IPC forwarding
-    let os_prof = ShellProfile::multi_plugin("scry", "Scry").with_toolkit_id("iced");
+    let os_prof = ShellProfile::multi_plugin("scry", "scry").with_toolkit_id("iced");
     assert!(
         os_prof
             .runtime_socket_path
@@ -2242,7 +2242,7 @@ async fn test_settings_zero_collisions_shell_close_overlay_editable_profile_path
     let sandbox = TestSandbox::new("settings_zero_collisions_paths_footer");
     let mut shell = create_multi_plugin_shell(&sandbox);
 
-    // 1. Out-of-the-box: zero keybind collisions in both multi-plugin Scry and standalone scry-chan,
+    // 1. Out-of-the-box: zero keybind collisions in both multi-plugin scry and standalone scry-chan,
     //    and ChanPlugin no longer exposes a duplicate `close_overlay` plugin keybind.
     let initial_collisions = shell.router().keybind_collisions(
         shell.compiled_keybinds(),
@@ -4066,7 +4066,7 @@ fn test_panel_visibility_escape_skips_view_panel_and_targeted_raw_keypress_dispa
     let view_panel_calls = Arc::new(AtomicUsize::new(0));
     let raw_keypress_calls = Arc::new(AtomicUsize::new(0));
 
-    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     router.register_plugin(NotesPlugin::new());
@@ -4466,7 +4466,7 @@ fn test_workspace_multi_window_dedup_blank_hierarchy_and_private_window_isolatio
 async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_purge_and_cli_context()
 {
     let tmp = TestSandbox::new("scry-review-regressions");
-    let profile = ShellProfile::sandboxed("scry", "Scry", false, tmp.path());
+    let profile = ShellProfile::sandboxed("scry", "scry", false, tmp.path());
     let mut shell = create_multi_plugin_shell(&tmp);
     let main_wid = shell.focused_window_id().expect("main window");
 
@@ -5756,7 +5756,7 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
     }
 
     let sandbox = TestSandbox::new("unified_feed_320_tracer");
-    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
     let mut router = ViewRouter::new();
     router.register_plugin(ViewPlugin::new(TestTimelinePlugin, TestTimelineView));
     router.register_plugin(NotesPlugin::new());
@@ -5844,6 +5844,7 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
             } else {
                 format!("timeline://article-{i}")
             },
+            ..Default::default()
         })
         .collect();
     shell
@@ -6432,7 +6433,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
     }
 
     let sandbox = TestSandbox::new("unified_feed_scoped_keybinds");
-    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
     let mut router = ViewRouter::new();
     router.register_plugin(ViewPlugin::new(ScopedTimelinePlugin, ScopedTimelineView));
     router.register_plugin(NotesPlugin::new());
@@ -6504,6 +6505,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
             is_unread: false,
             is_highlighted: false,
             target_url: format!("timeline://story-{i}"),
+            ..Default::default()
         })
         .collect();
     shell
@@ -7206,7 +7208,7 @@ async fn test_unified_feed_search_bar_match_counts_badges_and_offscreen_jump() {
     }
 
     let sandbox = TestSandbox::new("unified_feed_search_bar");
-    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
     let mut router = ViewRouter::new();
     router.register_plugin(ViewPlugin::new(SearchTimelinePlugin, SearchTimelineView));
     router.register_plugin(NotesPlugin::new());
@@ -7299,6 +7301,7 @@ async fn test_unified_feed_search_bar_match_counts_badges_and_offscreen_jump() {
             is_unread: false,
             is_highlighted: false,
             target_url: format!("timeline://dispatch-{i}"),
+            ..Default::default()
         })
         .collect();
     shell

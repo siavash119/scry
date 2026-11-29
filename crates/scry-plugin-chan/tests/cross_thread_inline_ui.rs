@@ -318,7 +318,7 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
     let sandbox = TestSandbox::new("egui_cross_thread_inline_cards");
 
     let profile =
-        ShellProfile::sandboxed("scry-chan-egui-ct", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui-ct", "scry-chan", true, &sandbox).with_toolkit_id("egui");
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     let mut init_tree: TabTree<PluginRoute> = TabTree::new();

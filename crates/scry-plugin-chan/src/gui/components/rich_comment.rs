@@ -31,15 +31,15 @@ pub fn iced_code_text_color(palette: &AppPalette) -> iced::Color {
         .unwrap_or(palette.accent)
 }
 
-/// Re-export Scry's shared read-only selectable body key-binding filter.
+/// Re-export scry's shared read-only selectable body key-binding filter.
 pub use scry_iced::read_only_body_key_binding as read_only_comment_key_binding;
 
-/// Re-export Scry's shared collapsible container metrics helper (`(overflows, visible_height, total_height)`).
+/// Re-export scry's shared collapsible container metrics helper (`(overflows, visible_height, total_height)`).
 pub use scry_iced::compute_collapsible_metrics as compute_collapsible_comment_metrics;
 
 /// Imageboard [`BodyLineHighlighter`] plugging `ChanPlugin`'s local/cross-thread `>>quote`,
 /// HTTP/HTTPS URL, `>greentext`, and `8chan.moe` rich comment rules (`<pinktext`, `==redtext==`,
-/// `[spoiler]`/`**spoiler**`, `[code]`, `/roll`) into Scry's shared selectable body widget
+/// `[spoiler]`/`**spoiler**`, `[code]`, `/roll`) into scry's shared selectable body widget
 /// using typed [`QuoteTarget`] tokens.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ChanLineHighlighter;
@@ -106,7 +106,7 @@ pub enum QuoteAction {
     },
 }
 
-/// Renders a selectable comment widget backed by Scry's [`build_selectable_body`] and
+/// Renders a selectable comment widget backed by scry's [`build_selectable_body`] and
 /// [`scry_iced::HydratedBodyPool`], with `>>quote` / `>greentext` / URL highlighting,
 /// single-click quote/URL activation, and right-click quote jumping, falling back to interactive
 /// clickable text when the buffer lies outside the hydrated window.
@@ -180,7 +180,7 @@ pub fn render_selectable_comment_with_you<'a>(
 }
 
 /// Renders a selectable comment widget for static/preview contexts (e.g. Board Index and Local Archive)
-/// using Scry's [`build_selectable_body`] and [`ChanLineHighlighter`].
+/// using scry's [`build_selectable_body`] and [`ChanLineHighlighter`].
 pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
     ctx: ViewContext<'a, '_>,
     raw_com: &str,

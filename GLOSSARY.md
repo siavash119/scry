@@ -1,4 +1,4 @@
-# Scry
+# scry
 
 General-purpose multi-window desktop browser shell with hierarchical Tree Style Tabs, container folders, private tabs and windows, navigation history, and pluggable custom views, shipped both as the primary multi-plugin `scry` browser and as dedicated single-plugin standalone applications (`scry-chan`, `scry-x`).
 
@@ -49,7 +49,7 @@ A browser window in which every tab is a `PrivateTab` and whose closed-tab and c
 _Avoid_: IncognitoWindow, StealthWindow
 
 **CookieStore**:
-An origin-scoped cookie and `User-Agent` store instantiated per `ViewPlugin` inside its isolated plugin data directory, classifying stored cookies into `AccessCookie`s and `AccountCookie`s, tracking expiry and per-domain `User-Agent` overrides (falling back to Scry's global `User-Agent` when unset), and holding `PrivateTab` `Set-Cookie` rotations in an ephemeral in-memory overlay.
+An origin-scoped cookie and `User-Agent` store instantiated per `ViewPlugin` inside its isolated plugin data directory, classifying stored cookies into `AccessCookie`s and `AccountCookie`s, tracking expiry and per-domain `User-Agent` overrides (falling back to scry's global `User-Agent` when unset), and holding `PrivateTab` `Set-Cookie` rotations in an ephemeral in-memory overlay.
 _Avoid_: FlatCookieMap, GlobalCookieDB
 
 **AccessCookie**:
@@ -135,11 +135,11 @@ The display mode for a `Container` folder tab: `PluginMerged` (delegated to a si
 _Avoid_: FolderLayout, GroupStyle
 
 **NativePlugin**:
-A `ViewPlugin` compiled directly into a Scry or standalone binary with full access to native custom user interface views, background tasks, and headless command-line operations.
+A `ViewPlugin` compiled directly into a scry or standalone binary with full access to native custom user interface views, background tasks, and headless command-line operations.
 _Avoid_: BuiltinView, StaticModule
 
 **RuntimeExtension**:
-A dynamically installed, sandboxed plugin hosted through a declarative Scry view adapter inside `ViewRouter` without recompiling the browser binary.
+A dynamically installed, sandboxed plugin hosted through a declarative scry view adapter inside `ViewRouter` without recompiling the browser binary.
 _Avoid_: DynamicLibraryPlugin, UserScript
 
 **FeedItem**:
@@ -155,7 +155,7 @@ A per-tab bounded back and forward stack of prior intra-stream focus positions r
 _Avoid_: ScrollHistory, BackStack
 
 **SharedKeybind**:
-A cross-plugin keyboard shortcut owned by Scry for universal stream navigation, edge alignment, inline reply nesting, media inspection, and draft initiation that applies uniformly across `UnifiedFeed` and every participating `ViewPlugin`.
+A cross-plugin keyboard shortcut owned by scry for universal stream navigation, edge alignment, inline reply nesting, media inspection, and draft initiation that applies uniformly across `UnifiedFeed` and every participating `ViewPlugin`.
 _Avoid_: DuplicatedStreamKey, GlobalPluginShortcut
 
 **PanelKeybind**:

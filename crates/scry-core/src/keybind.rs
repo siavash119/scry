@@ -1922,6 +1922,9 @@ pub const STREAM_ACTION_PREV_NESTED: &str = "navigate_prev_nested";
 pub const STREAM_ACTION_CLOSE_NESTED: &str = "close_focused_nested_post";
 
 pub const STREAM_ACTION_ACTIVATE: &str = "stream_activate";
+pub const STREAM_ACTION_OPEN_BACKGROUND: &str = "stream_open_background";
+pub const STREAM_ACTION_OPEN_PRIVATE: &str = "stream_open_private";
+pub const STREAM_ACTION_OPEN_PRIVATE_BACKGROUND: &str = "stream_open_private_background";
 pub const STREAM_ACTION_TOGGLE_INLINE_EXPAND: &str = "toggle_inline_expand";
 pub const STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND: &str = "toggle_post_attachments_expand";
 pub const STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND: &str = "toggle_all_inline_expand";
@@ -1942,7 +1945,7 @@ pub const STREAM_ACTION_SUBMIT_COMPOSER: &str = "submit_composer";
 pub const STREAM_ACTION_PASTE_COMPOSER: &str = "paste_composer_clipboard";
 pub const STREAM_ACTION_ATTACH_COMPOSER: &str = "attach_composer_file";
 
-/// Canonical 36-action `SharedKeybind` registry (`ShellSettings::stream_keybinds`) governing
+/// Canonical 39-action `SharedKeybind` registry (`ShellSettings::stream_keybinds`) governing
 /// `UnifiedFeed` and opted-in stream/composer plugins (`ChanPlugin`, `XPlugin`, `NotesPlugin`)
 /// with zero [`ShellCommand`] collisions.
 pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
@@ -2026,11 +2029,29 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
             ["d"],
             NEST,
         ),
-        // 3. Media, Links & Stream Actions (14)
+        // 3. Media, Links & Stream Actions (17)
         PluginKeybindSpec::tab(
             STREAM_ACTION_ACTIVATE,
             "Open Focused Item",
             ["Enter", "o"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_OPEN_BACKGROUND,
+            "Open Focused Item in Background",
+            ["Alt+o"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_OPEN_PRIVATE,
+            "Open Focused Item in Private Tab",
+            ["Ctrl+Alt+o"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_OPEN_PRIVATE_BACKGROUND,
+            "Open Focused Item in Private Tab (Background)",
+            ["Alt+Shift+o", "Ctrl+Alt+Shift+o"],
             MEDIA,
         ),
         PluginKeybindSpec::tab(

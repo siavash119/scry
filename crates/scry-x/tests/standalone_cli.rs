@@ -15,7 +15,7 @@ fn test_scry_x_standalone_profile_isolation_settings_chrome_and_cli_binary() {
     let sandbox = TestSandbox::new("scry_x_standalone_binary_test");
 
     // 1. Standalone profile resolves isolated config, data, socket, URL placeholder, and single-plugin chrome
-    let base = ShellProfile::standalone("scry-x", "Scry X")
+    let base = ShellProfile::standalone("scry-x", "scry-x")
         .with_url_placeholder("Open x.com URL, @handle, or search...")
         .with_profile_dir(sandbox.path())
         .with_ipc_enabled(false);
@@ -23,7 +23,7 @@ fn test_scry_x_standalone_profile_isolation_settings_chrome_and_cli_binary() {
     let egui_prof = base.clone().with_toolkit_id("egui");
     assert!(iced_prof.is_standalone);
     assert_eq!(iced_prof.app_id, "scry-x");
-    assert_eq!(iced_prof.app_name, "Scry X");
+    assert_eq!(iced_prof.app_name, "scry-x");
     assert_eq!(
         iced_prof.url_placeholder,
         "Open x.com URL, @handle, or search..."
@@ -68,8 +68,8 @@ fn test_scry_x_standalone_profile_isolation_settings_chrome_and_cli_binary() {
     );
     let stdout = String::from_utf8_lossy(&help_out.stdout);
     assert!(
-        stdout.contains("Scry X") && stdout.contains("scry-x [OPTIONS] [URL...]"),
-        "Expected standalone Scry X header in --help, got:\n{stdout}"
+        stdout.contains("scry-x") && stdout.contains("scry-x [OPTIONS] [URL...]"),
+        "Expected standalone scry-x header in --help, got:\n{stdout}"
     );
     assert!(stdout.contains("scry-x import-cookies "));
     assert!(stdout.contains("scry-x download "));

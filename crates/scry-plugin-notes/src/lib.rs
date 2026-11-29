@@ -1,4 +1,4 @@
-//! Lightweight reference starter plugin for Scry (`scry-plugin-notes`).
+//! Lightweight reference starter plugin for scry (`scry-plugin-notes`).
 //!
 //! Demonstrates how third-party plugin authors build a single feature-gated crate on
 //! `scry-runtime` (`NotesCore` implementing `PluginCore` with zero GUI crates) paired with
@@ -141,7 +141,7 @@ impl NotesCore {
             "welcome".to_string(),
             NoteDocument {
                 slug: "welcome".to_string(),
-                title: "Welcome to Scry Notes".to_string(),
+                title: "Welcome to scry Notes".to_string(),
                 author: self.settings.default_author.clone(),
                 updated_unix: 1_710_000_200,
                 paragraphs: vec![
@@ -413,7 +413,7 @@ impl PluginCore for NotesCore {
     fn standalone_default_tabs(&self) -> Vec<(String, Self::Route)> {
         let slug = Self::sanitize_slug(&self.settings.default_note_slug);
         vec![(
-            "Welcome to Scry Notes".to_string(),
+            "Welcome to scry Notes".to_string(),
             NotesRoute { slug },
         )]
     }
@@ -730,6 +730,7 @@ impl PluginCore for NotesCore {
             is_unread: false,
             is_highlighted: false,
             target_url: format!("notes://{}", doc.slug),
+            ..Default::default()
         }]
     }
 
@@ -891,14 +892,14 @@ mod core_tests {
         );
         assert_eq!(
             ws.get_tab(welcome_tid).map(|n| n.title.as_str()),
-            Some("Welcome to Scry Notes")
+            Some("Welcome to scry Notes")
         );
         assert_eq!(
             router
                 .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
                 .and_then(|p| p.get_note("welcome", false))
                 .map(|d| d.title.as_str()),
-            Some("Welcome to Scry Notes")
+            Some("Welcome to scry Notes")
         );
 
         // Open `https://notes.local/design` and append a paragraph
@@ -1182,7 +1183,7 @@ mod core_tests {
         let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let manifest =
             std::fs::read_to_string(manifest_dir.join("Cargo.toml")).expect("read Cargo.toml");
-        assert!(manifest.contains("for Scry"));
+        assert!(manifest.contains("for scry"));
         assert!(manifest.contains("default = [\"iced\"]"));
         assert!(manifest.contains("scry-iced = { workspace = true, optional = true }"));
         assert!(manifest.contains("iced = { workspace = true, optional = true }"));

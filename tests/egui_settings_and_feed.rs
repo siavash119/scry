@@ -21,7 +21,7 @@ fn png_1x1_bytes(rgba: [u8; 4]) -> Vec<u8> {
 fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plugin_unified_feed() {
     let sandbox = TestSandbox::new("egui_chan_settings_and_unified_feed");
     let profile =
-        ShellProfile::sandboxed("scry", "Scry", false, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry", "scry", false, &sandbox).with_toolkit_id("egui");
 
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
@@ -221,7 +221,7 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
                 time: 1_710_000_000 + i,
                 now: Some(format!("03/09/24(Sat)12:00:{:02}", i % 60)),
                 name: "Anonymous".to_string(),
-                sub: (i == 0).then(|| "Scry Egui Virtualized Feed".to_string()),
+                sub: (i == 0).then(|| "scry Egui Virtualized Feed".to_string()),
                 com: Some(format!("Post body #{i}{needle} inside /g/ thread.")),
                 ..Default::default()
             }
@@ -443,7 +443,7 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
 
     let sandbox = TestSandbox::new("egui_ui_scale_no_ppp_warning_or_corruption");
     let profile =
-        ShellProfile::sandboxed("scry-egui-scale", "Scry", false, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-egui-scale", "scry", false, &sandbox).with_toolkit_id("egui");
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     router.register_plugin(NotesPlugin::new());
@@ -659,7 +659,7 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
 fn test_egui_external_archives_and_network_settings_section_mutates_rate_limiter_live() {
     let sandbox = TestSandbox::new("egui_external_archives_network_settings");
     let profile =
-        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "scry-chan", true, &sandbox).with_toolkit_id("egui");
     let router = ViewRouter::new().with_plugin(ChanPlugin::new_plugin());
     let mut shell = BrowserShell::new(profile, router);
     let ctx = egui::Context::default();
@@ -767,7 +767,7 @@ fn test_egui_all_5_declarative_global_shell_sections_color_hex_row_and_keybind_c
 
     let sandbox = TestSandbox::new("egui_declarative_global_sections_all_5");
     let profile =
-        ShellProfile::sandboxed("scry", "Scry", false, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry", "scry", false, &sandbox).with_toolkit_id("egui");
 
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
@@ -958,7 +958,7 @@ fn test_egui_unified_shell_core_settings_status_settings_tab_route_history_and_c
 
     let sandbox = TestSandbox::new("egui_unified_shell_core_behaviors");
     let profile =
-        ShellProfile::sandboxed("scry", "Scry", false, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry", "scry", false, &sandbox).with_toolkit_id("egui");
     let mut router = ViewRouter::new();
     router.register_core_only(BannerTestCore);
     router.register_plugin(NotesPlugin::new());
@@ -1039,7 +1039,7 @@ fn test_egui_multi_site_registry_inspection_default_site_edit_reset_and_custom_s
 
     let sandbox = TestSandbox::new("egui_multi_site_registry_crud");
     let profile =
-        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "scry-chan", true, &sandbox).with_toolkit_id("egui");
     let router = ViewRouter::new().with_plugin(ChanPlugin::new_plugin());
     let mut shell = BrowserShell::new(profile, router);
     let ctx = egui::Context::default();
@@ -1100,7 +1100,7 @@ fn test_egui_multi_site_registry_inspection_default_site_edit_reset_and_custom_s
 fn test_egui_keybindings_single_reset_banner_standalone_shared_scope_and_search_headers() {
     let sandbox = TestSandbox::new("egui_keybindings_single_reset_and_scopes");
     let standalone_profile =
-        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "scry-chan", true, &sandbox).with_toolkit_id("egui");
     let router = ViewRouter::new().with_plugin(ChanPlugin::new_plugin());
     let mut shell = BrowserShell::new(standalone_profile, router);
     let ctx = egui::Context::default();

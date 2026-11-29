@@ -19,7 +19,7 @@ use iced::{Element, Length, Subscription, Task, Widget};
 
 use crate::default_views::{
     DefaultViewMessage, UnifiedFeedViewContext, build_container_mode_bar_from_model,
-    estimate_unified_feed_item_heights_with_search, unified_feed_card_id,
+    estimate_unified_feed_item_heights_with_config, unified_feed_card_id,
     unified_feed_scroller_id, view_blank_tab_from_model, view_container_overview_from_rows,
     view_container_unified_feed, view_dormant_plugin_tab_from_model,
     view_unclaimed_url_tab_from_model,
@@ -54,8 +54,8 @@ use crate::settings_controller::{
 };
 use crate::settings_view::PendingSettingsReset;
 use crate::sidebar::{
-    DropPosition, DropTarget, Sidebar, SidebarMessage, TabBlinkState, sidebar_url_input_id,
-    tab_rename_input_id,
+    DropPosition, DropTarget, Sidebar, SidebarMessage, TabBlinkState, sidebar_tab_row_id,
+    sidebar_tabs_scrollable_id, sidebar_url_input_id, tab_rename_input_id,
 };
 use crate::theme::{AppPalette, palette_to_iced_theme};
 use crate::virtual_stream::VirtualStreamController;
@@ -161,9 +161,10 @@ pub struct BrowserShell {
     pub(crate) drag_outside_sidebar: bool,
     pub(crate) is_resizing_sidebar: bool,
     pub(crate) tab_blink: Option<TabBlinkState>,
+    pub(crate) last_scrolled_sidebar_tabs: HashMap<RuntimeWindowId, TabId>,
     pub(crate) current_modifiers: iced::keyboard::Modifiers,
-    pub(crate) feed_ui: PluginTabStore<VirtualStreamController<()>>,
-    pub(crate) empty_unified_feed: VirtualStreamController<()>,
+    pub(crate) feed_ui: PluginTabStore<VirtualStreamController<u8>>,
+    pub(crate) empty_unified_feed: VirtualStreamController<u8>,
     pub(crate) last_clipboard_content: Option<iced::clipboard::Content>,
     pub(crate) captured_plugin_tasks: Option<Vec<scry_runtime::PluginTask<RouterMessage>>>,
 }
@@ -336,6 +337,7 @@ impl BrowserShell {
             drag_outside_sidebar: false,
             is_resizing_sidebar: false,
             tab_blink: None,
+            last_scrolled_sidebar_tabs: HashMap::new(),
             current_modifiers: iced::keyboard::Modifiers::empty(),
             feed_ui: PluginTabStore::new(),
             empty_unified_feed: VirtualStreamController::new(),
@@ -1254,7 +1256,7 @@ impl BrowserShell {
             }
         }
 
-        let core_live: Vec<(TabId, scry_core::VirtualStream<()>)> = self
+        let core_live: Vec<(TabId, scry_core::VirtualStream<u8>)> = self
             .core
             .unified_feeds()
             .iter_live()
@@ -1268,6 +1270,7 @@ impl BrowserShell {
             ctrl.stream.sub_focus = core_stream.sub_focus;
             ctrl.stream.expanded_media = core_stream.expanded_media;
             ctrl.stream.zoomed_media = core_stream.zoomed_media;
+            ctrl.stream.revealed_sensitive_media = core_stream.revealed_sensitive_media;
             ctrl.stream.expanded_bodies = core_stream.expanded_bodies;
             if core_stream.suppress_next_scroll_focus_clamp {
                 ctrl.stream.scroll_y = core_stream.scroll_y;
@@ -1318,6 +1321,7 @@ impl BrowserShell {
         // 1. Closed OS browser windows
         for wid in &fx.closed_windows {
             self.window_positions.remove(wid);
+            self.last_scrolled_sidebar_tabs.remove(wid);
             if let Some(iid) = self.window_ids.to_iced(*wid) {
                 self.window_scale_factors.remove(&iid);
                 if emit_os_window_close {
@@ -1362,6 +1366,30 @@ impl BrowserShell {
                 tab_id: blink_tid,
                 start_time: std::time::Instant::now(),
             });
+        }
+
+        // Scroll tree sidebar to keep newly selected or re-focused active tab visible
+        let smooth_kb_sidebar = self.core.settings().smooth_keyboard_scrolling;
+        for rid in self.core.workspace().window_ids().to_vec() {
+            if let Some(win) = self.core.workspace().window(rid) {
+                if let Some(active_tid) = win.active_tab_id() {
+                    let prev_tid = self.last_scrolled_sidebar_tabs.insert(rid, active_tid);
+                    let force_reveal = fx.matched_existing_tab == Some(active_tid);
+                    if win.geometry.sidebar_visible && (prev_tid != Some(active_tid) || force_reveal)
+                    {
+                        let iced_wid = self.to_iced_wid(rid);
+                        tasks.push(crate::scroll_ops::scroll_into_view_with_inset_animated(
+                            sidebar_tabs_scrollable_id(iced_wid),
+                            sidebar_tab_row_id(iced_wid, active_tid),
+                            crate::scroll_ops::ScrollAlignmentMode::CollapsedCard,
+                            0.0,
+                            smooth_kb_sidebar,
+                        ));
+                    }
+                } else {
+                    self.last_scrolled_sidebar_tabs.remove(&rid);
+                }
+            }
         }
 
         // 3. SettingsWindow open / close
@@ -2013,6 +2041,9 @@ impl BrowserShell {
             self.core.settings(),
             self.core.settings().profile().is_standalone,
         );
+        if self.core.settings().unified_feed_media_only {
+            items.retain(FeedItem::has_media);
+        }
         sort_feed_items_chronologically(&mut items, self.core.settings().unified_feed_newest_first);
         items
     }
@@ -2041,7 +2072,7 @@ impl BrowserShell {
             return Task::none();
         }
         let scroller = unified_feed_scroller_id(container_id);
-        let card_id_fn = move |idx: usize, _: Option<&()>| unified_feed_card_id(container_id, idx);
+        let card_id_fn = move |idx: usize, _: Option<&u8>| unified_feed_card_id(container_id, idx);
         let map_msg_fn = move |m| {
             ShellMessage::DefaultView(DefaultViewMessage::UnifiedFeedStream {
                 container_id,
@@ -2083,14 +2114,32 @@ impl BrowserShell {
             }
             ScrollOp::AlignItem {
                 item_key,
+                sub_path,
                 slot: ScrollSlot::Media,
                 mode,
-                ..
             } => {
                 let index = feed_items
                     .iter()
                     .position(|it| it.stable_u64_key() == item_key)
                     .unwrap_or_else(|| ctrl.stream.focused_idx.min(len - 1));
+                let is_grid = feed_items
+                    .get(index)
+                    .is_some_and(|it| it.media_layout == scry_core::FeedMediaLayout::PostBodyGrid);
+                let tile_idx = sub_path
+                    .as_deref()
+                    .and_then(|p| p.first().copied())
+                    .unwrap_or(0) as usize;
+                let media_widget_id = if is_grid {
+                    crate::media_grid::stream_media_tile_id(item_key, tile_idx)
+                } else if tile_idx == 0 {
+                    stream_media_id(item_key)
+                } else {
+                    iced::widget::Id::from(format!(
+                        "vs_media_{}_{}",
+                        scry_core::clamp_stream_item_key(item_key),
+                        tile_idx
+                    ))
+                };
                 let (is_expanded, is_selected) = match mode {
                     ScrollAlignMode::ExpandedMedia {
                         is_expanded,
@@ -2100,7 +2149,7 @@ impl BrowserShell {
                 };
                 scroll_expanded_media_into_view_animated(
                     scroller,
-                    stream_media_id(item_key),
+                    media_widget_id,
                     Some(unified_feed_card_id(container_id, index)),
                     is_expanded,
                     is_selected,
@@ -3020,6 +3069,44 @@ impl BrowserShell {
                 self.sync_active_unified_feed_bodies();
                 Task::none()
             }
+            DefaultViewMessage::ToggleFeedMediaOnly => {
+                self.core.settings_mut().toggle_feed_media_only();
+                self.sync_active_unified_feed_bodies();
+                Task::none()
+            }
+            DefaultViewMessage::RefreshUnifiedFeed(cid) => {
+                self.dispatch_core(ShellAction::UnifiedFeedStreamAction {
+                    container_id: cid,
+                    action_id: scry_core::STREAM_ACTION_REFRESH.to_string(),
+                })
+            }
+            DefaultViewMessage::RevealFeedSensitive {
+                container_id,
+                item_key,
+                tile_idx,
+            } => {
+                let is_priv = self.core.workspace().is_tab_private(container_id);
+                self.core
+                    .unified_feed_stream_mut(container_id, is_priv)
+                    .reveal_sensitive_media(item_key, Some(tile_idx));
+                self.feed_ui
+                    .entry_or_default(container_id, is_priv)
+                    .stream
+                    .reveal_sensitive_media(item_key, Some(tile_idx));
+                Task::none()
+            }
+            DefaultViewMessage::PlayFeedMediaExternal { target, is_file } => {
+                let is_sandboxed = self.core.settings().profile().is_sandboxed;
+                if !target.trim().is_empty() {
+                    if is_file {
+                        let _ = scry_runtime::ExternalMediaPlayer::new().play(&target, is_sandboxed);
+                    } else {
+                        let _ =
+                            scry_runtime::ExternalMediaPlayer::new().play_url(&target, is_sandboxed);
+                    }
+                }
+                Task::none()
+            }
             DefaultViewMessage::OpenFeedItem {
                 source_tab_id,
                 target_url,
@@ -3087,15 +3174,23 @@ impl BrowserShell {
                     || tree.nodes.get(&container_id).is_some_and(|n| n.is_private);
                 let feed_items = self.collect_sorted_unified_feed_items(tree, container_id);
                 let newest_first = self.core.settings().unified_feed_newest_first;
+                let media_only = self.core.settings().unified_feed_media_only;
+                let (card_width_mode, max_card_width) = self
+                    .core
+                    .effective_unified_feed_card_width_for_tree(tree, container_id);
                 let search_state = self.core.search_state(container_id).cloned();
                 let est_heights = {
                     let ctrl = self.feed_ui.entry_or_default(container_id, is_priv);
                     ctrl.stream.clamp_focus_index(feed_items.len());
-                    estimate_unified_feed_item_heights_with_search(
+                    estimate_unified_feed_item_heights_with_config(
                         &feed_items,
                         ctrl,
                         newest_first,
+                        media_only,
+                        card_width_mode,
+                        max_card_width,
                         search_state.as_ref(),
+                        Some(&self.media_cache),
                     )
                 };
                 let wheel = self.core.settings().smooth_wheel_scrolling;
@@ -3104,14 +3199,32 @@ impl BrowserShell {
                     let ctrl = self.feed_ui.entry_or_default(container_id, is_priv);
                     ctrl.set_smooth_scrolling(wheel, kb);
                     let card_id_fn =
-                        |idx: usize, _: Option<&()>| unified_feed_card_id(container_id, idx);
+                        |idx: usize, _: Option<&u8>| unified_feed_card_id(container_id, idx);
+                    let media_id_fn = |idx: usize, ik: u64, sub: Option<&u8>| {
+                        let is_grid = feed_items.get(idx).is_some_and(|it| {
+                            it.media_layout == scry_core::FeedMediaLayout::PostBodyGrid
+                        });
+                        let ti = sub.copied().unwrap_or(0) as usize;
+                        if is_grid {
+                            crate::media_grid::stream_media_tile_id(ik, ti)
+                        } else if ti == 0 {
+                            stream_media_id(ik)
+                        } else {
+                            iced::widget::Id::from(format!(
+                                "vs_media_{}_{}",
+                                scry_core::clamp_stream_item_key(ik),
+                                ti
+                            ))
+                        }
+                    };
                     let (out, t) = ctrl.update_with_bodies(
                         message,
                         crate::virtual_stream::VirtualStreamUpdateParams::new(
                             unified_feed_scroller_id(container_id),
                             &est_heights,
                             &card_id_fn,
-                        ),
+                        )
+                        .with_media_id(&media_id_fn),
                         |idx| {
                             feed_items.get(idx).map(|it| {
                                 (it.stable_u64_key(), Cow::Borrowed(it.body_summary.as_str()))
@@ -4401,6 +4514,12 @@ impl BrowserShell {
                         mode_bar: Some(mode_bar),
                         media_cache: &self.media_cache,
                         image_scaling_mode: view_ctx.image_scaling_mode,
+                        scale_factor: view_ctx.scale_factor,
+                        smooth_wheel_scrolling: view_ctx.smooth_wheel_scrolling,
+                        card_width_mode: surface.card_width_mode,
+                        max_card_width: surface.max_card_width,
+                        media_only: surface.media_only,
+                        child_tab_count: surface.child_tab_count,
                         modifiers: view_ctx.modifiers,
                         palette: p,
                     },

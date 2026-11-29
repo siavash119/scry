@@ -17,7 +17,7 @@ fn test_scry_binary_preserves_multi_plugin_profile_across_any_feature_combinatio
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("Scry"));
+    assert!(stdout.contains("scry"));
     assert!(stdout.contains("scry [OPTIONS] [URL...]"));
     assert!(
         !stdout.contains("scry <SUBCOMMAND>"),
