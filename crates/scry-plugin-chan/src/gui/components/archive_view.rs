@@ -570,7 +570,7 @@ impl ArchiveView {
 
         let toolbar_container = toolbar.view();
 
-        // 2. Thread List / Cards (virtualized + cached via Bough's VirtualStream & KeyedVirtualColumn)
+        // 2. Thread List / Cards (virtualized + cached via Scry's VirtualStream & KeyedVirtualColumn)
         let vstream = ctx.tab_state.stream();
         let geometry_key = archive_geometry_key(ctx, clean_site_filter, board_filter);
         if let Ok(mut guard) = ctx.view_cache.measured_layout_cache.write() {

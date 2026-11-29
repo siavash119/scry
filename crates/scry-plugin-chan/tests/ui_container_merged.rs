@@ -3,9 +3,9 @@
 mod common;
 use common::create_test_app;
 
-use rschan::gui::app::Message;
-use rschan::gui::components::thread_view::ThreadViewMode;
-use rschan::model::tab::{ChanTabKindExt, TabKind};
+use scry_plugin_chan::gui::app::Message;
+use scry_plugin_chan::gui::components::thread_view::ThreadViewMode;
+use scry_plugin_chan::model::tab::{ChanTabKindExt, TabKind};
 
 #[test]
 fn test_container_tab_jk_navigation_and_images() {
@@ -29,9 +29,9 @@ fn test_container_tab_jk_navigation_and_images() {
         let state = app.tab_mut(c1);
         state.set_merged_container_thread_ids(vec![t1]);
         state.set_merged_posts(vec![
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 100,
                     resto: 0,
                     com: Some("Post 100 with image".to_string()),
@@ -46,9 +46,9 @@ fn test_container_tab_jk_navigation_and_images() {
                 board_code: "g".to_string(),
                 thread_no: 100,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 101,
                     resto: 100,
                     com: Some("Post 101 text only".to_string()),
@@ -57,9 +57,9 @@ fn test_container_tab_jk_navigation_and_images() {
                 board_code: "g".to_string(),
                 thread_no: 100,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 200,
                     resto: 0,
                     com: Some("Post 200 from another thread with webm".to_string()),
@@ -82,65 +82,65 @@ fn test_container_tab_jk_navigation_and_images() {
     let _ = app.view();
 
     // 3. Test 'j' navigation (NavigateNext) moves from index 0 -> 1
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNext);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNext);
     assert_eq!(app.tab(c1).focused_idx(), 1);
 
     // 4. Test 'j' navigation moves from index 1 -> 2
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNext);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNext);
     assert_eq!(app.tab(c1).focused_idx(), 2);
 
     // 5. Test 'k' navigation (NavigatePrev) moves from index 2 -> 1
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrev);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigatePrev);
     assert_eq!(app.tab(c1).focused_idx(), 1);
 
     // 6. Test 'G' navigation (NavigateBottom) moves to last post (index 2)
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateBottom);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateBottom);
     assert_eq!(app.tab(c1).focused_idx(), 2);
 
     // 7. Test 'g' navigation (NavigateTop) moves to first post (index 0)
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateTop);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateTop);
     assert_eq!(app.tab(c1).focused_idx(), 0);
 
     // 8. Test clicking a post card in container selects it
     let _ = app.send(Message::PostStream(
-        rschan::gui::components::PostStreamMessage::PostFocused(2),
+        scry_plugin_chan::gui::components::PostStreamMessage::PostFocused(2),
     ));
     assert_eq!(app.tab(c1).focused_idx(), 2);
 
     // 9. Test toggling media expansion in container via click
     let _ = app.send(Message::PostStream(
-        rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![100]),
+        scry_plugin_chan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![100]),
     ));
     assert!(app.tab(c1).is_media_path_expanded(&[100]));
     let _ = app.send(Message::PostStream(
-        rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![100]),
+        scry_plugin_chan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![100]),
     ));
     assert!(!app.tab(c1).is_media_path_expanded(&[100]));
 
     // 10. Test 'e' keybind (ToggleInlineExpand) expands selected post media in container tab
     app.tab_mut(c1).focus_item(0); // Post 100
-    let _ = app.cmd(rschan::model::command::AppCommand::ToggleInlineExpand);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleInlineExpand);
     assert!(
         app.tab(c1).is_media_path_expanded(&[100]),
         "'e' key must expand selected post media in container tab"
     );
     // Pressing 'e' again collapses it
-    let _ = app.cmd(rschan::model::command::AppCommand::ToggleInlineExpand);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleInlineExpand);
     assert!(
         !app.tab(c1).is_media_path_expanded(&[100]),
         "'e' key must collapse expanded post media in container tab"
     );
 
     // 11. Test 'E' keybind (ToggleAllInlineExpand) expands all images in container tab
-    let _ = app.cmd(rschan::model::command::AppCommand::ToggleAllInlineExpand);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleAllInlineExpand);
     assert!(app.tab(c1).is_media_path_expanded(&[100]));
-    let _ = app.cmd(rschan::model::command::AppCommand::ToggleAllInlineExpand);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleAllInlineExpand);
     assert!(app.tab(c1).is_media_expansion_empty());
 
     // 12. Test GIF playback on container tab
-    let gif_post = rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-        post: rschan::model::api::post::Post {
+    let gif_post = scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+        post: scry_plugin_chan::model::api::post::Post {
             no: 300,
             resto: 0,
             com: Some("Post 300 with animated gif".to_string()),
@@ -193,9 +193,9 @@ fn test_merged_container_invalidates_when_children_change() {
     let _ = app.send_merged_loaded(
         container_id,
         Ok(vec![
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 100,
                     resto: 0,
                     sub: Some("T1 OP".to_string()),
@@ -223,7 +223,7 @@ fn test_merged_container_invalidates_when_children_change() {
     );
 
     // 4. Verify that collect_child_threads now returns both t1 and t2
-    let child_threads = rschan::ChanPlugin::collect_child_threads(app.chan_topology(), container_id);
+    let child_threads = scry_plugin_chan::ChanPlugin::collect_child_threads(app.chan_topology(), container_id);
     let child_ids: Vec<_> = child_threads.iter().map(|t| t.tab_id).collect();
     assert_eq!(child_ids, vec![t1, t2]);
 
@@ -259,9 +259,9 @@ fn test_container_reply_nesting_and_actions() {
         let state = app.tab_mut(c1);
         state.set_merged_container_thread_ids(vec![t1]);
         state.set_merged_posts(vec![
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 500,
                     resto: 0,
                     com: Some("Original OP in merged container".to_string()),
@@ -270,9 +270,9 @@ fn test_container_reply_nesting_and_actions() {
                 board_code: "g".to_string(),
                 thread_no: 500,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 501,
                     resto: 500,
                     com: Some("Reply to OP >>500".to_string()),
@@ -281,9 +281,9 @@ fn test_container_reply_nesting_and_actions() {
                 board_code: "g".to_string(),
                 thread_no: 500,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 600,
                     resto: 0,
                     com: Some("Second thread OP >>501 in container".to_string()),
@@ -298,9 +298,9 @@ fn test_container_reply_nesting_and_actions() {
 
     // 2. Click quote backlink on post 500 to nest reply 501
     let _ = app.send(Message::PostStream(
-        rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+        scry_plugin_chan::gui::components::PostStreamMessage::QuoteLeftClicked {
             path: vec![500],
-            target: rschan::model::api::post::QuoteTarget::Local(501),
+            target: scry_plugin_chan::model::api::post::QuoteTarget::Local(501),
         },
     ));
 
@@ -315,9 +315,9 @@ fn test_container_reply_nesting_and_actions() {
 
     // 4. Click again to unnest
     let _ = app.send(Message::PostStream(
-        rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+        scry_plugin_chan::gui::components::PostStreamMessage::QuoteLeftClicked {
             path: vec![500],
-            target: rschan::model::api::post::QuoteTarget::Local(501),
+            target: scry_plugin_chan::model::api::post::QuoteTarget::Local(501),
         },
     ));
     assert!(
@@ -327,21 +327,21 @@ fn test_container_reply_nesting_and_actions() {
 
     // 5. Test 'c' keybind (TogglePostNesting) on post 500 in container view
     app.tab_mut(c1).focus_item(0); // Post 500
-    let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
     assert!(
         app.tab(c1).nested_quotes().contains(&(vec![500], 501)),
         "'c' keybind must toggle nesting of replies for selected post in container"
     );
 
     // 6. Test 'c' keybind again collapses nested replies
-    let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
     assert!(
         !app.tab(c1).nested_quotes().contains(&(vec![500], 501)),
         "'c' keybind must collapse nested replies when toggled again"
     );
 
     // 7. Test CommentAction::Click on quote link >>500 inside post 501
-    let _ = app.send(rschan::ChanViewMessage::PostStreamCommentAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::PostStreamCommentAction {
         path: vec![501],
         post_no: 501,
         action: iced::widget::text_editor::Action::Click(
@@ -374,19 +374,19 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
     // Populate t1 state (3 posts, 2 unread)
     {
         let state_t1 = app.tab_mut(t1);
-        state_t1.set_thread_data(Some(rschan::model::api::Thread {
+        state_t1.set_thread_data(Some(scry_plugin_chan::model::api::Thread {
             posts: vec![
-                rschan::model::api::post::Post {
+                scry_plugin_chan::model::api::post::Post {
                     no: 100,
                     resto: 0,
                     ..Default::default()
                 },
-                rschan::model::api::post::Post {
+                scry_plugin_chan::model::api::post::Post {
                     no: 101,
                     resto: 100,
                     ..Default::default()
                 },
-                rschan::model::api::post::Post {
+                scry_plugin_chan::model::api::post::Post {
                     no: 102,
                     resto: 100,
                     ..Default::default()
@@ -401,19 +401,19 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
     // Populate t2 state (3 posts, 2 unread)
     {
         let state_t2 = app.tab_mut(t2);
-        state_t2.set_thread_data(Some(rschan::model::api::Thread {
+        state_t2.set_thread_data(Some(scry_plugin_chan::model::api::Thread {
             posts: vec![
-                rschan::model::api::post::Post {
+                scry_plugin_chan::model::api::post::Post {
                     no: 200,
                     resto: 0,
                     ..Default::default()
                 },
-                rschan::model::api::post::Post {
+                scry_plugin_chan::model::api::post::Post {
                     no: 201,
                     resto: 200,
                     ..Default::default()
                 },
-                rschan::model::api::post::Post {
+                scry_plugin_chan::model::api::post::Post {
                     no: 202,
                     resto: 200,
                     ..Default::default()
@@ -434,9 +434,9 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
         let state_c1 = app.tab_mut(c1);
         state_c1.set_merged_container_thread_ids(vec![t1, t2]);
         state_c1.set_merged_posts(vec![
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 100,
                     resto: 0,
                     ..Default::default()
@@ -444,9 +444,9 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
                 board_code: "g".to_string(),
                 thread_no: 100,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 200,
                     resto: 0,
                     ..Default::default()
@@ -454,9 +454,9 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
                 board_code: "v".to_string(),
                 thread_no: 200,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 101,
                     resto: 100,
                     ..Default::default()
@@ -464,9 +464,9 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
                 board_code: "g".to_string(),
                 thread_no: 100,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 201,
                     resto: 200,
                     ..Default::default()
@@ -474,9 +474,9 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
                 board_code: "v".to_string(),
                 thread_no: 200,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 102,
                     resto: 100,
                     ..Default::default()
@@ -484,9 +484,9 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
                 board_code: "g".to_string(),
                 thread_no: 100,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 202,
                     resto: 200,
                     ..Default::default()
@@ -499,7 +499,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
 
     // 4. Focus on index 2 (post 101 of thread 100)
     let _ = app.send(Message::PostStream(
-        rschan::gui::components::PostStreamMessage::PostFocused(2),
+        scry_plugin_chan::gui::components::PostStreamMessage::PostFocused(2),
     ));
 
     // Thread 100 was read up to post 101 (index 1 of 3 -> 1 unread remaining)
@@ -546,21 +546,21 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
     );
 
     // Save thread 100 to local archive cache with 3 posts: 100 (OP), 101, 102
-    let thread_posts = rschan::model::api::Thread {
+    let thread_posts = scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 100,
                 resto: 0,
                 sub: Some("OP".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 101,
                 resto: 100,
                 com: Some("Target Reply".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 102,
                 resto: 100,
                 ..Default::default()
@@ -569,7 +569,7 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
         ..Default::default()
     };
     let json = serde_json::to_string(&thread_posts).unwrap();
-    rschan::model::archive_store::ArchiveStore::new(&temp_dir).save_thread_json("g", 100, &json);
+    scry_plugin_chan::model::archive_store::ArchiveStore::new(&temp_dir).save_thread_json("g", 100, &json);
 
     // Ensure t1 has NOT been visited in tab_states (thread_data is None!)
     assert!(
@@ -584,9 +584,9 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
         let state_c1 = app.tab_mut(c1);
         state_c1.set_merged_container_thread_ids(vec![t1]);
         state_c1.set_merged_posts(vec![
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 100,
                     resto: 0,
                     ..Default::default()
@@ -594,9 +594,9 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
                 board_code: "g".to_string(),
                 thread_no: 100,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 101,
                     resto: 100,
                     ..Default::default()
@@ -604,9 +604,9 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
                 board_code: "g".to_string(),
                 thread_no: 100,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 102,
                     resto: 100,
                     ..Default::default()
@@ -621,7 +621,7 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
     }
 
     // 4. Press 'Shift+o' (OpenImageExternal) from container view to visit original post/thread
-    let _ = app.cmd(rschan::model::command::AppCommand::OpenImageExternal);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenImageExternal);
 
     // 5. Active tab must now be t1
     assert_eq!(app.active_tab_id(), Some(t1));
@@ -637,7 +637,7 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
 
 #[test]
 fn test_container_multi_level_nested_threads_unread_badge() {
-    let mut tree = rschan::model::tab::TabTree::new();
+    let mut tree = scry_plugin_chan::model::tab::TabTree::new();
 
     // 1. Create a container tab
     let c1 = tree.add_container(None, "Container".to_string());
@@ -731,9 +731,9 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
         let state_c1 = app.tab_mut(c1);
         state_c1.set_merged_container_thread_ids(vec![t1, t2]);
         state_c1.set_merged_posts(vec![
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 100,
                     resto: 0,
                     ..Default::default()
@@ -741,9 +741,9 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
                 board_code: "g".to_string(),
                 thread_no: 100,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 101,
                     resto: 100,
                     ..Default::default()
@@ -751,9 +751,9 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
                 board_code: "g".to_string(),
                 thread_no: 100,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 200,
                     resto: 0,
                     ..Default::default()
@@ -761,9 +761,9 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
                 board_code: "v".to_string(),
                 thread_no: 200,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 201,
                     resto: 200,
                     ..Default::default()
@@ -771,9 +771,9 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
                 board_code: "v".to_string(),
                 thread_no: 200,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 202,
                     resto: 200,
                     ..Default::default()
@@ -781,9 +781,9 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
                 board_code: "v".to_string(),
                 thread_no: 200,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 203,
                     resto: 200,
                     ..Default::default()
@@ -796,7 +796,7 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
 
     // 4. Focus post index 3 (post 201 of thread 200). We are way past all posts of t1 (posts 100, 101 are not in view)
     let _ = app.send(Message::PostStream(
-        rschan::gui::components::PostStreamMessage::PostFocused(3),
+        scry_plugin_chan::gui::components::PostStreamMessage::PostFocused(3),
     ));
 
     // t1 has no posts remaining after index 3 in the container -> unread_count MUST be 0 even if unvisited!
@@ -813,7 +813,7 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
     assert_eq!(app.tree().total_primary_count(c1), 2);
 
     // 5. Press 'G' to go to the bottom of the container
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateBottom);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateBottom);
     app.recompute_container_unread_counts(c1);
 
     // All unreads must be 0
@@ -844,9 +844,9 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
         let state = app.tab_mut(c1);
         state.set_merged_container_thread_ids(vec![t1, t2]);
         state.set_merged_posts(vec![
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 100,
                     resto: 0,
                     com: Some("Post 100 with image".to_string()),
@@ -859,9 +859,9 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
                 board_code: "g".to_string(),
                 thread_no: 100,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 101,
                     resto: 100,
                     com: Some("Post 101 text only".to_string()),
@@ -870,9 +870,9 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
                 board_code: "g".to_string(),
                 thread_no: 100,
             },
-            rschan::gui::components::container_merged_view::MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
-                post: rschan::model::api::post::Post {
+            scry_plugin_chan::gui::components::container_merged_view::MergedPostItem {
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
+                post: scry_plugin_chan::model::api::post::Post {
                     no: 200,
                     resto: 0,
                     com: Some("Post 200 with video".to_string()),
@@ -894,20 +894,20 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
 
     // 2. Keybind 'o' (OpenSelected) expands inline
     assert!(app.tab(c1).is_media_expansion_empty());
-    let _ = app.cmd(rschan::model::command::AppCommand::OpenSelected);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
     assert!(
         app.tab(c1).is_media_path_expanded(&[100]),
         "'o' key must expand selected post media inline in container"
     );
     // Pressing 'o' again collapses it
-    let _ = app.cmd(rschan::model::command::AppCommand::OpenSelected);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
     assert!(
         !app.tab(c1).is_media_path_expanded(&[100]),
         "'o' key must collapse expanded media inline in container"
     );
 
     // 3. Keybind 'Shift+o' (OpenImageExternal) visits original post/thread
-    let _ = app.cmd(rschan::model::command::AppCommand::OpenImageExternal);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenImageExternal);
     assert_eq!(
         app.active_tab_id(),
         Some(t1),
@@ -923,34 +923,34 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
     let _ = app.select_tab(c1);
 
     // 4. Toggle Images Only ('i')
-    let _ = app.cmd(rschan::model::command::AppCommand::ToggleImagesOnly);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleImagesOnly);
     assert_eq!(app.tab(c1).view_mode(), ThreadViewMode::ImagesOnly);
 
     // NavigateNext ('j') skips post 101 (text only) and steps directly to post 200 (index 2)
-    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNext);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNext);
     assert_eq!(app.tab(c1).focused_idx(), 2);
 
     // 5. Toggle Gallery Mode ('v')
-    let _ = app.cmd(rschan::model::command::AppCommand::ToggleGallery);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleGallery);
     assert_eq!(app.tab(c1).view_mode(), ThreadViewMode::Gallery);
 
     // Gallery renders cleanly
     drop(app.view());
 
     // In Gallery mode, 'o' (OpenSelected) opens media in external application
-    let _task = app.cmd(rschan::model::command::AppCommand::OpenSelected);
+    let _task = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
 
     // In Gallery mode, 'Shift+o' visits original thread tab
-    let _ = app.cmd(rschan::model::command::AppCommand::OpenImageExternal);
+    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenImageExternal);
     let active_now = app.tree().get_active_tab().unwrap();
     assert_eq!(active_now.title, "/v/ - #200");
 }
 
 #[test]
 fn test_container_shift_o_jumps_in_same_merged_view() {
-    use rschan::gui::components::container_merged_view::MergedPostItem;
-    use rschan::model::api::post::Post;
-    use rschan::model::command::AppCommand;
+    use scry_plugin_chan::gui::components::container_merged_view::MergedPostItem;
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::command::AppCommand;
 
     let mut app = create_test_app();
     let c_id = app.add_container(None, "Merged Container");
@@ -1000,19 +1000,19 @@ fn test_container_shift_o_jumps_in_same_merged_view() {
         state.set_merged_container_thread_ids(vec![t200, t300]);
         state.set_merged_posts(vec![
             MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
                 board_code: "g".to_string(),
                 thread_no: 200,
                 post: p200,
             },
             MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
                 board_code: "g".to_string(),
                 thread_no: 200,
                 post: p205,
             },
             MergedPostItem {
-                site_id: rschan::model::api::SiteId::four_chan(),
+                site_id: scry_plugin_chan::model::api::SiteId::four_chan(),
                 board_code: "g".to_string(),
                 thread_no: 300,
                 post: p300,

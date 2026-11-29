@@ -3,10 +3,10 @@
 mod common;
 use common::create_test_app;
 
-use rschan::scry_iced::{SearchBarMessage, ShellMessage, SidebarMessage};
-use rschan::gui::app::Message;
-use rschan::model::command::AppCommand;
-use rschan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
+use scry_iced::{SearchBarMessage, ShellMessage, SidebarMessage};
+use scry_plugin_chan::gui::app::Message;
+use scry_plugin_chan::model::command::AppCommand;
+use scry_plugin_chan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
 
 #[test]
 fn test_o_keybind_from_board_view_opens_thread_not_expand_image() {
@@ -21,9 +21,9 @@ fn test_o_keybind_from_board_view_opens_thread_not_expand_image() {
     let _ = app.select_tab(board_tab_id);
 
     // 2. Set up board index with threads
-    let board_index = rschan::model::api::index::IndexPage {
-        threads: vec![rschan::model::api::index::PageThread {
-            posts: vec![rschan::model::api::post::Post {
+    let board_index = scry_plugin_chan::model::api::index::IndexPage {
+        threads: vec![scry_plugin_chan::model::api::index::PageThread {
+            posts: vec![scry_plugin_chan::model::api::post::Post {
                 no: 123456,
                 resto: 0,
                 sub: Some("General Programming".to_string()),
@@ -72,9 +72,9 @@ fn test_e_keybind_from_board_view_expands_image_and_toggles() {
     let _ = app.select_tab(board_tab_id);
 
     // 2. Set up board index with threads
-    let board_index = rschan::model::api::index::IndexPage {
-        threads: vec![rschan::model::api::index::PageThread {
-            posts: vec![rschan::model::api::post::Post {
+    let board_index = scry_plugin_chan::model::api::index::IndexPage {
+        threads: vec![scry_plugin_chan::model::api::index::PageThread {
+            posts: vec![scry_plugin_chan::model::api::post::Post {
                 no: 123456,
                 resto: 0,
                 sub: Some("General Programming".to_string()),
@@ -105,7 +105,7 @@ fn test_e_keybind_from_board_view_expands_image_and_toggles() {
     let _ = app.cmd(AppCommand::ToggleMediaZoom);
     assert_eq!(
         app.tab(board_tab_id).media_expansion_mode_at_path(&[123456]),
-        rschan::scry_core::MediaExpansionMode::Fit,
+        scry_core::MediaExpansionMode::Fit,
         "ToggleMediaZoom ('z') must not promote BoardView media to FullResolution"
     );
 
@@ -118,7 +118,7 @@ fn test_e_keybind_from_board_view_expands_image_and_toggles() {
 
     // 8. Test clicking thumbnail via BoardMessage::ToggleExpandMedia
     let _ = app.send(Message::Board(
-        rschan::gui::components::board_view::BoardMessage::ToggleExpandMedia(123456),
+        scry_plugin_chan::gui::components::board_view::BoardMessage::ToggleExpandMedia(123456),
     ));
     assert!(app.tab(board_tab_id).is_media_path_expanded(&[123456]));
 
@@ -126,7 +126,7 @@ fn test_e_keybind_from_board_view_expands_image_and_toggles() {
     let _ = app.send(Message::CheckMediaExpandedBounds(vec![123456]));
 
     // 10. Verify MediaExpandedBoundsResolved calculates scroll delta for BOARD_SCROLLABLE_ID
-    let placement = rschan::scry_iced::scroll_ops::WidgetPlacement {
+    let placement = scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 0.0,
             y: 500.0,
@@ -154,9 +154,9 @@ fn test_e_keybind_from_board_view_opens_video() {
     );
     let _ = app.select_tab(board_tab_id);
 
-    let board_index = rschan::model::api::index::IndexPage {
-        threads: vec![rschan::model::api::index::PageThread {
-            posts: vec![rschan::model::api::post::Post {
+    let board_index = scry_plugin_chan::model::api::index::IndexPage {
+        threads: vec![scry_plugin_chan::model::api::index::PageThread {
+            posts: vec![scry_plugin_chan::model::api::post::Post {
                 no: 888888,
                 resto: 0,
                 sub: Some("WebM Thread".to_string()),
@@ -180,8 +180,8 @@ fn test_e_keybind_from_board_view_opens_video() {
 
 #[test]
 fn test_board_view_nested_reply_media_expansion() {
-    use rschan::model::api::index::{IndexPage, PageThread};
-    use rschan::model::api::post::Post;
+    use scry_plugin_chan::model::api::index::{IndexPage, PageThread};
+    use scry_plugin_chan::model::api::post::Post;
 
     let mut app = create_test_app();
 
@@ -221,7 +221,7 @@ fn test_board_view_nested_reply_media_expansion() {
 
     // 2. Click reply thumbnail to expand
     let _ = app.send(Message::Board(
-        rschan::gui::components::board_view::BoardMessage::ToggleExpandMedia(2001),
+        scry_plugin_chan::gui::components::board_view::BoardMessage::ToggleExpandMedia(2001),
     ));
     assert!(app.tab(board_tab_id).is_media_path_expanded(&[2001]));
 
@@ -230,7 +230,7 @@ fn test_board_view_nested_reply_media_expansion() {
 
     // 4. Click reply media again to collapse
     let _ = app.send(Message::Board(
-        rschan::gui::components::board_view::BoardMessage::ToggleExpandMedia(2001),
+        scry_plugin_chan::gui::components::board_view::BoardMessage::ToggleExpandMedia(2001),
     ));
     assert!(!app.tab(board_tab_id).is_media_path_expanded(&[2001]));
 }
@@ -246,9 +246,9 @@ fn test_board_view_renders_nested_replies() {
     );
     let _ = app.select_tab(board_tab_id);
 
-    let page_thread = rschan::model::api::index::PageThread {
+    let page_thread = scry_plugin_chan::model::api::index::PageThread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 1000,
                 resto: 0,
                 name: "Anonymous".to_string(),
@@ -262,14 +262,14 @@ fn test_board_view_renders_nested_replies() {
                 omitted_images: Some(2),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 1001,
                 resto: 1000,
                 name: "Replier 1".to_string(),
                 com: Some(">greentext quote\nNested reply 1 text".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 1002,
                 resto: 1000,
                 name: "Replier 2".to_string(),
@@ -282,7 +282,7 @@ fn test_board_view_renders_nested_replies() {
         ..Default::default()
     };
 
-    let index_page = rschan::model::api::index::IndexPage {
+    let index_page = scry_plugin_chan::model::api::index::IndexPage {
         threads: vec![page_thread.clone()],
     };
 
@@ -292,19 +292,19 @@ fn test_board_view_renders_nested_replies() {
     let _ = app.view();
 
     // 2. Searching for text that only exists in a nested reply matches
-    assert!(rschan::gui::app::is_thread_visible(
+    assert!(scry_plugin_chan::gui::app::is_thread_visible(
         &page_thread,
         "v",
         "nested reply 1",
         &[]
     ));
-    assert!(rschan::gui::app::is_thread_visible(
+    assert!(scry_plugin_chan::gui::app::is_thread_visible(
         &page_thread,
         "v",
         "Replier 2",
         &[]
     ));
-    assert!(!rschan::gui::app::is_thread_visible(
+    assert!(!scry_plugin_chan::gui::app::is_thread_visible(
         &page_thread,
         "v",
         "nonexistent text",
@@ -314,7 +314,7 @@ fn test_board_view_renders_nested_replies() {
 
 #[test]
 fn test_board_index_next_and_prev_page_navigation() {
-    use rschan::gui::components::board_view::BoardMessage;
+    use scry_plugin_chan::gui::components::board_view::BoardMessage;
 
     let mut app = create_test_app();
 
@@ -395,8 +395,8 @@ fn test_board_index_next_and_prev_page_navigation() {
 
 #[test]
 fn test_board_index_op_image_and_name_under_header() {
-    use rschan::model::api::index::{IndexPage, PageThread};
-    use rschan::model::api::post::Post;
+    use scry_plugin_chan::model::api::index::{IndexPage, PageThread};
+    use scry_plugin_chan::model::api::post::Post;
 
     let mut app = create_test_app();
 
@@ -457,9 +457,9 @@ fn test_board_index_op_image_and_name_under_header() {
 
 #[test]
 fn test_refreshing_board_view_tab_scrolls_back_to_top() {
-    use rschan::gui::components::board_view::BoardMessage;
-    use rschan::model::api::index::{IndexPage, PageThread};
-    use rschan::model::api::post::Post;
+    use scry_plugin_chan::gui::components::board_view::BoardMessage;
+    use scry_plugin_chan::model::api::index::{IndexPage, PageThread};
+    use scry_plugin_chan::model::api::post::Post;
 
     let mut app = create_test_app();
 
@@ -528,8 +528,8 @@ fn test_refreshing_board_view_tab_scrolls_back_to_top() {
 
 #[test]
 fn test_board_view_selectable_post_text() {
-    use rschan::model::api::index::{IndexPage, PageThread};
-    use rschan::model::api::post::Post;
+    use scry_plugin_chan::model::api::index::{IndexPage, PageThread};
+    use scry_plugin_chan::model::api::post::Post;
 
     let mut app = create_test_app();
 
@@ -584,7 +584,7 @@ fn test_board_view_selectable_post_text() {
     let _ = app.view();
 
     // 3. CommentAction updates text_editor selection/cursor and updates focused_idx
-    let _ = app.send(rschan::ChanViewMessage::BoardCommentAction {
+    let _ = app.send(scry_plugin_chan::ChanViewMessage::BoardCommentAction {
         path: vec![1000],
         post_no: 1000,
         action: iced::widget::text_editor::Action::SelectAll,
@@ -595,7 +595,7 @@ fn test_board_view_selectable_post_text() {
 fn test_catalog_view_rendering_and_sorting() {
     let mut app = create_test_app();
     let raw = std::fs::read_to_string("tests/fixtures/catalog.json").unwrap();
-    let catalog = rschan::model::api::parse_catalog(&raw).unwrap();
+    let catalog = scry_plugin_chan::model::api::parse_catalog(&raw).unwrap();
 
     let tab_id = app.add_tab(
         None,
@@ -621,24 +621,24 @@ fn test_catalog_view_rendering_and_sorting() {
 
     // 3. Test sorting changed
     let _ = app.send(Message::CatalogSortChanged(
-        rschan::gui::app::state::CatalogSort::Replies,
+        scry_plugin_chan::gui::app::state::CatalogSort::Replies,
     ));
     assert_eq!(
         app.tab(tab_id).catalog_sort(),
-        rschan::gui::app::state::CatalogSort::Replies
+        scry_plugin_chan::gui::app::state::CatalogSort::Replies
     );
 
     let _ = app.send(Message::CatalogSortChanged(
-        rschan::gui::app::state::CatalogSort::Images,
+        scry_plugin_chan::gui::app::state::CatalogSort::Images,
     ));
     assert_eq!(
         app.tab(tab_id).catalog_sort(),
-        rschan::gui::app::state::CatalogSort::Images
+        scry_plugin_chan::gui::app::state::CatalogSort::Images
     );
 
     // 4. Test filter changed
     let _ = app.send(Message::Catalog(
-        rschan::gui::components::catalog_view::CatalogMessage::FilterChanged("Desktop".to_string()),
+        scry_plugin_chan::gui::components::catalog_view::CatalogMessage::FilterChanged("Desktop".to_string()),
     ));
     assert_eq!(app.tab(tab_id).search_filter(), "Desktop");
 }
@@ -647,7 +647,7 @@ fn test_catalog_view_rendering_and_sorting() {
 fn test_catalog_keyboard_navigation_and_open_selected() {
     let mut app = create_test_app();
     let raw = std::fs::read_to_string("tests/fixtures/catalog.json").unwrap();
-    let catalog = rschan::model::api::parse_catalog(&raw).unwrap();
+    let catalog = scry_plugin_chan::model::api::parse_catalog(&raw).unwrap();
 
     let tab_id = app.add_tab(
         None,
@@ -734,7 +734,7 @@ fn test_board_view_catalog_button_opens_catalog() {
 
     // 1. Click 📋 Catalog button -> replaces board_tab in-place instead of opening a new tab or jumping to other_v_catalog
     let _ = app.send(Message::Board(
-        rschan::gui::components::board_view::BoardMessage::OpenCatalog("v".to_string()),
+        scry_plugin_chan::gui::components::board_view::BoardMessage::OpenCatalog("v".to_string()),
     ));
 
     assert_eq!(app.tree().nodes.len(), count_before);
@@ -750,7 +750,7 @@ fn test_board_view_catalog_button_opens_catalog() {
 
     // 2. Click 📌 Index button (CatalogMessage::BackToBoard) -> replaces board_tab in-place back to Board instead of opening a new tab or jumping to other_v_board
     let _ = app.send(Message::Catalog(
-        rschan::gui::components::catalog_view::CatalogMessage::BackToBoard,
+        scry_plugin_chan::gui::components::catalog_view::CatalogMessage::BackToBoard,
     ));
 
     assert_eq!(app.tree().nodes.len(), count_before);
@@ -773,7 +773,7 @@ fn test_board_view_catalog_button_opens_catalog() {
 fn test_catalog_view_only_selects_single_post() {
     let mut app = create_test_app();
     let raw = std::fs::read_to_string("tests/fixtures/catalog.json").unwrap();
-    let catalog = rschan::model::api::parse_catalog(&raw).unwrap();
+    let catalog = scry_plugin_chan::model::api::parse_catalog(&raw).unwrap();
 
     let tab_id = app.add_tab(
         None,
@@ -805,7 +805,7 @@ fn test_catalog_view_only_selects_single_post() {
 
     // 3. Change sort to Replies: focused_idx resets to 0
     let _ = app.send(Message::CatalogSortChanged(
-        rschan::gui::app::state::CatalogSort::Replies,
+        scry_plugin_chan::gui::app::state::CatalogSort::Replies,
     ));
     assert_eq!(app.tab(tab_id).focused_idx(), 0);
 
@@ -822,7 +822,7 @@ fn test_catalog_view_only_selects_single_post() {
 fn test_catalog_view_s_keybind_cycles_sort_options() {
     let mut app = create_test_app();
     let raw = std::fs::read_to_string("tests/fixtures/catalog.json").unwrap();
-    let catalog = rschan::model::api::parse_catalog(&raw).unwrap();
+    let catalog = scry_plugin_chan::model::api::parse_catalog(&raw).unwrap();
 
     let tab_id = app.add_tab(
         None,
@@ -839,35 +839,35 @@ fn test_catalog_view_s_keybind_cycles_sort_options() {
     // Initial sort is BumpOrder
     assert_eq!(
         app.tab(tab_id).catalog_sort(),
-        rschan::gui::app::state::CatalogSort::BumpOrder
+        scry_plugin_chan::gui::app::state::CatalogSort::BumpOrder
     );
 
     // 1. Press 's' (CycleCatalogSort) -> Date
     let _ = app.cmd(AppCommand::CycleCatalogSort);
     assert_eq!(
         app.tab(tab_id).catalog_sort(),
-        rschan::gui::app::state::CatalogSort::Date
+        scry_plugin_chan::gui::app::state::CatalogSort::Date
     );
 
     // 2. Press 's' -> Replies
     let _ = app.cmd(AppCommand::CycleCatalogSort);
     assert_eq!(
         app.tab(tab_id).catalog_sort(),
-        rschan::gui::app::state::CatalogSort::Replies
+        scry_plugin_chan::gui::app::state::CatalogSort::Replies
     );
 
     // 3. Press 's' -> Images
     let _ = app.cmd(AppCommand::CycleCatalogSort);
     assert_eq!(
         app.tab(tab_id).catalog_sort(),
-        rschan::gui::app::state::CatalogSort::Images
+        scry_plugin_chan::gui::app::state::CatalogSort::Images
     );
 
     // 4. Press 's' -> BumpOrder (full cycle)
     let _ = app.cmd(AppCommand::CycleCatalogSort);
     assert_eq!(
         app.tab(tab_id).catalog_sort(),
-        rschan::gui::app::state::CatalogSort::BumpOrder
+        scry_plugin_chan::gui::app::state::CatalogSort::BumpOrder
     );
 }
 
@@ -877,10 +877,10 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
     let board_tab_id = app.active_tab_id().unwrap();
 
     // Set up board index with threads
-    let board_index = rschan::model::api::index::IndexPage {
+    let board_index = scry_plugin_chan::model::api::index::IndexPage {
         threads: vec![
-            rschan::model::api::index::PageThread {
-                posts: vec![rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::index::PageThread {
+                posts: vec![scry_plugin_chan::model::api::post::Post {
                     no: 1001,
                     resto: 0,
                     sub: Some("Thread 1001".to_string()),
@@ -889,8 +889,8 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
                 }],
                 ..Default::default()
             },
-            rschan::model::api::index::PageThread {
-                posts: vec![rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::index::PageThread {
+                posts: vec![scry_plugin_chan::model::api::post::Post {
                     no: 1002,
                     resto: 0,
                     sub: Some("Thread 1002".to_string()),
@@ -947,7 +947,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
 
     // 3. Middle-click in board view opens thread 1002 in background
     let _ = app.send(Message::Board(
-        rschan::gui::components::board_view::BoardMessage::OpenThreadBackground {
+        scry_plugin_chan::gui::components::board_view::BoardMessage::OpenThreadBackground {
             board_code: "g".to_string(),
             thread_no: 1002,
             title: "/g/ - Thread 1002".to_string(),
@@ -972,7 +972,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
 
     // Middle-click again: blinks thread 1002!
     let _ = app.send(Message::Board(
-        rschan::gui::components::board_view::BoardMessage::OpenThreadBackground {
+        scry_plugin_chan::gui::components::board_view::BoardMessage::OpenThreadBackground {
             board_code: "g".to_string(),
             thread_no: 1002,
             title: "/g/ - Thread 1002".to_string(),
@@ -985,7 +985,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
         iced::keyboard::Modifiers::CTRL,
     ));
     let _ = app.send(Message::Board(
-        rschan::gui::components::board_view::BoardMessage::OpenThread {
+        scry_plugin_chan::gui::components::board_view::BoardMessage::OpenThread {
             board_code: "g".to_string(),
             thread_no: 1003,
             title: "/g/ - Thread 1003".to_string(),
@@ -1010,7 +1010,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
 
     // Ctrl-click again: blinks thread 1003!
     let _ = app.send(Message::Board(
-        rschan::gui::components::board_view::BoardMessage::OpenThread {
+        scry_plugin_chan::gui::components::board_view::BoardMessage::OpenThread {
             board_code: "g".to_string(),
             thread_no: 1003,
             title: "/g/ - Thread 1003".to_string(),
@@ -1032,10 +1032,10 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
     );
     let _ = app.select_tab(catalog_tab_id);
 
-    let catalog_response: rschan::model::api::catalog::CatalogResponse =
-        vec![rschan::model::api::catalog::CatalogPage {
+    let catalog_response: scry_plugin_chan::model::api::catalog::CatalogResponse =
+        vec![scry_plugin_chan::model::api::catalog::CatalogPage {
             page: 1,
-            threads: vec![rschan::model::api::catalog::CatalogThread {
+            threads: vec![scry_plugin_chan::model::api::catalog::CatalogThread {
                 no: 2001,
                 sub: Some("Catalog Thread 2001".to_string()),
                 com: Some("Com 2001".to_string()),
@@ -1072,7 +1072,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
 
     // Middle-click in catalog view
     let _ = app.send(Message::Catalog(
-        rschan::gui::components::catalog_view::CatalogMessage::OpenThreadBackground {
+        scry_plugin_chan::gui::components::catalog_view::CatalogMessage::OpenThreadBackground {
             board_code: "g".to_string(),
             thread_no: 2001,
             title: "/g/ - Thread 2001".to_string(),
@@ -1088,7 +1088,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
         iced::keyboard::Modifiers::CTRL,
     ));
     let _ = app.send(Message::Catalog(
-        rschan::gui::components::catalog_view::CatalogMessage::OpenThread {
+        scry_plugin_chan::gui::components::catalog_view::CatalogMessage::OpenThread {
             board_code: "g".to_string(),
             thread_no: 2001,
             title: "/g/ - Thread 2001".to_string(),
@@ -1112,25 +1112,25 @@ fn test_catalog_in_page_search_and_filter() {
     );
     let _ = app.select_tab(catalog_tab_id);
 
-    let catalog_response: rschan::model::api::catalog::CatalogResponse =
-        vec![rschan::model::api::catalog::CatalogPage {
+    let catalog_response: scry_plugin_chan::model::api::catalog::CatalogResponse =
+        vec![scry_plugin_chan::model::api::catalog::CatalogPage {
             page: 1,
             threads: vec![
-                rschan::model::api::catalog::CatalogThread {
+                scry_plugin_chan::model::api::catalog::CatalogThread {
                     no: 101,
                     sub: Some("Rust Programming".to_string()),
                     com: Some("Learn memory safety".to_string()),
                     filename: Some("rust".to_string()),
                     ..Default::default()
                 },
-                rschan::model::api::catalog::CatalogThread {
+                scry_plugin_chan::model::api::catalog::CatalogThread {
                     no: 102,
                     sub: Some("Cooking Recipes".to_string()),
                     com: Some("How to bake sourdough bread".to_string()),
                     filename: Some("bread".to_string()),
                     ..Default::default()
                 },
-                rschan::model::api::catalog::CatalogThread {
+                scry_plugin_chan::model::api::catalog::CatalogThread {
                     no: 103,
                     sub: Some("Python 3.12".to_string()),
                     com: Some("New typing syntax".to_string()),
@@ -1143,7 +1143,7 @@ fn test_catalog_in_page_search_and_filter() {
 
     // 1. Top toolbar filter test
     let _ = app.send(Message::Catalog(
-        rschan::gui::components::catalog_view::CatalogMessage::FilterChanged("bread".to_string()),
+        scry_plugin_chan::gui::components::catalog_view::CatalogMessage::FilterChanged("bread".to_string()),
     ));
     {
         let state = app.tab(catalog_tab_id);
@@ -1155,7 +1155,7 @@ fn test_catalog_in_page_search_and_filter() {
 
     // Clear filter
     let _ = app.send(Message::Catalog(
-        rschan::gui::components::catalog_view::CatalogMessage::FilterChanged(String::new()),
+        scry_plugin_chan::gui::components::catalog_view::CatalogMessage::FilterChanged(String::new()),
     ));
     {
         let state = app.tab(catalog_tab_id);
@@ -1164,7 +1164,7 @@ fn test_catalog_in_page_search_and_filter() {
     }
 
     // 2. In-page search ('/' keybind)
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::OpenSearch);
+    let _ = app.shell_cmd(scry_core::ShellCommand::OpenSearch);
     assert!(app.is_search_open());
 
     let _ = app.search_bar(SearchBarMessage::QueryChanged("bread".to_string()));
@@ -1179,7 +1179,7 @@ fn test_catalog_in_page_search_and_filter() {
     }
 
     // Navigate to next search match ('n')
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::FindNext);
+    let _ = app.shell_cmd(scry_core::ShellCommand::FindNext);
     assert_eq!(app.tab(catalog_tab_id).focused_idx(), 1);
 
     // Verify view renders with match highlighting without panics
@@ -1195,6 +1195,6 @@ fn test_catalog_in_page_search_and_filter() {
         assert_eq!(matches, vec![2], "Thread 103 should match index 2");
     }
 
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::FindNext);
+    let _ = app.shell_cmd(scry_core::ShellCommand::FindNext);
     assert_eq!(app.tab(catalog_tab_id).focused_idx(), 2);
 }

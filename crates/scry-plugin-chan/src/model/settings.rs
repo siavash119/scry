@@ -29,7 +29,7 @@ pub use crate::model::screenshot_filename::{
 #[serde(rename_all = "snake_case")]
 pub enum ScreenshotStorageMode {
     /// Save all screenshots into the dedicated hard path (`AppSettings::screenshots_directory`,
-    /// defaulting to `{data_folder}/rschan/screenshots/`).
+    /// defaulting to `{data_folder}/scry-chan/screenshots/`).
     #[default]
     HardPath,
     /// Save screenshots into a `screenshots/` folder relative to the source data:
@@ -753,12 +753,12 @@ impl AppSettings {
         Some(settings)
     }
 
-    /// Returns the OS-level default storage directory: `dirs::data_dir()/rschan/archives/`.
+    /// Returns the OS-level default storage directory: `dirs::data_dir()/scry-chan/archives/`.
     pub fn default_storage_dir() -> PathBuf {
         dirs_storage_dir()
     }
 
-    /// Returns the OS-level default screenshots directory: `dirs::data_dir()/rschan/screenshots/`.
+    /// Returns the OS-level default screenshots directory: `dirs::data_dir()/scry-chan/screenshots/`.
     pub fn default_screenshots_dir() -> PathBuf {
         dirs_screenshots_dir()
     }
@@ -4269,27 +4269,27 @@ fn build_filters_section_spec(
 
 fn dirs_storage_dir() -> PathBuf {
     if let Some(data) = dirs::data_dir() {
-        data.join("rschan").join("archives")
+        data.join("scry-chan").join("archives")
     } else if let Some(home) = dirs::home_dir() {
         home.join(".local")
             .join("share")
-            .join("rschan")
+            .join("scry-chan")
             .join("archives")
     } else {
-        PathBuf::from("rschan").join("archives")
+        PathBuf::from("scry-chan").join("archives")
     }
 }
 
 fn dirs_screenshots_dir() -> PathBuf {
     if let Some(data) = dirs::data_dir() {
-        data.join("rschan").join("screenshots")
+        data.join("scry-chan").join("screenshots")
     } else if let Some(home) = dirs::home_dir() {
         home.join(".local")
             .join("share")
-            .join("rschan")
+            .join("scry-chan")
             .join("screenshots")
     } else {
-        PathBuf::from("rschan").join("screenshots")
+        PathBuf::from("scry-chan").join("screenshots")
     }
 }
 
@@ -4319,7 +4319,7 @@ mod tests {
         let temp_file = temp_dir.join("settings.json");
 
         let legacy_json = r#"{
-            "storage_directory": "/tmp/rschan-legacy-archives",
+            "storage_directory": "/tmp/scry-chan-legacy-archives",
             "api_base_url": "https://api.example.invalid/",
             "theme": "light",
             "sidebar_width": 300.0,
@@ -4341,7 +4341,7 @@ mod tests {
             AppSettings::load_from(&temp_file).expect("legacy settings.json must deserialize");
         assert_eq!(
             loaded.storage_directory,
-            PathBuf::from("/tmp/rschan-legacy-archives")
+            PathBuf::from("/tmp/scry-chan-legacy-archives")
         );
         assert_eq!(
             loaded.default_site_config().api_base,
@@ -4360,10 +4360,18 @@ mod tests {
             "Must resolve home directory on current OS"
         );
         let storage = AppSettings::default_storage_dir();
-        assert!(storage.ends_with(std::path::Path::new("rschan").join("archives")));
+        assert!(
+            storage.ends_with(std::path::Path::new("scry-chan").join("archives")),
+            "default_storage_dir must end with scry-chan/archives, got {}",
+            storage.display()
+        );
 
         let shots = AppSettings::default_screenshots_dir();
-        assert!(shots.ends_with(std::path::Path::new("rschan").join("screenshots")));
+        assert!(
+            shots.ends_with(std::path::Path::new("scry-chan").join("screenshots")),
+            "default_screenshots_dir must end with scry-chan/screenshots, got {}",
+            shots.display()
+        );
     }
 
     #[test]
@@ -4491,7 +4499,7 @@ mod tests {
         let hard_screenshots_dir = sandbox.join("screenshots");
 
         let default_shots = AppSettings::default_screenshots_dir();
-        assert!(default_shots.ends_with(std::path::Path::new("rschan").join("screenshots")));
+        assert!(default_shots.ends_with(std::path::Path::new("scry-chan").join("screenshots")));
 
         let mut settings = AppSettings {
             storage_directory: archives_dir.clone(),

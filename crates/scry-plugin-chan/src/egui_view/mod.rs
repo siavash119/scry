@@ -97,7 +97,7 @@ fn record_toolbar_item_width(ui: &Ui, width: f32) {
     });
 }
 
-/// Responsive wrapping toolbar matching `bough-iced`'s `ResponsiveToolbarRow`:
+/// Responsive wrapping toolbar matching `scry-iced`'s `ResponsiveToolbarRow`:
 /// lays out `render_left` followed by `render_right` in natural left-to-right visual order,
 /// right-aligns the prefix of `render_right` controls that fit alongside `render_left` on the
 /// top row, and wraps rightmost controls onto subsequent rows only when space runs out.

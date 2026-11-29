@@ -3,21 +3,21 @@
 mod common;
 use common::{chan_tab_kind_to_shell, create_test_app, create_test_app_with_shell_tree};
 
-use rschan::scry_core::{ShellCommand, TabTree};
-use rschan::scry_iced::{
+use scry_core::{ShellCommand, TabTree};
+use scry_iced::{
     BrowserShell, DropPosition, DropTarget, PluginRoute, RouterHeaderAction, ShellMessage,
     ShellProfile, SidebarMessage, ViewRouter, is_tab_title_cut_off, key_press_input_from_iced,
     truncate_tab_title,
 };
-use rschan::gui::app::{CHAN_PLUGIN_ID, ChanPlugin, Message};
-use rschan::gui::components::thread_view::ThreadViewMode;
-use rschan::model::command::AppCommand;
-use rschan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
+use scry_plugin_chan::gui::app::{CHAN_PLUGIN_ID, ChanPlugin, Message};
+use scry_plugin_chan::gui::components::thread_view::ThreadViewMode;
+use scry_plugin_chan::model::command::AppCommand;
+use scry_plugin_chan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
 
 #[test]
 fn test_iced_app_initialization_and_default_tab() {
     let app = create_test_app();
-    assert_eq!(app.title(), "rschan - /g/ - Technology");
+    assert_eq!(app.title(), "Scry Chan - /g/ - Technology");
     assert_eq!(app.tree().nodes.len(), 1);
 
     let active_tab = app.tree().get_active_tab().unwrap();
@@ -119,7 +119,7 @@ fn test_sidebar_url_input_opens_boards_and_threads() {
 
 #[test]
 fn test_iced_app_session_saving_and_restoring() {
-    let sandbox = rschan::model::settings::TestSandbox::new("session_restore");
+    let sandbox = scry_plugin_chan::model::settings::TestSandbox::new("session_restore");
     let temp_session = sandbox.join("session.json");
 
     // 1. Start test app, add tabs, and save WorkspaceSession to dedicated file
@@ -137,7 +137,7 @@ fn test_iced_app_session_saving_and_restoring() {
 
     // 2. Reload WorkspaceSession from that file into a new app instance
     let raw = std::fs::read_to_string(&temp_session).expect("Should read saved session");
-    let loaded_session: rschan::scry_core::WorkspaceSession<PluginRoute> =
+    let loaded_session: scry_core::WorkspaceSession<PluginRoute> =
         serde_json::from_str(&raw).expect("Should deserialize WorkspaceSession");
     let restored_tree = TabTree::<PluginRoute>::from_window_snapshot(
         loaded_session.windows.into_iter().next().expect("window snapshot"),
@@ -150,14 +150,14 @@ fn test_iced_app_session_saving_and_restoring() {
 
 #[test]
 fn test_open_application_with_empty_tab_tree_does_not_add_tabs() {
-    let sandbox = rschan::model::settings::TestSandbox::new("empty_tree");
+    let sandbox = scry_plugin_chan::model::settings::TestSandbox::new("empty_tree");
     let temp_session = sandbox.join("session.json");
 
     // 1. Save an empty tab tree snapshot to session file
     let empty_tree = TabTree::<PluginRoute>::new();
     assert_eq!(empty_tree.nodes.len(), 0);
     let empty_snap = empty_tree.to_window_snapshot(1280, 840, true);
-    let session = rschan::scry_core::WorkspaceSession {
+    let session = scry_core::WorkspaceSession {
         windows: vec![empty_snap],
         focused_window_index: Some(0),
         closed_tabs: Vec::new(),
@@ -167,7 +167,7 @@ fn test_open_application_with_empty_tab_tree_does_not_add_tabs() {
 
     // 2. Load session from file - must preserve empty state without adding defaults
     let raw = std::fs::read_to_string(&temp_session).unwrap();
-    let loaded_session: rschan::scry_core::WorkspaceSession<PluginRoute> =
+    let loaded_session: scry_core::WorkspaceSession<PluginRoute> =
         serde_json::from_str(&raw).expect("Empty session file must load successfully");
     let loaded_tree = TabTree::<PluginRoute>::from_window_snapshot(
         loaded_session.windows.into_iter().next().unwrap(),
@@ -190,7 +190,7 @@ fn test_open_application_with_empty_tab_tree_does_not_add_tabs() {
         !app.chan().is_refreshing,
         "Should not be refreshing on empty tree"
     );
-    assert_eq!(app.title(), "rschan");
+    assert_eq!(app.title(), "Scry Chan");
 
     // 4. View renders cleanly without errors or panics
     let _view = app.view();
@@ -211,8 +211,8 @@ fn test_switching_tabs_does_not_auto_refresh() {
     // Populate Tab 1 state: posts, focus position = 15, search filter = "rust", view mode = ImagesOnly, expanded media = [99]
     {
         let state1 = app.tab_mut(t1_id);
-        state1.set_thread_data(Some(rschan::model::api::Thread {
-            posts: vec![rschan::model::api::post::Post {
+        state1.set_thread_data(Some(scry_plugin_chan::model::api::Thread {
+            posts: vec![scry_plugin_chan::model::api::post::Post {
                 no: 1234,
                 time: 1600000000,
                 name: "Anon".to_string(),
@@ -234,7 +234,7 @@ fn test_switching_tabs_does_not_auto_refresh() {
     let t2_id = app.add_tab(None, "/v/ - Board", TabKind::board("v", "4chan"));
     {
         let state2 = app.tab_mut(t2_id);
-        state2.set_board_data(Some(rschan::model::api::index::IndexPage { threads: vec![] }));
+        state2.set_board_data(Some(scry_plugin_chan::model::api::index::IndexPage { threads: vec![] }));
         state2.focus_item(3);
         state2.set_search_filter("mario".to_string());
         state2.set_scroll_y(450.0);
@@ -275,14 +275,14 @@ fn test_background_tab_auto_updates_and_shows_unread_count() {
     );
 
     // Initial post count for thread 2 was 2
-    app.tab_mut(t2).set_thread_data(Some(rschan::model::api::Thread {
+    app.tab_mut(t2).set_thread_data(Some(scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 1,
                 name: "Anon".to_string(),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 2,
                 name: "Anon".to_string(),
                 ..Default::default()
@@ -297,29 +297,29 @@ fn test_background_tab_auto_updates_and_shows_unread_count() {
     assert_eq!(app.active_tab_id(), Some(root_tab));
 
     // 2. Simulate auto-update tick receiving 3 new posts for background tab 2 (total 5 posts)
-    let updated_thread = rschan::model::api::Thread {
+    let updated_thread = scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 1,
                 name: "Anon".to_string(),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 2,
                 name: "Anon".to_string(),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 3,
                 name: "Anon".to_string(),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 4,
                 name: "Anon".to_string(),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 5,
                 name: "Anon".to_string(),
                 ..Default::default()
@@ -344,21 +344,21 @@ fn test_background_tab_auto_updates_and_shows_unread_count() {
 
     // 4. Focus post index 2 (first new post): unread_count decrements to 2
     let _ = app.send(Message::PostStream(
-        rschan::gui::components::PostStreamMessage::PostFocused(2),
+        scry_plugin_chan::gui::components::PostStreamMessage::PostFocused(2),
     ));
     assert_eq!(app.tree().get_node(t2).unwrap().badge.primary_count, 2);
     assert_eq!(app.tab(t2).unread_count(), 2);
 
     // 5. Focus post index 3: unread_count decrements to 1
     let _ = app.send(Message::PostStream(
-        rschan::gui::components::PostStreamMessage::PostFocused(3),
+        scry_plugin_chan::gui::components::PostStreamMessage::PostFocused(3),
     ));
     assert_eq!(app.tree().get_node(t2).unwrap().badge.primary_count, 1);
     assert_eq!(app.tab(t2).unread_count(), 1);
 
     // 6. Focus post index 4 (last new post): unread_count decrements to 0
     let _ = app.send(Message::PostStream(
-        rschan::gui::components::PostStreamMessage::PostFocused(4),
+        scry_plugin_chan::gui::components::PostStreamMessage::PostFocused(4),
     ));
     assert_eq!(app.tree().get_node(t2).unwrap().badge.primary_count, 0);
     assert_eq!(app.tab(t2).unread_count(), 0);
@@ -375,19 +375,19 @@ fn test_new_posts_badge_counter_lifecycle() {
         TabKind::thread("g", 110111460, "", "4chan"),
     );
 
-    let initial_thread = rschan::model::api::Thread {
+    let initial_thread = scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 1,
                 name: "Anon".to_string(),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 2,
                 name: "Anon".to_string(),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 3,
                 name: "Anon".to_string(),
                 ..Default::default()
@@ -407,29 +407,29 @@ fn test_new_posts_badge_counter_lifecycle() {
 
     // 2. User is reading at post 0; 2 new posts arrive
     app.tab_mut(t1).focus_item(0);
-    let updated_thread = rschan::model::api::Thread {
+    let updated_thread = scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 1,
                 name: "Anon".to_string(),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 2,
                 name: "Anon".to_string(),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 3,
                 name: "Anon".to_string(),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 4,
                 name: "Anon".to_string(),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 5,
                 name: "Anon".to_string(),
                 ..Default::default()
@@ -450,7 +450,7 @@ fn test_new_posts_badge_counter_lifecycle() {
     // 3. User clicks JumpToNewPosts -> jumps to first new post (index 3, post #4), NOT the bottom (index 4),
     //    and decrements unread_count to 1 remaining unread post (#5 at index 4)
     let _ = app.send(Message::PostStream(
-        rschan::gui::components::PostStreamMessage::JumpToNewPosts,
+        scry_plugin_chan::gui::components::PostStreamMessage::JumpToNewPosts,
     ));
     assert_eq!(
         app.tab(t1).focused_idx(),
@@ -997,7 +997,7 @@ fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
     // Initial 10 posts
     let mut posts = Vec::new();
     for i in 1..=10 {
-        posts.push(rschan::model::api::post::Post {
+        posts.push(scry_plugin_chan::model::api::post::Post {
             no: i,
             name: "Anon".to_string(),
             ..Default::default()
@@ -1007,13 +1007,13 @@ fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
         t1,
         "g",
         999,
-        Ok(rschan::model::api::Thread::new(posts)),
+        Ok(scry_plugin_chan::model::api::Thread::new(posts)),
     );
 
     // 4 new posts arrive (total 14 posts, unread_count = 4)
     let mut updated_posts = Vec::new();
     for i in 1..=14 {
-        updated_posts.push(rschan::model::api::post::Post {
+        updated_posts.push(scry_plugin_chan::model::api::post::Post {
             no: i,
             name: "Anon".to_string(),
             ..Default::default()
@@ -1032,7 +1032,7 @@ fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
         t1,
         "g",
         999,
-        Ok(rschan::model::api::Thread::new(updated_posts)),
+        Ok(scry_plugin_chan::model::api::Thread::new(updated_posts)),
     );
 
     assert_eq!(app.tab(t1).unread_count(), 4);
@@ -1075,7 +1075,7 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
     );
 
     let initial_posts: Vec<_> = (1..=20)
-        .map(|i| rschan::model::api::post::Post {
+        .map(|i| scry_plugin_chan::model::api::post::Post {
             no: i,
             name: "Anon".to_string(),
             ..Default::default()
@@ -1085,7 +1085,7 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
         t1,
         "g",
         100,
-        Ok(rschan::model::api::Thread::new(initial_posts)),
+        Ok(scry_plugin_chan::model::api::Thread::new(initial_posts)),
     );
 
     // User is positioned at post 4 (scroll_y = 200.0)
@@ -1105,7 +1105,7 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
 
     // 3. Tab 1 auto-updates in the background with 5 new posts (posts 21..=25, total 25)
     let updated_posts: Vec<_> = (1..=25)
-        .map(|i| rschan::model::api::post::Post {
+        .map(|i| scry_plugin_chan::model::api::post::Post {
             no: i,
             name: "Anon".to_string(),
             ..Default::default()
@@ -1115,7 +1115,7 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
         t1,
         "g",
         100,
-        Ok(rschan::model::api::Thread::new(updated_posts)),
+        Ok(scry_plugin_chan::model::api::Thread::new(updated_posts)),
     );
 
     // Verify unread count is 5 on both node and state
@@ -1157,7 +1157,7 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
 
 #[test]
 fn test_first_tab_switch_after_launch_preserves_unread_count() {
-    let sandbox = rschan::model::settings::TestSandbox::new("first_tab_switch_unread");
+    let sandbox = scry_plugin_chan::model::settings::TestSandbox::new("first_tab_switch_unread");
 
     // 1. Construct a restored session TabTree where Tab 2 has 5 unread posts
     let mut tree = TabTree::<PluginRoute>::new();
@@ -1196,14 +1196,14 @@ fn test_first_tab_switch_after_launch_preserves_unread_count() {
 
     // 4. Thread finishes loading from network / archive
     let posts: Vec<_> = (1..=20)
-        .map(|i| rschan::model::api::post::Post {
+        .map(|i| scry_plugin_chan::model::api::post::Post {
             no: i,
             resto: if i == 1 { 0 } else { 1 },
             name: "Anon".to_string(),
             ..Default::default()
         })
         .collect();
-    let _ = app.send_thread_loaded(t2, Ok(rschan::model::api::Thread::new(posts)));
+    let _ = app.send_thread_loaded(t2, Ok(scry_plugin_chan::model::api::Thread::new(posts)));
 
     // Unread count MUST STILL BE 5 (user has not scrolled down yet!)
     assert_eq!(app.tab(t2).unread_count(), 5);
@@ -1317,7 +1317,7 @@ fn test_native_text_ellipsis_for_tab_titles_and_catalog_content() {
 
     // 3. Load catalog with a thread containing a very long comment and subject to verify catalog card ellipsis
     let raw = std::fs::read_to_string("tests/fixtures/catalog.json").unwrap();
-    let mut catalog = rschan::model::api::parse_catalog(&raw).unwrap();
+    let mut catalog = scry_plugin_chan::model::api::parse_catalog(&raw).unwrap();
 
     // Inject a thread with extreme length comment and subject
     if let Some(page) = catalog.first_mut() {
@@ -1355,19 +1355,19 @@ fn test_native_text_ellipsis_for_tab_titles_and_catalog_content() {
 fn test_dynamic_window_title_and_sidebar_archive_settings_controls() {
     let mut app = create_test_app();
 
-    // 1. Initial title matches active tab title: "rschan - /g/ - Technology"
-    assert_eq!(app.title(), "rschan - /g/ - Technology");
+    // 1. Initial title matches active tab title: "Scry Chan - /g/ - Technology"
+    assert_eq!(app.title(), "Scry Chan - /g/ - Technology");
 
     // 2. Add and switch to another tab
     let t2 = app.add_tab(None, "/v/ - Video Games", TabKind::board("v", "4chan"));
-    assert_eq!(app.title(), "rschan - /v/ - Video Games");
+    assert_eq!(app.title(), "Scry Chan - /v/ - Video Games");
 
     // 3. Rename tab
-    let _ = app.modify_focused_tab(rschan::scry_core::TabModifyOp::Rename {
+    let _ = app.modify_focused_tab(scry_core::TabModifyOp::Rename {
         tab_id: t2,
         title: "Custom Tab Name".to_string(),
     });
-    assert_eq!(app.title(), "rschan - Custom Tab Name");
+    assert_eq!(app.title(), "Scry Chan - Custom Tab Name");
 
     // 4. Sidebar OpenArchives button opens Local Archive tab and updates window title
     let _ = app.sidebar(SidebarMessage::HeaderAction(
@@ -1383,7 +1383,7 @@ fn test_dynamic_window_title_and_sidebar_archive_settings_controls() {
             ..
         }))
     ));
-    assert_eq!(app.title(), "rschan - Local Archive");
+    assert_eq!(app.title(), "Scry Chan - Local Archive");
 
     // 5. Sidebar OpenSettings button opens standalone SettingsWindow
     assert!(!app.is_settings_window_open());
@@ -1396,7 +1396,7 @@ fn test_dynamic_window_title_and_sidebar_archive_settings_controls() {
 
 #[test]
 fn test_open_child_thread_replaces_newlines_with_space() {
-    use rschan::gui::components::board_view::BoardMessage;
+    use scry_plugin_chan::gui::components::board_view::BoardMessage;
 
     let mut app = create_test_app();
 
@@ -1409,10 +1409,10 @@ fn test_open_child_thread_replaces_newlines_with_space() {
     let active = app.tree().get_active_tab().unwrap();
     let active_id = active.id;
     assert_eq!(active.title, "/g/ - Multi Line Thread Subject");
-    assert_eq!(app.title(), "rschan - /g/ - Multi Line Thread Subject");
+    assert_eq!(app.title(), "Scry Chan - /g/ - Multi Line Thread Subject");
 
     // 2. TabTree rename_tab with multiline title
-    let _ = app.modify_focused_tab(rschan::scry_core::TabModifyOp::Rename {
+    let _ = app.modify_focused_tab(scry_core::TabModifyOp::Rename {
         tab_id: active_id,
         title: "Renamed\nTab\r\nTitle".to_string(),
     });
@@ -1839,7 +1839,7 @@ fn test_multi_window_new_window_tear_off_cross_window_drag_and_closed_history() 
 fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup() {
     use iced::keyboard::key::Code;
     use iced::keyboard::{Key, Modifiers};
-    use rschan::model::repository::ChanRepository;
+    use scry_plugin_chan::model::repository::ChanRepository;
 
     // 1. Verify default keybinds:
     // - Ctrl+Alt+t -> NewPrivateTab
@@ -1884,7 +1884,7 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
     let _ = app.sidebar(SidebarMessage::UrlSubmitted);
     assert_eq!(app.active_tab_id(), Some(priv_tab_id));
     assert!(app.tree().get_node(priv_tab_id).unwrap().is_private);
-    assert_eq!(app.title(), "rschan - 🕶️ /g/ - #110203754");
+    assert_eq!(app.title(), "Scry Chan - 🕶️ /g/ - #110203754");
 
     // Render view with private tab (including context menu)
     let _ = app.sidebar(SidebarMessage::TabContextMenu(priv_tab_id));
@@ -1916,7 +1916,7 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
     let priv_win1_id = app.focused_window_id().unwrap();
     assert_ne!(reg_win_id, priv_win1_id);
     assert!(app.tree().is_private_window);
-    assert!(app.title().starts_with("rschan [Private]"));
+    assert!(app.title().starts_with("Scry Chan [Private]"));
     let _ = app.view();
 
     // Reopen the closed private tab inside the Private Window via Ctrl+Shift+t
@@ -1929,7 +1929,7 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
     let priv_win2_id = app.focused_window_id().unwrap();
     assert_ne!(priv_win1_id, priv_win2_id);
     let w2_tab = app.active_tab_id().unwrap();
-    let _ = app.modify_focused_tab(rschan::scry_core::TabModifyOp::UpdateRouteInPlace {
+    let _ = app.modify_focused_tab(scry_core::TabModifyOp::UpdateRouteInPlace {
         tab_id: w2_tab,
         title: Some("/a/ - Anime".to_string()),
         kind: chan_tab_kind_to_shell(TabKind::board("a", "4chan")),
@@ -1967,13 +1967,13 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
     );
 
     // 7. Test launching directly in Private Window mode (`BrowserShell::new_private`)
-    let priv_sandbox = rschan::model::settings::TestSandbox::new("priv_launch");
-    let priv_profile = ShellProfile::sandboxed("rschan", "rschan", true, priv_sandbox.path());
+    let priv_sandbox = scry_plugin_chan::model::settings::TestSandbox::new("priv_launch");
+    let priv_profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, priv_sandbox.path());
     let mut priv_router = ViewRouter::new();
     priv_router.register_plugin(ChanPlugin::new_plugin());
     let (priv_app, _) = BrowserShell::new_private(priv_profile, priv_router);
     assert!(priv_app.focused_tree().unwrap().is_private_window);
-    assert!(priv_app.title().starts_with("rschan [Private]"));
+    assert!(priv_app.title().starts_with("Scry Chan [Private]"));
     assert!(
         priv_app
             .focused_tree()
@@ -1986,7 +1986,7 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
 
 #[test]
 fn test_per_tab_route_history_back_and_forward_via_sidebar_and_commands() {
-    use rschan::gui::components::board_view::BoardMessage;
+    use scry_plugin_chan::gui::components::board_view::BoardMessage;
 
     let mut app = create_test_app();
     app.reset_empty_tree();
@@ -2096,8 +2096,8 @@ fn test_per_tab_route_history_back_and_forward_via_sidebar_and_commands() {
 
 #[test]
 fn test_url_visited_thread_uses_same_auto_default_title_as_catalog_and_board_index_and_preserves_custom_rename() {
-    use rschan::model::api::catalog::CatalogThread;
-    use rschan::model::api::{Post, Thread};
+    use scry_plugin_chan::model::api::catalog::CatalogThread;
+    use scry_plugin_chan::model::api::{Post, Thread};
 
     let mut app = create_test_app();
 
@@ -2176,7 +2176,7 @@ fn test_url_visited_thread_uses_same_auto_default_title_as_catalog_and_board_ind
     );
 
     // Case 3: Manual user rename must NOT be overwritten by subsequent auto-updates
-    let _ = app.shell.modify_focused_tab(rschan::scry_core::TabModifyOp::Rename {
+    let _ = app.shell.modify_focused_tab(scry_core::TabModifyOp::Rename {
         tab_id: url_tab_body,
         title: "Pinned ThinkPad Notes".to_string(),
     });
@@ -2263,7 +2263,7 @@ fn test_url_visited_thread_uses_same_auto_default_title_as_catalog_and_board_ind
 
 #[test]
 fn test_close_child_tabs_and_close_404_threads_commands_keybinds_and_context_menu() {
-    use rschan::scry_core::{
+    use scry_core::{
         CompiledKeybinds, DomainKeyCode, KeyPressInput, TabBadge, default_shell_keybinds,
     };
 
@@ -2332,7 +2332,7 @@ fn test_close_child_tabs_and_close_404_threads_commands_keybinds_and_context_men
         ..Default::default()
     };
     for tid in [dead_parent, dead_sibling, unrelated_dead_root] {
-        let _ = app.shell.modify_focused_tab(rschan::scry_core::TabModifyOp::SetBadge {
+        let _ = app.shell.modify_focused_tab(scry_core::TabModifyOp::SetBadge {
             tab_id: tid,
             badge: dead_badge.clone(),
         });
@@ -2367,7 +2367,7 @@ fn test_close_child_tabs_and_close_404_threads_commands_keybinds_and_context_men
 
     // Select `board_tab` and trigger `CloseChildTabs` (`X` / `Shift+x`) -> closes `live_grandchild`, keeps `board_tab`!
     let _ = app.select_tab(board_tab);
-    let _ = app.shell.update(rschan::scry_iced::ShellMessage::KeyPressed {
+    let _ = app.shell.update(scry_iced::ShellMessage::KeyPressed {
         window_id: None,
         input: KeyPressInput::char("X", DomainKeyCode::KeyX).with_shift(),
         is_input_focused: false,
@@ -2398,7 +2398,7 @@ fn test_sidebar_header_new_tab_container_and_tab_style_toggle() {
     assert!(!blank_node.is_private);
     assert!(matches!(
         blank_node.kind,
-        rschan::scry_core::ShellTabKind::Blank
+        scry_core::ShellTabKind::Blank
     ));
 
     // 2. Click `📁` (NewContainer(None)) in sidebar header -> opens as sibling Container and starts inline rename
@@ -2416,7 +2416,7 @@ fn test_sidebar_header_new_tab_container_and_tab_style_toggle() {
     );
     assert!(matches!(
         container_node.kind,
-        rschan::scry_core::ShellTabKind::Container
+        scry_core::ShellTabKind::Container
     ));
     assert_eq!(
         app.focused_chrome().unwrap().renaming_tab,
@@ -2461,15 +2461,15 @@ fn test_sidebar_header_new_tab_container_and_tab_style_toggle() {
     // 5. Toggle SidebarTabStyle between Minimal (default) and Filled and verify view renders both
     assert_eq!(
         app.shell.settings().sidebar_tab_style,
-        rschan::scry_core::SidebarTabStyle::Minimal
+        scry_core::SidebarTabStyle::Minimal
     );
     let _ = app.view();
     app.shell
         .settings_mut()
-        .set_sidebar_tab_style(rschan::scry_core::SidebarTabStyle::Filled);
+        .set_sidebar_tab_style(scry_core::SidebarTabStyle::Filled);
     assert_eq!(
         app.shell.settings().sidebar_tab_style,
-        rschan::scry_core::SidebarTabStyle::Filled
+        scry_core::SidebarTabStyle::Filled
     );
     let _ = app.view();
 }

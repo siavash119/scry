@@ -46,11 +46,11 @@ struct DownloadTracker {
     in_flight: Mutex<HashSet<MediaKey>>,
 }
 
-pub const FIXTURE_INDEX_PAGE: &str = include_str!("../../../../../tests/fixtures/index_page.json");
-pub const FIXTURE_THREAD: &str = include_str!("../../../../../tests/fixtures/thread.json");
+pub const FIXTURE_INDEX_PAGE: &str = include_str!("../../../tests/fixtures/index_page.json");
+pub const FIXTURE_THREAD: &str = include_str!("../../../tests/fixtures/thread.json");
 pub const FIXTURE_THREAD_110111460: &str =
-    include_str!("../../../../../tests/fixtures/thread_110111460.json");
-pub const FIXTURE_CATALOG: &str = include_str!("../../../../../tests/fixtures/catalog.json");
+    include_str!("../../../tests/fixtures/thread_110111460.json");
+pub const FIXTURE_CATALOG: &str = include_str!("../../../tests/fixtures/catalog.json");
 
 #[derive(Debug, Clone)]
 pub enum TransportOutcome {

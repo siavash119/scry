@@ -1,34 +1,26 @@
-#![cfg(any(feature = "egui", feature = "egui-glow"))]
+#![cfg(feature = "egui")]
 
-#[cfg(feature = "egui")]
 use std::io::Cursor;
 
-#[cfg(feature = "egui")]
 use scry_core::{MediaKey, ShellCommand};
 use scry_core::{ShellTabKind, TabTree, TestSandbox, ThemePreset};
 use scry_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
-#[cfg(feature = "egui")]
 use scry_runtime::ClipboardPayload;
 use scry_runtime::{SettingsEvent, ShellSettingsMessage};
-#[cfg(feature = "egui")]
 use image::{ImageFormat, Rgba, RgbaImage};
-#[cfg(feature = "egui")]
-use rschan::core::PostStreamMessage;
-use rschan::model::api::{Post, Thread};
-use rschan::model::archive_store::ArchiveStore;
-#[cfg(feature = "egui")]
-use rschan::model::session::ThreadViewMode;
-#[cfg(feature = "egui")]
-use rschan::model::settings::PostCardWidthMode;
-use rschan::model::settings::SettingsMessage;
-use rschan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
+use scry_plugin_chan::core::PostStreamMessage;
+use scry_plugin_chan::model::api::{Post, Thread};
+use scry_plugin_chan::model::archive_store::ArchiveStore;
+use scry_plugin_chan::model::session::ThreadViewMode;
+use scry_plugin_chan::model::settings::PostCardWidthMode;
+use scry_plugin_chan::model::settings::SettingsMessage;
+use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
 
-#[cfg(any(feature = "egui", feature = "egui-glow"))]
 #[allow(dead_code)]
 fn create_sandboxed_chan_egui_shell(test_name: &str) -> (TestSandbox, BrowserShell, egui::Context) {
     let sandbox = TestSandbox::new(test_name);
     let profile =
-        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
 
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
@@ -171,7 +163,7 @@ fn test_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_
     // Trigger PostScreenshot (`Shift+S` / ScreenshotSelectedPosts) without draining background completion yet!
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(rschan::model::command::AppCommand::ScreenshotSelectedPosts),
+        Message::CommandTriggered(scry_plugin_chan::model::command::AppCommand::ScreenshotSelectedPosts),
     );
 
     assert_eq!(
@@ -180,7 +172,7 @@ fn test_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_
             .and_then(|t| t.get(tab_id))
             .and_then(|s| s.screenshot_status()),
         Some("⏳ Capturing screenshot..."),
-        "Triggering screenshot in bough-egui must immediately set in-progress status before worker finishes"
+        "Triggering screenshot in scry-egui must immediately set in-progress status before worker finishes"
     );
     assert!(
         shell.sandbox_clipboard().is_none(),
@@ -231,21 +223,21 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
     use std::sync::{Arc, Condvar, Mutex};
 
     struct ReorderingEguiChanView {
-        inner: rschan::egui_view::ChanEguiView,
+        inner: scry_plugin_chan::egui_view::ChanEguiView,
         fast_finished: Arc<(Mutex<bool>, Condvar)>,
     }
 
-    impl scry_egui::PluginView<rschan::ChanCore> for ReorderingEguiChanView {
+    impl scry_egui::PluginView<scry_plugin_chan::ChanCore> for ReorderingEguiChanView {
         fn ui(
             &mut self,
             ui: &mut egui::Ui,
-            core: &rschan::ChanCore,
+            core: &scry_plugin_chan::ChanCore,
             tab_id: scry_core::TabId,
-            route: &rschan::model::tab::ChanRoute,
+            route: &scry_plugin_chan::model::tab::ChanRoute,
             snap: scry_runtime::PluginSnapshot<
                 '_,
-                rschan::model::tab::ChanRoute,
-                rschan::model::session::TabSession,
+                scry_plugin_chan::model::tab::ChanRoute,
+                scry_plugin_chan::model::session::TabSession,
                 scry_runtime::MediaStore,
             >,
             ctx: &scry_egui::EguiViewContext<'_>,
@@ -258,7 +250,7 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
             let fast_finished = Arc::clone(&self.fast_finished);
             Some(Arc::new(move |payload, _private_bytes| {
                 let job = payload
-                    .downcast_ref::<rschan::core::screenshot::ChanScreenshotJob>()
+                    .downcast_ref::<scry_plugin_chan::core::screenshot::ChanScreenshotJob>()
                     .ok_or_else(|| "invalid job".to_string())?;
                 let is_multi_post = job.plan.post_nos.len() > 1;
                 if is_multi_post && scry_runtime::screenshot_worker_concurrency() >= 2 {
@@ -311,12 +303,12 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
 
     let sandbox = TestSandbox::new("egui_out_of_order_screenshots");
     let profile =
-        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
     let mut router = ViewRouter::new();
     router.register_core_and_view(
-        rschan::ChanCore::new_plugin(),
+        scry_plugin_chan::ChanCore::new_plugin(),
         ReorderingEguiChanView {
-            inner: rschan::egui_view::ChanEguiView::new(),
+            inner: scry_plugin_chan::egui_view::ChanEguiView::new(),
             fast_finished: Arc::new((Mutex::new(false), Condvar::new())),
         },
     );
@@ -378,11 +370,11 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
     // Dispatch seq 1 (full thread -> 24x48, waits for seq 2) then seq 2 (single post -> 10x12, finishes first)
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(rschan::model::command::AppCommand::ScreenshotThread),
+        Message::CommandTriggered(scry_plugin_chan::model::command::AppCommand::ScreenshotThread),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(rschan::model::command::AppCommand::ScreenshotSelectedPosts),
+        Message::CommandTriggered(scry_plugin_chan::model::command::AppCommand::ScreenshotSelectedPosts),
     );
     assert!(shell.wait_for_pending_screenshots(std::time::Duration::from_secs(10)));
 
@@ -476,7 +468,7 @@ fn test_egui_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
     image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(200, 150, Rgba([20, 220, 220, 255])))
         .write_to(&mut Cursor::new(&mut cyan_png), ImageFormat::Png)
         .expect("encode cyan png");
-    let thumb_ephem = rschan::model::repository::ChanRepository::private_thread_thumbnail_key(
+    let thumb_ephem = scry_plugin_chan::model::repository::ChanRepository::private_thread_thumbnail_key(
         "g",
         889_100,
         &priv_post,
@@ -511,7 +503,7 @@ fn test_egui_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
     // Trigger PrivateTab screenshot onto background wgpu worker
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(rschan::model::command::AppCommand::ScreenshotSelectedPosts),
+        Message::CommandTriggered(scry_plugin_chan::model::command::AppCommand::ScreenshotSelectedPosts),
     );
 
     // Immediately close the PrivateWindow (`AllPrivateClosed`) BEFORE draining background completion!
@@ -580,7 +572,7 @@ fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clip
         SettingsMessage::SaveScreenshotsDirectory,
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
         SettingsMessage::NumericInputChanged {
-            field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+            field: scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
             value: "720".to_string(),
         },
     ] {
@@ -714,7 +706,7 @@ fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clip
         CHAN_PLUGIN_ID,
         Message::PostStream(PostStreamMessage::QuoteLeftClicked {
             path: vec![700_100],
-            target: rschan::model::api::post::QuoteTarget::Local(700_101),
+            target: scry_plugin_chan::model::api::post::QuoteTarget::Local(700_101),
         }),
     );
     shell.run_headless_frame(
@@ -969,19 +961,19 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
         .write_media_file(&tdir.join(format!("{tim_nested}.png")), &big_png)
         .expect("write nested big");
 
-    let repo_for_job = rschan::model::repository::ChanRepository::with_fixtures(
-        rschan::model::api::ChanSite::default(),
+    let repo_for_job = scry_plugin_chan::model::repository::ChanRepository::with_fixtures(
+        scry_plugin_chan::model::api::ChanSite::default(),
         sandbox.join("chrome_check_archive"),
     );
     repo_for_job
         .maintenance()
         .warm_thread_media("g", 800_100, &thread);
-    let mut session = rschan::model::session::TabSession::with_thread(thread);
+    let mut session = scry_plugin_chan::model::session::TabSession::with_thread(thread);
     session.record_live_you_post(Some("g"), 800_100, "secretpw");
     session.toggle_post_selection(800_100);
     session.open_delete_confirmation(800_100, "g", true, "secretpw");
     let _ = session.toggle_quote_at_path(vec![800_100], 800_101);
-    let tab_kind = rschan::model::tab::TabKind::View(rschan::model::tab::ChanRoute::Thread {
+    let tab_kind = scry_plugin_chan::model::tab::TabKind::View(scry_plugin_chan::model::tab::ChanRoute::Thread {
         board_code: "g".to_string(),
         thread_no: 800_100,
         title: "OP".to_string(),
@@ -990,10 +982,10 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
     let _ = session.toggle_media_at_path(&tab_kind, vec![800_100], &[], false);
     let _ = session.toggle_media_at_path(&tab_kind, vec![800_100, 800_101], &[], false);
 
-    let job = rschan::core::screenshot::ChanScreenshotJob {
+    let job = scry_plugin_chan::core::screenshot::ChanScreenshotJob {
         tab_id: 1,
         tab_kind,
-        plan: rschan::model::session::ScreenshotPlan {
+        plan: scry_plugin_chan::model::session::ScreenshotPlan {
             single_thread: Some(("g".to_string(), 800_100)),
             post_nos: vec![800_100],
             view_mode: ThreadViewMode::All,
@@ -1009,14 +1001,14 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
         op_comment_max_height: 0.0,
         post_card_width_mode: PostCardWidthMode::Expand,
         post_card_max_width: 960.0,
-        gallery_layout_mode: rschan::model::settings::GalleryLayoutMode::Tight,
+        gallery_layout_mode: scry_plugin_chan::model::settings::GalleryLayoutMode::Tight,
         crop_to_content_width: false,
         effective_theme: scry_core::ThemePreset::Dark.colors(),
         save_dest: None,
         copy_to_clipboard: false,
     };
 
-    let inspected_texts = rschan::egui_view::screenshot::inspect_screenshot_rendered_texts(&job);
+    let inspected_texts = scry_plugin_chan::egui_view::screenshot::inspect_screenshot_rendered_texts(&job);
     // Content state MUST be preserved:
     assert!(inspected_texts.iter().any(|t| t.contains("(You)")));
     assert!(inspected_texts.iter().any(|t| t.contains("Nested reply with oversized image")));
@@ -1106,7 +1098,7 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
         .expect("chan")
         .repo
         .clone();
-    let thumb_ephem = rschan::model::repository::ChanRepository::private_thread_thumbnail_key(
+    let thumb_ephem = scry_plugin_chan::model::repository::ChanRepository::private_thread_thumbnail_key(
         "g",
         888_999,
         &priv_post,
@@ -1187,13 +1179,13 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
 }
 
 #[test]
-fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
+fn test_cli_screenshot_routes_through_egui_wgpu() {
     let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let sandbox = TestSandbox::new("egui_cli_screenshot_routing");
     let mut settings_ctrl = scry_runtime::SettingsController::load(
-        ShellProfile::sandboxed("rschan", "rschan", true, &sandbox).with_toolkit_id("egui"),
+        ShellProfile::sandboxed("scry-chan", "Scry Chan", true, &sandbox).with_toolkit_id("egui"),
     );
     let _ = settings_ctrl.handle(
         SettingsEvent::ui(
@@ -1226,7 +1218,7 @@ fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
         .expect("save cli thread");
 
     let out_png = sandbox.join("cli_egui_light_shot.png");
-    let cli_res = rschan::execute_plugin_cli(
+    let cli_res = scry_plugin_chan::execute_plugin_cli(
         &egui_profile,
         "screenshot",
         &[
@@ -1240,150 +1232,74 @@ fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
         ],
     );
 
-    #[cfg(feature = "egui")]
-    {
-        if scry_egui::is_offscreen_wgpu_available() {
-            assert_eq!(
-                cli_res,
-                Ok(()),
-                "CLI screenshot with toolkit_id=egui and feature=egui must succeed"
-            );
-            assert!(out_png.exists(), "CLI output PNG must exist on disk");
-            let decoded = image::open(&out_png).expect("open CLI PNG").into_rgba8();
-            assert_eq!(decoded.width(), 800);
-            assert!(decoded.height() >= 40);
-            // Corner background pixel (2, 2) must match Light theme bg_base (#f5f6fa -> ~[245, 246, 250])!
-            let corner = decoded.get_pixel(2, 2).0;
-            assert!(
-                corner[0] > 220 && corner[1] > 220 && corner[2] > 225,
-                "CLI egui screenshot must honor resolved Light theme from shell.json, got corner={corner:?}"
-            );
-
-            // Also verify multi-plugin `bough chan screenshot ...` dispatch via `resolve_and_dispatch_cli`!
-            let bough_sandbox = TestSandbox::new("bough_multi_plugin_cli_egui_screenshot");
-            let bough_prof = ShellProfile::multi_plugin("bough", "Bough")
-                .with_toolkit_id("egui")
-                .with_profile_dir(&bough_sandbox)
-                .with_ipc_enabled(false);
-            let bough_chan_ctx = bough_prof.load_resolved_plugin_context(CHAN_PLUGIN_ID);
-            let bough_store = ArchiveStore::new(bough_chan_ctx.default_data_subdir("storage"));
-            bough_store
-                .save_thread(
-                    "g",
-                    950_200,
-                    &Thread {
-                        posts: vec![Post {
-                            no: 950_200,
-                            resto: 0,
-                            time: 1_710_950_200,
-                            name: "Anonymous".to_string(),
-                            com: Some("Multi-plugin bough chan screenshot via egui".to_string()),
-                            ..Default::default()
-                        }],
-                        ..Default::default()
-                    },
-                )
-                .expect("save bough thread");
-            let bough_out = bough_sandbox.join("bough_chan_shot.png");
-            let router =
-                scry_runtime::RuntimeRouter::new().with_plugin(ChanPlugin::new_plugin());
-            let bough_cli_res = scry_runtime::resolve_and_dispatch_cli(
-                &router,
-                bough_prof,
-                &[
-                    "chan".to_string(),
-                    "screenshot".to_string(),
-                    "/g/950200".to_string(),
-                    "--width".to_string(),
-                    "720".to_string(),
-                    "-o".to_string(),
-                    bough_out.to_string_lossy().to_string(),
-                ],
-            );
-            assert!(
-                matches!(
-                    bough_cli_res,
-                    Ok(scry_runtime::RuntimeCliOutcome::SubcommandExecuted)
-                ),
-                "multi-plugin `bough chan screenshot` must execute cleanly via egui, got {bough_cli_res:?}"
-            );
-            let bough_decoded = image::open(&bough_out).expect("open bough CLI PNG");
-            assert_eq!(bough_decoded.width(), 720);
-        } else {
-            assert_eq!(cli_res, Err(1));
-        }
-    }
-
-    #[cfg(all(feature = "egui-glow", not(feature = "egui")))]
-    {
+    if scry_egui::is_offscreen_wgpu_available() {
         assert_eq!(
             cli_res,
-            Err(1),
-            "CLI screenshot on glow-only build without wgpu must return clean Err(1) diagnostic"
+            Ok(()),
+            "CLI screenshot with toolkit_id=egui and feature=egui must succeed"
+        );
+        assert!(out_png.exists(), "CLI output PNG must exist on disk");
+        let decoded = image::open(&out_png).expect("open CLI PNG").into_rgba8();
+        assert_eq!(decoded.width(), 800);
+        assert!(decoded.height() >= 40);
+        // Corner background pixel (2, 2) must match Light theme bg_base (#f5f6fa -> ~[245, 246, 250])!
+        let corner = decoded.get_pixel(2, 2).0;
+        assert!(
+            corner[0] > 220 && corner[1] > 220 && corner[2] > 225,
+            "CLI egui screenshot must honor resolved Light theme from shell.json, got corner={corner:?}"
         );
 
-        // Also verify GUI `Shift+S` on `glow`-only build records a clear diagnostic status without panicking!
-        let (_sb, mut glow_shell, glow_ctx) =
-            create_sandboxed_chan_egui_shell("egui_glow_gui_screenshot_diagnostic");
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
-        glow_shell.submit_url("/g/thread/950300");
-        std::thread::sleep(std::time::Duration::from_millis(15));
-        glow_shell.run_headless_frame(
-            &glow_ctx,
-            egui::RawInput {
-                screen_rect: Some(screen),
-                predicted_dt: 0.016,
-                ..Default::default()
-            },
-        );
-        let tid = glow_shell
-            .focused_tree()
-            .and_then(|t| t.active_tab_id)
-            .expect("glow tab id");
-        let glow_repo = glow_shell
-            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .expect("chan")
-            .repo
-            .clone();
-        glow_shell.send_plugin_message::<ChanPlugin>(
-            CHAN_PLUGIN_ID,
-            Message::prepared_thread(
-                &glow_repo,
-                false,
-                tid,
+        // Also verify multi-plugin `scry chan screenshot ...` dispatch via `resolve_and_dispatch_cli`!
+        let scry_sandbox = TestSandbox::new("scry_multi_plugin_cli_egui_screenshot");
+        let scry_prof = ShellProfile::multi_plugin("scry", "Scry")
+            .with_toolkit_id("egui")
+            .with_profile_dir(&scry_sandbox)
+            .with_ipc_enabled(false);
+        let scry_chan_ctx = scry_prof.load_resolved_plugin_context(CHAN_PLUGIN_ID);
+        let scry_store = ArchiveStore::new(scry_chan_ctx.default_data_subdir("storage"));
+        scry_store
+            .save_thread(
                 "g",
-                950_300,
-                false,
-                Ok(Thread {
+                950_200,
+                &Thread {
                     posts: vec![Post {
-                        no: 950_300,
+                        no: 950_200,
                         resto: 0,
-                        time: 1_710_950_300,
+                        time: 1_710_950_200,
                         name: "Anonymous".to_string(),
-                        com: Some("Glow-only screenshot diagnostic check".to_string()),
+                        com: Some("Multi-plugin scry chan screenshot via egui".to_string()),
                         ..Default::default()
                     }],
                     ..Default::default()
-                }),
-            ),
+                },
+            )
+            .expect("save scry thread");
+        let scry_out = scry_sandbox.join("scry_chan_shot.png");
+        let router = scry_runtime::RuntimeRouter::new().with_plugin(ChanPlugin::new_plugin());
+        let scry_cli_res = scry_runtime::resolve_and_dispatch_cli(
+            &router,
+            scry_prof,
+            &[
+                "chan".to_string(),
+                "screenshot".to_string(),
+                "/g/950200".to_string(),
+                "--width".to_string(),
+                "720".to_string(),
+                "-o".to_string(),
+                scry_out.to_string_lossy().to_string(),
+            ],
         );
-        send_key_and_drain(
-            &mut glow_shell,
-            &glow_ctx,
-            screen,
-            egui::Key::S,
-            egui::Modifiers::SHIFT,
-            None,
-        );
-        let status = glow_shell
-            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .and_then(|tabs| tabs.get(tid))
-            .and_then(|s| s.screenshot_status())
-            .unwrap_or("");
         assert!(
-            status.contains("wgpu"),
-            "GUI Shift+S on glow-only build must display wgpu capability diagnostic, got {status:?}"
+            matches!(
+                scry_cli_res,
+                Ok(scry_runtime::RuntimeCliOutcome::SubcommandExecuted)
+            ),
+            "multi-plugin `scry chan screenshot` must execute cleanly via egui, got {scry_cli_res:?}"
         );
+        let scry_decoded = image::open(&scry_out).expect("open scry CLI PNG");
+        assert_eq!(scry_decoded.width(), 720);
+    } else {
+        assert_eq!(cli_res, Err(1));
     }
 }
 
@@ -1416,22 +1332,26 @@ fn strip_cfg_test_module(source: &str) -> String {
 }
 
 #[test]
-fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_guards() {
-    let ws_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+fn test_all_scry_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_guards() {
+    let ws_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 
-    // 1. All 9 workspace crate `src` directories exist, are non-empty, and have zero production `.unwrap(` / `.expect(`
-    let crate_src_dirs = [
+    // 1. All Scry workspace crate `src` directories exist, are non-empty, and have zero production `.unwrap(` / `.expect(`
+    let mut crate_src_dirs = vec![
         "src",
-        "crates/bough-core/src",
-        "crates/bough-runtime/src",
-        "crates/bough-iced/src",
-        "crates/bough-egui/src",
-        "crates/bough-plugin-notes/src",
-        "crates/bough-plugin-chan/src",
-        "crates/bough-plugin-x/src",
-        "crates/bough/src",
+        "crates/scry-core/src",
+        "crates/scry-runtime/src",
+        "crates/scry-iced/src",
+        "crates/scry-egui/src",
+        "crates/scry-plugin-notes/src",
+        "crates/scry-plugin-chan/src",
+        "crates/scry-plugin-x/src",
     ];
-    assert_eq!(crate_src_dirs.len(), 9);
+    for opt_dir in ["crates/scry-chan/src", "crates/scry-x/src"] {
+        if ws_root.join(opt_dir).is_dir() {
+            crate_src_dirs.push(opt_dir);
+        }
+    }
+    assert!(crate_src_dirs.len() >= 8);
     let mut all_prod_rs = Vec::new();
     for rel in crate_src_dirs {
         let dir = ws_root.join(rel);
@@ -1455,39 +1375,39 @@ fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_
         );
     }
 
-    // 2. Zero `iced` crate dependencies or source imports in `bough-egui` and in non-`iced`
-    //    modules of `bough-plugin-chan` and `bough-plugin-notes`
+    // 2. Zero `iced` crate dependencies or source imports in `scry-egui` and in non-`iced`
+    //    modules of `scry-plugin-chan` and `scry-plugin-notes`
     let egui_toml =
-        std::fs::read_to_string(ws_root.join("crates/bough-egui/Cargo.toml")).expect("egui toml");
-    for banned in ["iced", "bough-iced", "tiny-skia", "tiny_skia"] {
+        std::fs::read_to_string(ws_root.join("crates/scry-egui/Cargo.toml")).expect("egui toml");
+    for banned in ["iced", "scry-iced", "tiny-skia", "tiny_skia"] {
         assert!(
             !egui_toml.contains(banned),
-            "bough-egui/Cargo.toml must not reference `{banned}`"
+            "scry-egui/Cargo.toml must not reference `{banned}`"
         );
     }
     let mut non_iced_rs = Vec::new();
-    collect_rs_files(&ws_root.join("crates/bough-egui/src"), &mut non_iced_rs);
+    collect_rs_files(&ws_root.join("crates/scry-egui/src"), &mut non_iced_rs);
     collect_rs_files(
-        &ws_root.join("crates/bough-plugin-chan/src/model"),
+        &ws_root.join("crates/scry-plugin-chan/src/model"),
         &mut non_iced_rs,
     );
     collect_rs_files(
-        &ws_root.join("crates/bough-plugin-chan/src/core"),
+        &ws_root.join("crates/scry-plugin-chan/src/core"),
         &mut non_iced_rs,
     );
     collect_rs_files(
-        &ws_root.join("crates/bough-plugin-chan/src/egui_view"),
+        &ws_root.join("crates/scry-plugin-chan/src/egui_view"),
         &mut non_iced_rs,
     );
-    non_iced_rs.push(ws_root.join("crates/bough-plugin-chan/src/cli.rs"));
-    non_iced_rs.push(ws_root.join("crates/bough-plugin-notes/src/egui_view.rs"));
+    non_iced_rs.push(ws_root.join("crates/scry-plugin-chan/src/cli.rs"));
+    non_iced_rs.push(ws_root.join("crates/scry-plugin-notes/src/egui_view.rs"));
     for rel in ["model", "client", "core", "egui_view"] {
         collect_rs_files(
-            &ws_root.join("crates/bough-plugin-x/src").join(rel),
+            &ws_root.join("crates/scry-plugin-x/src").join(rel),
             &mut non_iced_rs,
         );
     }
-    non_iced_rs.push(ws_root.join("crates/bough-plugin-x/src/cli.rs"));
+    non_iced_rs.push(ws_root.join("crates/scry-plugin-x/src/cli.rs"));
 
     for file in &non_iced_rs {
         let content = std::fs::read_to_string(file).expect("read non-iced rs");
@@ -1509,23 +1429,23 @@ fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_
         }
     }
 
-    // 3. Zero `egui` imports in `bough-core`, `bough-runtime`, and `bough-iced`
+    // 3. Zero `egui` imports in `scry-core`, `scry-runtime`, and `scry-iced`
     let mut zero_egui_rs = Vec::new();
-    collect_rs_files(&ws_root.join("crates/bough-core/src"), &mut zero_egui_rs);
-    collect_rs_files(&ws_root.join("crates/bough-runtime/src"), &mut zero_egui_rs);
-    collect_rs_files(&ws_root.join("crates/bough-iced/src"), &mut zero_egui_rs);
+    collect_rs_files(&ws_root.join("crates/scry-core/src"), &mut zero_egui_rs);
+    collect_rs_files(&ws_root.join("crates/scry-runtime/src"), &mut zero_egui_rs);
+    collect_rs_files(&ws_root.join("crates/scry-iced/src"), &mut zero_egui_rs);
     collect_rs_files(
-        &ws_root.join("crates/bough-plugin-chan/src/gui"),
+        &ws_root.join("crates/scry-plugin-chan/src/gui"),
         &mut zero_egui_rs,
     );
-    zero_egui_rs.push(ws_root.join("crates/bough-plugin-notes/src/iced_view.rs"));
+    zero_egui_rs.push(ws_root.join("crates/scry-plugin-notes/src/iced_view.rs"));
     for rel in ["model", "client", "core", "iced_view"] {
         collect_rs_files(
-            &ws_root.join("crates/bough-plugin-x/src").join(rel),
+            &ws_root.join("crates/scry-plugin-x/src").join(rel),
             &mut zero_egui_rs,
         );
     }
-    zero_egui_rs.push(ws_root.join("crates/bough-plugin-x/src/cli.rs"));
+    zero_egui_rs.push(ws_root.join("crates/scry-plugin-x/src/cli.rs"));
 
     for file in &zero_egui_rs {
         let content = std::fs::read_to_string(file).expect("read zero-egui rs");
@@ -1549,7 +1469,7 @@ fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_
         }
     }
 
-    // 4. Zero `http` image-loader feature in `bough-egui` & complete `eframe` desktop features
+    // 4. Zero `http` image-loader feature in `scry-egui` & complete `eframe` desktop features
     let root_toml = std::fs::read_to_string(ws_root.join("Cargo.toml")).expect("root Cargo.toml");
     let eframe_line = root_toml
         .lines()
@@ -1581,8 +1501,8 @@ fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_
 
     // 5. Toolkit-free CLI screenshot job & OS clipboard helpers live in `core/screenshot.rs` (not duplicated in `gui/` or `egui_view/`)
     for view_shot_rel in [
-        "crates/bough-plugin-chan/src/gui/screenshot.rs",
-        "crates/bough-plugin-chan/src/egui_view/screenshot.rs",
+        "crates/scry-plugin-chan/src/gui/screenshot.rs",
+        "crates/scry-plugin-chan/src/egui_view/screenshot.rs",
     ] {
         let shot_src = std::fs::read_to_string(ws_root.join(view_shot_rel)).expect("read shot rs");
         let prod_shot = strip_cfg_test_module(&shot_src);
@@ -1596,27 +1516,27 @@ fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_
         );
     }
     let egui_theme_src =
-        std::fs::read_to_string(ws_root.join("crates/bough-egui/src/theme.rs")).expect("theme rs");
+        std::fs::read_to_string(ws_root.join("crates/scry-egui/src/theme.rs")).expect("theme rs");
     assert!(
         !egui_theme_src.contains("from_str_radix"),
-        "bough-egui/src/theme.rs must parse hex colors via scry_core::parse_hex_rgba"
+        "scry-egui/src/theme.rs must parse hex colors via scry_core::parse_hex_rgba"
     );
 }
 
 #[cfg(feature = "egui")]
 #[test]
 fn test_egui_offscreen_screenshot_renders_multi_attachment_post_and_gallery_tiles() {
-    use rschan::core::screenshot::ChanScreenshotJob;
-    use rschan::egui_view::screenshot::{
+    use scry_plugin_chan::core::screenshot::ChanScreenshotJob;
+    use scry_plugin_chan::egui_view::screenshot::{
         inspect_screenshot_rendered_texts, render_chan_screenshot_job,
     };
-    use rschan::model::api::endpoint::{ChanSite, SiteId};
-    use rschan::model::api::post::PostAttachment;
-    use rschan::model::command::AppCommand;
-    use rschan::model::repository::ChanRepository;
-    use rschan::model::session::{ScreenshotPlan, TabSession};
-    use rschan::model::settings::{AppSettings, GalleryLayoutMode};
-    use rschan::model::tab::{ChanTabKindExt, TabKind};
+    use scry_plugin_chan::model::api::endpoint::{ChanSite, SiteId};
+    use scry_plugin_chan::model::api::post::PostAttachment;
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::repository::ChanRepository;
+    use scry_plugin_chan::model::session::{ScreenshotPlan, TabSession};
+    use scry_plugin_chan::model::settings::{AppSettings, GalleryLayoutMode};
+    use scry_plugin_chan::model::tab::{ChanTabKindExt, TabKind};
 
     let sandbox = TestSandbox::new("egui_shot_multi_attachment");
     let site_id = SiteId::eight_chan_moe();
@@ -1634,7 +1554,7 @@ fn test_egui_offscreen_screenshot_renders_multi_attachment_post_and_gallery_tile
         buf
     };
 
-    let att_0 = PostAttachment::from_lynxchan_sha256(rschan::model::api::LynxChanAttachmentSpec {
+    let att_0 = PostAttachment::from_lynxchan_sha256(scry_plugin_chan::model::api::LynxChanAttachmentSpec {
         site_id: &site_id,
         board: "tech",
         thread_no: 790_100,
@@ -1653,7 +1573,7 @@ fn test_egui_offscreen_screenshot_renders_multi_attachment_post_and_gallery_tile
         remote_url: format!("/.media/{sha_0}.png"),
         remote_thumb_url: format!("/.media/t_{sha_0}"),
     });
-    let att_1 = PostAttachment::from_lynxchan_sha256(rschan::model::api::LynxChanAttachmentSpec {
+    let att_1 = PostAttachment::from_lynxchan_sha256(scry_plugin_chan::model::api::LynxChanAttachmentSpec {
         site_id: &site_id,
         board: "tech",
         thread_no: 790_100,
