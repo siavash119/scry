@@ -239,9 +239,9 @@ fn loopback_desu_provider(archive_base: &str) -> ExternalArchiveProvider {
 #[test]
 fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destination_settings_and_cli_screenshot()
 {
-    use bough_core::{ShellTabKind, TabTree, TestSandbox};
-    use bough_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
-    use bough_runtime::{SettingsEvent, ShellSettingsMessage};
+    use scry_core::{ShellTabKind, TabTree, TestSandbox};
+    use scry_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
+    use scry_runtime::{SettingsEvent, ShellSettingsMessage};
     use rschan::cli::{CliArgs, CliCommand};
     use rschan::core::{PostStreamMessage, QuickReplyMessage};
     use rschan::model::command::AppCommand;
@@ -498,8 +498,8 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
         "QuoteSelectedPost (q) on root ArchiveSubpost #77702,1 must insert >>77702,1, got: {quoted_via_q:?}"
     );
 
-    // 4. Open `bough://settings` -> `"chan:external_archives"` section renders provider list, CRUD, and 4chan X import!
-    shell.submit_url("bough://settings");
+    // 4. Open `scry://settings` -> `"chan:external_archives"` section renders provider list, CRUD, and 4chan X import!
+    shell.submit_url("scry://settings");
     let _ = shell.run_headless_frame(&ctx, frame_input());
     shell.apply_settings_event(SettingsEvent::ui(
         ShellSettingsMessage::SelectSection(format!("{CHAN_PLUGIN_ID}:external_archives")),
@@ -576,7 +576,7 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::bough_iced::scroll_ops::find_bounds;
+    use rschan::scry_iced::scroll_ops::find_bounds;
     use rschan::cli::{CliArgs, CliCommand};
     use rschan::core::{PostStreamMessage, QuickReplyMessage};
     use rschan::model::settings::SettingsMessage;

@@ -1,7 +1,7 @@
 #![cfg(feature = "egui")]
 
-use bough_core::{ShellTabKind, TabTree, TestSandbox};
-use bough_egui::{BrowserShell, DockablePanelId, PluginRoute, ShellProfile, ViewRouter};
+use scry_core::{ShellTabKind, TabTree, TestSandbox};
+use scry_egui::{BrowserShell, DockablePanelId, PluginRoute, ShellProfile, ViewRouter};
 use rschan::core::{PostStreamMessage, QuickReplyMessage};
 use rschan::model::api::{Post, Thread};
 use rschan::model::draft::PostDestination;
@@ -161,7 +161,7 @@ fn open_url_and_settle(
     ctx: &egui::Context,
     screen: egui::Rect,
     url: &str,
-) -> bough_core::TabId {
+) -> scry_core::TabId {
     shell.submit_url(url);
     std::thread::sleep(std::time::Duration::from_millis(15));
     shell.run_headless_frame(
@@ -181,7 +181,7 @@ fn open_url_and_settle(
 fn send_thread_loaded(
     shell: &mut BrowserShell,
     is_private: bool,
-    tab_id: bough_core::TabId,
+    tab_id: scry_core::TabId,
     board: &str,
     thread_no: u64,
     thread: Thread,
@@ -251,8 +251,8 @@ fn test_quick_reply_docked_and_detached_composer_quoting_destinations_and_previe
     assert!(contains_rendered_substr(&out_open, "Post Reply"));
 
     // Comment input must be focused by ChanCore's FocusTarget::PluginInput(ComposerBody) and hold >>701
-    let comment_id = bough_plugin_chan::egui_view::egui_plugin_input_id(
-        &bough_runtime::PluginInputRole::ComposerBody,
+    let comment_id = scry_plugin_chan::egui_view::egui_plugin_input_id(
+        &scry_runtime::PluginInputRole::ComposerBody,
     );
     assert!(
         ctx.memory(|m| m.has_focus(comment_id)),
@@ -621,8 +621,8 @@ fn test_interactive_two_layer_captcha_slider_mouse_drag_arrow_nudging_and_submis
     );
 
     // ChanCore requests focus on CaptchaAnswer when legacy 2-layer challenge loads
-    let answer_id = bough_plugin_chan::egui_view::egui_plugin_input_id(
-        &bough_runtime::PluginInputRole::CaptchaAnswer,
+    let answer_id = scry_plugin_chan::egui_view::egui_plugin_input_id(
+        &scry_runtime::PluginInputRole::CaptchaAnswer,
     );
     assert!(
         ctx.memory(|m| m.has_focus(answer_id)),
@@ -688,8 +688,8 @@ fn test_interactive_two_layer_captcha_slider_mouse_drag_arrow_nudging_and_submis
     );
 
     // Focus the puzzle canvas via Shift+Tab cycling from CaptchaAnswer (or Tab cycling) and nudge with ArrowRight & Shift+ArrowRight
-    let solver_id = bough_plugin_chan::egui_view::egui_plugin_input_id(
-        &bough_runtime::PluginInputRole::CaptchaChallenge,
+    let solver_id = scry_plugin_chan::egui_view::egui_plugin_input_id(
+        &scry_runtime::PluginInputRole::CaptchaChallenge,
     );
     ctx.memory_mut(|m| m.request_focus(solver_id));
     shell.run_headless_frame(&ctx, frame_input());
@@ -811,7 +811,7 @@ fn test_interactive_two_layer_captcha_slider_mouse_drag_arrow_nudging_and_submis
 
 #[test]
 fn test_multi_task_captcha_wizard_and_private_tab_texture_eviction() {
-    use bough_core::ShellCommand;
+    use scry_core::ShellCommand;
     use rschan::model::api::posting::CaptchaTask;
     use rschan::model::api::CaptchaChallenge;
 
@@ -1068,8 +1068,8 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
     assert!(contains_rendered_substr(&out_del_open, "Cancel"));
 
     // ConfirmationSecret input must receive focus automatically
-    let secret_id = bough_plugin_chan::egui_view::egui_plugin_input_id(
-        &bough_runtime::PluginInputRole::ConfirmationSecret,
+    let secret_id = scry_plugin_chan::egui_view::egui_plugin_input_id(
+        &scry_runtime::PluginInputRole::ConfirmationSecret,
     );
     assert!(
         ctx.memory(|m| m.has_focus(secret_id)),
@@ -1125,7 +1125,7 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
         },
     );
     // First test wrong password error feedback in the inline confirmation bar
-    bough_egui::focus_and_select_all_text_edit(&ctx, secret_id, 256);
+    scry_egui::focus_and_select_all_text_edit(&ctx, secret_id, 256);
     shell.run_headless_frame(
         &ctx,
         egui::RawInput {
@@ -1162,7 +1162,7 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
     );
 
     // Now override password with valid secret, toggle "Image only", and click "🗑 Delete File"
-    bough_egui::focus_and_select_all_text_edit(&ctx, secret_id, 256);
+    scry_egui::focus_and_select_all_text_edit(&ctx, secret_id, 256);
     shell.run_headless_frame(
         &ctx,
         egui::RawInput {
@@ -1497,7 +1497,7 @@ fn test_quick_reply_trilinear_mipmap_textures_and_custom_site_signin_label() {
     );
 
     // Inspect allocated `chan_qr_` textures in `ctx.tex_manager()` for trilinear mipmapping
-    let expected_opts = bough_egui::trilinear_mipmap_texture_options();
+    let expected_opts = scry_egui::trilinear_mipmap_texture_options();
     {
         let tex_mgr = ctx.tex_manager();
         let reader = tex_mgr.read();
@@ -1536,7 +1536,7 @@ fn test_quick_reply_trilinear_mipmap_textures_and_custom_site_signin_label() {
 
 #[test]
 fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_quick_reply() {
-    use bough_core::ShellCommand;
+    use scry_core::ShellCommand;
     use rschan::model::command::AppCommand;
 
     let (_sandbox, mut shell, ctx) =
@@ -1717,7 +1717,7 @@ fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_q
     );
 
     // 2. SettingsWindow viewport: background tab shortcuts (Ctrl+t, x) must NOT fire, and Escape closes SettingsWindow!
-    bough_egui::unfocus_all(&ctx);
+    scry_egui::unfocus_all(&ctx);
     shell.open_settings(Some("appearance"));
     assert!(shell.settings().is_window_open());
     let settings_vp = BrowserShell::settings_viewport_id();
@@ -1798,7 +1798,7 @@ fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_q
     //    - Tab cycles focus without firing background tab commands
     //    - Ctrl+Enter submits `g_tid`'s draft
     //    - Alt+d docks `panel_id`, and Escape closes `panel_id`!
-    bough_egui::unfocus_all(&ctx);
+    scry_egui::unfocus_all(&ctx);
     shell.run_headless_frame(
         &ctx,
         egui::RawInput {
@@ -1934,10 +1934,10 @@ fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_q
     shell.handle_dockable_panel_ui_action(
         Some(primary_wid),
         &panel_id,
-        bough_egui::DockablePanelUiAction::ToggleDetach,
+        scry_egui::DockablePanelUiAction::ToggleDetach,
     );
     assert!(shell.is_panel_open(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY));
-    bough_egui::unfocus_all(&ctx);
+    scry_egui::unfocus_all(&ctx);
     shell.run_headless_frame(
         &ctx,
         egui::RawInput {
@@ -2017,14 +2017,14 @@ fn test_quick_reply_detached_panel_declares_post_window_instance_and_rschan_clas
         "Quick Reply panel metadata must request X11 WM_CLASS instance 'post'"
     );
     assert_eq!(
-        bough_egui::format_wm_class_bytes(
+        scry_egui::format_wm_class_bytes(
             meta.window_instance.as_deref().unwrap_or(QUICK_REPLY_PANEL_KEY),
             &shell.settings().profile().app_id,
         ),
         b"post\0rschan\0"
     );
     assert_eq!(
-        bough_egui::format_wm_class_bytes("settings", &shell.settings().profile().app_id),
+        scry_egui::format_wm_class_bytes("settings", &shell.settings().profile().app_id),
         b"settings\0rschan\0"
     );
 }
@@ -2097,9 +2097,9 @@ fn test_egui_quoting_posts_inserts_at_cursor_position_not_at_end() {
     shell.run_headless_frame(&ctx, raw());
 
     // Click `#7501` in the post stream -> must insert `>>7501\n` between `"First line\n"` and `"Second line"`!
-    let num_7501_rect = bough_egui::card_rect_by_id(
+    let num_7501_rect = scry_egui::card_rect_by_id(
         &ctx,
-        bough_plugin_chan::egui_view::egui_post_number_id(Some(tab_id), 7501, false),
+        scry_plugin_chan::egui_view::egui_post_number_id(Some(tab_id), 7501, false),
     )
     .expect("#7501 post number rect");
     click_at(&mut shell, &ctx, screen, num_7501_rect.center());
@@ -2143,9 +2143,9 @@ fn test_egui_quoting_posts_inserts_at_cursor_position_not_at_end() {
     press_key(&mut shell, &ctx, screen, egui::Key::Home, egui::Modifiers::NONE);
     shell.run_headless_frame(&ctx, raw());
 
-    let num_7502_rect = bough_egui::card_rect_by_id(
+    let num_7502_rect = scry_egui::card_rect_by_id(
         &ctx,
-        bough_plugin_chan::egui_view::egui_post_number_id(Some(tab_id), 7502, false),
+        scry_plugin_chan::egui_view::egui_post_number_id(Some(tab_id), 7502, false),
     )
     .expect("#7502 post number rect");
     click_at(&mut shell, &ctx, screen, num_7502_rect.center());

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use bough_core::{
+use scry_core::{
     CompiledKeybinds, ContainerViewMode, DomainKeyCode, DomainNamedKey, KeyPressInput,
     KeybindScope, KeybindSequence, MediaExpansionMode, NavAction, PluginKeybindSpec,
     STREAM_ACTION_BOTTOM, STREAM_ACTION_NEXT, STREAM_ACTION_OPEN_COMPOSER,
@@ -11,18 +11,18 @@ use bough_core::{
     TabModifyOp, deduplicate_keybind_sequences, default_shell_keybinds,
     default_stream_keybind_specs,
 };
-use bough_plugin_chan::model::api::Thread;
-use bough_plugin_chan::model::api::post::Post;
-use bough_plugin_chan::model::session::ThreadViewMode;
-use bough_plugin_chan::{CHAN_PLUGIN_ID, ChanCore, Message as ChanMessage};
-use bough_plugin_notes::{NOTES_PLUGIN_ID, NotesPlugin, QUICK_NOTE_PANEL_KEY};
-use bough_plugin_x::client::XEndpoints;
-use bough_plugin_x::client::conversation::ConversationFetchOutcome;
-use bough_plugin_x::{
+use scry_plugin_chan::model::api::Thread;
+use scry_plugin_chan::model::api::post::Post;
+use scry_plugin_chan::model::session::ThreadViewMode;
+use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanCore, Message as ChanMessage};
+use scry_plugin_notes::{NOTES_PLUGIN_ID, NotesPlugin, QUICK_NOTE_PANEL_KEY};
+use scry_plugin_x::client::XEndpoints;
+use scry_plugin_x::client::conversation::ConversationFetchOutcome;
+use scry_plugin_x::{
     ConversationDisplayMode, ConversationThreadData, X_COMPOSER_PANEL_KEY, X_PLUGIN_ID, XAuthor,
     XMediaAttachment, XMediaKind, XMessage, XPlugin, XPost, XSubKey,
 };
-use bough_runtime::{
+use scry_runtime::{
     KeybindDraftKey, LogicalPanelId, PluginCore, PluginRoute, RouterMessage, RuntimeRouter,
     RuntimeWindowId, ScrollOp, SettingsControlSpec, SettingsController, SettingsEvent, ShellAction,
     ShellCore, ShellSettingsMessage,
@@ -914,7 +914,7 @@ async fn test_single_rebind_propagates_across_unified_feed_chan_x_and_notes_via_
             core.workspace(),
             core.workspace().window(wid).expect("win").tab_tree(),
             container_id,
-            &bough_runtime::MediaStore::new(),
+            &scry_runtime::MediaStore::new(),
             core.settings().shell_settings(),
             false,
         )
@@ -1474,8 +1474,8 @@ async fn test_strict_panel_keybind_isolation_across_quick_reply_x_composer_and_q
 #[tokio::test]
 async fn test_legacy_shell_json_and_bundle_keybind_migration_with_gg_normalization_across_all_plugins()
  {
-    let sandbox = bough_core::TestSandbox::new("legacy_plugin_keybind_migration_all");
-    let profile = bough_runtime::ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    let sandbox = scry_core::TestSandbox::new("legacy_plugin_keybind_migration_all");
+    let profile = scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
     std::fs::create_dir_all(&profile.config_dir).expect("create config_dir");
 
     // 1. Write legacy shell.json with pre-unification plugin_keybinds + legacy factory "g g" on stream_top
@@ -1508,7 +1508,7 @@ async fn test_legacy_shell_json_and_bundle_keybind_migration_with_gg_normalizati
     )
     .expect("write shell.json");
 
-    let (mut core, boot_fx) = ShellCore::boot(bough_runtime::ShellBoot::new(
+    let (mut core, boot_fx) = ShellCore::boot(scry_runtime::ShellBoot::new(
         profile.clone(),
         build_all_plugins_router(),
     ));
@@ -1528,7 +1528,7 @@ async fn test_legacy_shell_json_and_bundle_keybind_migration_with_gg_normalizati
     assert_eq!(
         migrated
             .stream_keybinds
-            .get(bough_core::STREAM_ACTION_TOGGLE_MEDIA_ONLY),
+            .get(scry_core::STREAM_ACTION_TOGGLE_MEDIA_ONLY),
         Some(&vec!["Alt+i".to_string()])
     );
     assert_eq!(
@@ -1538,7 +1538,7 @@ async fn test_legacy_shell_json_and_bundle_keybind_migration_with_gg_normalizati
     assert_eq!(
         migrated
             .stream_keybinds
-            .get(bough_core::STREAM_ACTION_OPEN_EXTERNAL_MEDIA),
+            .get(scry_core::STREAM_ACTION_OPEN_EXTERNAL_MEDIA),
         Some(&vec!["Alt+o".to_string()])
     );
     assert_eq!(
@@ -1663,7 +1663,7 @@ async fn test_shell_command_stage1_precedes_quick_reply_raw_key_press_while_pres
     assert!(
         tab_fx
             .focus_requests
-            .contains(&bough_runtime::ShellFocusRequest::Cycle { reverse: false }),
+            .contains(&scry_runtime::ShellFocusRequest::Cycle { reverse: false }),
         "Default Tab with QuickReply open must emit forward Cycle focus request"
     );
     let shift_tab_fx = core.dispatch(ShellAction::KeyPressed {
@@ -1674,7 +1674,7 @@ async fn test_shell_command_stage1_precedes_quick_reply_raw_key_press_while_pres
     assert!(
         shift_tab_fx
             .focus_requests
-            .contains(&bough_runtime::ShellFocusRequest::Cycle { reverse: true })
+            .contains(&scry_runtime::ShellFocusRequest::Cycle { reverse: true })
     );
 
     // 2. Load fixture CAPTCHA challenge -> auto-focuses CAPTCHA control -> unmodified 'l' steps CAPTCHA tile instead of expanding sidebar tree!
@@ -1683,11 +1683,11 @@ async fn test_shell_command_stage1_precedes_quick_reply_raw_key_press_while_pres
         r#"<html><body><script>window.parent.postMessage({{"twister":{{"challenge":"tw_wiz_1","ttl":120,"ticket":"tkt_wiz","tasks":[{{"str":"Task 1","items":["{0}","{0}","{0}"]}}]}}}}, '*');</script></body></html>"#,
         png_b64
     );
-    let challenge = bough_plugin_chan::model::api::posting::parse_captcha_json(&html)
+    let challenge = scry_plugin_chan::model::api::posting::parse_captcha_json(&html)
         .expect("fixture captcha json");
     let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
         CHAN_PLUGIN_ID,
-        ChanMessage::QuickReply(bough_plugin_chan::core::QuickReplyMessage::CaptchaLoaded {
+        ChanMessage::QuickReply(scry_plugin_chan::core::QuickReplyMessage::CaptchaLoaded {
             tab_id: chan_tid,
             result: Ok(challenge),
         }),
@@ -1784,7 +1784,7 @@ async fn test_shell_command_stage1_precedes_quick_reply_raw_key_press_while_pres
         !tab_shell_fx
             .focus_requests
             .iter()
-            .any(|r| matches!(r, bough_runtime::ShellFocusRequest::Cycle { .. })),
+            .any(|r| matches!(r, scry_runtime::ShellFocusRequest::Cycle { .. })),
         "QuickReply RawKeyPress Tab must NOT hijack ShellCommand::ToggleSidebar bound to Tab"
     );
     assert_eq!(

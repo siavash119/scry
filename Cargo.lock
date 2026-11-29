@@ -660,156 +660,16 @@ dependencies = [
 name = "bough"
 version = "0.1.0"
 dependencies = [
- "bough-core",
- "bough-egui",
- "bough-iced",
- "bough-plugin-chan",
- "bough-plugin-notes",
- "bough-plugin-x",
- "bough-runtime",
  "iced",
+ "scry-core",
+ "scry-egui",
+ "scry-iced",
+ "scry-plugin-chan",
+ "scry-plugin-notes",
+ "scry-plugin-x",
+ "scry-runtime",
  "serde_json",
  "tokio",
-]
-
-[[package]]
-name = "bough-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "bough-egui"
-version = "0.1.0"
-dependencies = [
- "arboard",
- "bough-core",
- "bough-runtime",
- "eframe",
- "egui",
- "egui-wgpu",
- "egui_extras",
- "egui_system_font_provider",
- "egui_virtual_list",
- "fontique",
- "harfrust",
- "image",
- "pollster 0.4.0",
- "raw-window-handle",
- "rfd",
- "serde",
- "serde_json",
- "skrifa",
- "system-fonts",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "wgpu",
- "x11rb",
-]
-
-[[package]]
-name = "bough-iced"
-version = "0.1.0"
-dependencies = [
- "bough-core",
- "bough-runtime",
- "iced",
- "image",
- "rfd",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "bough-plugin-chan"
-version = "0.1.0"
-dependencies = [
- "bough-core",
- "bough-egui",
- "bough-iced",
- "bough-plugin-notes",
- "bough-runtime",
- "chrono",
- "dirs",
- "egui",
- "egui_virtual_list",
- "httpdate",
- "iced",
- "image",
- "regex",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "bough-plugin-notes"
-version = "0.1.0"
-dependencies = [
- "bough-core",
- "bough-egui",
- "bough-iced",
- "bough-runtime",
- "egui",
- "iced",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "bough-plugin-x"
-version = "0.1.0"
-dependencies = [
- "base64",
- "bough-core",
- "bough-egui",
- "bough-iced",
- "bough-runtime",
- "chrono",
- "egui",
- "egui_virtual_list",
- "iced",
- "image",
- "regex",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "url",
-]
-
-[[package]]
-name = "bough-runtime"
-version = "0.1.0"
-dependencies = [
- "aes",
- "bough-core",
- "cipher",
- "dirs",
- "hmac",
- "image",
- "pbkdf2",
- "rusqlite",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "tokio",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -4749,17 +4609,17 @@ dependencies = [
 name = "rschan"
 version = "0.1.0"
 dependencies = [
- "bough-core",
- "bough-egui",
- "bough-iced",
- "bough-plugin-chan",
- "bough-plugin-notes",
- "bough-runtime",
  "egui",
  "httpdate",
  "iced",
  "image",
  "reqwest",
+ "scry-core",
+ "scry-egui",
+ "scry-iced",
+ "scry-plugin-chan",
+ "scry-plugin-notes",
+ "scry-runtime",
  "serde_json",
  "tokio",
  "tracing",
@@ -4947,6 +4807,146 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "scry-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "scry-egui"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "eframe",
+ "egui",
+ "egui-wgpu",
+ "egui_extras",
+ "egui_system_font_provider",
+ "egui_virtual_list",
+ "fontique",
+ "harfrust",
+ "image",
+ "pollster 0.4.0",
+ "raw-window-handle",
+ "rfd",
+ "scry-core",
+ "scry-runtime",
+ "serde",
+ "serde_json",
+ "skrifa",
+ "system-fonts",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "wgpu",
+ "x11rb",
+]
+
+[[package]]
+name = "scry-iced"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "image",
+ "rfd",
+ "scry-core",
+ "scry-runtime",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "scry-plugin-chan"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dirs",
+ "egui",
+ "egui_virtual_list",
+ "httpdate",
+ "iced",
+ "image",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "scry-core",
+ "scry-egui",
+ "scry-iced",
+ "scry-plugin-notes",
+ "scry-runtime",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "scry-plugin-notes"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "iced",
+ "scry-core",
+ "scry-egui",
+ "scry-iced",
+ "scry-runtime",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "scry-plugin-x"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "egui",
+ "egui_virtual_list",
+ "iced",
+ "image",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "scry-core",
+ "scry-egui",
+ "scry-iced",
+ "scry-runtime",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+]
+
+[[package]]
+name = "scry-runtime"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "cipher",
+ "dirs",
+ "hmac",
+ "image",
+ "pbkdf2",
+ "rusqlite",
+ "scry-core",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
 
 [[package]]
 name = "sctk-adwaita"

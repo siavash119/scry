@@ -3,11 +3,11 @@
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 
-use rschan::bough_core::{
+use rschan::scry_core::{
     KeyPressInput, PluginTabStore, RouteMeta, ShellCommand, ShellTabKind, TabId, TabModifyOp,
     TabNode, TabTree,
 };
-use rschan::bough_iced::{
+use rschan::scry_iced::{
     BrowserShell, PluginRoute, PluginRouteMeta, PluginTopology, RouterHeaderAction, RouterMessage,
     SearchBarMessage, ShellMessage, ShellProfile, SidebarMessage, ViewEvent, ViewRouter,
     key_press_input_from_iced,
@@ -72,10 +72,10 @@ pub fn parse_shell_key_command(
     input: &KeyPressInput,
     is_input_focused: bool,
 ) -> Option<ShellCommand> {
-    rschan::bough_core::parse_action_with_compiled(
+    rschan::scry_core::parse_action_with_compiled(
         input,
         is_input_focused,
-        &rschan::bough_core::CompiledKeybinds::<ShellCommand>::default(),
+        &rschan::scry_core::CompiledKeybinds::<ShellCommand>::default(),
     )
 }
 
@@ -847,10 +847,10 @@ impl TestApp {
     #[allow(dead_code)]
     pub fn shell_settings_msg(
         &mut self,
-        msg: rschan::bough_iced::ShellSettingsMessage,
+        msg: rschan::scry_iced::ShellSettingsMessage,
     ) -> iced::Task<ShellMessage> {
         self.shell.update(ShellMessage::Settings(
-            rschan::bough_iced::SettingsEvent::ui(msg, true),
+            rschan::scry_iced::SettingsEvent::ui(msg, true),
         ))
     }
 

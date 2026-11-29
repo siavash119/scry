@@ -1,0 +1,21 @@
+[package]
+name = "scry-plugin-notes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lightweight reference starter plugin for Bough (notes://, note:<slug>, https://notes.local/<slug>)"
+
+[features]
+default = ["iced"]
+iced = ["dep:scry-iced", "dep:iced"]
+egui = ["dep:scry-egui", "dep:egui"]
+
+[dependencies]
+scry-core.workspace = true
+scry-runtime.workspace = true
+scry-iced = { workspace = true, optional = true }
+scry-egui = { workspace = true, optional = true, default-features = false }
+iced = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true

@@ -116,7 +116,7 @@ fn test_tall_image_expansion_aligns_within_viewport_bounds() {
 
     // 1. Case A: Card is taller than viewport (card_height 800 >= win_height 684)
     // Must align card top to win_top
-    let tall_placement = rschan::bough_iced::scroll_ops::WidgetPlacement {
+    let tall_placement = rschan::scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 50.0,
             y: 350.0,
@@ -134,7 +134,7 @@ fn test_tall_image_expansion_aligns_within_viewport_bounds() {
     let _ = app.send(Message::MediaExpandedBoundsResolved(Some(tall_placement)));
 
     // 2. Case B: Card fits within viewport (card_height 500 < win_height 684)
-    let normal_placement = rschan::bough_iced::scroll_ops::WidgetPlacement {
+    let normal_placement = rschan::scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 50.0,
             y: 250.0,
@@ -160,7 +160,7 @@ fn test_unexpanding_image_bounds_and_scroll_adjustment() {
 
     // When a post un-expands and its top was pulled above the viewport (e.g. card_top = 10.0, win_top = 50.0),
     // MediaExpandedBoundsResolved scrolls up (delta = -40.0) so the post header remains in view at win_top!
-    let collapsed_above_viewport = rschan::bough_iced::scroll_ops::WidgetPlacement {
+    let collapsed_above_viewport = rschan::scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 50.0,
             y: 10.0,
@@ -363,7 +363,7 @@ fn test_downloaded_original_displays_immediately_on_message() {
     let _ = app.send(Message::OriginalMediaDownloaded {
         tab_id: t1,
         post_no: 999,
-        result: Ok(rschan::bough_core::MediaKey::Disk(original_file)),
+        result: Ok(rschan::scry_core::MediaKey::Disk(original_file)),
     });
 
     // 4. view() now renders with full-size downloaded media without waiting for whole thread to update
@@ -469,7 +469,7 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
         app.chan()
             .repo
             .peek_media(false, &post.thread_thumb_ref("g", 500)),
-        Some(rschan::bough_core::MediaKey::Disk(thumb_file))
+        Some(rschan::scry_core::MediaKey::Disk(thumb_file))
     );
     let _ = app.view();
 }
@@ -932,7 +932,7 @@ async fn test_download_and_open_video_opens_local_file() {
         .await;
     assert_eq!(post_no, 701);
     assert!(res.is_ok());
-    assert_eq!(res.unwrap(), rschan::bough_core::MediaKey::Disk(target));
+    assert_eq!(res.unwrap(), rschan::scry_core::MediaKey::Disk(target));
 }
 
 #[test]
@@ -942,7 +942,7 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
     use rschan::gui::components::PostStreamMessage;
     use rschan::gui::components::post_card::post_media_id;
     use rschan::gui::components::thread_view::{THREAD_SCROLLABLE_ID, post_body_card_id};
-    use rschan::bough_iced::scroll_ops::find_expanded_media_bounds;
+    use rschan::scry_iced::scroll_ops::find_expanded_media_bounds;
     use rschan::model::api::Thread;
     use rschan::model::api::post::Post;
     use rschan::model::command::AppCommand;
@@ -1045,7 +1045,7 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
     );
 
     let resolve_bounds =
-        |app: &TestApp, post_no: u64| -> rschan::bough_iced::scroll_ops::ExpandedMediaPlacement {
+        |app: &TestApp, post_no: u64| -> rschan::scry_iced::scroll_ops::ExpandedMediaPlacement {
             let mut elem = app.view();
             let mut tree = iced::advanced::widget::Tree::empty();
             tree.diff(&mut elem);
@@ -1185,7 +1185,7 @@ fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
     use rschan::gui::components::post_card::post_media_id;
     use rschan::model::settings::{SettingsMessage, SettingsNumericField};
     use rschan::gui::components::thread_view::post_body_card_id;
-    use rschan::bough_iced::scroll_ops::find_expanded_media_bounds;
+    use rschan::scry_iced::scroll_ops::find_expanded_media_bounds;
     use rschan::gui::screenshot::capture_tab_screenshot;
     use rschan::model::api::Thread;
     use rschan::model::api::post::Post;
@@ -1393,11 +1393,11 @@ fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
         post_600_scale_1_0.height
     );
     assert!(
-        !rschan::bough_core::should_push_down_expanded_media(804.0, 436.0, 8.0, 1.0, 0.0),
+        !rschan::scry_core::should_push_down_expanded_media(804.0, 436.0, 8.0, 1.0, 0.0),
         "1.0x scale leaves 360px >= 300px -> side-by-side"
     );
     assert!(
-        rschan::bough_core::should_push_down_expanded_media(804.0, 436.0, 8.0, 1.5, 0.0),
+        rschan::scry_core::should_push_down_expanded_media(804.0, 436.0, 8.0, 1.5, 0.0),
         "1.5x scale requires 450px > 360px -> push down underneath"
     );
 }
@@ -1409,8 +1409,8 @@ fn test_post_110426552_media_expand_ui_scale_and_collapse_dimensions() {
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::bough_core::{MediaKey, ShellCommand};
-    use rschan::bough_iced::scroll_ops::find_expanded_media_bounds;
+    use rschan::scry_core::{MediaKey, ShellCommand};
+    use rschan::scry_iced::scroll_ops::find_expanded_media_bounds;
     use rschan::gui::components::PostStreamMessage;
     use rschan::gui::components::post_card::post_media_id;
     use rschan::gui::components::thread_view::post_body_card_id;
@@ -1717,8 +1717,8 @@ fn test_animated_gif_playback_across_virtual_stream_warm_downloaded_and_private_
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::bough_core::MediaKey;
-    use rschan::bough_iced::scroll_ops::find_expanded_media_bounds;
+    use rschan::scry_core::MediaKey;
+    use rschan::scry_iced::scroll_ops::find_expanded_media_bounds;
     use rschan::gui::components::PostStreamMessage;
     use rschan::gui::components::post_card::post_media_id;
     use rschan::gui::components::thread_view::post_body_card_id;
@@ -1960,7 +1960,7 @@ fn test_animated_gif_playback_across_virtual_stream_warm_downloaded_and_private_
     );
 
     // 3. PrivateWindow ephemeral GIF animates and is completely purged from both MediaStore & MediaCache on close
-    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::NewPrivateWindow);
+    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::NewPrivateWindow);
     let priv_win = app.focused_window_id().expect("priv win");
     let priv_tab = app.add_private_tab(
         None,
@@ -1993,7 +1993,7 @@ fn test_animated_gif_playback_across_virtual_stream_warm_downloaded_and_private_
         result: Ok(priv_key.clone()),
     });
     assert!(app.media_cache().get_gif(&priv_key).is_some());
-    let _ = app.update(rschan::bough_iced::ShellMessage::WindowClosed(priv_win));
+    let _ = app.update(rschan::scry_iced::ShellMessage::WindowClosed(priv_win));
     assert!(
         app.media_cache().get_gif(&priv_key).is_none()
             && app.media_cache().store().get_gif(&priv_key).is_none(),

@@ -8,14 +8,14 @@ use rschan::gui::components::board_view::BoardMessage;
 use rschan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
 
 fn parse_chan_key_command(
-    input: &rschan::bough_core::KeyPressInput,
+    input: &rschan::scry_core::KeyPressInput,
     is_input_focused: bool,
 ) -> Option<rschan::model::command::AppCommand> {
-    use rschan::bough_core::{
+    use rschan::scry_core::{
         CompiledPluginKeybinds, KeySequenceState, SequenceMatchOutcome,
         default_stream_keybind_specs,
     };
-    use rschan::bough_runtime::PluginCore;
+    use rschan::scry_runtime::PluginCore;
     use rschan::model::command::AppCommand;
     use std::collections::HashMap;
 
@@ -168,7 +168,7 @@ fn test_jk_scroll_alignment_for_large_posts() {
     let _ = app.select_tab(t1);
 
     // Large post: height 900 > viewport height (700 - 16 = 684)
-    let large_placement = rschan::bough_iced::scroll_ops::WidgetPlacement {
+    let large_placement = rschan::scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 50.0,
             y: 250.0,
@@ -926,7 +926,7 @@ fn test_post_country_flags_rendering_and_emoji_conversion() {
 
 #[test]
 fn test_alternating_odd_even_post_and_nested_background_colors() {
-    use rschan::bough_iced::theme::{BG_CARD, BG_CARD_ALT, BG_INPUT, BG_INPUT_ALT};
+    use rschan::scry_iced::theme::{BG_CARD, BG_CARD_ALT, BG_INPUT, BG_INPUT_ALT};
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
 
@@ -1032,7 +1032,7 @@ fn test_post_with_many_replies_wraps_cleanly() {
 fn test_refactored_post_card_builder() {
     use rschan::gui::components::post_card::PostCard;
     use rschan::gui::components::rich_comment::render_comment_static;
-    use rschan::bough_iced::theme::DARK_PALETTE;
+    use rschan::scry_iced::theme::DARK_PALETTE;
     use rschan::model::api::post::Post;
 
     #[derive(Debug, Clone)]
@@ -1067,7 +1067,7 @@ fn test_refactored_post_card_builder() {
 #[test]
 fn test_refactored_rich_comment_rendering() {
     use rschan::gui::components::rich_comment::{render_comment_static, render_comment_with_clickable_quotes, QuoteAction};
-    use rschan::bough_iced::theme::DARK_PALETTE;
+    use rschan::scry_iced::theme::DARK_PALETTE;
 
     #[derive(Debug, Clone)]
     #[allow(dead_code)]
@@ -1167,7 +1167,7 @@ fn test_pol_545472844_render_speed() {
 
 #[test]
 fn test_clickable_url_highlighting_and_actions() {
-    use rschan::bough_iced::{BodyHighlight, BodyLineHighlighter};
+    use rschan::scry_iced::{BodyHighlight, BodyLineHighlighter};
     use rschan::gui::components::rich_comment::ChanLineHighlighter;
     use rschan::model::api::post::{quote_target_at_col, QuoteTarget};
 
@@ -1210,7 +1210,7 @@ fn test_jk_navigation_uses_instant_scroll_animation() {
     );
     let _ = app.select_tab(t1);
 
-    let placement = rschan::bough_iced::scroll_ops::WidgetPlacement {
+    let placement = rschan::scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 0.0,
             y: 400.0,
@@ -1399,7 +1399,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
     assert_eq!(app.tab(t_id).focused_nested_path(), None);
 
     // 13. Keybind configuration parsing checks
-    use rschan::bough_iced::key_press_input_from_iced;
+    use rschan::scry_iced::key_press_input_from_iced;
     assert_eq!(
         parse_chan_key_command(
             &key_press_input_from_iced(
@@ -1561,7 +1561,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     assert_eq!(app.tab(t_id).focused_idx(), 0, "Mouse Back button must return to post 100");
 
     // 3. Keybinding chord parsing checks
-    use rschan::bough_iced::key_press_input_from_iced;
+    use rschan::scry_iced::key_press_input_from_iced;
     assert_eq!(
         parse_chan_key_command(
             &key_press_input_from_iced(
@@ -1833,7 +1833,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     );
     assert!(app.last_clipboard_content().is_some());
     match &app.chan().last_clipboard_payload {
-        Some(rschan::bough_runtime::ClipboardPayload::Text(txt)) => {
+        Some(rschan::scry_runtime::ClipboardPayload::Text(txt)) => {
             assert_eq!(txt, "Root post cleaned comment\nsecond line");
         }
         other => panic!("Expected ClipboardPayload::Text, got {:?}", other),
@@ -1848,7 +1848,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         false,
     );
     match &app.chan().last_clipboard_payload {
-        Some(rschan::bough_runtime::ClipboardPayload::Text(txt)) => {
+        Some(rschan::scry_runtime::ClipboardPayload::Text(txt)) => {
             assert_eq!(txt, ">>500 Nested reply comment text");
         }
         other => panic!(
@@ -1866,7 +1866,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         false,
     );
     match &app.chan().last_clipboard_payload {
-        Some(rschan::bough_runtime::ClipboardPayload::RgbaImage {
+        Some(rschan::scry_runtime::ClipboardPayload::RgbaImage {
             width,
             height,
             rgba,
@@ -1885,7 +1885,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     let _ = app.apply_settings(|ctrl, router| {
         ctrl.set_stream_keybind("copy_post_text", "Ctrl+y");
         ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "copy_post_media", "Ctrl+p", router);
-        rschan::bough_iced::SettingsOutcome::none()
+        rschan::scry_iced::SettingsOutcome::none()
     });
 
     // Plain 'y' and 'p' no longer trigger copy when rebound
@@ -1906,7 +1906,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     );
     assert!(matches!(
         &app.chan().last_clipboard_payload,
-        Some(rschan::bough_runtime::ClipboardPayload::Text(t)) if t == "Root post cleaned comment\nsecond line"
+        Some(rschan::scry_runtime::ClipboardPayload::Text(t)) if t == "Root post cleaned comment\nsecond line"
     ));
 
     // Ctrl+p triggers CopyPostMedia
@@ -1918,7 +1918,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     );
     assert!(matches!(
         &app.chan().last_clipboard_payload,
-        Some(rschan::bough_runtime::ClipboardPayload::RgbaImage { width: 2, height: 2, .. })
+        Some(rschan::scry_runtime::ClipboardPayload::RgbaImage { width: 2, height: 2, .. })
     ));
 }
 
@@ -2133,7 +2133,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
 
 #[test]
 fn test_quick_reply_detached_window_and_auth_settings() {
-    use rschan::bough_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
+    use rschan::scry_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
     use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
     use rschan::gui::components::quick_reply::QuickReplyMessage;
     use rschan::model::settings::SettingsMessage;
@@ -2357,7 +2357,7 @@ fn test_kuroba_multi_task_captcha_ticket_and_firefox_headers_import() {
             .repo
             .scoped(false)
             .effective_user_agent_for_url("https://desuarchive.org/g/"),
-        rschan::bough_core::DEFAULT_SHELL_USER_AGENT
+        rschan::scry_core::DEFAULT_SHELL_USER_AGENT
     );
     assert_eq!(
         app.chan().cookie_store.chan_cookie_value("cf_clearance").as_deref(),
@@ -2505,7 +2505,7 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
 #[test]
 fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
     use iced::keyboard::{key::Code, key::Named, Key, Modifiers};
-    use rschan::bough_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
+    use rschan::scry_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
     use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
     use rschan::gui::components::quick_reply::QuickReplyMessage;
     use rschan::gui::components::PostStreamMessage;
@@ -2881,7 +2881,7 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
     );
     assert_eq!(
         app.tab(t_id).stream().pending_scroll_realign,
-        Some(rschan::bough_core::StreamScrollTarget::AlignEdge {
+        Some(rschan::scry_core::StreamScrollTarget::AlignEdge {
             index: 2200,
             sub_key: None,
             align_top: true,
@@ -2891,7 +2891,7 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
 
 #[test]
 fn test_detached_quick_reply_saves_and_restores_window_size() {
-    use rschan::bough_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
+    use rschan::scry_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
     use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
     use rschan::gui::components::quick_reply::QuickReplyMessage;
 
@@ -2956,7 +2956,7 @@ fn test_detached_quick_reply_saves_and_restores_window_size() {
     let shell_cfg_path = app.profile().shell_settings_path();
     let raw_shell_cfg = std::fs::read_to_string(&shell_cfg_path)
         .expect("Saved shell_settings.json should exist");
-    let reloaded: rschan::bough_core::ShellSettings =
+    let reloaded: rschan::scry_core::ShellSettings =
         serde_json::from_str(&raw_shell_cfg).expect("Saved shell settings should load");
     let reloaded_pref = reloaded
         .dockable_panels
@@ -2989,7 +2989,7 @@ fn test_detached_quick_reply_saves_and_restores_window_size() {
 
 #[test]
 fn test_quick_reply_comment_minimum_height_and_resize_floor() {
-    use rschan::bough_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
+    use rschan::scry_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
     use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
     use rschan::gui::components::quick_reply::{
         QuickReplyMessage, QUICK_REPLY_COMMENT_MIN_HEIGHT,
@@ -3068,7 +3068,7 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
     // the 12px column bottom padding places the last card's bottom at viewport_bottom - 12.0.
     // Pressing 'b' (ScrollSelectedToBottomResolved) or 'j' (PostBoundsResolved) must not shift scroll_y.
     app.tab_mut(t_id).set_scroll_y(500.0);
-    let bottom_placement = rschan::bough_iced::scroll_ops::WidgetPlacement {
+    let bottom_placement = rschan::scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 12.0,
             y: 538.0,
@@ -3109,7 +3109,7 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
     // 2. At the very top of a thread (scroll_y = 0.0), the 12px column top padding places
     // the first card's top at viewport_top + 12.0. Pressing 't' or 'k' must not shift scroll_y.
     app.tab_mut(t_id).set_scroll_y(0.0);
-    let top_placement = rschan::bough_iced::scroll_ops::WidgetPlacement {
+    let top_placement = rschan::scry_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 12.0,
             y: 62.0, // card_top = 62.0 == viewport_top (50.0) + 12.0
@@ -3139,7 +3139,7 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
 #[test]
 fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_setting() {
     use iced::keyboard::{key::Code, Key, Modifiers};
-    use rschan::bough_iced::key_press_input_from_iced;
+    use rschan::scry_iced::key_press_input_from_iced;
     use rschan::model::settings::SettingsMessage;
     use rschan::gui::components::PostStreamMessage;
     use rschan::model::command::AppCommand;
@@ -3417,7 +3417,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     assert!(decoded_single.width() > 200 && decoded_single.height() > 50);
     assert!(matches!(
         &app.chan().last_clipboard_payload,
-        Some(rschan::bough_runtime::ClipboardPayload::RgbaImage { .. })
+        Some(rschan::scry_runtime::ClipboardPayload::RgbaImage { .. })
     ));
     assert!(matches!(
         app.last_clipboard_content(),
@@ -3475,7 +3475,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     assert!(decoded_gallery.width() > 200 && decoded_gallery.height() > 100);
 
     // 4. First Escape clears selected_posts without leaving Gallery mode
-    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::CloseOverlay);
+    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::CloseOverlay);
     assert!(app.tab(t_id).selected_posts().is_empty());
     assert_eq!(
         app.tab(t_id).view_mode(),
@@ -3567,8 +3567,8 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
     use rschan::gui::components::post_card::PostCard;
     use rschan::gui::components::thread_view::{post_card_id, ThreadViewMode};
     use rschan::gui::components::PostStreamMessage;
-    use rschan::bough_iced::scroll_ops::find_bounds;
-    use rschan::bough_iced::theme::DARK_PALETTE;
+    use rschan::scry_iced::scroll_ops::find_bounds;
+    use rschan::scry_iced::theme::DARK_PALETTE;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::command::AppCommand;
@@ -4170,7 +4170,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
     let _ = app.cmd(AppCommand::NavigatePrev);
     let _ = app.send(Message::ProcessPendingFrameLifecycle);
     let _ = app.send(Message::PostBoundsResolved {
-        placement: Some(rschan::bough_iced::scroll_ops::WidgetPlacement {
+        placement: Some(rschan::scry_iced::scroll_ops::WidgetPlacement {
             card_screen_bounds: iced::Rectangle {
                 x: 12.0,
                 y: -80.0,
@@ -4230,7 +4230,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
 #[test]
 fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     use iced::advanced::Widget;
-    use rschan::bough_iced::ShellMessage;
+    use rschan::scry_iced::ShellMessage;
     use rschan::gui::app::state::ScreenshotScope;
     use rschan::model::settings::SettingsMessage;
     use rschan::gui::screenshot::capture_tab_screenshot;
@@ -5023,7 +5023,7 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
 
 #[test]
 fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_tab_reply_refresh() {
-    use rschan::bough_core::TabModifyOp;
+    use rschan::scry_core::TabModifyOp;
     use rschan::gui::components::PostStreamMessage;
     use rschan::gui::components::board_view::BoardMessage;
     use rschan::gui::components::quick_reply::QuickReplyMessage;
@@ -5526,7 +5526,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
     app.tab_mut(child_g1).mark_dead();
     let _ = app.shell.modify_focused_tab(TabModifyOp::SetBadge {
         tab_id: child_g1,
-        badge: rschan::bough_core::TabBadge {
+        badge: rschan::scry_core::TabBadge {
             alert_label: Some("404".to_string()),
             ..Default::default()
         },
@@ -5781,7 +5781,7 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Shell, Widget};
     use iced::{Rectangle, Size};
-    use rschan::bough_iced::scroll_ops::{
+    use rschan::scry_iced::scroll_ops::{
         compute_placement_scroll_delta, find_bounds, ScrollAlignmentMode, WidgetPlacement,
     };
     use rschan::gui::components::container_merged_view::{
@@ -5801,7 +5801,7 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
     )
     .expect("tiny-skia renderer");
 
-    let resolve_card = |root: &mut iced::Element<'_, rschan::bough_iced::ShellMessage>,
+    let resolve_card = |root: &mut iced::Element<'_, rschan::scry_iced::ShellMessage>,
                         tree: &mut iced::advanced::widget::Tree,
                         win_size: Size,
                         card_id: iced::widget::Id|
@@ -5821,7 +5821,7 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
         }
     };
 
-    let scroll_by_y = |root: &mut iced::Element<'_, rschan::bough_iced::ShellMessage>,
+    let scroll_by_y = |root: &mut iced::Element<'_, rschan::scry_iced::ShellMessage>,
                        tree: &mut iced::advanced::widget::Tree,
                        scroller_id: iced::widget::Id,
                        dy: f32| {
@@ -5865,7 +5865,7 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
         );
     };
 
-    let snap_end = |root: &mut iced::Element<'_, rschan::bough_iced::ShellMessage>,
+    let snap_end = |root: &mut iced::Element<'_, rschan::scry_iced::ShellMessage>,
                     tree: &mut iced::advanced::widget::Tree,
                     scroller_id: iced::widget::Id| {
         struct SnapEnd {
@@ -6102,9 +6102,9 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::bough_core::CardWidthMode;
-    use rschan::bough_iced::scroll_ops::find_bounds;
-    use rschan::bough_iced::{compute_universal_card_geometry, compute_universal_card_width};
+    use rschan::scry_core::CardWidthMode;
+    use rschan::scry_iced::scroll_ops::find_bounds;
+    use rschan::scry_iced::{compute_universal_card_geometry, compute_universal_card_width};
     use rschan::gui::components::post_card::{
         HeaderItemSpec, PostCardWidthSpec, StreamPostGeometryParams,
         build_stream_post_universal_card_spec, compute_natural_post_card_width,
@@ -6295,9 +6295,9 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
     use iced::advanced::widget::operation::Outcome;
     use iced::advanced::{Shell, Widget};
     use iced::{Point, Rectangle, Size};
-    use rschan::bough_core::{CardWidthMode, MediaExpansionMode};
-    use rschan::bough_iced::HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE;
-    use rschan::bough_iced::scroll_ops::{WidgetPlacement, find_bounds};
+    use rschan::scry_core::{CardWidthMode, MediaExpansionMode};
+    use rschan::scry_iced::HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE;
+    use rschan::scry_iced::scroll_ops::{WidgetPlacement, find_bounds};
     use rschan::gui::components::container_merged_view::container_post_card_id;
     use rschan::gui::components::post_card::{
         post_media_hscroll_id, post_media_id, post_media_zoom_id,
@@ -6640,7 +6640,7 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
     use iced::advanced::widget::operation::Outcome;
     use iced::advanced::{Shell, Widget};
     use iced::{Point, Rectangle, Size};
-    use rschan::bough_iced::{BodyClickedToken, BodyHighlight, BodyLineHighlighter, find_bounds};
+    use rschan::scry_iced::{BodyClickedToken, BodyHighlight, BodyLineHighlighter, find_bounds};
     use rschan::gui::components::rich_comment::{ChanLineHighlighter, chan_body_highlighter};
     use rschan::gui::components::thread_view::post_card_id;
     use rschan::model::api::Thread;
@@ -6725,7 +6725,7 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
         .collect();
     let _ = app.send_thread_loaded(tab_id, Ok(Thread::new(posts)));
 
-    // Pool is backed by bough_iced::HydratedBodyPool<NestedReplyPath> and prunes >80 stream offscreen items
+    // Pool is backed by scry_iced::HydratedBodyPool<NestedReplyPath> and prunes >80 stream offscreen items
     assert!(app.view_cache(tab_id).comment_contents.pool().len() < 80);
     assert!(app.view_cache(tab_id).comment_contents.contains_key(&[970_001]));
     assert!(!app.view_cache(tab_id).comment_contents.contains_key(&[970_139]));
@@ -6863,7 +6863,7 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
 
 #[tokio::test]
 async fn test_post_stream_projects_virtual_stream_subkey_and_mounts_keyed_virtual_column() {
-    use bough_core::MediaExpansionMode;
+    use scry_core::MediaExpansionMode;
     use iced::advanced::layout::Limits;
     use iced::advanced::renderer::Headless;
     use iced::advanced::Widget;
@@ -6981,7 +6981,7 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Shell, Widget};
     use iced::{Point, Rectangle, Size, Vector};
-    use rschan::bough_iced::scroll_ops::find_bounds;
+    use rschan::scry_iced::scroll_ops::find_bounds;
     use rschan::gui::components::thread_view::post_card_id;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
@@ -7133,12 +7133,12 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
     let mut sim_now = Instant::now();
 
     // Helper mirroring iced_runtime::UserInterface::update (overlay + root + Layout/Overlay relayout)
-    let update_ui_once = |root: &mut iced::Element<'_, rschan::bough_iced::ShellMessage>,
+    let update_ui_once = |root: &mut iced::Element<'_, rschan::scry_iced::ShellMessage>,
                           tree: &mut iced::advanced::widget::Tree,
                           renderer: &mut iced::Renderer,
                           ev: &iced::Event,
                           cur: iced::mouse::Cursor|
-     -> (Vec<rschan::bough_iced::ShellMessage>, iced::advanced::shell::Invalidation) {
+     -> (Vec<rschan::scry_iced::ShellMessage>, iced::advanced::shell::Invalidation) {
         let mut status = iced::advanced::shell::Invalidation::None;
         let mut layout = Layout::new(tree.size);
         let mut bus = Bus::new();
@@ -7452,7 +7452,7 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
 
 #[test]
 fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_on_close_reset_and_private_teardown() {
-    use rschan::bough_core::{PluginTabStore, ShellCommand, TabModifyOp};
+    use rschan::scry_core::{PluginTabStore, ShellCommand, TabModifyOp};
     use rschan::gui::components::quick_reply::QuickReplyMessage;
     use rschan::model::api::Thread;
     use rschan::model::api::post::Post;
@@ -7688,7 +7688,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
             .expect("lock")
             .is_some()
     );
-    let _ = app.update(rschan::bough_iced::ShellMessage::WindowClosed(priv_win));
+    let _ = app.update(rschan::scry_iced::ShellMessage::WindowClosed(priv_win));
     assert!(
         app.last_clipboard_content().is_none() && app.chan().last_clipboard_payload.is_none(),
         "AllPrivateClosed must purge BrowserShell & ChanCore clipboard caches"
@@ -7713,7 +7713,7 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::bough_iced::scroll_ops::find_bounds;
+    use rschan::scry_iced::scroll_ops::find_bounds;
     use rschan::gui::components::thread_view::post_card_id;
     use rschan::model::api::Thread;
     use rschan::model::api::post::Post;
@@ -7731,7 +7731,7 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
     let win_size = Size::new(win_w as f32, win_h as f32);
     let viewport = Rectangle::with_size(win_size);
     let limits = Limits::new(Size::ZERO, win_size);
-    let palette = rschan::bough_iced::theme::DARK_PALETTE;
+    let palette = rschan::scry_iced::theme::DARK_PALETTE;
 
     let mut app = create_test_app();
     let thread_no = 700_000u64;
@@ -7899,7 +7899,7 @@ async fn test_iced_returning_to_main_post_from_many_nested_posts_targets_main_po
     use iced::advanced::widget::Tree;
     use iced::advanced::widget::operation::Outcome;
     use iced::{Rectangle, Size};
-    use rschan::bough_iced::scroll_ops::{
+    use rschan::scry_iced::scroll_ops::{
         ScrollAlignmentMode, WidgetPlacement, compute_placement_scroll_delta, find_bounds,
     };
     use rschan::gui::components::thread_view::{post_body_card_id, post_card_id};
@@ -8011,7 +8011,7 @@ async fn test_iced_returning_to_main_post_from_many_nested_posts_targets_main_po
     // `pending_scroll_realign` must record `FocusBody` (not `FocusStep` on the 1,500px outer card!)
     assert_eq!(
         app.tab(tab_id).stream().pending_scroll_realign,
-        Some(rschan::bough_core::StreamScrollTarget::FocusBody {
+        Some(rschan::scry_core::StreamScrollTarget::FocusBody {
             index: thread_no as usize,
             sub_key: None,
             is_down: false,
@@ -8059,8 +8059,8 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
     use iced::advanced::widget::Tree;
     use iced::advanced::widget::operation::Outcome;
     use iced::{Point, Rectangle, Size, Vector};
-    use rschan::bough_core::MediaExpansionMode;
-    use rschan::bough_iced::scroll_ops::find_bounds;
+    use rschan::scry_core::MediaExpansionMode;
+    use rschan::scry_iced::scroll_ops::find_bounds;
     use rschan::gui::components::post_card::{post_media_hscroll_id, post_media_id};
     use std::io::Cursor;
     use std::time::{Duration, Instant};
@@ -8487,7 +8487,7 @@ fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png
 
 #[test]
 fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_both_files() {
-    use rschan::bough_iced::{
+    use rschan::scry_iced::{
         BrowserShell, OffscreenScreenshotRenderer, PluginSnapshot, PluginView, PluginViewContext,
         ShellProfile, ViewEvent, ViewRouter,
     };
@@ -8512,7 +8512,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
         fn view<'a>(
             &'a self,
             core: &'a ChanCore,
-            tab_id: rschan::bough_core::TabId,
+            tab_id: rschan::scry_core::TabId,
             route: &ChanRoute,
             snap: PluginSnapshot<'a, ChanRoute, TabSession>,
             ctx: PluginViewContext<'a>,
@@ -8527,7 +8527,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
                     .downcast_ref::<rschan::core::screenshot::ChanScreenshotJob>()
                     .ok_or_else(|| "invalid job".to_string())?;
                 let is_multi_post = job.plan.post_nos.len() > 1;
-                if is_multi_post && rschan::bough_runtime::screenshot_worker_concurrency() >= 2 {
+                if is_multi_post && rschan::scry_runtime::screenshot_worker_concurrency() >= 2 {
                     let (lock, cvar) = &*fast_finished;
                     let mut done = lock.lock().expect("lock");
                     let deadline =
@@ -8564,7 +8564,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
                     *lock.lock().expect("lock") = true;
                     cvar.notify_all();
                 }
-                Ok(rschan::bough_runtime::RenderedScreenshot {
+                Ok(rschan::scry_runtime::RenderedScreenshot {
                     width: w,
                     height: h,
                     rgba: Arc::new(img.into_raw()),
@@ -8574,7 +8574,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
         }
     }
 
-    if rschan::bough_runtime::screenshot_worker_concurrency() < 2 {
+    if rschan::scry_runtime::screenshot_worker_concurrency() < 2 {
         return;
     }
 
@@ -8694,7 +8694,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
 
 #[test]
 fn test_iced_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_without_leak() {
-    use rschan::bough_core::ShellCommand;
+    use rschan::scry_core::ShellCommand;
     use rschan::model::settings::SettingsMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
@@ -8739,7 +8739,7 @@ fn test_iced_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
 
     // Close the PrivateWindow (`AllPrivateClosed`) BEFORE draining background screenshot worker!
     let priv_wid = app.focused_window_id().expect("private window id");
-    let _ = app.update(rschan::bough_iced::ShellMessage::WindowClosed(priv_wid));
+    let _ = app.update(rschan::scry_iced::ShellMessage::WindowClosed(priv_wid));
     assert!(app.workspace().all_private_live_tab_ids().is_empty());
 
     // Now drain background screenshot worker completion
@@ -8765,7 +8765,7 @@ fn test_iced_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
 
 #[test]
 fn test_iced_quick_reply_min_dimensions_and_dismissible_notifications() {
-    use rschan::bough_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
+    use rschan::scry_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
     use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
     use rschan::gui::components::quick_reply::{
         QUICK_REPLY_DEFAULT_HEIGHT, QUICK_REPLY_DEFAULT_WIDTH, QUICK_REPLY_MIN_HEIGHT,
@@ -8882,11 +8882,11 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
     use iced::advanced::widget::tree::Tree;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::bough_core::{
+    use rschan::scry_core::{
         CompiledKeybinds, CompiledPluginKeybinds, KeybindAction, MediaExpansionMode, ShellCommand,
          compile_action_map, default_stream_keybind_specs,
     };
-    use rschan::bough_iced::ClipboardPayload;
+    use rschan::scry_iced::ClipboardPayload;
     use rschan::gui::components::post_card::{
         post_attachment_media_hscroll_id, post_attachment_media_id, post_attachment_media_zoom_id,
     };
@@ -8939,7 +8939,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
             "AppCommand must handle shared action '{action_key}'"
         );
         for seq_str in find_stream_seqs(action_key) {
-            let chord = rschan::bough_core::KeybindChord::parse(&seq_str)
+            let chord = rschan::scry_core::KeybindChord::parse(&seq_str)
                 .unwrap_or_else(|| panic!("valid chord {seq_str}"));
             assert!(
                 !compiled_shell.contains_key(&chord),
@@ -9302,7 +9302,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
 
     // 9. Offscreen Iced `ScreenshotRenderJob` in `All` mode & `Gallery` mode (5 tiles across 2 posts)
     let ws = app.workspace().clone();
-    let topo = rschan::bough_iced::PluginTopology::new(&ws, rschan::CHAN_PLUGIN_ID, Some(tid), &[]);
+    let topo = rschan::scry_iced::PluginTopology::new(&ws, rschan::CHAN_PLUGIN_ID, Some(tid), &[]);
     let all_shot = {
         let (chan, tabs) = app.chan_with_tabs_mut();
         let mut job =
@@ -9332,7 +9332,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
     }
 
     let topo_gal =
-        rschan::bough_iced::PluginTopology::new(&ws, rschan::CHAN_PLUGIN_ID, Some(tid), &[]);
+        rschan::scry_iced::PluginTopology::new(&ws, rschan::CHAN_PLUGIN_ID, Some(tid), &[]);
     let gal_shot = {
         let (chan, tabs) = app.chan_with_tabs_mut();
         let mut job = ScreenshotRenderJob::from_tab_session(

@@ -4,12 +4,12 @@
 use std::io::Cursor;
 
 #[cfg(feature = "egui")]
-use bough_core::{MediaKey, ShellCommand};
-use bough_core::{ShellTabKind, TabTree, TestSandbox, ThemePreset};
-use bough_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
+use scry_core::{MediaKey, ShellCommand};
+use scry_core::{ShellTabKind, TabTree, TestSandbox, ThemePreset};
+use scry_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
 #[cfg(feature = "egui")]
-use bough_runtime::ClipboardPayload;
-use bough_runtime::{SettingsEvent, ShellSettingsMessage};
+use scry_runtime::ClipboardPayload;
+use scry_runtime::{SettingsEvent, ShellSettingsMessage};
 #[cfg(feature = "egui")]
 use image::{ImageFormat, Rgba, RgbaImage};
 #[cfg(feature = "egui")]
@@ -107,7 +107,7 @@ fn test_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_
     let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if !bough_egui::is_offscreen_wgpu_available() {
+    if !scry_egui::is_offscreen_wgpu_available() {
         return;
     }
 
@@ -235,33 +235,33 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
         fast_finished: Arc<(Mutex<bool>, Condvar)>,
     }
 
-    impl bough_egui::PluginView<rschan::ChanCore> for ReorderingEguiChanView {
+    impl scry_egui::PluginView<rschan::ChanCore> for ReorderingEguiChanView {
         fn ui(
             &mut self,
             ui: &mut egui::Ui,
             core: &rschan::ChanCore,
-            tab_id: bough_core::TabId,
+            tab_id: scry_core::TabId,
             route: &rschan::model::tab::ChanRoute,
-            snap: bough_runtime::PluginSnapshot<
+            snap: scry_runtime::PluginSnapshot<
                 '_,
                 rschan::model::tab::ChanRoute,
                 rschan::model::session::TabSession,
-                bough_runtime::MediaStore,
+                scry_runtime::MediaStore,
             >,
-            ctx: &bough_egui::EguiViewContext<'_>,
+            ctx: &scry_egui::EguiViewContext<'_>,
             emit: &mut dyn FnMut(Message),
         ) {
             self.inner.ui(ui, core, tab_id, route, snap, ctx, emit);
         }
 
-        fn render_screenshot(&self) -> Option<bough_egui::OffscreenScreenshotRenderer> {
+        fn render_screenshot(&self) -> Option<scry_egui::OffscreenScreenshotRenderer> {
             let fast_finished = Arc::clone(&self.fast_finished);
             Some(Arc::new(move |payload, _private_bytes| {
                 let job = payload
                     .downcast_ref::<rschan::core::screenshot::ChanScreenshotJob>()
                     .ok_or_else(|| "invalid job".to_string())?;
                 let is_multi_post = job.plan.post_nos.len() > 1;
-                if is_multi_post && bough_runtime::screenshot_worker_concurrency() >= 2 {
+                if is_multi_post && scry_runtime::screenshot_worker_concurrency() >= 2 {
                     let (lock, cvar) = &*fast_finished;
                     let mut done = lock.lock().expect("lock");
                     let deadline =
@@ -295,7 +295,7 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
                     *lock.lock().expect("lock") = true;
                     cvar.notify_all();
                 }
-                Ok(bough_runtime::RenderedScreenshot {
+                Ok(scry_runtime::RenderedScreenshot {
                     width: w,
                     height: h,
                     rgba: Arc::new(img.into_raw()),
@@ -305,7 +305,7 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
         }
     }
 
-    if bough_runtime::screenshot_worker_concurrency() < 2 {
+    if scry_runtime::screenshot_worker_concurrency() < 2 {
         return;
     }
 
@@ -421,7 +421,7 @@ fn test_egui_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
     let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if !bough_egui::is_offscreen_wgpu_available() {
+    if !scry_egui::is_offscreen_wgpu_available() {
         return;
     }
 
@@ -564,7 +564,7 @@ fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clip
     let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if !bough_egui::is_offscreen_wgpu_available() {
+    if !scry_egui::is_offscreen_wgpu_available() {
         return;
     }
 
@@ -1011,7 +1011,7 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
         post_card_max_width: 960.0,
         gallery_layout_mode: rschan::model::settings::GalleryLayoutMode::Tight,
         crop_to_content_width: false,
-        effective_theme: bough_core::ThemePreset::Dark.colors(),
+        effective_theme: scry_core::ThemePreset::Dark.colors(),
         save_dest: None,
         copy_to_clipboard: false,
     };
@@ -1039,7 +1039,7 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
     }
 
     // Part B: PrivateTab screenshot captures RAM-only `private://` image into clipboard with ZERO disk writes!
-    if !bough_egui::is_offscreen_wgpu_available() {
+    if !scry_egui::is_offscreen_wgpu_available() {
         return;
     }
 
@@ -1192,7 +1192,7 @@ fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let sandbox = TestSandbox::new("egui_cli_screenshot_routing");
-    let mut settings_ctrl = bough_runtime::SettingsController::load(
+    let mut settings_ctrl = scry_runtime::SettingsController::load(
         ShellProfile::sandboxed("rschan", "rschan", true, &sandbox).with_toolkit_id("egui"),
     );
     let _ = settings_ctrl.handle(
@@ -1200,7 +1200,7 @@ fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
             ShellSettingsMessage::SetGlobalTheme(ThemePreset::Light.id().to_string()),
             false,
         ),
-        &mut bough_runtime::RuntimeRouter::new(),
+        &mut scry_runtime::RuntimeRouter::new(),
     );
     let egui_profile = settings_ctrl.profile().clone();
 
@@ -1242,7 +1242,7 @@ fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
 
     #[cfg(feature = "egui")]
     {
-        if bough_egui::is_offscreen_wgpu_available() {
+        if scry_egui::is_offscreen_wgpu_available() {
             assert_eq!(
                 cli_res,
                 Ok(()),
@@ -1286,8 +1286,8 @@ fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
                 .expect("save bough thread");
             let bough_out = bough_sandbox.join("bough_chan_shot.png");
             let router =
-                bough_runtime::RuntimeRouter::new().with_plugin(ChanPlugin::new_plugin());
-            let bough_cli_res = bough_runtime::resolve_and_dispatch_cli(
+                scry_runtime::RuntimeRouter::new().with_plugin(ChanPlugin::new_plugin());
+            let bough_cli_res = scry_runtime::resolve_and_dispatch_cli(
                 &router,
                 bough_prof,
                 &[
@@ -1303,7 +1303,7 @@ fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
             assert!(
                 matches!(
                     bough_cli_res,
-                    Ok(bough_runtime::RuntimeCliOutcome::SubcommandExecuted)
+                    Ok(scry_runtime::RuntimeCliOutcome::SubcommandExecuted)
                 ),
                 "multi-plugin `bough chan screenshot` must execute cleanly via egui, got {bough_cli_res:?}"
             );
@@ -1493,7 +1493,7 @@ fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_
         let content = std::fs::read_to_string(file).expect("read non-iced rs");
         let non_test = strip_cfg_test_module(&content);
         for banned in [
-            "bough_iced",
+            "scry_iced",
             "iced::",
             "use iced",
             "crate::gui",
@@ -1531,7 +1531,7 @@ fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_
         let content = std::fs::read_to_string(file).expect("read zero-egui rs");
         let non_test = strip_cfg_test_module(&content);
         for banned in [
-            "bough_egui",
+            "scry_egui",
             "egui::",
             "use egui",
             "eframe::",
@@ -1599,7 +1599,7 @@ fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_
         std::fs::read_to_string(ws_root.join("crates/bough-egui/src/theme.rs")).expect("theme rs");
     assert!(
         !egui_theme_src.contains("from_str_radix"),
-        "bough-egui/src/theme.rs must parse hex colors via bough_core::parse_hex_rgba"
+        "bough-egui/src/theme.rs must parse hex colors via scry_core::parse_hex_rgba"
     );
 }
 
@@ -1741,7 +1741,7 @@ fn test_egui_offscreen_screenshot_renders_multi_attachment_post_and_gallery_tile
         post_card_max_width: 0.0,
         gallery_layout_mode: GalleryLayoutMode::Tight,
         crop_to_content_width: false,
-        effective_theme: bough_core::CustomColors::default(),
+        effective_theme: scry_core::CustomColors::default(),
         save_dest: None,
         copy_to_clipboard: false,
     };
@@ -1772,7 +1772,7 @@ fn test_egui_offscreen_screenshot_renders_multi_attachment_post_and_gallery_tile
     let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if !bough_egui::is_offscreen_wgpu_available() {
+    if !scry_egui::is_offscreen_wgpu_available() {
         return;
     }
 

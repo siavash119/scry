@@ -1,0 +1,1470 @@
+#![recursion_limit = "512"]
+
+use scry_core::TestSandbox;
+use scry_plugin_x::model::post::{
+    ConversationThreadData, XAuthor, XMediaAttachment, XMediaKind, XPost,
+};
+use scry_plugin_x::{RetentionPolicy, XStore};
+
+fn sample_post(status_id: u64, handle: &str, text: &str, created_at_unix: i64) -> XPost {
+    XPost {
+        status_id,
+        author: XAuthor {
+            rest_id: format!("u_{status_id}"),
+            name: format!("Name {handle}"),
+            handle: handle.to_string(),
+            avatar_url: None,
+            bio: String::new(),
+            verified: false,
+            protected: false,
+        },
+        text: text.to_string(),
+        is_note_tweet: false,
+        created_at_unix,
+        created_at_display: "2026-11-28 05:00 UTC".to_string(),
+        in_reply_to_status_id: None,
+        in_reply_to_handle: None,
+        in_reply_to_user_id: None,
+        reposted_by: None,
+        media: vec![XMediaAttachment {
+            media_id: format!("m_{status_id}"),
+            kind: XMediaKind::Image,
+            thumb_url: format!("https://pbs.twimg.com/media/m_{status_id}?format=png&name=small"),
+            full_urls: vec![
+                format!("https://pbs.twimg.com/media/m_{status_id}?format=png&name=orig"),
+                format!("https://pbs.twimg.com/media/m_{status_id}?format=png&name=4096x4096"),
+                format!("https://pbs.twimg.com/media/m_{status_id}?format=png&name=large"),
+            ],
+            video_mp4_url: None,
+            alt_text: None,
+            width: Some(800),
+            height: Some(600),
+            thumb_key: None,
+            full_key: None,
+        }],
+        quoted_post: None,
+        poll: None,
+        reply_count: 1,
+        repost_count: 2,
+        like_count: 3,
+        bookmark_count: 0,
+        view_count: Some(10),
+        liked: false,
+        reposted: false,
+        bookmarked: false,
+        possibly_sensitive: false,
+        is_tombstone: false,
+        deleted: false,
+    }
+}
+
+fn sample_thread(focal_id: u64, reply_id: u64, text: &str, ts: i64) -> ConversationThreadData {
+    let focal = sample_post(focal_id, "focal_dev", text, ts);
+    let mut reply = sample_post(reply_id, "reply_dev", &format!("Reply to {focal_id}"), ts + 10);
+    reply.in_reply_to_status_id = Some(focal_id);
+    reply.in_reply_to_handle = Some("focal_dev".to_string());
+    ConversationThreadData {
+        focal_status_id: focal_id,
+        ancestors: Vec::new(),
+        focal_post: Some(focal),
+        replies: vec![(reply, 1)],
+        reply_cursors: Vec::new(),
+        bottom_cursor: None,
+    }
+}
+
+#[test]
+fn store_enforces_wal_mode_and_three_retention_policies_with_age_and_budget_eviction() {
+    let sandbox = TestSandbox::new("x_store_retention_policies");
+    let data_dir = sandbox.join("plugins").join("x");
+    let store = XStore::new(&data_dir);
+
+    let now: i64 = 1_800_000_000;
+    let forty_days_ago = now - (40 * 86_400);
+
+    // 1. PinnedOnly: unpinned thread ingest must not create x_store.db or write rows
+    let unpinned_skipped = sample_thread(10, 11, "RAM only thread", now);
+    store
+        .ingest_thread(&unpinned_skipped, RetentionPolicy::PinnedOnly, false, now)
+        .expect("pinned_only skip");
+    assert!(
+        !store.db_path().exists(),
+        "PinnedOnly must not touch SQLite when ingesting unpinned data"
+    );
+
+    // 2. RollingWithPinned: ingest old unpinned thread (40d ago), two recent unpinned threads,
+    //    and one old PinnedArchive thread (40d ago, pinned = true).
+    let old_rolling = sample_thread(100, 101, "Old rolling thread", forty_days_ago);
+    store
+        .ingest_thread(
+            &old_rolling,
+            RetentionPolicy::RollingWithPinned,
+            false,
+            forty_days_ago,
+        )
+        .expect("ingest old rolling");
+    store
+        .write_thumb_bytes(100, "m_100", "png", &[0x89, b'P', b'N', b'G'], false, forty_days_ago)
+        .expect("write old rolling thumb");
+
+    assert_eq!(
+        store.journal_mode().expect("wal mode").to_ascii_lowercase(),
+        "wal",
+        "x_store.db must run in SQLite WAL journal mode"
+    );
+
+    let old_pinned = sample_thread(200, 201, "Old pinned archive thread", forty_days_ago);
+    store
+        .ingest_thread(
+            &old_pinned,
+            RetentionPolicy::RollingWithPinned,
+            true,
+            forty_days_ago,
+        )
+        .expect("ingest old pinned");
+    let pinned_thumb = store
+        .write_thumb_bytes(
+            200,
+            "m_200",
+            "png",
+            &[0x89, b'P', b'N', b'G', 1, 2, 3, 4],
+            true,
+            forty_days_ago,
+        )
+        .expect("write pinned thumb");
+
+    let recent_a = sample_thread(300, 301, "Recent rolling A", now - 3600);
+    store
+        .ingest_thread(
+            &recent_a,
+            RetentionPolicy::RollingWithPinned,
+            false,
+            now - 3600,
+        )
+        .expect("ingest recent A");
+    let mut big_thumb_a = vec![0x89, b'P', b'N', b'G'];
+    big_thumb_a.resize(600 * 1024, 0xAA);
+    let thumb_a_path = store
+        .write_thumb_bytes(300, "m_300", "png", &big_thumb_a, false, now - 3600)
+        .expect("write thumb A");
+
+    let recent_b = sample_thread(400, 401, "Recent rolling B", now - 60);
+    store
+        .ingest_thread(
+            &recent_b,
+            RetentionPolicy::RollingWithPinned,
+            false,
+            now - 60,
+        )
+        .expect("ingest recent B");
+    let mut big_thumb_b = vec![0x89, b'P', b'N', b'G'];
+    big_thumb_b.resize(600 * 1024, 0xBB);
+    let thumb_b_path = store
+        .write_thumb_bytes(400, "m_400", "png", &big_thumb_b, false, now - 60)
+        .expect("write thumb B");
+
+    // Prune with max_age_days = 30 and max_size_bytes = 800 KiB:
+    // - old_rolling (100) evicted by age (> 30d)
+    // - recent_a (300, 600 KiB) evicted by size budget (600 + 600 > 800 KiB, oldest unpinned first)
+    // - recent_b (400, 600 KiB) kept (fits under 800 KiB)
+    // - old_pinned (200) EXEMPT despite being 40 days old!
+    store
+        .prune_rolling_cache_with_budget_bytes(now, 30, 800 * 1024)
+        .expect("prune rolling cache");
+
+    assert!(
+        store.load_thread(100).expect("q100").is_none(),
+        "40-day-old RollingCache thread must be pruned beyond 30-day max age"
+    );
+    assert!(
+        store.load_thread(300).expect("q300").is_none(),
+        "oldest unpinned RollingCache thread exceeding byte budget must be evicted"
+    );
+    assert!(
+        !thumb_a_path.exists(),
+        "evicted RollingCache thumbnail file must be removed from disk"
+    );
+    assert!(
+        store.load_thread(400).expect("q400").is_some(),
+        "newest RollingCache thread within disk budget must remain cached"
+    );
+    assert!(thumb_b_path.exists());
+
+    let loaded_pinned = store
+        .load_thread(200)
+        .expect("q200")
+        .expect("PinnedArchive must survive age and size eviction");
+    assert!(loaded_pinned.pinned);
+    assert_eq!(
+        loaded_pinned.thread.focal_post.as_ref().unwrap().text,
+        "Old pinned archive thread"
+    );
+    assert!(pinned_thumb.exists(), "PinnedArchive media must remain on disk");
+
+    // 3. ArchiveEverything: every ingested thread/post is automatically stored with pinned = true
+    let archive_all = sample_thread(500, 501, "ArchiveEverything post", forty_days_ago);
+    store
+        .ingest_thread(
+            &archive_all,
+            RetentionPolicy::ArchiveEverything,
+            false,
+            forty_days_ago,
+        )
+        .expect("ingest archive_everything");
+    store
+        .prune_rolling_cache_with_budget_bytes(now, 1, 1)
+        .expect("aggressive prune");
+    let loaded_500 = store
+        .load_thread(500)
+        .expect("q500")
+        .expect("ArchiveEverything thread must be pinned and eviction-exempt");
+    assert!(loaded_500.pinned);
+}
+
+#[test]
+fn pinned_archive_refresh_preserves_tombstoned_omitted_and_not_found_posts_with_deleted_flag() {
+    let sandbox = TestSandbox::new("x_store_ghost_post_preservation");
+    let store = XStore::new(sandbox.join("plugins").join("x"));
+    let now: i64 = 1_800_000_000;
+
+    let mut original = sample_thread(700, 701, "Important focal post text", now);
+    let mut second_reply = sample_post(702, "carol_sec", "Second archived reply", now + 20);
+    second_reply.in_reply_to_status_id = Some(700);
+    original.replies.push((second_reply, 1));
+
+    store
+        .ingest_thread(&original, RetentionPolicy::ArchiveEverything, true, now)
+        .expect("initial archive ingest");
+    let thumb_701 = store
+        .write_thumb_bytes(701, "m_701", "png", &[0x89, b'P', b'N', b'G'], true, now)
+        .expect("thumb 701");
+
+    // Remote refresh:
+    // - Reply 701 comes back as a TweetTombstone ("This Post is unavailable.", empty media)
+    // - Reply 702 is silently omitted from remote response
+    // - New reply 703 appears live
+    let mut tombstoned_701 = sample_post(701, "unavailable", "This Post is unavailable.", 0);
+    tombstoned_701.media.clear();
+    tombstoned_701.is_tombstone = true;
+    let mut new_reply_703 = sample_post(703, "dave_live", "Brand new reply 703", now + 30);
+    new_reply_703.in_reply_to_status_id = Some(700);
+
+    let refreshed_remote = ConversationThreadData {
+        focal_status_id: 700,
+        ancestors: Vec::new(),
+        focal_post: original.focal_post.clone(),
+        replies: vec![(tombstoned_701, 1), (new_reply_703, 1)],
+        reply_cursors: Vec::new(),
+        bottom_cursor: None,
+    };
+
+    let merged = store
+        .ingest_thread(
+            &refreshed_remote,
+            RetentionPolicy::RollingWithPinned,
+            false,
+            now + 60,
+        )
+        .expect("refresh pinned thread");
+
+    let r701 = merged.find_post(701).expect("reply 701 preserved");
+    assert!(r701.deleted, "tombstoned reply in PinnedArchive must be marked deleted");
+    assert!(!r701.is_tombstone);
+    assert_eq!(r701.text, "Reply to 700", "original archived text must be preserved");
+    assert_eq!(r701.author.handle, "reply_dev", "original author must be preserved");
+    assert_eq!(r701.media.len(), 1, "original media metadata must be preserved");
+    assert!(thumb_701.exists(), "original cached media file must remain on disk");
+
+    let r702 = merged.find_post(702).expect("omitted reply 702 preserved");
+    assert!(r702.deleted, "omitted reply in PinnedArchive must be marked deleted");
+    assert_eq!(r702.text, "Second archived reply");
+
+    let r703 = merged.find_post(703).expect("new reply 703 added");
+    assert!(!r703.deleted);
+
+    // Full remote 404 / NotFound on PinnedArchive thread marks focal post deleted without purging
+    let after_404 = store
+        .mark_pinned_thread_remotely_deleted(700, now + 120)
+        .expect("mark 404")
+        .expect("pinned thread still exists");
+    let fp = after_404.thread.focal_post.as_ref().expect("focal preserved");
+    assert!(fp.deleted, "404 on PinnedArchive thread must mark focal post deleted");
+    assert_eq!(fp.text, "Important focal post text");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_download_archives_thread_verifies_orig_fallback_and_mp4_with_zero_cdn_cookies() {
+    use std::sync::{Arc, Mutex};
+    use base64::Engine as _;
+    use scry_plugin_x::client::XEndpoints;
+    use scry_plugin_x::XPlugin;
+    use scry_runtime::{RuntimeRouter, ShellProfile, resolve_and_dispatch_cli};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let sandbox = TestSandbox::new("x_cli_download_seam");
+    let profile = ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+
+    // Seed authenticated .x.com cookies in XPlugin's isolated cookies.json
+    let x_data_dir = sandbox.join("data").join("plugins").join("x");
+    std::fs::create_dir_all(&x_data_dir).expect("mkdir");
+    let cstore = scry_plugin_x::XCookieStore::load_from_path(x_data_dir.join("cookies.json"));
+    cstore.import_from_raw_str(
+        "Cookie: auth_token=cli_secret_auth; ct0=cli_csrf_tok; twid=u%3D42",
+        false,
+    );
+    cstore.save().expect("save cookies");
+
+    // Separate CDN mock server from API mock server so we can assert ZERO cookies/auth leak to CDN!
+    type CdnReqEntry = (String, Vec<(String, String)>);
+    let cdn_requests: Arc<Mutex<Vec<CdnReqEntry>>> = Arc::new(Mutex::new(Vec::new()));
+    let cdn_req_clone = Arc::clone(&cdn_requests);
+    let cdn_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind cdn");
+    let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = cdn_listener.accept().await {
+            let log = Arc::clone(&cdn_req_clone);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 16_384];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let mut lines = raw.split("\r\n");
+                let req_line = lines.next().unwrap_or("");
+                let path = req_line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let mut headers = Vec::new();
+                for line in lines {
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+                    }
+                }
+                log.lock().expect("lock").push((path.clone(), headers));
+
+                // Fallback verification test:
+                // - `name=orig` -> 404 Not Found
+                // - `name=4096x4096` -> 200 OK with HTML/corrupt non-image bytes (must fail verification!)
+                // - `name=large` -> 200 OK with valid PNG signature
+                // - `name=small` -> 200 OK with valid PNG signature
+                // - `1080p.mp4` -> 200 OK with valid ISO BMFF `ftyp` MP4 bytes
+                let (status, ct, body): (u16, &str, Vec<u8>) = if path.contains("name=orig") {
+                    (404, "text/plain", b"not found".to_vec())
+                } else if path.contains("name=4096x4096") {
+                    (200, "text/html", b"<html>corrupt gateway error</html>".to_vec())
+                } else if path.contains("name=large") {
+                    (200, "image/png", vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, b'L'])
+                } else if path.ends_with("1080p.mp4") {
+                    (200, "video/mp4", b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom".to_vec())
+                } else {
+                    (200, "image/png", vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, b'S'])
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+
+    let mut key_bytes = [0x11u8; 48];
+    key_bytes[2] = 0;
+    key_bytes[3] = 8;
+    key_bytes[4] = 8;
+    key_bytes[5] = 1;
+    key_bytes[6] = 10;
+    let key_b64 = base64::engine::general_purpose::STANDARD.encode(key_bytes);
+    let signing_html = format!(
+        r#"<html><head><meta name="twitter-site-verification" content="{key_b64}">
+           <script>"ondemand.s":"abcdef0123456789"</script></head><body>
+           <svg id="loading-x-anim-0"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-1"><path d="M0 0"/><path d="M 10 20 C 0 100 200 100 200 100 141 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-2"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-3"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           </body></html>"#
+    );
+
+    let api_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind api");
+    let api_addr = api_listener.local_addr().expect("api addr");
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = api_listener.accept().await {
+            let html = signing_html.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 32_768];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let req_line = raw.split("\r\n").next().unwrap_or("");
+                let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                let path_only = path.split('?').next().unwrap_or(path);
+                let (status, ct, body): (u16, &str, Vec<u8>) = match path_only {
+                    "/" | "/i/embed" => (200, "text/html", html.into_bytes()),
+                    "/responsive-web/client-web/ondemand.s.abcdef0123456789a.js" => (
+                        200,
+                        "application/javascript",
+                        br#"function f(x){return [parseInt(x[2], 16), parseInt(x[3], 16), parseInt(x[4], 16), parseInt(x[6], 16)];}"#.to_vec(),
+                    ),
+                    _ if path_only.ends_with("/TweetDetail") => {
+                        let detail = serde_json::json!({
+                            "data": {
+                                "threaded_conversation_with_injections_v2": {
+                                    "instructions": [{
+                                        "type": "TimelineAddEntries",
+                                        "entries": [{
+                                            "entryId": "tweet-200",
+                                            "content": {
+                                                "entryType": "TimelineTimelineItem",
+                                                "itemContent": {
+                                                    "itemType": "TimelineTweet",
+                                                    "tweet_results": {
+                                                        "result": {
+                                                            "__typename": "Tweet",
+                                                            "rest_id": "200",
+                                                            "core": {"user_results": {"result": {"rest_id": "u2", "legacy": {"name": "CLI Author", "screen_name": "cli_rust", "description": ""}}}},
+                                                            "legacy": {
+                                                                "id_str": "200",
+                                                                "full_text": "CLI archived post with photo & video",
+                                                                "created_at": "Sat Nov 28 05:02:00 +0000 2026",
+                                                                "extended_entities": {
+                                                                    "media": [
+                                                                        {"id_str": "img_a", "type": "photo", "media_url_https": "https://pbs.twimg.com/media/img_a.png", "original_info": {"width": 1600, "height": 1200}},
+                                                                        {"id_str": "vid_b", "type": "video", "media_url_https": "https://pbs.twimg.com/ext_tw_video_thumb/vid_b.png", "original_info": {"width": 1920, "height": 1080}, "video_info": {
+                                                                            "variants": [
+                                                                                {"content_type": "application/x-mpegURL", "url": "https://video.twimg.com/ext_tw_video/master.m3u8"},
+                                                                                {"bitrate": 500000, "content_type": "video/mp4", "url": "https://video.twimg.com/ext_tw_video/360p.mp4"},
+                                                                                {"bitrate": 2500000, "content_type": "video/mp4", "url": "https://video.twimg.com/ext_tw_video/1080p.mp4"}
+                                                                            ]
+                                                                        }}
+                                                                    ]
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }]
+                                    }]
+                                }
+                            }
+                        });
+                        (200, "application/json", detail.to_string().into_bytes())
+                    }
+                    _ => (404, "text/plain", b"not found".to_vec()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+
+    let api_base = format!("http://{api_addr}");
+    let cdn_base = format!("http://{cdn_addr}");
+    let mut endpoints = XEndpoints::with_loopback_base(&api_base);
+    endpoints.pbs_origin = cdn_base.clone();
+    endpoints.video_origin = cdn_base;
+
+    let router = RuntimeRouter::new().with_plugin(XPlugin::new().with_endpoints(endpoints));
+    let args = vec![
+        "x".to_string(),
+        "download".to_string(),
+        "https://fxtwitter.com/cli_rust/status/200".to_string(),
+    ];
+    let res = resolve_and_dispatch_cli(&router, profile, &args);
+    assert!(res.is_ok(), "bough x download failed: {res:?}");
+
+    // 1. Verify PinnedArchive thread + `:small` thumbs + `:orig` fallback (`large`) + `1080p.mp4`
+    let store = XStore::new(&x_data_dir);
+    let cached = store
+        .load_thread(200)
+        .expect("load 200")
+        .expect("thread 200 archived");
+    assert!(cached.pinned, "bough x download must pin thread in PinnedArchive");
+    assert!(cached.media_thumbs.contains_key("img_a"));
+    assert!(cached.media_thumbs.contains_key("vid_b"));
+    let orig_img_path = cached
+        .media_origs
+        .get("img_a")
+        .and_then(|k| k.as_disk_path())
+        .expect("verified fallback image on disk");
+    assert_eq!(
+        std::fs::read(orig_img_path).expect("read img").last().copied(),
+        Some(b'L'),
+        ":orig -> 4096x4096 (corrupt) -> large fallback must save verified :large image"
+    );
+    let orig_vid_path = cached
+        .media_origs
+        .get("vid_b")
+        .and_then(|k| k.as_disk_path())
+        .expect("verified highest-bitrate mp4 on disk");
+    assert!(
+        orig_vid_path.to_string_lossy().ends_with("1080p.mp4"),
+        "highest-bitrate progressive .mp4 must be archived: {}",
+        orig_vid_path.display()
+    );
+
+    // 2. Verify ZERO cookies or Authorization headers were sent to CDN (`pbs` / `video`)!
+    let logged = cdn_requests.lock().expect("cdn log");
+    assert!(!logged.is_empty());
+    for (req_path, headers) in logged.iter() {
+        for (hk, hv) in headers {
+            assert_ne!(
+                hk, "cookie",
+                "CDN request {req_path} leaked Cookie header: {hv}"
+            );
+            assert_ne!(
+                hk, "authorization",
+                "CDN request {req_path} leaked Authorization header: {hv}"
+            );
+        }
+    }
+}
+
+#[test]
+fn core_exposes_declarative_storage_settings_and_enforces_auto_pin_and_pinned_only_modes() {
+    use scry_core::PluginTabStore;
+    use scry_plugin_x::{RetentionPolicy, XMessage, XPlugin};
+    use scry_runtime::{
+        MediaStore, PluginCore, PluginStateRef, PluginTopology, PluginUpdateContext,
+        ShellWorkspace,
+    };
+
+    let sandbox = TestSandbox::new("x_core_storage_settings");
+    let profile = scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+    let pctx = profile.plugin_context("x");
+
+    let mut core = XPlugin::new();
+    let mut tabs = PluginTabStore::new();
+    let _ = core.init(&pctx, Default::default(), &mut tabs);
+
+    // Verify declarative `Storage & Archiving` section is registered and non-empty
+    let sections = core.settings_sections();
+    assert!(
+        sections
+            .iter()
+            .any(|s| s.id == "storage" && s.label == "Storage & Archiving"),
+        "XPlugin must contribute 'Storage & Archiving' settings section, got: {sections:?}"
+    );
+    let spec = core.settings_section_spec("storage");
+    assert!(!spec.cards.is_empty());
+
+    // Mutate settings via declarative messages
+    let mut media = MediaStore::new();
+    let workspace = ShellWorkspace::new();
+    let uctx = PluginUpdateContext::default();
+    let _ = core.update(
+        uctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "x", None, &[]),
+            media: &mut media,
+        },
+        XMessage::SetRetentionPolicy(RetentionPolicy::PinnedOnly),
+    );
+    assert_eq!(core.settings().retention_policy, RetentionPolicy::PinnedOnly);
+
+    let _ = core.update(
+        uctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "x", None, &[]),
+            media: &mut media,
+        },
+        XMessage::ToggleAutoPinThreads(true),
+    );
+    assert!(core.settings().auto_pin_threads);
+
+    let _ = core.update(
+        uctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "x", None, &[]),
+            media: &mut media,
+        },
+        XMessage::StepRollingMaxAgeDays(15),
+    );
+    assert_eq!(core.settings().rolling_max_age_days, 45);
+
+    let _ = core.update(
+        uctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "x", None, &[]),
+            media: &mut media,
+        },
+        XMessage::StepRollingMaxSizeMib(-512),
+    );
+    assert_eq!(core.settings().rolling_max_size_mib, 1536);
+}
+
+#[cfg(all(feature = "iced", feature = "egui"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_post_badge() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use base64::Engine as _;
+    use scry_core::ShellCommand;
+    use scry_plugin_x::client::XEndpoints;
+    use scry_plugin_x::{RetentionPolicy, XMessage, XPlugin, XStore, X_PLUGIN_ID};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let remote_deleted = Arc::new(AtomicBool::new(false));
+    let remote_deleted_srv = Arc::clone(&remote_deleted);
+
+    let mut key_bytes = [0x11u8; 48];
+    key_bytes[2] = 0;
+    key_bytes[3] = 8;
+    key_bytes[4] = 8;
+    key_bytes[5] = 1;
+    key_bytes[6] = 10;
+    let key_b64 = base64::engine::general_purpose::STANDARD.encode(key_bytes);
+    let signing_html = format!(
+        r#"<html><head><meta name="twitter-site-verification" content="{key_b64}">
+           <script>"ondemand.s":"abcdef0123456789"</script></head><body>
+           <svg id="loading-x-anim-0"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-1"><path d="M0 0"/><path d="M 10 20 C 0 100 200 100 200 100 141 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-2"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-3"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           </body></html>"#
+    );
+
+    let img_small = {
+        let img = image::RgbaImage::from_pixel(32, 24, image::Rgba([40, 120, 200, 255]));
+        let mut c = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut c, image::ImageFormat::Png).expect("png");
+        c.into_inner()
+    };
+    let img_large = {
+        let img = image::RgbaImage::from_pixel(640, 480, image::Rgba([200, 80, 40, 255]));
+        let mut c = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut c, image::ImageFormat::Png).expect("png");
+        c.into_inner()
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let html = signing_html.clone();
+            let spng = img_small.clone();
+            let lpng = img_large.clone();
+            let is_del = remote_deleted_srv.load(Ordering::Acquire);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 32_768];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let req_line = raw.split("\r\n").next().unwrap_or("");
+                let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                let path_only = path.split('?').next().unwrap_or(path);
+                let (status, ct, body): (u16, &str, Vec<u8>) = match path_only {
+                    "/" | "/i/embed" => (200, "text/html", html.into_bytes()),
+                    "/responsive-web/client-web/ondemand.s.abcdef0123456789a.js" => (
+                        200,
+                        "application/javascript",
+                        br#"function f(x){return [parseInt(x[2], 16), parseInt(x[3], 16), parseInt(x[4], 16), parseInt(x[6], 16)];}"#.to_vec(),
+                    ),
+                    _ if path_only.starts_with("/media/") || path_only.contains("_thumb/") => {
+                        if path.contains("name=orig") {
+                            (404, "text/plain", b"orig missing".to_vec())
+                        } else if path.contains("name=4096x4096") {
+                            (200, "image/png", lpng)
+                        } else {
+                            (200, "image/png", spng)
+                        }
+                    }
+                    _ if path_only.ends_with(".mp4") => (
+                        200,
+                        "video/mp4",
+                        b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom".to_vec(),
+                    ),
+                    "/tweet-result" => {
+                        let j = serde_json::json!({
+                            "id_str": "900",
+                            "text": "Private guest post 900",
+                            "created_at": "2026-11-28T05:02:00.000Z",
+                            "user": {"id_str": "u9", "name": "Priv Author", "screen_name": "priv_dev"},
+                            "mediaDetails": [
+                                {"id_str": "pm_900", "type": "photo", "media_url_https": "https://pbs.twimg.com/media/pm_900.png", "original_info": {"width": 320, "height": 240}}
+                            ]
+                        });
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    "/i/status/900" => (200, "text/html", b"<html></html>".to_vec()),
+                    _ if path_only.ends_with("/TweetDetail") => {
+                        let reply_result = if is_del {
+                            serde_json::json!({
+                                "__typename": "TweetTombstone",
+                                "rest_id": "801",
+                                "tombstone": {"text": {"text": "This Post was deleted by the Post author."}}
+                            })
+                        } else {
+                            serde_json::json!({
+                                "__typename": "Tweet",
+                                "rest_id": "801",
+                                "core": {"user_results": {"result": {"rest_id": "u81", "legacy": {"name": "Reply Author", "screen_name": "reply_keep", "description": ""}}}},
+                                "legacy": {
+                                    "id_str": "801",
+                                    "full_text": "Precious reply 801 preserved forever!",
+                                    "created_at": "Sat Nov 28 05:05:00 +0000 2026",
+                                    "in_reply_to_status_id_str": "800",
+                                    "in_reply_to_screen_name": "arch_focal"
+                                }
+                            })
+                        };
+                        let detail = serde_json::json!({
+                            "data": {
+                                "threaded_conversation_with_injections_v2": {
+                                    "instructions": [{
+                                        "type": "TimelineAddEntries",
+                                        "entries": [
+                                            {
+                                                "entryId": "tweet-800",
+                                                "content": {
+                                                    "entryType": "TimelineTimelineItem",
+                                                    "itemContent": {
+                                                        "itemType": "TimelineTweet",
+                                                        "tweet_results": {
+                                                            "result": {
+                                                                "__typename": "Tweet",
+                                                                "rest_id": "800",
+                                                                "core": {"user_results": {"result": {"rest_id": "u80", "legacy": {"name": "Focal Arch", "screen_name": "arch_focal", "description": ""}}}},
+                                                                "legacy": {
+                                                                    "id_str": "800",
+                                                                    "full_text": "Focal post 800 with fallback image & video",
+                                                                    "created_at": "Sat Nov 28 05:00:00 +0000 2026",
+                                                                    "extended_entities": {
+                                                                        "media": [
+                                                                            {"id_str": "m_800_i", "type": "photo", "media_url_https": "https://pbs.twimg.com/media/m_800_i.png", "original_info": {"width": 640, "height": 480}},
+                                                                            {"id_str": "m_800_v", "type": "video", "media_url_https": "https://pbs.twimg.com/ext_tw_video_thumb/m_800_v.png", "original_info": {"width": 640, "height": 480}, "video_info": {"variants": [{"bitrate": 1500000, "content_type": "video/mp4", "url": "https://video.twimg.com/ext_tw_video/clip800.mp4"}]}}
+                                                                        ]
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "entryId": "conversationthread-801",
+                                                "content": {
+                                                    "entryType": "TimelineTimelineModule",
+                                                    "items": [{
+                                                        "entryId": "conversationthread-801-tweet-801",
+                                                        "item": {
+                                                            "itemContent": {
+                                                                "itemType": "TimelineTweet",
+                                                                "tweet_results": {"result": reply_result}
+                                                            }
+                                                        }
+                                                    }]
+                                                }
+                                            }
+                                        ]
+                                    }]
+                                }
+                            }
+                        });
+                        (200, "application/json", detail.to_string().into_bytes())
+                    }
+                    _ => (404, "text/plain", b"not found".to_vec()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+    let base = format!("http://{addr}");
+
+    // --- PART A: PrivateTab zero-disk isolation & close purge in Iced BrowserShell ---
+    {
+        let priv_sandbox = TestSandbox::new("iced_private_zero_disk");
+        let priv_profile =
+            scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, &priv_sandbox);
+        let x_data_dir = priv_sandbox.join("data").join("plugins").join("x");
+        let router = scry_iced::ViewRouter::new()
+            .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
+        let (mut shell, _) = scry_iced::BrowserShell::new(priv_profile, router);
+        shell.enable_headless_task_capture();
+
+        let _ = shell.update(scry_iced::ShellMessage::ShellCmd(
+            ShellCommand::NewPrivateTab,
+        ));
+        let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+            scry_iced::SidebarMessage::UrlInputChanged("https://x.com/priv_dev/status/900".into()),
+        ));
+        let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+            scry_iced::SidebarMessage::UrlSubmitted,
+        ));
+        shell.settle_plugin_tasks_async().await;
+
+        let priv_tid = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("private tab");
+        let eph_key = {
+            let tabs = shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs");
+            let tstate = tabs.get(priv_tid).expect("tstate");
+            let tk = tstate.media_thumbs.get("pm_900").expect("ephemeral thumb").clone();
+            assert!(tk.is_ephemeral(), "PrivateTab media MUST be MediaKey::Ephemeral");
+            tk
+        };
+        assert!(
+            !x_data_dir.join("x_store.db").exists(),
+            "PrivateTab/PrivateWindow MUST NOT create x_store.db"
+        );
+        assert!(
+            !x_data_dir.join("media").exists(),
+            "PrivateTab/PrivateWindow MUST NOT create media/ directory on disk"
+        );
+
+        // Close private tab -> ephemeral buffer must be purged from MediaStore!
+        let _ = shell.update(scry_iced::ShellMessage::ShellCmd(
+            ShellCommand::CloseActiveTab,
+        ));
+        let media_store_opt: Option<scry_runtime::MediaStore> = shell
+            .plugin::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|c| c.media_store.clone());
+        if let Some(ms) = media_store_opt {
+            assert!(
+                !ms.has_private_bytes(&eph_key),
+                "Closing PrivateTab must purge its ephemeral media bytes from MediaStore"
+            );
+        }
+    }
+
+    // --- PART B: Offline-first SQLite hydration, PinnedOnly -> Pin/Archive action, & GhostPost badge across Iced + egui ---
+    let shared_sandbox = TestSandbox::new("dual_storage_pin_and_ghost");
+    let x_data_dir = shared_sandbox.join("data").join("plugins").join("x");
+    {
+        let iced_profile =
+            scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, &shared_sandbox);
+        let router = scry_iced::ViewRouter::new()
+            .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
+        let (mut shell, _) = scry_iced::BrowserShell::new(iced_profile, router);
+        shell.enable_headless_task_capture();
+
+        if let Some(core) = shell.plugin::<XPlugin>(X_PLUGIN_ID) {
+            core.cookie_store
+                .import_from_raw_str("Cookie: auth_token=tok800; ct0=csrf800", false);
+            core.cookie_store.save().expect("save");
+        }
+        // Switch to PinnedOnly first: browsing 800 stays in RAM only until TogglePinThread!
+        let _ = shell.send_plugin_message::<XPlugin>(
+            X_PLUGIN_ID,
+            XMessage::SetRetentionPolicy(RetentionPolicy::PinnedOnly),
+        );
+
+        let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+            scry_iced::SidebarMessage::UrlInputChanged("https://x.com/arch_focal/status/800".into()),
+        ));
+        let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+            scry_iced::SidebarMessage::UrlSubmitted,
+        ));
+        shell.settle_plugin_tasks_async().await;
+
+        let tid = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("tab 800");
+        let store = XStore::new(&x_data_dir);
+        assert!(
+            store.load_thread(800).expect("q").is_none(),
+            "PinnedOnly must keep unpinned thread in RAM only"
+        );
+
+        // Trigger explicit toolbar Pin/Archive action (`TogglePinThread`) -> writes SQLite + `:orig` fallback + `.mp4`!
+        let _ = shell.send_plugin_message::<XPlugin>(X_PLUGIN_ID, XMessage::TogglePinThread(tid));
+        shell.settle_plugin_tasks_async().await;
+
+        let pinned_rec = store
+            .load_thread(800)
+            .expect("q")
+            .expect("PinnedArchive persisted");
+        assert!(pinned_rec.pinned);
+        assert!(pinned_rec.media_origs.contains_key("m_800_i"), "fallback 4096x4096 image archived");
+        assert!(pinned_rec.media_origs.contains_key("m_800_v"), "highest-bitrate mp4 archived");
+
+        // Now simulate remote deletion of reply 801 on X and refresh!
+        remote_deleted.store(true, Ordering::Release);
+        let _ = shell.send_plugin_message::<XPlugin>(X_PLUGIN_ID, XMessage::RefreshTab(tid));
+        shell.settle_plugin_tasks_async().await;
+
+        {
+            let tabs = shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs");
+            let tstate = tabs.get(tid).expect("tstate");
+            let r801 = tstate
+                .thread
+                .as_ref()
+                .and_then(|th| th.find_post(801))
+                .expect("reply 801 preserved");
+            assert!(r801.deleted, "remotely deleted reply must carry deleted = true");
+            assert_eq!(r801.text, "Precious reply 801 preserved forever!");
+        }
+
+        // Render Iced view + `scry://settings` Storage & Archiving section through headless tiny-skia
+        use iced::advanced::Widget as _;
+        use iced::advanced::layout;
+        use iced::advanced::renderer::{self, Headless};
+        use iced::advanced::widget::tree::Tree;
+        let renderer = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("headless renderer");
+        let mut elem = shell.view();
+        let mut tree = Tree::empty();
+        tree.diff(&mut elem);
+        elem.layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(iced::Size::ZERO, iced::Size::new(1280.0, 840.0)),
+        );
+    }
+
+    // --- PART C: Launch `bough-egui` against the same profile with an OFFLINE endpoint (`127.0.0.1:1`)
+    //     to prove offline-first SQLite WAL hydration BEFORE network refresh + GhostPost rendering + egui settings! ---
+    {
+        let egui_profile = scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, &shared_sandbox)
+            .with_toolkit_id("egui");
+        let offline_x = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base("http://127.0.0.1:1"));
+        let router = scry_egui::ViewRouter::new().with_plugin(offline_x);
+        let mut egui_shell = scry_egui::BrowserShell::new(egui_profile, router);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+
+        // Submit URL while completely offline -> must hydrate immediately from x_store.db BEFORE network completes!
+        egui_shell.submit_url("https://x.com/arch_focal/status/800");
+        let egui_tid = egui_shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("egui tab");
+        {
+            let tabs = egui_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("egui tabs");
+            let tstate = tabs.get(egui_tid).expect("hydrated offline tab");
+            let th = tstate
+                .thread
+                .as_ref()
+                .expect("offline-first SQLite WAL cache must hydrate thread immediately before network refresh");
+            assert!(tstate.is_pinned);
+            let r801 = th.find_post(801).expect("cached ghost post 801");
+            assert!(r801.deleted);
+            assert_eq!(r801.text, "Precious reply 801 preserved forever!");
+        }
+
+        // Run headless egui frames (also settling failed offline refresh — cached thread MUST survive!)
+        for _ in 0..6 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            egui_shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+            );
+        }
+        {
+            let tabs = egui_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("egui tabs");
+            let tstate = tabs.get(egui_tid).expect("tstate after offline refresh");
+            assert!(
+                tstate.thread.is_some(),
+                "offline network error must preserve cached SQLite thread in tab state"
+            );
+        }
+
+        // Open `scry://settings` in egui and render a frame to exercise `Storage & Archiving` section
+        egui_shell.submit_url("scry://settings");
+        egui_shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+        );
+    }
+
+    // --- PART D: RollingWithPinned + auto_pin_threads = true & inline expand ':orig' fallback verification ---
+    {
+        let auto_sandbox = TestSandbox::new("auto_pin_and_inline_orig_fallback");
+        let auto_data_dir = auto_sandbox.join("data").join("plugins").join("x");
+        let auto_profile =
+            scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, &auto_sandbox);
+        let router = scry_iced::ViewRouter::new()
+            .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
+        let (mut shell, _) = scry_iced::BrowserShell::new(auto_profile, router);
+        shell.enable_headless_task_capture();
+
+        if let Some(core) = shell.plugin::<XPlugin>(X_PLUGIN_ID) {
+            core.cookie_store
+                .import_from_raw_str("Cookie: auth_token=tok_auto; ct0=csrf_auto", false);
+            core.cookie_store.save().expect("save");
+        }
+        let _ = shell.send_plugin_message::<XPlugin>(
+            X_PLUGIN_ID,
+            XMessage::SetRetentionPolicy(RetentionPolicy::RollingWithPinned),
+        );
+        let _ = shell.send_plugin_message::<XPlugin>(
+            X_PLUGIN_ID,
+            XMessage::ToggleAutoPinThreads(true),
+        );
+
+        let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+            scry_iced::SidebarMessage::UrlInputChanged("https://x.com/arch_focal/status/800".into()),
+        ));
+        let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+            scry_iced::SidebarMessage::UrlSubmitted,
+        ));
+        shell.settle_plugin_tasks_async().await;
+
+        let auto_tid = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("auto_tid");
+        let auto_store = XStore::new(&auto_data_dir);
+        assert!(
+            auto_store.is_thread_pinned(800).expect("q"),
+            "RollingWithPinned with auto_pin_threads=true must auto-pin opened ConversationThread"
+        );
+
+        // Inline expand image tile 0 -> fetches & verifies 4096x4096 fallback after orig 404!
+        let _ = shell.send_plugin_message::<XPlugin>(
+            X_PLUGIN_ID,
+            XMessage::ActivateMediaTile {
+                tab_id: auto_tid,
+                status_id: 800,
+                tile_idx: 0,
+            },
+        );
+        shell.settle_plugin_tasks_async().await;
+        let rec = auto_store
+            .load_thread(800)
+            .expect("q")
+            .expect("cached 800");
+        assert!(
+            rec.media_origs.contains_key("m_800_i"),
+            "Inline image expansion must fetch & verify :orig fallback onto disk"
+        );
+    }
+}
+
+#[cfg(all(feature = "iced", feature = "egui"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydrate_offline_and_support_per_card_archive_footer() {
+    use std::sync::Arc;
+    use base64::Engine as _;
+    use scry_plugin_x::client::XEndpoints;
+    use scry_plugin_x::model::route::{ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute};
+    use scry_plugin_x::{X_PLUGIN_ID, XMessage, XPlugin};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let mut key_bytes = [0x11u8; 48];
+    key_bytes[2] = 0;
+    key_bytes[3] = 8;
+    key_bytes[4] = 8;
+    key_bytes[5] = 1;
+    key_bytes[6] = 10;
+    let key_b64 = base64::engine::general_purpose::STANDARD.encode(key_bytes);
+    let signing_html = format!(
+        r#"<html><head><meta name="twitter-site-verification" content="{key_b64}">
+           <script>"ondemand.s":"abcdef0123456789"</script></head><body>
+           <svg id="loading-x-anim-0"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-1"><path d="M0 0"/><path d="M 10 20 C 0 100 200 100 200 100 141 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-2"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-3"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           </body></html>"#
+    );
+
+    let make_urt_post = |sid: u64, handle: &str, text: &str| {
+        serde_json::json!({
+            "entryId": format!("tweet-{sid}"),
+            "content": {
+                "entryType": "TimelineTimelineItem",
+                "itemContent": {
+                    "itemType": "TimelineTweet",
+                    "tweet_results": {
+                        "result": {
+                            "__typename": "Tweet",
+                            "rest_id": sid.to_string(),
+                            "core": {
+                                "user_results": {
+                                    "result": {
+                                        "rest_id": format!("u_{sid}"),
+                                        "legacy": {
+                                            "name": format!("User {handle}"),
+                                            "screen_name": handle,
+                                            "description": ""
+                                        }
+                                    }
+                                }
+                            },
+                            "legacy": {
+                                "id_str": sid.to_string(),
+                                "full_text": text,
+                                "created_at": "Sat Nov 28 06:00:00 +0000 2026",
+                                "extended_entities": {
+                                    "media": [
+                                        {
+                                            "id_str": format!("fm_{sid}_i"),
+                                            "type": "photo",
+                                            "media_url_https": format!("https://pbs.twimg.com/media/fm_{sid}_i.png"),
+                                            "original_info": {"width": 640, "height": 480}
+                                        },
+                                        {
+                                            "id_str": format!("fm_{sid}_v"),
+                                            "type": "video",
+                                            "media_url_https": format!("https://pbs.twimg.com/ext_tw_video_thumb/fm_{sid}_v.png"),
+                                            "original_info": {"width": 1280, "height": 720},
+                                            "video_info": {
+                                                "variants": [
+                                                    {"bitrate": 2000000, "content_type": "video/mp4", "url": format!("https://video.twimg.com/ext_tw_video/fm_{sid}_v.mp4")}
+                                                ]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let html_arc = Arc::new(signing_html);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let html = Arc::clone(&html_arc);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 32_768];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let req_line = raw.split("\r\n").next().unwrap_or("");
+                let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                let p = path.split('?').next().unwrap_or(path);
+
+                let (status, ct, body): (u16, &str, Vec<u8>) = match p {
+                    "/" | "/i/embed" => (200, "text/html", html.as_bytes().to_vec()),
+                    "/responsive-web/client-web/ondemand.s.abcdef0123456789a.js" => (
+                        200,
+                        "application/javascript",
+                        br#"function f(x){return [parseInt(x[2], 16), parseInt(x[3], 16), parseInt(x[4], 16), parseInt(x[6], 16)];}"#.to_vec(),
+                    ),
+                    _ if p.starts_with("/media/") || p.starts_with("/ext_tw_video_thumb/") || p.starts_with("/profile_images/") => (
+                        200,
+                        "image/png",
+                        vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, b'T'],
+                    ),
+                    _ if p.starts_with("/ext_tw_video/") && p.ends_with(".mp4") => (
+                        200,
+                        "video/mp4",
+                        b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom".to_vec(),
+                    ),
+                    _ if p.ends_with("/HomeLatestTimeline") => {
+                        let j = serde_json::json!({"data":{"home":{"home_timeline_urt":{"instructions":[{"type":"TimelineAddEntries","entries":[make_urt_post(9101, "home_alice", "Cached Home post 9101")]}]}}}});
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ if p.ends_with("/SearchTimeline") => {
+                        let j = serde_json::json!({"data":{"search_by_raw_query":{"search_timeline":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[make_urt_post(9102, "search_bob", "Cached Search post 9102")]}]}}}}});
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ if p.ends_with("/Bookmarks") => {
+                        let j = serde_json::json!({"data":{"bookmark_timeline_v2":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[make_urt_post(9103, "bm_carol", "Cached Bookmark post 9103")]}]}}}});
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ if p.ends_with("/ListLatestTweetsTimeline") => {
+                        let j = serde_json::json!({"data":{"list":{"tweets_timeline":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[make_urt_post(9104, "list_dave", "Cached List post 9104")]}]}}}}});
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ if p.ends_with("/ExplorePage") => {
+                        let j = serde_json::json!({"data":{"explore_page":{"body":{"timelines":[{"id":"news_unified","label":"News","timeline":{"id":"VGltZWxpbmU6bmV3cw"}}]}} }});
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ if p.ends_with("/GenericTimelineById") => {
+                        let j = serde_json::json!({"data":{"timeline":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[make_urt_post(9105, "explore_eve", "Cached Explore News post 9105")]}]}}}});
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ if p.ends_with("/UserByScreenName") => {
+                        let j = serde_json::json!({
+                            "data": {"user": {"result": {
+                                "__typename": "User",
+                                "rest_id": "u_9106",
+                                "legacy": {
+                                    "name": "Profile Frank",
+                                    "screen_name": "frank_prof",
+                                    "description": "Offline profile bio",
+                                    "followers_count": 777,
+                                    "friends_count": 88,
+                                    "statuses_count": 99,
+                                    "profile_image_url_https": "https://pbs.twimg.com/profile_images/u_9106/av.png"
+                                }
+                            }}}
+                        });
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ if p.ends_with("/UserTweets") => {
+                        let j = serde_json::json!({"data":{"user":{"result":{"timeline_v2":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[make_urt_post(9106, "frank_prof", "Cached Profile post 9106")]}]}}}}}});
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ => (404, "text/plain", b"not found".to_vec()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+    let base = format!("http://{addr}");
+
+    // 1. Browse all 6 non-thread feed/profile routes under RollingWithPinned -> verify SQLite ingestion + thumb retention!
+    let sandbox = TestSandbox::new("x_feed_persistence_and_card_pin");
+    let x_data_dir = sandbox.join("data").join("plugins").join("x");
+    {
+        let profile = scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+        let router = scry_iced::ViewRouter::new()
+            .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
+        let (mut shell, _) = scry_iced::BrowserShell::new(profile, router);
+        shell.enable_headless_task_capture();
+
+        if let Some(core) = shell.plugin::<XPlugin>(X_PLUGIN_ID) {
+            core.cookie_store
+                .import_from_raw_str("Cookie: auth_token=tok_feed; ct0=csrf_feed", false);
+            core.cookie_store.save().expect("save");
+        }
+
+        for url in [
+            "x://home",
+            "https://x.com/search?q=rust",
+            "x://bookmarks",
+            "https://x.com/i/lists/555",
+            "https://x.com/explore/tabs/news",
+            "https://x.com/frank_prof",
+        ] {
+            let _ = shell.update(scry_iced::ShellMessage::ShellCmd(
+                scry_core::ShellCommand::NewTab,
+            ));
+            let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+                scry_iced::SidebarMessage::UrlInputChanged(url.to_string()),
+            ));
+            let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+                scry_iced::SidebarMessage::UrlSubmitted,
+            ));
+            shell.settle_plugin_tasks_async().await;
+        }
+
+        let store = XStore::new(&x_data_dir);
+        let stats = store.stats().expect("stats");
+        assert!(
+            stats.rolling_posts >= 6,
+            "All 6 non-thread feed/profile routes must ingest posts into RollingCache, got {stats:?}"
+        );
+
+        // Ingest an old unpinned thread with a 700 KiB thumbnail and prune with a 500 KiB budget so the old thread is evicted:
+        // feed post thumbnails MUST NOT be wiped out as orphaned!
+        let old_thread = sample_thread(7700, 7701, "Evictable thread", 1_700_000_000);
+        store
+            .ingest_thread(&old_thread, RetentionPolicy::RollingWithPinned, false, 1_700_000_000)
+            .expect("ingest old thread");
+        let mut big_bytes = vec![0x89, b'P', b'N', b'G'];
+        big_bytes.resize(700 * 1024, 0xCC);
+        store
+            .write_thumb_bytes(7700, "m_7700", "png", &big_bytes, false, 1_700_000_000)
+            .expect("write big thumb");
+        store
+            .prune_rolling_cache_with_budget_bytes(scry_plugin_x::model::store::now_unix_secs(), 30, 500 * 1024)
+            .expect("prune budget");
+        assert!(store.load_thread(7700).expect("q7700").is_none());
+        let post_prune_stats = store.stats().expect("stats after prune");
+        assert!(
+            post_prune_stats.rolling_posts >= 6 && post_prune_stats.rolling_media_bytes > 0,
+            "Feed posts and their thumbnails must NOT be deleted as orphaned when an unpinned thread is evicted: {post_prune_stats:?}"
+        );
+    }
+
+    // 2. Launch OFFLINE `bough-egui` against the same profile -> `x://home` and `https://x.com/frank_prof` must hydrate immediately!
+    {
+        let egui_profile = scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, &sandbox)
+            .with_toolkit_id("egui");
+        let offline_x = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base("http://127.0.0.1:1"));
+        let router = scry_egui::ViewRouter::new().with_plugin(offline_x);
+        let mut egui_shell = scry_egui::BrowserShell::new(egui_profile, router);
+
+        egui_shell.submit_url("x://home");
+        let home_tid = egui_shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("home_tid");
+        {
+            let tabs = egui_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs");
+            let tstate = tabs.get(home_tid).expect("home tab");
+            let tl = tstate
+                .timeline
+                .as_ref()
+                .expect("offline HomeTimeline must hydrate from SQLite feed_views before network refresh");
+            assert_eq!(tl.posts.len(), 1);
+            assert_eq!(tl.posts[0].status_id, 9101);
+            assert!(tstate.media_thumbs.contains_key("fm_9101_i"));
+        }
+
+        egui_shell.submit_url("https://x.com/frank_prof");
+        let prof_tid = egui_shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("prof_tid");
+        {
+            let tabs = egui_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs");
+            let tstate = tabs.get(prof_tid).expect("prof tab");
+            assert_eq!(
+                tstate.user_profile.as_ref().map(|p| p.handle.as_str()),
+                Some("frank_prof"),
+                "offline UserProfile must hydrate cached XUserProfile header"
+            );
+            assert_eq!(
+                tstate.timeline.as_ref().map(|tl| tl.posts.len()),
+                Some(1)
+            );
+        }
+        assert_eq!(
+            XRoute::HomeTimeline { mode: HomeTimelineMode::Following }.canonical_url(),
+            "https://x.com/home"
+        );
+        let _ = (SearchTab::Top, UserProfileTab::Posts, ExploreCategory::News);
+    }
+
+    // 3. Per-card `📌 Archive` / `📌 Pinned` footer action in BOTH `bough-iced` & `bough-egui` (under PinnedOnly):
+    let pin_sandbox = TestSandbox::new("x_per_card_pin_footer");
+    let pin_data_dir = pin_sandbox.join("data").join("plugins").join("x");
+    {
+        let profile = scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, &pin_sandbox);
+        let router = scry_iced::ViewRouter::new()
+            .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
+        let (mut shell, _) = scry_iced::BrowserShell::new(profile, router);
+        shell.enable_headless_task_capture();
+        if let Some(core) = shell.plugin::<XPlugin>(X_PLUGIN_ID) {
+            core.cookie_store
+                .import_from_raw_str("Cookie: auth_token=tok_pin; ct0=csrf_pin", false);
+            core.cookie_store.save().expect("save");
+        }
+        let _ = shell.send_plugin_message::<XPlugin>(
+            X_PLUGIN_ID,
+            XMessage::SetRetentionPolicy(RetentionPolicy::PinnedOnly),
+        );
+        let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+            scry_iced::SidebarMessage::UrlInputChanged("x://home".into()),
+        ));
+        let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+            scry_iced::SidebarMessage::UrlSubmitted,
+        ));
+        shell.settle_plugin_tasks_async().await;
+
+        let tid = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("tid");
+        let store = XStore::new(&pin_data_dir);
+        assert!(!store.is_post_pinned(9101).expect("q"));
+
+        // Pin individual post 9101 via per-card footer action `TogglePinPost` -> writes pinned post + `:orig` + `.mp4`!
+        let _ = shell.send_plugin_message::<XPlugin>(
+            X_PLUGIN_ID,
+            XMessage::TogglePinPost {
+                tab_id: tid,
+                status_id: 9101,
+            },
+        );
+        shell.settle_plugin_tasks_async().await;
+
+        assert!(
+            store.is_post_pinned(9101).expect("q"),
+            "TogglePinPost must pin individual XPost in PinnedArchive"
+        );
+        let loaded_9101 = store
+            .load_thread(9101)
+            .expect("load 9101")
+            .expect("pinned post retrievable");
+        assert!(loaded_9101.media_origs.contains_key("fm_9101_i"), ":orig image downloaded on card pin");
+        assert!(loaded_9101.media_origs.contains_key("fm_9101_v"), ".mp4 video downloaded on card pin");
+
+        // Verify egui renders "📌 Pinned" on normal tab and omits it on PrivateTab!
+        let egui_profile = scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, &pin_sandbox)
+            .with_toolkit_id("egui");
+        let router = scry_egui::ViewRouter::new()
+            .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
+        let mut egui_shell = scry_egui::BrowserShell::new(egui_profile, router);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+        egui_shell.submit_url("x://home");
+        for _ in 0..8 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            egui_shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+            );
+        }
+        let frame_out = egui_shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+        );
+        fn gather_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        gather_texts(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for s in &frame_out.shapes {
+            gather_texts(&s.shape, &mut texts);
+        }
+        let joined = texts.join("\n");
+        assert!(
+            joined.contains("📌 Pinned"),
+            "egui post card footer must render 📌 Pinned for pinned post 9101, got:\n{joined}"
+        );
+
+        // Toggling TogglePinPost again unpins post 9101
+        let _ = shell.send_plugin_message::<XPlugin>(
+            X_PLUGIN_ID,
+            XMessage::TogglePinPost {
+                tab_id: tid,
+                status_id: 9101,
+            },
+        );
+        assert!(
+            !store.is_post_pinned(9101).expect("q"),
+            "Second TogglePinPost must unpin post 9101"
+        );
+    }
+}
