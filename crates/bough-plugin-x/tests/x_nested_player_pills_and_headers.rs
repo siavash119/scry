@@ -1444,3 +1444,485 @@ fn x_mentions_render_in_accent_quote_color_across_iced_and_egui_and_ignore_email
         "egui span table must expose Mention(\"rustlang\") click target"
     );
 }
+
+#[tokio::test]
+async fn x_jk_nested_post_navigation_brings_selected_nested_post_into_view_in_iced_and_egui() {
+    use bough_plugin_x::iced_view::XIcedViewMsg;
+    use iced::advanced::widget::{Operation as _, Tree};
+    use iced::advanced::{Layout, Widget as _, layout, renderer, renderer::Headless};
+
+    // Minimal deterministic thread fixture: root OP 100 -> focal 200 -> reply 300 with 10 nested sub-replies 401..=410
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let mut key_bytes = [0x11u8; 48];
+    key_bytes[2] = 0;
+    key_bytes[3] = 8;
+    key_bytes[4] = 8;
+    key_bytes[5] = 1;
+    key_bytes[6] = 10;
+    let key_b64 = base64::engine::general_purpose::STANDARD.encode(key_bytes);
+    let signing_html = Arc::new(format!(
+        r#"<html><head><meta name="twitter-site-verification" content="{key_b64}">
+           <script>"ondemand.s":"abcdef0123456789"</script></head><body>
+           <svg id="loading-x-anim-0"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-1"><path d="M0 0"/><path d="M 10 20 C 0 100 200 100 200 100 141 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-2"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-3"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           </body></html>"#
+    ));
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let html = Arc::clone(&signing_html);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 32_768];
+                let mut total = 0usize;
+                loop {
+                    let Ok(n) = stream.read(&mut buf[total..]).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    total += n;
+                    if buf[..total].windows(4).any(|w| w == b"\r\n\r\n") || total == buf.len() {
+                        break;
+                    }
+                }
+                let raw = String::from_utf8_lossy(&buf[..total]);
+                let req_line = raw.split("\r\n").next().unwrap_or("");
+                let full_path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                let path_only = full_path.split('?').next().unwrap_or(full_path);
+
+                let (status, ct, body): (u16, &str, Vec<u8>) = match path_only {
+                    "/" | "/i/embed" => (200, "text/html", html.as_bytes().to_vec()),
+                    "/responsive-web/client-web/ondemand.s.abcdef0123456789a.js" => (
+                        200,
+                        "application/javascript",
+                        br#"function f(x){return [parseInt(x[2], 16), parseInt(x[3], 16), parseInt(x[4], 16), parseInt(x[6], 16)];}"#.to_vec(),
+                    ),
+                    _ if path_only.ends_with("/TweetDetail") => {
+                        let mut module_items = vec![serde_json::json!({
+                            "entryId": "conversationthread-300-tweet-300",
+                            "item": {
+                                "itemContent": {
+                                    "itemType": "TimelineTweet",
+                                    "tweet_results": {
+                                        "result": {
+                                            "__typename": "Tweet",
+                                            "rest_id": "300",
+                                            "core": {"user_results": {"result": {"rest_id": "u3", "legacy": {"name": "Parent Reply", "screen_name": "parent_300"}}}},
+                                            "legacy": {
+                                                "id_str": "300",
+                                                "full_text": "Parent reply 300 line 1\nParent reply 300 line 2\nParent reply 300 line 3",
+                                                "created_at": "Sat Nov 28 05:05:00 +0000 2026",
+                                                "in_reply_to_status_id_str": "200",
+                                                "in_reply_to_screen_name": "focal_200"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        })];
+                        for idx in 1..=7_u64 {
+                            let sid = 400 + idx;
+                            let parent_sid = if idx == 1 { 300 } else { 400 + idx - 1 };
+                            module_items.push(serde_json::json!({
+                                "entryId": format!("conversationthread-300-tweet-{sid}"),
+                                "item": {
+                                    "itemContent": {
+                                        "itemType": "TimelineTweet",
+                                        "tweet_results": {
+                                            "result": {
+                                                "__typename": "Tweet",
+                                                "rest_id": sid.to_string(),
+                                                "core": {"user_results": {"result": {"rest_id": format!("u{sid}"), "legacy": {"name": format!("Sub {sid}"), "screen_name": format!("sub_{sid}")}}}},
+                                                "legacy": {
+                                                    "id_str": sid.to_string(),
+                                                    "full_text": format!("Nested reply {sid} line 1\nNested reply {sid} line 2\nNested reply {sid} line 3\nNested reply {sid} line 4"),
+                                                    "created_at": format!("Sat Nov 28 05:{:02}:00 +0000 2026", 6 + idx),
+                                                    "in_reply_to_status_id_str": parent_sid.to_string(),
+                                                    "in_reply_to_screen_name": format!("sub_{parent_sid}")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }));
+                        }
+                        let j = serde_json::json!({
+                            "data": {
+                                "threaded_conversation_with_injections_v2": {
+                                    "instructions": [{
+                                        "type": "TimelineAddEntries",
+                                        "entries": [
+                                            {
+                                                "entryId": "tweet-200",
+                                                "content": {
+                                                    "entryType": "TimelineTimelineItem",
+                                                    "itemContent": {
+                                                        "itemType": "TimelineTweet",
+                                                        "tweet_results": {
+                                                            "result": {
+                                                                "__typename": "Tweet",
+                                                                "rest_id": "200",
+                                                                "core": {"user_results": {"result": {"rest_id": "u2", "legacy": {"name": "Focal 200", "screen_name": "focal_200"}}}},
+                                                                "legacy": {"id_str": "200", "full_text": "Focal OP 200", "created_at": "Sat Nov 28 05:00:00 +0000 2026"}
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "entryId": "conversationthread-300",
+                                                "content": {
+                                                    "entryType": "TimelineTimelineModule",
+                                                    "items": module_items
+                                                }
+                                            }
+                                        ]
+                                    }]
+                                }
+                            }
+                        });
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ => (404, "text/plain", b"not found".to_vec()),
+                };
+                let hdr = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(hdr.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+
+    let origin = format!("http://{addr}");
+    let egui_results: (f32, f32, f32);
+
+    // =========================================================================
+    // 1. Headless egui BrowserShell: press `j` to focus 300, then `J` x 8 -> must scroll down!
+    // =========================================================================
+    {
+        let egui_sandbox = TestSandbox::new("x_egui_nested_jk_scroll");
+        let egui_profile =
+            bough_egui::ShellProfile::sandboxed("bough", "Bough", false, egui_sandbox.path())
+                .with_toolkit_id("egui");
+        let egui_router = bough_egui::ViewRouter::new()
+            .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)));
+        let mut egui_shell = bough_egui::BrowserShell::new(egui_profile, egui_router);
+        if let Some(core) = egui_shell.plugin_mut::<XPlugin>(X_PLUGIN_ID) {
+            core.cookie_store
+                .import_from_raw_str("auth_token=tok_jk; ct0=csrf_jk; twid=u%3D999", false);
+        }
+        let ctx = egui::Context::default();
+        let short_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(860.0, 240.0));
+        egui_shell.submit_url("https://x.com/focal_200/status/200");
+        let mut sim_time = 1.0_f64;
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            sim_time += 0.05;
+            egui_shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(short_screen),
+                    time: Some(sim_time),
+                    ..Default::default()
+                },
+            );
+        }
+        let egui_tid = egui_shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("egui_tid");
+
+        let mut send_egui_key = |egui_shell: &mut bough_egui::BrowserShell, key: egui::Key, shift: bool| {
+            sim_time += 0.05;
+            egui_shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(short_screen),
+                    time: Some(sim_time),
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers {
+                            shift,
+                            ..Default::default()
+                        },
+                    }],
+                    ..Default::default()
+                },
+            );
+            for _ in 0..4 {
+                sim_time += 0.05;
+                egui_shell.run_headless_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(short_screen),
+                        time: Some(sim_time),
+                        ..Default::default()
+                    },
+                );
+            }
+        };
+
+        // Focus reply 300 (`j`)
+        send_egui_key(&mut egui_shell, egui::Key::J, false);
+        let y_at_root_300 = egui_shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(egui_tid))
+            .map(|s| s.stream.scroll_y)
+            .unwrap_or(0.0);
+
+        // Press `J` (`Shift+J`) 7 times to reach deepest chained nested sub-reply `[300, 401, 402, 403, 404, 405, 406, 407]`
+        for _ in 0..7 {
+            send_egui_key(&mut egui_shell, egui::Key::J, true);
+        }
+        let expected_deep_path =
+            XNestedPath::from_slice(&[300, 401, 402, 403, 404, 405, 406, 407]).expect("deep path");
+        let (focused_sub_407, y_at_nested_407) = egui_shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(egui_tid))
+            .map(|s| (s.stream.sub_focus, s.stream.scroll_y))
+            .expect("tab state at 407");
+        assert_eq!(
+            focused_sub_407,
+            Some(XSubKey::NestedPost {
+                path: expected_deep_path,
+                media_tile: None,
+            }),
+            "egui `J` x 7 must select deepest chained nested reply [300..407]"
+        );
+
+        // Press `J` once more at end of DFS -> wraps back to root 300 (`None`) and scrolls back up to 300's body!
+        send_egui_key(&mut egui_shell, egui::Key::J, true);
+        let (focused_wrap_root, y_wrap_root_300) = egui_shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(egui_tid))
+            .map(|s| (s.stream.sub_focus, s.stream.scroll_y))
+            .expect("tab state after J wrap to root");
+        assert_eq!(
+            focused_wrap_root, None,
+            "egui `J` past last nested reply must wrap back to root post (`sub_focus == None`) like ChanPlugin"
+        );
+        assert!(
+            y_wrap_root_300 + 400.0 < y_at_nested_407,
+            "egui `J` wrap-around to root 300 must scroll back up to 300's body: y_at_nested_407={y_at_nested_407}, y_wrap_root_300={y_wrap_root_300}"
+        );
+
+        // Press `K` (`Shift+K`) from root 300 -> wraps to last nested `[300..407]` and scrolls down,
+        // then `K` x 6 back up to `[300, 401]` -> scrolls back up so 401's body is visible!
+        send_egui_key(&mut egui_shell, egui::Key::K, true);
+        for _ in 0..6 {
+            send_egui_key(&mut egui_shell, egui::Key::K, true);
+        }
+        let y_back_at_401 = egui_shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(egui_tid))
+            .map(|s| s.stream.scroll_y)
+            .unwrap_or(0.0);
+        egui_results = (y_at_root_300, y_at_nested_407, y_back_at_401);
+    }
+
+    // =========================================================================
+    // 2. Headless Iced BrowserShell: press `j` to focus 300, then `J` x 8 -> must locate nested card & scroll!
+    // =========================================================================
+    {
+        let iced_sandbox = TestSandbox::new("x_iced_nested_jk_scroll");
+        let iced_profile =
+            bough_iced::ShellProfile::sandboxed("bough", "Bough", false, iced_sandbox.path());
+        let iced_router = bough_iced::ViewRouter::new()
+            .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)));
+        let (mut shell, _) = bough_iced::BrowserShell::new(iced_profile, iced_router);
+        shell.enable_headless_task_capture();
+        if let Some(core) = shell.plugin_mut::<XPlugin>(X_PLUGIN_ID) {
+            core.cookie_store
+                .import_from_raw_str("auth_token=tok_ijk; ct0=csrf_ijk; twid=u%3D999", false);
+        }
+        let _ = shell.update(bough_iced::ShellMessage::Sidebar(
+            bough_iced::SidebarMessage::UrlInputChanged(
+                "https://x.com/focal_200/status/200".to_string(),
+            ),
+        ));
+        let _ = shell.update(bough_iced::ShellMessage::Sidebar(
+            bough_iced::SidebarMessage::UrlSubmitted,
+        ));
+        shell.settle_plugin_tasks_async().await;
+        let tid = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("iced tid");
+
+        let renderer = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("tiny-skia renderer");
+        let win_size = iced::Size::new(860.0, 240.0);
+        let limits = layout::Limits::new(iced::Size::ZERO, win_size);
+        let vp = iced::Rectangle::with_size(win_size);
+        let mut ui_tree = Tree::empty();
+        {
+            let mut elem = shell.view();
+            ui_tree.diff(&mut elem);
+            elem.layout(&mut ui_tree, &renderer, &limits);
+        }
+
+        let press_key = |shell: &mut bough_iced::BrowserShell, ch: char, code: DomainKeyCode, shift: bool| {
+            let mut input = KeyPressInput::char(ch.to_string(), code);
+            if shift {
+                input = input.with_shift();
+            }
+            shell.update(bough_iced::ShellMessage::KeyPressed {
+                window_id: None,
+                input,
+                is_input_focused: false,
+            })
+        };
+
+        // Focus reply 300 (`j`)
+        let _ = press_key(&mut shell, 'j', DomainKeyCode::KeyJ, false);
+
+        // Helper that executes the real target widget Id armed in `ctrl.stream.pending_scroll_realign`!
+        let resolve_pending_target_in_iced =
+            |shell: &mut bough_iced::BrowserShell, ui_tree: &mut Tree| -> Option<f32> {
+                let target = shell
+                    .plugin_view::<bough_plugin_x::XIcedView>(X_PLUGIN_ID)
+                    .and_then(|v| v.controller(tid))
+                    .and_then(|c| c.stream.pending_scroll_realign.clone())?;
+                let (target_id, is_down) = match target {
+                    bough_core::StreamScrollTarget::FocusBody {
+                        sub_key, is_down, ..
+                    } => {
+                        let id = match sub_key {
+                            Some(XSubKey::NestedPost { path, .. }) if path.len >= 2 => {
+                                let mut s = format!("x_nested_body_{tid}");
+                                for &pid in path.as_slice() {
+                                    s.push('_');
+                                    s.push_str(&pid.to_string());
+                                }
+                                iced::widget::Id::from(s)
+                            }
+                            _ => iced::widget::Id::from(format!("x_card_body_{tid}_300")),
+                        };
+                        (id, is_down)
+                    }
+                    bough_core::StreamScrollTarget::FocusStep {
+                        sub_key, is_down, ..
+                    } => {
+                        let id = match sub_key {
+                            Some(XSubKey::NestedPost { path, .. }) if path.len >= 2 => {
+                                let mut s = format!("x_nested_card_{tid}");
+                                for &pid in path.as_slice() {
+                                    s.push('_');
+                                    s.push_str(&pid.to_string());
+                                }
+                                iced::widget::Id::from(s)
+                            }
+                            _ => iced::widget::Id::from(format!("x_card_{tid}_300")),
+                        };
+                        (id, is_down)
+                    }
+                    _ => return None,
+                };
+
+                let mut elem = shell.view();
+                ui_tree.diff(&mut elem);
+                elem.layout(ui_tree, &renderer, &limits);
+                let sz = ui_tree.size;
+                let mut op = bough_iced::find_bounds(target_id);
+                elem.operate(
+                    ui_tree,
+                    Layout::new(sz),
+                    &vp,
+                    &renderer,
+                    &mut iced::advanced::widget::operation::black_box(&mut op),
+                );
+                let placement = match op.finish() {
+                    iced::advanced::widget::operation::Outcome::Some(res) => res,
+                    _ => None,
+                };
+                drop(elem);
+
+                // Account for scrollable's current scroll_y offset on card_screen_bounds in headless layout
+                let cur_scroll_y = shell
+                    .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+                    .and_then(|t| t.get(tid))
+                    .map(|s| s.stream.scroll_y)
+                    .unwrap_or(0.0);
+                let adjusted = placement.map(|mut pl| {
+                    pl.card_screen_bounds.y -= cur_scroll_y;
+                    pl
+                });
+
+                let _ = shell.update(bough_iced::ShellMessage::Plugin(
+                    bough_iced::RouterMessage::new(
+                        X_PLUGIN_ID,
+                        bough_iced::ViewEvent::<XMessage, XIcedViewMsg>::View(
+                            XIcedViewMsg::Stream(
+                                tid,
+                                bough_iced::VirtualStreamMessage::BoundsResolved {
+                                    placement: adjusted,
+                                    mode: bough_iced::ScrollAlignmentMode::FocusStep { is_down },
+                                    clear_realign: false,
+                                },
+                            ),
+                        ),
+                    ),
+                ));
+                shell
+                    .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+                    .and_then(|t| t.get(tid))
+                    .map(|s| s.stream.scroll_y)
+            };
+
+        // Step `J` x 7 down the chained thread `[300 -> 401 -> ... -> 407]`
+        let mut iced_y_at_407 = 0.0;
+        for _ in 0..7 {
+            let t = press_key(&mut shell, 'J', DomainKeyCode::KeyJ, true);
+            assert!(t.units() > 0);
+            iced_y_at_407 = resolve_pending_target_in_iced(&mut shell, &mut ui_tree).unwrap_or(0.0);
+        }
+        // Now step `K` x 6 back UP the chained thread `[407 -> ... -> 401]`!
+        let mut iced_y_back_at_401 = iced_y_at_407;
+        for _ in 0..6 {
+            let t = press_key(&mut shell, 'K', DomainKeyCode::KeyK, true);
+            assert!(t.units() > 0);
+            iced_y_back_at_401 =
+                resolve_pending_target_in_iced(&mut shell, &mut ui_tree).unwrap_or(iced_y_back_at_401);
+        }
+        // And `K` once more at `[300, 401]` -> returns to root 300 (`None`) and scrolls up to 300's body!
+        let t_root = press_key(&mut shell, 'K', DomainKeyCode::KeyK, true);
+        assert!(t_root.units() > 0);
+        let iced_y_at_root_300 =
+            resolve_pending_target_in_iced(&mut shell, &mut ui_tree).unwrap_or(iced_y_back_at_401);
+        assert!(
+            iced_y_at_407 > 250.0,
+            "Iced `J` nested post navigation MUST scroll stream downward to [300..407], got {iced_y_at_407}"
+        );
+        assert!(
+            iced_y_back_at_401 + 150.0 < iced_y_at_407,
+            "Iced `K` nested post navigation on chained replies MUST scroll stream back upward to [300, 401]'s body instead of staying stuck at outer card_bottom! iced_y_at_407={iced_y_at_407}, iced_y_back_at_401={iced_y_back_at_401}"
+        );
+        assert!(
+            iced_y_at_root_300 < iced_y_back_at_401,
+            "Iced `K` returning from [300, 401] to root 300 must scroll up to 300's own body: iced_y_back_at_401={iced_y_back_at_401}, iced_y_at_root_300={iced_y_at_root_300}"
+        );
+    }
+
+    let (y_at_root_300, y_at_nested_408, y_back_at_401) = egui_results;
+    assert!(
+        y_at_nested_408 > y_at_root_300 + 250.0,
+        "egui `J` nested post navigation MUST scroll viewport down to bring [300, 408] into view: y_at_root_300={y_at_root_300}, y_at_nested_408={y_at_nested_408}"
+    );
+    assert!(
+        y_back_at_401 + 150.0 < y_at_nested_408,
+        "egui `K` nested post navigation MUST scroll viewport back up to bring [300, 401] into view: y_at_nested_408={y_at_nested_408}, y_back_at_401={y_back_at_401}"
+    );
+}

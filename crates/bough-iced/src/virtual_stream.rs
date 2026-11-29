@@ -1829,6 +1829,9 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                 if let Some(placement) = placement
                     && let Some(delta) = compute_placement_scroll_delta(&placement, mode)
                 {
+                    if placement.viewport_screen_bounds.height > 0.0 {
+                        self.stream.viewport_height = placement.viewport_screen_bounds.height;
+                    }
                     self.sync_content_height_from_cache();
                     let max_scroll =
                         (self.stream.content_height - self.stream.viewport_height).max(0.0);

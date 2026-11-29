@@ -430,6 +430,8 @@ impl XEguiView {
         let current_scroll_y = vstate.stream.scroll_y;
 
         let mut pending_emits: Vec<XMessage> = Vec::new();
+        let nested_slots: std::cell::RefCell<Vec<NestedSlotEntry>> =
+            std::cell::RefCell::new(Vec::new());
         let mut synced_click_focus = false;
         let store = snap.media;
 
@@ -939,6 +941,7 @@ impl XEguiView {
                             || !nested_nodes.is_empty()
                         {
                             let row_emits_ref = &row_emits;
+                            let nested_slots_ref = &nested_slots;
                             let is_priv_extra = ctx.is_private;
                             card = card.extra_children(move |ui| {
                                 ui.spacing_mut().item_spacing.y = 6.0;
@@ -981,6 +984,7 @@ impl XEguiView {
                                         scale,
                                         &p,
                                         row_emits_ref,
+                                        nested_slots_ref,
                                     );
                                 }
                             });
@@ -1035,6 +1039,10 @@ impl XEguiView {
                 }
             },
         );
+
+        for (root_key, sub_path, slots) in nested_slots.into_inner() {
+            vstate.record_slot_rects(root_key, sub_path, slots);
+        }
 
         if !synced_click_focus
             && ((vstate.stream.scroll_y - tab.stream.scroll_y).abs() >= 1.0
@@ -1200,6 +1208,8 @@ fn render_egui_reply_pills_row(
     });
 }
 
+type NestedSlotEntry = (u64, Option<Vec<u64>>, CardSlotRects);
+
 #[allow(clippy::too_many_arguments)]
 fn render_egui_nested_nodes(
     ui: &mut egui::Ui,
@@ -1212,6 +1222,7 @@ fn render_egui_nested_nodes(
     scale: f32,
     p: &AppPalette,
     row_emits_ref: &std::cell::RefCell<Vec<XMessage>>,
+    nested_slots_ref: &std::cell::RefCell<Vec<NestedSlotEntry>>,
 ) {
     Frame::NONE
         .inner_margin(Margin {
@@ -1242,7 +1253,7 @@ fn render_egui_nested_nodes(
                         } else {
                             format!("Post #{} unavailable", node.status_id)
                         };
-                        let _ = UniversalCard::new(depth, p)
+                        let resp = UniversalCard::new(depth, p)
                             .id(Id::unique(("x_egui_nested_placeholder", tab_id, path_copy)))
                             .background_override(Some(bg_color))
                             .padding([8.0, 12.0])
@@ -1267,6 +1278,15 @@ fn render_egui_nested_nodes(
                                 }
                             })
                             .show(ui);
+                        nested_slots_ref.borrow_mut().push((
+                            path_copy.root_id(),
+                            Some(path_copy.as_slice().to_vec()),
+                            CardSlotRects {
+                                card_rect: resp.card_rect,
+                                body_rect: resp.body_rect,
+                                media_rect: resp.media_rect,
+                            },
+                        ));
                         continue;
                     };
 
@@ -1551,6 +1571,7 @@ fn render_egui_nested_nodes(
                                     scale,
                                     p,
                                     inner_ref,
+                                    nested_slots_ref,
                                 );
                             }
                         });
@@ -1579,6 +1600,15 @@ fn render_egui_nested_nodes(
                     });
 
                     let resp = card.show(ui);
+                    nested_slots_ref.borrow_mut().push((
+                        path_copy.root_id(),
+                        Some(path_copy.as_slice().to_vec()),
+                        CardSlotRects {
+                            card_rect: resp.card_rect,
+                            body_rect: resp.body_rect,
+                            media_rect: resp.media_rect,
+                        },
+                    ));
                     let emitted = inner_emits.into_inner();
                     let child_acted = !emitted.is_empty();
                     row_emits_ref.borrow_mut().extend(emitted);

@@ -777,6 +777,14 @@ fn scroll_intent_from_target(
     target: StreamScrollTarget<XSubKey>,
 ) -> Option<ScrollIntent> {
     let key_at = |idx: usize| -> Option<u64> { items.get(idx).map(XStreamItem::stream_key) };
+    let sub_path_of = |sub: Option<XSubKey>| -> Option<Vec<u64>> {
+        match sub {
+            Some(XSubKey::NestedPost { path, .. }) if path.len >= 2 => {
+                Some(path.as_slice().to_vec())
+            }
+            _ => None,
+        }
+    };
     match target {
         StreamScrollTarget::SnapStart => Some(ScrollIntent {
             tab_id,
@@ -788,46 +796,58 @@ fn scroll_intent_from_target(
             scroller: StreamScrollerKind::Primary,
             op: ScrollOp::SnapBottom,
         }),
-        StreamScrollTarget::FocusStep { index, is_down, .. } => Some(ScrollIntent {
+        StreamScrollTarget::FocusStep {
+            index,
+            sub_key,
+            is_down,
+        } => Some(ScrollIntent {
             tab_id,
             scroller: StreamScrollerKind::Primary,
             op: ScrollOp::AlignItem {
                 item_key: key_at(index)?,
-                sub_path: None,
+                sub_path: sub_path_of(sub_key),
                 slot: ScrollSlot::Card,
                 mode: ScrollAlignMode::FocusStep { is_down },
             },
         }),
-        StreamScrollTarget::FocusBody { index, is_down, .. } => Some(ScrollIntent {
+        StreamScrollTarget::FocusBody {
+            index,
+            sub_key,
+            is_down,
+        } => Some(ScrollIntent {
             tab_id,
             scroller: StreamScrollerKind::Primary,
             op: ScrollOp::AlignItem {
                 item_key: key_at(index)?,
-                sub_path: None,
+                sub_path: sub_path_of(sub_key),
                 slot: ScrollSlot::Body,
                 mode: ScrollAlignMode::FocusStep { is_down },
             },
         }),
         StreamScrollTarget::AlignEdge {
-            index, align_top, ..
+            index,
+            sub_key,
+            align_top,
         } => Some(ScrollIntent {
             tab_id,
             scroller: StreamScrollerKind::Primary,
             op: ScrollOp::AlignItem {
                 item_key: key_at(index)?,
-                sub_path: None,
+                sub_path: sub_path_of(sub_key),
                 slot: ScrollSlot::Card,
                 mode: ScrollAlignMode::AlignEdge { align_top },
             },
         }),
         StreamScrollTarget::AlignBody {
-            index, align_top, ..
+            index,
+            sub_key,
+            align_top,
         } => Some(ScrollIntent {
             tab_id,
             scroller: StreamScrollerKind::Primary,
             op: ScrollOp::AlignItem {
                 item_key: key_at(index)?,
-                sub_path: None,
+                sub_path: sub_path_of(sub_key),
                 slot: ScrollSlot::Body,
                 mode: ScrollAlignMode::AlignEdge { align_top },
             },
@@ -5084,32 +5104,33 @@ impl PluginCore for XCore {
                                         Err((root_sid, qp.status_id, qp.author.handle.clone()))
                                     });
                                 }
-                                let next_path = match tab.stream.sub_focus {
+                                let next_path_opt = match tab.stream.sub_focus {
                                     Some(XSubKey::NestedPost { path, .. }) => {
                                         if let Some(pos) = dfs.iter().position(|p| *p == path) {
-                                            dfs.get(pos + 1).copied().unwrap_or(path)
+                                            dfs.get(pos + 1).copied()
                                         } else {
-                                            dfs[0]
+                                            Some(dfs[0])
                                         }
                                     }
-                                    _ => dfs[0],
+                                    _ => Some(dfs[0]),
                                 };
-                                tab.stream.sub_focus = Some(XSubKey::NestedPost {
-                                    path: next_path,
-                                    media_tile: None,
-                                });
-                                Some(Ok((root_sid, next_path)))
+                                tab.stream.sub_focus =
+                                    next_path_opt.map(|path| XSubKey::NestedPost {
+                                        path,
+                                        media_tile: None,
+                                    });
+                                Some(Ok((root_sid, next_path_opt)))
                             })
                         };
                         match step_res {
-                            Some(Ok((root_sid, path))) => {
+                            Some(Ok((root_sid, path_opt))) => {
                                 PluginOutcome::none().with_scroll_intent(ScrollIntent {
                                     tab_id,
                                     scroller: StreamScrollerKind::Primary,
                                     op: ScrollOp::AlignItem {
                                         item_key: clamp_stream_item_key(root_sid),
-                                        sub_path: Some(path.as_slice().to_vec()),
-                                        slot: ScrollSlot::Card,
+                                        sub_path: path_opt.map(|p| p.as_slice().to_vec()),
+                                        slot: ScrollSlot::Body,
                                         mode: ScrollAlignMode::FocusStep { is_down: true },
                                     },
                                 })
@@ -5142,7 +5163,7 @@ impl PluginCore for XCore {
                                 if dfs.is_empty() {
                                     tab.stream.sub_focus = None;
                                     return None;
-                                }
+                                };
                                 match tab.stream.sub_focus {
                                     Some(XSubKey::NestedPost { path, .. }) => {
                                         if let Some(pos) = dfs.iter().position(|p| *p == path) {
@@ -5183,7 +5204,7 @@ impl PluginCore for XCore {
                                 op: ScrollOp::AlignItem {
                                     item_key: clamp_stream_item_key(root_sid),
                                     sub_path: prev_path_opt.map(|p| p.as_slice().to_vec()),
-                                    slot: ScrollSlot::Card,
+                                    slot: ScrollSlot::Body,
                                     mode: ScrollAlignMode::FocusStep { is_down: false },
                                 },
                             });

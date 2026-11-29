@@ -66,8 +66,25 @@ fn x_card_id(tab_id: TabId, item_key: u64) -> Id {
     ))
 }
 
+fn x_card_body_id(tab_id: TabId, item_key: u64) -> Id {
+    Id::from(format!(
+        "x_card_body_{}_{}",
+        tab_id,
+        clamp_stream_item_key(item_key)
+    ))
+}
+
 fn x_nested_card_id(tab_id: TabId, path_slice: &[u64]) -> Id {
     let mut s = format!("x_nested_card_{tab_id}");
+    for &id in path_slice {
+        s.push('_');
+        s.push_str(&id.to_string());
+    }
+    Id::from(s)
+}
+
+fn x_nested_body_id(tab_id: TabId, path_slice: &[u64]) -> Id {
+    let mut s = format!("x_nested_body_{tab_id}");
     for &id in path_slice {
         s.push('_');
         s.push_str(&id.to_string());
@@ -255,6 +272,7 @@ impl XIcedView {
                         );
                         UniversalCard::new(idx, &p)
                             .id(x_card_id(tab_id, item_key))
+                            .body_id(x_card_body_id(tab_id, item_key))
                             .width(width_len)
                             .padding(Padding {
                                 top: 6.0,
@@ -288,6 +306,7 @@ impl XIcedView {
                         let pad = card_padding_for_depth(cursor_item.depth);
                         UniversalCard::new(idx, &p)
                             .id(x_card_id(tab_id, item_key))
+                            .body_id(x_card_body_id(tab_id, item_key))
                             .width(width_len)
                             .padding(Padding {
                                 top: pad.top,
@@ -310,6 +329,7 @@ impl XIcedView {
                         let pad = card_padding_for_depth(0);
                         let mut card = UniversalCard::new(idx, &p)
                             .id(x_card_id(tab_id, item_key))
+                            .body_id(x_card_body_id(tab_id, item_key))
                             .width(width_len)
                             .padding(Padding {
                                 top: pad.top,
@@ -361,6 +381,7 @@ impl XIcedView {
                         let pad = card_padding_for_depth(0);
                         UniversalCard::new(idx, &p)
                             .id(x_card_id(tab_id, item_key))
+                            .body_id(x_card_body_id(tab_id, item_key))
                             .width(width_len)
                             .padding(Padding {
                                 top: pad.top,
@@ -387,6 +408,7 @@ impl XIcedView {
 
                         let mut card = UniversalCard::new(idx, &p)
                             .id(x_card_id(tab_id, item_key))
+                            .body_id(x_card_body_id(tab_id, item_key))
                             .width(width_len)
                             .padding(Padding {
                                 top: pad.top,
@@ -1165,6 +1187,7 @@ fn render_iced_nested_nodes<'a>(
             cards.push(
                 UniversalCard::new(depth, p)
                     .id(x_nested_card_id(tab_id, node.path.as_slice()))
+                    .body_id(x_nested_body_id(tab_id, node.path.as_slice()))
                     .background_override(Some(bg_color))
                     .padding(Padding::from([8.0, 12.0]))
                     .compact(true)
@@ -1192,6 +1215,7 @@ fn render_iced_nested_nodes<'a>(
 
         let mut card = UniversalCard::new(depth, p)
             .id(x_nested_card_id(tab_id, node.path.as_slice()))
+            .body_id(x_nested_body_id(tab_id, node.path.as_slice()))
             .background_override(Some(bg_color))
             .padding(Padding::from([8.0, 12.0]))
             .font_scale(scale)
@@ -2043,10 +2067,12 @@ impl PluginView<XCore> for XIcedView {
                 let scroller_id = x_scroller_id(tab_id);
                 let width_mode = core.settings.card_width_mode;
                 let max_card_width = core.settings.max_card_width as f32;
+                let state_hash = Self::compute_state_hash(core, tab);
                 let ctrl = self.ensure_controller_mut(tab_id);
                 let mut cfg = VirtualStreamConfig::new(scroller_id.clone());
                 cfg.width_mode = width_mode;
                 cfg.max_card_width = max_card_width;
+                cfg.state_hash = state_hash;
                 let est_heights = ctrl.estimate_card_heights(items.len(), &cfg, |idx| {
                     (
                         item_keys[idx],
@@ -2069,6 +2095,15 @@ impl PluginView<XCore> for XIcedView {
                     let k = item_keys.get(idx).copied().unwrap_or(0);
                     x_card_id(tab_id, k)
                 };
+                let resolve_body = |idx: usize, sub: Option<&XSubKey>| {
+                    if let Some(XSubKey::NestedPost { path, .. }) = sub
+                        && path.len >= 2
+                    {
+                        return x_nested_body_id(tab_id, path.as_slice());
+                    }
+                    let k = item_keys.get(idx).copied().unwrap_or(0);
+                    x_card_body_id(tab_id, k)
+                };
                 let resolve_media = |_idx: usize, item_key: u64, sub: Option<&XSubKey>| {
                     let tile = match sub {
                         Some(XSubKey::MediaTile(i)) => usize::from(*i),
@@ -2081,6 +2116,7 @@ impl PluginView<XCore> for XIcedView {
                     &est_heights,
                     &resolve_card,
                 )
+                .with_body_id(&resolve_body)
                 .with_media_id(&resolve_media);
 
                 let (outcome, task) = ctrl.update(vs_msg, params, move |m| {
@@ -2161,7 +2197,7 @@ impl PluginView<XCore> for XIcedView {
                 bough_runtime::ScrollOp::AlignItem {
                     item_key,
                     sub_path,
-                    slot: bough_runtime::ScrollSlot::Card | bough_runtime::ScrollSlot::Body,
+                    slot: slot @ (bough_runtime::ScrollSlot::Card | bough_runtime::ScrollSlot::Body),
                     mode,
                 } => {
                     let index = item_keys
@@ -2176,20 +2212,37 @@ impl PluginView<XCore> for XIcedView {
                             path,
                             media_tile: None,
                         });
+                    let is_body = matches!(slot, bough_runtime::ScrollSlot::Body);
                     match mode {
                         bough_runtime::ScrollAlignMode::FocusStep { is_down } => {
-                            Some(bough_core::StreamScrollTarget::FocusStep {
-                                index,
-                                sub_key,
-                                is_down: *is_down,
-                            })
+                            if is_body {
+                                Some(bough_core::StreamScrollTarget::FocusBody {
+                                    index,
+                                    sub_key,
+                                    is_down: *is_down,
+                                })
+                            } else {
+                                Some(bough_core::StreamScrollTarget::FocusStep {
+                                    index,
+                                    sub_key,
+                                    is_down: *is_down,
+                                })
+                            }
                         }
                         bough_runtime::ScrollAlignMode::AlignEdge { align_top } => {
-                            Some(bough_core::StreamScrollTarget::AlignEdge {
-                                index,
-                                sub_key,
-                                align_top: *align_top,
-                            })
+                            if is_body {
+                                Some(bough_core::StreamScrollTarget::AlignBody {
+                                    index,
+                                    sub_key,
+                                    align_top: *align_top,
+                                })
+                            } else {
+                                Some(bough_core::StreamScrollTarget::AlignEdge {
+                                    index,
+                                    sub_key,
+                                    align_top: *align_top,
+                                })
+                            }
                         }
                         _ => None,
                     }
@@ -2214,10 +2267,20 @@ impl PluginView<XCore> for XIcedView {
                     let k = item_keys.get(idx).copied().unwrap_or(0);
                     x_card_id(tid, k)
                 };
-                tasks.push(ctrl.scroll_to_target(
+                let resolve_body = |idx: usize, sub: Option<&XSubKey>| {
+                    if let Some(XSubKey::NestedPost { path, .. }) = sub
+                        && path.len >= 2
+                    {
+                        return x_nested_body_id(tid, path.as_slice());
+                    }
+                    let k = item_keys.get(idx).copied().unwrap_or(0);
+                    x_card_body_id(tid, k)
+                };
+                tasks.push(ctrl.scroll_to_target_with_body_id(
                     target,
                     x_scroller_id(tid),
                     resolve_card,
+                    resolve_body,
                     move |m| ViewEvent::View(XIcedViewMsg::Stream(tid, m)),
                 ));
             } else {
@@ -2237,6 +2300,13 @@ impl PluginView<XCore> for XIcedView {
                             .unwrap_or(0) as usize;
                         stream_media_tile_id(item_key, tile)
                     }
+                    bough_runtime::ScrollSlot::Body => {
+                        if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
+                            x_nested_body_id(tid, p)
+                        } else {
+                            x_card_body_id(tid, item_key)
+                        }
+                    }
                     bough_runtime::ScrollSlot::Card => {
                         if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
                             x_nested_card_id(tid, p)
@@ -2244,7 +2314,6 @@ impl PluginView<XCore> for XIcedView {
                             x_card_id(tid, item_key)
                         }
                     }
-                    _ => x_card_id(tid, item_key),
                 },
             ));
         }
