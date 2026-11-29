@@ -138,13 +138,11 @@ impl ContentArea {
                 ChanRoute::Catalog { .. } => {
                     let visible_threads =
                         tab_state.visible_catalog_threads(node_board_code, filters);
-                    crate::gui::components::catalog_view::CatalogView::view(
+                    crate::gui::components::catalog_view::CatalogView::view_iced(
                         node_board_code,
                         visible_threads,
                         ctx,
                     )
-                    .map(|m| scry_iced::ViewEvent::Core(crate::core::Message::Catalog(m)))
-                    .boxed()
                 }
                 ChanRoute::Archive { .. } => {
                     crate::gui::components::archive_view::ArchiveView::view_filtered(

@@ -894,6 +894,7 @@ struct ScreenshotPoolState {
     ready_by_seq: std::collections::BTreeMap<u64, Option<Box<dyn Any + Send>>>,
     aborted: bool,
     shutdown: bool,
+    active_wakers: usize,
 }
 
 struct ScreenshotPoolShared {
@@ -967,6 +968,30 @@ impl ScreenshotSlotFinishGuard {
         self.commit_finish(payload);
     }
 
+    fn finish_and_wake(mut self, payload: Box<dyn Any + Send>, on_wake: impl FnOnce()) {
+        self.finished = true;
+        {
+            let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.in_flight_seqs.remove(&self.seq);
+            if !guard.aborted {
+                guard.ready_by_seq.insert(self.seq, Some(payload));
+            }
+            guard.active_wakers = guard.active_wakers.saturating_add(1);
+        }
+        struct WakerGuard<'a>(&'a ScreenshotPoolShared);
+        impl Drop for WakerGuard<'_> {
+            fn drop(&mut self) {
+                let mut guard = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.active_wakers = guard.active_wakers.saturating_sub(1);
+                drop(guard);
+                self.0.cvar.notify_all();
+                self.0.async_notify.notify_waiters();
+            }
+        }
+        let _waker_guard = WakerGuard(&self.shared);
+        on_wake();
+    }
+
     fn commit_finish(&self, payload: Option<Box<dyn Any + Send>>) {
         let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.in_flight_seqs.remove(&self.seq);
@@ -1015,6 +1040,7 @@ impl ScreenshotWorkerPool {
                 ready_by_seq: std::collections::BTreeMap::new(),
                 aborted: false,
                 shutdown: false,
+                active_wakers: 0,
             }),
             cvar: std::sync::Condvar::new(),
             async_notify: tokio::sync::Notify::new(),
@@ -1125,7 +1151,7 @@ impl ScreenshotWorkerPool {
             return;
         }
         let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        while !guard.in_flight_seqs.is_empty() {
+        while !guard.in_flight_seqs.is_empty() || guard.active_wakers > 0 {
             guard = self.shared.cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
         }
     }
@@ -1134,7 +1160,7 @@ impl ScreenshotWorkerPool {
     pub fn wait_idle(&self, timeout: Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
         let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        while !guard.in_flight_seqs.is_empty() {
+        while !guard.in_flight_seqs.is_empty() || guard.active_wakers > 0 {
             let now = std::time::Instant::now();
             if now >= deadline {
                 return false;
@@ -1145,7 +1171,7 @@ impl ScreenshotWorkerPool {
                 .wait_timeout(guard, deadline.saturating_duration_since(now))
                 .unwrap_or_else(|e| e.into_inner());
             guard = next_guard;
-            if res.timed_out() && !guard.in_flight_seqs.is_empty() {
+            if res.timed_out() && (!guard.in_flight_seqs.is_empty() || guard.active_wakers > 0) {
                 return false;
             }
         }
@@ -1261,8 +1287,7 @@ impl ScreenshotWorkerPool {
             match render_fn(&cancel) {
                 Some(res) if !cancel.is_aborted() => {
                     let reply = on_complete(res);
-                    finish_guard.finish(Some(Box::new(reply)));
-                    on_wake();
+                    finish_guard.finish_and_wake(Box::new(reply), on_wake);
                 }
                 _ => {
                     drop(on_complete);

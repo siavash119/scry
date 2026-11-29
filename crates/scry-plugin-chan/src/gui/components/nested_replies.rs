@@ -135,6 +135,7 @@ fn render_projected_nested_nodes<'a>(
                     crate::gui::components::post_stream_view::render_cf_challenge_banner_iced(
                         domain,
                         url,
+                        None,
                         ctx.repo
                             .cookie_store()
                             .has_unverified_clearance_ua_in_context(domain, ctx.is_private),

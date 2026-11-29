@@ -159,15 +159,56 @@ pub fn ui_catalog_view(
     let sa_out = sa.show_viewport(ui, |ui, rel_viewport| {
         scroll_plan.begin_content(ui);
         Frame::NONE.inner_margin(Margin::same(pad_i8)).show(ui, |ui| {
+            if let Some(cf) = session.cf_challenge() {
+                crate::egui_view::thread_view::render_cf_challenge_banner_egui(
+                    ui,
+                    &cf.domain,
+                    &cf.url,
+                    Some(cf.message.as_str()),
+                    core.cookie_store
+                        .shared()
+                        .has_unverified_clearance_ua_in_context(&cf.domain, is_private),
+                    None,
+                    scale,
+                    &p,
+                    out_messages,
+                );
+                ui.add_space(12.0);
+            } else if let Some(err) = session.load_error() {
+                Frame::NONE
+                    .fill(p.bg_card)
+                    .stroke(Stroke::new(1.0, p.danger))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(16, 14))
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 8.0;
+                            ui.label(
+                                RichText::new("⚠ Unable to load catalog")
+                                    .size(14.0)
+                                    .strong()
+                                    .color(p.danger),
+                            );
+                            ui.label(RichText::new(err).size(12.0).color(p.text_secondary));
+                            if ui_toolbar_button(ui, "↻ Retry", &p).clicked() {
+                                out_messages.push(Message::Catalog(CatalogMessage::Refresh));
+                            }
+                        });
+                    });
+                ui.add_space(12.0);
+            }
+
             if threads.is_empty() {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(36.0);
-                    ui.label(
-                        RichText::new("No catalog threads found matching filter.")
-                            .size(14.0)
-                            .color(p.text_muted),
-                    );
-                });
+                if session.cf_challenge().is_none() && session.load_error().is_none() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(36.0);
+                        ui.label(
+                            RichText::new("No catalog threads found matching filter.")
+                                .size(14.0)
+                                .color(p.text_muted),
+                        );
+                    });
+                }
                 return;
             }
 

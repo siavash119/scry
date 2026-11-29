@@ -1579,6 +1579,167 @@ fn import_gecko_profile(
             },
         );
     }
+
+    import_gecko_sessionstore_cookies(
+        profile_dir,
+        domain_specs,
+        derived_ua.as_deref(),
+        merged_entries,
+        report,
+    );
+}
+
+fn decompress_mozlz4_sessionstore(data: &[u8]) -> Option<Vec<u8>> {
+    const MAGIC: &[u8; 8] = b"mozLz40\0";
+    const MAX_UNCOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+    if data.len() < 12 || &data[..8] != MAGIC {
+        return None;
+    }
+    let expected_len = u32::from_le_bytes([data[8], data[9], data[10], data[11]]) as usize;
+    if expected_len > MAX_UNCOMPRESSED_BYTES {
+        return None;
+    }
+    let src = &data[12..];
+    let mut out = Vec::with_capacity(expected_len.min(4 * 1024 * 1024));
+    let mut i = 0usize;
+    while i < src.len() {
+        let token = src[i];
+        i += 1;
+        let mut lit_len = usize::from(token >> 4);
+        if lit_len == 15 {
+            loop {
+                let b = *src.get(i)?;
+                i += 1;
+                lit_len = lit_len.checked_add(usize::from(b))?;
+                if b != 255 {
+                    break;
+                }
+            }
+        }
+        let lit_end = i.checked_add(lit_len)?;
+        let lit_slice = src.get(i..lit_end)?;
+        if out.len().saturating_add(lit_slice.len()) > MAX_UNCOMPRESSED_BYTES {
+            return None;
+        }
+        out.extend_from_slice(lit_slice);
+        i = lit_end;
+        if i >= src.len() {
+            break;
+        }
+        let lo = *src.get(i)? as usize;
+        let hi = *src.get(i.checked_add(1)?)? as usize;
+        i += 2;
+        let offset = lo | (hi << 8);
+        if offset == 0 || offset > out.len() {
+            return None;
+        }
+        let mut match_len = usize::from(token & 0x0f).checked_add(4)?;
+        if (token & 0x0f) == 15 {
+            loop {
+                let b = *src.get(i)?;
+                i += 1;
+                match_len = match_len.checked_add(usize::from(b))?;
+                if b != 255 {
+                    break;
+                }
+            }
+        }
+        if out.len().saturating_add(match_len) > MAX_UNCOMPRESSED_BYTES {
+            return None;
+        }
+        let start = out.len() - offset;
+        for j in 0..match_len {
+            let byte = *out.get(start + j)?;
+            out.push(byte);
+        }
+    }
+    (out.len() == expected_len).then_some(out)
+}
+
+fn import_gecko_sessionstore_cookies(
+    profile_dir: &Path,
+    domain_specs: &[CookieDomainSpec],
+    derived_ua: Option<&str>,
+    merged_entries: &mut BTreeMap<(String, String), ImportedCookieEntry>,
+    report: &mut BrowserCookieImportReport,
+) {
+    for rel in [
+        "sessionstore-backups/recovery.jsonlz4",
+        "sessionstore.jsonlz4",
+    ] {
+        let path = profile_dir.join(rel);
+        let Ok(compressed) = std::fs::read(&path) else {
+            continue;
+        };
+        let Some(raw) = decompress_mozlz4_sessionstore(&compressed) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let Some(arr) = val.get("cookies").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        for item in arr {
+            let Some(name) = item.get("name").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let Some(value) = item.get("value").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let Some(raw_host) = item.get("host").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let clean_name = name.trim();
+            let clean_val = value.trim();
+            if clean_name.is_empty() || clean_val.is_empty() {
+                continue;
+            }
+            let norm_dom = normalize_cookie_domain(raw_host);
+            if norm_dom.is_empty() || !domain_specs.iter().any(|s| s.matches_host(&norm_dom)) {
+                continue;
+            }
+            let host_only = !raw_host.trim().starts_with('.');
+            let cookie_path = item
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .filter(|p| p.starts_with('/'))
+                .unwrap_or("/")
+                .to_string();
+            let secure = item
+                .get("secure")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            let domain_key = resolve_domain_key(&norm_dom, domain_specs);
+            let class = CookieClass::classify_default(clean_name, &domain_key, domain_specs);
+            if let Some(ua) = derived_ua {
+                report
+                    .batch
+                    .user_agents
+                    .insert(domain_key.clone(), ua.to_string());
+                if !report.batch.verified_ua_domains.contains(&domain_key) {
+                    report.batch.verified_ua_domains.push(domain_key.clone());
+                }
+            }
+            insert_fresher_entry(
+                merged_entries,
+                ImportedCookieEntry {
+                    domain_key,
+                    cookie: StoredCookie {
+                        name: clean_name.to_string(),
+                        value: clean_val.to_string(),
+                        domain: norm_dom,
+                        host_only,
+                        path: cookie_path,
+                        secure,
+                        expires_at: None,
+                        class,
+                        class_overridden: false,
+                    },
+                },
+            );
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2549,6 +2710,56 @@ mod tests {
         assert_eq!(
             derive_chromium_user_agent_for_os(&chrome_root, &chrome_prof, "windows").as_deref(),
             Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36")
+        );
+
+        // 5. Gecko `mozLz40\0` sessionstore (`sessionstore-backups/recovery.jsonlz4`) session-only
+        //    clearance cookie extraction (`powblock`, `terms`, `POW_FP` classified as `CookieClass::Access`)
+        let moe_specs = vec![
+            CookieDomainSpec::new("8chan.moe")
+                .with_access_cookies(["powblock", "POW_FP", "pow_fp", "pb_clearance", "terms"]),
+        ];
+        let gecko_sess_root = sandbox.path().join("gecko_sessionstore_root");
+        let gecko_sess_prof = gecko_sess_root.join("efgh5678.default-release");
+        seed_sandbox_gecko_profile(
+            &gecko_sess_prof,
+            "160.0",
+            &[("POW_FP", "fp_test_token", "8chan.moe", "/", 1_900_000_000, true)],
+        )
+        .expect("seed gecko 8chan");
+        let backups_dir = gecko_sess_prof.join("sessionstore-backups");
+        std::fs::create_dir_all(&backups_dir).expect("backups dir");
+        let session_json = br#"{"cookies":[{"host":"8chan.moe","value":"pb_sess_ok","path":"/","name":"powblock","secure":true},{"host":"8chan.moe","value":"1","path":"/","name":"terms"}]}"#;
+        // Pure literal LZ4 block (`token = 0xF0` + `len - 15` varint + raw bytes) inside `mozLz40\0`
+        let mut mozlz4 = Vec::new();
+        mozlz4.extend_from_slice(b"mozLz40\0");
+        mozlz4.extend_from_slice(&(session_json.len() as u32).to_le_bytes());
+        mozlz4.push(0xF0);
+        let mut rem = session_json.len() - 15;
+        while rem >= 255 {
+            mozlz4.push(255);
+            rem -= 255;
+        }
+        mozlz4.push(rem as u8);
+        mozlz4.extend_from_slice(session_json);
+        std::fs::write(backups_dir.join("recovery.jsonlz4"), &mozlz4).expect("write jsonlz4");
+
+        let moe_report = import_cookies_from_browser_dirs(&[gecko_sess_root], &moe_specs);
+        assert_eq!(moe_report.batch.entries.len(), 3);
+        let moe_store = SharedCookieStore::in_memory_with_specs("8chan.moe", &moe_specs);
+        moe_store.apply_import_batch(&moe_report.batch);
+        let priv_hdr = moe_store
+            .cookie_header_for_url("https://8chan.moe/t/1.json", true, false)
+            .expect("private access cookies");
+        assert!(priv_hdr.contains("powblock=pb_sess_ok"), "got: {priv_hdr}");
+        assert!(priv_hdr.contains("terms=1"), "got: {priv_hdr}");
+        assert!(priv_hdr.contains("POW_FP=fp_test_token"), "got: {priv_hdr}");
+        assert_eq!(
+            CookieClass::classify_default("POW_FP", "8chan.moe", &[]),
+            CookieClass::Access
+        );
+        assert_eq!(
+            CookieClass::classify_default("powblock", "8chan.moe", &[]),
+            CookieClass::Access
         );
     }
 }

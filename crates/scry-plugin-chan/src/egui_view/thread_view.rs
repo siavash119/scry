@@ -90,6 +90,7 @@ pub(crate) fn render_cf_challenge_banner_egui(
     ui: &mut Ui,
     domain: &str,
     url: &str,
+    detail_message: Option<&str>,
     has_unverified_ua: bool,
     cross_child_key: Option<u64>,
     font_scale: f32,
@@ -101,6 +102,21 @@ pub(crate) fn render_cf_challenge_banner_egui(
     let s_body = (12.0 * scale).round();
     let s_btn = (12.0 * scale).round();
 
+    let is_site_gate = domain.contains("8chan")
+        || detail_message.is_some_and(|m| {
+            m.contains("POWBlock") || m.contains("Terms of Service") || m.contains("site gate")
+        });
+    let title_str = if is_site_gate {
+        format!("🛡 Site Verification Required ({domain})")
+    } else {
+        format!("🛡 Cloudflare Clearance Required ({domain})")
+    };
+    let guidance_str = if is_site_gate {
+        "Open in your browser on the same network, complete the POWBlock check and accept the Terms of Service if prompted, then click Import from Local Browser or Copy as cURL -> Paste from Clipboard."
+    } else {
+        "Solve the challenge in your browser on the same network, then click Import from Local Browser or Copy as cURL -> Paste from Clipboard."
+    };
+
     Frame::NONE
         .fill(p.bg_card)
         .stroke(Stroke::new(1.5, p.accent_orange))
@@ -111,17 +127,15 @@ pub(crate) fn render_cf_challenge_banner_egui(
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 ui.label(
-                    RichText::new(format!("🛡 Cloudflare Clearance Required ({domain})"))
+                    RichText::new(title_str)
                         .size(s_title)
                         .strong()
                         .color(p.accent_orange),
                 );
                 ui.label(
-                    RichText::new(
-                        "Solve the challenge in your browser on the same network, then click Import from Local Browser or Copy as cURL -> Paste from Clipboard.",
-                    )
-                    .size(s_body)
-                    .color(p.text_secondary),
+                    RichText::new(guidance_str)
+                        .size(s_body)
+                        .color(p.text_secondary),
                 );
 
                 if has_unverified_ua {
@@ -481,6 +495,7 @@ pub fn ui_post_stream(
                     ui,
                     &cf.domain,
                     &cf.url,
+                    Some(cf.message.as_str()),
                     core.cookie_store
                         .shared()
                         .has_unverified_clearance_ua_in_context(
@@ -505,6 +520,7 @@ pub fn ui_post_stream(
                         ui,
                         &cf.domain,
                         &cf.url,
+                        Some(cf.message.as_str()),
                         core.cookie_store
                             .shared()
                             .has_unverified_clearance_ua_in_context(

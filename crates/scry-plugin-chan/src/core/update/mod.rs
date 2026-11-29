@@ -312,16 +312,26 @@ impl ChanCore {
                 }
                 let needs_catchup = phase.needs_remote_catchup() && result.is_ok();
                 self.is_refreshing = needs_catchup;
-                if let Ok(prepared) = result {
-                    self.apply_board_page_loaded(
-                        tabs,
-                        topo,
-                        out,
-                        tab_id,
-                        Some(&board_code),
-                        phase,
-                        prepared,
-                    );
+                match result {
+                    Ok(prepared) => {
+                        self.apply_board_page_loaded(
+                            tabs,
+                            topo,
+                            out,
+                            tab_id,
+                            Some(&board_code),
+                            phase,
+                            prepared,
+                        );
+                        self.settings_state.sync_cookies(&self.cookie_store);
+                    }
+                    Err(err_str) => {
+                        let is_priv = self.is_tab_private(tabs, topo, tab_id);
+                        let task_err = crate::model::api::ChanTaskError::from(err_str);
+                        tabs.entry_or_default(tab_id, is_priv)
+                            .ingest_route_load_error(&task_err);
+                        self.settings_state.sync_cookies(&self.cookie_store);
+                    }
                 }
                 if needs_catchup {
                     return fetch_board_remote(
@@ -635,16 +645,26 @@ impl ChanCore {
                 }
                 let needs_catchup = phase.needs_remote_catchup() && result.is_ok();
                 self.is_refreshing = needs_catchup;
-                if let Ok(prepared) = result {
-                    self.apply_catalog_threads_loaded(
-                        tabs,
-                        topo,
-                        out,
-                        tab_id,
-                        Some(&board_code),
-                        phase,
-                        prepared,
-                    );
+                match result {
+                    Ok(prepared) => {
+                        self.apply_catalog_threads_loaded(
+                            tabs,
+                            topo,
+                            out,
+                            tab_id,
+                            Some(&board_code),
+                            phase,
+                            prepared,
+                        );
+                        self.settings_state.sync_cookies(&self.cookie_store);
+                    }
+                    Err(err_str) => {
+                        let is_priv = self.is_tab_private(tabs, topo, tab_id);
+                        let task_err = crate::model::api::ChanTaskError::from(err_str);
+                        tabs.entry_or_default(tab_id, is_priv)
+                            .ingest_route_load_error(&task_err);
+                        self.settings_state.sync_cookies(&self.cookie_store);
+                    }
                 }
                 if needs_catchup {
                     return fetch_catalog_remote(

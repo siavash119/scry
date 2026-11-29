@@ -87,6 +87,7 @@ pub fn cf_challenge_retry_btn_id(cross_child_key: Option<u64>) -> Id {
 pub(crate) fn render_cf_challenge_banner_iced<'a>(
     domain: &str,
     url: &str,
+    detail_message: Option<&str>,
     has_unverified_ua: bool,
     cross_child_key: Option<u64>,
     font_scale: f32,
@@ -98,17 +99,30 @@ pub(crate) fn render_cf_challenge_banner_iced<'a>(
     let s_body = (12.0 * scale).round();
     let s_btn = (12.0 * scale).round();
 
+    let is_site_gate = domain.contains("8chan")
+        || detail_message.is_some_and(|m| {
+            m.contains("POWBlock") || m.contains("Terms of Service") || m.contains("site gate")
+        });
+    let title_str = if is_site_gate {
+        format!("🛡 Site Verification Required ({domain})")
+    } else {
+        format!("🛡 Cloudflare Clearance Required ({domain})")
+    };
+    let guidance_str = if is_site_gate {
+        "Open in your browser on the same network, complete the POWBlock check and accept the Terms of Service if prompted, then click Import from Local Browser or Copy as cURL -> Paste from Clipboard."
+    } else {
+        "Solve the challenge in your browser on the same network, then click Import from Local Browser or Copy as cURL -> Paste from Clipboard."
+    };
+
     let mut col = column![
-        text(format!("🛡 Cloudflare Clearance Required ({domain})"))
+        text(title_str)
             .size(s_title)
             .color(p.accent_orange)
             .boxed(),
-        text(
-            "Solve the challenge in your browser on the same network, then click Import from Local Browser or Copy as cURL -> Paste from Clipboard."
-        )
-        .size(s_body)
-        .color(p.text_secondary)
-        .boxed(),
+        text(guidance_str)
+            .size(s_body)
+            .color(p.text_secondary)
+            .boxed(),
     ]
     .spacing(8);
 
@@ -729,6 +743,7 @@ impl PostStreamView {
                         let banner = render_cf_challenge_banner_iced(
                             &cf.domain,
                             &cf.url,
+                            Some(cf.message.as_str()),
                             ctx.repo
                                 .cookie_store()
                                 .has_unverified_clearance_ua_in_context(&cf.domain, ctx.is_private),

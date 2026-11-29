@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::archive::Archive;
@@ -222,22 +222,73 @@ fn compute_lynx_thumb_dims(
     (Some(tw), Some(th))
 }
 
+fn deserialize_null_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        Some(Value::Bool(b)) => b,
+        Some(Value::Number(n)) => n.as_i64().is_some_and(|v| v != 0),
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            t.eq_ignore_ascii_case("true") || t == "1"
+        }
+        _ => false,
+    })
+}
+
+fn deserialize_null_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_null_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_opt_u64_lenient<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match Option::<Value>::deserialize(deserializer)? {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .or_else(|| n.as_f64().filter(|&f| f >= 0.0).map(|f| f as u64)),
+        Some(Value::String(s)) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    })
+}
+
+fn deserialize_opt_u32_lenient<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(deserialize_opt_u64_lenient(deserializer)?
+        .and_then(|v| u32::try_from(v).ok().or(Some(u32::MAX))))
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LynxFileWire {
     #[serde(default)]
     original_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_string")]
     path: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_string")]
     thumb: String,
     #[serde(default)]
     mime: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u64_lenient")]
     size: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u32_lenient")]
     width: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u32_lenient")]
     height: Option<u32>,
     #[serde(default)]
     sha256: Option<String>,
@@ -319,7 +370,7 @@ impl LynxFileWire {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LynxReplyWire {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u64_lenient")]
     post_id: Option<u64>,
     #[serde(default)]
     name: Option<String>,
@@ -349,7 +400,7 @@ struct LynxReplyWire {
     ban_message: Option<String>,
     #[serde(default)]
     last_edit_time: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_vec")]
     files: Vec<LynxFileWire>,
 }
 
@@ -358,7 +409,7 @@ struct LynxReplyWire {
 struct LynxThreadWire {
     #[serde(default)]
     board_uri: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u64_lenient")]
     thread_id: Option<u64>,
     #[serde(default)]
     name: Option<String>,
@@ -378,22 +429,22 @@ struct LynxThreadWire {
     markdown: Option<String>,
     #[serde(default)]
     creation: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_bool")]
     pinned: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_bool")]
     locked: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_bool")]
     archived: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_bool")]
     auto_sage: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_bool")]
     #[allow(dead_code)]
     cyclic: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u32_lenient")]
     unique_posters: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u32_lenient")]
     omitted_posts: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u32_lenient")]
     omitted_files: Option<u32>,
     #[serde(default)]
     flag: Option<String>,
@@ -405,9 +456,9 @@ struct LynxThreadWire {
     ban_message: Option<String>,
     #[serde(default)]
     last_edit_time: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_vec")]
     files: Vec<LynxFileWire>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_vec")]
     posts: Vec<LynxReplyWire>,
 }
 
@@ -618,7 +669,7 @@ pub(crate) fn parse_lynxchan_thread(
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LynxIndexWire {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_vec")]
     threads: Vec<LynxThreadWire>,
 }
 
@@ -658,12 +709,13 @@ pub(crate) fn parse_lynxchan_index_page(
 struct LynxCatalogItemWire {
     #[serde(default)]
     board_uri: Option<String>,
-    thread_id: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u64_lenient")]
+    thread_id: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_opt_u32_lenient")]
     page: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u32_lenient")]
     post_count: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u32_lenient")]
     file_count: Option<u32>,
     #[serde(default)]
     subject: Option<String>,
@@ -675,11 +727,11 @@ struct LynxCatalogItemWire {
     thumb: Option<String>,
     #[serde(default)]
     mime: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_bool")]
     locked: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_bool")]
     pinned: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_bool")]
     auto_sage: bool,
     #[serde(default)]
     last_bump: Option<String>,
@@ -739,9 +791,9 @@ pub(crate) fn parse_lynxchan_catalog(
     let mut threads = Vec::with_capacity(items.len());
 
     for item in items {
-        if item.thread_id == 0 {
+        let Some(thread_id) = item.thread_id.filter(|&id| id > 0) else {
             continue;
-        }
+        };
         let board = item
             .board_uri
             .as_deref()
@@ -761,11 +813,11 @@ pub(crate) fn parse_lynxchan_catalog(
         let has_thumb = thumb_clean.is_some();
         let spoiler = thumb_clean
             .is_some_and(|t| t.to_ascii_lowercase().contains("spoiler"));
-        let thumb_stem = thumb_clean.map(|t| catalog_thumb_stem_from_url(t, item.thread_id));
+        let thumb_stem = thumb_clean.map(|t| catalog_thumb_stem_from_url(t, thread_id));
         let thumb_ref = thumb_stem.as_ref().map(|stem| MediaRef::CatalogThumbnail {
             site: Some(site_id.clone()),
             board: board.clone(),
-            thread_no: item.thread_id,
+            thread_no: thread_id,
             post_time: time,
             thumb_stem: stem.clone(),
         });
@@ -785,7 +837,7 @@ pub(crate) fn parse_lynxchan_catalog(
         let _ = (item.page, item.mime);
 
         threads.push(CatalogThread {
-            no: item.thread_id,
+            no: thread_id,
             resto: 0,
             sticky: item.pinned.then_some(1),
             closed: item.locked.then_some(1),

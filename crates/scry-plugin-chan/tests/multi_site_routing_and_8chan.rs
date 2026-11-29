@@ -1863,3 +1863,298 @@ fn test_post_filters_multi_attachment_matching_and_sites_scoping() {
     );
 }
 
+#[test]
+fn test_eight_chan_moe_never_falls_back_to_bundled_fixtures_and_surfaces_board_catalog_auth_recovery() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+    let sandbox = scry_core::TestSandbox::new("eight_chan_no_fixture_fallback");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback 8chan");
+    let addr = listener.local_addr().expect("local_addr");
+    let base_url = format!("http://{addr}");
+    // Mode 0: HTML Terms of Service / disclaimer gate (`HTTP 200 text/html` without POWBlock title)
+    // Mode 1: POWBlock (`HTTP 200` + `x-powblock-status: required`)
+    // Mode 2: Live LynxChan JSON
+    let server_mode = Arc::new(AtomicU8::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let mode_bg = Arc::clone(&server_mode);
+    let stop_bg = Arc::clone(&stop);
+    let server_thread = std::thread::spawn(move || {
+        while let Ok((mut sock, _)) = listener.accept() {
+            if stop_bg.load(Ordering::SeqCst) {
+                break;
+            }
+            let _ = sock.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+            let mut buf = [0_u8; 4096];
+            let n = sock.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let path = req
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            match mode_bg.load(Ordering::SeqCst) {
+                0 => {
+                    let html = "<!DOCTYPE html><html><head><title>Terms of Service</title></head><body>/.static/pages/disclaimer.html</body></html>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        html.len(),
+                        html
+                    );
+                    let _ = sock.write_all(resp.as_bytes());
+                }
+                1 => {
+                    let html = "<!DOCTYPE html><html><head><title>POWBlock Check…</title></head><body>check</body></html>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nx-powblock-status: required\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        html.len(),
+                        html
+                    );
+                    let _ = sock.write_all(resp.as_bytes());
+                }
+                _ => {
+                    let body = if path.ends_with("/catalog.json") {
+                        r#"[{"threadId":7001,"boardUri":"t","subject":"Real 8chan Tech Thread","message":"Real catalog body","pinned":null,"locked":null,"cyclic":null,"autoSage":null,"postCount":4,"fileCount":1,"lastBump":"2026-11-29T06:00:00.000Z","files":null}]"#
+                    } else if path.contains("/res/") {
+                        r#"{"boardUri":"t","threadId":7001,"subject":"Real 8chan Tech Thread","message":"Real thread OP","markdown":"Real thread OP","creation":"2026-11-29T06:00:00.000Z","pinned":null,"locked":null,"cyclic":null,"autoSage":null,"files":null,"posts":[]}"#
+                    } else {
+                        r#"{"pageCount":1,"boardName":"Technology","threads":[{"boardUri":"t","threadId":7001,"subject":"Real 8chan Tech Thread","message":"Real index OP","markdown":"Real index OP","creation":"2026-11-29T06:00:00.000Z","pinned":null,"locked":null,"cyclic":null,"autoSage":null,"files":null,"posts":[]}]}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes());
+                }
+            }
+        }
+    });
+
+    let mut moe_site = ChanSite::eight_chan_moe();
+    moe_site.api_base = base_url.clone();
+    moe_site.image_base = base_url.clone();
+    moe_site.static_base = base_url.clone();
+    moe_site.sys_base = base_url.clone();
+
+    let mut settings = AppSettings {
+        storage_directory: sandbox.join("storage"),
+        screenshots_directory: sandbox.join("screenshots"),
+        ..Default::default()
+    };
+    settings.site_registry.upsert_site(moe_site.clone());
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+
+    let repo = scry_plugin_chan::model::repository::ChanRepository::from_settings(
+        &settings,
+        scry_runtime::SharedCookieStore::in_memory(),
+        false,
+    );
+    let scoped = repo.scoped_for_site(&SiteId::eight_chan_moe(), false);
+
+    // 0. Bare `https://8chan.moe` / `8chan.moe` routes to 8chan.moe `/overboard/` (Page 1)
+    assert_eq!(
+        settings
+            .site_registry
+            .parse_target_url_with_post("https://8chan.moe", &settings.external_archives),
+        Some((
+            SiteParsedTarget::Board {
+                target: BoardTarget {
+                    site: SiteId::eight_chan_moe(),
+                    spec: BoardSpec::Overboard(OverboardKind::All),
+                },
+                page: 1,
+            },
+            None,
+        ))
+    );
+    assert_eq!(
+        settings
+            .site_registry
+            .parse_target_url_with_post("8chan.moe/", &settings.external_archives),
+        Some((
+            SiteParsedTarget::Board {
+                target: BoardTarget {
+                    site: SiteId::eight_chan_moe(),
+                    spec: BoardSpec::Overboard(OverboardKind::All),
+                },
+                page: 1,
+            },
+            None,
+        ))
+    );
+
+    // 1. HTML gate (`disclaimer.html`) or non-JSON response on 8chan.moe must NEVER return
+    //    FIXTURE_INDEX_PAGE (#100000000 "Official Rust Desktop Client Development") or FIXTURE_THREAD!
+    let (_, board_res_0) = rt.block_on(scoped.load_board_cached_or_remote("t", 1));
+    let board_err_0 = board_res_0.expect_err(
+        "Non-fixture 8chan.moe board load on HTML disclaimer gate must NOT return bundled placeholder index!",
+    );
+    assert!(
+        board_err_0.contains(&format!("{base_url}/t/")),
+        "Challenge browser open URL must rewrite /t/1.json -> /t/, got: {board_err_0}"
+    );
+    let (_, thread_res_0) = rt.block_on(scoped.load_thread_cached_or_remote("t", 7001));
+    let thread_err_0 = thread_res_0.expect_err(
+        "Non-fixture 8chan.moe thread load on HTML disclaimer gate must NOT return bundled placeholder thread!",
+    );
+    assert!(
+        thread_err_0
+            .error
+            .to_string()
+            .contains(&format!("{base_url}/t/res/7001.html")),
+        "Thread challenge browser open URL must rewrite /t/res/7001.json -> /t/res/7001.html, got: {:?}",
+        thread_err_0.error
+    );
+
+    // 2. POWBlock (`HTTP 200` + `x-powblock-status: required`) on Board & Catalog routes in `ShellCore`
+    //    must populate `cf_challenge` on `TabSession` so `AuthRecoveryBanner` is shown!
+    server_mode.store(1, Ordering::SeqCst);
+    let router = scry_runtime::RuntimeRouter::new().with_plugin(ChanCore::default());
+    let (sbx, mut shell) =
+        scry_runtime::ShellCore::sandboxed("eight_chan_powblock_board_banner", router);
+    rt.block_on(shell.settle());
+    {
+        let chan_mut = shell
+            .router_mut()
+            .plugin_mut::<ChanCore>("chan")
+            .expect("chan plugin mut");
+        let prev = chan_mut.settings.clone();
+        chan_mut.settings.storage_directory = sbx.join("storage");
+        chan_mut.settings.screenshots_directory = sbx.join("screenshots");
+        chan_mut.settings.site_registry.upsert_site(moe_site.clone());
+        chan_mut.reconcile_settings_change(&prev, None, None);
+    }
+
+    let _ = shell.dispatch(scry_runtime::ShellAction::SubmitUrl {
+        window_id: None,
+        url: Some("https://8chan.moe/t/".to_string()),
+    });
+    rt.block_on(shell.settle());
+
+    let win_id = shell.workspace().focused_id().expect("window");
+    let board_tab = shell
+        .workspace()
+        .window(win_id)
+        .and_then(|w| w.active_tab_id())
+        .expect("board tab");
+    {
+        let chan_ref = shell.router().plugin::<ChanCore>("chan").expect("chan");
+        let board_session = shell
+            .router()
+            .plugin_tabs::<ChanCore>("chan")
+            .and_then(|t| t.get(board_tab))
+            .unwrap_or(&chan_ref.default_state);
+        let cf = board_session
+            .cf_challenge()
+            .expect("POWBlock on 8chan.moe BoardView must set cf_challenge on TabSession!");
+        assert_eq!(cf.url, format!("{base_url}/t/"));
+        assert!(board_session.board_data().is_none());
+    }
+
+    let _ = shell.dispatch(scry_runtime::ShellAction::SubmitUrl {
+        window_id: None,
+        url: Some("https://8chan.moe/t/catalog.html".to_string()),
+    });
+    rt.block_on(shell.settle());
+    let cat_tab = shell
+        .workspace()
+        .window(win_id)
+        .and_then(|w| w.active_tab_id())
+        .expect("catalog tab");
+    {
+        let chan_ref = shell.router().plugin::<ChanCore>("chan").expect("chan");
+        let cat_session = shell
+            .router()
+            .plugin_tabs::<ChanCore>("chan")
+            .and_then(|t| t.get(cat_tab))
+            .unwrap_or(&chan_ref.default_state);
+        let cf = cat_session
+            .cf_challenge()
+            .expect("POWBlock on 8chan.moe CatalogView must set cf_challenge on TabSession!");
+        assert_eq!(cf.url, format!("{base_url}/t/catalog.html"));
+        assert!(cat_session.catalog_data().is_none());
+    }
+
+    // 3. Self-healing poisoned bundled fixture files on disk + null-boolean live LynxChan JSON
+    let moe_store = scry_plugin_chan::model::archive_store::ArchiveStore::with_site(
+        sbx.join("storage"),
+        SiteId::eight_chan_moe(),
+    );
+    moe_store.save_cached_file(
+        "t",
+        "index_page_1.json",
+        include_str!("fixtures/index_page.json"),
+    );
+    moe_store.save_thread_json("t", 7001, include_str!("fixtures/thread.json"));
+
+    server_mode.store(2, Ordering::SeqCst);
+    let _ = shell.dispatch(scry_runtime::ShellAction::SelectTab {
+        window_id: Some(win_id),
+        tab_id: board_tab,
+    });
+    let _ = shell.dispatch(scry_runtime::ShellAction::PluginMessage(
+        scry_runtime::RouterMessage::new(
+            "chan",
+            scry_plugin_chan::core::Message::PostStream(
+                scry_plugin_chan::core::PostStreamMessage::CfRetry {
+                    cross_child_key: None,
+                },
+            ),
+        ),
+    ));
+    rt.block_on(shell.settle());
+    {
+        let chan_ref = shell.router().plugin::<ChanCore>("chan").expect("chan");
+        let board_session = shell
+            .router()
+            .plugin_tabs::<ChanCore>("chan")
+            .and_then(|t| t.get(board_tab))
+            .unwrap_or(&chan_ref.default_state);
+        assert!(
+            board_session.cf_challenge().is_none(),
+            "Successful refresh must clear cf_challenge on BoardView"
+        );
+        let page = board_session.board_data().expect("live 8chan index loaded");
+        let op = page.threads[0].op().expect("op");
+        assert_eq!(op.no, 7001);
+        assert_eq!(op.sub.as_deref(), Some("Real 8chan Tech Thread"));
+    }
+
+    let _ = shell.dispatch(scry_runtime::ShellAction::SubmitUrl {
+        window_id: Some(win_id),
+        url: Some("https://8chan.moe/t/res/7001.html".to_string()),
+    });
+    rt.block_on(shell.settle());
+    let thread_tab = shell
+        .workspace()
+        .window(win_id)
+        .and_then(|w| w.active_tab_id())
+        .expect("thread tab");
+    {
+        let chan_ref = shell.router().plugin::<ChanCore>("chan").expect("chan");
+        let thread_session = shell
+            .router()
+            .plugin_tabs::<ChanCore>("chan")
+            .and_then(|t| t.get(thread_tab))
+            .unwrap_or(&chan_ref.default_state);
+        let td = thread_session
+            .thread_data()
+            .expect("live 8chan thread loaded over poisoned fixture");
+        let op = td.op().expect("thread op");
+        assert_eq!(op.no, 7001);
+        assert_eq!(op.sub.as_deref(), Some("Real 8chan Tech Thread"));
+    }
+
+    stop.store(true, Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(addr);
+    let _ = server_thread.join();
+}
+
+

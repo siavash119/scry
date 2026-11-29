@@ -178,15 +178,54 @@ pub fn ui_board_view(
         Frame::NONE.inner_margin(Margin::same(12)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
 
+            if let Some(cf) = session.cf_challenge() {
+                crate::egui_view::thread_view::render_cf_challenge_banner_egui(
+                    ui,
+                    &cf.domain,
+                    &cf.url,
+                    Some(cf.message.as_str()),
+                    core.cookie_store
+                        .shared()
+                        .has_unverified_clearance_ua_in_context(&cf.domain, is_private),
+                    None,
+                    scale,
+                    &p,
+                    out_messages,
+                );
+            } else if let Some(err) = session.load_error() {
+                Frame::NONE
+                    .fill(p.bg_card)
+                    .stroke(Stroke::new(1.0, p.danger))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(16, 14))
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 8.0;
+                            ui.label(
+                                RichText::new("⚠ Unable to load board index")
+                                    .size(14.0)
+                                    .strong()
+                                    .color(p.danger),
+                            );
+                            ui.label(RichText::new(err).size(12.0).color(p.text_secondary));
+                            if ui_toolbar_button(ui, "↻ Retry", &p).clicked() {
+                                out_messages.push(Message::Board(BoardMessage::Refresh));
+                            }
+                        });
+                    });
+            }
+
             let Some(index_page) = session.board_data() else {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(24.0);
-                    ui.label(
-                        RichText::new("Loading board index...")
-                            .size(14.0)
-                            .color(p.text_muted),
-                    );
-                });
+                if session.cf_challenge().is_none() && session.load_error().is_none() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(24.0);
+                        ui.label(
+                            RichText::new("Loading board index...")
+                                .size(14.0)
+                                .color(p.text_muted),
+                        );
+                    });
+                }
                 return;
             };
 
