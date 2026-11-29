@@ -1,12 +1,12 @@
 # UI & View Specifications (Framework-Agnostic)
 
-This document defines the visual layout, component hierarchy, theme tokens, view behaviors, and interactive workflows across `bough` (`bough-iced` & `bough-egui`) and standalone `rschan`.
+This document defines the visual layout, component hierarchy, theme tokens, view behaviors, and interactive workflows across `scry` (`scry-iced` & `scry-egui`) and standalone `scry-chan` and `scry-x`.
 
 ---
 
 ## 1. Theme & Color System (`AppPalette`, `ThemePreset`, `PluginThemeOverride`)
 
-All UI components derive their colors dynamically from an active `AppPalette` struct containing **19 semantic color tokens**. Built-in `ThemePreset` palettes in `bough-core` include `Dark`, `Light`, `Yotsuba`, `YotsubaB`, `Tomorrow`, `Photon`, `CatppuccinMocha`, `LightsOut`, and `Custom`. Each plugin can also have an optional `PluginThemeOverride` (`theme_preset` + `custom_colors`) in `ShellSettings`: when a window's active tab belongs to a plugin with an override, `BrowserShell` re-themes that window's content area (and sidebar too unless `ShellSettings::keep_sidebar_global_theme` is enabled). No view may hardcode colors.
+All UI components derive their colors dynamically from an active `AppPalette` struct containing **19 semantic color tokens**. Built-in `ThemePreset` palettes in `scry-core` include `Dark`, `Light`, `Yotsuba`, `YotsubaB`, `Tomorrow`, `Photon`, `CatppuccinMocha`, `LightsOut`, and `Custom`. Each plugin can also have an optional `PluginThemeOverride` (`theme_preset` + `custom_colors`) in `ShellSettings`: when a window's active tab belongs to a plugin with an override, `BrowserShell` re-themes that window's content area (and sidebar too unless `ShellSettings::keep_sidebar_global_theme` is enabled). No view may hardcode colors.
 
 | Token Name | Dark Preset (`"dark"`) | Light Preset (`"light"`) | Semantic Usage |
 | :--- | :--- | :--- | :--- |
@@ -32,24 +32,24 @@ All UI components derive their colors dynamically from an active `AppPalette` st
 
 ---
 
-## 2. Root Application Shell & Shared Widget Primitives (`ShellCore`, `bough-iced`, `bough-egui`)
+## 2. Root Application Shell & Shared Widget Primitives (`ShellCore`, `scry-iced`, `scry-egui`)
 
 1. **Shell Window Layout:**
    - **Left Sidebar (`Sidebar`, conditional on `sidebar_visible`):** Resizable `[140px, 700px]` (default `250px`), top `[◀][▶][URL input…][→]` navigation bar (`RouteHistory` `Alt+[`/`Alt+]`), wrapping quick-action row (plugin `sidebar_header_actions()` such as `💾 Archive` from `ChanPlugin` and `✍ Compose X Post` from `XPlugin`, plus `🕓 History` and `⚙ Settings`), and virtualized/scrollable Tree Style Tab hierarchy with inline `F2` rename, right-click menu, unread/dead `TabBadge` rollups, and intra-/cross-window drag-and-drop & tear-off.
-   - **Main Content Area:** Renders `Blank`, `bough://settings` `SettingsTab`, `bough://unclaimed`, 3-mode `Container` (`PluginMerged`, `UnifiedFeed`, `FolderOverview`), or the active plugin's `PluginView`.
+   - **Main Content Area:** Renders `Blank`, `scry://settings` `SettingsTab`, `scry://unclaimed`, 3-mode `Container` (`PluginMerged`, `UnifiedFeed`, `FolderOverview`), or the active plugin's `PluginView`.
    - **Dockable Panel Layer (`DockablePanel`):** Floating in-window overlay or detached native OS `AuxiliaryWindow` (`⠿` drag, `◢` resize, `📌` pin on workspace-scoped panels, `—`/`▢` collapse, `⬆` `AlwaysOnTop`, `↗`/`↙` detach/dock) persisted per `"<plugin_id>:<panel_key>"` in `shell.json`.
 2. **Shared `UniversalCard`, Multi-Slot `media_items`, & `CardMediaGrid`:**
    - `UniversalCardSpec` supports `media_items: Vec<CardMediaSpec>` (`0..N` stacked media slots for multi-attachment imageboard posts) and `media_after_body: bool` (rendering media below body text on `XCard`s vs side-by-side on imageboards), sized via `CardWidthMode` (`Tight`, `Fixed`, `Expand`).
    - `CardMediaSpec::Grid(CardMediaGridSpec)` renders `1`–`4` media tiles (`1`: single aspect-fitted frame; `2`: side-by-side `50%/50%`; `3`: left `50%` tall + right `50%` stacked; `4`: `2×2` grid) with keyboard focus rings (`1`–`4`, `{`/`}`), per-tile `Thumbnail` → `Fit` → `FullResolution` (`1:1`, `z`) inline expansion, `▶ MP4` / `GIF` / `ALT` badges, and `AppPalette::bg_surface`-tinted `blur_rgba_box` sensitive-media blur with click/`e` reveal.
 3. **Shared `AuthRecoveryBanner` (`AuthRecoveryState`):**
-   - Rendered identically in `bough-iced` and `bough-egui` whenever a plugin reports `CloudflareChallenge`, `SessionExpired`, `AccountChallenge`, or `MissingSession`, exposing keyboard-accessible recovery actions (`🌐 Open in Browser`, `📥 Import from Local Browser`, `📋 Paste from Clipboard`, `↻ Retry`, `⚙ Cookie Settings`) without automated anti-bot/CAPTCHA solving.
+   - Rendered identically in `scry-iced` and `scry-egui` whenever a plugin reports `CloudflareChallenge`, `SessionExpired`, `AccountChallenge`, or `MissingSession`, exposing keyboard-accessible recovery actions (`🌐 Open in Browser`, `📥 Import from Local Browser`, `📋 Paste from Clipboard`, `↻ Retry`, `⚙ Cookie Settings`) without automated anti-bot/CAPTCHA solving.
 
 ---
 
 ## 3. `ChanPlugin` Views (`4chan` & `8chan.moe`)
 
 - **Board Index (`BoardView`) & `MultiBoard` (`/{b1}+{b2}+.../`, `/overboard/`, `/sfw/`):** Top `Toolbar` with board/multi-board title, page pill, `📋 Catalog` & `💾 Archive` buttons, filter input, pagination, and refresh. Renders OP `PostCard`s (with `CollapsibleContainer` capped at `op_comment_max_height`, toggleable via `c`/`C`) plus indented preview replies; `MultiBoard` cards include clickable per-board provenance pills.
-- **Catalog Grid (`CatalogView`):** Wrapping responsive grid (`2D` row-virtualized in `bough-egui`) of `180×260` teaser cards sortable by `Bump Order`, `Creation Date`, `Reply Count`, or `Image Count` (`s`).
+- **Catalog Grid (`CatalogView`):** Wrapping responsive grid (`2D` row-virtualized in `scry-egui`) of `180×260` teaser cards sortable by `Bump Order`, `Creation Date`, `Reply Count`, or `Image Count` (`s`).
 - **Thread & Merged Container Views (`ThreadView`, `ContainerMergedView`):**
   - View modes: `All Posts`, `📷 Images` (`i`), `✓ Selected` (`Alt+Shift+v`), and `🖼 Gallery` (`v`).
   - Multi-Attachment `PostCard`s: Renders `0..N` `PostAttachment`s per post (cycled via `}`/`{`, all-expanded on the focused post via `Alt+e`, zoomed `Fit ↔ 1:1` via `z`), minimum text-width pushdown (`300px * font_scale`), selectable rich comments (`4chan` greentext/`>>quote`s + `8chan.moe` red/blue headers, spoilers, & inline code), inline recursive same-thread & cross-thread quote nesting (`c`/`C`, `J`/`K`, `d`), `(You)` ownership badges & inline `mode=usrdel` deletion (`D`), and background offscreen PNG `PostScreenshot` capture (`S` / `Ctrl+Shift+s` via `ScreenshotWorkerPool`).
@@ -78,15 +78,15 @@ All UI components derive their colors dynamically from an active `AppPalette` st
 
 ---
 
-## 5. Container Views & Standalone/Tab Settings (`bough://settings`)
+## 5. Container Views & Standalone/Tab Settings (`scry://settings`)
 
 - **3-Mode `Container` Tabs (`ContainerViewMode`):** `Auto`, `PluginMerged` (chronological multi-thread/multi-site stream in `ChanPlugin`, or chronological deduplicated `XCard` stream across child X timelines/profiles/searches/lists in `XPlugin`), cross-plugin `UnifiedFeed` (`FeedItem` stream with full `SharedKeybind` parity: `j`/`k`, `g`/`G`, `Ctrl+o`/`Ctrl+i` + Mouse Back/Forward `StreamJumpList`, `t`/`b` card edge-alignment, `ArrowUp`/`ArrowDown` `80px` & `Ctrl+u`/`Ctrl+d` page scrolling, `e`/`E` inline media expansion, `z` `1:1` zoom, `r` child-tab refresh, `y` copy summary/URL, `w` open in external browser), and `FolderOverview`.
-- **Settings (`SettingsWindow` via `Ctrl+,` & `bough://settings[/<section>]`):**
-  - **5 Browser Shell Sections:** `Appearance`, `Keybindings`, `Session & Privacy` (unified multi-plugin cookie & `User-Agent` manager), `Plugins` (enable/disable & URL-claiming priority order), and `Backup & Reset`.
+- **Settings (`SettingsWindow` via `Ctrl+,` & `scry://settings[/<section>]`):**
+  - **5 Browser Shell Sections:** `Appearance`, `Keybindings`, `Session & Privacy` (unified multi-plugin cookie & `User-Agent` manager), `Plugins` (enable/disable & URL-claiming priority order; omitted in standalone `scry-chan` and `scry-x` chrome), and `Backup & Reset`.
   - **Searchable, Scoped, Zero-Shift 3-Track `Keybindings` Surface (`SettingsControlSpec::KeybindCaptureRow` & `SectionHeader`):**
-    - **Top Filter Card:** Instant `Filter by action, category, or chord…` search input, `Modified Only` toggle, scope filter pills (`All`, `Shared Stream & Composer`, `Browser Shell`, and enabled plugins — always including `Shared Stream & Composer` even in standalone `rschan`), and a single non-duplicated reset confirmation slot.
+    - **Top Filter Card:** Instant `Filter by action, category, or chord…` search input, `Modified Only` toggle, scope filter pills (`All`, `Shared Stream & Composer`, `Browser Shell`, and enabled plugins — always including `Shared Stream & Composer` even in standalone `scry-chan` and `scry-x`), and a single non-duplicated reset confirmation slot.
     - **Title-Case `SectionHeader` Dividers:** `12pt` strong heading + subtle bottom rule grouping `Browser Shell`'s 38 actions (`Navigation & History`, `Tabs & Windows`, `Tree Structure`, `Search & Appearance`), `Shared Stream & Composer`'s 36 universal actions (`Stream Navigation`, `Inline Reply Nesting`, `Media & Stream Actions`, `Composer & Replies`), and every plugin's unique sections.
-    - **Locked `36px` Left-to-Right 3-Track `KeybindCaptureRow` (`bough-iced::settings_form` & `bough-egui::settings_view`, stacking cleanly into 2 rows only when `detail_width < 500px`):**
+    - **Locked `36px` Left-to-Right 3-Track `KeybindCaptureRow` (`scry-iced::settings_form` & `scry-egui::settings_view`, stacking cleanly into 2 rows only when `detail_width < 500px`):**
       - **Track 1 (`Fill`):** Action label + modified dot + compact inline `⚠` cross-scope overlap badge (`SettingsBadgeSpec` with full hover tooltip detail; zero page-shifting warning callouts).
       - **Track 2 (`220px` fixed width at an identical X-coordinate across every row):** Direct-type chord input (`Unbound` placeholder) staging edits locally in `SettingsController` without mutating settings or conflict-stripping other rows mid-keystroke, committing on `Enter`, `✓ Save`, or input blur (`""` commits `Unbound`; invalid syntax highlights with a `danger` border and reverts cleanly on blur/`Escape`), and swapping in-place to live capture (`● Press keys…`) when `Record` is clicked with `0.0px` X/Y shift.
       - **Track 3 (`124px` fixed width):** `64px` `Record` / `✓ Save` button + `6px` gap + permanent `54px` `Reset` / `Cancel` button (rendered disabled/muted when unmodified rather than omitted).

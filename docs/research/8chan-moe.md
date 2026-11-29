@@ -1,4 +1,4 @@
-# Research: Supporting `8chan.moe` (LynxChan + Aleph) in `bough-plugin-chan`
+# Research: Supporting `8chan.moe` (LynxChan + Aleph) in `scry-plugin-chan`
 
 ## 1. Primary Sources Consulted
 
@@ -17,8 +17,8 @@ All protocol, schema, markup, media, caching, and anti-bot claims in this docume
   - [`https://gitgud.io/8chan/moe_modifications`](https://gitgud.io/8chan/moe_modifications) (commit `4f1e526b92db34830a76383f744eb56b18e77964`): `index.js`, `moe_markdown.js`, `sage_box.js`, `bumplock.js`, `video_thumbs.js`, `prevent_reflow.js`, `rotate_ids.js`, `latex.js`, `syntax_highlighting.js`, `truncate_posts.js`, `extend_templates.js`, `delete_permissions.js`.
   - [`https://gitgud.io/8chan/turpentine`](https://gitgud.io/8chan/turpentine) (commit `0a4c23d795a92d3413bc1ce9c361d7e68ca26189`): Varnish cache media `PURGE` integration (`purge.js`).
   - [`https://gitgud.io/8chan/webring`](https://gitgud.io/8chan/webring) (commit `6a5da2bf12cf021bcd514b78ccf561d19a154d50`): `/webring.json` and `/addon.js/webring` board directory endpoints (`index.js`).
-- **Workspace Codebase (`bough` & `rschan`)** —
-  - [endpoint.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/endpoint.rs), [post.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/post.rs), [board.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/board.rs), [catalog.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/catalog.rs), [index.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/index.rs), [client.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/client.rs), [posting.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/posting.rs), [archive_store.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/archive_store.rs), [db.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/db.rs), [repository.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/repository.rs), [tab.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/tab.rs), [session.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/session.rs), [draft.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/draft.rs), [settings.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/settings.rs), [cookie.rs](file:///home/arya/src/rschan/rschan/crates/bough-core/src/cookie.rs), and [ADR 0010](file:///home/arya/src/rschan/rschan/docs/adr/0010-deepen-shell-core-chan-repository-and-session-revisions.md).
+- **Workspace Codebase (`scry` & `scry-chan`)** —
+  - [`endpoint.rs`](../../crates/scry-plugin-chan/src/model/api/endpoint.rs), [`post.rs`](../../crates/scry-plugin-chan/src/model/api/post.rs), [`board.rs`](../../crates/scry-plugin-chan/src/model/api/board.rs), [`catalog.rs`](../../crates/scry-plugin-chan/src/model/api/catalog.rs), [`index.rs`](../../crates/scry-plugin-chan/src/model/api/index.rs), [`client.rs`](../../crates/scry-plugin-chan/src/model/api/client.rs), [`posting.rs`](../../crates/scry-plugin-chan/src/model/api/posting.rs), [`archive_store.rs`](../../crates/scry-plugin-chan/src/model/archive_store.rs), [`db.rs`](../../crates/scry-plugin-chan/src/model/db.rs), [`repository.rs`](../../crates/scry-plugin-chan/src/model/repository.rs), [`tab.rs`](../../crates/scry-plugin-chan/src/model/tab.rs), [`session.rs`](../../crates/scry-plugin-chan/src/model/session.rs), [`draft.rs`](../../crates/scry-plugin-chan/src/model/draft.rs), [`settings.rs`](../../crates/scry-plugin-chan/src/model/settings.rs), [`cookie.rs`](../../crates/scry-core/src/cookie.rs), and [`ADR 0010`](../adr/0010-deepen-shell-core-chan-repository-and-session-revisions.md).
 
 ---
 
@@ -28,7 +28,7 @@ All protocol, schema, markup, media, caching, and anti-bot claims in this docume
 
 Unlike 4chan's 5-host split (`boards.4chan.org` / `boards.4channel.org`, `a.4cdn.org`, `i.4cdn.org`, `s.4cdn.org`, `sys.4chan.org`), **every resource on `8chan.moe` is served from the single origin `https://8chan.moe`** (`LynxChan/doc/Paths.txt` L3–36):
 
-| Responsibility | 4chan (`ChanSite::four_chan()` in [endpoint.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/endpoint.rs#L36-L44)) | `8chan.moe` (`LynxChan/doc/Paths.txt`) |
+| Responsibility | 4chan (`ChanSite::four_chan()` in [`endpoint.rs`](../../crates/scry-plugin-chan/src/model/api/endpoint.rs)) | `8chan.moe` (`LynxChan/doc/Paths.txt`) |
 | :--- | :--- | :--- |
 | **HTML Pages** | `https://boards.4chan.org/{board}/...` | `https://8chan.moe/{boardUri}/...` |
 | **JSON Read API** | `https://a.4cdn.org/...` (`api_base`) | `https://8chan.moe/...` |
@@ -38,9 +38,9 @@ Unlike 4chan's 5-host split (`boards.4chan.org` / `boards.4channel.org`, `a.4cdn
 | **Live Push Updates** | None (HTTP polling only) | Optional WebSocket (`wss://8chan.moe:{wsPort}`) or SSE (`Aleph/static/js/autoUpdater.js` L319–384) |
 | **Primary Cookie Domain** | `4chan.org` (+ aliases `4channel.org`, `4cdn.org`) | `8chan.moe` (single root domain; also `.onion` mirror detected via `.endsWith('.onion')` in `Aleph/static/js/thread.js` L729) |
 
-### Impact on `ChanSite` ([endpoint.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/endpoint.rs#L12-L305))
-- `ChanSite` currently stores four base URL strings (`api_base`, `image_base`, `static_base`, `sys_base`) and assumes **4chan URL templates** in all helper methods (`thread_url` builds `/{board}/thread/{no}.json`, `image_url` builds `/{board}/{tim}{ext}`, `post_url` builds `/{board}/post`, `ChanSite::custom` defaults `sys_base` to `https://sys.4chan.org`, and `cookie_domain_spec` hardcodes `.with_default_bare_cookie_name("4chan_pass")`).
-- As anticipated in [ADR 0010](file:///home/arya/src/rschan/rschan/docs/adr/0010-deepen-shell-core-chan-repository-and-session-revisions.md#L8) (*"omitting speculative `SiteDialect` or `ArchiveEngine` traits until a second wire protocol exists"*), `ChanSite` now has a concrete second wire protocol and needs an explicit engine/protocol discriminator (e.g. `ChanProtocol::FourChan` vs `ChanProtocol::LynxChan`, with `ChanSite::eight_chan_moe()` presetting all bases to `"https://8chan.moe"`).
+### Impact on `ChanSite` ([`endpoint.rs`](../../crates/scry-plugin-chan/src/model/api/endpoint.rs))
+- Prior to multi-site refactoring, `ChanSite` stored four base URL strings (`api_base`, `image_base`, `static_base`, `sys_base`) and assumed **4chan URL templates** in all helper methods (`thread_url` builds `/{board}/thread/{no}.json`, `image_url` builds `/{board}/{tim}{ext}`, `post_url` builds `/{board}/post`, `ChanSite::custom` defaults `sys_base` to `https://sys.4chan.org`, and `cookie_domain_spec` hardcodes `.with_default_bare_cookie_name("4chan_pass")`).
+- As anticipated in [`ADR 0010`](../adr/0010-deepen-shell-core-chan-repository-and-session-revisions.md) (*"omitting speculative `SiteDialect` or `ArchiveEngine` traits until a second wire protocol exists"*), `ChanSite` has a concrete second wire protocol and needs an explicit engine/protocol discriminator (`ChanProtocol::FourChan` vs `ChanProtocol::LynxChan`, with `ChanSite::eight_chan_moe()` presetting all bases to `"https://8chan.moe"`).
 
 ---
 
@@ -50,9 +50,9 @@ Unlike 4chan's 5-host split (`boards.4chan.org` / `boards.4channel.org`, `a.4cdn
 - **Primary source** (`LynxChan/doc/Model.txt` L7, `LynxChan/doc/Form.txt` L186, `Aleph/static/pages/posting.html` L33):
   - `boardUri` allows **up to 32 characters** (`[a-z0-9_]`, lowercase on creation; `requestHandler.js` L226 checks `!/\W/.test(piece)`).
   - User-created boards on `8chan.moe` routinely exceed 16 characters (e.g. `/christianity/`, `/cyberpunk/`, `/programming/`, etc.).
-- **Current `rschan` gap**:
-  - `is_valid_board_code` in [endpoint.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/endpoint.rs#L317-L323) enforces `code.len() <= 16`. Raising this limit to `code.len() <= 32` is required.
-  - `encode_cross_thread_child_key` in [post.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/post.rs#L22-L60) already falls back cleanly to 60-bit FNV-1a hashing whenever `board.len() > 5`, so `VirtualStream` synthetic child keys already handle 32-char board URIs.
+- **Initial `scry-plugin-chan` gap**:
+  - `is_valid_board_code` in [`endpoint.rs`](../../crates/scry-plugin-chan/src/model/api/endpoint.rs) previously enforced `code.len() <= 16`. Raising this limit to `code.len() <= 32` is required.
+  - `encode_cross_thread_child_key` in [`post.rs`](../../crates/scry-plugin-chan/src/model/api/post.rs) already falls back cleanly to 60-bit FNV-1a hashing whenever `board.len() > 5`, so `VirtualStream` synthetic child keys already handle 32-char board URIs.
 
 ### 3.2 Complete Endpoint Comparison
 
@@ -70,13 +70,12 @@ Unlike 4chan's 5-host split (`boards.4chan.org` / `boards.4channel.org`, `a.4cdn
 | **Board Archive List** | `GET /{board}/archive.json` (`u64[]`) | `GET /archives.js?json=1&boards={boardUri}&page={n}` (`{ status, data: { pages, threads } }`) | `doc/Form.txt` L1402 (`PAG_ID::83`), `src/be/form/archives.js` L9–37 |
 | **Overboard / Multiboard** | None in JSON API | `/overboard/1.json`, `/sfw/1.json`, `/{b1}+{b2}/1.json` | `doc/Json.txt` L3, `jsonBuilder.js` L618–631, `Aleph/templates/content/header.html` L10–11 |
 
-### 3.3 URL & Quote-Href Parser Gaps in `bough-plugin-chan`
-1. `parse_target_url_with_post_and_archives` ([endpoint.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/endpoint.rs#L389-L531)):
-   - `strip_recognized_chan_host` (L325–339) only recognizes `4chan.org` / `4channel.org` / `a.4cdn.org`. It must match `8chan.moe` (and configured `ChanSite` hosts).
-   - Path matching (L467–509) only accepts `/{board}/thread/{no}` and `/{board}/catalog`, rejecting `.html` suffixes (`catalog.html`, `index.html`, `2.html`) and LynxChan thread paths (`/{board}/res/{threadId}.html`, `/{board}/res/{threadId}.json`, `/{board}/last/{threadId}.html`).
-   - Fragment parsing (`parse_fragment_post_key`, L371–385) already strips leading `p`/`P`/`q`/`Q` and parses bare `#12345` and `#q12345`!
-2. `parse_quote_href_target` ([post.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/post.rs#L1260-L1327)):
-   - Line 1291 hardcodes `let [board_raw, "thread", thread_str, ..] = segs.as_slice()`.
+### 3.3 URL & Quote-Href Parser Gaps in `scry-plugin-chan`
+1. `parse_target_url_with_post_and_archives` ([`endpoint.rs`](../../crates/scry-plugin-chan/src/model/api/endpoint.rs)):
+   - `strip_recognized_chan_host` must match `8chan.moe` (and configured `ChanSite` hosts) alongside `4chan.org` / `4channel.org` / `a.4cdn.org`.
+   - Path matching must accept `.html` suffixes (`catalog.html`, `index.html`, `2.html`) and LynxChan thread paths (`/{board}/res/{threadId}.html`, `/{board}/res/{threadId}.json`, `/{board}/last/{threadId}.html`).
+   - Fragment parsing (`parse_fragment_post_key`) already strips leading `p`/`P`/`q`/`Q` and parses bare `#12345` and `#q12345`.
+2. `parse_quote_href_target` ([`post.rs`](../../crates/scry-plugin-chan/src/model/api/post.rs)):
    - On LynxChan (`postingOps/common.js` L627–630, L650–653), quote anchors have `href="/{board}/res/{threadId}.html#{postId}"`. Supporting `["res" | "thread" | "last", thread_str, ..]` with `.strip_suffix(".html")` allows `extract_html_quote_targets` to preserve exact server-resolved `(board_code, thread_no, post_no)` triples out of the box.
 
 ---
@@ -100,7 +99,7 @@ Unlike 4chan's 5-host split (`boards.4chan.org` / `boards.4channel.org`, `a.4cdn
 
 ### 4.2 Field-by-Field Post / Thread Mapping
 
-| Concept | 4chan (`Post` in [post.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/post.rs#L110-L199)) | `8chan.moe` / LynxChan (`ThreadJson.ts`) | Conversion Notes for `bough-plugin-chan` |
+| Concept | 4chan (`Post` in [`post.rs`](../../crates/scry-plugin-chan/src/model/api/post.rs)) | `8chan.moe` / LynxChan (`ThreadJson.ts`) | Conversion Notes for `scry-plugin-chan` |
 | :--- | :--- | :--- | :--- |
 | **Post Number** | `no: u64` | OP: `threadId: u64`; Reply: `postId: u64` | Normalize OP `no = threadId`, Reply `no = postId`. |
 | **Parent Thread** | `resto: u64` (`0` on OP) | Implicit (`0` for root OP, parent `threadId` for `posts[]`) | Set `resto = 0` on OP, `resto = threadId` on replies. |
@@ -149,13 +148,13 @@ Critical differences from 4chan's `{tim}{ext}` / `{tim}s.jpg` model:
    - Unlike 4chan (`tn_w`, `tn_h`), LynxChan JSON omits thumbnail dimensions; `moe_modifications/prevent_reflow.js` (L9–25, L84) and `Aleph/static/js/posting.js` (L967–983) compute aspect-fitted display bounds client-side (`125x125` if spoiler/generic, else `min(220 / width, 220 / height, 1.0)` on posts and `max_size = 128` on catalog).
 5. **Broader MIME types** (`Aleph/static/pages/about.html` L29, `thumbs.js` L64–66):
    - `8chan.moe` accepts `jpeg`, `jpg`, `png`, `gif`, `webp`, `bmp`, `ogg` (`audio/ogg`), `webm` (`video/webm` and `audio/webm`), `mp4`, and `txt`.
-   - `ArchiveStore::check_magic_bytes_slice` ([archive_store.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/archive_store.rs#L146-L158)) currently checks only JPEG, PNG, GIF, WEBP, WebM/MKV (`\x1A\x45\xDF\xA3`), and MP4/MOV (`ftyp`). It must also recognize `BMP` (`b"BM"`), `OGG` (`b"OggS"`), and SVG/text placeholders (or scope image-raster magic checks vs external-player/download media).
+   - `ArchiveStore::check_magic_bytes_slice` ([`archive_store.rs`](../../crates/scry-plugin-chan/src/model/archive_store.rs)) must recognize `BMP` (`b"BM"`), `OGG` (`b"OggS"`), and SVG/text placeholders alongside JPEG, PNG, GIF, WEBP, WebM/MKV (`\x1A\x45\xDF\xA3`), and MP4/MOV (`ftyp`).
 
 ### 5.2 Architectural Impact on `Post`, `MediaQuery`, & UI Views
-- **Model (`PostAttachment`)**: Introduce a `PostAttachment` struct (`original_name`, `media_url_or_path`, `thumb_url_or_path`, `mime`, `size`, `width`, `height`, `sha256`, `tim`, `ext`, `spoiler`) and `attachments: Vec<PostAttachment>` on `Post` (or project `files[0]` to legacy fields during migration while exposing `post.attachments()` everywhere).
+- **Model (`PostAttachment`)**: Introduce a `PostAttachment` struct (`original_name`, `media_url_or_path`, `thumb_url_or_path`, `mime`, `size`, `width`, `height`, `sha256`, `tim`, `ext`, `spoiler`) and `attachments: Vec<PostAttachment>` on `Post`.
 - **`MediaQuery` & `VirtualStream` expansion state**:
-  - `MediaQuery::ThreadThumbnail` / `ThreadOriginal` / `BoardThumbnail` / `BoardOriginal` ([repository.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/repository.rs#L111-L139)) currently take `post: &Post` with no attachment index. Adding `attachment_idx: usize` (default `0`) disambiguates `0..files.len()`.
-  - `UniversalCardSpec` (`bough-core`) and `PostCard` (`ChanIcedView` / `ChanEguiView` / `PostScreenshot`) currently assume a single `CardMediaSpec` slot per card; multi-file posts need either a multi-attachment strip/grid inside the card media region or indexed per-attachment expand/open controls (`Aleph/static/pages/posting.html` L426–427 cycles attachments with `Tab`/`ArrowLeft`/`ArrowRight`).
+  - `MediaQuery` / `MediaRef` ([`repository.rs`](../../crates/scry-plugin-chan/src/model/repository.rs)) disambiguates `0..files.len()` attachments per post.
+  - `UniversalCardSpec` (`scry-core`) and `PostCard` (`ChanIcedView` / `ChanEguiView` / `PostScreenshot`) support `media_items: Vec<CardMediaSpec>` and indexed per-attachment expand/open controls (`Aleph/static/pages/posting.html` L426–427 cycles attachments with `Tab`/`ArrowLeft`/`ArrowRight`).
 
 ---
 
@@ -187,7 +186,7 @@ LynxChan provides **both** raw `message` and server-compiled HTML `markdown` (`j
 | `https://...` | `<a target="_blank" href="...">...</a>` with `[_='~*]` encoded as `&#95;`, `&#61;`, **`&#8216;`** (`‘`), `&#126;`, `&#42;` | `postingOps/common.js` L41–47, L577–591 |
 
 ### 6.2 Three Important Parsing Quirks in `markdown`
-1. **Literal `\n` line breaks**: LynxChan joins lines with literal `\n` (`postingOps/common.js` L474, L662), **not** `<br>`. `clean_html_comment` in [post.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/post.rs#L1363-L1385) already preserves literal `\n`, so line breaks survive cleanly.
+1. **Literal `\n` line breaks**: LynxChan joins lines with literal `\n` (`postingOps/common.js` L474, L662), **not** `<br>`. `clean_html_comment` in [`post.rs`](../../crates/scry-plugin-chan/src/model/api/post.rs) already preserves literal `\n`, so line breaks survive cleanly.
 2. **URL `'` mangling (`&#8216;`)**: `postingOps/common.js` L44 replaces ASCII `'` inside URLs with `&#8216;` (Unicode `‘` U+2018) to avoid triggering `''italic''` regexes! Decoding `markdown` entities turns `'` in URLs into `‘` unless normalized back or read from `message`.
 3. **KaTeX dual MathML + HTML tree**: `moe_modifications/latex.js` emits both `<span class="katex-mathml">` (containing `<mtext>` + `<annotation encoding="application/x-tex">`) and `<span class="katex-html" aria-hidden="true">`. Naive tag stripping concatenates the formula three times! Stripping `aria-hidden="true"` subtrees (or `<annotation>`/MathML duplicates) keeps plaintext/selectable rendering readable.
 4. **Server-resolved cross-thread `quoteLink`s**: Unlike 4chan (where dead/cross-thread `>>post` links often lack `thread_no` in HTML), LynxChan aggregates `posts` in MongoDB during post creation (`postingOps/common.js` L741–776) and writes the exact `/{boardUri}/res/{threadId}.html#{postId}` into `markdown`! Once `parse_quote_href_target` recognizes `/{board}/res/{thread}.html#{post}`, cross-thread and cross-board quotes resolve `thread_no` in 1 step with zero index/archive guesswork.
@@ -202,20 +201,20 @@ A single unauthenticated probe to `https://8chan.moe` returned:
 - Headers: `x-powblock-status: required`, `content-type: text/html`, `via: 1.1 Ayanami (Varnish/7.5), 1.1 ...node.bfcdn.host (Varnish/7.7)`
 - Body: `<title>POWBlock Check…</title>` (browser JS gate served via `/.NULL/POW` iframe in `Aleph/static/js/api.js` L16, L245–357).
 
-**Impact on `ChanClient` ([client.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/api/client.rs#L325-L348)) & `CookieStore` ([cookie.rs](file:///home/arya/src/rschan/rschan/crates/bough-core/src/cookie.rs#L27-L58))**:
-- `ChanClient::is_cloudflare_challenge_response` currently returns `false` unless `status == 403 || status == 503`! When `8chan.moe` returns `HTTP 200` with `x-powblock-status: required` and `text/html`, `ChanClient` currently treats it as `TransportOutcome::Ok(html_body)`, causing a cryptic `JSON parse error: expected value at line 1 column 1` instead of showing the anti-bot clearance banner!
-- **Required fix (strictly zero-bypass, honoring [ADR 0008](file:///home/arya/src/rschan/rschan/docs/adr/0008-origin-scoped-cookie-store-and-cloudflare-clearance.md))**:
-  1. Detect `headers.get("x-powblock-status").eq_ignore_ascii_case("required")` or `<title>POWBlock Check` (even on `HTTP 200`) and map it to `TransportOutcome::CloudflareChallenge` (or generalized `AntiBotChallenge`) so the user gets Bough's standard *"Open in Browser -> Import Cookies"* banner without ever attempting automated PoW solving.
+**Impact on `ChanClient` ([`client.rs`](../../crates/scry-plugin-chan/src/model/api/client.rs)) & `CookieStore` ([`cookie.rs`](../../crates/scry-core/src/cookie.rs))**:
+- Checking only `status == 403 || status == 503` misses `HTTP 200` with `x-powblock-status: required` and `text/html`, which would otherwise cause a JSON parse error instead of showing the anti-bot clearance banner.
+- **Required fix (strictly zero-bypass, honoring [`ADR 0008`](../adr/0008-origin-scoped-cookie-store-and-cloudflare-clearance.md))**:
+  1. Detect `headers.get("x-powblock-status").eq_ignore_ascii_case("required")` or `<title>POWBlock Check` (even on `HTTP 200`) and map it to `TransportOutcome::CloudflareChallenge` so the user gets Scry's standard *"Open in Browser -> Import Cookies"* banner without ever attempting automated PoW solving.
   2. Include `8chan.moe`'s clearance cookies (any `powblock` / gateway clearance cookie names, plus `captchaid`/`captchaexpiration` if appropriate, while keeping `login`/`hash` as `CookieClass::Account`) in `CookieDomainSpec::with_access_cookies(...)` so `PrivateTab`s can read `8chan.moe` without leaking staff/board-owner `login`/`hash` cookies.
 
 ### 7.2 Conditional HTTP (`If-Modified-Since` Exact-String Caveat!)
 - **Primary source** (`LynxChan/src/be/engine/cacheHandler.js` L580, L864, L920, L1121, L1134; `gridFsHandler.js` L666, L810–813; `Aleph/static/js/api.js` L155–187):
   - LynxChan emits `Last-Modified: <UTC string>` (and **no `ETag`**).
   - In `cacheHandler.js` L864 & L1134 (`toSend.lastModified === task.lastSeen`) and `gridFsHandler.js` L810 (`req.headers['if-modified-since'] === lastModified.toUTCString()`), LynxChan checks `If-Modified-Since` using **strict string equality (`===`)**, NOT chronological `>=` comparison!
-- **Impact on `ArchiveStore::if_modified_since` ([archive_store.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/archive_store.rs#L221-L230))**:
-  - Today `rschan` formats the **local filesystem `mtime`** of `thread.json` via `httpdate::fmt_http_date(modified)` and sends that as `If-Modified-Since`. Because local disk write time is 1–3 seconds later than LynxChan's cached `Last-Modified` header string, `===` on LynxChan will **always evaluate to `false`**, defeating `304 Not Modified` on every poll!
+- **Impact on `ArchiveStore::if_modified_since` ([`archive_store.rs`](../../crates/scry-plugin-chan/src/model/archive_store.rs))**:
+  - Formatting only the local filesystem `mtime` of `thread.json` via `httpdate::fmt_http_date(modified)` sends a timestamp 1–3 seconds later than LynxChan's cached `Last-Modified` header string, causing `===` on LynxChan to evaluate to `false` and defeating `304 Not Modified`.
   - Persisting/caching the exact `Last-Modified` response header per URL (matching `Aleph/static/js/api.js` L185–186) guarantees true `304 Not Modified` hits against both Varnish and LynxChan.
-- **Polling Cadence**: Aleph polls active threads every `10s` (`thread.js` L4, L691) and catalog every `5s` with exponential backoff up to `600s` when idle (`catalog.js` L16, L165, L198). `rschan`'s default `1,000 ms` API spacing and `30s` (`>= 10s` min) thread auto-update interval are completely gentle and compatible.
+- **Polling Cadence**: Aleph polls active threads every `10s` (`thread.js` L4, L691) and catalog every `5s` with exponential backoff up to `600s` when idle (`catalog.js` L16, L165, L198). `ChanPlugin`'s default `1,000 ms` API spacing and `30s` (`>= 10s` min) thread auto-update interval are completely gentle and compatible.
 
 ---
 
@@ -225,7 +224,7 @@ All write/form endpoints use `POST /{functionName}.js?json=1` with `multipart/fo
 
 ### 8.1 Creating Threads & Replies
 - **New Thread**: `POST /newThread.js?json=1` (`src/be/form/newThread.js`, `Aleph/static/js/board.js` L125–129)
-  - Fields: `boardUri` (mandatory), `message` (mandatory on new threads in LynxChan!), `subject` (`<= 128`), `name` (`<= 32`), `email` (`<= 64`), `password` (`<= 8` chars — note `rschan` currently generates 10-char default passwords in [settings.rs](file:///home/arya/src/rschan/rschan/crates/bough-plugin-chan/src/model/settings.rs#L389-L390), which must be truncated/capped to `<= 8` for LynxChan!), `spoiler` (truthy), `noFlag` (truthy), `flag` (flag ID), `captcha` (answer or solved `captchaid`), `files` (0..N multipart file parts named `"files"`).
+  - Fields: `boardUri` (mandatory), `message` (mandatory on new threads in LynxChan!), `subject` (`<= 128`), `name` (`<= 32`), `email` (`<= 64`), `password` (`<= 8` chars — `ChanPlugin`'s generated 10-char default passwords in [`settings.rs`](../../crates/scry-plugin-chan/src/model/settings.rs) must be truncated/capped to `<= 8` for LynxChan!), `spoiler` (truthy), `noFlag` (truthy), `flag` (flag ID), `captcha` (answer or solved `captchaid`), `files` (0..N multipart file parts named `"files"`).
   - Success response: `{ "status": "ok", "data": 12345 }` where `data` is the new `threadId` (`u64`).
 - **Reply**: `POST /replyThread.js?json=1` (`src/be/form/replyThread.js`, `Aleph/static/js/thread.js` L615–633)
   - Same fields plus `threadId` (mandatory) and `8chan.moe`'s `sage` boolean (`moe_modifications/sage_box.js` L10–15: sets `email = "sage"` for bumplock without displaying `mailto:sage`). Either `message` or at least 1 file is mandatory.
@@ -247,31 +246,31 @@ All write/form endpoints use `POST /{functionName}.js?json=1` with `multipart/fo
 3. **Block Bypass (`bypass` cookie)** (`src/be/engine/bypassOps.js`, `src/be/form/renewBypass.js`, `Aleph/static/js/bypassUtils.js`):
    - If posting returns `status: "bypassable"` (or `POST /blockBypass.js?json=1` reports `{ mode: 2, valid: false }` or `!validated`), posting requires a `bypass` cookie.
    - `POST /renewBypass.js?json=1` (with `captcha` solved from `/captcha.js`) sets `Set-Cookie: bypass={24-hex-id}{344-base64-session}[{344-base64-pbkdf2-hash}]`.
-   - When `bypassMode` has PoW disabled (`bypass.length <= 372`), the `bypass` cookie is immediately active after solving the single CAPTCHA (`postCommon.js` L840). When attack-mode PoW is active (`bypass.length > 372`, `posting.html` L60–69), the server requires `POST /validateBypass.js?json=1` — per project anti-bot policy, `rschan` **must never** compute bypass PoW automatically; instead, importing the browser's `bypass` cookie via `SharedCookieStore` (`import-cookies --from-browser` or clipboard import) immediately supplies an already-validated `bypass` cookie!
+   - When `bypassMode` has PoW disabled (`bypass.length <= 372`), the `bypass` cookie is immediately active after solving the single CAPTCHA (`postCommon.js` L840). When attack-mode PoW is active (`bypass.length > 372`, `posting.html` L60–69), the server requires `POST /validateBypass.js?json=1` — per project anti-bot policy, `scry` / `scry-chan` **must never** compute bypass PoW automatically; instead, importing the browser's `bypass` cookie via `SharedCookieStore` (`import-cookies --from-browser` or clipboard import) immediately supplies an already-validated `bypass` cookie!
 
 ---
 
 ## 9. Multi-Site Namespace & `ArchiveStore` / SQLite Implications
 
-Today `bough-plugin-chan` assumes a **single active `ChanSite`** across storage, caches, routes, and external archives:
+Prior to ADR 0011, `scry-plugin-chan` assumed a **single active `ChanSite`** across storage, caches, routes, and external archives:
 
-| Subsystem | Current Single-Site Assumption | Collision / Failure with `8chan.moe` | Recommended Design Direction |
+| Subsystem | Single-Site Assumption | Collision / Failure with `8chan.moe` | Implemented Design Direction (ADR 0011) |
 | :--- | :--- | :--- | :--- |
-| **`ChanRoute` (`tab.rs` L10–60)** | `Board`, `Thread`, `Catalog` already have `site: String`, **but** `ChanRoute::canonical_uri()` formats `"/{board}/thread/{no}"` without `site`, and `ChanRoute::Archive` has no `site` filter. | 4chan `/v/thread/12345` and `8chan.moe` `/v/res/12345` produce identical `canonical_uri`s and collide in `RouteHistory` / IPC URL open. | Namespace non-default or all canonical URIs by site host/slug (e.g. `https://8chan.moe/v/res/12345.html` or `chan://8chan.moe/v/thread/12345`) and dispatch per-tab `site` in `ChanCore`. |
-| **`ChanRepository` & `PublicRepoCaches` (`repository.rs` L141–255)** | Owns a single `ChanClient` and keys `cross_threads`, `post_to_thread`, `negative_cross_posts`, and `board_you_posts` by `(board, u64)`. | `/g/` or `/v/` post IDs on `8chan.moe` collide in RAM with 4chan `/g/` and `/v/` post IDs! | Key repository caches by `(site_id, board, u64)` (or hold a per-site `ChanClient` map inside `ChanRepository`). |
-| **`ArchiveStore` Disk Layout (`archive_store.rs` L232–266, L325–340)** | `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/` with `{tim}{ext}` and `thumbnails/{tim}s.jpg`. | 1. Board `/v/` on `8chan.moe` merges into 4chan's `{storage_dir}/v/` folder.<br>2. LynxChan posts have no `tim` and have `0..N` `files[]` + extensionless `t_{sha256}` thumbnails. | 1. Partition non-4chan sites under `{storage_dir}/sites/{site_slug}/{board}/{YYYY-MM}/{thread_no}/` (preserving legacy root `{storage_dir}/{board}/...` for `"4chan"` backward compatibility!).<br>2. Name multi-file originals `{sha256}.{ext}` (or `{post_no}_{idx}_{sha256_short}.{ext}`) and thumbnails `thumbnails/t_{sha256}.{sniffed_ext}` using magic-byte extension detection. |
-| **SQLite `archive.db` (`db.rs` L124–177)** | `threads PRIMARY KEY (board, thread_no)`, `user_posts PRIMARY KEY (board, post_no)`, `post_index PRIMARY KEY (board, post_no)`. | Primary-key overwrites between 4chan `/v/` and `8chan.moe` `/v/` in `threads`, `(You)` `user_posts`, and `post_index`! | Add `site TEXT NOT NULL DEFAULT '4chan'` to `threads`, `user_posts`, and `post_index` composite primary keys (with non-destructive migration for existing `archive.db` files). |
-| **`is_fully_archived` (`db.rs` L229–231)** | Checks `tim.is_some()` -> `{tim}{ext}` exists on disk. | Misses `attachments[1..]` on multi-file posts. | Check **all** `post.attachments()` on every post in `thread.json`. |
-| **FoolFuuka `ExternalArchive`s (`client.rs` L1–4, ADR 0007)** | Queries `desuarchive.org`, `arch.b4k.dev`, `palanq.win`, etc. on any `404` or deadlink. | A `404` on `8chan.moe` `/v/` thread `50000` would fetch 4chan `/v/` thread `50000` from FoolFuuka! | Gate FoolFuuka `ExternalArchiveProvider` fallback strictly to `site == 4chan` (or site-scoped archive providers); for LynxChan, optionally query `/archives.js?json=1&boards={boardUri}` if live `res/{id}.json` 404s. |
+| **`ChanRoute` (`tab.rs`)** | `Board`, `Thread`, `Catalog` had `site: String`, **but** `ChanRoute::canonical_uri()` formatted `"/{board}/thread/{no}"` without `site`, and `ChanRoute::Archive` had no `site` filter. | 4chan `/v/thread/12345` and `8chan.moe` `/v/res/12345` would produce identical `canonical_uri`s and collide in `RouteHistory` / IPC URL open. | Namespace canonical URIs by site host/slug and dispatch per-tab `site` in `ChanCore`. |
+| **`ChanRepository` & `PublicRepoCaches` (`repository.rs`)** | Owned a single `ChanClient` and keyed `cross_threads`, `post_to_thread`, `negative_cross_posts`, and `board_you_posts` by `(board, u64)`. | `/g/` or `/v/` post IDs on `8chan.moe` would collide in RAM with 4chan `/g/` and `/v/` post IDs! | Key repository caches by `(site_id, board, u64)` with per-site client dispatch inside `ChanRepository`. |
+| **`ArchiveStore` Disk Layout (`archive_store.rs`)** | `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/` with `{tim}{ext}` and `thumbnails/{tim}s.jpg`. | 1. Board `/v/` on `8chan.moe` would merge into 4chan's `{storage_dir}/v/` folder.<br>2. LynxChan posts have no `tim` and have `0..N` `files[]` + extensionless `t_{sha256}` thumbnails. | 1. Partition all sites uniformly under `{storage_dir}/{site_id}/{board}/{YYYY-MM}/{thread_no}/` (migrating legacy single-site layouts).<br>2. Name multi-file originals `{sha256}.{ext}` and thumbnails `thumbnails/t_{sha256}.{sniffed_ext}` using magic-byte extension detection. |
+| **SQLite `archive.db` (`db.rs`)** | `threads PRIMARY KEY (board, thread_no)`, `user_posts PRIMARY KEY (board, post_no)`, `post_index PRIMARY KEY (board, post_no)`. | Primary-key overwrites between 4chan `/v/` and `8chan.moe` `/v/` in `threads`, `(You)` `user_posts`, and `post_index`! | Add `site TEXT NOT NULL DEFAULT '4chan'` to `threads`, `user_posts`, and `post_index` composite primary keys (with non-destructive migration for existing `archive.db` files). |
+| **`is_fully_archived` (`db.rs`)** | Checked `tim.is_some()` -> `{tim}{ext}` exists on disk. | Missed `attachments[1..]` on multi-file posts. | Check **all** `post.attachments()` on every post in `thread.json`. |
+| **FoolFuuka `ExternalArchive`s (`client.rs`, ADR 0007)** | Queried `desuarchive.org`, `arch.b4k.dev`, `palanq.win`, etc. on any `404` or deadlink. | A `404` on `8chan.moe` `/v/` thread `50000` would fetch 4chan `/v/` thread `50000` from FoolFuuka! | Gate FoolFuuka `ExternalArchiveProvider` fallback strictly to `site == 4chan`; for LynxChan, query `/archives.js?json=1&boards={boardUri}` if live `res/{id}.json` 404s. |
 
 ---
 
-## 10. Recommended Phased Implementation Slice Order
+## 10. Phased Implementation Slice Order
 
 1. **Phase 1 — Multi-Site Identity, `POWBlock` Clearance Detection & Read-Only Browsing**:
    - Add `ChanProtocol::{FourChan, LynxChan}` + `ChanSite::eight_chan_moe()`, raise board-code validation to 32 chars, support `/{board}/res/{id}.html` URLs & quote `href`s, detect `X-PoWBlock-Status: required` (`HTTP 200`/`403`) as an anti-bot clearance banner (`CookieStore` browser import), cache exact server `Last-Modified` strings for `304 Not Modified`, and parse LynxChan `thread`, `page`, `catalog`, and `/webring.json` / `/index.json` schemas.
 2. **Phase 2 — Multi-Site `ArchiveStore` + SQLite Namespace & Multi-Attachment (`files[]`) Cards**:
-   - Add `site` column/prefix isolation (`sites/8chan.moe/...` while keeping root 4chan layout intact), introduce `PostAttachment` (`Vec<PostAttachment>` on `Post`), handle content-addressed `/.media/{sha256}.{ext}` & extensionless `/.media/t_{sha256}` thumbnails + custom board flags + `BMP`/`OGG` magic bytes, and render multi-file attachments in `ChanIcedView`, `ChanEguiView`, and `PostScreenshot`.
+   - Add `site` column/prefix isolation (`{storage_dir}/{site_id}/...`), introduce `PostAttachment` (`Vec<PostAttachment>` on `Post`), handle content-addressed `/.media/{sha256}.{ext}` & extensionless `/.media/t_{sha256}` thumbnails + custom board flags + `BMP`/`OGG` magic bytes, and render multi-file attachments in `ChanIcedView`, `ChanEguiView`, and `PostScreenshot`.
 3. **Phase 3 — LynxChan Rich Markup Polish & Posting / Deletion (`newThread.js`, `replyThread.js`, `contentActions.js`)**:
-   - Strip KaTeX duplicate MathML (`aria-hidden`) & un-mangle `&#8216;` in LynxChan URLs; optionally style `<pinktext`, `==redtext==`, `[spoiler]`/`**`, `[code]`, and `/roll{...}` in `ChanLineHighlighter` / `LayoutJob`.
+   - Strip KaTeX duplicate MathML (`aria-hidden`) & un-mangle `&#8216;` in LynxChan URLs; style `<pinktext`, `==redtext==`, `[spoiler]`/`**`, `[code]`, and `/roll{...}` in `ChanLineHighlighter` / `LayoutJob`.
    - Implement `newThread.js?json=1`, `replyThread.js?json=1` (multi-file upload + `sage` option + `<= 8`-char deletion password), `/captcha.js` 6-char image CAPTCHA flow, `bypass` cookie status/import guidance, and `contentActions.js?json=1` post/file deletion.
