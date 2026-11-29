@@ -1019,6 +1019,43 @@ impl TestSandbox {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    pub fn root(&self) -> &Path {
+        &self.path
+    }
+
+    /// Creates isolated `home`, `xdg-config`, `xdg-data`, `xdg-cache`, `xdg-runtime`, `appdata`,
+    /// and `localappdata` directories inside `self.root()` and binds `HOME`, `XDG_CONFIG_HOME`,
+    /// `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_RUNTIME_DIR`, `APPDATA`, and `LOCALAPPDATA` on
+    /// `cmd` so child CLI processes remain hermetically isolated from live user directories.
+    pub fn isolate_command<'a>(
+        &self,
+        cmd: &'a mut std::process::Command,
+    ) -> &'a mut std::process::Command {
+        let root = self.root();
+        for (subdir, env_key) in [
+            ("home", "HOME"),
+            ("xdg-config", "XDG_CONFIG_HOME"),
+            ("xdg-data", "XDG_DATA_HOME"),
+            ("xdg-cache", "XDG_CACHE_HOME"),
+            ("xdg-runtime", "XDG_RUNTIME_DIR"),
+            ("appdata", "APPDATA"),
+            ("localappdata", "LOCALAPPDATA"),
+        ] {
+            let dir = root.join(subdir);
+            let _ = std::fs::create_dir_all(&dir);
+            cmd.env(env_key, dir);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                root.join("xdg-runtime"),
+                std::fs::Permissions::from_mode(0o700),
+            );
+        }
+        cmd
+    }
 }
 
 impl std::ops::Deref for TestSandbox {

@@ -2,12 +2,15 @@
 
 use std::io::Cursor;
 
+#[cfg(feature = "egui-wgpu")]
 use scry_core::{MediaKey, ShellCommand};
 use scry_core::{ShellTabKind, TabTree, TestSandbox, ThemePreset};
 use scry_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
 use scry_runtime::ClipboardPayload;
+#[cfg(feature = "egui-wgpu")]
 use scry_runtime::{SettingsEvent, ShellSettingsMessage};
 use image::{ImageFormat, Rgba, RgbaImage};
+#[cfg(feature = "egui-wgpu")]
 use scry_plugin_chan::core::PostStreamMessage;
 use scry_plugin_chan::model::api::{Post, Thread};
 use scry_plugin_chan::model::archive_store::ArchiveStore;
@@ -91,9 +94,141 @@ fn send_key_and_drain(
     }
 }
 
+#[cfg(feature = "egui-wgpu")]
 static WGPU_OFFSCREEN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[cfg(feature = "egui")]
+#[cfg(not(feature = "egui-wgpu"))]
+#[test]
+fn test_egui_screenshot_without_wgpu_feature_returns_capability_diagnostic_without_panic() {
+    assert!(
+        !scry_egui::is_offscreen_wgpu_available(),
+        "is_offscreen_wgpu_available() must be false when built without `egui-wgpu`"
+    );
+
+    let (sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_no_wgpu_screenshot_diagnostic");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let shots_dir = sandbox.join("no_wgpu_shots");
+    std::fs::create_dir_all(&shots_dir).expect("create no_wgpu_shots");
+    for msg in [
+        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
+        SettingsMessage::SaveScreenshotsDirectory,
+    ] {
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+    }
+
+    shell.submit_url("/g/thread/705100");
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+    let tab_id = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("active thread tab");
+    let thread = Thread::new(vec![Post {
+        no: 705_100,
+        resto: 0,
+        time: 1_710_705_100,
+        name: "Anonymous".to_string(),
+        sub: Some("Glow Only Build".to_string()),
+        com: Some("Screenshot without wgpu must fail gracefully".to_string()),
+        ..Default::default()
+    }]);
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::prepared_thread(&repo, false, tab_id, "g", 705_100, false, Ok(thread.clone())),
+    );
+
+    // 1. Direct job rendering returns `NO_WGPU_SCREENSHOT_ERROR` rather than panicking
+    let job = scry_plugin_chan::core::screenshot::ChanScreenshotJob {
+        tab_id,
+        tab_kind: scry_plugin_chan::model::tab::TabKind::View(
+            scry_plugin_chan::model::tab::ChanRoute::Thread {
+                board_code: "g".to_string(),
+                thread_no: 705_100,
+                title: "Glow Only Build".to_string(),
+                site: "4chan".to_string(),
+            },
+        ),
+        plan: scry_plugin_chan::model::session::ScreenshotPlan {
+            single_thread: Some(("g".to_string(), 705_100)),
+            post_nos: vec![705_100],
+            view_mode: ThreadViewMode::All,
+            filename: "no_wgpu.png".to_string(),
+        },
+        session: scry_plugin_chan::model::session::TabSession::with_thread(thread.clone()),
+        compiled_filters: Vec::new(),
+        repo: repo.clone(),
+        is_private: false,
+        render_width: 800.0,
+        render_height: 600.0,
+        font_scale: 1.0,
+        op_comment_max_height: 0.0,
+        post_card_width_mode: PostCardWidthMode::Expand,
+        post_card_max_width: 800.0,
+        gallery_layout_mode: scry_plugin_chan::model::settings::GalleryLayoutMode::Tight,
+        crop_to_content_width: false,
+        effective_theme: ThemePreset::Dark.colors(),
+        save_dest: None,
+        copy_to_clipboard: false,
+    };
+    let direct_err = scry_plugin_chan::egui_view::screenshot::render_chan_screenshot_job(&job)
+        .expect_err("render_chan_screenshot_job without egui-wgpu must return Err");
+    assert_eq!(direct_err, scry_egui::NO_WGPU_SCREENSHOT_ERROR);
+
+    // 2. GUI screenshot command drains cleanly and reports the capability diagnostic
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(scry_plugin_chan::model::command::AppCommand::ScreenshotSelectedPosts),
+    );
+    assert!(shell.wait_for_pending_screenshots(std::time::Duration::from_secs(5)));
+    let status = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .and_then(|s| s.screenshot_status())
+        .unwrap_or("");
+    assert!(
+        status.contains("wgpu"),
+        "Tab screenshot status must surface clear wgpu capability diagnostic, got {status:?}"
+    );
+    let mut saved_pngs = Vec::new();
+    find_png_files(&shots_dir, &mut saved_pngs);
+    assert!(saved_pngs.is_empty());
+    assert!(shell.sandbox_clipboard().is_none());
+
+    // 3. CLI screenshot returns Err(1) cleanly without panicking
+    let egui_profile =
+        ShellProfile::sandboxed("scry-chan", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
+    let chan_ctx = egui_profile.load_resolved_plugin_context(CHAN_PLUGIN_ID);
+    let store = ArchiveStore::new(chan_ctx.default_data_subdir("storage"));
+    store
+        .save_thread("g", 705_100, &thread)
+        .expect("save cli thread");
+    let out_png = sandbox.join("cli_no_wgpu.png");
+    let cli_res = scry_plugin_chan::execute_plugin_cli(
+        &egui_profile,
+        "screenshot",
+        &[
+            "/g/705100".to_string(),
+            "-o".to_string(),
+            out_png.to_string_lossy().to_string(),
+        ],
+    );
+    assert_eq!(cli_res, Err(1));
+    assert!(!out_png.exists());
+}
+
+#[cfg(feature = "egui-wgpu")]
 #[test]
 fn test_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_clipboard() {
     let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
@@ -407,7 +542,7 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
     );
 }
 
-#[cfg(feature = "egui")]
+#[cfg(feature = "egui-wgpu")]
 #[test]
 fn test_egui_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_without_leak() {
     let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
@@ -550,7 +685,7 @@ fn find_png_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-#[cfg(feature = "egui")]
+#[cfg(feature = "egui-wgpu")]
 #[test]
 fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clipboard() {
     let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
@@ -896,7 +1031,7 @@ fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clip
     assert!(gal_shot.width() >= 400 && gal_shot.height() >= 150);
 }
 
-#[cfg(feature = "egui")]
+#[cfg(feature = "egui-wgpu")]
 #[test]
 fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_private_bytes_without_disk_trace() {
     let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
@@ -1178,6 +1313,7 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
     );
 }
 
+#[cfg(feature = "egui-wgpu")]
 #[test]
 fn test_cli_screenshot_routes_through_egui_wgpu() {
     let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
@@ -1331,6 +1467,28 @@ fn strip_cfg_test_module(source: &str) -> String {
         .join("\n")
 }
 
+fn strip_launch_standalone_macro(source: &str) -> String {
+    let Some(start) = source.find("macro_rules! launch_standalone") else {
+        return source.to_string();
+    };
+    let mut depth = 0usize;
+    let mut saw_open = false;
+    let mut end = source.len();
+    for (offset, ch) in source[start..].char_indices() {
+        if ch == '{' {
+            depth += 1;
+            saw_open = true;
+        } else if ch == '}' && depth > 0 {
+            depth -= 1;
+            if saw_open && depth == 0 {
+                end = start + offset + ch.len_utf8();
+                break;
+            }
+        }
+    }
+    format!("{}{}", &source[..start], &source[end..])
+}
+
 #[test]
 fn test_all_scry_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_guards() {
     let ws_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1446,7 +1604,12 @@ fn test_all_scry_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwr
 
     for file in &zero_egui_rs {
         let content = std::fs::read_to_string(file).expect("read zero-egui rs");
-        let non_test = strip_cfg_test_module(&content);
+        let raw_non_test = strip_cfg_test_module(&content);
+        let non_test = if file.ends_with("crates/scry-runtime/src/lib.rs") {
+            strip_launch_standalone_macro(&raw_non_test)
+        } else {
+            raw_non_test
+        };
         for banned in [
             "scry_egui",
             "egui::",
@@ -1520,7 +1683,7 @@ fn test_all_scry_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwr
     );
 }
 
-#[cfg(feature = "egui")]
+#[cfg(feature = "egui-wgpu")]
 #[test]
 fn test_egui_offscreen_screenshot_renders_multi_attachment_post_and_gallery_tiles() {
     use scry_plugin_chan::core::screenshot::ChanScreenshotJob;

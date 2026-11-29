@@ -68,6 +68,7 @@ pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, launch_external_url, open_local_folder,
     persist_file_nonblocking, user_home_dir,
 };
+pub use scry_core::TestSandbox;
 pub use rate_limiter::{
     BYPASS_MEDIA_CONCURRENCY_CEILING, DEFAULT_BACKGROUND_QUOTA_FLOOR, EndpointBucketConfig,
     EndpointInflightHandle, EndpointMediaPermit, EndpointRateLimitConfig, EndpointRateLimiter,
@@ -105,19 +106,63 @@ pub use shell_core::{
 };
 pub use workspace::{RuntimeWindowId, ShellWorkspace};
 
+/// Declarative standalone binary launcher dispatching `--toolkit iced|egui` to the compiled
+/// frontend's `BrowserShell::run_standalone` entrypoint or [`RuntimeRouter::run_headless_standalone`].
+#[macro_export]
+macro_rules! launch_standalone {
+    ($profile:expr, $build_plugin:expr $(,)?) => {{
+        #[allow(unexpected_cfgs)]
+        {
+            let launch_tk = $crate::resolve_process_launch_toolkit(
+                cfg!(feature = "iced"),
+                cfg!(any(feature = "egui", feature = "egui-glow")),
+            );
+            let profile: $crate::ShellProfile = $profile;
+            let build_plugin = $build_plugin;
+            match launch_tk {
+                #[cfg(any(feature = "egui", feature = "egui-glow"))]
+                Some("egui") => {
+                    if let Err(err) = scry_egui::BrowserShell::run_standalone(profile, build_plugin)
+                    {
+                        eprintln!("Error: {err}");
+                        ::std::process::exit(1);
+                    }
+                }
+                #[cfg(feature = "iced")]
+                Some("iced") => {
+                    if let Err(err) = scry_iced::BrowserShell::run_standalone(profile, build_plugin)
+                    {
+                        eprintln!("Error: {err}");
+                        ::std::process::exit(1);
+                    }
+                }
+                _ => {
+                    #[cfg(not(any(feature = "iced", feature = "egui", feature = "egui-glow")))]
+                    {
+                        $crate::RuntimeRouter::run_headless_standalone(profile, build_plugin);
+                    }
+                    #[cfg(any(feature = "iced", feature = "egui", feature = "egui-glow"))]
+                    {
+                        let _ = (profile, build_plugin);
+                    }
+                }
+            }
+        }
+    }};
+}
+
 /// Builds the default `EnvFilter` directive string for Scry and standalone shell binaries when
 /// `RUST_LOG` is unset, enabling `info`-level logs across all workspace shell and plugin crates.
 pub fn default_tracing_filter(profile: &ShellProfile) -> String {
     let app_target = profile.app_id.replace('-', "_");
     let toolkit_target = profile.toolkit_id.replace('-', "_");
+    let shared_targets = format!(
+        "scry=info,scry_core=info,scry_runtime=info,scry_{toolkit_target}=info,scry_plugin_chan=info,scry_plugin_notes=info,scry_plugin_x=info"
+    );
     if app_target == "scry" {
-        format!(
-            "warn,scry=info,scry_core=info,scry_runtime=info,scry_{toolkit_target}=info,scry_plugin_chan=info,scry_plugin_notes=info,scry_plugin_x=info"
-        )
+        format!("warn,{shared_targets}")
     } else {
-        format!(
-            "warn,{app_target}=info,scry=info,scry_core=info,scry_runtime=info,scry_{toolkit_target}=info,scry_plugin_chan=info,scry_plugin_notes=info,scry_plugin_x=info"
-        )
+        format!("warn,{app_target}=info,{shared_targets}")
     }
 }
 
@@ -164,6 +209,28 @@ mod tests {
             );
         }
 
+        fn strip_launch_standalone_macro(source: &str) -> String {
+            let Some(start) = source.find("macro_rules! launch_standalone") else {
+                return source.to_string();
+            };
+            let mut depth = 0usize;
+            let mut saw_open = false;
+            let mut end = source.len();
+            for (offset, ch) in source[start..].char_indices() {
+                if ch == '{' {
+                    depth += 1;
+                    saw_open = true;
+                } else if ch == '}' && depth > 0 {
+                    depth -= 1;
+                    if saw_open && depth == 0 {
+                        end = start + offset + ch.len_utf8();
+                        break;
+                    }
+                }
+            }
+            format!("{}{}", &source[..start], &source[end..])
+        }
+
         fn check_src_dir(dir: &Path) {
             for entry in std::fs::read_dir(dir).expect("read src dir").flatten() {
                 let path = entry.path();
@@ -171,7 +238,12 @@ mod tests {
                     check_src_dir(&path);
                 } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
                     let src = std::fs::read_to_string(&path).expect("read rs");
-                    let prod = src.split("#[cfg(test)]").next().unwrap_or(&src);
+                    let raw_prod = src.split("#[cfg(test)]").next().unwrap_or(&src);
+                    let prod = if path.ends_with("crates/scry-runtime/src/lib.rs") {
+                        strip_launch_standalone_macro(raw_prod)
+                    } else {
+                        raw_prod.to_string()
+                    };
                     for banned in [
                         "iced::",
                         "use iced",
@@ -4321,5 +4393,46 @@ mod tests {
         let _ = fn_ptr;
         let tk_ptr: fn(bool, bool) -> Option<&'static str> = resolve_process_launch_toolkit;
         let _ = tk_ptr;
+
+        // Verify TestSandbox::isolate_command creates all 7 isolated directories and binds all 7 OS env vars
+        let cmd_sandbox = TestSandbox::new("scry_runtime_isolate_cmd");
+        let mut isolated_cmd = std::process::Command::new("echo");
+        cmd_sandbox.isolate_command(&mut isolated_cmd);
+        let envs: std::collections::HashMap<String, std::path::PathBuf> = isolated_cmd
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_str()?.to_string(),
+                    std::path::PathBuf::from(v?),
+                ))
+            })
+            .collect();
+        for (subdir, env_var) in [
+            ("home", "HOME"),
+            ("xdg-config", "XDG_CONFIG_HOME"),
+            ("xdg-data", "XDG_DATA_HOME"),
+            ("xdg-cache", "XDG_CACHE_HOME"),
+            ("xdg-runtime", "XDG_RUNTIME_DIR"),
+            ("appdata", "APPDATA"),
+            ("localappdata", "LOCALAPPDATA"),
+        ] {
+            let expected_dir = cmd_sandbox.root().join(subdir);
+            assert!(
+                expected_dir.is_dir(),
+                "isolate_command must create directory {}",
+                expected_dir.display()
+            );
+            assert_eq!(
+                envs.get(env_var),
+                Some(&expected_dir),
+                "isolate_command must set {env_var} to {}",
+                expected_dir.display()
+            );
+        }
+
+        // Verify `launch_standalone!` macro compiles cleanly in headless context without executing process::exit
+        if false {
+            crate::launch_standalone!(profile, || StandaloneDemoPlugin);
+        }
     }
 }

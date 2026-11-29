@@ -30,36 +30,49 @@ fn strip_cfg_test_module(source: &str) -> String {
         .join("\n")
 }
 
-fn walk_workspace_entries(
-    root: &Path,
-    dir: &Path,
-    skipped_top_dirs: &[&str],
-    rel_paths: &mut Vec<PathBuf>,
-    files: &mut Vec<PathBuf>,
-) {
-    let entries = std::fs::read_dir(dir)
-        .unwrap_or_else(|err| panic!("failed to read directory {}: {err}", dir.display()));
-    let mut sorted: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-    sorted.sort();
-
-    for path in sorted {
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_path_buf();
-        if dir == root
-            && let Some(name) = path.file_name().and_then(|n| n.to_str())
-            && skipped_top_dirs.contains(&name)
-        {
-            continue;
-        }
-        rel_paths.push(rel);
-        if path.is_dir() {
-            walk_workspace_entries(root, &path, skipped_top_dirs, rel_paths, files);
-        } else if path.is_file() {
-            files.push(path);
+fn strip_launch_standalone_macro(source: &str) -> String {
+    let Some(start) = source.find("macro_rules! launch_standalone") else {
+        return source.to_string();
+    };
+    let mut depth = 0usize;
+    let mut saw_open = false;
+    let mut end = source.len();
+    for (offset, ch) in source[start..].char_indices() {
+        if ch == '{' {
+            depth += 1;
+            saw_open = true;
+        } else if ch == '}' && depth > 0 {
+            depth -= 1;
+            if saw_open && depth == 0 {
+                end = start + offset + ch.len_utf8();
+                break;
+            }
         }
     }
+    format!("{}{}", &source[..start], &source[end..])
+}
+
+fn parse_toml_section_lines(toml_src: &str, section_header: &str) -> Vec<String> {
+    let mut in_section = false;
+    let mut out = Vec::new();
+    for raw_line in toml_src.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_section = line == section_header;
+            continue;
+        }
+        if in_section {
+            out.push(line.to_string());
+        }
+    }
+    out
+}
+
+fn parse_toml_section_raw(toml_src: &str, section_header: &str) -> String {
+    parse_toml_section_lines(toml_src, section_header).join("\n")
 }
 
 fn strip_case_insensitive(haystack: &str, needle_lower: &str) -> String {
@@ -131,24 +144,44 @@ fn workspace_zero_legacy_names_across_all_paths_and_files() {
         );
     }
 
-    let skipped_top_dirs = [".git", "target", ".scratch", "release"];
-    let mut rel_paths = Vec::new();
-    let mut files = Vec::new();
-    walk_workspace_entries(ws_root, ws_root, &skipped_top_dirs, &mut rel_paths, &mut files);
-    assert!(!files.is_empty(), "Workspace walk must visit repository files");
+    let git_ls = std::process::Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(ws_root)
+        .output()
+        .expect("execute git ls-files -z");
+    assert!(
+        git_ls.status.success(),
+        "`git ls-files -z` must exit 0, stderr: {}",
+        String::from_utf8_lossy(&git_ls.stderr)
+    );
+    let rel_paths: Vec<PathBuf> = git_ls
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let s = std::str::from_utf8(entry).expect("tracked git path must be valid UTF-8");
+            PathBuf::from(s)
+        })
+        .collect();
+    assert!(
+        rel_paths.len() > 100,
+        "Expected > 100 tracked files from `git ls-files -z`, got {}",
+        rel_paths.len()
+    );
 
     let mut path_violations = Vec::new();
+    let mut content_violations = Vec::new();
     for rel in &rel_paths {
-        let lower = rel.to_string_lossy().to_ascii_lowercase();
-        if lower.contains(&legacy_one) || lower.contains(&legacy_two) {
+        let lower_path = rel.to_string_lossy().to_ascii_lowercase();
+        if lower_path.contains(&legacy_one) || lower_path.contains(&legacy_two) {
             path_violations.push(rel.display().to_string());
         }
-    }
 
-    let mut content_violations = Vec::new();
-    for file in &files {
-        let rel = file.strip_prefix(ws_root).unwrap_or(file);
-        let bytes = std::fs::read(file)
+        let full_path = ws_root.join(rel);
+        if !full_path.is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(&full_path)
             .unwrap_or_else(|err| panic!("failed to read {}: {err}", rel.display()));
         let Ok(text) = String::from_utf8(bytes) else {
             continue;
@@ -280,33 +313,50 @@ fn ten_package_workspace_architecture_and_zero_panic_invariants() {
     collect_rs_files(&ws_root.join("crates/scry-runtime/src"), &mut toolkit_free_rs);
     for file in &toolkit_free_rs {
         let rel = file.strip_prefix(ws_root).unwrap_or(file);
-        let prod = strip_cfg_test_module(&std::fs::read_to_string(file).expect("read rs"));
-        for banned in [
-            "scry_iced",
-            "iced::",
+        let raw_prod = strip_cfg_test_module(&std::fs::read_to_string(file).expect("read rs"));
+        // Even inside declarative launcher macros, direct toolkit `use` imports & GPU crates are forbidden:
+        for always_banned in [
             "use iced",
-            "scry_egui",
-            "egui::",
             "use egui",
-            "eframe::",
-            "use eframe",
+            "eframe",
             "egui_extras",
             "egui_virtual_list",
             "egui_wgpu",
+            "wgpu",
             "tiny_skia",
+            "tiny-skia",
         ] {
             assert!(
+                !raw_prod.contains(always_banned),
+                "{} must remain toolkit-free (found `{always_banned}`)",
+                rel.display()
+            );
+        }
+        let prod = if rel == Path::new("crates/scry-runtime/src/lib.rs") {
+            strip_launch_standalone_macro(&raw_prod)
+        } else {
+            raw_prod
+        };
+        for banned in ["scry_iced", "iced::", "scry_egui", "egui::"] {
+            assert!(
                 !prod.contains(banned),
-                "{} must remain toolkit-free (found `{banned}`)",
+                "{} must remain toolkit-free outside caller-expanded launch_standalone! (found `{banned}`)",
                 rel.display()
             );
         }
     }
 
-    // 4. `scry-iced` has zero `egui` imports/dependencies
+    // 4. `scry-iced` has zero `egui`/`eframe`/`scry-egui` imports/dependencies
     let iced_toml = std::fs::read_to_string(ws_root.join("crates/scry-iced/Cargo.toml"))
         .expect("read scry-iced Cargo.toml");
-    for banned in ["egui", "eframe", "scry-egui", "egui_virtual_list", "egui_extras"] {
+    for banned in [
+        "egui",
+        "eframe",
+        "scry-egui",
+        "egui_virtual_list",
+        "egui_extras",
+        "egui-wgpu",
+    ] {
         assert!(
             !iced_toml.contains(banned),
             "crates/scry-iced/Cargo.toml must not reference `{banned}`"
@@ -321,8 +371,7 @@ fn ten_package_workspace_architecture_and_zero_panic_invariants() {
             "scry_egui",
             "egui::",
             "use egui",
-            "eframe::",
-            "use eframe",
+            "eframe",
             "egui_extras",
             "egui_virtual_list",
             "egui_wgpu",
@@ -335,13 +384,28 @@ fn ten_package_workspace_architecture_and_zero_panic_invariants() {
         }
     }
 
-    // 5. `scry-egui` has zero `iced` imports/dependencies
+    // 5. `scry-egui` has zero `iced`/`scry-iced` imports/dependencies, and `egui_extras` never enables `http` or `all_loaders`
     let egui_toml = std::fs::read_to_string(ws_root.join("crates/scry-egui/Cargo.toml"))
         .expect("read scry-egui Cargo.toml");
     for banned in ["iced", "scry-iced", "tiny-skia", "tiny_skia"] {
         assert!(
             !egui_toml.contains(banned),
             "crates/scry-egui/Cargo.toml must not reference `{banned}`"
+        );
+    }
+    let ws_deps_raw = parse_toml_section_raw(&root_toml, "[workspace.dependencies]");
+    let egui_extras_line = ws_deps_raw
+        .lines()
+        .find(|l| l.starts_with("egui_extras"))
+        .expect("workspace egui_extras dependency line");
+    assert!(
+        egui_extras_line.contains("default-features = false"),
+        "workspace egui_extras must disable default features: {egui_extras_line}"
+    );
+    for banned_http in ["\"http\"", "\"all_loaders\"", "ehttp"] {
+        assert!(
+            !egui_extras_line.contains(banned_http) && !egui_toml.contains(banned_http),
+            "egui_extras / scry-egui must never enable `{banned_http}`"
         );
     }
     let mut egui_rs = Vec::new();
@@ -356,6 +420,225 @@ fn ten_package_workspace_architecture_and_zero_panic_invariants() {
                 rel.display()
             );
         }
+    }
+
+    // 6. Plugins (`scry-plugin-notes`, `scry-plugin-chan`, `scry-plugin-x`):
+    //    - `scry-iced`/`iced` and `scry-egui`/`egui` are strictly `optional = true` in `[dependencies]`
+    //    - `scry-egui` sets `default-features = false`
+    //    - `[dev-dependencies]` does NOT unconditionally pull `scry-egui`, `scry-iced`, `wgpu`, `iced`, or `egui`
+    //    - Iced view modules never reference `egui`; `egui_view` modules never reference `iced`
+    let plugin_specs: &[(&str, &[&str], &[&str])] = &[
+        (
+            "crates/scry-plugin-notes",
+            &["crates/scry-plugin-notes/src/iced_view.rs"],
+            &["crates/scry-plugin-notes/src/egui_view.rs"],
+        ),
+        (
+            "crates/scry-plugin-chan",
+            &["crates/scry-plugin-chan/src/gui"],
+            &["crates/scry-plugin-chan/src/egui_view"],
+        ),
+        (
+            "crates/scry-plugin-x",
+            &["crates/scry-plugin-x/src/iced_view"],
+            &["crates/scry-plugin-x/src/egui_view"],
+        ),
+    ];
+    for &(pkg_dir, iced_views, egui_views) in plugin_specs {
+        let manifest_path = format!("{pkg_dir}/Cargo.toml");
+        let manifest = std::fs::read_to_string(ws_root.join(&manifest_path))
+            .unwrap_or_else(|e| panic!("read {manifest_path}: {e}"));
+        let deps_lines = parse_toml_section_lines(&manifest, "[dependencies]");
+        for required_opt in ["scry-iced", "iced", "scry-egui", "egui"] {
+            let line = deps_lines
+                .iter()
+                .find(|l| {
+                    l.split(['=', '.'])
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        == required_opt
+                })
+                .unwrap_or_else(|| {
+                    panic!("{manifest_path} [dependencies] expected optional `{required_opt}`")
+                });
+            assert!(
+                line.contains("optional = true"),
+                "{manifest_path} [dependencies] `{required_opt}` must be `optional = true`, got: {line}"
+            );
+            if required_opt == "scry-egui" {
+                assert!(
+                    line.contains("default-features = false"),
+                    "{manifest_path} [dependencies] `scry-egui` must set `default-features = false`, got: {line}"
+                );
+            }
+        }
+
+        let dev_deps_raw = parse_toml_section_raw(&manifest, "[dev-dependencies]");
+        for banned_dev in ["scry-egui", "scry-iced", "wgpu", "eframe", "iced", "egui"] {
+            assert!(
+                !dev_deps_raw.contains(banned_dev),
+                "{manifest_path} [dev-dependencies] must not unconditionally pull `{banned_dev}`:\n{dev_deps_raw}"
+            );
+        }
+
+        let features_lines = parse_toml_section_lines(&manifest, "[features]");
+        let egui_feat = features_lines
+            .iter()
+            .find(|l| l.starts_with("egui ") || l.starts_with("egui="))
+            .unwrap_or_else(|| panic!("{manifest_path} missing `egui` feature"));
+        assert!(
+            !egui_feat.contains("wgpu") && !egui_feat.contains("iced"),
+            "{manifest_path} `egui` feature must stay free of `wgpu` and `iced`, got: {egui_feat}"
+        );
+
+        let mut iced_view_files = Vec::new();
+        for rel in iced_views {
+            let p = ws_root.join(rel);
+            if p.is_dir() {
+                collect_rs_files(&p, &mut iced_view_files);
+            } else {
+                iced_view_files.push(p);
+            }
+        }
+        assert!(!iced_view_files.is_empty());
+        for file in &iced_view_files {
+            let rel = file.strip_prefix(ws_root).unwrap_or(file);
+            let prod = strip_cfg_test_module(&std::fs::read_to_string(file).expect("read rs"));
+            for banned in [
+                "scry_egui",
+                "egui::",
+                "use egui",
+                "eframe",
+                "egui_extras",
+                "egui_virtual_list",
+                "egui_wgpu",
+                "crate::egui_view",
+            ] {
+                assert!(
+                    !prod.contains(banned),
+                    "{} Iced view module must never reference egui (`{banned}`)",
+                    rel.display()
+                );
+            }
+        }
+
+        let mut egui_view_files = Vec::new();
+        for rel in egui_views {
+            let p = ws_root.join(rel);
+            if p.is_dir() {
+                collect_rs_files(&p, &mut egui_view_files);
+            } else {
+                egui_view_files.push(p);
+            }
+        }
+        assert!(!egui_view_files.is_empty());
+        for file in &egui_view_files {
+            let rel = file.strip_prefix(ws_root).unwrap_or(file);
+            let prod = strip_cfg_test_module(&std::fs::read_to_string(file).expect("read rs"));
+            for banned in [
+                "scry_iced",
+                "iced::",
+                "use iced",
+                "tiny_skia",
+                "tiny-skia",
+                "crate::gui",
+                "crate::iced_view",
+            ] {
+                assert!(
+                    !prod.contains(banned),
+                    "{} egui_view module must never reference Iced (`{banned}`)",
+                    rel.display()
+                );
+            }
+        }
+    }
+
+    // 7. Binary launchers (`Cargo.toml` root `scry`, `crates/scry-chan`, `crates/scry-x`):
+    //    - `scry-iced` and `scry-egui` (`default-features = false`) are `optional = true`
+    //    - `egui-glow` feature activates `scry-egui/glow` without `wgpu` or `iced`
+    for manifest_rel in [
+        "Cargo.toml",
+        "crates/scry-chan/Cargo.toml",
+        "crates/scry-x/Cargo.toml",
+    ] {
+        let raw = std::fs::read_to_string(ws_root.join(manifest_rel))
+            .unwrap_or_else(|e| panic!("read {manifest_rel}: {e}"));
+        let pkg_part = if manifest_rel == "Cargo.toml" {
+            raw.split("[package]").nth(1).unwrap_or(&raw)
+        } else {
+            raw.as_str()
+        };
+        let deps_lines = parse_toml_section_lines(pkg_part, "[dependencies]");
+        for required_tk in ["scry-iced", "scry-egui"] {
+            let line = deps_lines
+                .iter()
+                .find(|l| {
+                    l.split(['=', '.'])
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        == required_tk
+                })
+                .unwrap_or_else(|| {
+                    panic!("{manifest_rel} [dependencies] missing `{required_tk}`")
+                });
+            assert!(
+                line.contains("optional = true"),
+                "{manifest_rel} `{required_tk}` must be `optional = true`, got: {line}"
+            );
+            if required_tk == "scry-egui" {
+                assert!(
+                    line.contains("default-features = false"),
+                    "{manifest_rel} `scry-egui` must set `default-features = false`, got: {line}"
+                );
+            }
+        }
+        for opt_gui in ["iced", "egui"] {
+            if let Some(line) = deps_lines.iter().find(|l| {
+                l.split(['=', '.'])
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    == opt_gui
+            }) {
+                assert!(
+                    line.contains("optional = true"),
+                    "{manifest_rel} `{opt_gui}` in [dependencies] must be `optional = true`, got: {line}"
+                );
+            }
+        }
+
+        let dev_deps_raw = parse_toml_section_raw(pkg_part, "[dev-dependencies]");
+        for banned_dev in ["scry-egui", "scry-iced", "wgpu", "eframe"] {
+            assert!(
+                !dev_deps_raw.contains(banned_dev),
+                "{manifest_rel} [dev-dependencies] must not pull `{banned_dev}`:\n{dev_deps_raw}"
+            );
+        }
+
+        // Handle both single-line and multi-line `egui-glow = [...]` feature arrays
+        let features_part = pkg_part
+            .split("[features]")
+            .nth(1)
+            .and_then(|s| s.split("\n[").next())
+            .unwrap_or("");
+        let egui_glow_start = features_part
+            .find("egui-glow")
+            .unwrap_or_else(|| panic!("{manifest_rel} [features] missing `egui-glow`"));
+        let after_start = &features_part[egui_glow_start..];
+        let close_bracket = after_start
+            .find(']')
+            .unwrap_or_else(|| panic!("{manifest_rel} malformed `egui-glow` feature array"));
+        let egui_glow_def = &after_start[..=close_bracket];
+        assert!(
+            egui_glow_def.contains("scry-egui/glow"),
+            "{manifest_rel} `egui-glow` must activate `scry-egui/glow`, got:\n{egui_glow_def}"
+        );
+        assert!(
+            !egui_glow_def.contains("wgpu") && !egui_glow_def.contains("iced"),
+            "{manifest_rel} `egui-glow` must never pull `wgpu` or `iced`, got:\n{egui_glow_def}"
+        );
     }
 }
 

@@ -12,20 +12,8 @@ use scry_runtime::{
 };
 
 fn sandboxed_scry_cmd(sandbox: &TestSandbox) -> Command {
-    let home = sandbox.join("home");
-    let xdg_cfg = sandbox.join("xdg_config");
-    let xdg_data = sandbox.join("xdg_data");
-    let xdg_run = sandbox.join("xdg_run");
-    std::fs::create_dir_all(&home).expect("create sandbox home");
-    std::fs::create_dir_all(&xdg_cfg).expect("create sandbox xdg_cfg");
-    std::fs::create_dir_all(&xdg_data).expect("create sandbox xdg_data");
-    std::fs::create_dir_all(&xdg_run).expect("create sandbox xdg_run");
-
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_scry"));
-    cmd.env("HOME", &home)
-        .env("XDG_CONFIG_HOME", &xdg_cfg)
-        .env("XDG_DATA_HOME", &xdg_data)
-        .env("XDG_RUNTIME_DIR", &xdg_run);
+    sandbox.isolate_command(&mut cmd);
     cmd
 }
 
@@ -214,7 +202,7 @@ fn test_scry_root_binary_multi_plugin_cli_help_and_subcommand_dispatch() {
         String::from_utf8_lossy(&x_import.stderr)
     );
     let multi_cookies = sandbox
-        .join("xdg_data")
+        .join("xdg-data")
         .join("scry")
         .join("plugins")
         .join("x")
