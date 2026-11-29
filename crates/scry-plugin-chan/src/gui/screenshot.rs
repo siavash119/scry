@@ -300,7 +300,7 @@ pub fn render_cli_thread_screenshot(
     Ok((plan, rendered))
 }
 
-/// Executes the `rschan screenshot` CLI command end-to-end with an optional profile/plugin
+/// Executes the `scry-chan screenshot` CLI command end-to-end with an optional profile/plugin
 /// effective theme override (`scry_core::CustomColors`) and isolated fallback settings.
 pub async fn execute_cli_screenshot_with_theme_and_fallback(
     args: crate::cli::CliArgs,
@@ -317,7 +317,7 @@ pub async fn execute_cli_screenshot_with_theme_and_fallback(
     .await
 }
 
-/// Executes the `rschan screenshot` CLI command end-to-end with explicit [`crate::cli::CliExecutionOptions`]
+/// Executes the `scry-chan screenshot` CLI command end-to-end with explicit [`crate::cli::CliExecutionOptions`]
 /// and sandbox control for external clipboard utilities.
 pub async fn execute_cli_screenshot_with_execution_options(
     args: crate::cli::CliArgs,
@@ -337,7 +337,7 @@ pub async fn execute_cli_screenshot_with_execution_options(
     .await
 }
 
-/// Executes the `rschan screenshot` CLI command end-to-end with explicit sandbox control for
+/// Executes the `scry-chan screenshot` CLI command end-to-end with explicit sandbox control for
 /// external clipboard utilities.
 pub async fn execute_cli_screenshot_with_context_options(
     args: crate::cli::CliArgs,
@@ -355,7 +355,7 @@ pub async fn execute_cli_screenshot_with_context_options(
     .await
 }
 
-/// Executes the `rschan screenshot` CLI command end-to-end with an optional profile/plugin
+/// Executes the `scry-chan screenshot` CLI command end-to-end with an optional profile/plugin
 /// effective theme override (`scry_core::CustomColors`).
 pub async fn execute_cli_screenshot_with_theme(
     args: crate::cli::CliArgs,
@@ -364,7 +364,7 @@ pub async fn execute_cli_screenshot_with_theme(
     execute_cli_screenshot_with_theme_and_fallback(args, effective_theme, None).await
 }
 
-/// Executes the `rschan screenshot` CLI command end-to-end: prepares thread/media in `ArchiveStore`,
+/// Executes the `scry-chan screenshot` CLI command end-to-end: prepares thread/media in `ArchiveStore`,
 /// renders the PNG offscreen via [`ScreenshotRenderJob::execute`], and writes the output PNG.
 pub async fn execute_cli_screenshot(
     args: crate::cli::CliArgs,

@@ -5,29 +5,29 @@ use common::create_test_app;
 
 use iced::keyboard::key::{Code, Named};
 use iced::keyboard::{Key, Modifiers};
-use rschan::scry_core::{DomainKeyCode, DomainNamedKey, KeyPressInput, ShellCommand};
-use rschan::scry_iced::{
+use scry_core::{DomainKeyCode, DomainNamedKey, KeyPressInput, ShellCommand};
+use scry_iced::{
     PendingSettingsReset, ProfilePathKind, SearchBarMessage, SettingsOutcome, SettingsStatus,
     ShellMessage, SidebarMessage, key_press_input_from_iced,
 };
-use rschan::gui::app::{CHAN_PLUGIN_ID, Message};
-use rschan::gui::components::PostStreamMessage;
-use rschan::gui::components::board_view::BoardMessage;
-use rschan::model::settings::{SettingsMessage, SettingsNumericField};
-use rschan::gui::components::thread_view::ThreadViewMode;
-use rschan::model::command::AppCommand;
-use rschan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
+use scry_plugin_chan::gui::app::{CHAN_PLUGIN_ID, Message};
+use scry_plugin_chan::gui::components::PostStreamMessage;
+use scry_plugin_chan::gui::components::board_view::BoardMessage;
+use scry_plugin_chan::model::settings::{SettingsMessage, SettingsNumericField};
+use scry_plugin_chan::gui::components::thread_view::ThreadViewMode;
+use scry_plugin_chan::model::command::AppCommand;
+use scry_plugin_chan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
 
 fn parse_key_command(input: &KeyPressInput, is_input_focused: bool) -> Option<AppCommand> {
-    use rschan::scry_core::{
+    use scry_core::{
         CompiledPluginKeybinds, KeySequenceState, SequenceMatchOutcome,
         default_stream_keybind_specs,
     };
-    use rschan::scry_runtime::PluginCore;
+    use scry_runtime::PluginCore;
     use std::collections::HashMap;
 
     let empty = HashMap::new();
-    let chan_specs = rschan::ChanCore::new_plugin().keybind_specs();
+    let chan_specs = scry_plugin_chan::ChanCore::new_plugin().keybind_specs();
     let chan_compiled = CompiledPluginKeybinds::compile(&chan_specs, &empty);
     let mut seq = KeySequenceState::default();
     if let SequenceMatchOutcome::Matched(act) =
@@ -95,7 +95,7 @@ fn test_keyboard_command_shortcuts_all_functional() {
             &key_press_input_from_iced(&Key::Character("/".into()), &Code::Slash, &empty_mod),
             false,
         ),
-        Some(rschan::scry_core::ShellCommand::OpenSearch)
+        Some(scry_core::ShellCommand::OpenSearch)
     );
     assert_eq!(
         parse_key_command(
@@ -143,7 +143,7 @@ fn test_keyboard_command_shortcuts_all_functional() {
             &key_press_input_from_iced(&Key::Named(Named::F2), &Code::F2, &empty_mod),
             false,
         ),
-        Some(rschan::scry_core::ShellCommand::RenameActiveTab)
+        Some(scry_core::ShellCommand::RenameActiveTab)
     );
 }
 
@@ -153,12 +153,12 @@ fn test_keyboard_commands_dispatch_in_iced_app() {
     let board_tab_id = app.active_tab_id().unwrap();
 
     // 1. New Tab command (Ctrl+t)
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::NewTab);
+    let _ = app.shell_cmd(scry_core::ShellCommand::NewTab);
     assert_eq!(app.tree().nodes.len(), 2);
 
     // 2. Tab Navigation commands (Ctrl+Tab, Ctrl+Shift+Tab)
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::SelectNextTab);
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::SelectPrevTab);
+    let _ = app.shell_cmd(scry_core::ShellCommand::SelectNextTab);
+    let _ = app.shell_cmd(scry_core::ShellCommand::SelectPrevTab);
 
     // Activate the /g/ board tab so plugin commands target an active ChanPlugin tab
     let _ = app.select_tab(board_tab_id);
@@ -176,20 +176,20 @@ fn test_keyboard_commands_dispatch_in_iced_app() {
 
     // 4. Sidebar toggle (Ctrl+b)
     let initial_sidebar = app.is_sidebar_visible();
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::ToggleSidebar);
+    let _ = app.shell_cmd(scry_core::ShellCommand::ToggleSidebar);
     assert_eq!(app.is_sidebar_visible(), !initial_sidebar);
 
     // 5. Global UI & Font scaling (`Ctrl+=`, `Ctrl+0` via ShellCommand)
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::IncreaseUiScale);
+    let _ = app.shell_cmd(scry_core::ShellCommand::IncreaseUiScale);
     assert!((app.shell_settings().ui_scale - 1.1).abs() < 1e-4);
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::ResetUiScale);
+    let _ = app.shell_cmd(scry_core::ShellCommand::ResetUiScale);
     assert!((app.shell_settings().ui_scale - 1.0).abs() < 1e-4);
 
     // 5b. Focus filter posts input (f / Ctrl+f) and close search overlay (Esc)
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::OpenSearch);
+    let _ = app.shell_cmd(scry_core::ShellCommand::OpenSearch);
     assert!(app.is_search_open());
     let _ = app.cmd(AppCommand::FocusFilterInput);
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::CloseOverlay);
+    let _ = app.shell_cmd(scry_core::ShellCommand::CloseOverlay);
     assert!(!app.is_search_open());
 
     // 6. Media expansion toggle (e, E)
@@ -204,11 +204,11 @@ fn test_keyboard_commands_dispatch_in_iced_app() {
 
     // 7. Vim navigation (j, k, g, G) on board view
     app.tab_mut(board_tab_id)
-        .set_board_data(Some(rschan::model::api::index::IndexPage {
+        .set_board_data(Some(scry_plugin_chan::model::api::index::IndexPage {
             threads: vec![
-                rschan::model::api::index::PageThread::default(),
-                rschan::model::api::index::PageThread::default(),
-                rschan::model::api::index::PageThread::default(),
+                scry_plugin_chan::model::api::index::PageThread::default(),
+                scry_plugin_chan::model::api::index::PageThread::default(),
+                scry_plugin_chan::model::api::index::PageThread::default(),
             ],
         }));
 
@@ -227,16 +227,16 @@ fn test_keyboard_commands_dispatch_in_iced_app() {
 
 #[test]
 fn test_settings_save_and_reload() {
-    let temp_dir = rschan::model::settings::TestSandbox::new("settings_reload");
+    let temp_dir = scry_plugin_chan::model::settings::TestSandbox::new("settings_reload");
     let config_file = temp_dir.join("settings.json");
 
-    let settings = rschan::model::settings::AppSettings {
+    let settings = scry_plugin_chan::model::settings::AppSettings {
         auto_update_interval_secs: 45,
         ..Default::default()
     };
     settings.save_to(&config_file).unwrap();
 
-    let loaded = rschan::model::settings::AppSettings::load_from(&config_file).unwrap();
+    let loaded = scry_plugin_chan::model::settings::AppSettings::load_from(&config_file).unwrap();
     assert_eq!(loaded.auto_update_interval_secs, 45);
 }
 
@@ -263,36 +263,36 @@ fn test_jk_navigation_skips_hidden_posts_when_filtering_images_only() {
     // Post 3: Reply with image
     // Post 4: Text-only (no file)
     // Post 5: Reply with image
-    let thread = rschan::model::api::Thread {
+    let thread = scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 100,
                 tim: Some(100),
                 ext: Some(".jpg".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 101,
                 com: Some("Text 1".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 102,
                 com: Some("Text 2".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 103,
                 tim: Some(103),
                 ext: Some(".png".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 104,
                 com: Some("Text 3".to_string()),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 105,
                 tim: Some(105),
                 ext: Some(".gif".to_string()),
@@ -354,9 +354,9 @@ fn test_in_page_bottom_search_bar_flow() {
     );
     let _ = app.select_tab(t1);
 
-    let thread = rschan::model::api::Thread {
+    let thread = scry_plugin_chan::model::api::Thread {
         posts: vec![
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 100,
                 resto: 0,
                 sub: Some("Rust Programming".to_string()),
@@ -364,14 +364,14 @@ fn test_in_page_bottom_search_bar_flow() {
                 name: "Anonymous".to_string(),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 101,
                 resto: 100,
                 com: Some("Learning Python today".to_string()),
                 name: "Dev".to_string(),
                 ..Default::default()
             },
-            rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::post::Post {
                 no: 102,
                 resto: 100,
                 com: Some("RUST is very fast and safe".to_string()),
@@ -392,7 +392,7 @@ fn test_in_page_bottom_search_bar_flow() {
     assert!(!app.is_search_open());
 
     // 2. Pressing '/' opens bottom search bar and focuses input
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::OpenSearch);
+    let _ = app.shell_cmd(scry_core::ShellCommand::OpenSearch);
     assert!(app.is_search_open());
 
     // 3. Typing in search bar does NOT filter posts; searches among visible posts (case-insensitive & regex supported)
@@ -422,11 +422,11 @@ fn test_in_page_bottom_search_bar_flow() {
     );
 
     // Next again wraps around to 0
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::FindNext);
+    let _ = app.shell_cmd(scry_core::ShellCommand::FindNext);
     assert_eq!(app.tab(t1).focused_idx(), 0);
 
     // Pressing 'N' (FindPrev) goes backward to 2
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::FindPrev);
+    let _ = app.shell_cmd(scry_core::ShellCommand::FindPrev);
     assert_eq!(app.tab(t1).focused_idx(), 2);
 
     // 7. Enable "highlight matches"
@@ -442,7 +442,7 @@ fn test_in_page_bottom_search_bar_flow() {
     let _ = app.view();
 
     // 8. Pressing 'esc' hides the bottom bar, removes highlighting of matches, and does NOT change scroll position
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::CloseOverlay);
+    let _ = app.shell_cmd(scry_core::ShellCommand::CloseOverlay);
     assert!(!app.is_search_open(), "Search bar must be hidden on Esc");
     assert!(
         !app.tab(t1).in_page_search_highlight(),
@@ -470,10 +470,10 @@ fn test_search_on_board_view() {
     );
     let _ = app.select_tab(b1);
 
-    let index_page = rschan::model::api::index::IndexPage {
+    let index_page = scry_plugin_chan::model::api::index::IndexPage {
         threads: vec![
-            rschan::model::api::index::PageThread {
-                posts: vec![rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::index::PageThread {
+                posts: vec![scry_plugin_chan::model::api::post::Post {
                     no: 500,
                     resto: 0,
                     sub: Some("ThinkPad General".to_string()),
@@ -483,8 +483,8 @@ fn test_search_on_board_view() {
                 }],
                 ..Default::default()
             },
-            rschan::model::api::index::PageThread {
-                posts: vec![rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::index::PageThread {
+                posts: vec![scry_plugin_chan::model::api::post::Post {
                     no: 600,
                     resto: 0,
                     sub: Some("Daily Programming Thread".to_string()),
@@ -494,9 +494,9 @@ fn test_search_on_board_view() {
                 }],
                 ..Default::default()
             },
-            rschan::model::api::index::PageThread {
+            scry_plugin_chan::model::api::index::PageThread {
                 posts: vec![
-                    rschan::model::api::post::Post {
+                    scry_plugin_chan::model::api::post::Post {
                         no: 700,
                         resto: 0,
                         sub: Some("Linux Desktop Setup".to_string()),
@@ -504,7 +504,7 @@ fn test_search_on_board_view() {
                         name: "Anon".to_string(),
                         ..Default::default()
                     },
-                    rschan::model::api::post::Post {
+                    scry_plugin_chan::model::api::post::Post {
                         no: 701,
                         resto: 700,
                         com: Some("I use a custom thinkpad kernel".to_string()),
@@ -524,7 +524,7 @@ fn test_search_on_board_view() {
     }
 
     // 1. Press '/' to open in-page search on board view
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::OpenSearch);
+    let _ = app.shell_cmd(scry_core::ShellCommand::OpenSearch);
     assert!(app.is_search_open());
 
     // 2. Type regex query: "thinkpad" (case-insensitive) matches thread 0 (OP sub) and thread 2 (reply com)
@@ -542,11 +542,11 @@ fn test_search_on_board_view() {
     assert!(app.is_search_open());
 
     // 4. Press 'n' (FindNext) wraps back to 0
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::FindNext);
+    let _ = app.shell_cmd(scry_core::ShellCommand::FindNext);
     assert_eq!(app.tab(b1).focused_idx(), 0);
 
     // 5. Press 'N' (FindPrev) navigates back to 2
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::FindPrev);
+    let _ = app.shell_cmd(scry_core::ShellCommand::FindPrev);
     assert_eq!(app.tab(b1).focused_idx(), 2);
 
     // 6. Toggle highlight matches on board view
@@ -557,7 +557,7 @@ fn test_search_on_board_view() {
     let _ = app.view();
 
     // 8. Press 'esc' closes search bar and clears highlights
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::CloseOverlay);
+    let _ = app.shell_cmd(scry_core::ShellCommand::CloseOverlay);
     assert!(!app.is_search_open());
     assert!(!app.tab(b1).in_page_search_highlight());
 
@@ -678,14 +678,14 @@ fn test_arrows_and_page_up_down_scroll_view_not_change_tabs() {
             &key_press_input_from_iced(&Key::Named(Named::Tab), &Code::Tab, &Modifiers::CTRL),
             false,
         ),
-        Some(rschan::scry_core::ShellCommand::SelectNextTab)
+        Some(scry_core::ShellCommand::SelectNextTab)
     );
 }
 
 #[test]
 fn test_post_font_scaling_keybinds_and_view_rendering() {
-    use rschan::model::api::Thread;
-    use rschan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
 
     let mut app = create_test_app();
 
@@ -721,43 +721,43 @@ fn test_post_font_scaling_keybinds_and_view_rendering() {
     let _ = app.view();
 
     // 2. Increase UI scale via global shell keybind (`ShellCommand::IncreaseUiScale`)
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::IncreaseUiScale);
+    let _ = app.shell_cmd(scry_core::ShellCommand::IncreaseUiScale);
     assert!((app.shell_settings().ui_scale - 1.1).abs() < 1e-4);
     let _ = app.view();
 
     // 3. Increase UI scale further
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::IncreaseUiScale);
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::IncreaseUiScale);
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::IncreaseUiScale);
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::IncreaseUiScale);
+    let _ = app.shell_cmd(scry_core::ShellCommand::IncreaseUiScale);
+    let _ = app.shell_cmd(scry_core::ShellCommand::IncreaseUiScale);
+    let _ = app.shell_cmd(scry_core::ShellCommand::IncreaseUiScale);
+    let _ = app.shell_cmd(scry_core::ShellCommand::IncreaseUiScale);
     assert!((app.shell_settings().ui_scale - 1.5).abs() < 1e-4);
     let _ = app.view();
 
     // 4. Decrease UI scale via global shell keybind (`ShellCommand::DecreaseUiScale`)
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::DecreaseUiScale);
+    let _ = app.shell_cmd(scry_core::ShellCommand::DecreaseUiScale);
     assert!((app.shell_settings().ui_scale - 1.4).abs() < 1e-4);
     let _ = app.view();
 
     // 5. Reset UI scale via global shell keybind (`ShellCommand::ResetUiScale`)
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::ResetUiScale);
+    let _ = app.shell_cmd(scry_core::ShellCommand::ResetUiScale);
     assert!((app.shell_settings().ui_scale - 1.0).abs() < 1e-4);
     let _ = app.view();
 
     // 6. Test UI scaling messages from Browser Shell General Settings UI
-    let _ = app.shell_settings_msg(rschan::scry_iced::ShellSettingsMessage::IncreaseUiScale);
+    let _ = app.shell_settings_msg(scry_iced::ShellSettingsMessage::IncreaseUiScale);
     assert!((app.shell_settings().ui_scale - 1.1).abs() < 1e-4);
-    let _ = app.shell_settings_msg(rschan::scry_iced::ShellSettingsMessage::DecreaseUiScale);
+    let _ = app.shell_settings_msg(scry_iced::ShellSettingsMessage::DecreaseUiScale);
     assert!((app.shell_settings().ui_scale - 1.0).abs() < 1e-4);
-    let _ = app.shell_settings_msg(rschan::scry_iced::ShellSettingsMessage::DecreaseUiScale);
+    let _ = app.shell_settings_msg(scry_iced::ShellSettingsMessage::DecreaseUiScale);
     assert!((app.shell_settings().ui_scale - 0.9).abs() < 1e-4);
-    let _ = app.shell_settings_msg(rschan::scry_iced::ShellSettingsMessage::ResetUiScale);
+    let _ = app.shell_settings_msg(scry_iced::ShellSettingsMessage::ResetUiScale);
     assert!((app.shell_settings().ui_scale - 1.0).abs() < 1e-4);
 }
 
 #[test]
 fn test_ui_settings_modal_keybind_updates_in_app() {
-    use rschan::model::api::Thread;
-    use rschan::model::api::post::Post;
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
 
     let mut app = create_test_app();
 
@@ -902,11 +902,11 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
 
 #[test]
 fn test_refactored_toolbar_builder() {
-    use rschan::scry_iced::{
+    use scry_iced::{
         Toolbar, toolbar_button, toolbar_button_style, toolbar_disabled_button_style,
         toolbar_refresh_button, toolbar_toggle_button, toolbar_toggle_button_style,
     };
-    use rschan::scry_iced::theme::{DARK_PALETTE, LIGHT_PALETTE};
+    use scry_iced::theme::{DARK_PALETTE, LIGHT_PALETTE};
 
     #[derive(Debug, Clone)]
     #[allow(dead_code)]
@@ -1002,9 +1002,9 @@ fn test_refactored_toolbar_builder() {
 
 #[test]
 fn test_theme_resolution_and_custom_palette() {
-    use rschan::scry_core::{CustomColors, ShellSettings};
-    use rschan::scry_iced::resolve_palette;
-    use rschan::scry_iced::theme::{
+    use scry_core::{CustomColors, ShellSettings};
+    use scry_iced::resolve_palette;
+    use scry_iced::theme::{
         CustomColorsExt, DARK_PALETTE, LIGHT_PALETTE, color_to_hex, hex_to_color,
     };
 
@@ -1042,7 +1042,7 @@ fn test_theme_resolution_and_custom_palette() {
 
 #[test]
 fn test_app_theme_switching_lifecycle() {
-    use rschan::scry_iced::theme::{DARK_PALETTE, LIGHT_PALETTE, color_to_hex};
+    use scry_iced::theme::{DARK_PALETTE, LIGHT_PALETTE, color_to_hex};
 
     let mut app = create_test_app();
     assert_eq!(app.global_palette(), DARK_PALETTE);
@@ -1106,14 +1106,14 @@ fn test_4chan_x_post_filters_integration() {
 
     assert_eq!(app.chan().compiled_filters.len(), 1);
 
-    let post_crypto = rschan::model::api::post::Post {
+    let post_crypto = scry_plugin_chan::model::api::post::Post {
         no: 101,
         resto: 100,
         com: Some("Check out this new crypto token!".to_string()),
         ..Default::default()
     };
 
-    let post_normal = rschan::model::api::post::Post {
+    let post_normal = scry_plugin_chan::model::api::post::Post {
         no: 102,
         resto: 100,
         com: Some("Normal discussion post".to_string()),
@@ -1121,7 +1121,7 @@ fn test_4chan_x_post_filters_integration() {
     };
 
     // On /g/, crypto post should be hidden
-    assert!(!rschan::gui::app::is_post_visible(
+    assert!(!scry_plugin_chan::gui::app::is_post_visible(
         &post_crypto,
         "g",
         ThreadViewMode::All,
@@ -1130,7 +1130,7 @@ fn test_4chan_x_post_filters_integration() {
     ));
 
     // Normal post is visible
-    assert!(rschan::gui::app::is_post_visible(
+    assert!(scry_plugin_chan::gui::app::is_post_visible(
         &post_normal,
         "g",
         ThreadViewMode::All,
@@ -1139,7 +1139,7 @@ fn test_4chan_x_post_filters_integration() {
     ));
 
     // On /biz/, crypto post is visible (because boards:g was specified)
-    assert!(rschan::gui::app::is_post_visible(
+    assert!(scry_plugin_chan::gui::app::is_post_visible(
         &post_crypto,
         "biz",
         ThreadViewMode::All,
@@ -1153,14 +1153,14 @@ fn test_4chan_x_post_filters_integration() {
         filter_text: "/general/i; op:only;".to_string(),
     }));
 
-    let op_general = rschan::model::api::post::Post {
+    let op_general = scry_plugin_chan::model::api::post::Post {
         no: 200,
         resto: 0,
         sub: Some("/v/ general".to_string()),
         ..Default::default()
     };
 
-    let reply_general = rschan::model::api::post::Post {
+    let reply_general = scry_plugin_chan::model::api::post::Post {
         no: 201,
         resto: 200,
         sub: Some("/v/ general".to_string()),
@@ -1168,7 +1168,7 @@ fn test_4chan_x_post_filters_integration() {
     };
 
     // OP matching /general/ is hidden
-    assert!(!rschan::gui::app::is_post_visible(
+    assert!(!scry_plugin_chan::gui::app::is_post_visible(
         &op_general,
         "v",
         ThreadViewMode::All,
@@ -1177,7 +1177,7 @@ fn test_4chan_x_post_filters_integration() {
     ));
 
     // Reply matching /general/ is NOT hidden (op:only was specified)
-    assert!(rschan::gui::app::is_post_visible(
+    assert!(scry_plugin_chan::gui::app::is_post_visible(
         &reply_general,
         "v",
         ThreadViewMode::All,
@@ -1191,14 +1191,14 @@ fn test_4chan_x_post_filters_integration() {
         filter_text: "TrollId123; boards:pol;".to_string(),
     }));
 
-    let post_troll = rschan::model::api::post::Post {
+    let post_troll = scry_plugin_chan::model::api::post::Post {
         no: 300,
         resto: 0,
         id: Some("TrollId123".to_string()),
         ..Default::default()
     };
 
-    assert!(!rschan::gui::app::is_post_visible(
+    assert!(!scry_plugin_chan::gui::app::is_post_visible(
         &post_troll,
         "pol",
         ThreadViewMode::All,
@@ -1240,13 +1240,13 @@ fn test_settings_filter_tab_and_category_dropdown_navigation() {
     // Both rules should be compiled line-by-line (comments ignored)
     assert_eq!(app.chan().compiled_filters.len(), 2);
 
-    let op_v = rschan::model::api::post::Post {
+    let op_v = scry_plugin_chan::model::api::post::Post {
         no: 100,
         resto: 0,
         sub: Some("Indie Games General".to_string()),
         ..Default::default()
     };
-    assert!(!rschan::gui::app::is_post_visible(
+    assert!(!scry_plugin_chan::gui::app::is_post_visible(
         &op_v,
         "v",
         ThreadViewMode::All,
@@ -1347,7 +1347,7 @@ fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
     // 3: Reply ("bitcoin scam") -> FILTERED
     // 4: Reply ("useful linux tip")
     let posts = vec![
-        rschan::model::api::post::Post {
+        scry_plugin_chan::model::api::post::Post {
             no: 100,
             resto: 0,
             sub: Some("Linux thread".to_string()),
@@ -1355,28 +1355,28 @@ fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
             name: "Anon".to_string(),
             ..Default::default()
         },
-        rschan::model::api::post::Post {
+        scry_plugin_chan::model::api::post::Post {
             no: 101,
             resto: 100,
             com: Some("crypto spam here".to_string()),
             name: "Anon".to_string(),
             ..Default::default()
         },
-        rschan::model::api::post::Post {
+        scry_plugin_chan::model::api::post::Post {
             no: 102,
             resto: 100,
             com: Some("regular comment".to_string()),
             name: "Anon".to_string(),
             ..Default::default()
         },
-        rschan::model::api::post::Post {
+        scry_plugin_chan::model::api::post::Post {
             no: 103,
             resto: 100,
             com: Some("buy bitcoin scam".to_string()),
             name: "Anon".to_string(),
             ..Default::default()
         },
-        rschan::model::api::post::Post {
+        scry_plugin_chan::model::api::post::Post {
             no: 104,
             resto: 100,
             com: Some("useful linux tip".to_string()),
@@ -1385,7 +1385,7 @@ fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
         },
     ];
 
-    let _ = app.send_thread_loaded(t1, Ok(rschan::model::api::Thread::new(posts)));
+    let _ = app.send_thread_loaded(t1, Ok(scry_plugin_chan::model::api::Thread::new(posts)));
 
     // 2. Add 4chan X filter for crypto / bitcoin
     let _ = app.send(Message::Settings(SettingsMessage::UpdatePostFilter {
@@ -1444,10 +1444,10 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
     );
     let _ = app.select_tab(board_tab);
 
-    let index_data = rschan::model::api::index::IndexPage {
+    let index_data = scry_plugin_chan::model::api::index::IndexPage {
         threads: vec![
-            rschan::model::api::index::PageThread {
-                posts: vec![rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::index::PageThread {
+                posts: vec![scry_plugin_chan::model::api::post::Post {
                     no: 105076684,
                     resto: 0,
                     sub: Some("OP 1".to_string()),
@@ -1457,8 +1457,8 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
                 }],
                 ..Default::default()
             },
-            rschan::model::api::index::PageThread {
-                posts: vec![rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::index::PageThread {
+                posts: vec![scry_plugin_chan::model::api::post::Post {
                     no: 105076685,
                     resto: 0,
                     sub: Some("OP 2".to_string()),
@@ -1468,8 +1468,8 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
                 }],
                 ..Default::default()
             },
-            rschan::model::api::index::PageThread {
-                posts: vec![rschan::model::api::post::Post {
+            scry_plugin_chan::model::api::index::PageThread {
+                posts: vec![scry_plugin_chan::model::api::post::Post {
                     no: 105076686,
                     resto: 0,
                     sub: Some("OP 3".to_string()),
@@ -1522,12 +1522,12 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
 
 #[test]
 fn test_regex_filtering_across_views() {
-    use rschan::gui::app::state::{
+    use scry_plugin_chan::gui::app::state::{
         is_catalog_thread_visible, is_post_visible, is_thread_visible, matches_filter,
     };
-    use rschan::model::api::catalog::CatalogThread;
-    use rschan::model::api::index::PageThread;
-    use rschan::model::api::post::Post;
+    use scry_plugin_chan::model::api::catalog::CatalogThread;
+    use scry_plugin_chan::model::api::index::PageThread;
+    use scry_plugin_chan::model::api::post::Post;
 
     // 1. matches_filter unit validation:
     // Regex alternation
@@ -1626,7 +1626,7 @@ fn test_regex_filtering_across_views() {
     ));
 
     // 5. Archive Record Visibility:
-    let record = rschan::model::db::ArchivedThreadRecord {
+    let record = scry_plugin_chan::model::db::ArchivedThreadRecord {
         board: "g".to_string(),
         thread_no: 5001,
         op_time: 1700000000,
@@ -1681,7 +1681,7 @@ fn test_regex_filtering_across_views() {
 fn test_text_input_fields_theme_styling() {
     use iced::Background;
     use iced::widget::text_input::Status;
-    use rschan::scry_iced::theme::{DARK_PALETTE, LIGHT_PALETTE, text_input_style};
+    use scry_iced::theme::{DARK_PALETTE, LIGHT_PALETTE, text_input_style};
 
     // 1. Dark theme checks
     let dark_style = text_input_style(&DARK_PALETTE, Status::Active);
@@ -1727,7 +1727,7 @@ fn test_text_input_fields_theme_styling() {
 
 #[test]
 fn test_auto_archiving_and_loading_local_files() {
-    use rschan::model::archive_store::ArchiveStore;
+    use scry_plugin_chan::model::archive_store::ArchiveStore;
 
     let mut app = create_test_app();
     let temp_dir = app.chan().settings.storage_directory.clone();
@@ -1839,7 +1839,7 @@ fn test_active_target_archive_dir_resolution() {
 
 #[test]
 fn test_archive_view_rendering_and_filtering() {
-    use rschan::gui::components::archive_view::ArchiveMessage;
+    use scry_plugin_chan::gui::components::archive_view::ArchiveMessage;
 
     let mut app = create_test_app();
     let tab_id = app.add_tab(
@@ -1853,7 +1853,7 @@ fn test_archive_view_rendering_and_filtering() {
     let _ = app.select_tab(tab_id);
 
     let records = vec![
-        rschan::model::db::ArchivedThreadRecord {
+        scry_plugin_chan::model::db::ArchivedThreadRecord {
             board: "g".to_string(),
             thread_no: 1111,
             op_time: 1700000000,
@@ -1883,7 +1883,7 @@ fn test_archive_view_rendering_and_filtering() {
             scanned_at: 1700002000,
             ..Default::default()
         },
-        rschan::model::db::ArchivedThreadRecord {
+        scry_plugin_chan::model::db::ArchivedThreadRecord {
             board: "v".to_string(),
             thread_no: 2222,
             op_time: 1700005000,
@@ -1960,7 +1960,7 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
     let _ = app.select_tab(tab_id);
 
     let records = vec![
-        rschan::model::db::ArchivedThreadRecord {
+        scry_plugin_chan::model::db::ArchivedThreadRecord {
             board: "g".to_string(),
             thread_no: 3001,
             op_time: 1700000000,
@@ -1988,7 +1988,7 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
             scanned_at: 1700002000,
             ..Default::default()
         },
-        rschan::model::db::ArchivedThreadRecord {
+        scry_plugin_chan::model::db::ArchivedThreadRecord {
             board: "v".to_string(),
             thread_no: 3002,
             op_time: 1700005000,
@@ -2024,7 +2024,7 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
     });
 
     // 1. In-page search via bottom search bar ('/')
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::OpenSearch);
+    let _ = app.shell_cmd(scry_core::ShellCommand::OpenSearch);
     assert!(app.is_search_open());
 
     let _ = app.search_bar(SearchBarMessage::QueryChanged("frameworks".to_string()));
@@ -2040,7 +2040,7 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
     drop(_view);
 
     // Navigate to next search match ('n')
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::FindNext);
+    let _ = app.shell_cmd(scry_core::ShellCommand::FindNext);
     assert_eq!(app.tab(tab_id).focused_idx(), 0);
 
     // 2. Keyboard toggle expand media ('e')
@@ -2053,7 +2053,7 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
 
 #[test]
 fn test_archive_view_delete_thread_and_files() {
-    use rschan::gui::components::archive_view::ArchiveMessage;
+    use scry_plugin_chan::gui::components::archive_view::ArchiveMessage;
 
     let mut app = create_test_app();
     let temp_dir = app.chan().settings.storage_directory.clone();
@@ -2068,8 +2068,8 @@ fn test_archive_view_delete_thread_and_files() {
     .unwrap();
 
     // Upsert into db
-    let db = rschan::model::db::ArchiveDatabase::open_or_create(&temp_dir).unwrap();
-    let record = rschan::model::db::ArchivedThreadRecord {
+    let db = scry_plugin_chan::model::db::ArchiveDatabase::open_or_create(&temp_dir).unwrap();
+    let record = scry_plugin_chan::model::db::ArchivedThreadRecord {
         board: "g".to_string(),
         thread_no: 8888,
         op_time: 1715000000,
@@ -2123,7 +2123,7 @@ fn test_archive_view_delete_thread_and_files() {
     assert!(!thread_dir.exists());
 
     // Verify record deleted from database
-    let db2 = rschan::model::db::ArchiveDatabase::open_or_create(&temp_dir).unwrap();
+    let db2 = scry_plugin_chan::model::db::ArchiveDatabase::open_or_create(&temp_dir).unwrap();
     assert!(db2.get_thread("g", 8888).unwrap().is_none());
 
     // Verify thread removed from active tab state
@@ -2206,7 +2206,7 @@ fn test_user_settings_storage_directory_workflow() {
             &key_press_input_from_iced(&Key::Character(",".into()), &Code::Comma, &Modifiers::CTRL),
             false,
         ),
-        Some(rschan::scry_core::ShellCommand::OpenSettings)
+        Some(scry_core::ShellCommand::OpenSettings)
     );
 
     let mut app = create_test_app();
@@ -2226,7 +2226,7 @@ fn test_user_settings_storage_directory_workflow() {
     let _ = app.view_settings_window();
 
     // 4. Change storage directory input
-    let custom_sandbox = rschan::model::settings::TestSandbox::lazy("custom_storage");
+    let custom_sandbox = scry_plugin_chan::model::settings::TestSandbox::lazy("custom_storage");
     let custom_dir = custom_sandbox.path().to_path_buf();
     let custom_str = custom_dir.to_string_lossy().to_string();
 
@@ -2253,7 +2253,7 @@ fn test_user_settings_storage_directory_workflow() {
     let _ = app.view_settings_window();
 
     // 6b. Test custom profile config directory workflow via BrowserShell
-    let custom_cfg_sandbox = rschan::model::settings::TestSandbox::new("custom_cfg");
+    let custom_cfg_sandbox = scry_plugin_chan::model::settings::TestSandbox::new("custom_cfg");
     let custom_cfg_dir = custom_cfg_sandbox.path().to_path_buf();
     let custom_cfg_str = custom_cfg_dir.to_string_lossy().to_string();
     let _ = app.apply_settings(|ctrl, _| {
@@ -2272,7 +2272,7 @@ fn test_user_settings_storage_directory_workflow() {
     assert_eq!(app.profile().config_dir, app.profile().default_config_dir);
 
     // 6c. Test custom profile session file workflow via BrowserShell
-    let custom_sess_sandbox = rschan::model::settings::TestSandbox::new("custom_sess");
+    let custom_sess_sandbox = scry_plugin_chan::model::settings::TestSandbox::new("custom_sess");
     let custom_session = custom_sess_sandbox.join("session.json");
     let custom_sess_str = custom_session.to_string_lossy().to_string();
     let _ = app.apply_settings(|ctrl, _| {
@@ -2301,7 +2301,7 @@ fn test_user_settings_storage_directory_workflow() {
     ));
 
     // 6e. Test custom screenshots directory & mode workflow
-    let custom_shots_sandbox = rschan::model::settings::TestSandbox::lazy("custom_shots");
+    let custom_shots_sandbox = scry_plugin_chan::model::settings::TestSandbox::lazy("custom_shots");
     let custom_shots_dir = custom_shots_sandbox.path().to_path_buf();
     let custom_shots_str = custom_shots_dir.to_string_lossy().to_string();
     let _ = app.send(Message::Settings(SettingsMessage::ScreenshotsInputChanged(
@@ -2323,12 +2323,12 @@ fn test_user_settings_storage_directory_workflow() {
     );
     let _ = app.send(Message::Settings(
         SettingsMessage::ScreenshotStorageModeSelected(
-            rschan::model::settings::ScreenshotStorageMode::RelativeToData,
+            scry_plugin_chan::model::settings::ScreenshotStorageMode::RelativeToData,
         ),
     ));
     assert_eq!(
         app.chan().settings.screenshot_storage_mode,
-        rschan::model::settings::ScreenshotStorageMode::RelativeToData
+        scry_plugin_chan::model::settings::ScreenshotStorageMode::RelativeToData
     );
     let default_shots_dir = app.chan().default_screenshots_directory();
     let _ = app.send(Message::Settings(
@@ -2417,7 +2417,7 @@ fn test_cargo_test_never_modifies_user_live_config_or_session() {
 
 #[test]
 fn test_background_thread_open_and_blink_in_archive_view() {
-    use rschan::gui::components::archive_view::ArchiveMessage;
+    use scry_plugin_chan::gui::components::archive_view::ArchiveMessage;
 
     let mut app = create_test_app();
     let archive_tab_id = app.add_tab(
@@ -2431,7 +2431,7 @@ fn test_background_thread_open_and_blink_in_archive_view() {
     let _ = app.select_tab(archive_tab_id);
 
     let records = vec![
-        rschan::model::db::ArchivedThreadRecord {
+        scry_plugin_chan::model::db::ArchivedThreadRecord {
             board: "g".to_string(),
             thread_no: 3001,
             op_time: 1700000000,
@@ -2459,7 +2459,7 @@ fn test_background_thread_open_and_blink_in_archive_view() {
             scanned_at: 1700000000,
             ..Default::default()
         },
-        rschan::model::db::ArchivedThreadRecord {
+        scry_plugin_chan::model::db::ArchivedThreadRecord {
             board: "g".to_string(),
             thread_no: 3002,
             op_time: 1700002000,
@@ -2667,7 +2667,7 @@ fn test_archive_view_configurable_keybinds() {
     // Expand dropdown again with 'B' and close with Escape
     let _ = app.cmd(AppCommand::ArchiveCycleBoard);
     assert!(app.tab(archive_id).archive_board_picker_open());
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::CloseOverlay);
+    let _ = app.shell_cmd(scry_core::ShellCommand::CloseOverlay);
     assert!(
         !app.tab(archive_id).archive_board_picker_open(),
         "Escape must close the board picker dropdown"
@@ -2680,7 +2680,7 @@ fn test_archive_view_configurable_keybinds() {
 
 #[test]
 fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
-    use rschan::model::db::ArchivedThreadRecord;
+    use scry_plugin_chan::model::db::ArchivedThreadRecord;
 
     // 1. Verify Vim-aligned default keybindings
     assert_eq!(
@@ -2688,14 +2688,14 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
             &key_press_input_from_iced(&Key::Character("h".into()), &Code::KeyH, &Modifiers::empty()),
             false,
         ),
-        Some(rschan::scry_core::ShellCommand::CollapseActiveTab)
+        Some(scry_core::ShellCommand::CollapseActiveTab)
     );
     assert_eq!(
         common::parse_shell_key_command(
             &key_press_input_from_iced(&Key::Character("l".into()), &Code::KeyL, &Modifiers::empty()),
             false,
         ),
-        Some(rschan::scry_core::ShellCommand::ExpandActiveTab)
+        Some(scry_core::ShellCommand::ExpandActiveTab)
     );
     let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
     assert_eq!(
@@ -2703,35 +2703,35 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
             &key_press_input_from_iced(&Key::Character("H".into()), &Code::KeyH, &alt_shift),
             false,
         ),
-        Some(rschan::scry_core::ShellCommand::DecreaseIndent)
+        Some(scry_core::ShellCommand::DecreaseIndent)
     );
     assert_eq!(
         common::parse_shell_key_command(
             &key_press_input_from_iced(&Key::Character("L".into()), &Code::KeyL, &alt_shift),
             false,
         ),
-        Some(rschan::scry_core::ShellCommand::IncreaseIndent)
+        Some(scry_core::ShellCommand::IncreaseIndent)
     );
     assert_eq!(
         common::parse_shell_key_command(
             &key_press_input_from_iced(&Key::Character("J".into()), &Code::KeyJ, &alt_shift),
             false,
         ),
-        Some(rschan::scry_core::ShellCommand::MoveTabDown)
+        Some(scry_core::ShellCommand::MoveTabDown)
     );
     assert_eq!(
         common::parse_shell_key_command(
             &key_press_input_from_iced(&Key::Character("K".into()), &Code::KeyK, &alt_shift),
             false,
         ),
-        Some(rschan::scry_core::ShellCommand::MoveTabUp)
+        Some(scry_core::ShellCommand::MoveTabUp)
     );
     assert_eq!(
         common::parse_shell_key_command(
             &key_press_input_from_iced(&Key::Character("x".into()), &Code::KeyX, &Modifiers::empty()),
             false,
         ),
-        Some(rschan::scry_core::ShellCommand::CloseActiveTab)
+        Some(scry_core::ShellCommand::CloseActiveTab)
     );
     assert_eq!(
         parse_key_command(
@@ -2770,7 +2770,7 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
             ),
             false,
         ),
-        Some(rschan::scry_core::ShellCommand::SelectNextTab)
+        Some(scry_core::ShellCommand::SelectNextTab)
     );
     assert_eq!(
         common::parse_shell_key_command(
@@ -2781,7 +2781,7 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
             ),
             false,
         ),
-        Some(rschan::scry_core::ShellCommand::SelectPrevTab)
+        Some(scry_core::ShellCommand::SelectPrevTab)
     );
 
     // 2. ToggleCatalog ('V') switches Board <-> Catalog and Thread -> Board
@@ -2956,11 +2956,11 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
 
 #[test]
 fn test_board_and_archive_op_comment_max_height_and_expansion() {
-    use rschan::gui::components::archive_view::ArchiveMessage;
-    use rschan::gui::components::rich_comment::compute_collapsible_comment_metrics;
-    use rschan::model::api::index::{IndexPage, PageThread};
-    use rschan::model::api::post::Post;
-    use rschan::model::db::ArchivedThreadRecord;
+    use scry_plugin_chan::gui::components::archive_view::ArchiveMessage;
+    use scry_plugin_chan::gui::components::rich_comment::compute_collapsible_comment_metrics;
+    use scry_plugin_chan::model::api::index::{IndexPage, PageThread};
+    use scry_plugin_chan::model::api::post::Post;
+    use scry_plugin_chan::model::db::ArchivedThreadRecord;
 
     let mut app = create_test_app();
     assert_eq!(app.chan().settings.effective_op_comment_max_height(), 180.0);
@@ -3049,7 +3049,7 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
     let _ = app.view();
 
     // Pressing Escape (CloseOverlay) collapses expanded OP comments
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::CloseOverlay);
+    let _ = app.shell_cmd(scry_core::ShellCommand::CloseOverlay);
     assert!(app.tab(board_tab_id).stream().expanded_bodies.is_empty());
 
     // 3. Verify ArchiveView OP comment max height and expansion
@@ -3127,13 +3127,13 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
 fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     use iced::Rectangle;
     use iced::widget::Id;
-    use rschan::gui::components::archive_view::ArchiveMessage;
-    use rschan::gui::components::board_view::BOARD_SCROLLABLE_ID;
-    use rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID;
-    use rschan::scry_iced::scroll_ops::{WidgetPlacement, compute_collapse_scroll_delta};
-    use rschan::model::api::Thread;
-    use rschan::model::api::index::{IndexPage, PageThread};
-    use rschan::model::api::post::{Post, QuoteTarget};
+    use scry_plugin_chan::gui::components::archive_view::ArchiveMessage;
+    use scry_plugin_chan::gui::components::board_view::BOARD_SCROLLABLE_ID;
+    use scry_plugin_chan::gui::components::thread_view::THREAD_SCROLLABLE_ID;
+    use scry_iced::scroll_ops::{WidgetPlacement, compute_collapse_scroll_delta};
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::index::{IndexPage, PageThread};
+    use scry_plugin_chan::model::api::post::{Post, QuoteTarget};
 
     // 1. Verify compute_collapse_scroll_delta pure geometry rules
     let viewport = Rectangle {
@@ -3409,7 +3409,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     let arch_id = app.active_tab_id().unwrap();
     {
         let arch_state = app.tab_mut(arch_id);
-        arch_state.set_archive_threads(Some(vec![rschan::model::db::ArchivedThreadRecord {
+        arch_state.set_archive_threads(Some(vec![scry_plugin_chan::model::db::ArchivedThreadRecord {
             thread_no: 9001,
             board: "g".to_string(),
             subject: Some("Archive Subject".to_string()),
@@ -3449,20 +3449,20 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     let arch_kind = app.active_chan_kind().unwrap();
     assert_eq!(
         app.tab(arch_id).selected_scroll_target(&arch_kind, &[], true),
-        Some(rschan::scry_runtime::ScrollOp::AlignItem {
+        Some(scry_runtime::ScrollOp::AlignItem {
             item_key: 9001,
             sub_path: None,
-            slot: rschan::scry_runtime::ScrollSlot::Card,
-            mode: rschan::scry_runtime::ScrollAlignMode::AlignEdge { align_top: true },
+            slot: scry_runtime::ScrollSlot::Card,
+            mode: scry_runtime::ScrollAlignMode::AlignEdge { align_top: true },
         })
     );
     assert_eq!(
         app.tab(arch_id).selected_scroll_target(&arch_kind, &[], false),
-        Some(rschan::scry_runtime::ScrollOp::AlignItem {
+        Some(scry_runtime::ScrollOp::AlignItem {
             item_key: 9001,
             sub_path: None,
-            slot: rschan::scry_runtime::ScrollSlot::Card,
-            mode: rschan::scry_runtime::ScrollAlignMode::AlignEdge { align_top: false },
+            slot: scry_runtime::ScrollSlot::Card,
+            mode: scry_runtime::ScrollAlignMode::AlignEdge { align_top: false },
         })
     );
 
@@ -3517,21 +3517,21 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     assert_eq!(
         app.tab(board_tab_id)
             .selected_scroll_target(&board_kind, &[], false),
-        Some(rschan::scry_runtime::ScrollOp::AlignItem {
+        Some(scry_runtime::ScrollOp::AlignItem {
             item_key: 7001,
             sub_path: None,
-            slot: rschan::scry_runtime::ScrollSlot::Card,
-            mode: rschan::scry_runtime::ScrollAlignMode::AlignEdge { align_top: false },
+            slot: scry_runtime::ScrollSlot::Card,
+            mode: scry_runtime::ScrollAlignMode::AlignEdge { align_top: false },
         })
     );
     assert_eq!(
         app.tab(board_tab_id)
             .selected_post_body_scroll_target(&board_kind, &[], false),
-        Some(rschan::scry_runtime::ScrollOp::AlignItem {
+        Some(scry_runtime::ScrollOp::AlignItem {
             item_key: 7001,
             sub_path: None,
-            slot: rschan::scry_runtime::ScrollSlot::Body,
-            mode: rschan::scry_runtime::ScrollAlignMode::AlignEdge { align_top: false },
+            slot: scry_runtime::ScrollSlot::Body,
+            mode: scry_runtime::ScrollAlignMode::AlignEdge { align_top: false },
         })
     );
 
@@ -3551,11 +3551,11 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     assert_eq!(
         app.tab(board_tab_id)
             .selected_scroll_target(&board_kind, &[], true),
-        Some(rschan::scry_runtime::ScrollOp::AlignItem {
+        Some(scry_runtime::ScrollOp::AlignItem {
             item_key: 7001,
             sub_path: Some(vec![7001, 7002]),
-            slot: rschan::scry_runtime::ScrollSlot::Card,
-            mode: rschan::scry_runtime::ScrollAlignMode::AlignEdge { align_top: true },
+            slot: scry_runtime::ScrollSlot::Card,
+            mode: scry_runtime::ScrollAlignMode::AlignEdge { align_top: true },
         })
     );
 
@@ -3584,7 +3584,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     {
         let arch_state = app.tab_mut(arch_id);
         arch_state.set_archive_loaded(
-            vec![rschan::model::db::ArchivedThreadRecord {
+            vec![scry_plugin_chan::model::db::ArchivedThreadRecord {
                 thread_no: 9001,
                 board: "g".to_string(),
                 subject: Some("Archive Subject".to_string()),
@@ -3651,7 +3651,7 @@ fn test_settings_dedicated_window_lifecycle_and_resize_persistence() {
     let settings_win_id = app
         .settings_window_id()
         .expect("Settings should spawn a dedicated window");
-    assert_eq!(app.window_title(settings_win_id), "rschan — Settings");
+    assert_eq!(app.window_title(settings_win_id), "Scry Chan — Settings");
 
     // 2. Render both the main window and the dedicated settings window
     let _ = app.view();
@@ -3672,7 +3672,7 @@ fn test_settings_dedicated_window_lifecycle_and_resize_persistence() {
     assert!(!app.is_settings_window_open());
 
     // 5. Re-open via AppCommand::OpenSettings and close via Escape on the settings window
-    let _ = app.shell_cmd(rschan::scry_core::ShellCommand::OpenSettings);
+    let _ = app.shell_cmd(scry_core::ShellCommand::OpenSettings);
     assert!(app.is_settings_window_open());
     let reopened_win_id = app.settings_window_id().expect("Re-opened settings window");
     let _ = app.update(ShellMessage::KeyPressed {
@@ -3691,10 +3691,10 @@ fn test_archive_view_large_thread_list_virtualization_and_fast_jk_navigation() {
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::scry_iced::scroll_ops::{find_bounds, WidgetPlacement};
-    use rschan::gui::components::archive_view::archive_thread_card_id;
-    use rschan::model::archive_store::ArchiveStore;
-    use rschan::model::db::ArchivedThreadRecord;
+    use scry_iced::scroll_ops::{find_bounds, WidgetPlacement};
+    use scry_plugin_chan::gui::components::archive_view::archive_thread_card_id;
+    use scry_plugin_chan::model::archive_store::ArchiveStore;
+    use scry_plugin_chan::model::db::ArchivedThreadRecord;
 
     let renderer = iced::futures::executor::block_on(
         <iced::Renderer as Headless>::new(
@@ -3825,11 +3825,11 @@ fn test_archive_view_large_thread_list_virtualization_and_fast_jk_navigation() {
 }
 
 #[test]
-fn test_chan_post_card_width_mode_uses_bough_core_card_width_mode_and_roundtrips_settings_bundle() {
-    use rschan::scry_core::{CardWidthMode, SettingsBundle};
-    use rschan::gui::app::CHAN_PLUGIN_ID;
-    use rschan::model::settings::{SettingsMessage, SettingsNumericField};
-    use rschan::model::settings::{AppSettings, PostCardWidthMode, TestSandbox};
+fn test_chan_post_card_width_mode_uses_scry_core_card_width_mode_and_roundtrips_settings_bundle() {
+    use scry_core::{CardWidthMode, SettingsBundle};
+    use scry_plugin_chan::gui::app::CHAN_PLUGIN_ID;
+    use scry_plugin_chan::model::settings::{SettingsMessage, SettingsNumericField};
+    use scry_plugin_chan::model::settings::{AppSettings, PostCardWidthMode, TestSandbox};
 
     // 1. Existing JSON config files ("tight", "fixed", "expand") deserialize directly into scry_core::CardWidthMode
     for (wire, expected) in [
@@ -3899,18 +3899,18 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
-    use rschan::scry_core::{ImageScalingMode, MediaExpansionMode, VirtualStream};
-    use rschan::scry_iced::scroll_ops::{WidgetPlacement, find_bounds};
-    use rschan::scry_iced::{MeasuredLayoutCache, SettingsOutcome};
-    use rschan::gui::components::archive_view::{
+    use scry_core::{ImageScalingMode, MediaExpansionMode, VirtualStream};
+    use scry_iced::scroll_ops::{WidgetPlacement, find_bounds};
+    use scry_iced::{MeasuredLayoutCache, SettingsOutcome};
+    use scry_plugin_chan::gui::components::archive_view::{
         ArchiveMessage, archive_card_cache_key, archive_thread_card_id,
     };
-    use rschan::gui::components::post_card::{
+    use scry_plugin_chan::gui::components::post_card::{
         post_media_hscroll_id, post_media_id, post_media_zoom_id,
     };
-    use rschan::gui::components::rich_comment::op_comment_container_id;
-    use rschan::model::archive_store::ArchiveStore;
-    use rschan::model::db::ArchivedThreadRecord;
+    use scry_plugin_chan::gui::components::rich_comment::op_comment_container_id;
+    use scry_plugin_chan::model::archive_store::ArchiveStore;
+    use scry_plugin_chan::model::db::ArchivedThreadRecord;
 
     let mut renderer = iced::futures::executor::block_on(
         <iced::Renderer as Headless>::new(
@@ -4018,7 +4018,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
         result: Ok((records, vec!["g".to_string(), "v".to_string()])),
     });
 
-    // 1. View cache owns Bough's shared MeasuredLayoutCache while TabSession embeds VirtualStream
+    // 1. View cache owns Scry's shared MeasuredLayoutCache while TabSession embeds VirtualStream
     let shared_cache_ref: Arc<RwLock<MeasuredLayoutCache>> =
         Arc::clone(&app.view_cache(archive_tab).measured_layout_cache);
     let vstream: &VirtualStream<_> = app.tab(archive_tab).stream();
@@ -4281,7 +4281,7 @@ async fn test_chan_declarative_settings_sections_text_area_and_sandboxed_browse_
     use iced::advanced::renderer::{self, Headless};
     use iced::advanced::widget::tree::Tree;
     use iced::widget::text_editor::{Action, Edit, Motion};
-    use rschan::gui::app::CHAN_PLUGIN_ID;
+    use scry_plugin_chan::gui::app::CHAN_PLUGIN_ID;
 
     let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
         .await
@@ -4290,7 +4290,7 @@ async fn test_chan_declarative_settings_sections_text_area_and_sandboxed_browse_
     let mut app = create_test_app();
 
     // 1. Verify ChanSettingsState is concrete (`ChanSettingsState`, no CommentContent generic)
-    let _: &rschan::model::settings::ChanSettingsState = &app.chan().settings_state;
+    let _: &scry_plugin_chan::model::settings::ChanSettingsState = &app.chan().settings_state;
 
     // 2. Open both SettingsWindow and `scry://settings` across all 5 chan sections and verify identical non-empty layout
     let _ = app.open_settings(Some("chan:filters"));
@@ -4397,7 +4397,7 @@ async fn test_iced_external_archives_and_network_settings_section_renders_and_mu
     use iced::advanced::layout;
     use iced::advanced::renderer::{self, Headless};
     use iced::advanced::widget::tree::Tree;
-    use rschan::scry_runtime::PluginCore as _;
+    use scry_runtime::PluginCore as _;
 
     let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
         .await
@@ -4480,10 +4480,10 @@ async fn test_iced_multi_site_registry_responsive_layout_and_crud_workflow() {
     use iced::advanced::layout;
     use iced::advanced::renderer::{self, Headless};
     use iced::advanced::widget::tree::Tree;
-    use rschan::scry_iced::DARK_PALETTE;
-    use rschan::scry_iced::settings_form::render_settings_section_spec;
-    use rschan::model::api::{ChanDialect, SiteId};
-    use rschan::model::settings::{
+    use scry_iced::DARK_PALETTE;
+    use scry_iced::settings_form::render_settings_section_spec;
+    use scry_plugin_chan::model::api::{ChanDialect, SiteId};
+    use scry_plugin_chan::model::settings::{
         AppSettings, ChanSettingsState, ScreenshotStorageMode, chan_settings_section_spec,
     };
 
@@ -4492,8 +4492,8 @@ async fn test_iced_multi_site_registry_responsive_layout_and_crud_workflow() {
         .expect("headless renderer");
 
     // 1. Responsive layout pass at 380px & 760px across all 6 ChanSettingsSections
-    let default_storage = std::path::PathBuf::from("/tmp/rschan-test-default/archives");
-    let default_screenshots = std::path::PathBuf::from("/tmp/rschan-test-default/screenshots");
+    let default_storage = std::path::PathBuf::from("/tmp/scry-chan-test-default/archives");
+    let default_screenshots = std::path::PathBuf::from("/tmp/scry-chan-test-default/screenshots");
     let mut settings = AppSettings::default();
     let state = ChanSettingsState::new(&settings);
     let text_areas: HashMap<String, (String, iced::widget::text_editor::Content)> = HashMap::new();

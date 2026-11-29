@@ -36,7 +36,7 @@ pub enum CommentInteractionOutcome {
     QuoteSecondaryClicked(QuoteTarget),
 }
 
-/// Path-addressed adapter over Bough's window-hydrated [`HydratedBodyPool`] mapping root post
+/// Path-addressed adapter over Scry's window-hydrated [`HydratedBodyPool`] mapping root post
 /// paths (`&[post_no]`) to `StreamItemKey::root(post_no)` and inline nested reply paths
 /// (`&[root_no, ..., child_no]`) to `StreamItemKey::sub(root_no, path)`.
 #[derive(Debug, Clone, Default)]
@@ -858,7 +858,7 @@ impl ChanTabViewCache {
         }
     }
 
-    // --- Bough SelectableBody / HydratedBodyPool interaction helpers ---
+    // --- Scry SelectableBody / HydratedBodyPool interaction helpers ---
 
     fn map_body_outcome(outcome: BodyInteractionOutcome<QuoteTarget>) -> CommentInteractionOutcome {
         let into_target = |tok: scry_iced::BodyClickedToken<QuoteTarget>| match tok {

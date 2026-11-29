@@ -9,7 +9,7 @@ use crate::model::api::endpoint::{ChanSite, DEFAULT_CHAN_COOKIE_DOMAIN, SiteRegi
 
 const CAPTCHA_TICKET_METADATA_KEY: &str = "captcha_ticket";
 
-/// Per-plugin cookie store wrapper over Bough's [`SharedCookieStore`] (`plugins/chan/cookies.json`),
+/// Per-plugin cookie store wrapper over Scry's [`SharedCookieStore`] (`plugins/chan/cookies.json`),
 /// providing `ChanSite` authentication helpers (`has_active_pass`, `has_posting_cookie`,
 /// `captcha_ticket`, `update_captcha_ticket`) and seamless migration of legacy flat `cookies.json` files.
 #[derive(Debug, Clone)]
@@ -54,7 +54,7 @@ impl ChanCookieStore {
         &self.shared
     }
 
-    /// Returns the OS-native machine-local standalone data path (`dirs::data_local_dir()/rschan/cookies.json`),
+    /// Returns the OS-native machine-local standalone data path (`dirs::data_local_dir()/scry-chan/cookies.json`),
     /// strictly isolated inside `scry_core::test_process_temp_dir()` during test runs.
     pub fn os_default_cookie_file_path() -> PathBuf {
         if scry_core::is_test_env() {
@@ -64,13 +64,13 @@ impl ChanCookieStore {
                 .join("cookies.json");
         }
         if let Some(data_dir) = dirs::data_local_dir() {
-            return data_dir.join("rschan").join("cookies.json");
+            return data_dir.join("scry-chan").join("cookies.json");
         }
         if let Some(home) = dirs::home_dir() {
             return home
                 .join(".local")
                 .join("share")
-                .join("rschan")
+                .join("scry-chan")
                 .join("cookies.json");
         }
         PathBuf::from("cookies.json")

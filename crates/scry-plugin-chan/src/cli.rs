@@ -111,7 +111,7 @@ impl EphemeralScreenshotDir {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let path =
-            std::env::temp_dir().join(format!("rschan-ephemeral-shot-{pid}-{nanos}-{seq}"));
+            std::env::temp_dir().join(format!("scry-chan-ephemeral-shot-{pid}-{nanos}-{seq}"));
         std::fs::create_dir_all(&path).map_err(|e| {
             format!(
                 "Failed to create temporary screenshot directory {}: {}",
@@ -168,10 +168,10 @@ impl CliArgs {
         I: IntoIterator<Item = T>,
         T: Into<String>,
     {
-        Self::parse_with_prefix(args, "./rschan")
+        Self::parse_with_prefix(args, "./scry-chan")
     }
 
-    /// Parses command line arguments using `cmd_prefix` (e.g. `rschan` or `bough chan`) in error hints.
+    /// Parses command line arguments using `cmd_prefix` (e.g. `scry-chan` or `scry chan`) in error hints.
     pub fn parse_with_prefix<I, T>(args: I, cmd_prefix: &str) -> Result<Self, String>
     where
         I: IntoIterator<Item = T>,
@@ -179,7 +179,11 @@ impl CliArgs {
     {
         let raw_args: Vec<String> = args.into_iter().map(Into::into).collect();
         // If first argument is the program name/binary path, skip it
-        let slice = if !raw_args.is_empty() && (raw_args[0].ends_with("rschan") || raw_args[0].contains('/')) {
+        let slice = if !raw_args.is_empty()
+            && (raw_args[0].ends_with("scry-chan")
+                || raw_args[0].ends_with("scry-chan.exe")
+                || raw_args[0].contains('/'))
+        {
             &raw_args[1..]
         } else {
             &raw_args[..]
@@ -407,7 +411,7 @@ impl CliArgs {
     }
 }
 
-/// Formats the CLI help string dynamically for standalone (`rschan`) or multi-plugin (`bough chan`) dispatch.
+/// Formats the CLI help string dynamically for standalone (`scry-chan`) or multi-plugin (`scry chan`) dispatch.
 pub fn format_help_for(cmd_prefix: &str, is_standalone: bool) -> String {
     let header = if is_standalone {
         format!("{cmd_prefix} - High-performance desktop imageboard client & archiver")
@@ -469,7 +473,7 @@ pub fn print_help_for(cmd_prefix: &str, is_standalone: bool) {
 }
 
 pub fn print_help() {
-    print_help_for("rschan", true);
+    print_help_for("scry-chan", true);
 }
 
 /// Executes the CLI rescan / rebuild-db command to scan local archives and update the SQLite database.
@@ -915,7 +919,7 @@ mod tests {
     #[test]
     fn test_parse_cli_download_command_url() {
         let args = vec![
-            "./rschan".to_string(),
+            "./scry-chan".to_string(),
             "download".to_string(),
             "https://boards.4chan.org/g/thread/110203754".to_string(),
         ];
@@ -935,15 +939,15 @@ mod tests {
 
     #[test]
     fn test_parse_cli_private_window_flag() {
-        let parsed_short = CliArgs::parse(["rschan", "-p"]).unwrap();
+        let parsed_short = CliArgs::parse(["scry-chan", "-p"]).unwrap();
         assert_eq!(parsed_short.command, None);
         assert!(parsed_short.private);
 
-        let parsed_long = CliArgs::parse(["rschan", "--private"]).unwrap();
+        let parsed_long = CliArgs::parse(["scry-chan", "--private"]).unwrap();
         assert_eq!(parsed_long.command, None);
         assert!(parsed_long.private);
 
-        let parsed_alias = CliArgs::parse(["rschan", "--private-window"]).unwrap();
+        let parsed_alias = CliArgs::parse(["scry-chan", "--private-window"]).unwrap();
         assert_eq!(parsed_alias.command, None);
         assert!(parsed_alias.private);
     }
@@ -951,7 +955,7 @@ mod tests {
     #[test]
     fn test_parse_cli_download_command_shorthands() {
         let args = vec![
-            "rschan".to_string(),
+            "scry-chan".to_string(),
             "download".to_string(),
             "/g/110203754".to_string(),
         ];
@@ -964,7 +968,7 @@ mod tests {
         );
 
         let args2 = vec![
-            "rschan".to_string(),
+            "scry-chan".to_string(),
             "download".to_string(),
             "g/thread/110203754".to_string(),
         ];
@@ -981,7 +985,7 @@ mod tests {
     fn test_parse_cli_config_and_directory_flags() {
         // Flag before command
         let args = vec![
-            "rschan".to_string(),
+            "scry-chan".to_string(),
             "-c".to_string(),
             "/tmp/my_settings.json".to_string(),
             "-d".to_string(),
@@ -1001,15 +1005,15 @@ mod tests {
 
         // Long form with equals
         let args2 = vec![
-            "rschan".to_string(),
+            "scry-chan".to_string(),
             "download".to_string(),
-            "--config=/etc/rschan.json".to_string(),
-            "--directory=/var/data/rschan".to_string(),
+            "--config=/etc/scry-chan.json".to_string(),
+            "--directory=/var/data/scry-chan".to_string(),
             "g/110203754".to_string(),
         ];
         let parsed2 = CliArgs::parse(args2).unwrap();
-        assert_eq!(parsed2.config_file, Some(PathBuf::from("/etc/rschan.json")));
-        assert_eq!(parsed2.directory, Some(PathBuf::from("/var/data/rschan")));
+        assert_eq!(parsed2.config_file, Some(PathBuf::from("/etc/scry-chan.json")));
+        assert_eq!(parsed2.directory, Some(PathBuf::from("/var/data/scry-chan")));
         assert_eq!(
             parsed2.command,
             Some(CliCommand::Download {
@@ -1020,31 +1024,31 @@ mod tests {
 
     #[test]
     fn test_parse_cli_help_flag() {
-        let args = vec!["rschan".to_string(), "--help".to_string()];
+        let args = vec!["scry-chan".to_string(), "--help".to_string()];
         let parsed = CliArgs::parse(args).unwrap();
         assert_eq!(parsed.command, Some(CliCommand::Help));
 
-        let args2 = vec!["rschan".to_string(), "-h".to_string()];
+        let args2 = vec!["scry-chan".to_string(), "-h".to_string()];
         let parsed2 = CliArgs::parse(args2).unwrap();
         assert_eq!(parsed2.command, Some(CliCommand::Help));
     }
 
     #[test]
     fn test_parse_cli_no_args_launches_gui() {
-        let args = vec!["./rschan".to_string()];
+        let args = vec!["./scry-chan".to_string()];
         let parsed = CliArgs::parse(args).unwrap();
         assert_eq!(parsed.command, None);
     }
 
     #[test]
     fn test_parse_cli_missing_args_errors() {
-        let args = vec!["rschan".to_string(), "download".to_string()];
+        let args = vec!["scry-chan".to_string(), "download".to_string()];
         assert!(CliArgs::parse(args).is_err());
 
-        let args_c = vec!["rschan".to_string(), "-c".to_string()];
+        let args_c = vec!["scry-chan".to_string(), "-c".to_string()];
         assert!(CliArgs::parse(args_c).is_err());
 
-        let args_d = vec!["rschan".to_string(), "-d".to_string()];
+        let args_d = vec!["scry-chan".to_string(), "-d".to_string()];
         assert!(CliArgs::parse(args_d).is_err());
     }
 
@@ -1147,20 +1151,20 @@ mod tests {
 
     #[test]
     fn test_parse_cli_rescan_and_rebuild_commands() {
-        let args = vec!["rschan".to_string(), "rescan".to_string()];
+        let args = vec!["scry-chan".to_string(), "rescan".to_string()];
         let parsed = CliArgs::parse(args).unwrap();
         assert_eq!(parsed.command, Some(CliCommand::Rescan { rebuild: false }));
 
-        let args_rebuild = vec!["rschan".to_string(), "rescan".to_string(), "--rebuild".to_string()];
+        let args_rebuild = vec!["scry-chan".to_string(), "rescan".to_string(), "--rebuild".to_string()];
         let parsed_rebuild = CliArgs::parse(args_rebuild).unwrap();
         assert_eq!(parsed_rebuild.command, Some(CliCommand::Rescan { rebuild: true }));
 
-        let args_rebuild_db = vec!["rschan".to_string(), "rebuild-db".to_string()];
+        let args_rebuild_db = vec!["scry-chan".to_string(), "rebuild-db".to_string()];
         let parsed_rebuild_db = CliArgs::parse(args_rebuild_db).unwrap();
         assert_eq!(parsed_rebuild_db.command, Some(CliCommand::Rescan { rebuild: true }));
 
         let args_dir = vec![
-            "rschan".to_string(),
+            "scry-chan".to_string(),
             "rescan".to_string(),
             "-d".to_string(),
             "/custom/archive".to_string(),
@@ -1240,7 +1244,7 @@ mod tests {
     #[test]
     fn test_parse_cli_screenshot_command_and_flags() {
         let args = vec![
-            "rschan",
+            "scry-chan",
             "screenshot",
             "/g/5000",
             "--posts",
@@ -1267,6 +1271,31 @@ mod tests {
                 clipboard: true,
             })
         );
+    }
+
+    #[test]
+    fn test_cli_scry_chan_program_name_error_prefix_and_help_strings() {
+        // Standalone `scry-chan` argv[0] is stripped cleanly when launching GUI or flags
+        let parsed_gui = CliArgs::parse(["scry-chan", "--private"]).expect("scry-chan -p");
+        assert_eq!(parsed_gui.command, None);
+        assert!(parsed_gui.private);
+
+        // Default parse error hint uses `scry-chan` rather than legacy binary name
+        let missing_err = CliArgs::parse(["scry-chan", "download"]).unwrap_err();
+        assert!(
+            missing_err.contains("scry-chan download"),
+            "default CLI error example must reference scry-chan, got: {missing_err}"
+        );
+
+        let standalone_help = format_help_for("scry-chan", true);
+        assert!(standalone_help.contains("scry-chan - High-performance desktop imageboard client"));
+        assert!(standalone_help.contains("scry-chan download <TARGET>"));
+        assert!(standalone_help.contains("scry-chan screenshot <TARGET>"));
+
+        let multi_help = format_help_for("scry chan", false);
+        assert!(multi_help.contains("scry chan - Imageboard client & archiver plugin CLI"));
+        assert!(multi_help.contains("scry chan download <TARGET>"));
+        assert!(!multi_help.contains("--new-window"));
     }
 }
 

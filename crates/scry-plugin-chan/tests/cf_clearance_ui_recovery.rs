@@ -8,7 +8,7 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use rschan::model::api::{ChanSite, ExternalArchiveKind, ExternalArchiveProvider};
+use scry_plugin_chan::model::api::{ChanSite, ExternalArchiveKind, ExternalArchiveProvider};
 
 struct CfLoopbackUiRig {
     pub chan_base: String,
@@ -261,9 +261,9 @@ fn test_egui_cf_clearance_banner_paste_clipboard_browser_import_cross_quote_and_
     use scry_core::{ShellTabKind, TabTree, TestSandbox};
     use scry_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
     use scry_runtime::{PluginCore, SettingsControlSpec, seed_sandbox_gecko_profile};
-    use rschan::core::PostStreamMessage;
-    use rschan::model::api::post::QuoteTarget;
-    use rschan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
+    use scry_plugin_chan::core::PostStreamMessage;
+    use scry_plugin_chan::model::api::post::QuoteTarget;
+    use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
 
     fn collect_text_shapes(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
         match shape {
@@ -351,7 +351,7 @@ fn test_egui_cf_clearance_banner_paste_clipboard_browser_import_cross_quote_and_
     .expect("seed sandbox gecko profile");
 
     let profile =
-        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     let mut init_tree: TabTree<PluginRoute> = TabTree::new();
@@ -608,14 +608,14 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
     use iced::advanced::widget::{Operation, Tree};
     use iced::advanced::{Layout, Shell, Widget};
     use iced::{Point, Rectangle, Size};
-    use rschan::scry_iced::scroll_ops::find_bounds;
-    use rschan::scry_runtime::seed_sandbox_gecko_profile;
-    use rschan::gui::components::{
+    use scry_iced::scroll_ops::find_bounds;
+    use scry_runtime::seed_sandbox_gecko_profile;
+    use scry_plugin_chan::gui::components::{
         cf_challenge_banner_id, cf_challenge_import_browser_btn_id,
         cf_challenge_open_browser_btn_id, cf_challenge_paste_btn_id, cf_challenge_retry_btn_id,
         cf_challenge_unmatched_ua_id,
     };
-    use rschan::model::tab::{ChanTabKindExt, TabKind};
+    use scry_plugin_chan::model::tab::{ChanTabKindExt, TabKind};
 
     let rig = spawn_cf_gated_ui_rig();
     let mut app = common::create_test_app();
@@ -660,14 +660,14 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
             "g",
             77700,
             None,
-            rschan::model::api::RequestPriority::Interactive,
+            scry_plugin_chan::model::api::RequestPriority::Interactive,
         )
         .await
         .expect_err("must hit 403 CF challenge without clearance")
         .error;
     assert!(matches!(
         cf_err,
-        rschan::model::api::ChanTaskError::CloudflareChallenge { .. }
+        scry_plugin_chan::model::api::ChanTaskError::CloudflareChallenge { .. }
     ));
 
     let tab_id = app.add_tab(
@@ -717,13 +717,13 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
             placement.card_screen_bounds.y + placement.card_screen_bounds.height * 0.5,
         );
         let cursor = iced::mouse::Cursor::Available(center);
-        let msgs: Vec<rschan::scry_iced::ShellMessage> = {
+        let msgs: Vec<scry_iced::ShellMessage> = {
             let mut tree = Tree::empty();
             let mut root = app.view_window(wid);
             tree.diff(&mut root);
             root.layout(&mut tree, &renderer, &limits);
             let sz = tree.size;
-            let mut bus: Bus<rschan::scry_iced::ShellMessage> = Bus::new();
+            let mut bus: Bus<scry_iced::ShellMessage> = Bus::new();
             let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
             root.update(
                 &mut tree,
@@ -808,7 +808,7 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
             "g",
             77700,
             None,
-            rschan::model::api::RequestPriority::Interactive,
+            scry_plugin_chan::model::api::RequestPriority::Interactive,
         )
         .await
         .expect("fetch_thread must succeed 200 OK after Import from Local Browser")
