@@ -443,7 +443,7 @@ async fn iced_browser_shell_renders_timelines_profile_header_search_bookmarks_li
 
     let base = spawn_ticket03_mock_server().await;
     let sandbox = TestSandbox::new("iced_x_ticket03_views");
-    let profile = scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
     let router = scry_iced::ViewRouter::new()
         .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
     let (mut shell, _) = scry_iced::BrowserShell::new(profile, router);
@@ -656,7 +656,7 @@ async fn iced_browser_shell_renders_timelines_profile_header_search_bookmarks_li
 async fn egui_browser_shell_renders_timelines_profile_header_search_bookmarks_list_trends_and_explore() {
     let base = spawn_ticket03_mock_server().await;
     let sandbox = TestSandbox::new("egui_x_ticket03_views");
-    let profile = scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, &sandbox)
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &sandbox)
         .with_toolkit_id("egui");
     let router = scry_egui::ViewRouter::new()
         .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));

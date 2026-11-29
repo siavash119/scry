@@ -1,8 +1,8 @@
-//! Lightweight reference starter plugin for Bough (`bough-plugin-notes`).
+//! Lightweight reference starter plugin for Scry (`scry-plugin-notes`).
 //!
 //! Demonstrates how third-party plugin authors build a single feature-gated crate on
-//! `bough-runtime` (`NotesCore` implementing `PluginCore` with zero GUI crates) paired with an
-//! optional UI frontend view (`NotesIcedView` under Cargo feature `"iced"`):
+//! `scry-runtime` (`NotesCore` implementing `PluginCore` with zero GUI crates) paired with
+//! optional UI frontend views (`NotesIcedView` under Cargo feature `"iced"`, `NotesEguiView` under `"egui"`):
 //! - Typed `NotesRoute` & persisted `NotesSettings` (`<config_dir>/plugins/notes.json`)
 //! - Declarative `SettingsSectionSpec` (`settings_section_spec("general")`)
 //! - Shell-managed pure per-tab state (`NoteTabState` via `PluginTabStore`) with closed-tab undo restore
@@ -141,7 +141,7 @@ impl NotesCore {
             "welcome".to_string(),
             NoteDocument {
                 slug: "welcome".to_string(),
-                title: "Welcome to Bough Notes".to_string(),
+                title: "Welcome to Scry Notes".to_string(),
                 author: self.settings.default_author.clone(),
                 updated_unix: 1_710_000_200,
                 paragraphs: vec![
@@ -413,7 +413,7 @@ impl PluginCore for NotesCore {
     fn standalone_default_tabs(&self) -> Vec<(String, Self::Route)> {
         let slug = Self::sanitize_slug(&self.settings.default_note_slug);
         vec![(
-            "Welcome to Bough Notes".to_string(),
+            "Welcome to Scry Notes".to_string(),
             NotesRoute { slug },
         )]
     }
@@ -856,7 +856,7 @@ mod core_tests {
         for banned in ["iced::", "use iced", "scry_iced", "wgpu", "tiny_skia", "rfd::"] {
             assert!(
                 !prod.contains(banned),
-                "NotesCore in bough-plugin-notes/src/lib.rs must not reference '{banned}'"
+                "NotesCore in scry-plugin-notes/src/lib.rs must not reference '{banned}'"
             );
         }
 
@@ -888,6 +888,17 @@ mod core_tests {
             ws.get_tab(welcome_tid)
                 .and_then(|n| n.kind.canonical_uri()),
             Some("notes://welcome".to_string())
+        );
+        assert_eq!(
+            ws.get_tab(welcome_tid).map(|n| n.title.as_str()),
+            Some("Welcome to Scry Notes")
+        );
+        assert_eq!(
+            router
+                .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+                .and_then(|p| p.get_note("welcome", false))
+                .map(|d| d.title.as_str()),
+            Some("Welcome to Scry Notes")
         );
 
         // Open `https://notes.local/design` and append a paragraph
@@ -1171,17 +1182,18 @@ mod core_tests {
         let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let manifest =
             std::fs::read_to_string(manifest_dir.join("Cargo.toml")).expect("read Cargo.toml");
+        assert!(manifest.contains("for Scry"));
         assert!(manifest.contains("default = [\"iced\"]"));
-        assert!(manifest.contains("bough-iced = { workspace = true, optional = true }"));
+        assert!(manifest.contains("scry-iced = { workspace = true, optional = true }"));
         assert!(manifest.contains("iced = { workspace = true, optional = true }"));
         assert!(manifest.contains(
-            "bough-egui = { workspace = true, optional = true, default-features = false }"
+            "scry-egui = { workspace = true, optional = true, default-features = false }"
         ));
         assert!(manifest.contains("egui = { workspace = true, optional = true }"));
         for banned in ["wgpu", "tiny-skia", "rfd"] {
             assert!(
                 !manifest.contains(banned),
-                "bough-plugin-notes Cargo.toml must not depend on '{banned}'"
+                "scry-plugin-notes Cargo.toml must not depend on '{banned}'"
             );
         }
 
@@ -1210,7 +1222,7 @@ mod core_tests {
         ] {
             assert!(
                 !prod.contains(banned),
-                "bough-plugin-notes non-iced source src/lib.rs must not reference '{banned}'"
+                "scry-plugin-notes non-iced source src/lib.rs must not reference '{banned}'"
             );
         }
     }
@@ -1226,7 +1238,7 @@ mod iced_tests {
 
     #[test]
     fn test_notes_plugin_url_schemes_persistence_and_gg_sequence() {
-        let tmp = scry_iced::TestSandbox::new("bough-plugin-notes-test");
+        let tmp = scry_iced::TestSandbox::new("scry-plugin-notes-test");
         let profile = ShellProfile::sandboxed("notes-test", "Notes Test", true, &tmp);
         let router = ViewRouter::new().with_plugin(NotesPlugin::new());
         let (mut shell, _) = BrowserShell::new(profile, router);
@@ -1297,7 +1309,7 @@ mod iced_tests {
 
     #[test]
     fn test_notes_plugin_tab_store_undo_restore_and_quick_note_dockable_panel() {
-        let tmp = scry_iced::TestSandbox::new("bough-plugin-notes-panel-test");
+        let tmp = scry_iced::TestSandbox::new("scry-plugin-notes-panel-test");
         let profile = ShellProfile::sandboxed("notes-panel-test", "Notes Panel Test", true, &tmp);
         let router = ViewRouter::new().with_plugin(NotesPlugin::new());
         let (mut shell, _) = BrowserShell::new(profile, router);
@@ -1437,7 +1449,7 @@ mod egui_tests {
 
     #[test]
     fn test_notes_egui_view_append_search_focus_guard_and_quick_note_pin_detach() {
-        let tmp = TestSandbox::new("bough-plugin-notes-egui-test");
+        let tmp = TestSandbox::new("scry-plugin-notes-egui-test");
         let profile = ShellProfile::sandboxed("notes-egui", "Notes Egui", true, &tmp);
         let router = ViewRouter::new().with_plugin(NotesPlugin::new());
         let mut shell = BrowserShell::new(profile, router);

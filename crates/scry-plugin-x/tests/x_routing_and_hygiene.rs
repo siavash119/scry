@@ -241,10 +241,10 @@ fn x_cookie_store_enforces_allowlist_subdomain_sharing_ct0_rotation_private_with
     .expect("seed moz_cookies");
     drop(conn);
 
-    // 1. Run `bough x import-cookies --from-browser <ff_root>` through RuntimeRouter CLI seam
+    // 1. Run `scry x import-cookies --from-browser <ff_root>` through RuntimeRouter CLI seam
     let mut router = RuntimeRouter::new();
     router.register_plugin(XPlugin::new());
-    let profile = ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
 
     let args = vec![
         "x".to_string(),
@@ -356,5 +356,82 @@ fn x_cookie_store_enforces_allowlist_subdomain_sharing_ct0_rotation_private_with
             )
             .is_none(),
         "PrivateTab must withhold AccountCookies by default"
+    );
+}
+
+#[test]
+fn x_cli_help_and_subcommand_usage_use_scry_and_scry_x_naming() {
+    use scry_core::TestSandbox;
+    use scry_plugin_x::XPlugin;
+    use scry_plugin_x::cli::{parse_import_cookies_args, parse_post_cli_args};
+    use scry_plugin_x::client::XEndpoints;
+    use scry_plugin_x::client::trends::execute_trends_cli_command;
+    use scry_runtime::{RuntimeCliOutcome, RuntimeRouter, ShellProfile, resolve_and_dispatch_cli};
+
+    let sandbox = TestSandbox::new("x_cli_scry_usage_naming");
+    let multi_profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.join("multi"));
+    let standalone_profile =
+        ShellProfile::sandboxed("scry-x", "Scry X", true, sandbox.join("standalone"));
+
+    let mut router = RuntimeRouter::new();
+    router.register_plugin(XPlugin::new());
+
+    // Shell-level `--help` in multi-plugin `scry` vs standalone `scry-x`
+    let multi_help = match resolve_and_dispatch_cli(&router, multi_profile.clone(), &["--help".into()])
+    {
+        Ok(RuntimeCliOutcome::Help(txt)) => txt,
+        other => panic!("expected multi-plugin Help outcome, got {other:?}"),
+    };
+    assert!(multi_help.contains("scry x import-cookies"));
+    assert!(multi_help.contains("scry x download"));
+    assert!(multi_help.contains("scry x post"));
+    assert!(multi_help.contains("scry x trends"));
+
+    let standalone_help =
+        match resolve_and_dispatch_cli(&router, standalone_profile.clone(), &["--help".into()]) {
+            Ok(RuntimeCliOutcome::Help(txt)) => txt,
+            other => panic!("expected standalone Help outcome, got {other:?}"),
+        };
+    assert!(standalone_help.contains("scry-x import-cookies"));
+    assert!(standalone_help.contains("scry-x download"));
+    assert!(standalone_help.contains("scry-x post"));
+    assert!(standalone_help.contains("scry-x trends"));
+
+    // Subcommand `--help` usage strings use `scry x` / `scry-x` naming cleanly
+    let import_help = parse_import_cookies_args(&["--help".to_string()])
+        .expect_err("import-cookies --help returns usage string");
+    assert!(
+        import_help.starts_with("Usage: scry x import-cookies")
+            && import_help.contains("scry-x import-cookies"),
+        "unexpected import-cookies usage: {import_help}"
+    );
+
+    let post_help =
+        parse_post_cli_args(&["--help".to_string()]).expect_err("post --help returns usage string");
+    assert!(
+        post_help.starts_with("Usage: scry x post") && post_help.contains("scry-x post"),
+        "unexpected post usage: {post_help}"
+    );
+
+    let endpoints = XEndpoints::default();
+    let multi_trends_help = execute_trends_cli_command(
+        &multi_profile.plugin_context("x"),
+        &endpoints,
+        1,
+        &["--help".to_string()],
+    )
+    .expect_err("trends --help returns usage string");
+    assert_eq!(multi_trends_help, "Usage: scry x trends [<LOCATION_OR_WOEID>]");
+
+    let standalone_trends_help = execute_trends_cli_command(
+        &standalone_profile.plugin_context("x"),
+        &endpoints,
+        1,
+        &["--help".to_string()],
+    )
+    .expect_err("standalone trends --help returns usage string");
+    assert_eq!(
+        standalone_trends_help,
+        "Usage: scry-x trends [<LOCATION_OR_WOEID>]"
     );
 }

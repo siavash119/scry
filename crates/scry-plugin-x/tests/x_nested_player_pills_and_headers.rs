@@ -339,7 +339,7 @@ fn press_iced_char(shell: &mut scry_iced::BrowserShell, ch: char, shift: bool) {
 async fn inline_nested_replies_mpv_player_and_web_keybinds_round_trip() {
     let origin = spawn_nested_and_timeline_mock_server().await;
     let sandbox = TestSandbox::new("x_nested_and_mpv");
-    let profile = scry_iced::ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    let profile = scry_iced::ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
 
     // Default settings must pre-configure `DownloadArchiveThenPlay` (`yt-dlp` -> archive -> native OS player)
     let defaults = XSettings::default();
@@ -679,7 +679,7 @@ fn tight_mode_x_post_expands_width_to_fit_all_footer_and_reply_pills() {
 async fn narrow_egui_x_view_header_wraps_without_overlapping_text_or_stream_cards() {
     let origin = spawn_nested_and_timeline_mock_server().await;
     let sandbox = TestSandbox::new("x_narrow_toolbar_wrap");
-    let profile = scry_egui::ShellProfile::sandboxed("bough", "Bough", false, sandbox.path())
+    let profile = scry_egui::ShellProfile::sandboxed("scry", "Scry", false, sandbox.path())
         .with_toolkit_id("egui");
     let router = scry_egui::ViewRouter::new()
         .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)));
@@ -1123,7 +1123,7 @@ async fn unindented_nested_vs_flat_load_more_keybinds_pre_op_ad_filter_and_iced_
 
     let origin = format!("http://{addr}");
     let sandbox = TestSandbox::new("x_nested_flat_loadmore_ads_scroll");
-    let profile = scry_iced::ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    let profile = scry_iced::ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
     let router = scry_iced::ViewRouter::new()
         .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)));
     let (mut shell, _) = scry_iced::BrowserShell::new(profile, router);
@@ -1608,7 +1608,7 @@ async fn x_jk_nested_post_navigation_brings_selected_nested_post_into_view_in_ic
     {
         let egui_sandbox = TestSandbox::new("x_egui_nested_jk_scroll");
         let egui_profile =
-            scry_egui::ShellProfile::sandboxed("bough", "Bough", false, egui_sandbox.path())
+            scry_egui::ShellProfile::sandboxed("scry", "Scry", false, egui_sandbox.path())
                 .with_toolkit_id("egui");
         let egui_router = scry_egui::ViewRouter::new()
             .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)));
@@ -1735,7 +1735,7 @@ async fn x_jk_nested_post_navigation_brings_selected_nested_post_into_view_in_ic
     {
         let iced_sandbox = TestSandbox::new("x_iced_nested_jk_scroll");
         let iced_profile =
-            scry_iced::ShellProfile::sandboxed("bough", "Bough", false, iced_sandbox.path());
+            scry_iced::ShellProfile::sandboxed("scry", "Scry", false, iced_sandbox.path());
         let iced_router = scry_iced::ViewRouter::new()
             .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)));
         let (mut shell, _) = scry_iced::BrowserShell::new(iced_profile, iced_router);

@@ -44,7 +44,22 @@ pub struct ImportCookiesCliArgs {
     pub raw_input: Option<String>,
 }
 
+pub fn x_cli_invocation_prefix(ctx: &PluginContext) -> String {
+    if ctx.is_standalone {
+        ctx.app_id.clone()
+    } else {
+        format!("{} {}", ctx.app_id, ctx.plugin_id)
+    }
+}
+
 pub fn parse_import_cookies_args(args: &[String]) -> Result<ImportCookiesCliArgs, String> {
+    parse_import_cookies_args_with_prefix(args, None)
+}
+
+fn parse_import_cookies_args_with_prefix(
+    args: &[String],
+    cli_prefix: Option<&str>,
+) -> Result<ImportCookiesCliArgs, String> {
     let mut parsed = ImportCookiesCliArgs::default();
     let mut i = 0;
     while i < args.len() {
@@ -75,7 +90,13 @@ pub fn parse_import_cookies_args(args: &[String]) -> Result<ImportCookiesCliArgs
                 i += 1;
             }
             "-h" | "--help" => {
-                return Err("Usage: bough x import-cookies [--from-browser [DIR]] [--file <FILE>] [--raw <INPUT>] [<INPUT>]".to_string());
+                let synopsis = "[--from-browser [DIR]] [--file <FILE>] [--raw <INPUT>] [<INPUT>]";
+                return Err(match cli_prefix {
+                    Some(prefix) => format!("Usage: {prefix} import-cookies {synopsis}"),
+                    None => format!(
+                        "Usage: scry x import-cookies {synopsis} (or: scry-x import-cookies {synopsis})"
+                    ),
+                });
             }
             other if other.starts_with('-') => {
                 return Err(format!("Unknown flag for import-cookies: {other}"));
@@ -170,6 +191,13 @@ fn parse_status_ref(raw: &str) -> Result<(u64, String), String> {
 }
 
 pub fn parse_post_cli_args(args: &[String]) -> Result<PostCliArgs, String> {
+    parse_post_cli_args_with_prefix(args, None)
+}
+
+fn parse_post_cli_args_with_prefix(
+    args: &[String],
+    cli_prefix: Option<&str>,
+) -> Result<PostCliArgs, String> {
     let mut parsed = PostCliArgs::default();
     let mut text_parts: Vec<String> = Vec::new();
     let mut i = 0usize;
@@ -216,10 +244,12 @@ pub fn parse_post_cli_args(args: &[String]) -> Result<PostCliArgs, String> {
                 parsed.long_form = true;
             }
             "-h" | "--help" => {
-                return Err(
-                    "Usage: bough x post [--reply-to <URL|ID>] [--quote <URL|ID>] [--media <FILE>...] [--alt <TEXT>...] [--long-form] [<TEXT>]"
-                        .to_string(),
-                );
+                let synopsis =
+                    "[--reply-to <URL|ID>] [--quote <URL|ID>] [--media <FILE>...] [--alt <TEXT>...] [--long-form] [<TEXT>]";
+                return Err(match cli_prefix {
+                    Some(prefix) => format!("Usage: {prefix} post {synopsis}"),
+                    None => format!("Usage: scry x post {synopsis} (or: scry-x post {synopsis})"),
+                });
             }
             other if other.starts_with('-') => {
                 return Err(format!("Unknown flag for post: {other}"));
@@ -239,7 +269,8 @@ pub fn parse_post_cli_args(args: &[String]) -> Result<PostCliArgs, String> {
 }
 
 fn execute_post(ctx: &PluginContext, endpoints: &XEndpoints, args: &[String]) -> Result<(), i32> {
-    let parsed = match parse_post_cli_args(args) {
+    let cli_prefix = x_cli_invocation_prefix(ctx);
+    let parsed = match parse_post_cli_args_with_prefix(args, Some(&cli_prefix)) {
         Ok(p) => p,
         Err(msg) => {
             eprintln!("{msg}");
@@ -295,7 +326,7 @@ fn execute_post(ctx: &PluginContext, endpoints: &XEndpoints, args: &[String]) ->
         .set_default_user_agent(ctx.default_user_agent.clone());
     if !store.has_authenticated_session(false) {
         eprintln!(
-            "No active .x.com session cookies found in {}. Run `bough x import-cookies --from-browser` first.",
+            "No active .x.com session cookies found in {}. Run `{cli_prefix} import-cookies --from-browser` first.",
             cookie_path.display()
         );
         return Err(1);
@@ -344,12 +375,16 @@ fn execute_post(ctx: &PluginContext, endpoints: &XEndpoints, args: &[String]) ->
     }
 }
 
-fn parse_download_url_arg(endpoints: &XEndpoints, args: &[String]) -> Result<u64, String> {
+fn parse_download_url_arg(
+    cli_prefix: &str,
+    endpoints: &XEndpoints,
+    args: &[String],
+) -> Result<u64, String> {
     let mut url_arg: Option<&str> = None;
     for arg in args {
         match arg.as_str() {
             "-h" | "--help" => {
-                return Err("Usage: bough x download <URL>".to_string());
+                return Err(format!("Usage: {cli_prefix} download <URL>"));
             }
             other if other.starts_with('-') => {
                 return Err(format!("Unknown flag for download: {other}"));
@@ -362,7 +397,9 @@ fn parse_download_url_arg(endpoints: &XEndpoints, args: &[String]) -> Result<u64
         }
     }
     let Some(raw_url) = url_arg else {
-        return Err("Missing <URL> argument. Usage: bough x download <URL>".to_string());
+        return Err(format!(
+            "Missing <URL> argument. Usage: {cli_prefix} download <URL>"
+        ));
     };
     match XRoute::parse_claimed_url(raw_url) {
         Some(XRoute::ConversationThread { status_id, .. }) => Ok(status_id),
@@ -379,7 +416,8 @@ fn execute_download(
     endpoints: &XEndpoints,
     args: &[String],
 ) -> Result<(), i32> {
-    let status_id = match parse_download_url_arg(endpoints, args) {
+    let cli_prefix = x_cli_invocation_prefix(ctx);
+    let status_id = match parse_download_url_arg(&cli_prefix, endpoints, args) {
         Ok(id) => id,
         Err(msg) => {
             eprintln!("{msg}");
@@ -442,7 +480,8 @@ fn execute_download(
 }
 
 fn execute_import_cookies(ctx: &PluginContext, args: &[String]) -> Result<(), i32> {
-    let parsed = match parse_import_cookies_args(args) {
+    let cli_prefix = x_cli_invocation_prefix(ctx);
+    let parsed = match parse_import_cookies_args_with_prefix(args, Some(&cli_prefix)) {
         Ok(p) => p,
         Err(msg) => {
             eprintln!("{msg}");

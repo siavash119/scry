@@ -523,11 +523,12 @@ pub fn execute_trends_cli_command(
     fallback_default_woeid: u32,
     args: &[String],
 ) -> Result<String, String> {
+    let cli_prefix = crate::cli::x_cli_invocation_prefix(ctx);
     let mut query_parts = Vec::new();
     for arg in args {
         match arg.as_str() {
             "-h" | "--help" => {
-                return Err("Usage: bough x trends [<LOCATION_OR_WOEID>]".to_string());
+                return Err(format!("Usage: {cli_prefix} trends [<LOCATION_OR_WOEID>]"));
             }
             other if other.starts_with('-') => {
                 return Err(format!("Unknown flag for trends: {other}"));

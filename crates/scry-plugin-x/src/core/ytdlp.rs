@@ -19,7 +19,7 @@ struct TempStageDir {
 impl TempStageDir {
     fn create(base_dir: &Path) -> Result<Self, String> {
         let seq = YTDLP_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = base_dir.join(format!("bough_x_ytdlp_{}_{}", std::process::id(), seq));
+        let dir = base_dir.join(format!("scry_x_ytdlp_{}_{}", std::process::id(), seq));
         #[cfg(unix)]
         {
             use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
