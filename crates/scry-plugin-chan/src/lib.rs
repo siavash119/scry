@@ -442,6 +442,8 @@ mod architecture_tests {
             "\"crates/scry-plugin-notes\"",
             "\"crates/scry-plugin-chan\"",
             "\"crates/scry-plugin-x\"",
+            "\"crates/scry-chan\"",
+            "\"crates/scry-x\"",
         ] {
             assert!(
                 root_toml.contains(expected_member),
@@ -677,7 +679,7 @@ mod architecture_tests {
     fn test_zero_unwrap_or_expect_across_workspace_production_code() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let ws_root = workspace_root(&manifest_dir);
-        let mut crate_src_dirs = vec![
+        let crate_src_dirs = [
             "src",
             "crates/scry-core/src",
             "crates/scry-runtime/src",
@@ -686,13 +688,10 @@ mod architecture_tests {
             "crates/scry-plugin-notes/src",
             "crates/scry-plugin-chan/src",
             "crates/scry-plugin-x/src",
+            "crates/scry-chan/src",
+            "crates/scry-x/src",
         ];
-        for opt_dir in ["crates/scry-chan/src", "crates/scry-x/src"] {
-            if ws_root.join(opt_dir).is_dir() {
-                crate_src_dirs.push(opt_dir);
-            }
-        }
-        assert!(crate_src_dirs.len() >= 8);
+        assert_eq!(crate_src_dirs.len(), 10);
         let mut files = Vec::new();
         for rel in crate_src_dirs {
             let dir = ws_root.join(rel);

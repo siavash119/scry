@@ -8,7 +8,8 @@ members = [
     "crates/scry-plugin-notes",
     "crates/scry-plugin-chan",
     "crates/scry-plugin-x",
-    "crates/bough",
+    "crates/scry-chan",
+    "crates/scry-x",
 ]
 resolver = "2"
 
@@ -51,35 +52,76 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 x11rb = { version = "0.13", default-features = false }
 
 [package]
-name = "rschan"
+name = "scry"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Multi-window Tree Style Tab desktop browser and archiver"
 
 [features]
-default = ["iced"]
-iced = ["dep:scry-iced", "dep:iced", "scry-plugin-chan/iced"]
-egui = ["dep:scry-egui", "scry-egui/wgpu", "scry-plugin-chan/egui"]
-egui-glow = ["dep:scry-egui", "scry-egui/glow", "scry-plugin-chan/egui"]
+default = ["iced", "chan", "notes", "x"]
+iced = [
+    "dep:scry-iced",
+    "dep:iced",
+    "scry-plugin-chan?/iced",
+    "scry-plugin-notes?/iced",
+    "scry-plugin-x?/iced",
+]
+egui = [
+    "dep:scry-egui",
+    "dep:egui",
+    "scry-egui/wgpu",
+    "scry-plugin-chan?/egui",
+    "scry-plugin-notes?/egui",
+    "scry-plugin-x?/egui",
+]
+egui-glow = [
+    "dep:scry-egui",
+    "dep:egui",
+    "scry-egui/glow",
+    "scry-plugin-chan?/egui",
+    "scry-plugin-notes?/egui",
+    "scry-plugin-x?/egui",
+]
+chan = ["dep:scry-plugin-chan"]
+notes = ["dep:scry-plugin-notes"]
+x = ["dep:scry-plugin-x"]
 
 [dependencies]
 scry-core.workspace = true
 scry-runtime.workspace = true
 scry-iced = { workspace = true, optional = true }
 scry-egui = { workspace = true, optional = true, default-features = false }
-scry-plugin-chan.workspace = true
+scry-plugin-chan = { workspace = true, optional = true }
+scry-plugin-notes = { workspace = true, optional = true }
+scry-plugin-x = { workspace = true, optional = true }
 iced = { workspace = true, optional = true }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+egui = { workspace = true, optional = true }
 
 [dev-dependencies]
-scry-plugin-notes = { workspace = true, features = ["iced", "egui"] }
-egui.workspace = true
-httpdate = "1.0.3"
-image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg", "webp"] }
-reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "rustls"] }
+image.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+
+[[test]]
+name = "multi_plugin_shell"
+required-features = ["iced", "chan", "notes"]
+
+[[test]]
+name = "shared_keybinds_cross_plugin"
+required-features = ["chan", "notes", "x"]
+
+[[test]]
+name = "egui_settings_and_feed"
+required-features = ["egui", "chan", "notes"]
+
+[[test]]
+name = "egui_tracer_bullet"
+required-features = ["egui", "chan", "notes"]
+
+[[test]]
+name = "standalone_and_multi_plugin_profiles"
+required-features = ["chan", "x"]
 
 [profile.release]
 strip = true

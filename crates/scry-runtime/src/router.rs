@@ -1441,6 +1441,11 @@ impl RuntimeRouter {
         }
     }
 
+    /// Constructs a single-plugin [`RuntimeRouter`] hosting `plugin`.
+    pub fn standalone<P: PluginCore>(plugin: P) -> Self {
+        Self::new().with_plugin(plugin)
+    }
+
     /// Unified headless entry point for binaries compiled with `--no-default-features` (zero UI
     /// toolkit features enabled).
     pub fn run_headless(profile: ShellProfile, build_router: impl FnOnce() -> Self) {
@@ -1457,6 +1462,15 @@ impl RuntimeRouter {
                 std::process::exit(code);
             }
         }
+    }
+
+    /// Concise headless entry point for single-plugin standalone binaries (`scry-chan`, `scry-x`)
+    /// compiled with `--no-default-features`.
+    pub fn run_headless_standalone<P: PluginCore>(
+        profile: ShellProfile,
+        build_plugin: impl FnOnce() -> P,
+    ) {
+        Self::run_headless(profile, || Self::standalone(build_plugin()));
     }
 
     pub fn save_plugin_settings(

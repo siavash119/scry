@@ -1475,7 +1475,7 @@ async fn test_strict_panel_keybind_isolation_across_quick_reply_x_composer_and_q
 async fn test_legacy_shell_json_and_bundle_keybind_migration_with_gg_normalization_across_all_plugins()
  {
     let sandbox = scry_core::TestSandbox::new("legacy_plugin_keybind_migration_all");
-    let profile = scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
     std::fs::create_dir_all(&profile.config_dir).expect("create config_dir");
 
     // 1. Write legacy shell.json with pre-unification plugin_keybinds + legacy factory "g g" on stream_top

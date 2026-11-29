@@ -8,30 +8,30 @@ use iced::advanced::Widget as _;
 use iced::advanced::layout;
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::widget::tree::Tree;
-use rschan::scry_core::{
+use scry_core::{
     ContainerViewMode, DockablePanelPrefs, DomainKeyCode, DomainNamedKey, ExternalOpenRequest,
     KeyPressInput, ParsedShellCli, PluginThemeOverride, SettingsBundle, ShellCommand,
     ShellSettings, ShellTabKind, TabTree, ThemePreset, parse_shell_cli_args,
     sort_feed_items_chronologically,
 };
-use rschan::scry_iced::{
+use scry_iced::{
     BrowserShell, DARK_PALETTE, DOCKABLE_COLLAPSED_HEIGHT, DefaultViewMessage,
     DockablePanelAction, DockablePanelId, PendingSettingsReset, PluginCore, PluginRoute,
     ProfilePathKind, RouterHeaderAction, SETTINGS_DETAIL_PANE_ID, SETTINGS_STATUS_FOOTER_ID,
     SearchBarMessage, SettingsOutcome, ShellMessage, ShellProfile, SidebarMessage, ViewPlugin,
     ViewRouter, send_external_open_if_running,
 };
-use rschan::gui::app::QUICK_REPLY_PANEL_KEY;
-use rschan::model::settings::{SettingsMessage, SettingsNumericField};
-use rschan::model::api::{Post, Thread};
-use rschan::model::settings::TestSandbox;
-use rschan::model::tab::ChanRoute;
-use rschan::{
+use scry_plugin_chan::QUICK_REPLY_PANEL_KEY;
+use scry_plugin_chan::model::settings::{SettingsMessage, SettingsNumericField};
+use scry_plugin_chan::model::api::{Post, Thread};
+use scry_plugin_chan::model::settings::TestSandbox;
+use scry_plugin_chan::model::tab::ChanRoute;
+use scry_plugin_chan::{
     CHAN_CLI_SUBCOMMANDS, CHAN_PLUGIN_ID, ChanPlugin, execute_cli_with_context, execute_plugin_cli,
 };
 
 fn create_multi_plugin_shell(sandbox: &TestSandbox) -> BrowserShell {
-    let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     router.register_plugin(NotesPlugin::new());
@@ -40,7 +40,7 @@ fn create_multi_plugin_shell(sandbox: &TestSandbox) -> BrowserShell {
 }
 
 fn create_standalone_chan_shell(sandbox: &TestSandbox) -> BrowserShell {
-    let profile = ShellProfile::sandboxed("rschan", "rschan", true, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, sandbox.path());
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     let (shell, _) = BrowserShell::new(profile, router);
@@ -96,7 +96,7 @@ async fn assert_window_renders_headlessly(shell: &BrowserShell, window_id: iced:
 }
 
 #[tokio::test]
-async fn test_standalone_rschan_browser_shell_tabs_keybinds_stash_and_settings() {
+async fn test_standalone_scry_chan_browser_shell_tabs_keybinds_stash_and_settings() {
     let sandbox = TestSandbox::new("standalone_shell");
     let mut shell = create_standalone_chan_shell(&sandbox);
 
@@ -140,7 +140,7 @@ async fn test_standalone_rschan_browser_shell_tabs_keybinds_stash_and_settings()
                 time: 1_710_000_100,
                 now: Some("03/09/24(Sat)12:00:00".to_string()),
                 name: "Anonymous".to_string(),
-                sub: Some("Unified Bough Shell Thread".to_string()),
+                sub: Some("Unified Scry Shell Thread".to_string()),
                 com: Some("Testing ChanPlugin inside BrowserShell".to_string()),
                 ..Default::default()
             },
@@ -166,7 +166,7 @@ async fn test_standalone_rschan_browser_shell_tabs_keybinds_stash_and_settings()
         .clone();
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::prepared_thread(
+        scry_plugin_chan::Message::prepared_thread(
             &repo,
             false,
             thread_tab_id,
@@ -545,7 +545,7 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
 
     // Create a Container folder
     let container_id = shell
-        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddContainer {
+        .modify_focused_tab(scry_core::TabModifyOp::AddContainer {
             parent_id: None,
             title: "Research Folder".to_string(),
             select: false,
@@ -565,7 +565,7 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
         .expect("chan plugin")
         .route_meta(&chan_route_1);
     let t1_id = shell
-        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
+        .modify_focused_tab(scry_core::TabModifyOp::AddTab {
             parent_id: Some(container_id),
             title: "/g/ - Thread 1001".to_string(),
             kind: ShellTabKind::View(
@@ -589,7 +589,7 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
         .expect("chan plugin")
         .route_meta(&chan_route_2);
     let t2_id = shell
-        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
+        .modify_focused_tab(scry_core::TabModifyOp::AddTab {
             parent_id: Some(container_id),
             title: "/g/ - Thread 1002".to_string(),
             kind: ShellTabKind::View(
@@ -609,7 +609,7 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
         .clone();
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::prepared_thread(
+        scry_plugin_chan::Message::prepared_thread(
             &repo,
             false,
             t1_id,
@@ -633,7 +633,7 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
     );
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::prepared_thread(
+        scry_plugin_chan::Message::prepared_thread(
             &repo,
             false,
             t2_id,
@@ -679,9 +679,9 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
         .expect("notes plugin")
         .route_meta(&notes_route);
     let notes_child_id = shell
-        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
+        .modify_focused_tab(scry_core::TabModifyOp::AddTab {
             parent_id: Some(container_id),
-            title: "Welcome to Bough Notes".to_string(),
+            title: "Welcome to Scry Notes".to_string(),
             kind: ShellTabKind::View(
                 PluginRoute::from_typed(NOTES_PLUGIN_ID, notes_meta, &notes_route)
                     .expect("typed notes route"),
@@ -827,7 +827,7 @@ async fn test_single_instance_unix_ipc_window_privacy_targeting_and_unclaimed_lo
     );
 
     // Test real Unix domain socket roundtrip for `send_external_open_if_running`
-    let sock_path = sandbox.path().join("bough_test.sock");
+    let sock_path = sandbox.path().join("scry_test.sock");
     let listener =
         std::os::unix::net::UnixListener::bind(&sock_path).expect("bind test unix socket");
     let sock_clone = sock_path.clone();
@@ -908,7 +908,7 @@ async fn test_single_instance_unix_ipc_window_privacy_targeting_and_unclaimed_lo
 
 #[test]
 fn test_cli_subcommand_routing_standalone_vs_multi_plugin_and_isolated_rescan() {
-    // 1. Standalone `rschan` mounts plugin subcommands at top level (including leading flags)
+    // 1. Standalone `scry-chan` mounts plugin subcommands at top level (including leading flags)
     let standalone_dl = parse_shell_cli_args(
         ["download", "https://boards.4chan.org/g/thread/110203754"],
         Some((CHAN_PLUGIN_ID, CHAN_CLI_SUBCOMMANDS)),
@@ -939,13 +939,13 @@ fn test_cli_subcommand_routing_standalone_vs_multi_plugin_and_isolated_rescan() 
         }
     );
 
-    // 2. Multi-plugin `bough` mounts plugin subcommands under `<plugin_id>`
+    // 2. Multi-plugin `scry` mounts plugin subcommands under `<plugin_id>`
     let multi_shot = parse_shell_cli_args(
         ["chan", "screenshot", "/g/110203754", "--width", "960"],
         None,
         &[(CHAN_PLUGIN_ID, CHAN_CLI_SUBCOMMANDS)],
     )
-    .expect("parse bough chan screenshot");
+    .expect("parse scry chan screenshot");
     assert_eq!(
         multi_shot,
         ParsedShellCli::PluginSubcommand {
@@ -961,7 +961,7 @@ fn test_cli_subcommand_routing_standalone_vs_multi_plugin_and_isolated_rescan() 
 
     // 3. End-to-end `execute_plugin_cli` rescan writes archive.db inside `<profile.data_dir>/plugins/chan/storage/`
     let sandbox = TestSandbox::new("plugin_cli_rescan");
-    let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
     let expected_storage = profile
         .plugin_context(CHAN_PLUGIN_ID)
         .plugin_data_dir
@@ -1011,7 +1011,7 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
         shell.focused_tree().expect("tree").active_tab_id,
         Some(notes_tab_id)
     );
-    assert_eq!(shell.window_title(settings_wid), "Bough — Settings");
+    assert_eq!(shell.window_title(settings_wid), "Scry — Settings");
     assert_settings_window_renders_headlessly(&shell).await;
 
     // 3. Global Shell Theme isolation on SettingsWindow even when active plugin has PluginThemeOverride
@@ -1185,7 +1185,7 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
     );
     let _ = shell.apply_settings(|ctrl, _| {
         ctrl.step_ui_scale(0.4);
-        rschan::scry_iced::SettingsOutcome::none()
+        scry_iced::SettingsOutcome::none()
     });
     if let Some(chan) = shell.plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID) {
         chan.settings.auto_update_interval_secs = 120;
@@ -1213,7 +1213,7 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
     assert!(parsed_bundle.plugins.contains_key(NOTES_PLUGIN_ID));
     assert!(parsed_bundle.plugins.contains_key(CHAN_PLUGIN_ID));
 
-    // Cross-build import: import multi-plugin `bough` bundle into standalone `rschan` (only `chan` registered)
+    // Cross-build import: import multi-plugin `scry` bundle into standalone `scry-chan` (only `chan` registered)
     let standalone_sandbox = TestSandbox::new("standalone_cross_import");
     let mut standalone_shell = create_standalone_chan_shell(&standalone_sandbox);
     let _ = standalone_shell.import_all_settings_from_path(&backup_file);
@@ -1338,12 +1338,12 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
     let sandbox = TestSandbox::new("code_review_regressions");
 
     // 1. `<runtime_dir>/<profile>/<app>-<toolkit>.sock` path & `--profile-dir` override & no-arg IPC forwarding
-    let os_prof = ShellProfile::multi_plugin("bough", "Bough").with_toolkit_id("iced");
+    let os_prof = ShellProfile::multi_plugin("scry", "Scry").with_toolkit_id("iced");
     assert!(
         os_prof
             .runtime_socket_path
-            .ends_with("bough/bough-iced.sock"),
-        "Single-instance socket must live at <runtime_dir>/<profile>/bough-iced.sock, got {:?}",
+            .ends_with("scry/scry-iced.sock"),
+        "Single-instance socket must live at <runtime_dir>/<profile>/scry-iced.sock, got {:?}",
         os_prof.runtime_socket_path
     );
     let custom_dir = sandbox.path().join("custom_profile");
@@ -1352,7 +1352,7 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
     assert_eq!(custom_prof.data_dir, custom_dir.join("data"));
     assert_eq!(
         custom_prof.runtime_socket_path,
-        custom_dir.join("run").join("bough").join("bough-iced.sock")
+        custom_dir.join("run").join("scry").join("scry-iced.sock")
     );
 
     std::fs::create_dir_all(custom_prof.runtime_socket_path.parent().expect("sock parent"))
@@ -1492,7 +1492,7 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
 
     // 6. Non-blocking ChanPlugin::feed_items + Container Auto button + FeedItem thumbnail preview
     // Write a thread on disk WITHOUT loading it into `PluginTabStore`: `feed_items` must NOT do disk I/O!
-    let store = rschan::model::archive_store::ArchiveStore::new(&gui_storage_dir);
+    let store = scry_plugin_chan::model::archive_store::ArchiveStore::new(&gui_storage_dir);
     let mock_op = Post {
         no: 99001,
         resto: 0,
@@ -1520,11 +1520,11 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
     let thumb_path = store
         .thread_thumbnails_dir("g", mock_op.time, 99001)
         .join("1710000999001s.png");
-    rschan::model::archive_store::ArchiveStore::write_atomic(&thumb_path, png_1x1)
+    scry_plugin_chan::model::archive_store::ArchiveStore::write_atomic(&thumb_path, png_1x1)
         .expect("write 1x1 png");
 
     let folder_id = shell
-        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddContainer {
+        .modify_focused_tab(scry_core::TabModifyOp::AddContainer {
             parent_id: None,
             title: "Mixed Research".to_string(),
             select: false,
@@ -1544,7 +1544,7 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
     let chan_route =
         PluginRoute::from_typed(CHAN_PLUGIN_ID, chan_meta, &chan_typed_route).expect("chan route");
     let chan_tid = shell
-        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
+        .modify_focused_tab(scry_core::TabModifyOp::AddTab {
             parent_id: Some(folder_id),
             title: "/g/ #99001".to_string(),
             kind: ShellTabKind::View(chan_route),
@@ -1563,7 +1563,7 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
     let note_route = PluginRoute::from_typed(NOTES_PLUGIN_ID, notes_meta, &notes_typed_route)
         .expect("note route");
     let _note_tid = shell
-        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
+        .modify_focused_tab(scry_core::TabModifyOp::AddTab {
             parent_id: Some(folder_id),
             title: "Welcome".to_string(),
             kind: ShellTabKind::View(note_route),
@@ -1595,7 +1595,7 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
         .clone();
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::prepared_thread(&repo, false, chan_tid, "g", 99001, false, Ok(mock_thread)),
+        scry_plugin_chan::Message::prepared_thread(&repo, false, chan_tid, "g", 99001, false, Ok(mock_thread)),
     );
     let (items_after, _) = shell.router().collect_feed_items(
         shell.workspace(),
@@ -1656,7 +1656,7 @@ async fn test_settings_window_5_chan_sections_scrollable_responsive_top_bar_and_
     let summaries = shell
         .router()
         .settings_summaries(shell.shell_settings(), shell.profile().is_standalone);
-    let ordered = rschan::scry_iced::ordered_settings_sections(
+    let ordered = scry_iced::ordered_settings_sections(
         shell.profile().is_standalone,
         &summaries,
     );
@@ -1681,7 +1681,7 @@ async fn test_settings_window_5_chan_sections_scrollable_responsive_top_bar_and_
     // 2. Plugin settings status notifications route cleanly into unified SettingsController footer
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(SettingsMessage::SaveScreenshotsDirectory),
+        scry_plugin_chan::Message::Settings(SettingsMessage::SaveScreenshotsDirectory),
     );
     assert!(
         shell.settings_status().is_some_and(|s| {
@@ -1692,7 +1692,7 @@ async fn test_settings_window_5_chan_sections_scrollable_responsive_top_bar_and_
 
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(SettingsMessage::ResetStorageDirectoryToDefault),
+        scry_plugin_chan::Message::Settings(SettingsMessage::ResetStorageDirectoryToDefault),
     );
     assert!(
         shell.settings_status().is_some_and(|s| {
@@ -1813,7 +1813,7 @@ async fn test_custom_theme_seeding_load_preset_per_plugin_custom_and_hex_draft_v
     );
     assert_eq!(
         shell.global_palette().accent,
-        rschan::scry_iced::hex_to_color("#abcdef").expect("hex color")
+        scry_iced::hex_to_color("#abcdef").expect("hex color")
     );
 
     // 4. Per-plugin Custom theme override: Tomorrow -> Custom seeds Tomorrow, LoadPresetIntoPluginCustom,
@@ -1845,7 +1845,7 @@ async fn test_custom_theme_seeding_load_preset_per_plugin_custom_and_hex_draft_v
         .bg_base;
     assert_eq!(
         notes_bg,
-        rschan::scry_iced::hex_to_color("#112233").expect("hex color")
+        scry_iced::hex_to_color("#112233").expect("hex color")
     );
     assert_ne!(
         notes_bg, global_bg,
@@ -2242,7 +2242,7 @@ async fn test_settings_zero_collisions_shell_close_overlay_editable_profile_path
     let sandbox = TestSandbox::new("settings_zero_collisions_paths_footer");
     let mut shell = create_multi_plugin_shell(&sandbox);
 
-    // 1. Out-of-the-box: zero keybind collisions in both multi-plugin Bough and standalone rschan,
+    // 1. Out-of-the-box: zero keybind collisions in both multi-plugin Scry and standalone scry-chan,
     //    and ChanPlugin no longer exposes a duplicate `close_overlay` plugin keybind.
     let initial_collisions = shell.router().keybind_collisions(
         shell.compiled_keybinds(),
@@ -2275,7 +2275,7 @@ async fn test_settings_zero_collisions_shell_close_overlay_editable_profile_path
                 standalone_shell.profile().is_standalone,
             )
             .is_empty(),
-        "Standalone rschan factory defaults must have 0 keybind collisions"
+        "Standalone scry-chan factory defaults must have 0 keybind collisions"
     );
 
     // Introduce an intentional collision, then verify Reset All Keybindings restores 0 collisions!
@@ -2486,7 +2486,7 @@ async fn test_settings_zero_collisions_shell_close_overlay_editable_profile_path
 
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(SettingsMessage::SaveStorageDirectory),
+        scry_plugin_chan::Message::Settings(SettingsMessage::SaveStorageDirectory),
     );
     assert!(
         shell
@@ -2635,7 +2635,7 @@ async fn test_plugin_tab_store_route_replacement_undo_restore_and_private_purge_
         .clone();
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::prepared_thread(
+        scry_plugin_chan::Message::prepared_thread(
             &repo,
             false,
             chan_tab_id,
@@ -2738,7 +2738,7 @@ async fn test_plugin_tab_store_route_replacement_undo_restore_and_private_purge_
         .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
         .expect("chan")
         .route_meta(&new_chan_route);
-    let _ = shell.modify_focused_tab(rschan::scry_core::TabModifyOp::UpdateRouteInPlace {
+    let _ = shell.modify_focused_tab(scry_core::TabModifyOp::UpdateRouteInPlace {
         tab_id: chan_tab_id,
         title: Some("/g/ - #9999".to_string()),
         kind: ShellTabKind::View(
@@ -3103,30 +3103,30 @@ async fn test_dockable_panels_pin_collapse_escape_detach_and_prefs_persistence()
 fn test_dynamic_cli_help_and_effective_theme_screenshot_rendering() {
     let sandbox = TestSandbox::new("dynamic_help_and_theme_screenshot");
 
-    // 1. Dynamic `--help`: standalone `rschan` mounts subcommands at top level vs multi-plugin `bough <plugin_id> <subcommand>`
+    // 1. Dynamic `--help`: standalone `scry-chan` mounts subcommands at top level vs multi-plugin `scry <plugin_id> <subcommand>`
     let standalone_shell = create_standalone_chan_shell(&sandbox);
     let standalone_help = standalone_shell
         .router()
         .format_help(standalone_shell.profile());
-    assert!(standalone_help.contains("rschan [OPTIONS] [URL...]"));
-    assert!(standalone_help.contains("rschan <SUBCOMMAND> [ARGS...]"));
+    assert!(standalone_help.contains("scry-chan [OPTIONS] [URL...]"));
+    assert!(standalone_help.contains("scry-chan <SUBCOMMAND> [ARGS...]"));
     assert!(standalone_help.contains("\nSUBCOMMANDS:\n"));
     assert!(!standalone_help.contains("PLUGIN SUBCOMMANDS:"));
-    assert!(standalone_help.contains("rschan download "));
-    assert!(standalone_help.contains("rschan screenshot "));
-    assert!(standalone_help.contains("rschan rescan"));
-    assert!(standalone_help.contains("rschan rebuild-db"));
+    assert!(standalone_help.contains("scry-chan download "));
+    assert!(standalone_help.contains("scry-chan screenshot "));
+    assert!(standalone_help.contains("scry-chan rescan"));
+    assert!(standalone_help.contains("scry-chan rebuild-db"));
 
     let multi_sandbox = TestSandbox::new("multi_dynamic_help");
     let multi_shell = create_multi_plugin_shell(&multi_sandbox);
     let multi_help = multi_shell.router().format_help(multi_shell.profile());
-    assert!(multi_help.contains("bough [OPTIONS] [URL...]"));
-    assert!(multi_help.contains("bough <PLUGIN_ID> <SUBCOMMAND> [ARGS...]"));
+    assert!(multi_help.contains("scry [OPTIONS] [URL...]"));
+    assert!(multi_help.contains("scry <PLUGIN_ID> <SUBCOMMAND> [ARGS...]"));
     assert!(multi_help.contains("\nPLUGIN SUBCOMMANDS:\n"));
-    assert!(multi_help.contains("bough chan download "));
-    assert!(multi_help.contains("bough chan screenshot "));
-    assert!(multi_help.contains("bough chan rescan"));
-    assert!(multi_help.contains("bough chan rebuild-db"));
+    assert!(multi_help.contains("scry chan download "));
+    assert!(multi_help.contains("scry chan screenshot "));
+    assert!(multi_help.contains("scry chan rescan"));
+    assert!(multi_help.contains("scry chan rebuild-db"));
 
     // 2. Theme-aware `PluginContext::effective_theme` CLI `screenshot` rendering (Dark vs Light pixel comparison)
     let profile = multi_shell.profile().clone();
@@ -3135,7 +3135,7 @@ fn test_dynamic_cli_help_and_effective_theme_screenshot_rendering() {
         .default_data_subdir("storage");
     std::fs::create_dir_all(&storage_dir).expect("create storage dir");
 
-    let store = rschan::model::archive_store::ArchiveStore::new(&storage_dir);
+    let store = scry_plugin_chan::model::archive_store::ArchiveStore::new(&storage_dir);
     let seeded_thread = Thread {
         posts: vec![
             Post {
@@ -3328,7 +3328,7 @@ async fn test_universal_settings_path_row_text_inputs_picked_paths_and_headless_
     // 3. Editable text_input drafts + picked-path updates for ChanPlugin Storage & Screenshots directories
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(SettingsMessage::StorageInputChanged(
+        scry_plugin_chan::Message::Settings(SettingsMessage::StorageInputChanged(
             "/tmp/draft_chan_storage".to_string(),
         )),
     );
@@ -3344,7 +3344,7 @@ async fn test_universal_settings_path_row_text_inputs_picked_paths_and_headless_
     let picked_chan_storage = sandbox.path().join("picked_chan_storage");
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(SettingsMessage::StorageDirectoryPicked(Some(
+        scry_plugin_chan::Message::Settings(SettingsMessage::StorageDirectoryPicked(Some(
             picked_chan_storage.clone(),
         ))),
     );
@@ -3364,7 +3364,7 @@ async fn test_universal_settings_path_row_text_inputs_picked_paths_and_headless_
 
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(SettingsMessage::ScreenshotsInputChanged(
+        scry_plugin_chan::Message::Settings(SettingsMessage::ScreenshotsInputChanged(
             "/tmp/draft_chan_shots".to_string(),
         )),
     );
@@ -3380,7 +3380,7 @@ async fn test_universal_settings_path_row_text_inputs_picked_paths_and_headless_
     let picked_chan_shots = sandbox.path().join("picked_chan_shots");
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(SettingsMessage::ScreenshotsDirectoryPicked(Some(
+        scry_plugin_chan::Message::Settings(SettingsMessage::ScreenshotsDirectoryPicked(Some(
             picked_chan_shots.clone(),
         ))),
     );
@@ -3437,7 +3437,7 @@ async fn test_settings_detail_pane_single_subtraction_and_inherit_global_label()
     let mut shell = create_multi_plugin_shell(&sandbox);
 
     // 1. At 900x660, settings_detail_pane_size subtracts 210px ONCE (690px >= 520px 2-column threshold, NOT 480px)
-    let pane_size = rschan::scry_iced::settings_detail_pane_size(Size::new(900.0, 660.0));
+    let pane_size = scry_iced::settings_detail_pane_size(Size::new(900.0, 660.0));
     assert_eq!(pane_size.width, 690.0);
     assert!(
         pane_size.width >= 520.0,
@@ -3661,7 +3661,7 @@ fn test_portable_chan_json_and_cli_gui_directory_parity() {
     // 1. Trigger a ChanPlugin settings save with default (uncustomized) paths
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(SettingsMessage::StepNumeric {
+        scry_plugin_chan::Message::Settings(SettingsMessage::StepNumeric {
             field: SettingsNumericField::AutoUpdateIntervalSecs,
             steps: 1,
         }),
@@ -3687,7 +3687,7 @@ fn test_portable_chan_json_and_cli_gui_directory_parity() {
         .clone();
     assert_eq!(gui_storage_dir, ctx.default_data_subdir("storage"));
 
-    let store = rschan::model::archive_store::ArchiveStore::new(&gui_storage_dir);
+    let store = scry_plugin_chan::model::archive_store::ArchiveStore::new(&gui_storage_dir);
     let thread = Thread {
         posts: vec![Post {
             no: 77777,
@@ -3909,8 +3909,8 @@ fn test_browser_shell_keybind_override_conflict_stripping_and_multi_chord_sequen
 #[test]
 fn test_panel_visibility_escape_skips_view_panel_and_targeted_raw_keypress_dispatch() {
     use iced::Widget as _;
-    use rschan::scry_core::{NavAction, TabId};
-    use rschan::scry_iced::{
+    use scry_core::{NavAction, TabId};
+    use scry_iced::{
         AppPalette, CorePluginOutcome, CorePluginSnapshot, CorePluginStateRef, CoreUpdateContext,
         DockablePanelContent, PluginHeaderAction, PluginHeaderContext, PluginInputEvent,
         PluginPanelAction, PluginRouteMeta, PluginSnapshot, PluginTask, PluginView,
@@ -4066,7 +4066,7 @@ fn test_panel_visibility_escape_skips_view_panel_and_targeted_raw_keypress_dispa
     let view_panel_calls = Arc::new(AtomicUsize::new(0));
     let raw_keypress_calls = Arc::new(AtomicUsize::new(0));
 
-    let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     router.register_plugin(NotesPlugin::new());
@@ -4193,7 +4193,7 @@ async fn test_focus_keyboard_capturer_alt_chords_let_through_when_input_focused(
     use iced::keyboard::key::Named;
     use iced::keyboard::{self, Key, Location, Modifiers};
     use iced::{Event, Length, Point, Rectangle};
-    use rschan::scry_iced::capture_focused_keyboard;
+    use scry_iced::capture_focused_keyboard;
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
@@ -4448,7 +4448,7 @@ fn test_workspace_multi_window_dedup_blank_hierarchy_and_private_window_isolatio
         .profile()
         .plugin_context(CHAN_PLUGIN_ID)
         .default_data_subdir("storage");
-    let store = rschan::model::archive_store::ArchiveStore::new(&storage_dir);
+    let store = scry_plugin_chan::model::archive_store::ArchiveStore::new(&storage_dir);
     assert!(
         store.load_thread("g", 999888777).is_none(),
         "PrivateWindow thread navigation must never persist thread data into ArchiveStore"
@@ -4465,8 +4465,8 @@ fn test_workspace_multi_window_dedup_blank_hierarchy_and_private_window_isolatio
 #[tokio::test]
 async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_purge_and_cli_context()
 {
-    let tmp = TestSandbox::new("bough-review-regressions");
-    let profile = ShellProfile::sandboxed("bough", "Bough", false, tmp.path());
+    let tmp = TestSandbox::new("scry-review-regressions");
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, tmp.path());
     let mut shell = create_multi_plugin_shell(&tmp);
     let main_wid = shell.focused_window_id().expect("main window");
 
@@ -4562,7 +4562,7 @@ async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_
         .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
         .expect("chan")
         .route_meta(&chan_board);
-    let _ = shell.modify_focused_tab(rschan::scry_core::TabModifyOp::UpdateRouteInPlace {
+    let _ = shell.modify_focused_tab(scry_core::TabModifyOp::UpdateRouteInPlace {
         tab_id: shared_tab,
         title: Some("/g/ - Board".to_string()),
         kind: ShellTabKind::View(
@@ -4586,7 +4586,7 @@ async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_
         .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
         .expect("notes")
         .route_meta(&notes_welcome);
-    let _ = shell.modify_focused_tab(rschan::scry_core::TabModifyOp::UpdateRouteInPlace {
+    let _ = shell.modify_focused_tab(scry_core::TabModifyOp::UpdateRouteInPlace {
         tab_id: shared_tab,
         title: Some("Welcome".to_string()),
         kind: ShellTabKind::View(
@@ -4650,7 +4650,7 @@ async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_
     );
 
     // 4. `ShellProfile::load_resolved_plugin_context` resolves `shell.json` theme/overrides,
-    //    and `cli::format_help_for` dynamically formats `bough chan` vs `rschan`.
+    //    and `cli::format_help_for` dynamically formats `scry chan` vs `scry-chan`.
     let _ = shell.apply_settings(|ctrl, _| ctrl.set_global_theme("photon"));
     let resolved_ctx = profile.load_resolved_plugin_context(CHAN_PLUGIN_ID);
     assert_eq!(
@@ -4659,21 +4659,21 @@ async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_
         "load_resolved_plugin_context must resolve shell.json ThemePreset for headless CLI"
     );
 
-    let multi_help = rschan::cli::format_help_for("bough chan", false);
-    assert!(multi_help.contains("bough chan download <TARGET> [OPTIONS]"));
-    assert!(multi_help.contains("bough chan screenshot <TARGET> [OPTIONS]"));
-    assert!(!multi_help.contains("rschan download"));
+    let multi_help = scry_plugin_chan::cli::format_help_for("scry chan", false);
+    assert!(multi_help.contains("scry chan download <TARGET> [OPTIONS]"));
+    assert!(multi_help.contains("scry chan screenshot <TARGET> [OPTIONS]"));
+    assert!(!multi_help.contains("scry-chan download"));
 
-    let standalone_help = rschan::cli::format_help_for("rschan", true);
-    assert!(standalone_help.contains("rschan download <TARGET> [OPTIONS]"));
+    let standalone_help = scry_plugin_chan::cli::format_help_for("scry-chan", true);
+    assert!(standalone_help.contains("scry-chan download <TARGET> [OPTIONS]"));
     assert!(standalone_help.contains("--profile-dir <DIR>"));
 }
 
 #[tokio::test]
 async fn test_per_tab_quick_reply_concurrent_detached_cascade_tab_close_stash_and_route_reset() {
-    use rschan::scry_core::TabModifyOp;
-    use rschan::Message as ChanMsg;
-    use rschan::core::QuickReplyMessage;
+    use scry_core::TabModifyOp;
+    use scry_plugin_chan::Message as ChanMsg;
+    use scry_plugin_chan::core::QuickReplyMessage;
 
     let tmp = TestSandbox::new("per_tab_qr_concurrent_cascade");
     let mut shell = create_multi_plugin_shell(&tmp);
@@ -4900,7 +4900,7 @@ async fn test_per_tab_quick_reply_concurrent_detached_cascade_tab_close_stash_an
 
 #[tokio::test]
 async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and_isolates_windows() {
-    use rschan::scry_iced::{
+    use scry_iced::{
         FocusSelectAllRecorder, bottom_search_input_id, filter_posts_input_id,
         focus_and_select_all_operation, sidebar_url_input_id, tab_rename_input_id,
     };
@@ -4931,7 +4931,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
         .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
         .expect("chan")
         .route_meta(&board_route);
-    let _ = shell.modify_focused_tab(rschan::scry_core::TabModifyOp::UpdateRouteInPlace {
+    let _ = shell.modify_focused_tab(scry_core::TabModifyOp::UpdateRouteInPlace {
         tab_id: chan_tab_id,
         title: Some("/g/ - Technology".to_string()),
         kind: ShellTabKind::View(
@@ -5077,7 +5077,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
     //    targets `filter_posts_input_id(Some(chan_tab_id))` and selects all existing filter text.
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Board(rschan::core::BoardMessage::FilterChanged(
+        scry_plugin_chan::Message::Board(scry_plugin_chan::core::BoardMessage::FilterChanged(
             "thinkpad".to_string(),
         )),
     );
@@ -5117,7 +5117,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
     // Plain `f` while unfocused also selects all filter text across Thread/Catalog/Archive/Board:
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Board(rschan::core::BoardMessage::FilterChanged(
+        scry_plugin_chan::Message::Board(scry_plugin_chan::core::BoardMessage::FilterChanged(
             "gentoo".to_string(),
         )),
     );
@@ -5153,7 +5153,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
                 board_code: "g".to_string(),
                 site: "4chan".to_string(),
             },
-            rschan::Message::Catalog(rschan::core::CatalogMessage::FilterChanged(
+            scry_plugin_chan::Message::Catalog(scry_plugin_chan::core::CatalogMessage::FilterChanged(
                 "openbsd".to_string(),
             )),
         ),
@@ -5165,7 +5165,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
                 title: String::new(),
                 site: "4chan".to_string(),
             },
-            rschan::Message::PostStream(rschan::core::PostStreamMessage::FilterChanged(
+            scry_plugin_chan::Message::PostStream(scry_plugin_chan::core::PostStreamMessage::FilterChanged(
                 "plan9".to_string(),
             )),
         ),
@@ -5175,7 +5175,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
                 board_code: Some("g".to_string()),
                 site: None,
             },
-            rschan::Message::Archive(rschan::core::ArchiveMessage::FilterChanged(
+            scry_plugin_chan::Message::Archive(scry_plugin_chan::core::ArchiveMessage::FilterChanged(
                 "unix".to_string(),
             )),
         ),
@@ -5184,7 +5184,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
             .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
             .expect("chan")
             .route_meta(&route);
-        let _ = shell.modify_focused_tab(rschan::scry_core::TabModifyOp::UpdateRouteInPlace {
+        let _ = shell.modify_focused_tab(scry_core::TabModifyOp::UpdateRouteInPlace {
             tab_id: chan_tab_id,
             title: Some(title.to_string()),
             kind: ShellTabKind::View(
@@ -5372,7 +5372,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
     );
 
     // `SidebarMessage::StartRename` also selects all text on `tab_rename_input_id(Some(win1_id))`:
-    let _ = shell.modify_focused_tab(rschan::scry_core::TabModifyOp::Rename {
+    let _ = shell.modify_focused_tab(scry_core::TabModifyOp::Rename {
         tab_id: container_id,
         title: "WorkThreads".to_string(),
     });
@@ -5412,7 +5412,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
         .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
         .expect("chan")
         .route_meta(&child_thread_route);
-    let _ = shell.modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
+    let _ = shell.modify_focused_tab(scry_core::TabModifyOp::AddTab {
         parent_id: Some(container_id),
         title: "/g/ - No.200".to_string(),
         kind: ShellTabKind::View(
@@ -5424,7 +5424,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
     });
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::PostStream(rschan::core::PostStreamMessage::FilterChanged(
+        scry_plugin_chan::Message::PostStream(scry_plugin_chan::core::PostStreamMessage::FilterChanged(
             "freebsd".to_string(),
         )),
     );
@@ -5631,7 +5631,7 @@ fn test_all_plugin_default_keybinds_and_open_settings_ctrl_comma_validate_cleanl
         for spec in specs {
             let csv = spec.default_sequences.join(", ");
             assert_eq!(
-                rschan::scry_core::parse_keybind_sequence_csv(&csv),
+                scry_core::parse_keybind_sequence_csv(&csv),
                 Ok(spec.default_sequences.clone()),
                 "Plugin '{pid}' action '{}' default CSV '{csv}' must validate cleanly",
                 spec.action_id
@@ -5665,8 +5665,8 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Shell};
     use iced::{Element, Point, Rectangle, Widget};
-    use rschan::scry_core::{FeedItem, MediaKey, NavAction, TabId};
-    use rschan::scry_iced::{
+    use scry_core::{FeedItem, MediaKey, NavAction, TabId};
+    use scry_iced::{
         CorePluginOutcome, CorePluginSnapshot, CorePluginStateRef, CoreUpdateContext,
         PluginRouteMeta, PluginSnapshot, PluginTask, PluginView, PluginViewContext, ViewEvent,
         WidgetPlacement, find_bounds, unified_feed_card_id, unified_feed_open_btn_id,
@@ -5756,7 +5756,7 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
     }
 
     let sandbox = TestSandbox::new("unified_feed_320_tracer");
-    let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
     let mut router = ViewRouter::new();
     router.register_plugin(ViewPlugin::new(TestTimelinePlugin, TestTimelineView));
     router.register_plugin(NotesPlugin::new());
@@ -5764,7 +5764,7 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
 
     // Create a Container folder with a Timeline child tab + a Notes child tab -> resolves to UnifiedFeed
     let container_id = shell
-        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddContainer {
+        .modify_focused_tab(scry_core::TabModifyOp::AddContainer {
             parent_id: None,
             title: "Cross-Plugin Feed".to_string(),
             select: true,
@@ -5778,7 +5778,7 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
         .expect("timeline plugin")
         .route_meta(&tl_route);
     let tl_tab_id = shell
-        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
+        .modify_focused_tab(scry_core::TabModifyOp::AddTab {
             parent_id: Some(container_id),
             title: "Main Stream".to_string(),
             kind: ShellTabKind::View(
@@ -5798,7 +5798,7 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
         .expect("notes plugin")
         .route_meta(&notes_route);
     let _notes_tab_id = shell
-        .modify_focused_tab(rschan::scry_core::TabModifyOp::AddTab {
+        .modify_focused_tab(scry_core::TabModifyOp::AddTab {
             parent_id: Some(container_id),
             title: "Welcome Note".to_string(),
             kind: ShellTabKind::View(
@@ -5944,7 +5944,7 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
         let _ = shell.update(ShellMessage::DefaultView(
             DefaultViewMessage::UnifiedFeedStream {
                 container_id,
-                message: rschan::scry_iced::VirtualStreamMessage::FocusItem {
+                message: scry_iced::VirtualStreamMessage::FocusItem {
                     index: step_idx,
                     sub_key: None,
                 },
@@ -6112,8 +6112,8 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
 
 #[test]
 fn test_unified_feed_history_eviction_and_private_tab_and_window_immediate_purge() {
-    use rschan::scry_core::{MAX_CLOSED_TABS, TabModifyOp};
-    use rschan::scry_iced::VirtualStreamMessage;
+    use scry_core::{MAX_CLOSED_TABS, TabModifyOp};
+    use scry_iced::VirtualStreamMessage;
 
     let sandbox = TestSandbox::new("unified_feed_privacy_and_eviction");
     let mut shell = create_multi_plugin_shell(&sandbox);
@@ -6339,10 +6339,10 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
     use iced::advanced::widget::{Operation, Tree};
     use iced::advanced::{Shell, widget};
     use iced::{Element, Rectangle, Size, Widget};
-    use rschan::scry_core::{
+    use scry_core::{
         DomainKeyCode, DomainNamedKey, FeedItem, KeyPressInput, NavAction, TabId, TabModifyOp,
     };
-    use rschan::scry_iced::{
+    use scry_iced::{
         CorePluginOutcome, CorePluginSnapshot, CorePluginStateRef, CoreUpdateContext,
         PluginRouteMeta, PluginSnapshot, PluginTask, PluginView, PluginViewContext,
         ScrollAlignmentMode, ViewEvent, ViewPlugin, VirtualStreamMessage, WidgetPlacement,
@@ -6432,7 +6432,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
     }
 
     let sandbox = TestSandbox::new("unified_feed_scoped_keybinds");
-    let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
     let mut router = ViewRouter::new();
     router.register_plugin(ViewPlugin::new(ScopedTimelinePlugin, ScopedTimelineView));
     router.register_plugin(NotesPlugin::new());
@@ -6512,7 +6512,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
         .insert(tl_tab_id, items, false);
 
     // Also add a standalone ChanPlugin Thread tab + a homogeneous ChanPlugin Container tab
-    let chan_route = rschan::model::tab::ChanRoute::Thread {
+    let chan_route = scry_plugin_chan::model::tab::ChanRoute::Thread {
         board_code: "g".to_string(),
         thread_no: 500100,
         title: "Rust Thread".to_string(),
@@ -6572,7 +6572,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
         .clone();
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::prepared_thread(
+        scry_plugin_chan::Message::prepared_thread(
             &repo,
             false,
             chan_tab_id,
@@ -6606,7 +6606,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
         .expect("hom_child_id");
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::prepared_thread(
+        scry_plugin_chan::Message::prepared_thread(
             &repo,
             false,
             hom_child_id,
@@ -7112,10 +7112,10 @@ async fn test_unified_feed_search_bar_match_counts_badges_and_offscreen_jump() {
     use iced::advanced::widget::{Operation, Tree};
     use iced::advanced::{Shell, widget};
     use iced::{Element, Rectangle, Size, Widget};
-    use rschan::scry_core::{
+    use scry_core::{
         DomainKeyCode, FeedItem, KeyPressInput, NavAction, TabId, TabModifyOp,
     };
-    use rschan::scry_iced::{
+    use scry_iced::{
         CorePluginOutcome, CorePluginSnapshot, CorePluginStateRef, CoreUpdateContext,
         FocusSelectAllRecorder, PluginRouteMeta, PluginSnapshot, PluginTask, PluginView,
         PluginViewContext, ScrollAlignmentMode, SearchStatus, ViewEvent, ViewPlugin,
@@ -7206,7 +7206,7 @@ async fn test_unified_feed_search_bar_match_counts_badges_and_offscreen_jump() {
     }
 
     let sandbox = TestSandbox::new("unified_feed_search_bar");
-    let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
     let mut router = ViewRouter::new();
     router.register_plugin(ViewPlugin::new(SearchTimelinePlugin, SearchTimelineView));
     router.register_plugin(NotesPlugin::new());

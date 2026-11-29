@@ -6,8 +6,8 @@ use scry_egui::{
 };
 use scry_plugin_notes::{NOTES_PLUGIN_ID, NotesPlugin};
 use scry_runtime::{SettingsEvent, ShellSettingsMessage};
-use rschan::model::api::{Post, Thread};
-use rschan::{CHAN_PLUGIN_ID, ChanPlugin};
+use scry_plugin_chan::model::api::{Post, Thread};
+use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanPlugin};
 
 fn png_1x1_bytes(rgba: [u8; 4]) -> Vec<u8> {
     let img = image::RgbaImage::from_pixel(1, 1, image::Rgba(rgba));
@@ -21,7 +21,7 @@ fn png_1x1_bytes(rgba: [u8; 4]) -> Vec<u8> {
 fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plugin_unified_feed() {
     let sandbox = TestSandbox::new("egui_chan_settings_and_unified_feed");
     let profile =
-        ShellProfile::sandboxed("bough", "Bough", false, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry", "Scry", false, &sandbox).with_toolkit_id("egui");
 
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
@@ -33,21 +33,21 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
     let mut shell = BrowserShell::new_with_tree(profile, router, init_tree);
     // Point ChanSite to offline loopback port 9 so zero external network calls ever occur
     for msg in [
-        rschan::model::settings::SettingsMessage::SiteApiBaseChanged(
+        scry_plugin_chan::model::settings::SettingsMessage::SiteApiBaseChanged(
             "http://127.0.0.1:9".to_string(),
         ),
-        rschan::model::settings::SettingsMessage::SiteImageBaseChanged(
+        scry_plugin_chan::model::settings::SettingsMessage::SiteImageBaseChanged(
             "http://127.0.0.1:9".to_string(),
         ),
-        rschan::model::settings::SettingsMessage::SiteStaticBaseChanged(
+        scry_plugin_chan::model::settings::SettingsMessage::SiteStaticBaseChanged(
             "http://127.0.0.1:9".to_string(),
         ),
-        rschan::model::settings::SettingsMessage::SiteSysBaseChanged(
+        scry_plugin_chan::model::settings::SettingsMessage::SiteSysBaseChanged(
             "http://127.0.0.1:9".to_string(),
         ),
-        rschan::model::settings::SettingsMessage::SaveSiteConfig,
+        scry_plugin_chan::model::settings::SettingsMessage::SaveSiteConfig,
     ] {
-        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, rschan::Message::Settings(msg));
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, scry_plugin_chan::Message::Settings(msg));
     }
     let ctx = egui::Context::default();
     let wide_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 860.0));
@@ -112,37 +112,37 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
     ));
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(rschan::model::settings::SettingsMessage::StepNumeric {
-            field: rschan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
+        scry_plugin_chan::Message::Settings(scry_plugin_chan::model::settings::SettingsMessage::StepNumeric {
+            field: scry_plugin_chan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
             steps: 1,
         }),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(
-            rschan::model::settings::SettingsMessage::ScreenshotStorageModeSelected(
-                rschan::model::settings::ScreenshotStorageMode::RelativeToData,
+        scry_plugin_chan::Message::Settings(
+            scry_plugin_chan::model::settings::SettingsMessage::ScreenshotStorageModeSelected(
+                scry_plugin_chan::model::settings::ScreenshotStorageMode::RelativeToData,
             ),
         ),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(
-            rschan::model::settings::SettingsMessage::FilterCategorySelected(
+        scry_plugin_chan::Message::Settings(
+            scry_plugin_chan::model::settings::SettingsMessage::FilterCategorySelected(
                 "subject".to_string(),
             ),
         ),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(rschan::model::settings::SettingsMessage::UpdatePostFilter {
+        scry_plugin_chan::Message::Settings(scry_plugin_chan::model::settings::SettingsMessage::UpdatePostFilter {
             category: "subject".to_string(),
             filter_text: "/spam-thread/i\n/promo/i".to_string(),
         }),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(rschan::model::settings::SettingsMessage::SavePostFilters),
+        scry_plugin_chan::Message::Settings(scry_plugin_chan::model::settings::SettingsMessage::SavePostFilters),
     );
 
     for section_id in ["appearance", "chan:general", "chan:screenshots", "chan:filters"] {
@@ -221,7 +221,7 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
                 time: 1_710_000_000 + i,
                 now: Some(format!("03/09/24(Sat)12:00:{:02}", i % 60)),
                 name: "Anonymous".to_string(),
-                sub: (i == 0).then(|| "Bough Egui Virtualized Feed".to_string()),
+                sub: (i == 0).then(|| "Scry Egui Virtualized Feed".to_string()),
                 com: Some(format!("Post body #{i}{needle} inside /g/ thread.")),
                 ..Default::default()
             }
@@ -234,7 +234,7 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
         .clone();
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::prepared_thread(
+        scry_plugin_chan::Message::prepared_thread(
             &repo,
             false,
             chan_tab_id,
@@ -443,7 +443,7 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
 
     let sandbox = TestSandbox::new("egui_ui_scale_no_ppp_warning_or_corruption");
     let profile =
-        ShellProfile::sandboxed("bough-egui-scale", "bough", false, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-egui-scale", "Scry", false, &sandbox).with_toolkit_id("egui");
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     router.register_plugin(NotesPlugin::new());
@@ -453,13 +453,13 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
     let mut shell = BrowserShell::new_with_tree(profile, router, tree);
 
     for msg in [
-        rschan::model::settings::SettingsMessage::SiteApiBaseChanged("http://127.0.0.1:9".to_string()),
-        rschan::model::settings::SettingsMessage::SiteImageBaseChanged("http://127.0.0.1:9".to_string()),
-        rschan::model::settings::SettingsMessage::SiteStaticBaseChanged("http://127.0.0.1:9".to_string()),
-        rschan::model::settings::SettingsMessage::SiteSysBaseChanged("http://127.0.0.1:9".to_string()),
-        rschan::model::settings::SettingsMessage::SaveSiteConfig,
+        scry_plugin_chan::model::settings::SettingsMessage::SiteApiBaseChanged("http://127.0.0.1:9".to_string()),
+        scry_plugin_chan::model::settings::SettingsMessage::SiteImageBaseChanged("http://127.0.0.1:9".to_string()),
+        scry_plugin_chan::model::settings::SettingsMessage::SiteStaticBaseChanged("http://127.0.0.1:9".to_string()),
+        scry_plugin_chan::model::settings::SettingsMessage::SiteSysBaseChanged("http://127.0.0.1:9".to_string()),
+        scry_plugin_chan::model::settings::SettingsMessage::SaveSiteConfig,
     ] {
-        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, rschan::Message::Settings(msg));
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, scry_plugin_chan::Message::Settings(msg));
     }
 
     let ctx = egui::Context::default();
@@ -488,7 +488,7 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
         .clone();
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::prepared_thread(
+        scry_plugin_chan::Message::prepared_thread(
             &repo,
             false,
             thread_tid,
@@ -578,8 +578,8 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(rschan::model::settings::SettingsMessage::NumericInputChanged {
-            field: rschan::model::settings::SettingsNumericField::PostFontSizePt,
+        scry_plugin_chan::Message::Settings(scry_plugin_chan::model::settings::SettingsMessage::NumericInputChanged {
+            field: scry_plugin_chan::model::settings::SettingsNumericField::PostFontSizePt,
             value: "16".to_string(),
         }),
     );
@@ -659,7 +659,7 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
 fn test_egui_external_archives_and_network_settings_section_mutates_rate_limiter_live() {
     let sandbox = TestSandbox::new("egui_external_archives_network_settings");
     let profile =
-        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
     let router = ViewRouter::new().with_plugin(ChanPlugin::new_plugin());
     let mut shell = BrowserShell::new(profile, router);
     let ctx = egui::Context::default();
@@ -708,25 +708,25 @@ fn test_egui_external_archives_and_network_settings_section_mutates_rate_limiter
     }
 
     for msg in [
-        rschan::model::settings::SettingsMessage::ToggleEnforceRateLimits,
-        rschan::model::settings::SettingsMessage::StepNumeric {
-            field: rschan::model::settings::SettingsNumericField::ChanApiMinIntervalMs,
+        scry_plugin_chan::model::settings::SettingsMessage::ToggleEnforceRateLimits,
+        scry_plugin_chan::model::settings::SettingsMessage::StepNumeric {
+            field: scry_plugin_chan::model::settings::SettingsNumericField::ChanApiMinIntervalMs,
             steps: 1,
         },
-        rschan::model::settings::SettingsMessage::StepNumeric {
-            field: rschan::model::settings::SettingsNumericField::ChanMediaMaxConcurrent,
+        scry_plugin_chan::model::settings::SettingsMessage::StepNumeric {
+            field: scry_plugin_chan::model::settings::SettingsNumericField::ChanMediaMaxConcurrent,
             steps: 1,
         },
-        rschan::model::settings::SettingsMessage::StepNumeric {
-            field: rschan::model::settings::SettingsNumericField::ArchiveApiMinIntervalMs,
+        scry_plugin_chan::model::settings::SettingsMessage::StepNumeric {
+            field: scry_plugin_chan::model::settings::SettingsNumericField::ArchiveApiMinIntervalMs,
             steps: -1,
         },
-        rschan::model::settings::SettingsMessage::StepNumeric {
-            field: rschan::model::settings::SettingsNumericField::ArchiveMediaMaxConcurrent,
+        scry_plugin_chan::model::settings::SettingsMessage::StepNumeric {
+            field: scry_plugin_chan::model::settings::SettingsNumericField::ArchiveMediaMaxConcurrent,
             steps: 1,
         },
     ] {
-        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, rschan::Message::Settings(msg));
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, scry_plugin_chan::Message::Settings(msg));
     }
     shell.run_headless_frame(&ctx, raw());
 
@@ -747,7 +747,7 @@ fn test_egui_external_archives_and_network_settings_section_mutates_rate_limiter
     // Reset back to defaults
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(rschan::model::settings::SettingsMessage::ResetRateLimits),
+        scry_plugin_chan::Message::Settings(scry_plugin_chan::model::settings::SettingsMessage::ResetRateLimits),
     );
     let chan = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan");
     assert!(chan.settings.enforce_rate_limits);
@@ -767,7 +767,7 @@ fn test_egui_all_5_declarative_global_shell_sections_color_hex_row_and_keybind_c
 
     let sandbox = TestSandbox::new("egui_declarative_global_sections_all_5");
     let profile =
-        ShellProfile::sandboxed("bough", "Bough", false, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry", "Scry", false, &sandbox).with_toolkit_id("egui");
 
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
@@ -958,7 +958,7 @@ fn test_egui_unified_shell_core_settings_status_settings_tab_route_history_and_c
 
     let sandbox = TestSandbox::new("egui_unified_shell_core_behaviors");
     let profile =
-        ShellProfile::sandboxed("bough", "Bough", false, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry", "Scry", false, &sandbox).with_toolkit_id("egui");
     let mut router = ViewRouter::new();
     router.register_core_only(BannerTestCore);
     router.register_plugin(NotesPlugin::new());
@@ -972,7 +972,7 @@ fn test_egui_unified_shell_core_settings_status_settings_tab_route_history_and_c
         ..Default::default()
     };
 
-    // 1. `PluginOutcome::settings_status` updates `SettingsController` status banner in `bough-egui`!
+    // 1. `PluginOutcome::settings_status` updates `SettingsController` status banner in `scry-egui`!
     shell.send_plugin_message::<BannerTestCore>(
         "banner_test",
         "Plugin banner surfaced in egui!".to_string(),
@@ -1034,12 +1034,12 @@ fn test_egui_unified_shell_core_settings_status_settings_tab_route_history_and_c
 
 #[test]
 fn test_egui_multi_site_registry_inspection_default_site_edit_reset_and_custom_site_crud() {
-    use rschan::model::api::{ChanDialect, SiteId};
-    use rschan::model::settings::SettingsMessage;
+    use scry_plugin_chan::model::api::{ChanDialect, SiteId};
+    use scry_plugin_chan::model::settings::SettingsMessage;
 
     let sandbox = TestSandbox::new("egui_multi_site_registry_crud");
     let profile =
-        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
     let router = ViewRouter::new().with_plugin(ChanPlugin::new_plugin());
     let mut shell = BrowserShell::new(profile, router);
     let ctx = egui::Context::default();
@@ -1073,7 +1073,7 @@ fn test_egui_multi_site_registry_inspection_default_site_edit_reset_and_custom_s
         SettingsMessage::AddCustomSite,
         SettingsMessage::SetDefaultSite(SiteId::parse("egui-lynx").unwrap()),
     ] {
-        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, rschan::Message::Settings(msg));
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, scry_plugin_chan::Message::Settings(msg));
     }
 
     assert!(!frame(&mut shell, wide).shapes.is_empty());
@@ -1087,7 +1087,7 @@ fn test_egui_multi_site_registry_inspection_default_site_edit_reset_and_custom_s
 
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(SettingsMessage::DeleteSelectedCustomSite),
+        scry_plugin_chan::Message::Settings(SettingsMessage::DeleteSelectedCustomSite),
     );
     assert!(!frame(&mut shell, wide).shapes.is_empty());
 
@@ -1100,7 +1100,7 @@ fn test_egui_multi_site_registry_inspection_default_site_edit_reset_and_custom_s
 fn test_egui_keybindings_single_reset_banner_standalone_shared_scope_and_search_headers() {
     let sandbox = TestSandbox::new("egui_keybindings_single_reset_and_scopes");
     let standalone_profile =
-        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
     let router = ViewRouter::new().with_plugin(ChanPlugin::new_plugin());
     let mut shell = BrowserShell::new(standalone_profile, router);
     let ctx = egui::Context::default();
@@ -1137,10 +1137,10 @@ fn test_egui_keybindings_single_reset_banner_standalone_shared_scope_and_search_
     let out = shell.run_headless_frame(&ctx, raw());
     let texts = collect_texts(&out.shapes);
 
-    // 1. Standalone `rschan` MUST render "Shared Stream & Composer" and Title-Case SectionHeaders!
+    // 1. Standalone `scry-chan` MUST render "Shared Stream & Composer" and Title-Case SectionHeaders!
     assert!(
         texts.iter().any(|t| t == "Shared Stream & Composer"),
-        "Standalone rschan must render 'Shared Stream & Composer' scope; got: {texts:?}"
+        "Standalone scry-chan must render 'Shared Stream & Composer' scope; got: {texts:?}"
     );
     for cat in [
         "Navigation & History",

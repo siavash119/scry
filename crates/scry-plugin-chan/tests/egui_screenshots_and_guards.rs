@@ -1336,7 +1336,7 @@ fn test_all_scry_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwr
     let ws_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 
     // 1. All Scry workspace crate `src` directories exist, are non-empty, and have zero production `.unwrap(` / `.expect(`
-    let mut crate_src_dirs = vec![
+    let crate_src_dirs = [
         "src",
         "crates/scry-core/src",
         "crates/scry-runtime/src",
@@ -1345,13 +1345,10 @@ fn test_all_scry_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwr
         "crates/scry-plugin-notes/src",
         "crates/scry-plugin-chan/src",
         "crates/scry-plugin-x/src",
+        "crates/scry-chan/src",
+        "crates/scry-x/src",
     ];
-    for opt_dir in ["crates/scry-chan/src", "crates/scry-x/src"] {
-        if ws_root.join(opt_dir).is_dir() {
-            crate_src_dirs.push(opt_dir);
-        }
-    }
-    assert!(crate_src_dirs.len() >= 8);
+    assert_eq!(crate_src_dirs.len(), 10);
     let mut all_prod_rs = Vec::new();
     for rel in crate_src_dirs {
         let dir = ws_root.join(rel);

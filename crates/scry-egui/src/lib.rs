@@ -5816,4 +5816,40 @@ mod tests {
         shell.submit_url("scry://settings/privacy");
         assert_eq!(shell.active_url_input(), "scry://settings/privacy");
     }
+
+    #[test]
+    fn test_standalone_launcher_egui_shell_profile_and_single_plugin_chrome() {
+        let sandbox = scry_core::TestSandbox::new("scry_egui_standalone_launcher");
+        let profile = ShellProfile::standalone("scry-demo", "Scry Demo")
+            .with_url_placeholder("Open demo://slug...")
+            .with_profile_dir(sandbox.path())
+            .with_ipc_enabled(false);
+        let shell = BrowserShell::new_standalone(
+            profile,
+            ViewPlugin::new(DemoCore::default(), PlaceholderPluginView::<DemoCore>::new()),
+        );
+
+        assert!(shell.profile().is_standalone);
+        assert_eq!(shell.profile().toolkit_id, "egui");
+        assert_eq!(shell.profile().url_placeholder, "Open demo://slug...");
+        assert!(
+            shell
+                .profile()
+                .runtime_socket_path
+                .ends_with("scry-demo-egui.sock")
+        );
+        assert_eq!(shell.active_url_input(), "demo://home");
+
+        let summaries = shell
+            .shell_core()
+            .router()
+            .settings_summaries(shell.settings(), true);
+        let sections = scry_runtime::ordered_settings_sections(true, &summaries);
+        assert!(!sections.iter().any(|id| id == "plugins"));
+
+        type DemoBuilder = fn() -> ViewPlugin<DemoCore, PlaceholderPluginView<DemoCore>>;
+        let run_ptr: fn(ShellProfile, DemoBuilder) -> eframe::Result =
+            BrowserShell::run_standalone;
+        let _ = run_ptr;
+    }
 }
