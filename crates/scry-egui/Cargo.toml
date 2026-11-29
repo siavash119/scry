@@ -3,7 +3,7 @@ name = "scry-egui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Idiomatic egui/eframe BrowserShell and ViewRouter frontend for Scry"
+description = "Idiomatic egui/eframe BrowserShell and ViewRouter frontend for scry"
 
 [features]
 default = ["wgpu"]

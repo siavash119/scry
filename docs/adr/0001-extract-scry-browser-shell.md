@@ -1,4 +1,4 @@
-# Extract Scry Browser Shell into Cargo Workspace Crates (`scry-core` and `scry-iced`)
+# Extract scry Browser Shell into Cargo Workspace Crates (`scry-core` and `scry-iced`)
 
 We are extracting `scry-chan`'s Tree Style Tab browser UI — multi-window `TabTree` management, cross-window drag-and-drop and tear-off, `Container` folders, `PrivateTab` and `PrivateWindow` history isolation, per-tab `RouteHistory` (`◀`/`▶`), sidebar address bar, and bottom `SearchBar` — into two domain-agnostic workspace crates under `crates/`: `scry-core` (zero-GUI model, session serialization, and keybinding engine) and `scry-iced` (`iced` multi-window `BrowserShell<H>`, `BrowserHost` trait, composable `ViewRouter` / `ViewPlugin` adapter, and `AppPalette` / `Toolbar` / `PageLayout` primitives).
 

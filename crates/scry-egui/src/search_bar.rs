@@ -188,6 +188,9 @@ fn compute_window_search_status(
             shell.core.settings(),
             shell.core.settings().profile().is_standalone,
         );
+        if shell.core.settings().unified_feed_media_only {
+            items.retain(scry_core::FeedItem::has_media);
+        }
         sort_feed_items_chronologically(
             &mut items,
             shell.core.settings().unified_feed_newest_first,

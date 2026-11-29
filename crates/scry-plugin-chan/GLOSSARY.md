@@ -1,6 +1,6 @@
 # ChanPlugin & scry-chan
 
-Offline-first desktop imageboard `ViewPlugin` (`ChanPlugin`) and local media archiver built on the Scry browser shell, packaged either inside the multi-plugin `scry` browser or as the standalone `scry-chan` application (`ShellProfile`), featuring recursive inline reply nesting, offscreen post screenshots, and Vim keyboard navigation.
+Offline-first desktop imageboard `ViewPlugin` (`ChanPlugin`) and local media archiver built on the scry browser shell, packaged either inside the multi-plugin `scry` browser or as the standalone `scry-chan` application (`ShellProfile`), featuring recursive inline reply nesting, offscreen post screenshots, and Vim keyboard navigation.
 
 ## Language
 
@@ -19,11 +19,11 @@ The per-tab imageboard browsing state holding loaded board, thread, catalog, or 
 _Avoid_: TabViewState, TabContext, ViewModel
 
 **PostStream**:
-An imageboard specialization of Scry's `VirtualStream` over `PostCard`s (Thread, Merged Container, Board Index preview, or Archive Explorer) sharing `PostFocus` navigation, selectable comments, inline quote nesting, and media expansion.
+An imageboard specialization of scry's `VirtualStream` over `PostCard`s (Thread, Merged Container, Board Index preview, or Archive Explorer) sharing `PostFocus` navigation, selectable comments, inline quote nesting, and media expansion.
 _Avoid_: PostList, FeedView
 
 **PostCard**:
-An imageboard specialization of Scry's `UniversalCard` presenting post numbers, `(You)` and reply-to-`(You)` indicators, thread status badges, country flags, `>>quote` backlinks, inline nested replies, and highlighted comments.
+An imageboard specialization of scry's `UniversalCard` presenting post numbers, `(You)` and reply-to-`(You)` indicators, thread status badges, country flags, `>>quote` backlinks, inline nested replies, and highlighted comments.
 _Avoid_: ChanCard, PostBox
 
 **MergedPostItem**:
@@ -43,7 +43,7 @@ An ordered chain of post references starting at a root or OP post and ending at 
 _Avoid_: QuoteChain, ReplyTreeKey
 
 **JumpList**:
-A per-tab bounded stack of prior `PostFocus` positions within a thread stream recorded before quote-jump navigation (`Ctrl+o` / `Ctrl+i`), distinct from Scry's route-level `RouteHistory`.
+A per-tab bounded stack of prior `PostFocus` positions within a thread stream recorded before quote-jump navigation (`Ctrl+o` / `Ctrl+i`), distinct from scry's route-level `RouteHistory`.
 _Avoid_: ScrollHistory, BackStack
 
 ### Composition, Screenshots & Settings
@@ -65,7 +65,7 @@ The user-configurable set of filename templates for `PostScreenshot` files acros
 _Avoid_: ScreenshotNamingRule, ImageFilenamePattern
 
 **ChanSettingsSection**:
-The imageboard configuration sections contributed by `ChanPlugin` into Scry's unified Settings view, covering reading and thread-update preferences, posting defaults and authentication, local archive storage, external archives and network rate limits, screenshot routing and filename templates, and content filters.
+The imageboard configuration sections contributed by `ChanPlugin` into scry's unified Settings view, covering reading and thread-update preferences, posting defaults and authentication, local archive storage, external archives and network rate limits, screenshot routing and filename templates, and content filters.
 _Avoid_: PreferencesDialog, OptionsPopup
 
 ### Archiving, Persistence & Auth

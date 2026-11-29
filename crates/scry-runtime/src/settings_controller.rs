@@ -291,6 +291,10 @@ pub enum ShellSettingsMessage {
     ToggleKeepSidebarGlobal(bool),
     SetSidebarTabStyle(SidebarTabStyle),
     SetImageScalingMode(ImageScalingMode),
+    SetUnifiedFeedCardWidthMode(Option<scry_core::CardWidthMode>),
+    StepUnifiedFeedMaxCardWidth(i32),
+    ResetUnifiedFeedCardWidth,
+    ToggleUnifiedFeedMediaOnly,
     ToggleSmoothWheelScrolling(bool),
     ToggleSmoothKeyboardScrolling(bool),
     ResetSmoothScrolling,
@@ -1106,13 +1110,13 @@ impl SettingsController {
 
     /// Creates an isolated filesystem-backed [`SettingsController`] rooted inside `root`.
     pub fn sandboxed(root: impl AsRef<Path>) -> Self {
-        Self::load(ShellProfile::sandboxed("scry", "Scry", false, root))
+        Self::load(ShellProfile::sandboxed("scry", "scry", false, root))
     }
 
     /// Creates a fast, zero-disk-I/O [`SettingsController`] backed by a virtual in-memory filesystem.
     pub fn in_memory() -> Self {
         let profile =
-            ShellProfile::sandboxed("scry-mem", "Scry Memory", false, "/scry-in-memory");
+            ShellProfile::sandboxed("scry-mem", "scry Memory", false, "/scry-in-memory");
         Self::load_with_io(profile, Box::new(InMemorySettingsIo::default()))
     }
 
@@ -1775,6 +1779,31 @@ impl SettingsController {
         self.settings.unified_feed_newest_first = !self.settings.unified_feed_newest_first;
         self.persist_shell_settings();
         self.settings.unified_feed_newest_first
+    }
+
+    pub fn toggle_feed_media_only(&mut self) -> bool {
+        self.settings.unified_feed_media_only = !self.settings.unified_feed_media_only;
+        self.persist_shell_settings();
+        self.settings.unified_feed_media_only
+    }
+
+    pub fn set_unified_feed_card_width_mode(&mut self, mode: Option<scry_core::CardWidthMode>) {
+        self.settings.unified_feed_card_width_mode = mode;
+        self.persist_shell_settings();
+    }
+
+    pub fn step_unified_feed_max_card_width(&mut self, delta: i32) -> u32 {
+        let cur = self.settings.unified_feed_max_card_width.clamp(320, 2400) as i32;
+        let next = (cur + delta).clamp(320, 2400) as u32;
+        self.settings.unified_feed_max_card_width = next;
+        self.persist_shell_settings();
+        next
+    }
+
+    pub fn reset_unified_feed_card_width(&mut self) {
+        self.settings.unified_feed_card_width_mode = None;
+        self.settings.unified_feed_max_card_width = 860;
+        self.persist_shell_settings();
     }
 
     pub fn set_plugin_enabled(&mut self, plugin_id: &str, enabled: bool) -> SettingsOutcome {
@@ -2947,6 +2976,22 @@ impl SettingsController {
             }
             ShellSettingsMessage::SetImageScalingMode(mode) => {
                 self.set_image_scaling_mode(mode);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetUnifiedFeedCardWidthMode(mode) => {
+                self.set_unified_feed_card_width_mode(mode);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::StepUnifiedFeedMaxCardWidth(delta) => {
+                self.step_unified_feed_max_card_width(delta);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetUnifiedFeedCardWidth => {
+                self.reset_unified_feed_card_width();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ToggleUnifiedFeedMediaOnly => {
+                self.toggle_feed_media_only();
                 SettingsOutcome::none()
             }
             ShellSettingsMessage::ToggleSmoothWheelScrolling(enabled) => {
@@ -4366,6 +4411,87 @@ impl SettingsController {
         }
         cards.push(scaling_card);
 
+        // 5. Unified Feed Cards
+        let uf_mode = self.settings.unified_feed_card_width_mode;
+        let uf_max_w = self.settings.unified_feed_max_card_width.clamp(320, 2400);
+        let uf_opts = vec![
+            SettingsChoiceOption::new(
+                "scry_settings_uf_width_auto",
+                "Auto (Match Plugins)",
+                uf_mode.is_none(),
+                ShellSettingsMessage::SetUnifiedFeedCardWidthMode(None),
+            ),
+            SettingsChoiceOption::new(
+                "scry_settings_uf_width_tight",
+                "Tight",
+                uf_mode == Some(scry_core::CardWidthMode::Tight),
+                ShellSettingsMessage::SetUnifiedFeedCardWidthMode(Some(
+                    scry_core::CardWidthMode::Tight,
+                )),
+            ),
+            SettingsChoiceOption::new(
+                "scry_settings_uf_width_fixed",
+                "Fixed",
+                uf_mode == Some(scry_core::CardWidthMode::Fixed),
+                ShellSettingsMessage::SetUnifiedFeedCardWidthMode(Some(
+                    scry_core::CardWidthMode::Fixed,
+                )),
+            ),
+            SettingsChoiceOption::new(
+                "scry_settings_uf_width_expand",
+                "Expand",
+                uf_mode == Some(scry_core::CardWidthMode::Expand),
+                ShellSettingsMessage::SetUnifiedFeedCardWidthMode(Some(
+                    scry_core::CardWidthMode::Expand,
+                )),
+            ),
+        ];
+        let mut uf_controls = vec![SettingsControlSpec::SegmentedChoices {
+            label: Some("Card Width Mode".to_string()),
+            description: Some(
+                "Auto inherits participating plugins' Tight/Fixed/Expand preference; or override explicitly."
+                    .to_string(),
+            ),
+            options: uf_opts,
+            trailing_badges: Vec::new(),
+            reset: None,
+        }];
+        if matches!(
+            uf_mode,
+            Some(scry_core::CardWidthMode::Tight | scry_core::CardWidthMode::Fixed)
+        ) {
+            uf_controls.push(SettingsControlSpec::Stepper {
+                label: "Max Card Width".to_string(),
+                description: Some(
+                    "Maximum width cap in logical pixels (320px – 2400px, default 860px)."
+                        .to_string(),
+                ),
+                value_display: format!("{uf_max_w}px"),
+                inline_input: None,
+                decrement_label: "−40px".to_string(),
+                on_decrement: (uf_max_w > 320)
+                    .then_some(ShellSettingsMessage::StepUnifiedFeedMaxCardWidth(-40)),
+                increment_label: "+40px".to_string(),
+                on_increment: (uf_max_w < 2400)
+                    .then_some(ShellSettingsMessage::StepUnifiedFeedMaxCardWidth(40)),
+                extra_chips: Vec::new(),
+                reset: (uf_max_w != 860).then(|| {
+                    SettingsButtonSpec::chip(
+                        "Reset",
+                        ShellSettingsMessage::StepUnifiedFeedMaxCardWidth(860 - uf_max_w as i32),
+                    )
+                }),
+            });
+        }
+        let mut uf_card = SettingsCardSpec::new("Unified Feed Cards", uf_controls).with_subtitle(
+            "Controls card width behavior across cross-plugin Container Unified Feeds.",
+        );
+        if uf_mode.is_some() || uf_max_w != 860 {
+            uf_card =
+                uf_card.with_reset("Reset", ShellSettingsMessage::ResetUnifiedFeedCardWidth);
+        }
+        cards.push(uf_card);
+
         // 4. Smooth Scrolling
         let mut smooth_card = SettingsCardSpec::new(
             "Smooth Scrolling",
@@ -5672,7 +5798,7 @@ impl SettingsController {
                 }],
             )
             .with_subtitle(
-                "Used when opening unclaimed links and prevents recursive OS default-browser loops when Scry handles HTTP links.",
+                "Used when opening unclaimed links and prevents recursive OS default-browser loops when scry handles HTTP links.",
             ),
         );
 

@@ -244,7 +244,7 @@ fn x_cookie_store_enforces_allowlist_subdomain_sharing_ct0_rotation_private_with
     // 1. Run `scry x import-cookies --from-browser <ff_root>` through RuntimeRouter CLI seam
     let mut router = RuntimeRouter::new();
     router.register_plugin(XPlugin::new());
-    let profile = ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
 
     let args = vec![
         "x".to_string(),
@@ -369,9 +369,9 @@ fn x_cli_help_and_subcommand_usage_use_scry_and_scry_x_naming() {
     use scry_runtime::{RuntimeCliOutcome, RuntimeRouter, ShellProfile, resolve_and_dispatch_cli};
 
     let sandbox = TestSandbox::new("x_cli_scry_usage_naming");
-    let multi_profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.join("multi"));
+    let multi_profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.join("multi"));
     let standalone_profile =
-        ShellProfile::sandboxed("scry-x", "Scry X", true, sandbox.join("standalone"));
+        ShellProfile::sandboxed("scry-x", "scry-x", true, sandbox.join("standalone"));
 
     let mut router = RuntimeRouter::new();
     router.register_plugin(XPlugin::new());

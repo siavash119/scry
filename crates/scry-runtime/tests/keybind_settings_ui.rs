@@ -114,7 +114,7 @@ fn build_test_router() -> RuntimeRouter {
 #[test]
 fn test_shared_stream_and_composer_card_always_shown_including_standalone_scry_chan() {
     let sandbox = TestSandbox::new("kb_standalone_shared_visible");
-    let standalone_profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, sandbox.path());
+    let standalone_profile = ShellProfile::sandboxed("scry-chan", "scry-chan", true, sandbox.path());
     let ctrl = SettingsController::load(standalone_profile);
     let router = RuntimeRouter::new().with_plugin(MockPlugin {
         id: "chan",

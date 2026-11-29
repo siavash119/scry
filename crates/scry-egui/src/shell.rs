@@ -195,10 +195,13 @@ pub struct BrowserShell {
     pub(crate) core: ShellCore,
     pub(crate) views: EguiViewTable,
     pub(crate) context_menus: HashMap<RuntimeWindowId, (TabId, Option<egui::Pos2>)>,
-    pub(crate) feed_ui: PluginTabStore<EguiVirtualStreamState<()>>,
+    pub(crate) feed_ui: PluginTabStore<EguiVirtualStreamState<u8>>,
     pub(crate) folder_ui: PluginTabStore<FolderOverviewState>,
     pub(crate) last_content_sizes: HashMap<RuntimeWindowId, (f32, f32)>,
     pub(crate) last_window_titles: HashMap<RuntimeWindowId, String>,
+    pub(crate) last_scrolled_sidebar_tabs: HashMap<RuntimeWindowId, TabId>,
+    pub(crate) last_sidebar_scroll_y: HashMap<RuntimeWindowId, f32>,
+    pub(crate) pending_reveal_sidebar_tabs: HashMap<RuntimeWindowId, TabId>,
     pub(crate) initialized_viewports: HashSet<egui::ViewportId>,
     pub(crate) deferred_self: Option<std::sync::Weak<Mutex<BrowserShell>>>,
     pub(crate) pending_x11_wm_snapshots: HashMap<egui::ViewportId, (HashSet<u32>, String, String)>,
@@ -458,6 +461,9 @@ impl BrowserShell {
             folder_ui: PluginTabStore::new(),
             last_content_sizes: HashMap::new(),
             last_window_titles: HashMap::new(),
+            last_scrolled_sidebar_tabs: HashMap::new(),
+            last_sidebar_scroll_y: HashMap::new(),
+            pending_reveal_sidebar_tabs: HashMap::new(),
             initialized_viewports: HashSet::new(),
             deferred_self: None,
             pending_x11_wm_snapshots: HashMap::new(),
@@ -1088,6 +1094,16 @@ impl BrowserShell {
             self.context_menus.remove(wid);
             self.last_content_sizes.remove(wid);
             self.last_window_titles.remove(wid);
+            self.last_scrolled_sidebar_tabs.remove(wid);
+            self.last_sidebar_scroll_y.remove(wid);
+            self.pending_reveal_sidebar_tabs.remove(wid);
+        }
+
+        if let Some(matched_tid) = fx.matched_existing_tab
+            && let Some(owner_wid) = self.core.workspace().window_containing_tab(matched_tid)
+        {
+            self.pending_reveal_sidebar_tabs
+                .insert(owner_wid, matched_tid);
         }
 
         let live_private_tabs = self.core.workspace().all_private_live_tab_ids();

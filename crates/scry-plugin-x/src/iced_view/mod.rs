@@ -21,9 +21,8 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Padding, Task, Widget};
 
 use crate::core::card_spec::{
-    build_stream_item_card_spec, build_stream_item_card_spec_with_index, card_padding_for_depth,
-    format_compact_count, format_poll_option_line, to_core_tile_kind,
-    unloaded_reply_count_for_post,
+    build_stream_item_card_spec_with_index, card_padding_for_depth, format_compact_count,
+    format_poll_option_line, to_core_tile_kind, unloaded_reply_count_for_post,
 };
 use crate::core::nested_replies::{
     ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index_filtered, project_x_nested_replies,
@@ -92,10 +91,19 @@ fn x_nested_body_id(tab_id: TabId, path_slice: &[u64]) -> Id {
     Id::from(s)
 }
 
+#[derive(Debug, Clone)]
+struct CachedIcedProjection {
+    key: u64,
+    items: std::sync::Arc<[XStreamItem]>,
+    by_id: std::sync::Arc<HashMap<u64, XPost>>,
+    backlinks: std::sync::Arc<HashMap<u64, Vec<XReplyBacklink>>>,
+}
+
 #[derive(Debug, Default)]
 pub struct XIcedView {
     controllers: HashMap<TabId, VirtualStreamController<XSubKey>>,
     stashed_controllers: HashMap<TabId, (VirtualStreamController<XSubKey>, bool)>,
+    projections: std::sync::Mutex<HashMap<TabId, CachedIcedProjection>>,
     composer_buffers: XIcedComposerBuffers,
     smooth_wheel_scrolling: bool,
     smooth_keyboard_scrolling: bool,
@@ -123,6 +131,108 @@ impl XIcedView {
         self.controllers
             .entry(tab_id)
             .or_insert_with(|| stashed.remove(&tab_id).map(|(c, _)| c).unwrap_or_default())
+    }
+
+    fn compute_projection_key(core: &XCore, tab: &XTabState) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        tab.display_mode.hash(&mut h);
+        tab.hide_reposts.hash(&mut h);
+        tab.media_only.hash(&mut h);
+        tab.expanded_filter_stubs.len().hash(&mut h);
+        let mut stub_xor = 0u64;
+        for &sid in &tab.expanded_filter_stubs {
+            stub_xor ^= sid.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+        stub_xor.hash(&mut h);
+        core.settings.hide_posts_before_op.hash(&mut h);
+        core.settings.filter_rules.hash(&mut h);
+        tab.inline_resolved_posts.len().hash(&mut h);
+        let mut post_mix = 0u64;
+        let mix_post = |p: &XPost, idx: usize| -> u64 {
+            let flags = u64::from(p.liked)
+                | (u64::from(p.reposted) << 1)
+                | (u64::from(p.bookmarked) << 2)
+                | (u64::from(p.deleted) << 3)
+                | (u64::from(p.is_tombstone) << 4);
+            (p.status_id ^ (flags << 56) ^ p.reply_count.wrapping_shl(13))
+                .rotate_left((idx & 63) as u32)
+        };
+        if let Some(ref th) = tab.thread {
+            th.ancestors.len().hash(&mut h);
+            th.replies.len().hash(&mut h);
+            th.reply_cursors.len().hash(&mut h);
+            th.bottom_cursor.hash(&mut h);
+            for (i, p) in th.ancestors.iter().enumerate() {
+                post_mix = post_mix.wrapping_add(mix_post(p, i));
+            }
+            if let Some(ref fp) = th.focal_post {
+                post_mix = post_mix.wrapping_add(mix_post(fp, 17));
+            }
+            for (i, (p, depth)) in th.replies.iter().enumerate() {
+                post_mix = post_mix
+                    .wrapping_add(mix_post(p, i).wrapping_add((*depth as u64) << 32));
+            }
+        }
+        if let Some(ref tl) = tab.timeline {
+            tl.posts.len().hash(&mut h);
+            tl.trends.len().hash(&mut h);
+            tl.bottom_cursor.hash(&mut h);
+            for (i, p) in tl.posts.iter().enumerate() {
+                post_mix = post_mix.wrapping_add(mix_post(p, i));
+            }
+            for (i, tr) in tl.trends.iter().enumerate() {
+                let mut th_h = std::collections::hash_map::DefaultHasher::new();
+                tr.rank.hash(&mut th_h);
+                tr.name.hash(&mut th_h);
+                tr.tweet_volume.hash(&mut th_h);
+                post_mix = post_mix.wrapping_add(th_h.finish().rotate_left((i & 63) as u32));
+            }
+        }
+        for (&sid, p) in &tab.inline_resolved_posts {
+            post_mix ^= mix_post(p, (sid & 63) as usize);
+        }
+        post_mix.hash(&mut h);
+        h.finish()
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn resolve_projection(
+        &self,
+        tab_id: TabId,
+        core: &XCore,
+        tab: &XTabState,
+    ) -> (
+        std::sync::Arc<[XStreamItem]>,
+        std::sync::Arc<HashMap<u64, XPost>>,
+        std::sync::Arc<HashMap<u64, Vec<XReplyBacklink>>>,
+    ) {
+        let key = Self::compute_projection_key(core, tab);
+        if let Ok(guard) = self.projections.lock()
+            && let Some(cached) = guard.get(&tab_id)
+            && cached.key == key
+        {
+            return (
+                std::sync::Arc::clone(&cached.items),
+                std::sync::Arc::clone(&cached.by_id),
+                std::sync::Arc::clone(&cached.backlinks),
+            );
+        }
+        let items: std::sync::Arc<[XStreamItem]> = core.projected_items_for_tab(tab).into();
+        let (b, bl) = build_tab_reply_index_filtered(tab, core.settings.hide_posts_before_op);
+        let by_id = std::sync::Arc::new(b);
+        let backlinks = std::sync::Arc::new(bl);
+        if let Ok(mut guard) = self.projections.lock() {
+            guard.insert(
+                tab_id,
+                CachedIcedProjection {
+                    key,
+                    items: std::sync::Arc::clone(&items),
+                    by_id: std::sync::Arc::clone(&by_id),
+                    backlinks: std::sync::Arc::clone(&backlinks),
+                },
+            );
+        }
+        (items, by_id, backlinks)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -174,7 +284,7 @@ impl XIcedView {
             );
         };
 
-        let items = core.projected_items_for_tab(tab);
+        let (items, by_id_rc, backlinks_rc) = self.resolve_projection(tab_id, core, tab);
         if items.is_empty() {
             let status_msg = if tab.loading {
                 "Loading conversation…"
@@ -199,7 +309,12 @@ impl XIcedView {
 
         let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
         let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
-        let match_indices = core.matching_indices_for_tab(tab, query);
+        let active_highlight_q = (highlight_on && !query.trim().is_empty()).then_some(query.trim());
+        let match_set: HashSet<usize> = if active_highlight_q.is_some() {
+            core.matching_indices_for_tab(tab, query).into_iter().collect()
+        } else {
+            HashSet::new()
+        };
 
         let fallback_ctrl = VirtualStreamController::<XSubKey>::new();
         let ctrl = self.controllers.get(&tab_id).unwrap_or(&fallback_ctrl);
@@ -209,33 +324,30 @@ impl XIcedView {
         config.width_mode = core.settings.card_width_mode;
         config.max_card_width = core.settings.max_card_width as f32;
         config.font_scale = scale;
-        config.state_hash = Self::compute_state_hash(core, tab);
+        config.state_hash = Self::compute_state_hash_with_search(core, tab, active_highlight_q);
+        config.cache_item_layouts = true;
 
-        let items_for_keys = items.clone();
-        let items_for_specs = items.clone();
-        let match_for_specs = match_indices.clone();
+        let items_for_keys = std::sync::Arc::clone(&items);
+        let items_for_specs = std::sync::Arc::clone(&items);
+        let match_rc = std::sync::Arc::new(match_set);
+        let match_for_specs = std::sync::Arc::clone(&match_rc);
         let media_cache = snap.media;
         let is_priv = ctx.is_private;
-        let (by_id_rc, backlinks_rc) = {
-            let (b, bl) =
-                build_tab_reply_index_filtered(tab, core.settings.hide_posts_before_op);
-            (std::rc::Rc::new(b), std::rc::Rc::new(bl))
-        };
-        let by_id_for_specs = std::rc::Rc::clone(&by_id_rc);
-        let backlinks_for_specs = std::rc::Rc::clone(&backlinks_rc);
+        let by_id_for_specs = std::sync::Arc::clone(&by_id_rc);
+        let backlinks_for_specs = std::sync::Arc::clone(&backlinks_rc);
         let mut own_ids = HashSet::new();
         if let Some(twid) = core.cookie_store.logged_in_twid(is_priv) {
             own_ids.insert(twid);
         }
-        let own_ids_rc = std::rc::Rc::new(own_ids);
-        let own_for_specs = std::rc::Rc::clone(&own_ids_rc);
+        let own_ids_rc = std::sync::Arc::new(own_ids);
+        let own_for_specs = std::sync::Arc::clone(&own_ids_rc);
 
         let stream_el = ctrl.view_cards_with_keys(
             items.len(),
             config,
             move |idx| items_for_keys[idx].stream_key(),
             move |idx| {
-                let is_hit = highlight_on && match_for_specs.contains(&idx);
+                let is_hit = match_for_specs.contains(&idx);
                 build_stream_item_card_spec_with_index(
                     &items_for_specs[idx],
                     tab,
@@ -257,7 +369,7 @@ impl XIcedView {
                 let item = &items[idx];
                 let item_key = item.stream_key();
                 let is_focused = idx == focused_idx;
-                let is_matched = highlight_on && match_indices.contains(&idx);
+                let is_matched = match_rc.contains(&idx);
 
                 match item {
                     XStreamItem::CollapsedFilterStub {
@@ -658,9 +770,13 @@ impl XIcedView {
         }
     }
 
-    fn compute_state_hash(core: &XCore, tab: &XTabState) -> u64 {
+    fn compute_state_hash_with_search(
+        core: &XCore,
+        tab: &XTabState,
+        active_highlight_query: Option<&str>,
+    ) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        tab.display_mode.hash(&mut h);
+        Self::compute_projection_key(core, tab).hash(&mut h);
         tab.loading_more.hash(&mut h);
         tab.location_picker_open.hash(&mut h);
         tab.is_pinned.hash(&mut h);
@@ -670,14 +786,10 @@ impl XIcedView {
             pin_xor ^= pid.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         }
         pin_xor.hash(&mut h);
-        tab.hide_reposts.hash(&mut h);
-        tab.media_only.hash(&mut h);
         tab.auto_refresh.hash(&mut h);
-        tab.expanded_filter_stubs.len().hash(&mut h);
         core.settings.blur_sensitive_media.hash(&mut h);
-        core.settings.hide_posts_before_op.hash(&mut h);
-        core.settings.filter_rules.hash(&mut h);
         tab.stream.expansion_state_hash().hash(&mut h);
+        tab.stream.sub_focus.hash(&mut h);
         tab.media_thumbs.len().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
         tab.user_profile.is_some().hash(&mut h);
@@ -685,25 +797,9 @@ impl XIcedView {
         tab.pending_repost_confirm.hash(&mut h);
         tab.pending_delete_confirm.hash(&mut h);
         tab.nested_expansions.hash(&mut h);
-        tab.inline_resolved_posts.len().hash(&mut h);
         tab.loading_inline_threads.len().hash(&mut h);
         tab.downloading_player_posts.len().hash(&mut h);
-        if let Some(ref th) = tab.thread {
-            th.ancestors.len().hash(&mut h);
-            th.focal_post.as_ref().map(|p| p.deleted).hash(&mut h);
-            th.replies.len().hash(&mut h);
-            th.replies.iter().filter(|(p, _)| p.deleted).count().hash(&mut h);
-            th.reply_cursors.len().hash(&mut h);
-            th.bottom_cursor.hash(&mut h);
-            if let Some(ref fp) = th.focal_post {
-                (fp.liked, fp.reposted, fp.bookmarked).hash(&mut h);
-            }
-        }
-        if let Some(ref tl) = tab.timeline {
-            tl.posts.len().hash(&mut h);
-            tl.trends.len().hash(&mut h);
-            tl.bottom_cursor.hash(&mut h);
-        }
+        active_highlight_query.hash(&mut h);
         h.finish()
     }
 }
@@ -2056,43 +2152,77 @@ impl PluginView<XCore> for XIcedView {
                 (None, Task::none())
             }
             XIcedViewMsg::Stream(tab_id, vs_msg) => {
-                let Some(tab) = state.tab(tab_id) else {
-                    return (None, Task::none());
-                };
-                let items = core.projected_items_for_tab(tab);
-                if items.is_empty() {
-                    return (None, Task::none());
-                }
-                let item_keys: Vec<u64> = items.iter().map(XStreamItem::stream_key).collect();
-                let scroller_id = x_scroller_id(tab_id);
-                let width_mode = core.settings.card_width_mode;
-                let max_card_width = core.settings.max_card_width as f32;
-                let state_hash = Self::compute_state_hash(core, tab);
-                let ctrl = self.ensure_controller_mut(tab_id);
-                let mut cfg = VirtualStreamConfig::new(scroller_id.clone());
-                cfg.width_mode = width_mode;
-                cfg.max_card_width = max_card_width;
-                cfg.state_hash = state_hash;
-                let est_heights = ctrl.estimate_card_heights(items.len(), &cfg, |idx| {
+                let (items, by_id, backlinks, width_mode, max_card_width, state_hash) = {
+                    let Some(tab) = state.tab(tab_id) else {
+                        return (None, Task::none());
+                    };
+                    let (items, by_id, backlinks) = self.resolve_projection(tab_id, core, tab);
+                    if items.is_empty() {
+                        return (None, Task::none());
+                    }
                     (
-                        item_keys[idx],
-                        build_stream_item_card_spec(
-                            &items[idx],
-                            tab,
-                            &core.settings,
-                            1.0,
-                            false,
-                            |_| false,
-                        ),
+                        items,
+                        by_id,
+                        backlinks,
+                        core.settings.card_width_mode,
+                        core.settings.max_card_width as f32,
+                        Self::compute_state_hash_with_search(core, tab, None),
                     )
-                });
+                };
+                let scroller_id = x_scroller_id(tab_id);
+                let is_priv = state.is_tab_private(tab_id);
+                let est_heights = {
+                    let stashed = &mut self.stashed_controllers;
+                    let ctrl = self.controllers.entry(tab_id).or_insert_with(|| {
+                        stashed.remove(&tab_id).map(|(c, _)| c).unwrap_or_default()
+                    });
+                    let Some(tab) = state.tab(tab_id) else {
+                        return (None, Task::none());
+                    };
+                    let mut cfg = VirtualStreamConfig::new(scroller_id.clone());
+                    cfg.width_mode = width_mode;
+                    cfg.max_card_width = max_card_width;
+                    cfg.state_hash = state_hash;
+                    let own_cell: std::cell::OnceCell<HashSet<String>> = std::cell::OnceCell::new();
+                    ctrl.estimate_card_heights_with_keys(
+                        items.len(),
+                        &cfg,
+                        |idx| items[idx].stream_key(),
+                        |idx| {
+                            let own_ids = own_cell.get_or_init(|| {
+                                let mut s = HashSet::new();
+                                if let Some(twid) = core.cookie_store.logged_in_twid(is_priv) {
+                                    s.insert(twid);
+                                }
+                                s
+                            });
+                            build_stream_item_card_spec_with_index(
+                                &items[idx],
+                                tab,
+                                &core.settings,
+                                1.0,
+                                false,
+                                &by_id,
+                                &backlinks,
+                                own_ids,
+                                is_priv,
+                                &|mid| {
+                                    tab.media_origs
+                                        .get(mid)
+                                        .is_some_and(|fk| state.media.is_media_available(fk.clone()))
+                                },
+                            )
+                        },
+                    )
+                };
+                let ctrl = self.ensure_controller_mut(tab_id);
                 let resolve_card = |idx: usize, sub: Option<&XSubKey>| {
                     if let Some(XSubKey::NestedPost { path, .. }) = sub
                         && path.len >= 2
                     {
                         return x_nested_card_id(tab_id, path.as_slice());
                     }
-                    let k = item_keys.get(idx).copied().unwrap_or(0);
+                    let k = items.get(idx).map_or(0, XStreamItem::stream_key);
                     x_card_id(tab_id, k)
                 };
                 let resolve_body = |idx: usize, sub: Option<&XSubKey>| {
@@ -2101,7 +2231,7 @@ impl PluginView<XCore> for XIcedView {
                     {
                         return x_nested_body_id(tab_id, path.as_slice());
                     }
-                    let k = item_keys.get(idx).copied().unwrap_or(0);
+                    let k = items.get(idx).map_or(0, XStreamItem::stream_key);
                     x_card_body_id(tab_id, k)
                 };
                 let resolve_media = |_idx: usize, item_key: u64, sub: Option<&XSubKey>| {
@@ -2346,6 +2476,9 @@ impl PluginView<XCore> for XIcedView {
     }
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
+        if let Ok(mut g) = self.projections.lock() {
+            g.remove(&tab_id);
+        }
         if let Some(ctrl) = self.controllers.remove(&tab_id) {
             self.stashed_controllers.insert(tab_id, (ctrl, is_private));
         } else if let Some(entry) = self.stashed_controllers.get_mut(&tab_id) {
@@ -2354,11 +2487,17 @@ impl PluginView<XCore> for XIcedView {
     }
 
     fn on_tab_closed(&mut self, tab_id: TabId) {
+        if let Ok(mut g) = self.projections.lock() {
+            g.remove(&tab_id);
+        }
         self.controllers.remove(&tab_id);
         self.stashed_controllers.remove(&tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
+        if let Ok(mut g) = self.projections.lock() {
+            g.remove(&tab_id);
+        }
         self.controllers.remove(&tab_id);
     }
 
@@ -2368,6 +2507,9 @@ impl PluginView<XCore> for XIcedView {
     }
 
     fn on_all_private_closed(&mut self) {
+        if let Ok(mut g) = self.projections.lock() {
+            g.clear();
+        }
         self.stashed_controllers.retain(|_, (_, is_priv)| !*is_priv);
         self.composer_buffers.private_content = text_editor::Content::new();
         self.composer_buffers.private_synced.clear();

@@ -1,6 +1,6 @@
 # Rebuild Plan & Milestones Blueprint
 
-This document provides a step-by-step blueprint for building or porting `scry-chan` (`ChanPlugin` on `Scry`) from scratch in **any GUI framework** (e.g., Iced, egui, gpui, Slint, GTK4, Qt, Dioxus). Because the core domain (`model/` & `core/`) is completely decoupled from the UI, porting to another GUI library only requires re-implementing the presentation layer (`PluginView`) against the existing domain APIs.
+This document provides a step-by-step blueprint for building or porting `scry-chan` (`ChanPlugin` on `scry`) from scratch in **any GUI framework** (e.g., Iced, egui, gpui, Slint, GTK4, Qt, Dioxus). Because the core domain (`model/` & `core/`) is completely decoupled from the UI, porting to another GUI library only requires re-implementing the presentation layer (`PluginView`) against the existing domain APIs.
 
 ---
 

@@ -12,7 +12,7 @@ use scry_plugin_notes::{NOTES_PLUGIN_ID, NotesMessage, NotesPlugin, QUICK_NOTE_P
 #[test]
 fn test_multi_plugin_egui_shell_notes_cross_link_to_chan_dockable_pin_detach_and_containers() {
     let sandbox = TestSandbox::new("egui_multi_plugin_tracer_bullet");
-    let profile = ShellProfile::sandboxed("scry-egui-e2e", "Scry", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry-egui-e2e", "scry", false, &sandbox);
     let router = ViewRouter::new()
         .with_plugin(ChanPlugin::new_plugin())
         .with_plugin(NotesPlugin::new());
@@ -146,7 +146,7 @@ fn test_middle_click_autoscroll_on_notes_and_folder_overview_cancels_on_any_key_
     use scry_plugin_notes::NotesEguiView;
 
     let sandbox = TestSandbox::new("egui_autoscroll_notes_folder_any_key");
-    let profile = ShellProfile::sandboxed("scry-egui-autoscroll", "Scry", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry-egui-autoscroll", "scry", false, &sandbox);
     let router = ViewRouter::new()
         .with_plugin(ChanPlugin::new_plugin())
         .with_plugin(NotesPlugin::new());
@@ -370,5 +370,80 @@ fn test_middle_click_autoscroll_on_notes_and_folder_overview_cancels_on_any_key_
     assert!(
         shell.folder_overview_autoscroll_origin(cont_tid).is_none(),
         "Pressing ANY key must cancel FolderOverview MiddleClickAutoScroll"
+    );
+}
+
+#[test]
+fn test_egui_sidebar_scrolls_to_reveal_offscreen_selected_tab_even_when_virtualized() {
+    let sandbox = TestSandbox::new("egui_sidebar_offscreen_tab_scroll");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let mut shell = BrowserShell::new(profile, ViewRouter::new());
+    let ctx = egui::Context::default();
+    let wid = shell.workspace().focused_id().expect("wid");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 560.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        ..Default::default()
+    };
+
+    // Open 85 tabs (> 64 row virtualization threshold) so bottom tabs are far off-screen
+    for _ in 0..84 {
+        shell.execute_shell_command(Some(wid), ShellCommand::NewTab);
+    }
+    let visible_ids: Vec<scry_core::TabId> = shell
+        .focused_tree()
+        .expect("tree")
+        .flatten_visible()
+        .iter()
+        .map(|n| n.id)
+        .collect();
+    assert_eq!(visible_ids.len(), 85);
+    let first_tid = visible_ids[0];
+    let last_tid = *visible_ids.last().expect("last tid");
+
+    // Select `first_tid` and run frames -> `first_tid` is visible at top of sidebar
+    let fx_sel = shell
+        .workspace_mut()
+        .modify_tab(wid, scry_core::TabModifyOp::Select(first_tid));
+    shell.commit(fx_sel);
+    shell.run_headless_frame(&ctx, raw());
+    shell.run_headless_frame(&ctx, raw());
+    let first_rect =
+        scry_egui::sidebar_tab_row_rect(&ctx, wid, first_tid).expect("first_tid row rect");
+    assert!(
+        first_rect.min.y >= 60.0 && first_rect.max.y <= 560.0,
+        "first_tid must be visible inside sidebar viewport, got {first_rect:?}"
+    );
+    assert!(
+        scry_egui::sidebar_tab_row_rect(&ctx, wid, last_tid).is_none(),
+        "Virtualized off-screen last_tid (index 84) must not be mounted while viewing top of sidebar"
+    );
+
+    // Switch to off-screen `last_tid` via `SelectPrevTab` -> sidebar scrolls immediately on Frame 1!
+    shell.execute_shell_command(Some(wid), ShellCommand::SelectPrevTab);
+    assert_eq!(
+        shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(last_tid)
+    );
+    shell.run_headless_frame(&ctx, raw());
+    let last_rect = scry_egui::sidebar_tab_row_rect(&ctx, wid, last_tid)
+        .expect("Switching to off-screen virtualized last_tid must scroll sidebar and mount row");
+    assert!(
+        last_rect.min.y >= 60.0 && last_rect.max.y <= 560.0,
+        "Newly selected last_tid must be scrolled into visible sidebar viewport, got {last_rect:?}"
+    );
+
+    // Switch back to `first_tid` via `SelectNextTab` -> sidebar scrolls back to top!
+    shell.execute_shell_command(Some(wid), ShellCommand::SelectNextTab);
+    assert_eq!(
+        shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(first_tid)
+    );
+    shell.run_headless_frame(&ctx, raw());
+    let first_rect_again = scry_egui::sidebar_tab_row_rect(&ctx, wid, first_tid)
+        .expect("Switching back to first_tid must scroll sidebar back to top");
+    assert!(
+        first_rect_again.min.y >= 60.0 && first_rect_again.max.y <= 300.0,
+        "first_tid must be scrolled back near top of sidebar viewport, got {first_rect_again:?}"
     );
 }

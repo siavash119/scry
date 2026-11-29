@@ -1,6 +1,6 @@
 [package]
 name = "scry-runtime"
-description = "Toolkit-independent runtime services for Scry shells: profiles, Unix IPC, workspace, settings controller, and background RGBA/GIF/tile media decoding"
+description = "Toolkit-independent runtime services for scry shells: profiles, Unix IPC, workspace, settings controller, and background RGBA/GIF/tile media decoding"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

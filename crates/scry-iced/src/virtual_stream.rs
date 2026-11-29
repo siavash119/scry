@@ -1963,6 +1963,79 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
         )
     }
 
+    /// Computes per-item virtualization heights by checking [`Self::measured_cache`] for each item's
+    /// key FIRST and only invoking `spec_for_item(idx)` on cache misses, persisting newly computed
+    /// estimates into [`MeasuredLayoutCache::estimated_heights`].
+    pub fn estimate_card_heights_with_keys<'s>(
+        &self,
+        len: usize,
+        config: &VirtualStreamConfig,
+        key_for_item: impl Fn(usize) -> u64,
+        spec_for_item: impl Fn(usize) -> UniversalCardSpec<'s>,
+    ) -> Vec<f32>
+    where
+        SubKey: Eq + Hash,
+    {
+        if len == 0 {
+            return Vec::new();
+        }
+        let vp_w = self.stream.viewport_width.max(320.0);
+        let vp_h = self.stream.viewport_height.max(240.0);
+        let h_stream_pad = (config.padding.left + config.padding.right).max(0.0);
+        let geometry_key = self.effective_geometry_key(config, vp_w, vp_h);
+        let focused_vis_idx = config
+            .focused_vis_idx
+            .or_else(|| Some(self.stream.focused_idx.min(len - 1)));
+        let safe_keys: Vec<u64> = (0..len)
+            .map(|idx| clamp_stream_item_key(key_for_item(idx)))
+            .collect();
+        let cached: Vec<Option<f32>> = if let Ok(guard) = self.measured_cache.read() {
+            safe_keys
+                .iter()
+                .map(|&k| guard.get_any_height(geometry_key, k))
+                .collect()
+        } else {
+            vec![None; len]
+        };
+        let mut newly_estimated: Vec<(u64, f32)> = Vec::new();
+        let out: Vec<f32> = (0..len)
+            .map(|idx| {
+                if let Some(h) = cached[idx] {
+                    return h.max(24.0);
+                }
+                let spec = spec_for_item(idx);
+                let exact = Self::should_use_exact_shaping(
+                    idx,
+                    len,
+                    focused_vis_idx,
+                    self.stream.scroll_y,
+                    self.stream.content_height,
+                );
+                let (_, _, outer_h) = compute_universal_card_geometry(
+                    &spec,
+                    config.width_mode,
+                    config.max_card_width,
+                    vp_w,
+                    vp_h,
+                    h_stream_pad,
+                    exact,
+                );
+                let clamped = outer_h.max(24.0);
+                newly_estimated.push((safe_keys[idx], clamped));
+                clamped
+            })
+            .collect();
+        if !newly_estimated.is_empty()
+            && let Ok(mut guard) = self.measured_cache.write()
+        {
+            guard.ensure_key(geometry_key);
+            for (k, h) in newly_estimated {
+                guard.estimated_heights.entry(k).or_insert(h);
+            }
+        }
+        out
+    }
+
     /// Computes per-item virtualization heights (preferring cached exact measurements from
     /// [`Self::measured_cache`]) from `config` and each item's [`UniversalCardSpec`].
     pub fn estimate_card_heights<'s>(
@@ -1985,15 +2058,20 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
             .focused_vis_idx
             .or_else(|| Some(self.stream.focused_idx.min(len - 1)));
         let specs: Vec<(u64, UniversalCardSpec<'s>)> = (0..len).map(&spec_for_item).collect();
+        let safe_keys: Vec<u64> = specs
+            .iter()
+            .map(|(k, _)| clamp_stream_item_key(*k))
+            .collect();
         let cached: Vec<Option<f32>> = if let Ok(guard) = self.measured_cache.read() {
-            specs
+            safe_keys
                 .iter()
-                .map(|(k, _)| guard.get_any_height(geometry_key, clamp_stream_item_key(*k)))
+                .map(|&k| guard.get_any_height(geometry_key, k))
                 .collect()
         } else {
             vec![None; len]
         };
-        specs
+        let mut newly_estimated: Vec<(u64, f32)> = Vec::new();
+        let out: Vec<f32> = specs
             .into_iter()
             .enumerate()
             .map(|(idx, (_, spec))| {
@@ -2016,9 +2094,20 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                     h_stream_pad,
                     exact,
                 );
-                outer_h.max(24.0)
+                let clamped = outer_h.max(24.0);
+                newly_estimated.push((safe_keys[idx], clamped));
+                clamped
             })
-            .collect()
+            .collect();
+        if !newly_estimated.is_empty()
+            && let Ok(mut guard) = self.measured_cache.write()
+        {
+            guard.ensure_key(geometry_key);
+            for (k, h) in newly_estimated {
+                guard.estimated_heights.entry(k).or_insert(h);
+            }
+        }
+        out
     }
 
     /// Dispatches a standard [`scry_core::default_stream_keybind_specs`] `action_id`

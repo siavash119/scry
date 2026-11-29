@@ -208,7 +208,7 @@ pub async fn upload_media_chunked(
         .ok_or_else(|| XClientError::Parse("Missing media_id_string in INIT response".into()))?;
 
     // 2. APPEND (<=4 MiB multipart/form-data segments; omit Content-Type: application/json)
-    let boundary = format!("----ScryXMediaBoundary{media_id}");
+    let boundary = format!("----scryXMediaBoundary{media_id}");
     let content_type = format!("multipart/form-data; boundary={boundary}");
 
     for (seg_idx, chunk) in raw_bytes.chunks(CHUNK_UPLOAD_SEGMENT_BYTES).enumerate() {

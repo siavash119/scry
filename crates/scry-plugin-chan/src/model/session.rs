@@ -4595,11 +4595,23 @@ impl TabSession {
             .map(|(_, b, t, s)| (b, t, s))
     }
 
-    /// Resolves `(site, board_code, thread_no, subject)` for the focused thread item across `Board`, `Catalog`, or `Archive`.
+    /// Resolves `(site, board_code, thread_no, subject)` for the focused thread item across `Board`, `Catalog`, `Archive`, or `Container`.
     pub fn resolve_open_thread_target_with_site(
         &self,
         tab_kind: &TabKind,
         filters: &[FilterRule],
+    ) -> Option<(Option<String>, String, u64, String)> {
+        self.resolve_open_thread_target_for_mode(tab_kind, filters, false)
+    }
+
+    /// Resolves `(site, board_code, thread_no, subject)` for the focused thread item across `Board`,
+    /// `Catalog`, `Archive`, `Container` (focused post's thread), and optionally `Thread` itself
+    /// (`allow_self_thread == true`, e.g. when opening the active public thread in a private tab).
+    pub fn resolve_open_thread_target_for_mode(
+        &self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        allow_self_thread: bool,
     ) -> Option<(Option<String>, String, u64, String)> {
         match tab_kind {
             TabKind::View(ChanRoute::Board {
@@ -4683,6 +4695,38 @@ impl TabSession {
                     record.thread_no,
                     subject,
                 ))
+            }
+            TabKind::Container => {
+                let stream = self.post_stream(tab_kind)?;
+                let item = stream
+                    .get(self.focused_idx())
+                    .or_else(|| stream.get(0))?;
+                let eff_site = item.site_id.map(|s| s.as_str().to_string());
+                let subj = item.post.tab_title();
+                Some((
+                    eff_site,
+                    item.board_code.to_string(),
+                    item.thread_no,
+                    subj,
+                ))
+            }
+            TabKind::View(ChanRoute::Thread {
+                board_code,
+                thread_no,
+                title,
+                site,
+            }) if allow_self_thread => {
+                let subj = if let Some(td) = self.thread_data()
+                    && let Some(op) = td.op()
+                {
+                    op.tab_title()
+                } else if !title.trim().is_empty() {
+                    title.clone()
+                } else {
+                    format!("#{thread_no}")
+                };
+                let eff_site = (!site.trim().is_empty()).then(|| site.clone());
+                Some((eff_site, board_code.clone(), *thread_no, subj))
             }
             _ => None,
         }

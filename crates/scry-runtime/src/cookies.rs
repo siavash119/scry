@@ -2315,7 +2315,7 @@ mod tests {
         }
 
         let sandbox = TestSandbox::new("scry_runtime_router_cookies");
-        let profile = ShellProfile::sandboxed("scry-test", "Scry", false, &sandbox);
+        let profile = ShellProfile::sandboxed("scry-test", "scry", false, &sandbox);
         let shell_settings = ShellSettings::default();
 
         let mut router = RuntimeRouter::new();

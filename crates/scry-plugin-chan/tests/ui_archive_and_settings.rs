@@ -3651,7 +3651,7 @@ fn test_settings_dedicated_window_lifecycle_and_resize_persistence() {
     let settings_win_id = app
         .settings_window_id()
         .expect("Settings should spawn a dedicated window");
-    assert_eq!(app.window_title(settings_win_id), "Scry Chan — Settings");
+    assert_eq!(app.window_title(settings_win_id), "scry-chan — Settings");
 
     // 2. Render both the main window and the dedicated settings window
     let _ = app.view();
@@ -4018,7 +4018,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
         result: Ok((records, vec!["g".to_string(), "v".to_string()])),
     });
 
-    // 1. View cache owns Scry's shared MeasuredLayoutCache while TabSession embeds VirtualStream
+    // 1. View cache owns scry's shared MeasuredLayoutCache while TabSession embeds VirtualStream
     let shared_cache_ref: Arc<RwLock<MeasuredLayoutCache>> =
         Arc::clone(&app.view_cache(archive_tab).measured_layout_cache);
     let vstream: &VirtualStream<_> = app.tab(archive_tab).stream();

@@ -9,7 +9,7 @@ use crate::model::api::endpoint::{ChanSite, DEFAULT_CHAN_COOKIE_DOMAIN, SiteRegi
 
 const CAPTCHA_TICKET_METADATA_KEY: &str = "captcha_ticket";
 
-/// Per-plugin cookie store wrapper over Scry's [`SharedCookieStore`] (`plugins/chan/cookies.json`),
+/// Per-plugin cookie store wrapper over scry's [`SharedCookieStore`] (`plugins/chan/cookies.json`),
 /// providing `ChanSite` authentication helpers (`has_active_pass`, `has_posting_cookie`,
 /// `captcha_ticket`, `update_captcha_ticket`) and seamless migration of legacy flat `cookies.json` files.
 #[derive(Debug, Clone)]

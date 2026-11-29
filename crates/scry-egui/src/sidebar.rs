@@ -308,11 +308,49 @@ pub fn ui_sidebar_for_window(
     let mut last_row_bottom = 0.0_f32;
     let mut opened_ctx_menu_this_frame = false;
     let row_outer_h = (tab_pt + 12.0).max(26.0);
+    let stride = row_outer_h + 3.0;
 
-    ScrollArea::vertical()
+    let active_tid = visible_items.iter().find(|r| r.is_active).map(|r| r.id);
+    let forced_reveal_tid = shell.pending_reveal_sidebar_tabs.remove(&wid);
+    let prev_active_tid = match active_tid {
+        Some(tid) => shell.last_scrolled_sidebar_tabs.insert(wid, tid),
+        None => {
+            shell.last_scrolled_sidebar_tabs.remove(&wid);
+            None
+        }
+    };
+    let reveal_tid = if let Some(ft) = forced_reveal_tid {
+        Some(ft)
+    } else if active_tid.is_some() && active_tid != prev_active_tid {
+        active_tid
+    } else {
+        None
+    };
+
+    let clamped_scroll_y = reveal_tid
+        .and_then(|tid| visible_items.iter().position(|it| it.id == tid))
+        .and_then(|active_idx| {
+            let row_top = (active_idx as f32) * stride;
+            let row_bottom = row_top + row_outer_h;
+            let vp_h = ui.available_height().max(row_outer_h);
+            let cur_y = shell.last_sidebar_scroll_y.get(&wid).copied().unwrap_or(0.0);
+            if row_top < cur_y {
+                Some(row_top.max(0.0))
+            } else if row_bottom > cur_y + vp_h {
+                Some((row_bottom - vp_h).max(0.0))
+            } else {
+                None
+            }
+        });
+
+    let mut scroll_area = ScrollArea::vertical()
         .id_salt(("scry_sidebar_tabs", wid))
-        .auto_shrink([false, false])
-        .show_viewport(ui, |ui, rel_viewport| {
+        .auto_shrink([false, false]);
+    if let Some(target_y) = clamped_scroll_y {
+        scroll_area = scroll_area.vertical_scroll_offset(target_y);
+    }
+
+    let scroll_out = scroll_area.show_viewport(ui, |ui, rel_viewport| {
             ui.style_mut().interaction.selectable_labels = false;
             tabs_area_rect = ui.max_rect();
             ui.spacing_mut().item_spacing.y = 3.0;
@@ -323,7 +361,6 @@ pub fn ui_sidebar_for_window(
             let total_tabs = visible_items.len();
             let virtualize_rows =
                 total_tabs > 64 && renaming_tab.is_none() && dragged_id.is_none();
-            let stride = row_outer_h + 3.0;
             let total_list_h = if total_tabs == 0 {
                 0.0
             } else {
@@ -629,6 +666,9 @@ pub fn ui_sidebar_for_window(
                 ));
             }
         });
+    shell
+        .last_sidebar_scroll_y
+        .insert(wid, scroll_out.state.clamped_offset().y);
 
     if let Some(&(ctx_tid, ctx_pos_opt)) = shell.context_menus.get(&wid) {
         if let (Some(ctx_item), Some(ctx_menu)) = (

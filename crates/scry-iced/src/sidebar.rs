@@ -21,6 +21,21 @@ pub const SIDEBAR_NEW_TAB_BTN_ID: &str = "sidebar_new_tab_btn";
 pub const SIDEBAR_NEW_CONTAINER_BTN_ID: &str = "sidebar_new_container_btn";
 pub const SIDEBAR_NEW_PRIVATE_TAB_BTN_ID: &str = "sidebar_new_private_tab_btn";
 pub const SIDEBAR_TAB_CONTEXT_MENU_ID: &str = "sidebar_tab_context_menu";
+pub const SIDEBAR_TABS_SCROLLABLE_ID: &str = "sidebar_tabs_scrollable";
+
+pub fn sidebar_tabs_scrollable_id(window_id: Option<iced::window::Id>) -> Id {
+    match window_id {
+        Some(wid) => Id::from(format!("{SIDEBAR_TABS_SCROLLABLE_ID}_{wid}")),
+        None => Id::new(SIDEBAR_TABS_SCROLLABLE_ID),
+    }
+}
+
+pub fn sidebar_tab_row_id(window_id: Option<iced::window::Id>, tab_id: TabId) -> Id {
+    match window_id {
+        Some(wid) => Id::from(format!("sidebar_tab_row_{wid}_{tab_id}")),
+        None => Id::from(format!("sidebar_tab_row_{tab_id}")),
+    }
+}
 
 pub fn sidebar_url_input_id(window_id: Option<iced::window::Id>) -> Id {
     match window_id {
@@ -1072,7 +1087,12 @@ impl Sidebar {
                 .boxed()
             };
 
-            tab_list = tab_list.push(entry_element);
+            tab_list = tab_list.push(
+                container(entry_element)
+                    .id(sidebar_tab_row_id(window_id, id))
+                    .width(Length::Fill)
+                    .boxed(),
+            );
         }
 
         if let Some(dragged_id) = dragged_tab {
@@ -1361,6 +1381,7 @@ impl Sidebar {
             .push(tabs_header_row.boxed())
             .push(
                 scrollable(tab_list)
+                    .id(sidebar_tabs_scrollable_id(window_id))
                     .auto_scroll(true)
                     .smooth_scroll(smooth_wheel_scrolling)
                     .boxed(),

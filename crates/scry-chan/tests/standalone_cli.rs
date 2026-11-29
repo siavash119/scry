@@ -15,7 +15,7 @@ fn test_scry_chan_standalone_profile_isolation_settings_chrome_and_cli_binary() 
     let sandbox = TestSandbox::new("scry_chan_standalone_binary_test");
 
     // 1. Standalone profile resolves isolated config, data, socket, URL placeholder, and single-plugin chrome
-    let base = ShellProfile::standalone("scry-chan", "Scry Chan")
+    let base = ShellProfile::standalone("scry-chan", "scry-chan")
         .with_url_placeholder("Open /board/ or URL...")
         .with_profile_dir(sandbox.path())
         .with_ipc_enabled(false);
@@ -23,7 +23,7 @@ fn test_scry_chan_standalone_profile_isolation_settings_chrome_and_cli_binary() 
     let egui_prof = base.clone().with_toolkit_id("egui");
     assert!(iced_prof.is_standalone);
     assert_eq!(iced_prof.app_id, "scry-chan");
-    assert_eq!(iced_prof.app_name, "Scry Chan");
+    assert_eq!(iced_prof.app_name, "scry-chan");
     assert_eq!(iced_prof.url_placeholder, "Open /board/ or URL...");
     assert_eq!(
         iced_prof.runtime_socket_path,
@@ -65,8 +65,8 @@ fn test_scry_chan_standalone_profile_isolation_settings_chrome_and_cli_binary() 
     );
     let stdout = String::from_utf8_lossy(&help_out.stdout);
     assert!(
-        stdout.contains("Scry Chan") && stdout.contains("scry-chan [OPTIONS] [URL...]"),
-        "Expected standalone Scry Chan header in --help, got:\n{stdout}"
+        stdout.contains("scry-chan") && stdout.contains("scry-chan [OPTIONS] [URL...]"),
+        "Expected standalone scry-chan header in --help, got:\n{stdout}"
     );
     assert!(stdout.contains("scry-chan download "));
     assert!(stdout.contains("scry-chan screenshot "));

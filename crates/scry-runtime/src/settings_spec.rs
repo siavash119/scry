@@ -1,6 +1,6 @@
 //! Strongly-typed, toolkit-independent declarative plugin settings schema (`SettingsSectionSpec<M>`).
 //!
-//! Covers every control surface needed by Scry plugins (cards, toggles, numeric/text steppers,
+//! Covers every control surface needed by scry plugins (cards, toggles, numeric/text steppers,
 //! text and password inputs, multi-column input rows, segmented choices/category pills with
 //! optional active rule-count badges, sandbox-safe filesystem path rows, multi-line text areas,
 //! status badge rows, info callouts, and primary/secondary/danger action buttons) so UI frontends

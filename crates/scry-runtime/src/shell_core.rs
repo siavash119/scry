@@ -807,8 +807,8 @@ pub struct ShellCore<R = RuntimeRouter> {
     sidebar_widths: HashMap<RuntimeWindowId, f32>,
     dockable_panels: HashMap<LogicalPanelId, LogicalPanelState>,
     search_states: HashMap<TabId, TabSearchState>,
-    unified_feeds: PluginTabStore<VirtualStream<()>>,
-    unified_feed_jumps: PluginTabStore<scry_core::StreamJumpList<()>>,
+    unified_feeds: PluginTabStore<VirtualStream<u8>>,
+    unified_feed_jumps: PluginTabStore<scry_core::StreamJumpList<u8>>,
     folder_overview_scrolls: PluginTabStore<f32>,
     current_modifiers: KeyModifiers,
     key_seq_state: KeySequenceState,
@@ -933,7 +933,7 @@ where
         capabilities: HostCapabilities,
     ) -> (TestSandbox, Self) {
         let sandbox = TestSandbox::new(test_name);
-        let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
         let (mut core, boot_fx) =
             Self::boot(ShellBoot::new(profile, router).with_capabilities(capabilities));
         core.settle_capture = true;
@@ -1103,7 +1103,7 @@ where
         &mut self.search_states
     }
 
-    pub fn unified_feed_stream(&self, container_id: TabId) -> Option<&VirtualStream<()>> {
+    pub fn unified_feed_stream(&self, container_id: TabId) -> Option<&VirtualStream<u8>> {
         self.unified_feeds.get(container_id)
     }
 
@@ -1111,22 +1111,22 @@ where
         &mut self,
         container_id: TabId,
         is_private: bool,
-    ) -> &mut VirtualStream<()> {
+    ) -> &mut VirtualStream<u8> {
         self.unified_feeds.entry_or_default(container_id, is_private)
     }
 
-    pub fn unified_feeds(&self) -> &PluginTabStore<VirtualStream<()>> {
+    pub fn unified_feeds(&self) -> &PluginTabStore<VirtualStream<u8>> {
         &self.unified_feeds
     }
 
-    pub fn unified_feeds_mut(&mut self) -> &mut PluginTabStore<VirtualStream<()>> {
+    pub fn unified_feeds_mut(&mut self) -> &mut PluginTabStore<VirtualStream<u8>> {
         &mut self.unified_feeds
     }
 
     pub fn unified_feed_jump_list(
         &self,
         container_id: TabId,
-    ) -> Option<&scry_core::StreamJumpList<()>> {
+    ) -> Option<&scry_core::StreamJumpList<u8>> {
         self.unified_feed_jumps.get(container_id)
     }
 
@@ -1134,9 +1134,77 @@ where
         &mut self,
         container_id: TabId,
         is_private: bool,
-    ) -> &mut scry_core::StreamJumpList<()> {
+    ) -> &mut scry_core::StreamJumpList<u8> {
         self.unified_feed_jumps
             .entry_or_default(container_id, is_private)
+    }
+
+    /// Resolves the effective `(CardWidthMode, max_card_width_px)` for a `Container`'s
+    /// `UnifiedFeed`, honoring an explicit `ShellSettings::unified_feed_card_width_mode` override
+    /// when set, or inheriting the preferred card width of participating plugins in `Auto` mode.
+    pub fn effective_unified_feed_card_width(
+        &self,
+        wid: RuntimeWindowId,
+        container_id: TabId,
+    ) -> (scry_core::CardWidthMode, f32) {
+        let Some(win) = self.workspace.window(wid) else {
+            return (
+                self.settings
+                    .unified_feed_card_width_mode
+                    .unwrap_or(scry_core::CardWidthMode::Fixed),
+                self.settings.unified_feed_max_card_width.clamp(320, 2400) as f32,
+            );
+        };
+        self.effective_unified_feed_card_width_for_tree(win.tab_tree(), container_id)
+    }
+
+    pub fn effective_unified_feed_card_width_for_tree(
+        &self,
+        tree: &TabTree<PluginRoute>,
+        container_id: TabId,
+    ) -> (scry_core::CardWidthMode, f32) {
+        if let Some(explicit) = self.settings.unified_feed_card_width_mode {
+            return (
+                explicit,
+                self.settings.unified_feed_max_card_width.clamp(320, 2400) as f32,
+            );
+        }
+        let is_standalone = self.settings.profile().is_standalone;
+        let reg_ids = self.router.as_ref().registered_ids();
+        let ordered = self.settings.effective_plugin_order(&reg_ids);
+
+        let mut descendants = Vec::new();
+        crate::router::collect_view_descendants(tree, container_id, &mut descendants);
+        for pid in &ordered {
+            if !self
+                .router
+                .as_ref()
+                .is_plugin_enabled(pid, &self.settings, is_standalone)
+            {
+                continue;
+            }
+            if descendants.iter().any(|(_, r)| r.plugin_id == *pid)
+                && let Some((mode, max_w)) = self.router.as_ref().plugin_preferred_card_width(pid)
+            {
+                return (mode, max_w);
+            }
+        }
+        for pid in &ordered {
+            if !self
+                .router
+                .as_ref()
+                .is_plugin_enabled(pid, &self.settings, is_standalone)
+            {
+                continue;
+            }
+            if let Some((mode, max_w)) = self.router.as_ref().plugin_preferred_card_width(pid) {
+                return (mode, max_w);
+            }
+        }
+        (
+            scry_core::CardWidthMode::Fixed,
+            self.settings.unified_feed_max_card_width.clamp(320, 2400) as f32,
+        )
     }
 
     pub fn folder_overview_scroll(&self, container_id: TabId) -> f32 {
@@ -1303,6 +1371,12 @@ where
         let is_private = tree.is_private_window || node.is_private;
         let is_standalone = self.settings.profile().is_standalone;
         let newest_first = self.settings.unified_feed_newest_first;
+        let media_only = self.settings.unified_feed_media_only;
+        let (card_width_mode, max_card_width) =
+            self.effective_unified_feed_card_width_for_tree(tree, container_id);
+        let mut all_descendants = Vec::new();
+        crate::router::collect_view_descendants(tree, container_id, &mut all_descendants);
+        let child_tab_count = all_descendants.len();
 
         let merge_plugin_id = self
             .homogeneous_container_plugin(tree, container_id)
@@ -1367,8 +1441,13 @@ where
                 unprojected_count,
             );
         }
-        if mode_bar.resolved_mode == ContainerViewMode::UnifiedFeed && !feed_items.is_empty() {
-            sort_feed_items_chronologically(&mut feed_items, newest_first);
+        if mode_bar.resolved_mode == ContainerViewMode::UnifiedFeed {
+            if media_only {
+                feed_items.retain(FeedItem::has_media);
+            }
+            if !feed_items.is_empty() {
+                sort_feed_items_chronologically(&mut feed_items, newest_first);
+            }
         }
 
         Some(ContainerSurfaceViewModel {
@@ -1379,6 +1458,10 @@ where
             merge_plugin_id,
             feed_items,
             newest_first,
+            media_only,
+            card_width_mode,
+            max_card_width,
+            child_tab_count,
         })
     }
 
@@ -1494,6 +1577,7 @@ where
                     ShellTabKind::Container => {
                         let hom = self.homogeneous_container_plugin(tree, node.id);
                         let custom_plugin_id = hom.as_ref().map(|(pid, _)| *pid);
+                        let can_plugin_merge = custom_plugin_id.is_some();
                         let descendants = hom
                             .map(|(_, desc)| desc)
                             .unwrap_or_else(|| {
@@ -1510,15 +1594,23 @@ where
                                 &self.settings,
                                 is_standalone,
                             );
-                        sort_feed_items_chronologically(
-                            &mut feed_items,
-                            self.settings.unified_feed_newest_first,
-                        );
+                        let has_feed_items = !feed_items.is_empty();
                         let resolved_mode = resolve_container_view_mode(
                             node.container_view_mode,
-                            custom_plugin_id.is_some(),
-                            !feed_items.is_empty(),
+                            can_plugin_merge,
+                            has_feed_items,
                         );
+                        if resolved_mode == ContainerViewMode::UnifiedFeed
+                            && self.settings.unified_feed_media_only
+                        {
+                            feed_items.retain(FeedItem::has_media);
+                        }
+                        if !feed_items.is_empty() {
+                            sort_feed_items_chronologically(
+                                &mut feed_items,
+                                self.settings.unified_feed_newest_first,
+                            );
+                        }
                         ActiveSurface::Container {
                             container_id: node.id,
                             title: &node.title,
@@ -2664,9 +2756,13 @@ where
         let Some(wid) = target_wid else {
             return fx;
         };
+        let force_priv = matches!(
+            req.mode,
+            CrossUrlMode::OpenPrivateChild | CrossUrlMode::OpenPrivateChildBackground
+        );
         let Some((source_tab, is_priv, active_route)) = self.workspace.window(wid).map(|win| {
             let src = req.source_tab.or_else(|| win.active_tab_id());
-            let priv_ctx = win.tab_tree().is_private_context(src);
+            let priv_ctx = force_priv || win.tab_tree().is_private_context(src);
             let act_r = src
                 .and_then(|tid| win.tab_tree().nodes.get(&tid))
                 .and_then(|n| n.kind.as_view().cloned());
@@ -2686,14 +2782,18 @@ where
             | NavAction::ReplaceActive { route, title } => (route.clone(), title.clone()),
         };
         let effective_nav = match req.mode {
-            CrossUrlMode::OpenChildBackground => NavAction::OpenBackground { route, title },
+            CrossUrlMode::OpenChildBackground | CrossUrlMode::OpenPrivateChildBackground => {
+                NavAction::OpenBackground { route, title }
+            }
             CrossUrlMode::OpenBackground => NavAction::FocusOrOpen {
                 route,
                 title,
                 focus: false,
             },
             CrossUrlMode::ReplaceActive => NavAction::ReplaceActive { route, title },
-            CrossUrlMode::OpenChild | CrossUrlMode::ForceExternal => match parsed_nav {
+            CrossUrlMode::OpenChild
+            | CrossUrlMode::OpenPrivateChild
+            | CrossUrlMode::ForceExternal => match parsed_nav {
                 NavAction::FocusOrOpen { route, title, .. } => NavAction::FocusOrOpen {
                     route,
                     title,
@@ -2702,7 +2802,16 @@ where
                 other => other,
             },
         };
-        let ws_fx = self.exec_nav_in_window(wid, source_tab, effective_nav);
+        let update_matched = Self::should_update_matched_in_place(&effective_nav);
+        let router_ref = self.router.as_ref();
+        let ws_fx = self.workspace.navigate_in_window_with_privacy(
+            wid,
+            source_tab,
+            force_priv,
+            effective_nav,
+            |a, b| router_ref.routes_match(a, b),
+            update_matched,
+        );
         fx.merge(self.commit_workspace_effects(ws_fx));
         fx
     }
@@ -4470,7 +4579,8 @@ where
         let has_ws_mutations = !outcome.badge_updates.is_empty()
             || !outcome.title_updates.is_empty()
             || !outcome.route_updates.is_empty()
-            || !outcome.nav_actions.is_empty();
+            || !outcome.nav_actions.is_empty()
+            || !outcome.private_nav_actions.is_empty();
         if has_ws_mutations {
             let mut ws_fx = WorkspaceEffects::default();
             for (tid, badge) in outcome.badge_updates {
@@ -4514,6 +4624,23 @@ where
                     .or_else(|| self.workspace.focused_id());
                 if let Some(wid) = target_wid {
                     ws_fx.merge(self.exec_nav_in_window(wid, src, nav));
+                }
+            }
+            for (src, nav) in outcome.private_nav_actions {
+                let target_wid = src
+                    .and_then(|tid| self.workspace.window_containing_tab(tid))
+                    .or_else(|| self.workspace.focused_id());
+                if let Some(wid) = target_wid {
+                    let update_matched = Self::should_update_matched_in_place(&nav);
+                    let router_ref = self.router.as_ref();
+                    ws_fx.merge(self.workspace.navigate_in_window_with_privacy(
+                        wid,
+                        src,
+                        true,
+                        nav,
+                        |a, b| router_ref.routes_match(a, b),
+                        update_matched,
+                    ));
                 }
             }
             fx.merge(self.commit_workspace_effects(ws_fx));
@@ -5179,6 +5306,9 @@ where
             &self.settings,
             self.settings.profile().is_standalone,
         );
+        if self.settings.unified_feed_media_only {
+            items.retain(FeedItem::has_media);
+        }
         sort_feed_items_chronologically(&mut items, self.settings.unified_feed_newest_first);
         items
     }
@@ -5188,10 +5318,31 @@ where
         container_id: TabId,
         action_id: &str,
     ) -> HostEffects {
+        const fn uf_tile_sub(tile_idx: u8) -> Option<u8> {
+            if tile_idx == 0 { None } else { Some(tile_idx) }
+        }
+
         let mut fx = HostEffects::none();
         let Some(wid) = self.workspace.window_containing_tab(container_id) else {
             return fx;
         };
+
+        if action_id == scry_core::STREAM_ACTION_TOGGLE_MEDIA_ONLY {
+            let _ = self.settings.toggle_feed_media_only();
+            if let Some((feed_items, is_priv)) = self.workspace.window(wid).map(|win| {
+                let tree = win.tab_tree();
+                let priv_flag = tree.is_private_window
+                    || tree.nodes.get(&container_id).is_some_and(|n| n.is_private);
+                (
+                    self.collect_sorted_unified_feed_items(tree, container_id),
+                    priv_flag,
+                )
+            }) {
+                let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+                uf.clamp_focus_index(feed_items.len());
+            }
+            return fx;
+        }
 
         if action_id == STREAM_ACTION_REFRESH {
             let is_standalone = self.settings.profile().is_standalone;
@@ -5254,14 +5405,28 @@ where
             return fx;
         }
 
-        if action_id == STREAM_ACTION_ACTIVATE {
+        if matches!(
+            action_id,
+            STREAM_ACTION_ACTIVATE
+                | scry_core::STREAM_ACTION_OPEN_BACKGROUND
+                | scry_core::STREAM_ACTION_OPEN_PRIVATE
+                | scry_core::STREAM_ACTION_OPEN_PRIVATE_BACKGROUND
+        ) {
+            let mode = match action_id {
+                scry_core::STREAM_ACTION_OPEN_BACKGROUND => CrossUrlMode::OpenChildBackground,
+                scry_core::STREAM_ACTION_OPEN_PRIVATE => CrossUrlMode::OpenPrivateChild,
+                scry_core::STREAM_ACTION_OPEN_PRIVATE_BACKGROUND => {
+                    CrossUrlMode::OpenPrivateChildBackground
+                }
+                _ => CrossUrlMode::OpenChild,
+            };
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
             if let Some(item) = feed_items.get(uf.focused_idx) {
                 return self.handle_cross_url_internal(CrossUrlRequest {
                     source_tab: Some(item.source_tab_id),
                     url: item.target_url.clone(),
-                    mode: CrossUrlMode::OpenChild,
+                    mode,
                 });
             }
             return fx;
@@ -5288,18 +5453,36 @@ where
             uf.clamp_focus_index(len);
             if let Some(item) = feed_items.get(uf.focused_idx) {
                 let is_sandboxed = self.settings.profile().is_sandboxed;
-                if let Some(disk_path) = item
-                    .thumbnail_path
-                    .as_ref()
+                let media_list = item.effective_media();
+                let active_idx = uf
+                    .sub_focus
+                    .map(usize::from)
+                    .filter(|&i| i < media_list.len())
+                    .unwrap_or(0);
+                let chosen = media_list.get(active_idx);
+                let disk_candidate = chosen
+                    .and_then(|m| m.full_media.as_ref().or(m.thumbnail.as_ref()))
+                    .or(item.thumbnail_path.as_ref())
                     .and_then(MediaKey::as_disk_path)
-                    .filter(|p| p.is_file())
-                {
+                    .filter(|p| p.is_file());
+                let ext_url_candidate = chosen
+                    .and_then(|m| m.external_url.as_deref())
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty());
+                if let Some(disk_path) = disk_candidate {
                     let path_str = disk_path.to_string_lossy().into_owned();
                     if crate::player::ExternalMediaPlayer::new()
                         .play(&path_str, is_sandboxed)
                         .is_ok()
                     {
                         self.recorded_external_media.push(path_str);
+                    }
+                } else if let Some(ext_url) = ext_url_candidate {
+                    if crate::player::ExternalMediaPlayer::new()
+                        .play_url(ext_url, is_sandboxed)
+                        .is_ok()
+                    {
+                        self.recorded_external_media.push(ext_url.to_string());
                     }
                 } else if !item.target_url.trim().is_empty() {
                     let target = item.target_url.trim().to_string();
@@ -5332,22 +5515,94 @@ where
             return fx;
         }
 
-        if action_id == STREAM_ACTION_TOGGLE_INLINE_EXPAND
-            || action_id == STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND
+        if action_id == scry_core::STREAM_ACTION_PREV_ATTACHMENT
+            || action_id == scry_core::STREAM_ACTION_NEXT_ATTACHMENT
         {
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
-            if let Some(item) = feed_items
-                .get(uf.focused_idx)
-                .filter(|it| it.thumbnail_path.is_some())
-            {
+            if let Some(item) = feed_items.get(uf.focused_idx) {
+                let count = item.media_count().min(u8::MAX as usize);
+                if count > 0 {
+                    let forward = action_id == scry_core::STREAM_ACTION_NEXT_ATTACHMENT;
+                    let next_tile = match uf.sub_focus {
+                        Some(cur) if usize::from(cur) < count => {
+                            if forward {
+                                ((usize::from(cur) + 1) % count) as u8
+                            } else if cur == 0 {
+                                (count - 1) as u8
+                            } else {
+                                cur - 1
+                            }
+                        }
+                        _ => {
+                            if forward {
+                                if count > 1 { 1 } else { 0 }
+                            } else {
+                                (count - 1) as u8
+                            }
+                        }
+                    };
+                    uf.sub_focus = Some(next_tile);
+                }
+            }
+            return fx;
+        }
+
+        if action_id == STREAM_ACTION_TOGGLE_INLINE_EXPAND {
+            let is_sandboxed = self.settings.profile().is_sandboxed;
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items.get(uf.focused_idx).filter(|it| it.has_media()) {
                 let item_key = item.stable_u64_key();
-                let is_expanded = uf.toggle_media_expanded(item_key, None);
+                let media_list = item.effective_media();
+                let tile_idx = uf
+                    .sub_focus
+                    .filter(|&i| usize::from(i) < media_list.len())
+                    .unwrap_or(0);
+                if let Some(att) = media_list.get(usize::from(tile_idx)) {
+                    if att.sensitive_blurred
+                        && !uf.is_sensitive_revealed(item_key, Some(&tile_idx))
+                    {
+                        uf.reveal_sensitive_media(item_key, Some(tile_idx));
+                        return fx;
+                    }
+                    if att.kind == scry_core::CardMediaTileKind::Video {
+                        let target_opt = att
+                            .full_media
+                            .as_ref()
+                            .and_then(MediaKey::as_disk_path)
+                            .filter(|p| p.is_file())
+                            .map(|p| (true, p.to_string_lossy().into_owned()))
+                            .or_else(|| {
+                                att.external_url
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|u| !u.is_empty())
+                                    .map(|u| (false, u.to_string()))
+                            });
+                        if let Some((is_file, target_str)) = target_opt {
+                            let ok = if is_file {
+                                crate::player::ExternalMediaPlayer::new()
+                                    .play(&target_str, is_sandboxed)
+                                    .is_ok()
+                            } else {
+                                crate::player::ExternalMediaPlayer::new()
+                                    .play_url(&target_str, is_sandboxed)
+                                    .is_ok()
+                            };
+                            if ok {
+                                self.recorded_external_media.push(target_str);
+                            }
+                            return fx;
+                        }
+                    }
+                }
+                let is_expanded = uf.toggle_media_expanded(item_key, uf_tile_sub(tile_idx));
                 fx.unified_feed_scroll_ops.push((
                     container_id,
                     ScrollOp::AlignItem {
                         item_key,
-                        sub_path: None,
+                        sub_path: (tile_idx > 0).then(|| vec![u64::from(tile_idx)]),
                         slot: ScrollSlot::Media,
                         mode: ScrollAlignMode::ExpandedMedia {
                             is_expanded,
@@ -5359,19 +5614,72 @@ where
             return fx;
         }
 
+        if action_id == STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items.get(uf.focused_idx).filter(|it| it.has_media()) {
+                let item_key = item.stable_u64_key();
+                let media_list = item.effective_media();
+                let expandable: Vec<u8> = media_list
+                    .iter()
+                    .enumerate()
+                    .take(u8::MAX as usize)
+                    .filter(|(_, m)| m.kind != scry_core::CardMediaTileKind::Video)
+                    .map(|(i, _)| i as u8)
+                    .collect();
+                if !expandable.is_empty() {
+                    let all_exp = expandable
+                        .iter()
+                        .all(|&ti| uf.is_media_expanded(item_key, uf_tile_sub(ti).as_ref()));
+                    let target = !all_exp;
+                    for &ti in &expandable {
+                        if target {
+                            uf.reveal_sensitive_media(item_key, Some(ti));
+                        }
+                        uf.set_media_expanded(item_key, uf_tile_sub(ti), target);
+                    }
+                    fx.unified_feed_scroll_ops.push((
+                        container_id,
+                        ScrollOp::AlignItem {
+                            item_key,
+                            sub_path: None,
+                            slot: ScrollSlot::Media,
+                            mode: ScrollAlignMode::ExpandedMedia {
+                                is_expanded: target,
+                                is_selected: true,
+                            },
+                        },
+                    ));
+                }
+            }
+            return fx;
+        }
+
         if action_id == STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND {
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
-            let media_keys: Vec<u64> = feed_items
-                .iter()
-                .filter(|it| it.thumbnail_path.is_some())
-                .map(FeedItem::stable_u64_key)
-                .collect();
-            if !media_keys.is_empty() {
-                let all_expanded = media_keys.iter().all(|&k| uf.is_root_media_expanded(k));
+            let mut expandable_pairs: Vec<(u64, u8)> = Vec::new();
+            for it in &feed_items {
+                if !it.has_media() {
+                    continue;
+                }
+                let ik = it.stable_u64_key();
+                for (ti, m) in it.effective_media().iter().enumerate().take(u8::MAX as usize) {
+                    if m.kind != scry_core::CardMediaTileKind::Video {
+                        expandable_pairs.push((ik, ti as u8));
+                    }
+                }
+            }
+            if !expandable_pairs.is_empty() {
+                let all_expanded = expandable_pairs
+                    .iter()
+                    .all(|&(ik, ti)| uf.is_media_expanded(ik, uf_tile_sub(ti).as_ref()));
                 let target_expanded = !all_expanded;
-                for &k in &media_keys {
-                    uf.set_media_expanded(k, None, target_expanded);
+                for &(ik, ti) in &expandable_pairs {
+                    if target_expanded {
+                        uf.reveal_sensitive_media(ik, Some(ti));
+                    }
+                    uf.set_media_expanded(ik, uf_tile_sub(ti), target_expanded);
                 }
                 let focused_key = feed_items
                     .get(uf.focused_idx)
@@ -5392,17 +5700,26 @@ where
         if action_id == STREAM_ACTION_ZOOM_MEDIA {
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
-            if let Some(item) = feed_items
-                .get(uf.focused_idx)
-                .filter(|it| it.thumbnail_path.is_some())
-            {
+            if let Some(item) = feed_items.get(uf.focused_idx).filter(|it| it.has_media()) {
                 let item_key = item.stable_u64_key();
-                let mode = uf.toggle_media_zoom(item_key, None);
+                let media_list = item.effective_media();
+                let tile_idx = uf
+                    .sub_focus
+                    .filter(|&i| usize::from(i) < media_list.len())
+                    .unwrap_or(0);
+                if media_list
+                    .get(usize::from(tile_idx))
+                    .is_some_and(|m| m.kind == scry_core::CardMediaTileKind::Video)
+                {
+                    return fx;
+                }
+                uf.reveal_sensitive_media(item_key, Some(tile_idx));
+                let mode = uf.toggle_media_zoom(item_key, uf_tile_sub(tile_idx));
                 fx.unified_feed_scroll_ops.push((
                     container_id,
                     ScrollOp::AlignItem {
                         item_key,
-                        sub_path: None,
+                        sub_path: (tile_idx > 0).then(|| vec![u64::from(tile_idx)]),
                         slot: ScrollSlot::Media,
                         mode: ScrollAlignMode::ExpandedMedia {
                             is_expanded: mode.is_expanded(),

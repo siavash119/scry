@@ -27,7 +27,7 @@ pub enum BypassRenewOutcome {
     /// Non-PoW `bypass` cookie (`bypass.len() <= 372`) is immediately active.
     Active { set_cookies: Vec<String> },
     /// Attack-mode PoW `bypass` cookie (`bypass.len() > 372`) requires browser `/validateBypass.js`
-    /// clearance (never computed automatically by Scry).
+    /// clearance (never computed automatically by scry).
     RequiresBrowserPow {
         domain: String,
         open_url: String,

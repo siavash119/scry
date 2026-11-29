@@ -76,9 +76,9 @@ impl NotesCore {
         docs.insert(
             "welcome".to_string(),
             NoteDoc {
-                title: "Welcome to Scry".to_string(),
+                title: "Welcome to scry".to_string(),
                 lines: vec![
-                    "Scry is a general-purpose Tree Style Tab desktop browser shell."
+                    "scry is a general-purpose Tree Style Tab desktop browser shell."
                         .to_string(),
                     "Every tab maintains its own Back/Forward RouteHistory stack in the sidebar."
                         .to_string(),
@@ -106,7 +106,7 @@ impl NotesCore {
                         .to_string(),
                 ],
                 links: vec![
-                    ("welcome".to_string(), "Welcome to Scry".to_string()),
+                    ("welcome".to_string(), "Welcome to scry".to_string()),
                     ("roadmap".to_string(), "Plugin Roadmap".to_string()),
                 ],
                 updated_ts: 1_700_000_150,
@@ -122,7 +122,7 @@ impl NotesCore {
                     "Container tabs combine FeedItems across plugins into a Unified Feed."
                         .to_string(),
                 ],
-                links: vec![("welcome".to_string(), "Welcome to Scry".to_string())],
+                links: vec![("welcome".to_string(), "Welcome to scry".to_string())],
                 updated_ts: 1_700_000_100,
             },
         );
@@ -135,7 +135,7 @@ impl NotesCore {
             .or_insert_with(|| NoteDoc {
                 title: format!("Note: {}", slug),
                 lines: vec![format!("Fresh workspace note for '{}'.", slug)],
-                links: vec![("welcome".to_string(), "Welcome to Scry".to_string())],
+                links: vec![("welcome".to_string(), "Welcome to scry".to_string())],
                 updated_ts: 1_700_000_050,
             })
     }
@@ -357,6 +357,7 @@ impl PluginCore for NotesCore {
             target_url: format!("note://{}", route.slug),
             is_unread: false,
             is_highlighted: false,
+            ..Default::default()
         }]
     }
 
@@ -1217,7 +1218,7 @@ fn build_demo_router() -> ViewRouter {
 }
 
 fn main() -> iced::Result {
-    let profile = ShellProfile::multi_plugin("scry-multi-view", "Scry Multi-View")
+    let profile = ShellProfile::multi_plugin("scry-multi-view", "scry Multi-View")
         .with_url_placeholder("Open note://<slug> or bookmarks://all...");
     BrowserShell::run(profile, build_demo_router)
 }
@@ -1290,7 +1291,7 @@ mod tests {
     fn test_multi_view_cross_plugin_routing_and_badges() {
         let sandbox = TestSandbox::new("multi_view_cross_plugin");
         let profile =
-            ShellProfile::sandboxed("scry-multi-view", "Scry Multi-View", false, &sandbox);
+            ShellProfile::sandboxed("scry-multi-view", "scry Multi-View", false, &sandbox);
         let (mut shell, _) = BrowserShell::new(profile, build_demo_router());
         assert_eq!(shell.focused_tree().expect("focused tree").nodes.len(), 2);
 
@@ -1340,7 +1341,7 @@ mod tests {
 
         let sandbox = TestSandbox::new("multi_view_stream_keys");
         let profile =
-            ShellProfile::sandboxed("scry-multi-view", "Scry Multi-View", false, &sandbox);
+            ShellProfile::sandboxed("scry-multi-view", "scry Multi-View", false, &sandbox);
         let (mut shell, _) = BrowserShell::new(profile, build_demo_router());
         let win_id = shell.focused_window_id();
 

@@ -47,13 +47,13 @@ To run both the primary multi-plugin `scry` browser shell and standalone single-
      - **Workspace Composer, Interactions & CLI:** Workspace-scoped `"x_composer"` `DockablePanel` (separate `normal` `draft.json` and ephemeral `private` draft lanes, 280-char weighted counter + `long_form` up to `25,000` chars, chunked `INIT`/`APPEND`/`FINALIZE`/`STATUS` media uploads with alt-text for up to 4 images or 1 GIF/MP4), optimistic `Like`/`Bookmark`/`Repost`/`Delete` GraphQL mutations, local `XFilterRule`s, and headless CLI `import-cookies`, `download`, `post`, and `trends`.
 
 8. **Primary Multi-Plugin `scry` Browser Binary (Root `Cargo.toml` & `src/main.rs`):**
-   - Root workspace binary package (`name = "scry"`, `default = ["iced", "chan", "notes", "x"]`, optional `egui` and `egui-glow`) unconditionally using `ShellProfile::multi_plugin("scry", "Scry")`, resolving `--toolkit iced|egui` via `scry_runtime::resolve_process_launch_toolkit`, and launching `scry_iced::BrowserShell::run` (`scry-iced.sock`), `scry_egui::BrowserShell::run` (`scry-egui.sock`), or `RuntimeRouter::run_headless` in `--no-default-features` headless builds.
+   - Root workspace binary package (`name = "scry"`, `default = ["iced", "chan", "notes", "x"]`, optional `egui` and `egui-glow`) unconditionally using `ShellProfile::multi_plugin("scry", "scry")`, resolving `--toolkit iced|egui` via `scry_runtime::resolve_process_launch_toolkit`, and launching `scry_iced::BrowserShell::run` (`scry-iced.sock`), `scry_egui::BrowserShell::run` (`scry-egui.sock`), or `RuntimeRouter::run_headless` in `--no-default-features` headless builds.
 
 9. **Standalone `scry-chan` Binary (`crates/scry-chan`):**
-   - Thin standalone single-plugin launcher (`default = ["iced"]`, optional `egui` and `egui-glow`) locked to `ChanPlugin` via `ShellProfile::standalone("scry-chan", "Scry Chan").with_url_placeholder("Open /board/ or URL...")` and `BrowserShell::run_standalone` / `RuntimeRouter::run_headless_standalone`.
+   - Thin standalone single-plugin launcher (`default = ["iced"]`, optional `egui` and `egui-glow`) locked to `ChanPlugin` via `ShellProfile::standalone("scry-chan", "scry-chan").with_url_placeholder("Open /board/ or URL...")` and `BrowserShell::run_standalone` / `RuntimeRouter::run_headless_standalone`.
 
 10. **Standalone `scry-x` Binary (`crates/scry-x`):**
-    - Thin standalone single-plugin launcher (`default = ["iced"]`, optional `egui` and `egui-glow`) locked to `XPlugin` via `ShellProfile::standalone("scry-x", "Scry X").with_url_placeholder("Open x.com URL, @handle, or search...")` and `BrowserShell::run_standalone` / `RuntimeRouter::run_headless_standalone`.
+    - Thin standalone single-plugin launcher (`default = ["iced"]`, optional `egui` and `egui-glow`) locked to `XPlugin` via `ShellProfile::standalone("scry-x", "scry-x").with_url_placeholder("Open x.com URL, @handle, or search...")` and `BrowserShell::run_standalone` / `RuntimeRouter::run_headless_standalone`.
 
 ---
 

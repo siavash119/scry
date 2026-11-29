@@ -3,7 +3,7 @@ name = "scry-chan"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Standalone multi-site imageboard browser and SQLite archiver built on Scry"
+description = "Standalone multi-site imageboard browser and SQLite archiver built on scry"
 
 [features]
 default = ["iced"]

@@ -604,7 +604,7 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
     }
 
     let sandbox = TestSandbox::new("cross_thread_core_slice3");
-    let profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry-chan", "scry-chan", false, &sandbox);
     let pctx = profile.plugin_context(CHAN_PLUGIN_ID);
     let settings = AppSettings {
         enforce_rate_limits: true,

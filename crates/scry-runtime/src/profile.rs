@@ -295,7 +295,7 @@ impl ShellProfile {
     }
 }
 
-/// Isolated directory and launch metadata supplied by a Scry shell to each plugin.
+/// Isolated directory and launch metadata supplied by a scry shell to each plugin.
 #[derive(Debug, Clone)]
 pub struct PluginContext {
     pub plugin_id: String,
@@ -396,7 +396,7 @@ pub fn persist_file_nonblocking(path: PathBuf, content: String, is_sandboxed: bo
 
 /// Opens `url` in an external web browser. When `explicit_browser_cmd` is set (e.g. `"firefox"`
 /// or `"firefox --new-tab %u"`), invokes that binary directly rather than the OS default URL
-/// handler, preventing recursive launch loops if Scry itself is registered as the OS handler.
+/// handler, preventing recursive launch loops if scry itself is registered as the OS handler.
 pub fn launch_external_url(url: &str, explicit_browser_cmd: Option<&str>) -> bool {
     let trimmed = url.trim();
     if trimmed.is_empty() {

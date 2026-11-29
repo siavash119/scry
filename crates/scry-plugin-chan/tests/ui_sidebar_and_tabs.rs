@@ -17,7 +17,7 @@ use scry_plugin_chan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
 #[test]
 fn test_iced_app_initialization_and_default_tab() {
     let app = create_test_app();
-    assert_eq!(app.title(), "Scry Chan - /g/ - Technology");
+    assert_eq!(app.title(), "scry-chan - /g/ - Technology");
     assert_eq!(app.tree().nodes.len(), 1);
 
     let active_tab = app.tree().get_active_tab().unwrap();
@@ -190,7 +190,7 @@ fn test_open_application_with_empty_tab_tree_does_not_add_tabs() {
         !app.chan().is_refreshing,
         "Should not be refreshing on empty tree"
     );
-    assert_eq!(app.title(), "Scry Chan");
+    assert_eq!(app.title(), "scry-chan");
 
     // 4. View renders cleanly without errors or panics
     let _view = app.view();
@@ -1355,19 +1355,19 @@ fn test_native_text_ellipsis_for_tab_titles_and_catalog_content() {
 fn test_dynamic_window_title_and_sidebar_archive_settings_controls() {
     let mut app = create_test_app();
 
-    // 1. Initial title matches active tab title: "Scry Chan - /g/ - Technology"
-    assert_eq!(app.title(), "Scry Chan - /g/ - Technology");
+    // 1. Initial title matches active tab title: "scry-chan - /g/ - Technology"
+    assert_eq!(app.title(), "scry-chan - /g/ - Technology");
 
     // 2. Add and switch to another tab
     let t2 = app.add_tab(None, "/v/ - Video Games", TabKind::board("v", "4chan"));
-    assert_eq!(app.title(), "Scry Chan - /v/ - Video Games");
+    assert_eq!(app.title(), "scry-chan - /v/ - Video Games");
 
     // 3. Rename tab
     let _ = app.modify_focused_tab(scry_core::TabModifyOp::Rename {
         tab_id: t2,
         title: "Custom Tab Name".to_string(),
     });
-    assert_eq!(app.title(), "Scry Chan - Custom Tab Name");
+    assert_eq!(app.title(), "scry-chan - Custom Tab Name");
 
     // 4. Sidebar OpenArchives button opens Local Archive tab and updates window title
     let _ = app.sidebar(SidebarMessage::HeaderAction(
@@ -1383,7 +1383,7 @@ fn test_dynamic_window_title_and_sidebar_archive_settings_controls() {
             ..
         }))
     ));
-    assert_eq!(app.title(), "Scry Chan - Local Archive");
+    assert_eq!(app.title(), "scry-chan - Local Archive");
 
     // 5. Sidebar OpenSettings button opens standalone SettingsWindow
     assert!(!app.is_settings_window_open());
@@ -1409,7 +1409,7 @@ fn test_open_child_thread_replaces_newlines_with_space() {
     let active = app.tree().get_active_tab().unwrap();
     let active_id = active.id;
     assert_eq!(active.title, "/g/ - Multi Line Thread Subject");
-    assert_eq!(app.title(), "Scry Chan - /g/ - Multi Line Thread Subject");
+    assert_eq!(app.title(), "scry-chan - /g/ - Multi Line Thread Subject");
 
     // 2. TabTree rename_tab with multiline title
     let _ = app.modify_focused_tab(scry_core::TabModifyOp::Rename {
@@ -1884,7 +1884,7 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
     let _ = app.sidebar(SidebarMessage::UrlSubmitted);
     assert_eq!(app.active_tab_id(), Some(priv_tab_id));
     assert!(app.tree().get_node(priv_tab_id).unwrap().is_private);
-    assert_eq!(app.title(), "Scry Chan - 🕶️ /g/ - #110203754");
+    assert_eq!(app.title(), "scry-chan - 🕶️ /g/ - #110203754");
 
     // Render view with private tab (including context menu)
     let _ = app.sidebar(SidebarMessage::TabContextMenu(priv_tab_id));
@@ -1916,7 +1916,7 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
     let priv_win1_id = app.focused_window_id().unwrap();
     assert_ne!(reg_win_id, priv_win1_id);
     assert!(app.tree().is_private_window);
-    assert!(app.title().starts_with("Scry Chan [Private]"));
+    assert!(app.title().starts_with("scry-chan [Private]"));
     let _ = app.view();
 
     // Reopen the closed private tab inside the Private Window via Ctrl+Shift+t
@@ -1968,12 +1968,12 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
 
     // 7. Test launching directly in Private Window mode (`BrowserShell::new_private`)
     let priv_sandbox = scry_plugin_chan::model::settings::TestSandbox::new("priv_launch");
-    let priv_profile = ShellProfile::sandboxed("scry-chan", "Scry Chan", true, priv_sandbox.path());
+    let priv_profile = ShellProfile::sandboxed("scry-chan", "scry-chan", true, priv_sandbox.path());
     let mut priv_router = ViewRouter::new();
     priv_router.register_plugin(ChanPlugin::new_plugin());
     let (priv_app, _) = BrowserShell::new_private(priv_profile, priv_router);
     assert!(priv_app.focused_tree().unwrap().is_private_window);
-    assert!(priv_app.title().starts_with("Scry Chan [Private]"));
+    assert!(priv_app.title().starts_with("scry-chan [Private]"));
     assert!(
         priv_app
             .focused_tree()

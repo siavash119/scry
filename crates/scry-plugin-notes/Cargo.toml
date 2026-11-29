@@ -3,7 +3,7 @@ name = "scry-plugin-notes"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Lightweight reference starter plugin for Scry (notes://, note:<slug>, https://notes.local/<slug>)"
+description = "Lightweight reference starter plugin for scry (notes://, note:<slug>, https://notes.local/<slug>)"
 
 [features]
 default = ["iced"]

@@ -3,7 +3,7 @@ name = "scry-plugin-x"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Personal-session X (x.com) browsing, location trends, publishing, and two-tier archiver plugin for Scry"
+description = "Personal-session X (x.com) browsing, location trends, publishing, and two-tier archiver plugin for scry"
 
 [features]
 default = ["iced"]

@@ -125,7 +125,7 @@ async fn test_open_video_in_private_tab_stages_ephemeral_media_and_purges_on_clo
     }
 
     let (base_url, expected_webm_len) = spawn_local_video_server();
-    let mut profile = ShellProfile::sandboxed("scry-chan-priv-video", "Scry Chan", true, &sandbox);
+    let mut profile = ShellProfile::sandboxed("scry-chan-priv-video", "scry-chan", true, &sandbox);
     profile.is_sandboxed = false;
     let archive_data_dir = profile.data_dir.clone();
 

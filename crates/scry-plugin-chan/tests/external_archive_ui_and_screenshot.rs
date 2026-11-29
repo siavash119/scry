@@ -277,7 +277,7 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
     let sandbox = TestSandbox::new("egui_ext_archive_404_provenance_and_shot");
 
     let profile =
-        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "scry-chan", true, &sandbox).with_toolkit_id("egui");
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     let mut init_tree: TabTree<PluginRoute> = TabTree::new();

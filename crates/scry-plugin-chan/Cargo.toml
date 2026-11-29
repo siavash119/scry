@@ -3,7 +3,7 @@ name = "scry-plugin-chan"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Imageboard and local SQLite archive ViewPlugin for Scry (4chan & compatible sites)"
+description = "Imageboard and local SQLite archive ViewPlugin for scry (4chan & compatible sites)"
 
 [features]
 default = ["iced"]

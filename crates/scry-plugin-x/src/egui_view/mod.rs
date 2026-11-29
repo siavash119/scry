@@ -249,10 +249,21 @@ fn render_egui_static_reply_to(ui: &mut egui::Ui, handle: &str, font_size: f32, 
     ui.label(job);
 }
 
+#[derive(Clone)]
+struct CachedEguiProjection {
+    key: u64,
+    origs_len: usize,
+    items: Arc<[XStreamItem]>,
+    by_id: Arc<HashMap<u64, XPost>>,
+    backlinks: Arc<HashMap<u64, Vec<XReplyBacklink>>>,
+    available_origs: Arc<HashSet<String>>,
+}
+
 #[derive(Default)]
 pub struct XEguiView {
     streams: HashMap<TabId, EguiVirtualStreamState<XSubKey>>,
     stashed_streams: HashMap<TabId, (EguiVirtualStreamState<XSubKey>, bool)>,
+    projections: HashMap<TabId, CachedEguiProjection>,
 }
 
 impl std::fmt::Debug for XEguiView {
@@ -281,6 +292,128 @@ impl XEguiView {
         self.streams
             .entry(tab_id)
             .or_insert_with(|| stashed.remove(&tab_id).map(|(s, _)| s).unwrap_or_default())
+    }
+
+    fn compute_projection_key(core: &XCore, tab: &XTabState) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        tab.display_mode.hash(&mut h);
+        tab.hide_reposts.hash(&mut h);
+        tab.media_only.hash(&mut h);
+        tab.expanded_filter_stubs.len().hash(&mut h);
+        let mut stub_xor = 0u64;
+        for &sid in &tab.expanded_filter_stubs {
+            stub_xor ^= sid.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+        stub_xor.hash(&mut h);
+        core.settings.hide_posts_before_op.hash(&mut h);
+        core.settings.filter_rules.hash(&mut h);
+        tab.inline_resolved_posts.len().hash(&mut h);
+        let mut post_mix = 0u64;
+        let mix_post = |p: &XPost, idx: usize| -> u64 {
+            let flags = u64::from(p.liked)
+                | (u64::from(p.reposted) << 1)
+                | (u64::from(p.bookmarked) << 2)
+                | (u64::from(p.deleted) << 3)
+                | (u64::from(p.is_tombstone) << 4);
+            (p.status_id ^ (flags << 56) ^ p.reply_count.wrapping_shl(13))
+                .rotate_left((idx & 63) as u32)
+        };
+        if let Some(ref th) = tab.thread {
+            th.ancestors.len().hash(&mut h);
+            th.replies.len().hash(&mut h);
+            th.reply_cursors.len().hash(&mut h);
+            th.bottom_cursor.hash(&mut h);
+            for (i, p) in th.ancestors.iter().enumerate() {
+                post_mix = post_mix.wrapping_add(mix_post(p, i));
+            }
+            if let Some(ref fp) = th.focal_post {
+                post_mix = post_mix.wrapping_add(mix_post(fp, 17));
+            }
+            for (i, (p, depth)) in th.replies.iter().enumerate() {
+                post_mix = post_mix
+                    .wrapping_add(mix_post(p, i).wrapping_add((*depth as u64) << 32));
+            }
+        }
+        if let Some(ref tl) = tab.timeline {
+            tl.posts.len().hash(&mut h);
+            tl.trends.len().hash(&mut h);
+            tl.bottom_cursor.hash(&mut h);
+            for (i, p) in tl.posts.iter().enumerate() {
+                post_mix = post_mix.wrapping_add(mix_post(p, i));
+            }
+            for (i, tr) in tl.trends.iter().enumerate() {
+                let mut th_h = std::collections::hash_map::DefaultHasher::new();
+                tr.rank.hash(&mut th_h);
+                tr.name.hash(&mut th_h);
+                tr.tweet_volume.hash(&mut th_h);
+                post_mix = post_mix.wrapping_add(th_h.finish().rotate_left((i & 63) as u32));
+            }
+        }
+        for (&sid, p) in &tab.inline_resolved_posts {
+            post_mix ^= mix_post(p, (sid & 63) as usize);
+        }
+        post_mix.hash(&mut h);
+        h.finish()
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn resolve_projection(
+        &mut self,
+        tab_id: TabId,
+        core: &XCore,
+        tab: &XTabState,
+        store: &MediaStore,
+    ) -> (
+        Arc<[XStreamItem]>,
+        Arc<HashMap<u64, XPost>>,
+        Arc<HashMap<u64, Vec<XReplyBacklink>>>,
+        Arc<HashSet<String>>,
+    ) {
+        let key = Self::compute_projection_key(core, tab);
+        let origs_len = tab.media_origs.len();
+        if let Some(cached) = self.projections.get_mut(&tab_id)
+            && cached.key == key
+        {
+            if cached.origs_len != origs_len {
+                let avail: HashSet<String> = tab
+                    .media_origs
+                    .iter()
+                    .filter(|(_, fk)| store.is_media_available((*fk).clone()))
+                    .map(|(mid, _)| mid.clone())
+                    .collect();
+                cached.available_origs = Arc::new(avail);
+                cached.origs_len = origs_len;
+            }
+            return (
+                Arc::clone(&cached.items),
+                Arc::clone(&cached.by_id),
+                Arc::clone(&cached.backlinks),
+                Arc::clone(&cached.available_origs),
+            );
+        }
+        let items: Arc<[XStreamItem]> = core.projected_items_for_tab(tab).into();
+        let (b, bl) = build_tab_reply_index_filtered(tab, core.settings.hide_posts_before_op);
+        let by_id = Arc::new(b);
+        let backlinks = Arc::new(bl);
+        let avail: HashSet<String> = tab
+            .media_origs
+            .iter()
+            .filter(|(_, fk)| store.is_media_available((*fk).clone()))
+            .map(|(mid, _)| mid.clone())
+            .collect();
+        let available_origs = Arc::new(avail);
+        self.projections.insert(
+            tab_id,
+            CachedEguiProjection {
+                key,
+                origs_len,
+                items: Arc::clone(&items),
+                by_id: Arc::clone(&by_id),
+                backlinks: Arc::clone(&backlinks),
+                available_origs: Arc::clone(&available_origs),
+            },
+        );
+        (items, by_id, backlinks, available_origs)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -322,7 +455,9 @@ impl XEguiView {
             return;
         };
 
-        let items = core.projected_items_for_tab(tab);
+        let store = snap.media;
+        let (items, by_id, backlinks_map, available_origs) =
+            self.resolve_projection(tab_id, core, tab, store);
         if items.is_empty() {
             let msg = if tab.loading {
                 "Loading conversation…"
@@ -347,6 +482,7 @@ impl XEguiView {
         let width_mode = core.settings.card_width_mode;
         let max_card_w = core.settings.max_card_width as f32;
 
+        let filter_hash = Self::compute_filter_hash(core, tab);
         let width_key = compute_egui_stream_geometry_key(
             vp_w,
             vp_h,
@@ -362,60 +498,21 @@ impl XEguiView {
             scale,
             width_mode,
             max_card_w,
-            Self::compute_filter_hash(core, tab),
+            filter_hash,
             true,
         );
 
         let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
         let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
-        let match_indices = core.matching_indices_for_tab(tab, query);
-        let (by_id, backlinks_map) =
-            build_tab_reply_index_filtered(tab, core.settings.hide_posts_before_op);
+        let match_set: HashSet<usize> = if highlight_on && !query.trim().is_empty() {
+            core.matching_indices_for_tab(tab, query).into_iter().collect()
+        } else {
+            HashSet::new()
+        };
         let mut own_author_ids = HashSet::new();
         if let Some(twid) = core.cookie_store.logged_in_twid(ctx.is_private) {
             own_author_ids.insert(twid);
         }
-
-        let specs: Vec<_> = items
-            .iter()
-            .enumerate()
-            .map(|(idx, item)| {
-                let is_hit = highlight_on && match_indices.contains(&idx);
-                build_stream_item_card_spec_with_index(
-                    item,
-                    tab,
-                    &core.settings,
-                    scale,
-                    is_hit,
-                    &by_id,
-                    &backlinks_map,
-                    &own_author_ids,
-                    ctx.is_private,
-                    &|mid| {
-                        tab.media_origs
-                            .get(mid)
-                            .is_some_and(|fk| snap.media.is_media_available(fk.clone()))
-                    },
-                )
-            })
-            .collect();
-
-        let est_heights: Vec<f32> = specs
-            .iter()
-            .map(|spec| {
-                let (_, _, h) = compute_egui_card_geometry(
-                    ui.ctx(),
-                    spec,
-                    width_mode,
-                    max_card_w,
-                    vp_w,
-                    vp_h,
-                    32.0,
-                    false,
-                );
-                h.max(24.0)
-            })
-            .collect();
 
         let vstate = self.ensure_stream_mut(tab_id);
         vstate.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
@@ -428,19 +525,61 @@ impl XEguiView {
         vstate.stream.zoomed_media = tab.stream.zoomed_media.clone();
         vstate.stream.revealed_sensitive_media = tab.stream.revealed_sensitive_media.clone();
         let current_scroll_y = vstate.stream.scroll_y;
+        let est_content_h = vstate.stream.content_height;
+
+        let mut est_cfg_h = std::collections::hash_map::DefaultHasher::new();
+        filter_key.hash(&mut est_cfg_h);
+        if highlight_on && !query.trim().is_empty() {
+            query.trim().hash(&mut est_cfg_h);
+        }
+        let est_config_key = est_cfg_h.finish();
 
         let mut pending_emits: Vec<XMessage> = Vec::new();
         let nested_slots: std::cell::RefCell<Vec<NestedSlotEntry>> =
             std::cell::RefCell::new(Vec::new());
         let mut synced_click_focus = false;
-        let store = snap.media;
+        let egui_ctx = ui.ctx().clone();
 
-        vstate.show_virtual_cards(
+        vstate.show_virtual_cards_estimated(
             ui,
             ("x_egui_stream", tab_id),
+            est_config_key,
+            filter_hash,
             items.len(),
-            &est_heights,
             |idx| items[idx].stream_key(),
+            |idx, _| {
+                let is_hit = match_set.contains(&idx);
+                let exact = scry_core::is_within_geometry_lookahead(
+                    idx,
+                    items.len(),
+                    Some(focused_idx),
+                    current_scroll_y,
+                    est_content_h,
+                );
+                let spec = build_stream_item_card_spec_with_index(
+                    &items[idx],
+                    tab,
+                    &core.settings,
+                    scale,
+                    is_hit,
+                    &by_id,
+                    &backlinks_map,
+                    &own_author_ids,
+                    ctx.is_private,
+                    &|mid| available_origs.contains(mid),
+                );
+                let (_, _, h) = compute_egui_card_geometry(
+                    &egui_ctx,
+                    &spec,
+                    width_mode,
+                    max_card_w,
+                    vp_w,
+                    vp_h,
+                    32.0,
+                    exact,
+                );
+                h.max(24.0)
+            },
             16.0,
             16.0,
             VIRTUAL_STREAM_CARD_SPACING,
@@ -449,8 +588,20 @@ impl XEguiView {
                 let item = &items[idx];
                 let item_key = item.stream_key();
                 let is_focused = idx == focused_idx;
-                let is_matched = highlight_on && match_indices.contains(&idx);
-                let spec = &specs[idx];
+                let is_matched = match_set.contains(&idx);
+                let spec_val = build_stream_item_card_spec_with_index(
+                    item,
+                    tab,
+                    &core.settings,
+                    scale,
+                    is_matched,
+                    &by_id,
+                    &backlinks_map,
+                    &own_author_ids,
+                    ctx.is_private,
+                    &|mid| available_origs.contains(mid),
+                );
+                let spec = &spec_val;
 
                 match item {
                     XStreamItem::CollapsedFilterStub {
@@ -1063,7 +1214,7 @@ impl XEguiView {
 
     fn compute_filter_hash(core: &XCore, tab: &XTabState) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        tab.display_mode.hash(&mut h);
+        Self::compute_projection_key(core, tab).hash(&mut h);
         tab.loading_more.hash(&mut h);
         tab.location_picker_open.hash(&mut h);
         tab.is_pinned.hash(&mut h);
@@ -1073,13 +1224,8 @@ impl XEguiView {
             pin_xor ^= pid.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         }
         pin_xor.hash(&mut h);
-        tab.hide_reposts.hash(&mut h);
-        tab.media_only.hash(&mut h);
         tab.auto_refresh.hash(&mut h);
-        tab.expanded_filter_stubs.len().hash(&mut h);
         core.settings.blur_sensitive_media.hash(&mut h);
-        core.settings.hide_posts_before_op.hash(&mut h);
-        core.settings.filter_rules.hash(&mut h);
         tab.media_thumbs.len().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
         tab.user_profile.is_some().hash(&mut h);
@@ -1087,23 +1233,10 @@ impl XEguiView {
         tab.pending_repost_confirm.hash(&mut h);
         tab.pending_delete_confirm.hash(&mut h);
         tab.nested_expansions.hash(&mut h);
-        tab.inline_resolved_posts.len().hash(&mut h);
         tab.loading_inline_threads.len().hash(&mut h);
         tab.downloading_player_posts.len().hash(&mut h);
         tab.stream.expansion_state_hash().hash(&mut h);
-        if let Some(ref th) = tab.thread {
-            th.ancestors.len().hash(&mut h);
-            th.focal_post.as_ref().map(|p| p.deleted).hash(&mut h);
-            th.replies.len().hash(&mut h);
-            th.replies.iter().filter(|(p, _)| p.deleted).count().hash(&mut h);
-            th.reply_cursors.len().hash(&mut h);
-            th.bottom_cursor.hash(&mut h);
-        }
-        if let Some(ref tl) = tab.timeline {
-            tl.posts.len().hash(&mut h);
-            tl.trends.len().hash(&mut h);
-            tl.bottom_cursor.hash(&mut h);
-        }
+        tab.stream.sub_focus.hash(&mut h);
         h.finish()
     }
 }
@@ -2417,6 +2550,7 @@ impl PluginView<XCore> for XEguiView {
     }
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
+        self.projections.remove(&tab_id);
         if let Some(st) = self.streams.remove(&tab_id) {
             self.stashed_streams.insert(tab_id, (st, is_private));
         } else if let Some(entry) = self.stashed_streams.get_mut(&tab_id) {
@@ -2425,11 +2559,13 @@ impl PluginView<XCore> for XEguiView {
     }
 
     fn on_tab_closed(&mut self, tab_id: TabId) {
+        self.projections.remove(&tab_id);
         self.streams.remove(&tab_id);
         self.stashed_streams.remove(&tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
+        self.projections.remove(&tab_id);
         self.streams.remove(&tab_id);
     }
 
@@ -2439,6 +2575,7 @@ impl PluginView<XCore> for XEguiView {
     }
 
     fn on_all_private_closed(&mut self) {
+        self.projections.clear();
         self.stashed_streams.retain(|_, (_, is_priv)| !*is_priv);
     }
 }

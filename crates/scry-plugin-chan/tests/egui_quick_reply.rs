@@ -125,7 +125,7 @@ fn press_key(
 fn create_sandboxed_chan_egui_shell(test_name: &str) -> (TestSandbox, BrowserShell, egui::Context) {
     let sandbox = TestSandbox::new(test_name);
     let profile =
-        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "scry-chan", true, &sandbox).with_toolkit_id("egui");
 
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
@@ -1963,7 +1963,7 @@ fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_q
 fn test_quick_reply_detached_panel_declares_post_window_instance_and_scry_chan_class() {
     let sandbox = TestSandbox::new("egui_qr_wm_class");
     let profile =
-        ShellProfile::sandboxed("scry-chan", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan", "scry-chan", true, &sandbox).with_toolkit_id("egui");
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     let mut tree: TabTree<PluginRoute> = TabTree::new();

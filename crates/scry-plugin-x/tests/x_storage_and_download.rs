@@ -303,7 +303,7 @@ async fn cli_download_archives_thread_verifies_orig_fallback_and_mp4_with_zero_c
     use tokio::net::TcpListener;
 
     let sandbox = TestSandbox::new("x_cli_download_seam");
-    let profile = ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
 
     // Seed authenticated .x.com cookies in XPlugin's isolated cookies.json
     let x_data_dir = sandbox.join("data").join("plugins").join("x");
@@ -538,7 +538,7 @@ fn core_exposes_declarative_storage_settings_and_enforces_auto_pin_and_pinned_on
     };
 
     let sandbox = TestSandbox::new("x_core_storage_settings");
-    let profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &sandbox);
     let pctx = profile.plugin_context("x");
 
     let mut core = XPlugin::new();
@@ -794,7 +794,7 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
     {
         let priv_sandbox = TestSandbox::new("iced_private_zero_disk");
         let priv_profile =
-            scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &priv_sandbox);
+            scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &priv_sandbox);
         let x_data_dir = priv_sandbox.join("data").join("plugins").join("x");
         let router = scry_iced::ViewRouter::new()
             .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
@@ -852,7 +852,7 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
     let x_data_dir = shared_sandbox.join("data").join("plugins").join("x");
     {
         let iced_profile =
-            scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &shared_sandbox);
+            scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &shared_sandbox);
         let router = scry_iced::ViewRouter::new()
             .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
         let (mut shell, _) = scry_iced::BrowserShell::new(iced_profile, router);
@@ -940,7 +940,7 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
     // --- PART C: Launch `scry-egui` against the same profile with an OFFLINE endpoint (`127.0.0.1:1`)
     //     to prove offline-first SQLite WAL hydration BEFORE network refresh + GhostPost rendering + egui settings! ---
     {
-        let egui_profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &shared_sandbox)
+        let egui_profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &shared_sandbox)
             .with_toolkit_id("egui");
         let offline_x = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base("http://127.0.0.1:1"));
         let router = scry_egui::ViewRouter::new().with_plugin(offline_x);
@@ -1003,7 +1003,7 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
         let auto_sandbox = TestSandbox::new("auto_pin_and_inline_orig_fallback");
         let auto_data_dir = auto_sandbox.join("data").join("plugins").join("x");
         let auto_profile =
-            scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &auto_sandbox);
+            scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &auto_sandbox);
         let router = scry_iced::ViewRouter::new()
             .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
         let (mut shell, _) = scry_iced::BrowserShell::new(auto_profile, router);
@@ -1242,7 +1242,7 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
     let sandbox = TestSandbox::new("x_feed_persistence_and_card_pin");
     let x_data_dir = sandbox.join("data").join("plugins").join("x");
     {
-        let profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
+        let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &sandbox);
         let router = scry_iced::ViewRouter::new()
             .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
         let (mut shell, _) = scry_iced::BrowserShell::new(profile, router);
@@ -1305,7 +1305,7 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
 
     // 2. Launch OFFLINE `scry-egui` against the same profile -> `x://home` and `https://x.com/frank_prof` must hydrate immediately!
     {
-        let egui_profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &sandbox)
+        let egui_profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &sandbox)
             .with_toolkit_id("egui");
         let offline_x = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base("http://127.0.0.1:1"));
         let router = scry_egui::ViewRouter::new().with_plugin(offline_x);
@@ -1357,7 +1357,7 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
     let pin_sandbox = TestSandbox::new("x_per_card_pin_footer");
     let pin_data_dir = pin_sandbox.join("data").join("plugins").join("x");
     {
-        let profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &pin_sandbox);
+        let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &pin_sandbox);
         let router = scry_iced::ViewRouter::new()
             .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
         let (mut shell, _) = scry_iced::BrowserShell::new(profile, router);
@@ -1408,7 +1408,7 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
         assert!(loaded_9101.media_origs.contains_key("fm_9101_v"), ".mp4 video downloaded on card pin");
 
         // Verify egui renders "📌 Pinned" on normal tab and omits it on PrivateTab!
-        let egui_profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &pin_sandbox)
+        let egui_profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &pin_sandbox)
             .with_toolkit_id("egui");
         let router = scry_egui::ViewRouter::new()
             .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));

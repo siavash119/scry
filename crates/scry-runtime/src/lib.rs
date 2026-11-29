@@ -1,4 +1,4 @@
-//! Toolkit-independent runtime services for Scry browser shells.
+//! Toolkit-independent runtime services for scry browser shells.
 
 pub mod chrome_models;
 pub mod cookies;
@@ -151,7 +151,7 @@ macro_rules! launch_standalone {
     }};
 }
 
-/// Builds the default `EnvFilter` directive string for Scry and standalone shell binaries when
+/// Builds the default `EnvFilter` directive string for scry and standalone shell binaries when
 /// `RUST_LOG` is unset, enabling `info`-level logs across all workspace shell and plugin crates.
 pub fn default_tracing_filter(profile: &ShellProfile) -> String {
     let app_target = profile.app_id.replace('-', "_");
@@ -268,10 +268,10 @@ mod tests {
 
         // ShellProfile + toolkit_id socket scoping + PluginContext
         let sandbox = TestSandbox::new("scry_runtime_profile");
-        let iced_prof = ShellProfile::multi_plugin("scry", "Scry")
+        let iced_prof = ShellProfile::multi_plugin("scry", "scry")
             .with_toolkit_id("iced")
             .with_profile_dir(sandbox.path());
-        let egui_prof = ShellProfile::multi_plugin("scry", "Scry")
+        let egui_prof = ShellProfile::multi_plugin("scry", "scry")
             .with_toolkit_id("egui")
             .with_profile_dir(sandbox.path());
         assert_eq!(iced_prof.config_dir, egui_prof.config_dir);
@@ -343,11 +343,11 @@ mod tests {
         use scry_core::ExternalOpenRequest;
 
         let sandbox = TestSandbox::new("scry_runtime_ipc");
-        let iced_prof = ShellProfile::multi_plugin("scry", "Scry")
+        let iced_prof = ShellProfile::multi_plugin("scry", "scry")
             .with_toolkit_id("iced")
             .with_profile_dir(sandbox.path())
             .with_ipc_enabled(true);
-        let egui_prof = ShellProfile::multi_plugin("scry", "Scry")
+        let egui_prof = ShellProfile::multi_plugin("scry", "scry")
             .with_toolkit_id("egui")
             .with_profile_dir(sandbox.path())
             .with_ipc_enabled(true);
@@ -1230,6 +1230,7 @@ mod tests {
                     is_unread: true,
                     is_highlighted: false,
                     target_url: format!("alpha://{}", route.slug),
+                    ..Default::default()
                 }]
             }
 
@@ -2219,7 +2220,7 @@ mod tests {
     #[test]
     fn test_cli_toolkit_flag_stripping_launch_resolution_socket_scoping_and_plugin_context() {
         let sandbox = TestSandbox::new("cli_toolkit_resolution");
-        let base_prof = ShellProfile::multi_plugin("scry", "Scry").with_profile_dir(sandbox.path());
+        let base_prof = ShellProfile::multi_plugin("scry", "scry").with_profile_dir(sandbox.path());
         let empty_router = RuntimeRouter::new();
 
         // 1. peek_cli_toolkit is strictly CLI-flag driven (no SCRY_TOOLKIT env var)
@@ -2514,6 +2515,7 @@ mod tests {
                     is_unread: false,
                     is_highlighted: false,
                     target_url: format!("note:{}", route.slug),
+                    ..Default::default()
                 }]
             }
         }
@@ -3024,7 +3026,7 @@ mod tests {
         // 1. Live `ShellCore::boot` (`settle_capture == false`) returns full `HostEffects`
         // directly to GUI hosts without stealing futures/dialogs/screenshots into `queued_effects`!
         let sandbox = TestSandbox::new("shell_core_live_effects_and_caps");
-        let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
         let router = RuntimeRouter::new().with_plugin(CapPlugin::default());
         let (mut live_core, boot_fx) =
             ShellCore::boot(ShellBoot::new(profile, router).with_capabilities(HostCapabilities::desktop()));
@@ -3612,6 +3614,7 @@ mod tests {
                     target_url: format!("{}://{route}", self.id_str),
                     is_unread: true,
                     is_highlighted: false,
+                    ..Default::default()
                 }]
             }
         }
@@ -3934,6 +3937,7 @@ mod tests {
                         is_unread: false,
                         is_highlighted: false,
                         target_url: format!("https://external.example/{id}"),
+                        ..Default::default()
                     })
                     .collect()
             }
@@ -4299,7 +4303,7 @@ mod tests {
         assert_eq!(unclaimed.plugin_id, "__scry__");
         assert_eq!(unclaimed.unclaimed_url(), Some("https://unclaimed.example/page"));
 
-        let profile = ShellProfile::multi_plugin("scry", "Scry").with_toolkit_id("iced");
+        let profile = ShellProfile::multi_plugin("scry", "scry").with_toolkit_id("iced");
         let filter = default_tracing_filter(&profile);
         assert_eq!(
             filter,
@@ -4367,7 +4371,7 @@ mod tests {
         }
 
         let sandbox = TestSandbox::new("scry_runtime_standalone_launcher");
-        let profile = ShellProfile::standalone("scry-demo", "Scry Demo")
+        let profile = ShellProfile::standalone("scry-demo", "scry Demo")
             .with_url_placeholder("Open demo URL...")
             .with_profile_dir(sandbox.path())
             .with_ipc_enabled(false);

@@ -8,8 +8,9 @@ use scry_core::{
     STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLOSE_NESTED,
     STREAM_ACTION_COPY_TEXT, STREAM_ACTION_DELETE_POST, STREAM_ACTION_JUMP_BACK,
     STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT,
-    STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
-    STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
+    STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_BACKGROUND, STREAM_ACTION_OPEN_COMPOSER,
+    STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_PRIVATE,
+    STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
     STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT,
     STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH, STREAM_ACTION_REPLY_POST,
     STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP, STREAM_ACTION_SUBMIT_COMPOSER,
@@ -41,6 +42,8 @@ pub enum AppCommand {
     ScrollSelectedToBottom,
     OpenSelected,
     OpenThreadBackground,
+    OpenThreadPrivate,
+    OpenThreadPrivateBackground,
     OpenImageExternal,
     OpenInBrowser,
     OpenFileExplorer,
@@ -110,7 +113,6 @@ impl AppCommand {
             title: "Post & Thread Navigation",
             commands: &[
                 AppCommand::JumpToNewPosts,
-                AppCommand::OpenThreadBackground,
                 AppCommand::NextPage,
                 AppCommand::PrevPage,
                 AppCommand::NavigateNextYouReply,
@@ -178,6 +180,8 @@ impl AppCommand {
             AppCommand::ScrollSelectedToBottom,
             AppCommand::OpenSelected,
             AppCommand::OpenThreadBackground,
+            AppCommand::OpenThreadPrivate,
+            AppCommand::OpenThreadPrivateBackground,
             AppCommand::OpenImageExternal,
             AppCommand::OpenInBrowser,
             AppCommand::OpenFileExplorer,
@@ -265,6 +269,9 @@ impl AppCommand {
                 | AppCommand::NavigatePrevNested
                 | AppCommand::CloseFocusedNestedPost
                 | AppCommand::OpenSelected
+                | AppCommand::OpenThreadBackground
+                | AppCommand::OpenThreadPrivate
+                | AppCommand::OpenThreadPrivateBackground
                 | AppCommand::ToggleInlineExpand
                 | AppCommand::TogglePostAttachmentsExpand
                 | AppCommand::ToggleAllInlineExpand
@@ -312,7 +319,9 @@ impl AppCommand {
             AppCommand::ScrollSelectedToTop => STREAM_ACTION_ALIGN_TOP,
             AppCommand::ScrollSelectedToBottom => STREAM_ACTION_ALIGN_BOTTOM,
             AppCommand::OpenSelected => STREAM_ACTION_ACTIVATE,
-            AppCommand::OpenThreadBackground => "open_thread_background",
+            AppCommand::OpenThreadBackground => STREAM_ACTION_OPEN_BACKGROUND,
+            AppCommand::OpenThreadPrivate => STREAM_ACTION_OPEN_PRIVATE,
+            AppCommand::OpenThreadPrivateBackground => STREAM_ACTION_OPEN_PRIVATE_BACKGROUND,
             AppCommand::OpenImageExternal => STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
             AppCommand::OpenInBrowser => STREAM_ACTION_OPEN_IN_BROWSER,
             AppCommand::OpenFileExplorer => "open_file_explorer",
@@ -386,7 +395,11 @@ impl AppCommand {
             AppCommand::ScrollSelectedToTop => "Align Focused Item to Top",
             AppCommand::ScrollSelectedToBottom => "Align Focused Item to Bottom",
             AppCommand::OpenSelected => "Open Focused Item",
-            AppCommand::OpenThreadBackground => "Open Thread in Background",
+            AppCommand::OpenThreadBackground => "Open Focused Item in Background",
+            AppCommand::OpenThreadPrivate => "Open Focused Item in Private Tab",
+            AppCommand::OpenThreadPrivateBackground => {
+                "Open Focused Item in Private Tab (Background)"
+            }
             AppCommand::OpenImageExternal => "Open Media in External Player / Viewer",
             AppCommand::OpenInBrowser => "Open in External Web Browser",
             AppCommand::OpenFileExplorer => "Open Archive Folder in File Manager",
@@ -464,7 +477,15 @@ impl AppCommand {
                 Some(AppCommand::ScrollSelectedToBottom)
             }
             STREAM_ACTION_ACTIVATE | "open_selected" => Some(AppCommand::OpenSelected),
-            "open_thread_background" => Some(AppCommand::OpenThreadBackground),
+            STREAM_ACTION_OPEN_BACKGROUND | "open_thread_background" => {
+                Some(AppCommand::OpenThreadBackground)
+            }
+            STREAM_ACTION_OPEN_PRIVATE | "open_thread_private" => {
+                Some(AppCommand::OpenThreadPrivate)
+            }
+            STREAM_ACTION_OPEN_PRIVATE_BACKGROUND | "open_thread_private_background" => {
+                Some(AppCommand::OpenThreadPrivateBackground)
+            }
             STREAM_ACTION_OPEN_EXTERNAL_MEDIA | "open_image_external" => {
                 Some(AppCommand::OpenImageExternal)
             }
@@ -592,10 +613,6 @@ impl CommandEvent {
 /// Returns the factory default `ChanPlugin`-unique keybindings map (with deduplicated chord strings).
 pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     let mut m = HashMap::new();
-    m.insert(
-        "open_thread_background".to_string(),
-        vec!["Alt+o".to_string()],
-    );
     m.insert("open_file_explorer".to_string(), vec!["Ctrl+e".to_string()]);
     m.insert("toggle_gallery".to_string(), vec!["v".to_string()]);
     m.insert(
@@ -840,9 +857,9 @@ mod tests {
     }
 
     #[test]
-    fn test_all_36_shared_stream_actions_map_cleanly_in_app_command() {
+    fn test_all_39_shared_stream_actions_map_cleanly_in_app_command() {
         let shared = default_stream_keybind_specs();
-        assert_eq!(shared.len(), 36);
+        assert_eq!(shared.len(), 39);
         for spec in &shared {
             let cmd = AppCommand::from_action_name(&spec.action_id).unwrap_or_else(|| {
                 panic!(

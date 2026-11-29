@@ -292,7 +292,7 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
     // 1. Iced BrowserShell: 100% Mouseless Workflow
     // =========================================================================
     let sandbox = TestSandbox::new("iced_x_mouseless");
-    let profile = scry_iced::ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = scry_iced::ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
     let x_plugin = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin));
     let router = scry_iced::ViewRouter::new().with_plugin(x_plugin);
     let (mut shell, _) = scry_iced::BrowserShell::new(profile, router);
@@ -641,7 +641,7 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
     // =========================================================================
     let egui_sandbox = TestSandbox::new("egui_x_mouseless");
     let egui_profile =
-        scry_egui::ShellProfile::sandboxed("scry", "Scry", false, egui_sandbox.path())
+        scry_egui::ShellProfile::sandboxed("scry", "scry", false, egui_sandbox.path())
             .with_toolkit_id("egui");
     let x_egui = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin));
     let egui_router = scry_egui::ViewRouter::new().with_plugin(x_egui);
@@ -736,7 +736,7 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
 async fn x_composer_respects_user_rebindings_and_unbindings_over_non_x_tabs_without_shadow_table() {
     let (origin, stats) = spawn_keybind_mock_server().await;
     let sandbox = TestSandbox::new("iced_x_composer_rebinds");
-    let profile = scry_iced::ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = scry_iced::ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
     let endpoints = XEndpoints::with_loopback_base(&origin);
     assert_eq!(
         endpoints.account_access_url(),
@@ -878,7 +878,7 @@ async fn stream_jump_list_back_and_forward_restore_exact_scroll_y_and_egui_syncs
 
     // 1. Verify XCore + XIcedView emit ScrollOp::ScrollToY(exact_y) on Jump Back (Ctrl+o) & Jump Forward (Ctrl+i)
     let sandbox = TestSandbox::new("x_jump_list_scroll_y");
-    let profile = scry_iced::ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = scry_iced::ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
     let router = scry_iced::ViewRouter::new()
         .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)));
     let (mut shell, _) = scry_iced::BrowserShell::new(profile, router);
@@ -986,7 +986,7 @@ async fn stream_jump_list_back_and_forward_restore_exact_scroll_y_and_egui_syncs
 
     // 2. Verify `XEguiView` syncs real viewport `scroll_y` back to `XCore` instead of overwriting with `0.0`!
     let egui_sandbox = TestSandbox::new("x_egui_scroll_y_sync");
-    let egui_profile = scry_egui::ShellProfile::sandboxed("scry", "Scry", false, egui_sandbox.path())
+    let egui_profile = scry_egui::ShellProfile::sandboxed("scry", "scry", false, egui_sandbox.path())
         .with_toolkit_id("egui");
     let egui_router = scry_egui::ViewRouter::new()
         .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)));
@@ -1071,7 +1071,7 @@ async fn shared_stream_parity_g_top_t_b_align_scroll_page_alt_e_all_media_copy_t
     // 1. Iced BrowserShell: test single-stroke `g`, `Alt+e` multi-tile expand, `E` stream-wide expand,
     //    `y` copy text, `ArrowDown`/`ArrowUp`, `Ctrl+d`/`Ctrl+u`, `t`/`b` align edge, and `MouseNav`!
     let sandbox = TestSandbox::new("x_shared_stream_parity_iced");
-    let profile = scry_iced::ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = scry_iced::ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
     let router = scry_iced::ViewRouter::new()
         .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)));
     let (mut shell, _) = scry_iced::BrowserShell::new(profile, router);
@@ -1462,7 +1462,7 @@ async fn shared_stream_parity_g_top_t_b_align_scroll_page_alt_e_all_media_copy_t
     let egui_sandbox = TestSandbox::new("x_shared_stream_parity_egui");
     let egui_profile = scry_egui::ShellProfile::sandboxed(
         "scry",
-        "Scry",
+        "scry",
         false,
         egui_sandbox.path(),
     )

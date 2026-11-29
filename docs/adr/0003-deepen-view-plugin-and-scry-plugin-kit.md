@@ -1,8 +1,8 @@
-# Deepen `ViewPlugin` Seam and Promote Shared Plugin Infrastructure into Scry
+# Deepen `ViewPlugin` Seam and Promote Shared Plugin Infrastructure into scry
 
 Following ADR 0002, `ViewPlugin` had grown to 45 granular callbacks mirrored across `ViewRouter`, forcing every plugin adapter to re-implement per-tab state stashing, `PrivateTab` memory purging, portable `PluginContext` path diffing, responsive settings cards, floating panel drag/clamp chrome, media/scroll primitives, and binary CLI/daemon bootstrap — while `ChanPlugin` retained a pre-ADR-0002 shadow `IcedApp` shell and legacy `SettingsModal` to satisfy older integration tests.
 
-We are deepening Scry (`scry-core` and `scry-iced`) so `BrowserShell` and `ViewRouter` own per-tab state lifecycles (`PluginTabStore` via `ViewPlugin::TabState`), grouped `PluginEvent` dispatch, uniform multi-window state (`WindowWorkspace` and `SettingsController`), `BrowserShell`-hosted `DockablePanel`s, composable `settings_form` builders (pairing every filesystem path input with a native `rfd` picker), GPU-safe `media` and `scroll_ops` primitives, and `BrowserShell::run` with `ViewPlugin`-declared headless CLI subcommands, while retiring `ChanPlugin`'s shadow `IcedApp` and migrating all integration tests onto `BrowserShell`.
+We are deepening scry (`scry-core` and `scry-iced`) so `BrowserShell` and `ViewRouter` own per-tab state lifecycles (`PluginTabStore` via `ViewPlugin::TabState`), grouped `PluginEvent` dispatch, uniform multi-window state (`WindowWorkspace` and `SettingsController`), `BrowserShell`-hosted `DockablePanel`s, composable `settings_form` builders (pairing every filesystem path input with a native `rfd` picker), GPU-safe `media` and `scroll_ops` primitives, and `BrowserShell::run` with `ViewPlugin`-declared headless CLI subcommands, while retiring `ChanPlugin`'s shadow `IcedApp` and migrating all integration tests onto `BrowserShell`.
 
 ## Consequences
 

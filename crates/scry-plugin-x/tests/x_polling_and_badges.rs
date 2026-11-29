@@ -271,7 +271,7 @@ async fn opt_in_background_auto_refresh_respects_quota_floor_priority_and_rolls_
     // 1. Iced BrowserShell: Opt-in polling, quota floor (<= 5), and TabBadge rollups
     // =========================================================================
     let sandbox = TestSandbox::new("iced_x_polling_badges");
-    let profile = scry_iced::ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+    let profile = scry_iced::ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
     let x_plugin = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin));
     let router = scry_iced::ViewRouter::new().with_plugin(x_plugin);
     let (mut shell, _) = scry_iced::BrowserShell::new(profile, router);
@@ -481,7 +481,7 @@ async fn opt_in_background_auto_refresh_respects_quota_floor_priority_and_rolls_
 
     let egui_sandbox = TestSandbox::new("egui_x_polling_badges");
     let egui_profile =
-        scry_egui::ShellProfile::sandboxed("scry", "Scry", false, egui_sandbox.path())
+        scry_egui::ShellProfile::sandboxed("scry", "scry", false, egui_sandbox.path())
             .with_toolkit_id("egui");
     let x_egui = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin));
     let egui_router = scry_egui::ViewRouter::new().with_plugin(x_egui);

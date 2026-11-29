@@ -44,7 +44,7 @@ fn main() {
         cfg!(feature = "iced"),
         cfg!(any(feature = "egui", feature = "egui-glow")),
     );
-    let base_profile = scry_runtime::ShellProfile::multi_plugin("scry", "Scry");
+    let base_profile = scry_runtime::ShellProfile::multi_plugin("scry", "scry");
 
     match launch_tk {
         #[cfg(any(feature = "egui", feature = "egui-glow"))]

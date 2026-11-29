@@ -36,7 +36,7 @@ fn x_plugin_zero_unwrap_zero_cross_toolkit_contamination_and_zero_keybind_collis
     // 1. Zero `.unwrap(` or `.expect(` in all production code of `scry-plugin-x`, plus `scry-*` manifest bounds
     let x_manifest =
         std::fs::read_to_string(crate_root.join("Cargo.toml")).expect("scry-plugin-x Cargo.toml");
-    assert!(x_manifest.contains("for Scry"));
+    assert!(x_manifest.contains("for scry"));
     assert!(x_manifest.contains("scry-core.workspace = true"));
     assert!(x_manifest.contains("scry-runtime.workspace = true"));
     assert!(x_manifest.contains("scry-iced = { workspace = true, optional = true }"));
@@ -303,7 +303,7 @@ async fn default_shell_tracing_filter_enables_x_plugin_http_logs_without_leaking
         }
     }
 
-    let profile = scry_runtime::ShellProfile::multi_plugin("scry", "Scry");
+    let profile = scry_runtime::ShellProfile::multi_plugin("scry", "scry");
     let filter_str = scry_runtime::default_tracing_filter(&profile);
     assert!(
         filter_str.contains("scry_plugin_x=info"),

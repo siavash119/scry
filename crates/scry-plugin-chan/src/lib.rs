@@ -855,7 +855,7 @@ mod architecture_tests {
     fn test_chan_egui_view_mounts_chan_core_and_renders_route_fallbacks() {
         let sandbox = scry_core::TestSandbox::new("chan_egui_mount_test");
         let profile =
-            scry_egui::ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox);
+            scry_egui::ShellProfile::sandboxed("scry-chan-egui", "scry-chan", true, &sandbox);
         let router = scry_egui::ViewRouter::new().with_plugin(crate::ChanPlugin::new_plugin());
         let mut shell = scry_egui::BrowserShell::new(profile, router);
         let ctx = egui::Context::default();

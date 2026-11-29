@@ -204,7 +204,7 @@ A single unauthenticated probe to `https://8chan.moe` returned:
 **Impact on `ChanClient` ([`client.rs`](../../crates/scry-plugin-chan/src/model/api/client.rs)) & `CookieStore` ([`cookie.rs`](../../crates/scry-core/src/cookie.rs))**:
 - Checking only `status == 403 || status == 503` misses `HTTP 200` with `x-powblock-status: required` and `text/html`, which would otherwise cause a JSON parse error instead of showing the anti-bot clearance banner.
 - **Required fix (strictly zero-bypass, honoring [`ADR 0008`](../adr/0008-origin-scoped-cookie-store-and-cloudflare-clearance.md))**:
-  1. Detect `headers.get("x-powblock-status").eq_ignore_ascii_case("required")` or `<title>POWBlock Check` (even on `HTTP 200`) and map it to `TransportOutcome::CloudflareChallenge` so the user gets Scry's standard *"Open in Browser -> Import Cookies"* banner without ever attempting automated PoW solving.
+  1. Detect `headers.get("x-powblock-status").eq_ignore_ascii_case("required")` or `<title>POWBlock Check` (even on `HTTP 200`) and map it to `TransportOutcome::CloudflareChallenge` so the user gets scry's standard *"Open in Browser -> Import Cookies"* banner without ever attempting automated PoW solving.
   2. Include `8chan.moe`'s clearance cookies (any `powblock` / gateway clearance cookie names, plus `captchaid`/`captchaexpiration` if appropriate, while keeping `login`/`hash` as `CookieClass::Account`) in `CookieDomainSpec::with_access_cookies(...)` so `PrivateTab`s can read `8chan.moe` without leaking staff/board-owner `login`/`hash` cookies.
 
 ### 7.2 Conditional HTTP (`If-Modified-Since` Exact-String Caveat!)

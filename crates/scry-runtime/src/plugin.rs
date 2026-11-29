@@ -85,6 +85,8 @@ pub enum PluginPanelAction {
 pub enum CrossUrlMode {
     OpenChild,
     OpenChildBackground,
+    OpenPrivateChild,
+    OpenPrivateChildBackground,
     OpenBackground,
     ReplaceActive,
     ForceExternal,
@@ -1542,6 +1544,7 @@ pub struct PluginOutcome<R, M> {
     pub file_dialogs: Vec<FileDialogRequest<M>>,
     pub screenshot_requests: Vec<PluginScreenshotRequest<M>>,
     pub nav_actions: Vec<(Option<TabId>, NavAction<R>)>,
+    pub private_nav_actions: Vec<(Option<TabId>, NavAction<R>)>,
     pub cross_url_actions: Vec<CrossUrlRequest>,
     pub badge_updates: Vec<(TabId, TabBadge)>,
     pub title_updates: Vec<(TabId, String)>,
@@ -1571,6 +1574,7 @@ impl<R, M> PluginOutcome<R, M> {
             file_dialogs: Vec::new(),
             screenshot_requests: Vec::new(),
             nav_actions: Vec::new(),
+            private_nav_actions: Vec::new(),
             cross_url_actions: Vec::new(),
             badge_updates: Vec::new(),
             title_updates: Vec::new(),
@@ -1615,6 +1619,7 @@ impl<R, M> PluginOutcome<R, M> {
         self.file_dialogs.extend(other.file_dialogs);
         self.screenshot_requests.extend(other.screenshot_requests);
         self.nav_actions.extend(other.nav_actions);
+        self.private_nav_actions.extend(other.private_nav_actions);
         self.cross_url_actions.extend(other.cross_url_actions);
         self.badge_updates.extend(other.badge_updates);
         self.title_updates.extend(other.title_updates);
@@ -1667,6 +1672,11 @@ impl<R, M> PluginOutcome<R, M> {
 
     pub fn with_nav(mut self, source_tab: Option<TabId>, action: NavAction<R>) -> Self {
         self.nav_actions.push((source_tab, action));
+        self
+    }
+
+    pub fn with_private_nav(mut self, source_tab: Option<TabId>, action: NavAction<R>) -> Self {
+        self.private_nav_actions.push((source_tab, action));
         self
     }
 
@@ -1878,6 +1888,12 @@ pub trait PluginCore: Any + Send + 'static {
 
     fn supports_custom_container(&self) -> bool {
         false
+    }
+
+    /// Optional preferred `(CardWidthMode, max_card_width_px)` advertised by this plugin so
+    /// `UnifiedFeed` containers in `Auto` card-width mode match participating plugins' card geometry.
+    fn preferred_card_width(&self) -> Option<(scry_core::CardWidthMode, f32)> {
+        None
     }
 
     fn feed_items(

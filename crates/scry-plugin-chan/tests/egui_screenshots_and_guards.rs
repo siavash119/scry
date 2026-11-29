@@ -23,7 +23,7 @@ use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
 fn create_sandboxed_chan_egui_shell(test_name: &str) -> (TestSandbox, BrowserShell, egui::Context) {
     let sandbox = TestSandbox::new(test_name);
     let profile =
-        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "scry-chan", true, &sandbox).with_toolkit_id("egui");
 
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
@@ -208,7 +208,7 @@ fn test_egui_screenshot_without_wgpu_feature_returns_capability_diagnostic_witho
 
     // 3. CLI screenshot returns Err(1) cleanly without panicking
     let egui_profile =
-        ShellProfile::sandboxed("scry-chan", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan", "scry-chan", true, &sandbox).with_toolkit_id("egui");
     let chan_ctx = egui_profile.load_resolved_plugin_context(CHAN_PLUGIN_ID);
     let store = ArchiveStore::new(chan_ctx.default_data_subdir("storage"));
     store
@@ -438,7 +438,7 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
 
     let sandbox = TestSandbox::new("egui_out_of_order_screenshots");
     let profile =
-        ShellProfile::sandboxed("scry-chan-egui", "Scry Chan", true, &sandbox).with_toolkit_id("egui");
+        ShellProfile::sandboxed("scry-chan-egui", "scry-chan", true, &sandbox).with_toolkit_id("egui");
     let mut router = ViewRouter::new();
     router.register_core_and_view(
         scry_plugin_chan::ChanCore::new_plugin(),
@@ -1321,7 +1321,7 @@ fn test_cli_screenshot_routes_through_egui_wgpu() {
         .unwrap_or_else(|e| e.into_inner());
     let sandbox = TestSandbox::new("egui_cli_screenshot_routing");
     let mut settings_ctrl = scry_runtime::SettingsController::load(
-        ShellProfile::sandboxed("scry-chan", "Scry Chan", true, &sandbox).with_toolkit_id("egui"),
+        ShellProfile::sandboxed("scry-chan", "scry-chan", true, &sandbox).with_toolkit_id("egui"),
     );
     let _ = settings_ctrl.handle(
         SettingsEvent::ui(
@@ -1387,7 +1387,7 @@ fn test_cli_screenshot_routes_through_egui_wgpu() {
 
         // Also verify multi-plugin `scry chan screenshot ...` dispatch via `resolve_and_dispatch_cli`!
         let scry_sandbox = TestSandbox::new("scry_multi_plugin_cli_egui_screenshot");
-        let scry_prof = ShellProfile::multi_plugin("scry", "Scry")
+        let scry_prof = ShellProfile::multi_plugin("scry", "scry")
             .with_toolkit_id("egui")
             .with_profile_dir(&scry_sandbox)
             .with_ipc_enabled(false);
@@ -1493,7 +1493,7 @@ fn strip_launch_standalone_macro(source: &str) -> String {
 fn test_all_scry_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_guards() {
     let ws_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 
-    // 1. All Scry workspace crate `src` directories exist, are non-empty, and have zero production `.unwrap(` / `.expect(`
+    // 1. All scry workspace crate `src` directories exist, are non-empty, and have zero production `.unwrap(` / `.expect(`
     let crate_src_dirs = [
         "src",
         "crates/scry-core/src",

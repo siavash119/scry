@@ -1,8 +1,10 @@
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::tab::TabId;
+use crate::universal_card::CardMediaTileKind;
 
 /// Typed media resource identifier distinguishing on-disk archive/cache files (`Disk`)
 /// from RAM-only private-browsing media keys (`Ephemeral`).
@@ -91,10 +93,59 @@ pub enum ContainerViewMode {
     FolderOverview,
 }
 
+/// Default maximum thumbnail bounding box (`150px`, matching 4chan/8chan catalog & thread
+/// thumbnails) used by `UnifiedFeed` side-by-side media cards.
+pub const UNIFIED_FEED_THUMB_MAX_BOX: f32 = 150.0;
+
+/// Media presentation layout for a [`FeedItem`] inside `UnifiedFeed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedMediaLayout {
+    /// Stacked side-by-side `CardMedia` thumbnails to the left of body text (`150px` box,
+    /// matching imageboard Merged Stream posts).
+    #[default]
+    SideBySideThumbs,
+    /// `1`–`4` tile `CardMediaGrid` rendered below body text (matching `XPlugin` Merged Stream posts).
+    PostBodyGrid,
+}
+
+/// Rich media attachment descriptor projected onto a [`FeedItem`] so `UnifiedFeed` renders
+/// full-fidelity `150px` side-by-side thumbnails, `1`–`4` tile post-body media grids, inline
+/// original-image expansion (`e` / `Alt+e` / `E`), `1:1` zoom (`z`), multi-attachment cycling
+/// (`{` / `}`), video/GIF badges, and sensitive-media blur.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FeedMediaAttachment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<MediaKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_media: Option<MediaKey>,
+    #[serde(default)]
+    pub kind: CardMediaTileKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb_dims: Option<(u32, u32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub natural_dims: Option<(u32, u32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_info: Option<String>,
+    #[serde(default)]
+    pub sensitive_blurred: bool,
+}
+
+/// Embedded quoted-post preview card projected onto a [`FeedItem`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FeedQuotedCard {
+    pub author_label: String,
+    pub body_text: String,
+    #[serde(default)]
+    pub target_url: String,
+}
+
 /// Domain-neutral chronological stream entry projected by a `ViewPlugin` so `Container` folders
 /// spanning multiple heterogeneous plugins (`4chan`, `x.com`, `youtube.com`, `notes`) can render
 /// a unified interleaved timeline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FeedItem {
     pub id: String,
     pub plugin_id: String,
@@ -102,18 +153,62 @@ pub struct FeedItem {
     pub source_tab_id: TabId,
     pub source_label: String,
     pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle_or_subtitle: Option<String>,
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub header_badges: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_headers: Vec<String>,
     pub body_summary: String,
     pub timestamp_unix: i64,
     pub timestamp_display: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail_path: Option<MediaKey>,
+    #[serde(default)]
+    pub media_layout: FeedMediaLayout,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<FeedMediaAttachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quoted_card: Option<Box<FeedQuotedCard>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub footer_badges: Vec<String>,
     pub is_unread: bool,
     pub is_highlighted: bool,
     pub target_url: String,
 }
 
 impl FeedItem {
+    /// Returns the rich [`FeedMediaAttachment`] list when populated, or synthesizes a single
+    /// image attachment from legacy `thumbnail_path` when `media` is empty.
+    pub fn effective_media(&self) -> Cow<'_, [FeedMediaAttachment]> {
+        if !self.media.is_empty() {
+            Cow::Borrowed(self.media.as_slice())
+        } else if let Some(ref thumb) = self.thumbnail_path {
+            Cow::Owned(vec![FeedMediaAttachment {
+                thumbnail: Some(thumb.clone()),
+                full_media: Some(thumb.clone()),
+                kind: CardMediaTileKind::Image,
+                ..FeedMediaAttachment::default()
+            }])
+        } else {
+            Cow::Borrowed(&[])
+        }
+    }
+
+    /// Returns `true` when this feed item carries at least one rich attachment or legacy `thumbnail_path`.
+    pub fn has_media(&self) -> bool {
+        !self.media.is_empty() || self.thumbnail_path.is_some()
+    }
+
+    /// Returns the number of media attachments (`0..=N`) available on this feed item.
+    pub fn media_count(&self) -> usize {
+        if !self.media.is_empty() {
+            self.media.len()
+        } else {
+            usize::from(self.thumbnail_path.is_some())
+        }
+    }
     /// Computes a deterministic 64-bit FNV-1a key strictly below
     /// [`crate::virtual_stream::VIRTUAL_STREAM_SENTINEL_START`] for keyed widget-tree recycling
     /// and layout measurement caching.

@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use scry_core::{
-    FeedItem, KeyPressInput, NavAction, PluginCliSubcommand, PluginKeybindSpec, PluginTabStore,
-    RouteMeta, TabBadge, TabId,
+    CardMediaTileKind, FeedItem, FeedMediaAttachment, FeedMediaLayout, KeyPressInput, NavAction,
+    PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, RouteMeta, TabBadge, TabId,
 };
 use scry_runtime::{
     FocusCycleIntent, FocusTarget, MediaStore, PluginContext, PluginCore, PluginEvent,
@@ -669,6 +669,22 @@ impl PluginCore for ChanCore {
         &[
             ("navigate_next", scry_core::STREAM_ACTION_NEXT),
             (scry_core::STREAM_ACTION_NEXT, scry_core::STREAM_ACTION_NEXT),
+            (
+                "open_thread_background",
+                scry_core::STREAM_ACTION_OPEN_BACKGROUND,
+            ),
+            (
+                scry_core::STREAM_ACTION_OPEN_BACKGROUND,
+                scry_core::STREAM_ACTION_OPEN_BACKGROUND,
+            ),
+            (
+                scry_core::STREAM_ACTION_OPEN_PRIVATE,
+                scry_core::STREAM_ACTION_OPEN_PRIVATE,
+            ),
+            (
+                scry_core::STREAM_ACTION_OPEN_PRIVATE_BACKGROUND,
+                scry_core::STREAM_ACTION_OPEN_PRIVATE_BACKGROUND,
+            ),
             ("navigate_prev", scry_core::STREAM_ACTION_PREV),
             (scry_core::STREAM_ACTION_PREV, scry_core::STREAM_ACTION_PREV),
             ("navigate_top", scry_core::STREAM_ACTION_TOP),
@@ -1220,6 +1236,13 @@ impl PluginCore for ChanCore {
         true
     }
 
+    fn preferred_card_width(&self) -> Option<(scry_core::CardWidthMode, f32)> {
+        Some((
+            self.settings.post_card_width_mode,
+            self.settings.effective_post_card_max_width(),
+        ))
+    }
+
     fn feed_items(
         &self,
         tab_id: TabId,
@@ -1234,6 +1257,28 @@ impl PluginCore for ChanCore {
             .get(site_id.as_str())
             .cloned()
             .unwrap_or_else(crate::model::api::ChanSite::four_chan);
+        let tile_kind_for = |att: &crate::model::api::PostAttachment| -> CardMediaTileKind {
+            if att.is_video() {
+                CardMediaTileKind::Video
+            } else if att.ext.eq_ignore_ascii_case(".gif") {
+                CardMediaTileKind::Gif
+            } else {
+                CardMediaTileKind::Image
+            }
+        };
+        let format_att_info = |att: &crate::model::api::PostAttachment| -> Option<String> {
+            let kb = (att.fsize + 512) / 1024;
+            match att.w.zip(att.h).filter(|&(w, h)| w > 0 && h > 0) {
+                Some((w, h)) => Some(format!(
+                    "📎 {}{} ({kb} KB, {w}×{h})",
+                    att.filename, att.ext
+                )),
+                None if !att.filename.is_empty() => {
+                    Some(format!("📎 {}{} ({kb} KB)", att.filename, att.ext))
+                }
+                _ => None,
+            }
+        };
         match route {
             ChanRoute::Thread {
                 board_code,
@@ -1253,10 +1298,52 @@ impl PluginCore for ChanCore {
                         tab_state.is_post_visible_in_tab(p, board_code, &self.compiled_filters)
                     })
                     .map(|p| {
-                        let thumb = self
-                            .repo
-                            .peek_media(is_priv, &p.thread_thumb_ref(board_code, *thread_no));
+                        let eff_b = p.effective_board(board_code);
+                        let eff_atts = p.effective_attachments();
+                        let media: Vec<FeedMediaAttachment> = eff_atts
+                            .iter()
+                            .enumerate()
+                            .map(|(ai, att)| {
+                                let tk = self
+                                    .repo
+                                    .peek_media(is_priv, &p.thread_thumb_ref_at(eff_b, *thread_no, ai));
+                                let fk = self.repo.peek_media(
+                                    is_priv,
+                                    &p.thread_original_ref_at(eff_b, *thread_no, ai),
+                                );
+                                FeedMediaAttachment {
+                                    thumbnail: tk,
+                                    full_media: fk,
+                                    kind: tile_kind_for(att),
+                                    thumb_dims: att
+                                        .tn_w
+                                        .zip(att.tn_h)
+                                        .filter(|&(w, h)| w > 0 && h > 0),
+                                    natural_dims: att
+                                        .w
+                                        .zip(att.h)
+                                        .filter(|&(w, h)| w > 0 && h > 0),
+                                    external_url: Some(att.resolved_original_url(&chan_site, eff_b)),
+                                    file_info: format_att_info(att),
+                                    sensitive_blurred: att.spoiler,
+                                }
+                            })
+                            .collect();
+                        let thumb = media
+                            .first()
+                            .and_then(|m| m.thumbnail.clone())
+                            .or_else(|| {
+                                self.repo
+                                    .peek_media(is_priv, &p.thread_thumb_ref(board_code, *thread_no))
+                            });
                         let is_you = tab_state.is_you_post(p.no);
+                        let mut header_badges = Vec::new();
+                        if is_you {
+                            header_badges.push("(You)".to_string());
+                        }
+                        if p.resto == 0 {
+                            header_badges.push("OP".to_string());
+                        }
                         let body_summary = idx
                             .clean_comments
                             .get(&p.no)
@@ -1266,11 +1353,14 @@ impl PluginCore for ChanCore {
                         FeedItem {
                             id: format!("{}:{}:{}:{}", site_id.as_str(), board_code, thread_no, p.no),
                             plugin_id: CHAN_PLUGIN_ID.to_string(),
-                            plugin_badge: format!("/{}/", p.effective_board(board_code)),
+                            plugin_badge: format!("/{}/", eff_b),
                             source_tab_id: tab_id,
-                            source_label: format!("/{}/ #{}", p.effective_board(board_code), thread_no),
+                            source_label: format!("/{}/ #{}", eff_b, thread_no),
                             author: Some(p.clean_name()),
+                            handle_or_subtitle: Some(format!("No.{}", p.no)),
                             title: p.clean_sub(),
+                            header_badges,
+                            sub_headers: Vec::new(),
                             body_summary,
                             timestamp_unix: p.time as i64,
                             timestamp_display: p
@@ -1278,10 +1368,14 @@ impl PluginCore for ChanCore {
                                 .clone()
                                 .unwrap_or_else(|| p.time.to_string()),
                             thumbnail_path: thumb,
+                            media_layout: FeedMediaLayout::SideBySideThumbs,
+                            media,
+                            quoted_card: None,
+                            footer_badges: Vec::new(),
                             is_unread: false,
                             is_highlighted: is_you,
                             target_url: chan_site.canonical_thread_uri(
-                                p.effective_board(board_code),
+                                eff_b,
                                 *thread_no,
                                 Some(p.no),
                             ),
@@ -1302,7 +1396,40 @@ impl PluginCore for ChanCore {
                     .filter_map(|t| {
                         let op = t.op()?;
                         let eff_b = op.effective_board(board_code);
-                        let thumb = self.repo.peek_media(is_priv, &op.board_thumb_ref(eff_b));
+                        let eff_atts = op.effective_attachments();
+                        let media: Vec<FeedMediaAttachment> = eff_atts
+                            .iter()
+                            .map(|att| {
+                                let tk = self.repo.peek_media(
+                                    is_priv,
+                                    &att.board_thumb_ref(op.site_id.clone(), eff_b, op.time),
+                                );
+                                let fk = self.repo.peek_media(
+                                    is_priv,
+                                    &att.board_original_ref(op.site_id.clone(), eff_b, op.time),
+                                );
+                                FeedMediaAttachment {
+                                    thumbnail: tk,
+                                    full_media: fk,
+                                    kind: tile_kind_for(att),
+                                    thumb_dims: att
+                                        .tn_w
+                                        .zip(att.tn_h)
+                                        .filter(|&(w, h)| w > 0 && h > 0),
+                                    natural_dims: att
+                                        .w
+                                        .zip(att.h)
+                                        .filter(|&(w, h)| w > 0 && h > 0),
+                                    external_url: Some(att.resolved_original_url(&chan_site, eff_b)),
+                                    file_info: format_att_info(att),
+                                    sensitive_blurred: att.spoiler,
+                                }
+                            })
+                            .collect();
+                        let thumb = media
+                            .first()
+                            .and_then(|m| m.thumbnail.clone())
+                            .or_else(|| self.repo.peek_media(is_priv, &op.board_thumb_ref(eff_b)));
                         Some(FeedItem {
                             id: format!("{}:{}:{}:{}", site_id.as_str(), eff_b, op.no, op.no),
                             plugin_id: CHAN_PLUGIN_ID.to_string(),
@@ -1310,7 +1437,10 @@ impl PluginCore for ChanCore {
                             source_tab_id: tab_id,
                             source_label: format!("/{}/ Board", eff_b),
                             author: Some(op.clean_name()),
+                            handle_or_subtitle: Some(format!("No.{}", op.no)),
                             title: op.clean_sub(),
+                            header_badges: vec!["OP".to_string()],
+                            sub_headers: Vec::new(),
                             body_summary: op
                                 .clean_com()
                                 .unwrap_or_else(|| format!("Thread #{}", op.no)),
@@ -1320,6 +1450,10 @@ impl PluginCore for ChanCore {
                                 .clone()
                                 .unwrap_or_else(|| op.time.to_string()),
                             thumbnail_path: thumb,
+                            media_layout: FeedMediaLayout::SideBySideThumbs,
+                            media,
+                            quoted_card: None,
+                            footer_badges: Vec::new(),
                             is_unread: false,
                             is_highlighted: false,
                             target_url: chan_site.canonical_thread_uri(eff_b, op.no, None),

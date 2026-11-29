@@ -615,7 +615,7 @@ mod tests {
         use crate::shell::BrowserShell;
 
         let sandbox = TestSandbox::new("settings-ctrl-keybinds");
-        let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
         let (mut shell, _) = BrowserShell::new(
             profile,
             ViewRouter::new().with_plugin((MockPlugin::default(), MockPluginView)),
@@ -748,7 +748,7 @@ mod tests {
         use crate::shell::BrowserShell;
 
         let sandbox = TestSandbox::new("settings-ctrl-reset");
-        let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
         let (mut shell, _) = BrowserShell::new(
             profile,
             ViewRouter::new().with_plugin((
@@ -863,7 +863,7 @@ mod tests {
 
         let sandbox = TestSandbox::new("settings-ctrl-bundle");
         let src_profile =
-            ShellProfile::sandboxed("scry", "Scry", false, sandbox.path().join("src"));
+            ShellProfile::sandboxed("scry", "scry", false, sandbox.path().join("src"));
         let (mut src_shell, _) = BrowserShell::new(
             src_profile,
             ViewRouter::new().with_plugin((MockPlugin::default(), MockPluginView)),
@@ -892,7 +892,7 @@ mod tests {
         assert_eq!(exported.shell.custom_data_dir, None);
 
         let dst_profile =
-            ShellProfile::sandboxed("scry", "Scry", false, sandbox.path().join("dst"));
+            ShellProfile::sandboxed("scry", "scry", false, sandbox.path().join("dst"));
         let (mut dst_shell, _) = BrowserShell::new(
             dst_profile,
             ViewRouter::new().with_plugin((MockPlugin::default(), MockPluginView)),
@@ -1032,7 +1032,7 @@ mod tests {
         }
 
         let sandbox = TestSandbox::new("iced-cookie-shell-core");
-        let profile = ShellProfile::sandboxed("scry", "Scry", false, sandbox.path());
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
         let specs = vec![CookieDomainSpec::new("iced.example")];
         let store = SharedCookieStore::in_memory_with_specs("iced.example", &specs);
         let _ = store.import_from_str(
