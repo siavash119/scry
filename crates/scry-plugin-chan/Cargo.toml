@@ -9,6 +9,7 @@ description = "Imageboard and local SQLite archive ViewPlugin for Scry (4chan & 
 default = ["iced"]
 iced = ["dep:scry-iced", "dep:iced"]
 egui = ["dep:scry-egui", "dep:egui", "dep:egui_virtual_list"]
+egui-wgpu = ["egui", "scry-egui/wgpu"]
 
 [dependencies]
 scry-core.workspace = true
@@ -31,7 +32,6 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing = "0.1"
 
 [dev-dependencies]
-scry-egui = { workspace = true, features = ["wgpu"] }
 scry-plugin-notes.workspace = true
 tokio.workspace = true
 

@@ -5,20 +5,8 @@ use scry_plugin_x::{X_PLUGIN_ID, XPlugin};
 use scry_runtime::{RuntimeRouter, ShellProfile, ordered_settings_sections};
 
 fn sandboxed_cmd(bin: &str, sandbox: &TestSandbox) -> Command {
-    let home = sandbox.join("home");
-    let xdg_cfg = sandbox.join("xdg_config");
-    let xdg_data = sandbox.join("xdg_data");
-    let xdg_run = sandbox.join("xdg_run");
-    std::fs::create_dir_all(&home).expect("create sandbox home");
-    std::fs::create_dir_all(&xdg_cfg).expect("create sandbox xdg_cfg");
-    std::fs::create_dir_all(&xdg_data).expect("create sandbox xdg_data");
-    std::fs::create_dir_all(&xdg_run).expect("create sandbox xdg_run");
-
     let mut cmd = Command::new(bin);
-    cmd.env("HOME", &home)
-        .env("XDG_CONFIG_HOME", &xdg_cfg)
-        .env("XDG_DATA_HOME", &xdg_data)
-        .env("XDG_RUNTIME_DIR", &xdg_run);
+    sandbox.isolate_command(&mut cmd);
     cmd
 }
 
@@ -103,7 +91,7 @@ fn test_scry_x_standalone_profile_isolation_settings_chrome_and_cli_binary() {
         String::from_utf8_lossy(&import_out.stderr)
     );
     let isolated_cookies = sandbox
-        .join("xdg_data")
+        .join("xdg-data")
         .join("scry-x")
         .join("plugins")
         .join(X_PLUGIN_ID)

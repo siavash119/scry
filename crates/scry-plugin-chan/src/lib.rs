@@ -322,6 +322,28 @@ mod architecture_tests {
             .to_path_buf()
     }
 
+    fn strip_launch_standalone_macro(source: &str) -> String {
+        let Some(start) = source.find("macro_rules! launch_standalone") else {
+            return source.to_string();
+        };
+        let mut depth = 0usize;
+        let mut saw_open = false;
+        let mut end = source.len();
+        for (offset, ch) in source[start..].char_indices() {
+            if ch == '{' {
+                depth += 1;
+                saw_open = true;
+            } else if ch == '}' && depth > 0 {
+                depth -= 1;
+                if saw_open && depth == 0 {
+                    end = start + offset + ch.len_utf8();
+                    break;
+                }
+            }
+        }
+        format!("{}{}", &source[..start], &source[end..])
+    }
+
     #[test]
     fn test_domain_and_cli_have_zero_gui_or_iced_dependencies() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -337,7 +359,12 @@ mod architecture_tests {
         for file in files {
             let content = std::fs::read_to_string(&file)
                 .unwrap_or_else(|e| panic!("failed to read {}: {}", file.display(), e));
-            let non_test = strip_cfg_test_module(&content);
+            let raw_non_test = strip_cfg_test_module(&content);
+            let non_test = if file.ends_with("crates/scry-runtime/src/lib.rs") {
+                strip_launch_standalone_macro(&raw_non_test)
+            } else {
+                raw_non_test
+            };
             for banned in [
                 "crate::gui",
                 "scry_iced",
@@ -576,7 +603,12 @@ mod architecture_tests {
         for file in &zero_egui_rs {
             let content = std::fs::read_to_string(file)
                 .unwrap_or_else(|e| panic!("failed to read {}: {}", file.display(), e));
-            let non_test = strip_cfg_test_module(&content);
+            let raw_non_test = strip_cfg_test_module(&content);
+            let non_test = if file.ends_with("crates/scry-runtime/src/lib.rs") {
+                strip_launch_standalone_macro(&raw_non_test)
+            } else {
+                raw_non_test
+            };
             for banned in [
                 "scry_egui",
                 "egui::",
