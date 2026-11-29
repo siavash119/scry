@@ -1,6 +1,6 @@
-# XPlugin
+# XPlugin & scry-x
 
-Desktop X (`x.com`) browsing, publishing, and selective local archiving `ViewPlugin` built on the Bough browser shell using personal browser-session cookies with unauthenticated guest fallback.
+Desktop X (`x.com`) browsing, publishing, and selective local archiving `ViewPlugin` (`XPlugin`) built on the Scry browser shell, packaged either inside the multi-plugin `scry` browser or as the standalone `scry-x` application (`ShellProfile`), using personal browser-session cookies with unauthenticated guest fallback.
 
 ## Language
 
@@ -35,11 +35,11 @@ A local client-side rule matching keywords, regular expressions, hashtags, or au
 _Avoid_: ServerMute, BlockRule
 
 **XStream**:
-An X specialization of Bough's `VirtualStream` over `XCard`s supporting cursor pagination, multi-media grid expansion, inline `QuotePost` cards, and keyboard navigation.
+An X specialization of Scry's `VirtualStream` over `XCard`s supporting cursor pagination, multi-media grid expansion, inline `QuotePost` cards, and keyboard navigation.
 _Avoid_: TweetList, TimelineWidget
 
 **XCard**:
-An X specialization of Bough's `UniversalCard` presenting author handle and avatar, `Repost` attribution, reply context, 1–4 attachment media grids, embedded `QuotePost`s or read-only polls, and Like/Repost/Bookmark actions.
+An X specialization of Scry's `UniversalCard` presenting author handle and avatar, `Repost` attribution, reply context, 1–4 attachment media grids, embedded `QuotePost`s or read-only polls, and Like/Repost/Bookmark actions.
 _Avoid_: TweetCard, StatusRow
 
 ### Composition & Persistence

@@ -1,99 +1,187 @@
-# ChanPlugin & rschan
+# Scry
 
-Offline-first desktop imageboard `ViewPlugin` (`ChanPlugin`) and local media archiver built on the Bough browser shell, packaged either inside the multi-plugin `bough` browser or as the standalone `rschan` application (`ShellProfile`), featuring recursive inline reply nesting, offscreen post screenshots, and Vim keyboard navigation.
+General-purpose multi-window desktop browser shell with hierarchical Tree Style Tabs, container folders, private tabs and windows, navigation history, and pluggable custom views, shipped both as the primary multi-plugin `scry` browser and as dedicated single-plugin standalone applications (`scry-chan`, `scry-x`).
 
 ## Language
 
-### Post Streams & Navigation
+### Workspace & Windows
 
-**MultiBoard**:
-A single-site composite board view combining two or more boards (or a site-defined overboard) from the same `ChanSite` into one sorted Board Index or Catalog stream with per-board source badges.
-_Avoid_: CrossSiteFeed, CombinedBoard, SuperBoard
+**BrowserShell**:
+The native user-interface host for a specific toolkit that binds `ShellCore` to operating-system windows, input and focus events, clipboard and file dialogs, GPU texture caches, and `PluginView` rendering.
+_Avoid_: AppWrapper, WindowManager, BrowserFrame
 
-**PostAttachment**:
-An individual uploaded media or file entry belonging to a post (zero, one, or many per post), carrying its own preview thumbnail, original media locator, dimensions, file metadata, spoiler state, and inline expansion/zoom state.
-_Avoid_: PostFile, MediaSlot, UploadItem
+**ShellCore**:
+The toolkit-independent heart of the browser shell owning `WindowWorkspace`, `ViewRouter` routing, unified settings, `MediaStore`, logical `DockablePanel` placement and privacy, `UnifiedFeed` state, single-instance command-line URL forwarding, and offscreen capture coordination.
+_Avoid_: ShellController, RuntimeState, AppEngine
 
-**TabSession**:
-The per-tab imageboard browsing state holding loaded board, thread, catalog, or archive data, `PostFocus`, `PostSelection`, inline nested reply expansion paths, expanded media state, unread and `(You)` tracking, per-thread auto-refresh state, and `JumpList` history.
-_Avoid_: TabViewState, TabContext, ViewModel
+**ShellProfile**:
+The explicit launch identity of an executable target configuring `BrowserShell` either as the multi-plugin `scry` browser (with `<plugin> <subcommand>` command-line dispatch and multi-plugin management) or as a dedicated standalone single-plugin application such as `scry-chan` or `scry-x` (with isolated configuration, data, and single-instance socket roots, top-level command-line subcommands, and single-plugin settings chrome).
+_Avoid_: BuildFlavor, AppMode, BrandingConfig
 
-**PostStream**:
-An imageboard specialization of Bough's `VirtualStream` over `PostCard`s (Thread, Merged Container, Board Index preview, or Archive Explorer) sharing `PostFocus` navigation, selectable comments, inline quote nesting, and media expansion.
-_Avoid_: PostList, FeedView
+**WindowWorkspace**:
+The unified multi-window workspace owning every open window's `TabTree` and state alongside focused-window tracking, monotonic tab-identifier allocation, normal versus `PrivateWindow` closed-tab and closed-window history stacks, and multi-window session persistence.
+_Avoid_: PrimarySecondarySplit, WindowRegistry
 
-**PostCard**:
-An imageboard specialization of Bough's `UniversalCard` presenting post numbers, `(You)` and reply-to-`(You)` indicators, thread status badges, country flags, `>>quote` backlinks, inline nested replies, and highlighted comments.
-_Avoid_: ChanCard, PostBox
+**AppWindowState**:
+An open browser window owning its own `TabTree`, sidebar visibility and address bar state, history and search bar state, and window geometry while sharing global tab sessions and closed history.
+_Avoid_: WindowContext, SecondaryShell
 
-**MergedPostItem**:
-A post from a child thread tab projected into a parent Container folder's chronological stream, tagged with its originating site, board code, and thread number.
-_Avoid_: ContainerPost, FlattenedPost
+**TabTree**:
+The per-window hierarchical Tree Style Tab workspace owning root and nested child tabs, Container folders, active tab selection, and recursive `TabBadge` rollups.
+_Avoid_: TabManager, TabWorkspace, SidebarState
 
-**PostFocus**:
-The per-tab active post or thread cursor (root post plus optional `NestedReplyPath`) targeted by single-post keyboard actions and kept clamped inside the active viewport during scrolling.
-_Avoid_: SelectedPost, ActiveCard, CursorIndex
+**TabSubtree**:
+A detached root tab and all of its recursive descendants with parent-child links intact, used for cross-window drag-and-drop, tear-off to a new window, and closed-tab snapshots.
+_Avoid_: DetachedBranch, TabFragment
 
-**PostSelection**:
-A per-tab set of user-marked root post numbers within a Thread or Merged Container stream targeted for batch actions such as multi-post screenshot capture.
-_Avoid_: CheckedPosts, MarkedItems, HighlightSet
+**TabBadge**:
+A domain-neutral status indicator on a tab row representing primary unread counts, highlighted activity counts, or an alert label, rolled up across collapsed ancestor tabs and Container folders.
+_Avoid_: UnreadPill, RowCounter
 
-**NestedReplyPath**:
-An ordered chain of post references starting at a root or OP post and ending at an inline-expanded local or cross-thread quoted/replying post or Board Index preview reply, uniquely identifying a nested card at any depth.
-_Avoid_: QuoteChain, ReplyTreeKey
+### Privacy & History
 
-**JumpList**:
-A per-tab bounded stack of prior `PostFocus` positions within a thread stream recorded before quote-jump navigation (`Ctrl+o` / `Ctrl+i`), distinct from Bough's route-level `RouteHistory`.
+**PrivateTab**:
+An ephemeral tab whose navigation state and view data exist exclusively in memory and are excluded from session persistence and normal closed-tab history; child tabs opened from a `PrivateTab` inherit its private status.
+_Avoid_: IncognitoTab, EphemeralTab
+
+**PrivateWindow**:
+A browser window in which every tab is a `PrivateTab` and whose closed-tab and closed-window history lives in an isolated ephemeral stack cleared as soon as the last `PrivateWindow` closes.
+_Avoid_: IncognitoWindow, StealthWindow
+
+**CookieStore**:
+An origin-scoped cookie and `User-Agent` store instantiated per `ViewPlugin` inside its isolated plugin data directory, classifying stored cookies into `AccessCookie`s and `AccountCookie`s, tracking expiry and per-domain `User-Agent` overrides (falling back to Scry's global `User-Agent` when unset), and holding `PrivateTab` `Set-Cookie` rotations in an ephemeral in-memory overlay.
+_Avoid_: FlatCookieMap, GlobalCookieDB
+
+**AccessCookie**:
+An anti-bot clearance or network-gateway cookie (such as Cloudflare or DDoS-Guard clearance tokens) that permits HTTP access to an origin without identifying a user account, sent in both normal tabs and `PrivateTab`s.
+_Avoid_: ClearanceToken, BypassCookie
+
+**AccountCookie**:
+A login, identity, or user-session cookie (the safe default classification for non-gateway cookies) sent in normal tabs and withheld in `PrivateTab`s unless the user enables account cookies in private tabs.
+_Avoid_: AuthCookie, LoginToken
+
+**AuthRecoveryBanner**:
+A reusable inline recovery bar displayed when an origin withholds content behind an anti-bot challenge, account lock, or missing `AccountCookie`, offering actions to open the target URL in the user's external browser and re-import browser cookies into `CookieStore`.
+_Avoid_: ChallengePopup, CaptchaSolver, LoginModal
+
+**ClosedTabEntry**:
+A snapshot of a closed `TabSubtree` and its former parent/sibling position stored in the closed-tabs history stack for restoration.
+_Avoid_: DeletedTab, TabBackup
+
+**ClosedWindowEntry**:
+A snapshot of a closed browser window's `TabTree` and geometry stored in the closed-windows history stack for restoration.
+_Avoid_: WindowBackup, SavedWindowState
+
+**RouteHistory**:
+The per-tab back and forward stack of prior routes visited when a tab navigates in-place rather than opening a child tab.
+_Avoid_: JumpList, BrowserBackStack
+
+### Routing & Plugins
+
+**ViewRouter**:
+The routing coordinator inside `BrowserShell` that composes one or more `ViewPlugin`s in user-configured priority order, dispatching URLs across enabled plugins, preserving tabs of disabled plugins as non-destructive dormant tabs, managing isolated plugin state and settings, resolving `PluginThemeOverride`s, routing `AuxiliaryWindow`s, and rendering `Container` views across `ContainerViewMode`s.
+_Avoid_: PluginManager, ViewRegistry, BrowserHost
+
+**SettingsWindow**:
+The singleton standalone preferences window hosting global shell configuration and plugin-contributed settings sections outside any browser window's `TabTree`, opened by the global settings shortcut and sidebar settings button.
+_Avoid_: SettingsModal, PreferencesPopup, OptionsDialog
+
+**SettingsTab**:
+An in-window browser tab navigated to a settings address (`scry://settings`) inside a `TabTree`, rendering the same global shell and plugin settings view inline within a browser window.
+_Avoid_: InlineSettingsModal, PreferencesPane
+
+**SettingsBundle**:
+A portable snapshot combining global shell preferences and every registered plugin's configuration into a single exportable and importable archive while excluding credentials, open tab sessions, and downloaded media archives.
+_Avoid_: ProfileDump, ConfigBackup
+
+**ViewPlugin**:
+A self-contained site or domain module registered with `ViewRouter` that pairs a toolkit-independent `PluginCore` with a `PluginView` for the active browser shell frontend.
+_Avoid_: TabApplet, SubApp, HostDelegate
+
+**PluginCore**:
+The toolkit-independent heart of a plugin that claims matching URL patterns and owns routes, per-tab state, isolated settings and declarative settings sections, scoped keybindings, background work, optional `FeedItem` projections, and headless command-line operations.
+_Avoid_: HeadlessPlugin, PluginModel, DomainController
+
+**PluginView**:
+The user-interface rendering surface for a `PluginCore` that translates read-only tab and plugin state into native views, `DockablePanel` content, and optional offscreen captures for a specific browser shell frontend, owning any transient presentation caches.
+_Avoid_: ViewAdapter, RendererBridge, ToolkitSkin
+
+**PluginContext**:
+The isolated runtime environment supplied by `BrowserShell` to each `ViewPlugin`, providing plugin-scoped configuration, data, and cache storage paths along with standalone versus multi-plugin launch awareness.
+_Avoid_: PluginEnv, ServiceLocator
+
+**PluginTabStore**:
+The per-plugin tab-state store inside `ViewRouter` owning each tab's live plugin state, resetting state on non-matching in-place route replacement, stashing and restoring closed tab state alongside `ClosedTabEntry` and `ClosedWindowEntry`, pruning evicted history, and purging `PrivateTab` state on private-context teardown.
+_Avoid_: TabStateMap, StashCache
+
+**EndpointRateLimiter**:
+A shared two-lane (`Interactive` ahead of `Background`) request scheduler in the runtime that paces outgoing API and media calls per origin or endpoint using both minimum-interval spacing and server-reported quota reset windows.
+_Avoid_: ThrottleLoop, SleepTimer
+
+**MediaStore**:
+The shared media authority supplying plugins and views with decoded images, resampled previews, animated frames, and isolated ephemeral `PrivateTab` media buffers that are wiped immediately when private browsing closes.
+_Avoid_: ImageCache, TexturePool, MediaLoader
+
+**DockablePanel**:
+A floating, draggable, resizable secondary panel hosted by `BrowserShell` on behalf of a `ViewPlugin` — either workspace-scoped (a single panel across tabs, optionally pinned to one tab) or tab-scoped (at most one panel per tab, visible inline only on its owning tab when docked and remaining bound to its owning tab when detached) — that switches seamlessly between an in-window viewport-clamped overlay and a detached operating-system `AuxiliaryWindow`.
+_Avoid_: FloatingModal, PopoutWidget
+
+**AuxiliaryWindow**:
+A secondary operating-system window owned by a `ViewPlugin` and hosted by `BrowserShell` outside the main `TabTree` windows, such as a detached reply composer or pop-out media player.
+_Avoid_: ChildPopup, FloatingDialog
+
+**ContainerViewMode**:
+The display mode for a `Container` folder tab: `PluginMerged` (delegated to a single plugin's custom stream when all descendants belong to it), `UnifiedFeed` (interleaving `FeedItem`s across multiple plugins chronologically), or `FolderOverview` (the structural list of child tabs).
+_Avoid_: FolderLayout, GroupStyle
+
+**NativePlugin**:
+A `ViewPlugin` compiled directly into a Scry or standalone binary with full access to native custom user interface views, background tasks, and headless command-line operations.
+_Avoid_: BuiltinView, StaticModule
+
+**RuntimeExtension**:
+A dynamically installed, sandboxed plugin hosted through a declarative Scry view adapter inside `ViewRouter` without recompiling the browser binary.
+_Avoid_: DynamicLibraryPlugin, UserScript
+
+**FeedItem**:
+A domain-neutral chronological stream entry (source badge, author, timestamp, title/body summary, media preview, unread state, and target `NavAction`) optionally projected by a `ViewPlugin` so `Container` folders spanning multiple plugins can render a `UnifiedFeed`.
+_Avoid_: GenericPost, FeedEntry
+
+**VirtualStream**:
+A windowed vertical sequence of cards or items that mounts only the active viewport slice and focused item while preserving continuous scroll positioning, viewport-clamped keyboard focus, and optional intra-card sub-item focus.
+_Avoid_: VirtualList, InfiniteScroller
+
+**StreamJumpList**:
+A per-tab bounded back and forward stack of prior intra-stream focus positions recorded before quote, ancestor, or cross-reference jumps inside a `VirtualStream`, distinct from route-level `RouteHistory`.
 _Avoid_: ScrollHistory, BackStack
 
-### Composition, Screenshots & Settings
+**SharedKeybind**:
+A cross-plugin keyboard shortcut owned by Scry for universal stream navigation, edge alignment, inline reply nesting, media inspection, and draft initiation that applies uniformly across `UnifiedFeed` and every participating `ViewPlugin`.
+_Avoid_: DuplicatedStreamKey, GlobalPluginShortcut
 
-**PostDraft**:
-The per-tab reply or new-thread composition state owning the selected `PostDestination`, keep-open-after-submit preference, author fields, file attachment options, preview mode, and interactive CAPTCHA challenge progress.
-_Avoid_: ReplyForm, ComposerState, DraftModel
+**PanelKeybind**:
+A keyboard shortcut scoped either exclusively to a specific `DockablePanel` or to any open composer `DockablePanel` in the window so composer controls fire only while a matching panel is open without leaking stream shortcuts onto unrelated tabs.
+_Avoid_: RawKeyIntercept, GlobalComposerHook
 
-**PostDestination**:
-The selected posting target for a `PostDraft` — either a new thread on a specific board or a reply to a specific live thread available from the owning tab's context.
-_Avoid_: ReplyTarget, TargetRoute, PostEndpoint
+**UniversalCard**:
+A domain-neutral structured card surface arranging header metadata, right-aligned actions, optional single or multi-tile `CardMediaGrid` attachments, body content, and optional nested child cards with consistent width sizing, alternating row backgrounds, and semantic focus or highlight borders across plugins and built-in feeds.
+_Avoid_: GenericPost, BaseCard
 
-**PostScreenshot**:
-An offscreen-rendered image of a single focused post (with its inline nested replies), a `PostSelection`, or an entire Thread or Merged Container stream without window chrome or focus borders.
-_Avoid_: WindowCapture, ScreenGrab, Snapshot
+**CardMediaGrid**:
+A 1-to-4 attachment media layout inside a `UniversalCard` supporting per-tile inline expansion, full-resolution zoom, and media-type badges.
+_Avoid_: GalleryStrip, AttachmentBox
 
-**ScreenshotFilenameConfig**:
-The user-configurable set of filename templates for `PostScreenshot` files across Thread and Container streams and single-post, selected-posts, and full-stream targets.
-_Avoid_: ScreenshotNamingRule, ImageFilenamePattern
+**CardWidthMode**:
+A horizontal sizing rule for stream cards specifying shrink-to-fit width up to an optional cap (`Tight`), a fixed pixel width (`Fixed`), or full stream width (`Expand`).
+_Avoid_: CardResizePolicy, HorizontalStretchMode
 
-**ChanSettingsSection**:
-The imageboard configuration sections contributed by `ChanPlugin` into Bough's unified Settings view, covering reading and thread-update preferences, posting defaults and authentication, local archive storage, external archives and network rate limits, screenshot routing and filename templates, and content filters.
-_Avoid_: PreferencesDialog, OptionsPopup
+**ThemePreset**:
+A named built-in color palette selectable globally for the browser shell or as a `PluginThemeOverride`, and usable as a starting seed for custom semantic color overrides.
+_Avoid_: StylePreset, ColorSkin, ThemeSkin
 
-### Archiving, Persistence & Auth
+**PluginThemeOverride**:
+An optional per-plugin palette preference (either a `ThemePreset` or custom semantic color overrides) that re-themes the active browser window (or content viewport when the sidebar is locked to the global theme) whenever its active tab belongs to that plugin.
+_Avoid_: SiteCss, TabSkin
 
-**ChanRepository**:
-The unified imageboard data and ingestion authority that satisfies board, catalog, thread, cross-thread quote, and media requests across `ChanSite`, `ExternalArchive`s, and privacy-scoped storage (`ArchiveStore` for normal tabs versus ephemeral memory for `PrivateTab`s).
-_Avoid_: ChanDataService, FetchManager, ThreadLoader
-
-**ChanSite**:
-A registered remote imageboard identity in `ChanPlugin`'s site registry defining its wire dialect, base origins for board and thread data, uploaded media, static assets, and post submission, and URL matching and canonicalization rules.
-_Avoid_: EndpointConfig, BoardHost, SiteUrls
-
-**ArchiveStore**:
-The local storage authority owning the site-and-board-namespaced thread archive hierarchy, verified multi-attachment media downloads, and local thread indexing.
-_Avoid_: StorageManager, FileCache, DiskHelper
-
-**ExternalArchive**:
-A third-party online imageboard archive service queried for pruned or 404'd thread posts, cross-thread post lookups, and media when the primary `ChanSite` no longer serves them.
-_Avoid_: RemoteArchive, ArchiveSite, ThirdPartyArchive
-
-**ArchiveSubpost**:
-A non-4chan comment posted directly onto an `ExternalArchive` thread (identified by a parent post number and non-zero sub-post index), distinct from a `GhostPost` deleted from the primary `ChanSite`.
-_Avoid_: GhostReply, SubComment
-
-**GhostPost**:
-A post previously saved in a local thread archive that has since been deleted from the remote imageboard and remains preserved locally as deleted.
-_Avoid_: OrphanPost, TombstonePost
-
-**FullMediaArchive**:
-An archived thread whose OP and reply attachments all exist locally as verified original media files rather than thumbnails alone.
-_Avoid_: CompleteThread, OfflineThread
+**NavAction**:
+A declarative navigation intent returned by URL submission, cross-plugin link activation, or single-instance command-line URL dispatch specifying whether to open a child tab (replacing an empty Blank tab), open in the background, focus an existing matching tab within the same privacy scope, or replace the active tab in-place.
+_Avoid_: RouteCommand, OpenPolicy
