@@ -345,7 +345,7 @@ impl CoreHarness {
 #[tokio::test]
 async fn home_search_bookmarks_and_list_paginate_urt_preserve_scroll_and_focus_and_gate_unauthenticated() {
     let sandbox = TestSandbox::new("x_timelines_slice1");
-    let profile = ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
 
     let (base_url, req_log) = spawn_mock_server(|_m, path, _headers| {
         let p = path.split('?').next().unwrap_or(path);
@@ -577,7 +577,7 @@ async fn home_search_bookmarks_and_list_paginate_urt_preserve_scroll_and_focus_a
 #[tokio::test]
 async fn user_profile_renders_header_switches_posts_replies_media_and_serves_paged_guest_usertweets() {
     let sandbox = TestSandbox::new("x_user_profile_slice2");
-    let profile = ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
 
     let (base_url, req_log) = spawn_mock_server(|method, path, headers| {
         let p = path.split('?').next().unwrap_or(path);
@@ -924,7 +924,7 @@ fn build_467_woeid_json() -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trends_467_locations_bearer_only_per_tab_and_default_woeid_cli_and_logged_in_explore_categories() {
     let sandbox = TestSandbox::new("x_trends_and_explore_slice3");
-    let profile = ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
     let available_467_body = build_467_woeid_json();
 
     let (base_url, req_log) = spawn_mock_server(move |method, path, headers| {
@@ -981,7 +981,7 @@ async fn trends_467_locations_bearer_only_per_tab_and_default_woeid_cli_and_logg
                 } else if path.contains("id=44418") {
                     ("London", 44418, "Rust London", "%22Rust+London%22")
                 } else {
-                    ("Worldwide", 1, "#BoughBrowser", "%23BoughBrowser")
+                    ("Worldwide", 1, "#ScryBrowser", "%23ScryBrowser")
                 };
                 let body = serde_json::json!([{
                     "trends": [
@@ -1100,10 +1100,12 @@ async fn trends_467_locations_bearer_only_per_tab_and_default_woeid_cli_and_logg
     })
     .await;
 
-    // 1. Test `bough x trends` and `bough x trends Tokyo` headless CLI on a separate OS thread (since resolve_and_dispatch_cli blocks on its own runtime or reqwest)
+    // 1. Test `scry x trends` and `scry-x trends Tokyo` headless CLI on a separate OS thread (since resolve_and_dispatch_cli blocks on its own runtime or reqwest)
     {
         let cli_sandbox = TestSandbox::new("x_trends_cli_sandbox");
-        let cli_profile = ShellProfile::sandboxed("bough", "Bough", false, &cli_sandbox);
+        let cli_profile = ShellProfile::sandboxed("scry", "Scry", false, &cli_sandbox);
+        let standalone_cli_profile =
+            ShellProfile::sandboxed("scry-x", "Scry X", true, cli_sandbox.join("standalone"));
         let base_for_cli = base_url.clone();
         let cli_handle = std::thread::spawn(move || {
             let mut router = RuntimeRouter::new();
@@ -1112,17 +1114,17 @@ async fn trends_467_locations_bearer_only_per_tab_and_default_woeid_cli_and_logg
             );
             let res_worldwide = resolve_and_dispatch_cli(
                 &router,
-                cli_profile.clone(),
+                cli_profile,
                 &["x".to_string(), "trends".to_string()],
             );
-            assert!(res_worldwide.is_ok(), "bough x trends failed: {res_worldwide:?}");
+            assert!(res_worldwide.is_ok(), "scry x trends failed: {res_worldwide:?}");
 
             let res_tokyo = resolve_and_dispatch_cli(
                 &router,
-                cli_profile,
-                &["x".to_string(), "trends".to_string(), "Tokyo".to_string()],
+                standalone_cli_profile,
+                &["trends".to_string(), "Tokyo".to_string()],
             );
-            assert!(res_tokyo.is_ok(), "bough x trends Tokyo failed: {res_tokyo:?}");
+            assert!(res_tokyo.is_ok(), "scry-x trends Tokyo failed: {res_tokyo:?}");
         });
         cli_handle.join().expect("cli thread");
     }
@@ -1318,7 +1320,7 @@ async fn trends_467_locations_bearer_only_per_tab_and_default_woeid_cli_and_logg
 #[tokio::test]
 async fn logged_out_and_private_protected_user_profile_surfaces_missing_session_banner_without_usertweets() {
     let sandbox = TestSandbox::new("x_protected_profile_missing_session");
-    let profile = ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+    let profile = ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
 
     let (base_url, req_log) = spawn_mock_server(|method, path, _headers| {
         let p = path.split('?').next().unwrap_or(path);

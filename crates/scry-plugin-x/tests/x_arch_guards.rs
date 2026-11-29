@@ -33,7 +33,17 @@ fn x_plugin_zero_unwrap_zero_cross_toolkit_contamination_and_zero_keybind_collis
     let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let src_dir = crate_root.join("src");
 
-    // 1. Zero `.unwrap(` or `.expect(` in all production code of `bough-plugin-x`
+    // 1. Zero `.unwrap(` or `.expect(` in all production code of `scry-plugin-x`, plus `scry-*` manifest bounds
+    let x_manifest =
+        std::fs::read_to_string(crate_root.join("Cargo.toml")).expect("scry-plugin-x Cargo.toml");
+    assert!(x_manifest.contains("for Scry"));
+    assert!(x_manifest.contains("scry-core.workspace = true"));
+    assert!(x_manifest.contains("scry-runtime.workspace = true"));
+    assert!(x_manifest.contains("scry-iced = { workspace = true, optional = true }"));
+    assert!(
+        x_manifest
+            .contains("scry-egui = { workspace = true, optional = true, default-features = false }")
+    );
     let mut all_rs = Vec::new();
     collect_rs_files(&src_dir, &mut all_rs);
     assert!(!all_rs.is_empty());
@@ -244,13 +254,22 @@ fn x_plugin_zero_unwrap_zero_cross_toolkit_contamination_and_zero_keybind_collis
         "XPlugin + SharedKeybind specs must not collide with ShellCommand defaults: {collisions:?}"
     );
 
-    // 6. Standalone `rschan` root Cargo.toml must remain completely untouched by `bough-plugin-x`
-    let ws_cargo = std::fs::read_to_string(crate_root.join("../../Cargo.toml")).expect("root toml");
-    let rschan_section = ws_cargo.split("[package]").nth(1).unwrap_or("");
+    // 6. Imageboard plugin (`scry-plugin-chan`) and standalone `scry-chan` binary must not depend on `scry-plugin-x`
+    let chan_plugin_toml = std::fs::read_to_string(crate_root.join("../scry-plugin-chan/Cargo.toml"))
+        .expect("scry-plugin-chan Cargo.toml");
     assert!(
-        !rschan_section.contains("bough-plugin-x"),
-        "Standalone rschan must remain locked exclusively to ChanPlugin"
+        !chan_plugin_toml.contains("scry-plugin-x"),
+        "scry-plugin-chan must remain independent of scry-plugin-x"
     );
+    let scry_chan_toml_path = crate_root.join("../scry-chan/Cargo.toml");
+    if scry_chan_toml_path.is_file() {
+        let scry_chan_toml =
+            std::fs::read_to_string(&scry_chan_toml_path).expect("scry-chan Cargo.toml");
+        assert!(
+            !scry_chan_toml.contains("scry-plugin-x"),
+            "Standalone scry-chan must remain locked exclusively to ChanPlugin"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -281,7 +300,7 @@ async fn default_shell_tracing_filter_enables_x_plugin_http_logs_without_leaking
         }
     }
 
-    let profile = scry_runtime::ShellProfile::multi_plugin("bough", "Bough");
+    let profile = scry_runtime::ShellProfile::multi_plugin("scry", "Scry");
     let filter_str = scry_runtime::default_tracing_filter(&profile);
     assert!(
         filter_str.contains("scry_plugin_x=info"),
@@ -304,8 +323,7 @@ async fn default_shell_tracing_filter_enables_x_plugin_http_logs_without_leaking
         }
     });
 
-    let tmp = std::env::temp_dir().join(format!("bough_x_log_test_{}", addr.port()));
-    let _ = std::fs::create_dir_all(&tmp);
+    let tmp = scry_core::TestSandbox::new("scry_x_log_test");
     let cookies = scry_plugin_x::model::cookie_store::XCookieStore::load_from_path(
         tmp.join("cookies.json"),
     );
@@ -340,7 +358,7 @@ async fn default_shell_tracing_filter_enables_x_plugin_http_logs_without_leaking
     });
     assert!(res.is_ok(), "fetch_place_trends failed: {res:?}");
     let _ = server.await;
-    let _ = std::fs::remove_dir_all(&tmp);
+    drop(tmp);
 
     let captured = String::from_utf8(log_buf.0.lock().expect("lock").clone()).expect("utf8");
     assert!(

@@ -1633,7 +1633,7 @@ fn mark_nested_click_consumed(ctx: &egui::Context) {
     scry_egui::mark_card_pointer_consumed(ctx);
 }
 
-/// Responsive wrapping view header for `XEguiView` matching `bough-iced`'s `ResponsiveToolbarRow`:
+/// Responsive wrapping view header for `XEguiView` matching `scry-iced`'s `ResponsiveToolbarRow`:
 /// lays out title, count pill, and route/filter/action buttons in natural left-to-right wrapping
 /// flow so controls never collide with or overlap the header title at any window width.
 pub fn ui_x_responsive_toolbar(

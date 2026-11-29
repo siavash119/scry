@@ -299,7 +299,7 @@ async fn x_filter_rules_hide_and_collapse_stub_view_toggles_and_sensitive_blur_w
     // --- Part A: Iced BrowserShell Seam ---
     let iced_sandbox = TestSandbox::new("iced_x_filters_and_blur");
     let iced_profile =
-        scry_iced::ShellProfile::sandboxed("bough", "Bough", false, iced_sandbox.path());
+        scry_iced::ShellProfile::sandboxed("scry", "Scry", false, iced_sandbox.path());
     let plugin_iced = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin));
     plugin_iced.cookie_store.import_from_raw_str(
         "auth_token=tok_flt; ct0=csrf_flt; twid=u%3D4242",
@@ -518,7 +518,7 @@ async fn x_filter_rules_hide_and_collapse_stub_view_toggles_and_sensitive_blur_w
     // --- Part B: egui BrowserShell Seam (including Settings toggle disabling blur!) ---
     let egui_sandbox = TestSandbox::new("egui_x_filters_and_blur");
     let egui_profile =
-        scry_egui::ShellProfile::sandboxed("bough", "Bough", false, egui_sandbox.path())
+        scry_egui::ShellProfile::sandboxed("scry", "Scry", false, egui_sandbox.path())
             .with_toolkit_id("egui");
     let plugin_egui = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin));
     let egui_router = scry_egui::ViewRouter::new().with_plugin(plugin_egui);

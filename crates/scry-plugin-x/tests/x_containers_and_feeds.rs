@@ -252,7 +252,7 @@ async fn homogeneous_x_container_renders_deduplicated_chronological_merged_strea
     // =========================================================================
     let iced_sandbox = TestSandbox::new("iced_x_containers");
     let iced_profile =
-        scry_iced::ShellProfile::sandboxed("bough", "Bough", false, iced_sandbox.path());
+        scry_iced::ShellProfile::sandboxed("scry", "Scry", false, iced_sandbox.path());
     let x_iced = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin));
     let iced_router = scry_iced::ViewRouter::new()
         .with_plugin(x_iced)
@@ -436,7 +436,7 @@ async fn homogeneous_x_container_renders_deduplicated_chronological_merged_strea
     // =========================================================================
     let egui_sandbox = TestSandbox::new("egui_x_containers");
     let egui_profile =
-        scry_egui::ShellProfile::sandboxed("bough", "Bough", false, egui_sandbox.path())
+        scry_egui::ShellProfile::sandboxed("scry", "Scry", false, egui_sandbox.path())
             .with_toolkit_id("egui");
     let x_egui = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin));
     let egui_router = scry_egui::ViewRouter::new()

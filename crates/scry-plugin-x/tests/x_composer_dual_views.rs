@@ -236,14 +236,14 @@ async fn iced_and_egui_composer_dockable_panel_target_chips_media_publish_and_ca
     let (base, paths_hit) = spawn_composer_shell_mock_server(Arc::clone(&reject_226)).await;
 
     // =========================================================================
-    // Part A: bough-iced BrowserShell workspace-scoped DockablePanel & XCards
+    // Part A: scry-iced BrowserShell workspace-scoped DockablePanel & XCards
     // =========================================================================
     let iced_sandbox = TestSandbox::new("iced_x_composer_e2e");
     let drop_png_path = iced_sandbox.join("dropped_photo.png");
     std::fs::write(&drop_png_path, make_sample_png()).expect("write png");
 
     let iced_profile =
-        scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, &iced_sandbox);
+        scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &iced_sandbox);
     let router = scry_iced::ViewRouter::new()
         .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
     let (mut iced_shell, _) = scry_iced::BrowserShell::new(iced_profile, router);
@@ -441,10 +441,10 @@ async fn iced_and_egui_composer_dockable_panel_target_chips_media_publish_and_ca
     );
 
     // =========================================================================
-    // Part B: bough-egui BrowserShell workspace-scoped DockablePanel & XCards
+    // Part B: scry-egui BrowserShell workspace-scoped DockablePanel & XCards
     // =========================================================================
     let egui_sandbox = TestSandbox::new("egui_x_composer_e2e");
-    let egui_profile = scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, &egui_sandbox)
+    let egui_profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &egui_sandbox)
         .with_toolkit_id("egui");
     let egui_router = scry_egui::ViewRouter::new()
         .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));

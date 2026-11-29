@@ -1,5 +1,5 @@
 //! Personal-session X (`x.com`) browsing, location trends, publishing, and two-tier archiver
-//! plugin for Bough (`bough-plugin-x`).
+//! plugin for Scry (`scry-plugin-x`).
 
 pub mod cli;
 pub mod client;

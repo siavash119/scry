@@ -350,7 +350,7 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
 
     let (base, _) = spawn_thread_mock_server().await;
     let sandbox = TestSandbox::new("iced_x_conversation_e2e");
-    let profile = scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &sandbox);
 
     let x_plugin = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base));
     x_plugin
@@ -673,7 +673,7 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
 async fn egui_browser_shell_renders_authenticated_and_guest_conversation_threads_with_full_parity() {
     let (base, _) = spawn_thread_mock_server().await;
     let sandbox = TestSandbox::new("egui_x_conversation_e2e");
-    let profile = scry_runtime::ShellProfile::sandboxed("bough", "Bough", false, &sandbox)
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "Scry", false, &sandbox)
         .with_toolkit_id("egui");
 
     let x_plugin = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base));
