@@ -50,12 +50,16 @@ pub use virtual_stream::{
     VIRTUAL_STREAM_SENTINEL_START, VIRTUAL_STREAM_THRESHOLD, VirtualStream, VirtualStreamPlan,
     clamp_stream_item_key, compute_uniform_grid_columns, compute_virtual_stream_plan,
     compute_virtual_stream_plan_with_spacing, is_within_geometry_lookahead,
+    stream_page_scroll_delta,
 };
 pub use keybind::{
     CompiledKeybinds, CompiledPluginKeybinds, CompiledScopedKeybinds, CompiledSequenceMap,
-    DomainKey, DomainKeyCode, DomainNamedKey, KeyModifiers, KeyPressInput, KeySequenceState,
-    KeybindAction, KeybindChord, KeybindCollision, KeybindScope, KeybindSequence,
-    PluginKeybindSpec, STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP,
+    DomainKey, DomainKeyCode, DomainNamedKey, KEYBIND_CONTROL_HEIGHT, KEYBIND_ROW_HEIGHT,
+    KEYBIND_TRACK_GAP, KEYBIND_TRACK2_WIDTH, KEYBIND_TRACK3_GAP, KEYBIND_TRACK3_RECORD_WIDTH,
+    KEYBIND_TRACK3_RESET_WIDTH, KEYBIND_TRACK3_WIDTH, KeyModifiers, KeyPressInput,
+    KeySequenceScope, KeySequenceState, KeybindAction, KeybindChord, KeybindCollision,
+    KeybindScope, KeybindSequence, PluginKeybindSpec, SETTINGS_CARD_HEADER_HEIGHT,
+    STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP,
     STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLOSE_NESTED,
     STREAM_ACTION_COPY_TEXT, STREAM_ACTION_DELETE_POST, STREAM_ACTION_JUMP_BACK,
     STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT,
@@ -2308,7 +2312,7 @@ mod tests {
         let shell_kb = CompiledKeybinds::<ShellCommand>::default();
         assert!(compiled_all.detect_shell_collisions("__shared__", &shell_kb).is_empty());
 
-        // 2. Chord deduplication & ShellCommand categories
+        // 2. Chord deduplication, canonical formatting & ShellCommand categories
         assert_eq!(
             deduplicate_keybind_sequences(&[
                 "G".to_string(),
@@ -2317,11 +2321,45 @@ mod tests {
                 "Alt+Shift+l".to_string(),
                 "Ctrl+ArrowRight".to_string(),
                 "Ctrl+Right".to_string(),
+                "Shift+]".to_string(),
+                "}".to_string(),
+                "Shift+[".to_string(),
+                "{".to_string(),
+                "Down".to_string(),
+                "esc".to_string(),
+                "f12".to_string(),
             ]),
-            vec!["G".to_string(), "Alt+L".to_string(), "Ctrl+ArrowRight".to_string()]
+            vec![
+                "G".to_string(),
+                "Alt+Shift+l".to_string(),
+                "Ctrl+ArrowRight".to_string(),
+                "}".to_string(),
+                "{".to_string(),
+                "ArrowDown".to_string(),
+                "Escape".to_string(),
+                "F12".to_string(),
+            ]
+        );
+        assert_eq!(
+            deduplicate_keybind_sequences(&["Shift+g".to_string(), "End".to_string()]),
+            vec!["G".to_string(), "End".to_string()]
+        );
+        assert_eq!(
+            deduplicate_keybind_sequences(&["ctrl+t".to_string()]),
+            vec!["Ctrl+t".to_string()]
+        );
+        assert_eq!(
+            deduplicate_keybind_sequences(&["Down".to_string()]),
+            vec!["ArrowDown".to_string()]
         );
         for seqs in default_shell_keybinds().values() {
             assert_eq!(seqs, &deduplicate_keybind_sequences(seqs));
+        }
+        for spec in &specs {
+            assert_eq!(
+                spec.default_sequences,
+                deduplicate_keybind_sequences(&spec.default_sequences)
+            );
         }
         for &cmd in ShellCommand::ALL {
             let cat = shell_command_category(cmd);
@@ -2383,54 +2421,77 @@ mod tests {
             SequenceMatchOutcome::Matched("qr_toggle_sage".to_string())
         );
 
-        // 4. Legacy plugin_keybinds migration on load & SettingsBundle import
+        // 4. Generic migrate_plugin_shared_keybinds + legacy "g g" normalization on load
         let sandbox = TestSandbox::new("bough_core_legacy_keybind_migration");
         let shell_json_path = sandbox.path().join("shell.json");
         let legacy_json = serde_json::json!({
             "stream_keybinds": {
+                "scroll_top": ["g g", "Home"],
                 "stream_bottom": ["Ctrl+End"]
             },
             "plugin_keybinds": {
-                "chan": {
-                    "navigate_next": ["n"],
-                    "navigate_bottom": ["Alt+End"],
-                    "submit_post": ["Alt+Enter"],
-                    "screenshot_thread": ["F9"]
+                "alpha": {
+                    "legacy_next": ["n"],
+                    "legacy_bottom": ["Alt+End"],
+                    "legacy_top_factory": ["g g"],
+                    "custom_alpha_only": ["f9"]
                 },
-                "x": {
-                    "open_external_player": ["Alt+o"],
-                    "like_focused_post": ["l"]
-                },
-                "notes": {
-                    "scroll_top": ["Ctrl+Home"],
-                    "new_note": ["Ctrl+Alt+n"]
+                "beta": {
+                    "legacy_top_custom": ["Ctrl+Home"],
+                    "legacy_compose": ["Ctrl+Alt+n"]
                 }
             }
         });
         std::fs::write(&shell_json_path, serde_json::to_string_pretty(&legacy_json).unwrap()).unwrap();
-        let loaded = ShellSettings::load_from(&shell_json_path).expect("load migrated shell.json");
+        let mut loaded = ShellSettings::load_from(&shell_json_path).expect("load migrated shell.json");
+        assert!(
+            !loaded.stream_keybinds.contains_key("scroll_top")
+                && !loaded.stream_keybinds.contains_key(STREAM_ACTION_TOP),
+            "Uncustomized legacy factory 'g g' on scroll_top must normalize away so ['g', 'Home'] default applies"
+        );
+        loaded.migrate_plugin_shared_keybinds(
+            "alpha",
+            &[
+                ("legacy_next", STREAM_ACTION_NEXT),
+                ("legacy_bottom", STREAM_ACTION_BOTTOM),
+                ("legacy_top_factory", STREAM_ACTION_TOP),
+            ],
+        );
+        assert!(
+            !loaded.stream_keybinds.contains_key(STREAM_ACTION_TOP),
+            "Plugin legacy factory ['g g'] must be dropped rather than overriding ['g', 'Home']"
+        );
+        loaded.migrate_plugin_shared_keybinds(
+            "beta",
+            &[
+                ("legacy_top_custom", STREAM_ACTION_TOP),
+                ("legacy_compose", STREAM_ACTION_OPEN_COMPOSER),
+            ],
+        );
         assert_eq!(loaded.stream_keybinds.get(STREAM_ACTION_NEXT), Some(&vec!["n".to_string()]));
         assert_eq!(
             loaded.stream_keybinds.get(STREAM_ACTION_BOTTOM),
             Some(&vec!["Ctrl+End".to_string()]),
             "Existing stream_keybinds customization must take precedence over legacy plugin_keybinds"
         );
-        assert_eq!(loaded.stream_keybinds.get(STREAM_ACTION_SUBMIT_COMPOSER), Some(&vec!["Alt+Enter".to_string()]));
-        assert_eq!(loaded.stream_keybinds.get(STREAM_ACTION_OPEN_EXTERNAL_MEDIA), Some(&vec!["Alt+o".to_string()]));
-        assert_eq!(loaded.stream_keybinds.get(STREAM_ACTION_TOP), Some(&vec!["Ctrl+Home".to_string()]));
-        assert_eq!(loaded.stream_keybinds.get(STREAM_ACTION_OPEN_COMPOSER), Some(&vec!["Ctrl+Alt+n".to_string()]));
         assert_eq!(
-            loaded.plugin_keybinds.get("chan").and_then(|m| m.get("screenshot_thread")),
+            loaded.stream_keybinds.get(STREAM_ACTION_TOP),
+            Some(&vec!["Ctrl+Home".to_string()]),
+            "Custom non-'g g' top override must be preserved"
+        );
+        assert_eq!(
+            loaded.stream_keybinds.get(STREAM_ACTION_OPEN_COMPOSER),
+            Some(&vec!["Ctrl+Alt+n".to_string()])
+        );
+        assert_eq!(
+            loaded.plugin_keybinds.get("alpha").and_then(|m| m.get("custom_alpha_only")),
             Some(&vec!["F9".to_string()])
         );
-        assert!(!loaded.plugin_keybinds["chan"].contains_key("navigate_next"));
-        assert!(!loaded.plugin_keybinds["chan"].contains_key("navigate_bottom"));
-        assert_eq!(
-            loaded.plugin_keybinds.get("x").and_then(|m| m.get("like_focused_post")),
-            Some(&vec!["l".to_string()])
-        );
+        assert!(!loaded.plugin_keybinds["alpha"].contains_key("legacy_next"));
+        assert!(!loaded.plugin_keybinds["alpha"].contains_key("legacy_bottom"));
+        assert!(!loaded.plugin_keybinds["alpha"].contains_key("legacy_top_factory"));
         assert!(
-            !loaded.plugin_keybinds.contains_key("notes"),
+            !loaded.plugin_keybinds.contains_key("beta"),
             "Plugin map with only migrated keys must be pruned cleanly"
         );
     }

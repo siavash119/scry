@@ -359,6 +359,10 @@ impl PluginCore for ChanCore {
         "4chan & Archives"
     }
 
+    fn short_display_name(&self) -> &str {
+        "4chan"
+    }
+
     fn description(&self) -> &'static str {
         "Offline-first 4chan imageboard browser, recursive reply tree, and local SQLite archiver."
     }
@@ -650,6 +654,192 @@ impl PluginCore for ChanCore {
 
     fn supports_shared_stream_keybinds(&self) -> bool {
         true
+    }
+
+    fn has_focused_custom_control(
+        &self,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> bool {
+        Self::quick_reply_target_tab_id(snap.topology)
+            .and_then(|id| snap.tab(id))
+            .is_some_and(|s| s.draft().is_open && s.draft().captcha_focused)
+    }
+
+    fn legacy_shared_keybind_migrations(&self) -> &'static [(&'static str, &'static str)] {
+        &[
+            ("navigate_next", bough_core::STREAM_ACTION_NEXT),
+            (bough_core::STREAM_ACTION_NEXT, bough_core::STREAM_ACTION_NEXT),
+            ("navigate_prev", bough_core::STREAM_ACTION_PREV),
+            (bough_core::STREAM_ACTION_PREV, bough_core::STREAM_ACTION_PREV),
+            ("navigate_top", bough_core::STREAM_ACTION_TOP),
+            ("scroll_top", bough_core::STREAM_ACTION_TOP),
+            (bough_core::STREAM_ACTION_TOP, bough_core::STREAM_ACTION_TOP),
+            ("navigate_bottom", bough_core::STREAM_ACTION_BOTTOM),
+            ("scroll_bottom", bough_core::STREAM_ACTION_BOTTOM),
+            (bough_core::STREAM_ACTION_BOTTOM, bough_core::STREAM_ACTION_BOTTOM),
+            ("scroll_selected_to_top", bough_core::STREAM_ACTION_ALIGN_TOP),
+            (
+                bough_core::STREAM_ACTION_ALIGN_TOP,
+                bough_core::STREAM_ACTION_ALIGN_TOP,
+            ),
+            (
+                "scroll_selected_to_bottom",
+                bough_core::STREAM_ACTION_ALIGN_BOTTOM,
+            ),
+            (
+                bough_core::STREAM_ACTION_ALIGN_BOTTOM,
+                bough_core::STREAM_ACTION_ALIGN_BOTTOM,
+            ),
+            ("scroll_view_up", bough_core::STREAM_ACTION_SCROLL_UP),
+            (
+                bough_core::STREAM_ACTION_SCROLL_UP,
+                bough_core::STREAM_ACTION_SCROLL_UP,
+            ),
+            ("scroll_view_down", bough_core::STREAM_ACTION_SCROLL_DOWN),
+            (
+                bough_core::STREAM_ACTION_SCROLL_DOWN,
+                bough_core::STREAM_ACTION_SCROLL_DOWN,
+            ),
+            ("scroll_view_page_up", bough_core::STREAM_ACTION_PAGE_UP),
+            (
+                bough_core::STREAM_ACTION_PAGE_UP,
+                bough_core::STREAM_ACTION_PAGE_UP,
+            ),
+            ("scroll_view_page_down", bough_core::STREAM_ACTION_PAGE_DOWN),
+            (
+                bough_core::STREAM_ACTION_PAGE_DOWN,
+                bough_core::STREAM_ACTION_PAGE_DOWN,
+            ),
+            ("jump_backward", bough_core::STREAM_ACTION_JUMP_BACK),
+            (
+                bough_core::STREAM_ACTION_JUMP_BACK,
+                bough_core::STREAM_ACTION_JUMP_BACK,
+            ),
+            ("jump_forward", bough_core::STREAM_ACTION_JUMP_FORWARD),
+            (
+                bough_core::STREAM_ACTION_JUMP_FORWARD,
+                bough_core::STREAM_ACTION_JUMP_FORWARD,
+            ),
+            (
+                bough_core::STREAM_ACTION_TOGGLE_POST_NESTING,
+                bough_core::STREAM_ACTION_TOGGLE_POST_NESTING,
+            ),
+            (
+                bough_core::STREAM_ACTION_TOGGLE_SUB_NESTING,
+                bough_core::STREAM_ACTION_TOGGLE_SUB_NESTING,
+            ),
+            (
+                bough_core::STREAM_ACTION_NEXT_NESTED,
+                bough_core::STREAM_ACTION_NEXT_NESTED,
+            ),
+            (
+                bough_core::STREAM_ACTION_PREV_NESTED,
+                bough_core::STREAM_ACTION_PREV_NESTED,
+            ),
+            (
+                bough_core::STREAM_ACTION_CLOSE_NESTED,
+                bough_core::STREAM_ACTION_CLOSE_NESTED,
+            ),
+            ("open_selected", bough_core::STREAM_ACTION_ACTIVATE),
+            (
+                bough_core::STREAM_ACTION_ACTIVATE,
+                bough_core::STREAM_ACTION_ACTIVATE,
+            ),
+            ("expand_image", bough_core::STREAM_ACTION_TOGGLE_INLINE_EXPAND),
+            (
+                bough_core::STREAM_ACTION_TOGGLE_INLINE_EXPAND,
+                bough_core::STREAM_ACTION_TOGGLE_INLINE_EXPAND,
+            ),
+            (
+                bough_core::STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
+                bough_core::STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
+            ),
+            (
+                bough_core::STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
+                bough_core::STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
+            ),
+            ("toggle_media_zoom", bough_core::STREAM_ACTION_ZOOM_MEDIA),
+            (
+                bough_core::STREAM_ACTION_ZOOM_MEDIA,
+                bough_core::STREAM_ACTION_ZOOM_MEDIA,
+            ),
+            (
+                bough_core::STREAM_ACTION_PREV_ATTACHMENT,
+                bough_core::STREAM_ACTION_PREV_ATTACHMENT,
+            ),
+            (
+                bough_core::STREAM_ACTION_NEXT_ATTACHMENT,
+                bough_core::STREAM_ACTION_NEXT_ATTACHMENT,
+            ),
+            (
+                "open_image_external",
+                bough_core::STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
+            ),
+            (
+                bough_core::STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
+                bough_core::STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
+            ),
+            (
+                bough_core::STREAM_ACTION_OPEN_IN_BROWSER,
+                bough_core::STREAM_ACTION_OPEN_IN_BROWSER,
+            ),
+            ("refresh_view", bough_core::STREAM_ACTION_REFRESH),
+            (
+                bough_core::STREAM_ACTION_REFRESH,
+                bough_core::STREAM_ACTION_REFRESH,
+            ),
+            (
+                "toggle_auto_update",
+                bough_core::STREAM_ACTION_TOGGLE_AUTO_REFRESH,
+            ),
+            (
+                bough_core::STREAM_ACTION_TOGGLE_AUTO_REFRESH,
+                bough_core::STREAM_ACTION_TOGGLE_AUTO_REFRESH,
+            ),
+            (
+                "toggle_images_only",
+                bough_core::STREAM_ACTION_TOGGLE_MEDIA_ONLY,
+            ),
+            (
+                bough_core::STREAM_ACTION_TOGGLE_MEDIA_ONLY,
+                bough_core::STREAM_ACTION_TOGGLE_MEDIA_ONLY,
+            ),
+            (
+                bough_core::STREAM_ACTION_COPY_TEXT,
+                bough_core::STREAM_ACTION_COPY_TEXT,
+            ),
+            (
+                "delete_selected_post",
+                bough_core::STREAM_ACTION_DELETE_POST,
+            ),
+            (
+                bough_core::STREAM_ACTION_DELETE_POST,
+                bough_core::STREAM_ACTION_DELETE_POST,
+            ),
+            ("open_quick_reply", bough_core::STREAM_ACTION_OPEN_COMPOSER),
+            (
+                bough_core::STREAM_ACTION_OPEN_COMPOSER,
+                bough_core::STREAM_ACTION_OPEN_COMPOSER,
+            ),
+            ("quote_selected_post", bough_core::STREAM_ACTION_REPLY_POST),
+            (
+                bough_core::STREAM_ACTION_REPLY_POST,
+                bough_core::STREAM_ACTION_REPLY_POST,
+            ),
+            ("submit_post", bough_core::STREAM_ACTION_SUBMIT_COMPOSER),
+            (
+                bough_core::STREAM_ACTION_SUBMIT_COMPOSER,
+                bough_core::STREAM_ACTION_SUBMIT_COMPOSER,
+            ),
+            (
+                bough_core::STREAM_ACTION_PASTE_COMPOSER,
+                bough_core::STREAM_ACTION_PASTE_COMPOSER,
+            ),
+            (
+                bough_core::STREAM_ACTION_ATTACH_COMPOSER,
+                bough_core::STREAM_ACTION_ATTACH_COMPOSER,
+            ),
+        ]
     }
 
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {

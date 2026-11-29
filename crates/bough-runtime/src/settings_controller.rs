@@ -149,6 +149,7 @@ pub struct ActiveKeybindRecording {
 pub struct PluginSettingsSummary {
     pub plugin_id: String,
     pub plugin_name: String,
+    pub short_name: String,
     pub description: String,
     pub enabled: bool,
     pub sections: Vec<(String, String)>,
@@ -600,6 +601,11 @@ pub trait SettingsPluginHost {
         is_standalone: bool,
     ) -> Vec<PluginSettingsSummary>;
     fn plugin_keybind_specs(&self, plugin_id: &str) -> Vec<PluginKeybindSpec>;
+    fn legacy_shared_keybind_migrations(
+        &self,
+    ) -> Vec<(&str, &'static [(&'static str, &'static str)])> {
+        Vec::new()
+    }
     fn recompile_plugin_keybinds(&mut self, settings: &ShellSettings);
     fn export_all_plugin_settings(&self) -> HashMap<String, serde_json::Value>;
     fn import_all_plugin_settings_with_writer(
@@ -1118,6 +1124,32 @@ impl SettingsController {
         base.data_dir = base.default_data_dir.clone();
         base.custom_session_file = None;
         Self::load_with_io(base, self.io.clone_box())
+    }
+
+    /// Re-runs two-stage bootstrap loading and applies registered plugins' legacy shared keybind
+    /// migrations onto the reloaded [`SettingsController`].
+    pub fn reload_from_io_with_host(&self, host: &mut impl SettingsPluginHost) -> Self {
+        let mut reloaded = self.reload_from_io();
+        let _ = reloaded.apply_plugin_keybind_migrations(host);
+        reloaded
+    }
+
+    /// Applies [`ShellSettings::migrate_plugin_shared_keybinds`] across every registered plugin in
+    /// `host`, recompiling stream/plugin keybinds and persisting `shell.json` when any legacy keys
+    /// were migrated or pruned.
+    pub fn apply_plugin_keybind_migrations(&mut self, host: &mut impl SettingsPluginHost) -> bool {
+        let prev = self.settings.clone();
+        for (pid, mappings) in host.legacy_shared_keybind_migrations() {
+            self.settings.migrate_plugin_shared_keybinds(pid, mappings);
+        }
+        if self.settings != prev {
+            self.recompile_stream_keybinds();
+            host.recompile_plugin_keybinds(&self.settings);
+            self.persist_shell_settings();
+            true
+        } else {
+            false
+        }
     }
 
     fn load_with_io(mut profile: ShellProfile, io: Box<dyn SettingsIo>) -> Self {
@@ -2151,33 +2183,47 @@ impl SettingsController {
         }
     }
 
+    fn apply_keybind_csv_for_scope(
+        &mut self,
+        draft_key: KeybindDraftKey,
+        raw_csv: String,
+        same_scope_draft: impl Fn(&KeybindDraftKey) -> bool,
+        assign_fn: impl FnOnce(&mut ShellSettings, Vec<String>),
+    ) -> bool {
+        match parse_keybind_sequence_csv(&raw_csv) {
+            Ok(parsed) => {
+                let canonical_csv = deduplicate_keybind_sequences(&parsed).join(", ");
+                assign_fn(&mut self.settings, parsed);
+                self.keybind_drafts.retain(|k, _| !same_scope_draft(k));
+                if raw_csv != canonical_csv {
+                    self.keybind_drafts.insert(draft_key, raw_csv);
+                }
+                true
+            }
+            Err(_) => {
+                self.keybind_drafts.insert(draft_key, raw_csv);
+                false
+            }
+        }
+    }
+
     pub fn set_shell_keybind(
         &mut self,
         action_name: impl Into<String>,
         raw_csv: impl Into<String>,
     ) {
         let action_name = action_name.into();
-        let raw_csv = raw_csv.into();
         let draft_key = KeybindDraftKey::Shell(action_name.clone());
-        match parse_keybind_sequence_csv(&raw_csv) {
-            Ok(parsed) => {
-                let canonical_csv = deduplicate_keybind_sequences(&parsed).join(", ");
-                assign_shell_keybind_exclusive(
-                    &mut self.settings.shell_keybinds,
-                    &action_name,
-                    parsed,
-                );
-                self.keybind_drafts
-                    .retain(|k, _| !matches!(k, KeybindDraftKey::Shell(_)));
-                if raw_csv != canonical_csv {
-                    self.keybind_drafts.insert(draft_key, raw_csv);
-                }
-                self.recompile_shell_keybinds();
-                self.persist_shell_settings();
-            }
-            Err(_) => {
-                self.keybind_drafts.insert(draft_key, raw_csv);
-            }
+        if self.apply_keybind_csv_for_scope(
+            draft_key,
+            raw_csv.into(),
+            |k| matches!(k, KeybindDraftKey::Shell(_)),
+            |settings, parsed| {
+                assign_shell_keybind_exclusive(&mut settings.shell_keybinds, &action_name, parsed);
+            },
+        ) {
+            self.recompile_shell_keybinds();
+            self.persist_shell_settings();
         }
     }
 
@@ -2203,29 +2249,23 @@ impl SettingsController {
         raw_csv: impl Into<String>,
     ) {
         let action_id = action_id.into();
-        let raw_csv = raw_csv.into();
         let draft_key = KeybindDraftKey::Stream(action_id.clone());
-        match parse_keybind_sequence_csv(&raw_csv) {
-            Ok(parsed) => {
-                let canonical_csv = deduplicate_keybind_sequences(&parsed).join(", ");
-                let specs = default_stream_keybind_specs();
+        let specs = default_stream_keybind_specs();
+        if self.apply_keybind_csv_for_scope(
+            draft_key,
+            raw_csv.into(),
+            |k| matches!(k, KeybindDraftKey::Stream(_)),
+            |settings, parsed| {
                 assign_plugin_keybind_exclusive(
-                    &mut self.settings.stream_keybinds,
+                    &mut settings.stream_keybinds,
                     &specs,
                     &action_id,
                     parsed,
                 );
-                self.keybind_drafts
-                    .retain(|k, _| !matches!(k, KeybindDraftKey::Stream(_)));
-                if raw_csv != canonical_csv {
-                    self.keybind_drafts.insert(draft_key, raw_csv);
-                }
-                self.recompile_stream_keybinds();
-                self.persist_shell_settings();
-            }
-            Err(_) => {
-                self.keybind_drafts.insert(draft_key, raw_csv);
-            }
+            },
+        ) {
+            self.recompile_stream_keybinds();
+            self.persist_shell_settings();
         }
     }
 
@@ -2254,17 +2294,19 @@ impl SettingsController {
     ) {
         let plugin_id = plugin_id.into();
         let action_id = action_id.into();
-        let raw_csv = raw_csv.into();
         let draft_key = KeybindDraftKey::Plugin {
             plugin_id: plugin_id.clone(),
             action_id: action_id.clone(),
         };
-        match parse_keybind_sequence_csv(&raw_csv) {
-            Ok(parsed) => {
-                let canonical_csv = deduplicate_keybind_sequences(&parsed).join(", ");
-                let specs = host.plugin_keybind_specs(&plugin_id);
+        let specs = host.plugin_keybind_specs(&plugin_id);
+        let pid_filter = plugin_id.clone();
+        if self.apply_keybind_csv_for_scope(
+            draft_key,
+            raw_csv.into(),
+            |k| matches!(k, KeybindDraftKey::Plugin { plugin_id: pid, .. } if pid == &pid_filter),
+            |settings, parsed| {
                 assign_plugin_keybind_exclusive(
-                    self.settings
+                    settings
                         .plugin_keybinds
                         .entry(plugin_id.clone())
                         .or_default(),
@@ -2272,21 +2314,10 @@ impl SettingsController {
                     &action_id,
                     parsed,
                 );
-                self.keybind_drafts.retain(|k, _| {
-                    !matches!(
-                        k,
-                        KeybindDraftKey::Plugin { plugin_id: pid, .. } if pid == &plugin_id
-                    )
-                });
-                if raw_csv != canonical_csv {
-                    self.keybind_drafts.insert(draft_key, raw_csv);
-                }
-                host.recompile_plugin_keybinds(&self.settings);
-                self.persist_shell_settings();
-            }
-            Err(_) => {
-                self.keybind_drafts.insert(draft_key, raw_csv);
-            }
+            },
+        ) {
+            host.recompile_plugin_keybinds(&self.settings);
+            self.persist_shell_settings();
         }
     }
 
@@ -2397,6 +2428,9 @@ impl SettingsController {
         let prev_data = self.settings.custom_data_dir.clone();
         let prev_sess = self.settings.custom_session_file.clone();
         self.settings = bundle.shell.normalized();
+        for (pid, mappings) in host.legacy_shared_keybind_migrations() {
+            self.settings.migrate_plugin_shared_keybinds(pid, mappings);
+        }
         if self.settings.custom_config_dir.is_none() {
             self.settings.custom_config_dir = prev_cfg;
         }
@@ -2683,6 +2717,9 @@ impl SettingsController {
 
         f(&mut self.settings);
         self.settings = self.settings.clone().normalized();
+        for (pid, mappings) in host.legacy_shared_keybind_migrations() {
+            self.settings.migrate_plugin_shared_keybinds(pid, mappings);
+        }
         self.profile.apply_shell_path_overrides(&self.settings);
 
         let path_changed = self.settings.custom_config_dir != prev_cfg
@@ -4557,6 +4594,7 @@ impl SettingsController {
         struct BoundActionEntry {
             key: KeybindDraftKey,
             group: ScopeGroup,
+            scope: bough_core::KeybindScope,
             short_scope: String,
             full_scope: String,
             action_label: String,
@@ -4617,6 +4655,7 @@ impl SettingsController {
                 entries.push(BoundActionEntry {
                     key: KeybindDraftKey::Shell(act_name.to_string()),
                     group: ScopeGroup::Shell,
+                    scope: bough_core::KeybindScope::Tab,
                     short_scope: "Shell".to_string(),
                     full_scope: "Browser Shell".to_string(),
                     action_label: cmd.description().to_string(),
@@ -4639,6 +4678,7 @@ impl SettingsController {
                 entries.push(BoundActionEntry {
                     key: KeybindDraftKey::Stream(spec.action_id.clone()),
                     group: ScopeGroup::Shared,
+                    scope: spec.scope.clone(),
                     short_scope: "Shared".to_string(),
                     full_scope: "Shared Stream & Composer".to_string(),
                     action_label: spec.label.clone(),
@@ -4667,7 +4707,11 @@ impl SettingsController {
                 .map(|s| (s.action_id.clone(), s.default_sequences.clone()))
                 .collect();
             let mut plug_eff = effective_with_intra_scope_stripping(&plug_order, ov);
-            let short_name = short_plugin_scope_badge_name(&plug.plugin_name);
+            let short_name = if plug.short_name.trim().is_empty() {
+                plug.plugin_name.clone()
+            } else {
+                plug.short_name.trim().to_string()
+            };
             for spec in &plug.keybind_specs {
                 let seqs = plug_eff.remove(&spec.action_id).unwrap_or_default();
                 if !seqs.is_empty() {
@@ -4677,6 +4721,7 @@ impl SettingsController {
                             action_id: spec.action_id.clone(),
                         },
                         group: ScopeGroup::Plugin(plug.plugin_id.clone()),
+                        scope: spec.scope.clone(),
                         short_scope: short_name.clone(),
                         full_scope: plug.plugin_name.clone(),
                         action_label: spec.label.clone(),
@@ -4693,8 +4738,14 @@ impl SettingsController {
                 if idx_a == idx_b || a.group == b.group {
                     continue;
                 }
-                // Two disjoint plugins' Tab shortcuts do not compete on the same tab surface.
-                if matches!((&a.group, &b.group), (ScopeGroup::Plugin(_), ScopeGroup::Plugin(_))) {
+                // Two disjoint plugins' Tab shortcuts do not compete on the same tab surface,
+                // whereas an open DockablePanel's PanelKeybind CAN overlap another plugin's Tab or PanelKeybind!
+                if matches!(
+                    (&a.group, &b.group),
+                    (ScopeGroup::Plugin(_), ScopeGroup::Plugin(_))
+                ) && matches!(a.scope, bough_core::KeybindScope::Tab)
+                    && matches!(b.scope, bough_core::KeybindScope::Tab)
+                {
                     continue;
                 }
                 if let Some(conflict_seq) = a
@@ -4939,18 +4990,9 @@ impl SettingsController {
             },
         ];
 
-        if matches!(self.pending_reset, Some(PendingSettingsReset::AllKeybindings)) {
-            header_controls.push(SettingsControlSpec::InfoCallout {
-                id: None,
-                text: "Reset all Browser Shell, Shared Stream & Composer, and plugin keyboard shortcuts back to factory defaults?"
-                    .to_string(),
-                tone: SettingsTone::Danger,
-                trailing_button: None,
-            });
-            header_controls.push(SettingsControlSpec::ButtonRow {
-                label: None,
-                description: None,
-                buttons: vec![
+        let reset_all_buttons =
+            if matches!(self.pending_reset, Some(PendingSettingsReset::AllKeybindings)) {
+                vec![
                     SettingsButtonSpec::danger(
                         "Confirm Reset All Keybindings",
                         ShellSettingsMessage::ConfirmPendingReset,
@@ -4959,9 +5001,18 @@ impl SettingsController {
                         "Cancel",
                         ShellSettingsMessage::CancelPendingReset,
                     ),
-                ],
-            });
-        }
+                ]
+            } else {
+                vec![SettingsButtonSpec::secondary(
+                    "Reset All Keybindings",
+                    ShellSettingsMessage::RequestResetAllKeybindings,
+                )]
+            };
+        header_controls.push(SettingsControlSpec::ButtonRow {
+            label: None,
+            description: None,
+            buttons: reset_all_buttons,
+        });
 
         // 1. Shared Stream & Composer Card (ALWAYS shown when scope is All or Shared, including standalone rschan!)
         let mut scope_cards = Vec::new();
@@ -5032,8 +5083,6 @@ impl SettingsController {
                         "Reset Section",
                         ShellSettingsMessage::ResetAllStreamKeybinds,
                     );
-                } else {
-                    stream_card = stream_card.with_disabled_reset("Reset Section");
                 }
                 scope_cards.push(stream_card);
             }
@@ -5102,8 +5151,6 @@ impl SettingsController {
                         "Reset Section",
                         ShellSettingsMessage::ResetAllShellKeybinds,
                     );
-                } else {
-                    shell_card = shell_card.with_disabled_reset("Reset Section");
                 }
                 scope_cards.push(shell_card);
             }
@@ -5194,8 +5241,6 @@ impl SettingsController {
                         "Reset Section",
                         ShellSettingsMessage::ResetAllPluginKeybinds(plug.plugin_id.clone()),
                     );
-                } else {
-                    plug_card = plug_card.with_disabled_reset("Reset Section");
                 }
                 scope_cards.push(plug_card);
             }
@@ -5211,14 +5256,9 @@ impl SettingsController {
         }
 
         cards.push(
-            SettingsCardSpec::new("Keyboard Shortcuts", header_controls)
-                .with_subtitle(
-                    "Type chord names directly (Enter or unfocus to save) or click Record to capture live key sequences.",
-                )
-                .with_reset(
-                    "Reset All Keybindings",
-                    ShellSettingsMessage::RequestResetAllKeybindings,
-                ),
+            SettingsCardSpec::new("Keyboard Shortcuts", header_controls).with_subtitle(
+                "Type chord names directly (Enter or unfocus to save) or click Record to capture live key sequences.",
+            ),
         );
         cards.extend(scope_cards);
 
@@ -5984,20 +6024,6 @@ fn normalize_keybind_category_title(raw: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn short_plugin_scope_badge_name(plugin_name: &str) -> String {
-    let trimmed = plugin_name.trim();
-    if trimmed.eq_ignore_ascii_case("Workspace Notes") {
-        return "Notes".to_string();
-    }
-    let first = trimmed.split_whitespace().next().unwrap_or(trimmed);
-    let chars: Vec<char> = first.chars().collect();
-    if chars.len() <= 10 {
-        first.to_string()
-    } else {
-        format!("{}…", chars.into_iter().take(9).collect::<String>())
-    }
 }
 
 fn mask_cookie_value_preview(value: &str) -> String {

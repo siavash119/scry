@@ -2082,7 +2082,7 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                 ),
             ),
             bough_core::STREAM_ACTION_PAGE_UP => {
-                let dy = (self.stream.viewport_height.max(240.0) * 0.8).max(80.0);
+                let dy = bough_core::stream_page_scroll_delta(self.stream.viewport_height);
                 (
                     VirtualStreamOutcome::None,
                     scroll_by(
@@ -2093,7 +2093,7 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                 )
             }
             bough_core::STREAM_ACTION_PAGE_DOWN => {
-                let dy = (self.stream.viewport_height.max(240.0) * 0.8).max(80.0);
+                let dy = bough_core::stream_page_scroll_delta(self.stream.viewport_height);
                 (
                     VirtualStreamOutcome::None,
                     scroll_by(

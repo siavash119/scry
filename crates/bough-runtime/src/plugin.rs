@@ -1763,6 +1763,14 @@ pub trait PluginCore: Any + Send + 'static {
 
     fn name(&self) -> &'static str;
 
+    fn display_name(&self) -> &'static str {
+        self.name()
+    }
+
+    fn short_display_name(&self) -> &str {
+        self.display_name()
+    }
+
     fn description(&self) -> &'static str {
         ""
     }
@@ -1822,9 +1830,24 @@ pub trait PluginCore: Any + Send + 'static {
         Vec::new()
     }
 
+    /// Legacy `(legacy_action_id, shared_stream_action_id)` mappings migrated from
+    /// `ShellSettings::plugin_keybinds[self.id()]` into `ShellSettings::stream_keybinds`.
+    fn legacy_shared_keybind_migrations(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
     /// Whether `ShellCore` should dispatch `SharedKeybind` (`ShellSettings::stream_keybinds`) actions
     /// as `PluginEvent::KeybindAction(action_id)` to this plugin when its tab or composer panel is active.
     fn supports_shared_stream_keybinds(&self) -> bool {
+        false
+    }
+
+    /// Whether a plugin-owned custom interactive widget (such as a mouseless CAPTCHA challenge)
+    /// currently holds keyboard focus when toolkit text-input focus (`is_input_focused`) is `false`.
+    fn has_focused_custom_control(
+        &self,
+        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> bool {
         false
     }
 

@@ -1216,7 +1216,6 @@ pub struct SettingsCardSpec<M> {
     pub title: String,
     pub subtitle: Option<String>,
     pub reset_action: Option<(String, M)>,
-    pub disabled_reset_label: Option<String>,
     pub controls: Vec<SettingsControlSpec<M>>,
 }
 
@@ -1227,7 +1226,6 @@ impl<M: 'static> SettingsCardSpec<M> {
             title: title.into(),
             subtitle: None,
             reset_action: None,
-            disabled_reset_label: None,
             controls,
         }
     }
@@ -1247,11 +1245,6 @@ impl<M: 'static> SettingsCardSpec<M> {
         self
     }
 
-    pub fn with_disabled_reset(mut self, label: impl Into<String>) -> Self {
-        self.disabled_reset_label = Some(label.into());
-        self
-    }
-
     pub fn map<N: 'static>(
         self,
         f: impl Fn(M) -> N + Clone + Send + Sync + 'static,
@@ -1267,7 +1260,6 @@ impl<M: 'static> SettingsCardSpec<M> {
             title: self.title,
             subtitle: self.subtitle,
             reset_action,
-            disabled_reset_label: self.disabled_reset_label,
             controls,
         }
     }

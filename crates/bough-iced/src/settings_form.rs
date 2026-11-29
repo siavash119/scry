@@ -8,36 +8,14 @@ use crate::toolbar::{
     toolbar_toggle_button, toolbar_toggle_button_style,
 };
 
+pub use bough_core::{
+    KEYBIND_CONTROL_HEIGHT, KEYBIND_ROW_HEIGHT, KEYBIND_TRACK_GAP, KEYBIND_TRACK2_WIDTH,
+    KEYBIND_TRACK3_GAP, KEYBIND_TRACK3_RECORD_WIDTH, KEYBIND_TRACK3_RESET_WIDTH,
+    KEYBIND_TRACK3_WIDTH, SETTINGS_CARD_HEADER_HEIGHT,
+};
+
 /// Single responsive detail-pane width threshold below which settings rows stack vertically.
 pub const SETTINGS_ROW_STACK_BREAKPOINT: f32 = 500.0;
-
-/// Fixed height of every non-stacked 3-track [`bough_runtime::SettingsControlSpec::KeybindCaptureRow`].
-pub const KEYBIND_ROW_HEIGHT: f32 = 36.0;
-
-/// Fixed inner control height (`TextInput`, capture box, `Record`/`Save`, `Reset`/`Cancel`) inside a `36px` keybind row.
-pub const KEYBIND_CONTROL_HEIGHT: f32 = 28.0;
-
-/// Fixed horizontal width of Track 2 (direct-type chord `TextInput` / live capture readout).
-pub const KEYBIND_TRACK_2_WIDTH: f32 = 220.0;
-
-/// Fixed horizontal width of Track 3 Slot A (`Record` / `✓ Save`).
-pub const KEYBIND_SLOT_A_WIDTH: f32 = 64.0;
-
-/// Fixed horizontal gap between Slot A and Slot B inside Track 3.
-pub const KEYBIND_SLOT_GAP: f32 = 6.0;
-
-/// Fixed horizontal width of Track 3 Slot B (`Reset` / `Cancel` — permanent, never omitted).
-pub const KEYBIND_SLOT_B_WIDTH: f32 = 54.0;
-
-/// Fixed total width of Track 3 (`64px + 6px + 54px = 124px`).
-pub const KEYBIND_TRACK_3_WIDTH: f32 =
-    KEYBIND_SLOT_A_WIDTH + KEYBIND_SLOT_GAP + KEYBIND_SLOT_B_WIDTH;
-
-/// Fixed horizontal gap between Track 1, Track 2, and Track 3.
-pub const KEYBIND_TRACK_GAP: f32 = 8.0;
-
-/// Locked header row height for [`settings_card`] so cards with and without `"Reset Section"` never shift vertically.
-pub const SETTINGS_CARD_HEADER_HEIGHT: f32 = 24.0;
 
 /// Specification for [`settings_path_row`], pairing an editable path `text_input` with a
 /// mandatory native file/folder picker (`Browse…`) button and optional `Save`, `Open Folder`,
@@ -114,24 +92,12 @@ impl<'a, M> SettingsPathRowSpec<'a, M> {
 }
 
 /// Renders a themed settings section card (`bg_card`, `1px` `border_color`, `6px` radius, `16px` padding)
-/// with a locked-height header row (`title` + optional right-aligned `reset_action` chip), optional `subtitle`, and `body`.
+/// with a locked [`SETTINGS_CARD_HEADER_HEIGHT`] header row (`title` + optional right-aligned `reset_action` chip),
+/// optional `subtitle`, and `body`.
 pub fn settings_card<'a, M: Clone + 'a>(
     title: impl Into<String>,
     subtitle: Option<&str>,
     reset_action: Option<(String, M)>,
-    body: Element<'a, M>,
-    palette: &AppPalette,
-) -> Element<'a, M> {
-    settings_card_with_disabled_reset(title, subtitle, reset_action, None, body, palette)
-}
-
-/// Renders a themed settings section card with an optional disabled reset chip when unmodified,
-/// keeping header height locked at [`SETTINGS_CARD_HEADER_HEIGHT`] across all states.
-pub fn settings_card_with_disabled_reset<'a, M: Clone + 'a>(
-    title: impl Into<String>,
-    subtitle: Option<&str>,
-    reset_action: Option<(String, M)>,
-    disabled_reset_label: Option<&str>,
     body: Element<'a, M>,
     palette: &AppPalette,
 ) -> Element<'a, M> {
@@ -147,16 +113,6 @@ pub fn settings_card_with_disabled_reset<'a, M: Clone + 'a>(
         .height(Length::Fixed(SETTINGS_CARD_HEADER_HEIGHT))
         .align_y(Alignment::Center)
         .boxed()
-    } else if let Some(disabled_lbl) = disabled_reset_label {
-        let disabled_chip = button(text(disabled_lbl.to_string()).size(11).wrapping(Wrapping::None))
-            .padding([4, 8])
-            .style(move |_theme, _status| toolbar_disabled_button_style(&p))
-            .boxed();
-        row![title_el.width(Length::Fill), disabled_chip]
-            .spacing(8)
-            .height(Length::Fixed(SETTINGS_CARD_HEADER_HEIGHT))
-            .align_y(Alignment::Center)
-            .boxed()
     } else {
         row![title_el.width(Length::Fill)]
             .height(Length::Fixed(SETTINGS_CARD_HEADER_HEIGHT))
@@ -409,7 +365,7 @@ pub fn settings_danger_button<'a, M: Clone + 'a>(
             .wrapping(Wrapping::None)
             .color(p.text_primary),
     )
-    .padding([6, 12])
+    .padding([4, 10])
     .style(move |_theme, status| iced::widget::button::Style {
         background: Some(
             if matches!(status, iced::widget::button::Status::Hovered) {
@@ -811,9 +767,9 @@ impl<Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Renderer
 
         let bounds = layout.bounds();
         let slot_b_rect = iced::Rectangle {
-            x: (bounds.x + bounds.width - KEYBIND_SLOT_B_WIDTH).max(bounds.x),
+            x: (bounds.x + bounds.width - KEYBIND_TRACK3_RESET_WIDTH).max(bounds.x),
             y: bounds.y,
-            width: KEYBIND_SLOT_B_WIDTH.min(bounds.width),
+            width: KEYBIND_TRACK3_RESET_WIDTH.min(bounds.width),
             height: bounds.height,
         };
 
@@ -1490,7 +1446,7 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     let track2_width = if stack_rows {
                         Length::Fill
                     } else {
-                        Length::Fixed(KEYBIND_TRACK_2_WIDTH)
+                        Length::Fixed(KEYBIND_TRACK2_WIDTH)
                     };
                     let track2: Element<'a, E> = if is_recording {
                         container(
@@ -1540,7 +1496,7 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                         let can_save = on_commit_record.is_some();
                         render_fixed_keybind_slot_button(
                             "✓ Save",
-                            KEYBIND_SLOT_A_WIDTH,
+                            KEYBIND_TRACK3_RECORD_WIDTH,
                             can_save,
                             on_commit_record.map(wrap_plugin),
                             &p,
@@ -1552,7 +1508,7 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                             .map(wrap_plugin);
                         render_fixed_keybind_slot_button(
                             "✓ Save",
-                            KEYBIND_SLOT_A_WIDTH,
+                            KEYBIND_TRACK3_RECORD_WIDTH,
                             !is_invalid,
                             save_msg,
                             &p,
@@ -1560,7 +1516,7 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     } else {
                         render_fixed_keybind_slot_button(
                             "Record",
-                            KEYBIND_SLOT_A_WIDTH,
+                            KEYBIND_TRACK3_RECORD_WIDTH,
                             false,
                             Some(wrap_plugin(on_start_record)),
                             &p,
@@ -1573,7 +1529,7 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     let slot_b: Element<'a, E> = if is_recording {
                         render_fixed_keybind_slot_button(
                             "Cancel",
-                            KEYBIND_SLOT_B_WIDTH,
+                            KEYBIND_TRACK3_RESET_WIDTH,
                             false,
                             Some(wrap_plugin(on_cancel_record)),
                             &p,
@@ -1581,7 +1537,7 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     } else if has_dirty_draft {
                         render_fixed_keybind_slot_button(
                             "Cancel",
-                            KEYBIND_SLOT_B_WIDTH,
+                            KEYBIND_TRACK3_RESET_WIDTH,
                             false,
                             cancel_draft_ev.clone(),
                             &p,
@@ -1589,7 +1545,7 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     } else if let Some(rst_msg) = on_reset {
                         render_fixed_keybind_slot_button(
                             "Reset",
-                            KEYBIND_SLOT_B_WIDTH,
+                            KEYBIND_TRACK3_RESET_WIDTH,
                             false,
                             Some(wrap_plugin(rst_msg)),
                             &p,
@@ -1597,7 +1553,7 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     } else {
                         render_fixed_keybind_slot_button(
                             "Reset",
-                            KEYBIND_SLOT_B_WIDTH,
+                            KEYBIND_TRACK3_RESET_WIDTH,
                             false,
                             None,
                             &p,
@@ -1605,8 +1561,8 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     };
 
                     let track3 = row![slot_a, slot_b]
-                        .spacing(KEYBIND_SLOT_GAP)
-                        .width(Length::Fixed(KEYBIND_TRACK_3_WIDTH))
+                        .spacing(KEYBIND_TRACK3_GAP)
+                        .width(Length::Fixed(KEYBIND_TRACK3_WIDTH))
                         .height(Length::Fixed(KEYBIND_CONTROL_HEIGHT))
                         .align_y(Alignment::Center)
                         .boxed();
@@ -1657,11 +1613,10 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
         let card_reset = card
             .reset_action
             .map(|(lbl, m)| (lbl, wrap_plugin(m)));
-        let card_el = settings_card_with_disabled_reset(
+        let card_el = settings_card(
             card.title,
             card.subtitle.as_deref(),
             card_reset,
-            card.disabled_reset_label.as_deref(),
             body_col.boxed(),
             &p,
         );
@@ -1982,9 +1937,9 @@ mod tests {
 
         let ref_row = baseline_rows[0];
         assert!((ref_row.row_rect.height - KEYBIND_ROW_HEIGHT).abs() <= 0.5);
-        assert!((ref_row.track2_rect.width - KEYBIND_TRACK_2_WIDTH).abs() <= 0.5);
-        assert!((ref_row.slot_a_rect.width - KEYBIND_SLOT_A_WIDTH).abs() <= 0.5);
-        assert!((ref_row.slot_b_rect.width - KEYBIND_SLOT_B_WIDTH).abs() <= 0.5);
+        assert!((ref_row.track2_rect.width - KEYBIND_TRACK2_WIDTH).abs() <= 0.5);
+        assert!((ref_row.slot_a_rect.width - KEYBIND_TRACK3_RECORD_WIDTH).abs() <= 0.5);
+        assert!((ref_row.slot_b_rect.width - KEYBIND_TRACK3_RESET_WIDTH).abs() <= 0.5);
         assert!(
             ref_row.slot_a_rect.x < ref_row.slot_b_rect.x,
             "Slot A (Record/Save) must precede Slot B (Reset/Cancel) left-to-right"
@@ -1998,7 +1953,7 @@ mod tests {
             );
             assert!(
                 (r.track2_rect.x - ref_row.track2_rect.x).abs() <= 0.5
-                    && (r.track2_rect.width - KEYBIND_TRACK_2_WIDTH).abs() <= 0.5,
+                    && (r.track2_rect.width - KEYBIND_TRACK2_WIDTH).abs() <= 0.5,
                 "row {idx} Track 2 rect {:?} diverged from {:?}",
                 r.track2_rect,
                 ref_row.track2_rect
@@ -2200,5 +2155,108 @@ mod tests {
                 .any(|m| matches!(m, ShellSettingsMessage::BlurKeybindDraft(k) if k == &target)),
             "Clicking outside focused Track 2 must emit BlurKeybindDraft: {blur_msgs:?}"
         );
+
+        // Verify RequestResetAllKeybindings at standard desktop width (`920.0px`, `KeybindScopeFilter::All`)
+        // shifts Card #1 ("Shared Stream & Composer") and all keybind rows below by 0.0px while
+        // exposing "Confirm Reset All Keybindings" exactly once in Card #0!
+        ctrl.reset_all_shell_keybinds();
+        let measure_at_920 = |ctrl: &SettingsController,
+                              router: &RuntimeRouter,
+                              card_index: usize|
+         -> (Rectangle, Vec<MeasuredKeybindRow>) {
+            let width = 920.0;
+            let spec = ctrl.global_section_spec("keybindings", router);
+            let mut el = render_stateless_settings_section_spec(
+                spec,
+                Size::new(width, 2000.0),
+                &DARK_PALETTE,
+            );
+            let mut tree = Tree::empty();
+            tree.diff(&mut el);
+            el.layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(width, 10_000.0)),
+            );
+            let card_tree = &tree.children[card_index];
+            let card_origin = card_tree.translation;
+            let card_rect = rect_of(card_tree, Vector::ZERO);
+            let card_col = &card_tree.children[0];
+            let card_col_origin = card_origin + card_col.translation;
+            let body_col = &card_col.children[1];
+            let body_origin = card_col_origin + body_col.translation;
+            let mut rows = Vec::new();
+            for item in &body_col.children {
+                if item.children.len() == 3 {
+                    let row_rect = rect_of(item, body_origin);
+                    let row_origin = Vector::new(row_rect.x, row_rect.y);
+                    let track2_rect = rect_of(&item.children[1], row_origin);
+                    let track3_tree = &item.children[2];
+                    let track3_origin = row_origin + track3_tree.translation;
+                    rows.push(MeasuredKeybindRow {
+                        row_rect,
+                        track2_rect,
+                        slot_a_rect: rect_of(&track3_tree.children[0], track3_origin),
+                        slot_b_rect: rect_of(&track3_tree.children[1], track3_origin),
+                    });
+                }
+            }
+            (card_rect, rows)
+        };
+
+        let (shared_card_before, shared_rows_before) = measure_at_920(&ctrl, &router, 1);
+        let (shell_card_before, shell_rows_before) = measure_at_920(&ctrl, &router, 2);
+
+        let _ = ctrl.handle(
+            bough_runtime::SettingsEvent::ui(
+                ShellSettingsMessage::RequestResetAllKeybindings,
+                false,
+            ),
+            &mut router,
+        );
+        let confirm_spec = ctrl.global_section_spec("keybindings", &router);
+        let confirm_button_count: usize = confirm_spec
+            .iter_controls()
+            .filter_map(|c| match c {
+                bough_runtime::SettingsControlSpec::ButtonRow { buttons, .. } => Some(
+                    buttons
+                        .iter()
+                        .filter(|b| b.label == "Confirm Reset All Keybindings")
+                        .count(),
+                ),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(
+            confirm_button_count, 1,
+            "Expected 'Confirm Reset All Keybindings' button rendered exactly once"
+        );
+
+        let (shared_card_during, shared_rows_during) = measure_at_920(&ctrl, &router, 1);
+        let (shell_card_during, shell_rows_during) = measure_at_920(&ctrl, &router, 2);
+        assert!(
+            (shared_card_during.y - shared_card_before.y).abs() <= 0.01
+                && (shared_card_during.height - shared_card_before.height).abs() <= 0.01,
+            "RequestResetAllKeybindings shifted Card #1 ('Shared Stream & Composer') from {shared_card_before:?} to {shared_card_during:?}"
+        );
+        assert!(
+            (shell_card_during.y - shell_card_before.y).abs() <= 0.01,
+            "RequestResetAllKeybindings shifted Card #2 ('Browser Shell') Y from {} to {}",
+            shell_card_before.y,
+            shell_card_during.y
+        );
+        for (idx, (b, d)) in shared_rows_before
+            .iter()
+            .chain(shell_rows_before.iter())
+            .zip(shared_rows_during.iter().chain(shell_rows_during.iter()))
+            .enumerate()
+        {
+            assert!(
+                (d.row_rect.y - b.row_rect.y).abs() <= 0.01,
+                "RequestResetAllKeybindings shifted keybind row {idx} Y from {} to {}",
+                b.row_rect.y,
+                d.row_rect.y
+            );
+        }
     }
 }

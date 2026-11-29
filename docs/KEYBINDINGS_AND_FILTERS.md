@@ -165,8 +165,8 @@ Grouped under 4 Title-Case `SectionHeader` categories (`bough_core::shell_comman
 | | `move_tab_to_new_window` / `rename_active_tab` | `["Ctrl+Shift+w", "Alt+w"]` / `["F2"]` | Tears active tab subtree into new window / inline tab rename |
 | **Tree Structure** | `switch_parent_tab` / `switch_child_tab` | `["Alt+p", "Alt+h", "Ctrl+1"]` / `["Alt+c", "Alt+l", "Ctrl+4"]` | Jumps to parent / first child tab |
 | | `switch_prev_sibling_tab` / `switch_next_sibling_tab` | `["Alt+k", "Ctrl+2"]` / `["Alt+j", "Ctrl+3"]` | Jumps to previous / next sibling tab |
-| | `move_tab_up` / `move_tab_down` | `["Alt+K", "Ctrl+Shift+ArrowUp", "Alt+ArrowUp"]` / `["Alt+J", "Ctrl+Shift+ArrowDown", "Alt+ArrowDown"]` | Reorders sibling tabs |
-| | `increase_indent` / `decrease_indent` | `["Alt+L", "Ctrl+]", "Ctrl+ArrowRight", "Alt+ArrowRight"]` / `["Alt+H", "Ctrl+[", "Ctrl+ArrowLeft", "Alt+ArrowLeft"]` | Indents / outdents active tab |
+| | `move_tab_up` / `move_tab_down` | `["Alt+Shift+k", "Ctrl+Shift+ArrowUp", "Alt+ArrowUp"]` / `["Alt+Shift+j", "Ctrl+Shift+ArrowDown", "Alt+ArrowDown"]` | Reorders sibling tabs |
+| | `increase_indent` / `decrease_indent` | `["Alt+Shift+l", "Ctrl+]", "Ctrl+ArrowRight", "Alt+ArrowRight"]` / `["Alt+Shift+h", "Ctrl+[", "Ctrl+ArrowLeft", "Alt+ArrowLeft"]` | Indents / outdents active tab |
 | | `collapse_active_tab` / `expand_active_tab` | `["h", "ArrowLeft"]` / `["l", "ArrowRight"]` | Collapses / expands tree branch |
 | **Search & Appearance** | `open_search` / `find_next` / `find_prev` | `["/", "Ctrl+Shift+f"]` / `["n"]` / `["N"]` | Bottom regex search bar & match stepping |
 | | `toggle_sidebar` | `["Ctrl+b"]` | Toggles left Tree Style Tab sidebar |

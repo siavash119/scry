@@ -159,7 +159,7 @@ A cross-plugin keyboard shortcut owned by Bough for universal stream navigation,
 _Avoid_: DuplicatedStreamKey, GlobalPluginShortcut
 
 **PanelKeybind**:
-A keyboard shortcut scoped exclusively to a specific `DockablePanel` so composer controls fire only while that panel is open without leaking stream shortcuts onto unrelated tabs.
+A keyboard shortcut scoped either exclusively to a specific `DockablePanel` or to any open composer `DockablePanel` in the window so composer controls fire only while a matching panel is open without leaking stream shortcuts onto unrelated tabs.
 _Avoid_: RawKeyIntercept, GlobalComposerHook
 
 **UniversalCard**:

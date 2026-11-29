@@ -18,37 +18,16 @@ pub const SETTINGS_ROW_STACK_BREAKPOINT: f32 = 500.0;
 /// Fixed height reserved at the bottom of `SettingsWindow` / `SettingsTab` for non-shifting status notifications.
 pub const SETTINGS_STATUS_FOOTER_HEIGHT: f32 = 28.0;
 
-/// Fixed height of every non-stacked 3-track [`bough_runtime::SettingsControlSpec::KeybindCaptureRow`].
-pub const KEYBIND_ROW_HEIGHT: f32 = 36.0;
-
-/// Fixed inner control height (`TextEdit`, capture box, `Record`/`Save`, `Reset`/`Cancel`) inside a `36px` keybind row.
-pub const KEYBIND_CONTROL_HEIGHT: f32 = 28.0;
-
-/// Fixed horizontal width of Track 2 (direct-type chord `TextEdit` / live capture readout).
-pub const KEYBIND_TRACK_2_WIDTH: f32 = 220.0;
-
-/// Fixed horizontal width of Track 3 Slot A (`Record` / `✓ Save`).
-pub const KEYBIND_SLOT_A_WIDTH: f32 = 64.0;
-
-/// Fixed horizontal gap between Slot A and Slot B inside Track 3.
-pub const KEYBIND_SLOT_GAP: f32 = 6.0;
-
-/// Fixed horizontal width of Track 3 Slot B (`Reset` / `Cancel` — permanent, never omitted).
-pub const KEYBIND_SLOT_B_WIDTH: f32 = 54.0;
-
-/// Fixed total width of Track 3 (`64px + 6px + 54px = 124px`).
-pub const KEYBIND_TRACK_3_WIDTH: f32 =
-    KEYBIND_SLOT_A_WIDTH + KEYBIND_SLOT_GAP + KEYBIND_SLOT_B_WIDTH;
-
-/// Fixed horizontal gap between Track 1, Track 2, and Track 3.
-pub const KEYBIND_TRACK_GAP: f32 = 8.0;
-
-/// Locked header row height for [`ui_settings_card`] so cards with and without `"Reset Section"` never shift vertically.
-pub const SETTINGS_CARD_HEADER_HEIGHT: f32 = 24.0;
+pub use bough_core::{
+    KEYBIND_CONTROL_HEIGHT, KEYBIND_ROW_HEIGHT, KEYBIND_TRACK_GAP, KEYBIND_TRACK2_WIDTH,
+    KEYBIND_TRACK3_GAP, KEYBIND_TRACK3_RECORD_WIDTH, KEYBIND_TRACK3_RESET_WIDTH,
+    KEYBIND_TRACK3_WIDTH, SETTINGS_CARD_HEADER_HEIGHT,
+};
 
 /// Measured bounding rectangles for a rendered 3-track [`SettingsControlSpec::KeybindCaptureRow`].
+#[cfg(test)]
 #[derive(Debug, Clone)]
-pub struct EguiKeybindRowGeometry {
+pub(crate) struct EguiKeybindRowGeometry {
     pub label: String,
     pub row_rect: egui::Rect,
     pub track1_rect: egui::Rect,
@@ -57,42 +36,38 @@ pub struct EguiKeybindRowGeometry {
     pub slot_b_rect: egui::Rect,
 }
 
+#[cfg(test)]
 #[derive(Default)]
 struct ActiveGeometryRecording {
     cards: Vec<(String, egui::Rect)>,
     rows: Vec<EguiKeybindRowGeometry>,
 }
 
+#[cfg(test)]
 std::thread_local! {
     static KEYBIND_GEOMETRY_RECORDER: std::cell::RefCell<Option<ActiveGeometryRecording>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// Zero-overhead scoped recorder capturing laid-out card and [`SettingsControlSpec::KeybindCaptureRow`]
+/// Scoped test-only recorder capturing laid-out card and [`SettingsControlSpec::KeybindCaptureRow`]
 /// pixel bounding rectangles during headless `egui` layout verification.
-pub struct EguiKeybindGeometryRecorder;
+#[cfg(test)]
+pub(crate) struct EguiKeybindGeometryRecorder;
 
+#[cfg(test)]
 impl Default for EguiKeybindGeometryRecorder {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(test)]
 impl EguiKeybindGeometryRecorder {
     pub fn new() -> Self {
         KEYBIND_GEOMETRY_RECORDER.with(|cell| {
             *cell.borrow_mut() = Some(ActiveGeometryRecording::default());
         });
         Self
-    }
-
-    pub fn clear(&self) {
-        KEYBIND_GEOMETRY_RECORDER.with(|cell| {
-            if let Some(ref mut rec) = *cell.borrow_mut() {
-                rec.cards.clear();
-                rec.rows.clear();
-            }
-        });
     }
 
     pub fn take_rows(&self) -> Vec<EguiKeybindRowGeometry> {
@@ -114,6 +89,7 @@ impl EguiKeybindGeometryRecorder {
     }
 }
 
+#[cfg(test)]
 impl Drop for EguiKeybindGeometryRecorder {
     fn drop(&mut self) {
         KEYBIND_GEOMETRY_RECORDER.with(|cell| {
@@ -240,26 +216,14 @@ pub fn ui_settings_disabled_button(ui: &mut egui::Ui, label: &str, palette: &App
     ui.add_enabled(false, btn);
 }
 
-/// Renders a themed settings card (`bg_card`, `1px` `border_color`, `6px` radius, `16px` padding).
+/// Renders a themed settings card (`bg_card`, `1px` `border_color`, `6px` radius, `16px` padding)
+/// with a locked [`SETTINGS_CARD_HEADER_HEIGHT`] header row so cards with and without `"Reset Section"`
+/// never shift vertically.
 pub fn ui_settings_card<R>(
     ui: &mut egui::Ui,
     title: &str,
     subtitle: Option<&str>,
     reset_label: Option<&str>,
-    palette: &AppPalette,
-    add_body: impl FnOnce(&mut egui::Ui) -> R,
-) -> (bool, R) {
-    ui_settings_card_with_disabled_reset(ui, title, subtitle, reset_label, None, palette, add_body)
-}
-
-/// Renders a themed settings card with a locked [`SETTINGS_CARD_HEADER_HEIGHT`] header row and an
-/// optional disabled reset chip when unmodified so card height never shifts vertically.
-pub fn ui_settings_card_with_disabled_reset<R>(
-    ui: &mut egui::Ui,
-    title: &str,
-    subtitle: Option<&str>,
-    reset_label: Option<&str>,
-    disabled_reset_label: Option<&str>,
     palette: &AppPalette,
     add_body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (bool, R) {
@@ -294,16 +258,6 @@ pub fn ui_settings_card_with_disabled_reset<R>(
                         reset_clicked = true;
                     }
                 });
-            } else if let Some(dis_lbl) = disabled_reset_label {
-                hdr_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let btn = egui::Button::new(
-                        RichText::new(dis_lbl).size(small_pt).color(p.text_muted),
-                    )
-                    .fill(p.bg_surface)
-                    .stroke(Stroke::new(1.0, p.border_subtle))
-                    .corner_radius(CornerRadius::same(4));
-                    ui.add_enabled(false, btn);
-                });
             }
             if let Some(sub) = subtitle
                 && !sub.is_empty()
@@ -314,6 +268,7 @@ pub fn ui_settings_card_with_disabled_reset<R>(
             ui.add_space(10.0);
             add_body(ui)
         });
+    #[cfg(test)]
     KEYBIND_GEOMETRY_RECORDER.with(|cell| {
         if let Some(ref mut rec) = *cell.borrow_mut() {
             rec.cards.push((title.to_string(), frame_out.response.rect));
@@ -915,12 +870,11 @@ pub fn render_settings_section_spec<M: Clone>(
     out_dialogs: &mut Vec<bough_runtime::FileDialogRequest<M>>,
 ) {
     for (card_idx, card) in spec.cards.iter().enumerate() {
-        let (rst_clicked, ()) = ui_settings_card_with_disabled_reset(
+        let (rst_clicked, ()) = ui_settings_card(
             ui,
             &card.title,
             card.subtitle.as_deref(),
             card.reset_action.as_ref().map(|(l, _)| l.as_str()),
-            card.disabled_reset_label.as_deref(),
             p,
             |ui| {
                 for (c_idx, ctrl) in card.controls.iter().enumerate() {
@@ -1867,7 +1821,7 @@ pub fn render_settings_section_spec<M: Clone>(
                                         egui::Sense::hover(),
                                     );
                                     let t2_w = (ctrl_line_rect.width()
-                                        - KEYBIND_TRACK_3_WIDTH
+                                        - KEYBIND_TRACK3_WIDTH
                                         - KEYBIND_TRACK_GAP)
                                         .max(100.0);
                                     let t2_rect = egui::Rect::from_min_size(
@@ -1879,14 +1833,14 @@ pub fn render_settings_section_spec<M: Clone>(
                                             t2_rect.max.x + KEYBIND_TRACK_GAP,
                                             ctrl_line_rect.min.y,
                                         ),
-                                        Vec2::new(KEYBIND_SLOT_A_WIDTH, KEYBIND_CONTROL_HEIGHT),
+                                        Vec2::new(KEYBIND_TRACK3_RECORD_WIDTH, KEYBIND_CONTROL_HEIGHT),
                                     );
                                     let slot_b_rect = egui::Rect::from_min_size(
                                         egui::pos2(
-                                            slot_a_rect.max.x + KEYBIND_SLOT_GAP,
+                                            slot_a_rect.max.x + KEYBIND_TRACK3_GAP,
                                             ctrl_line_rect.min.y,
                                         ),
-                                        Vec2::new(KEYBIND_SLOT_B_WIDTH, KEYBIND_CONTROL_HEIGHT),
+                                        Vec2::new(KEYBIND_TRACK3_RESET_WIDTH, KEYBIND_CONTROL_HEIGHT),
                                     );
                                     let _ =
                                         render_track2_at(ui, t2_rect, slot_b_rect, out_msgs);
@@ -1904,8 +1858,8 @@ pub fn render_settings_section_spec<M: Clone>(
                                     egui::Sense::hover(),
                                 );
                                 let track1_w = (row_rect.width()
-                                    - KEYBIND_TRACK_2_WIDTH
-                                    - KEYBIND_TRACK_3_WIDTH
+                                    - KEYBIND_TRACK2_WIDTH
+                                    - KEYBIND_TRACK3_WIDTH
                                     - KEYBIND_TRACK_GAP * 2.0)
                                     .max(40.0);
                                 let ctrl_y = row_rect.min.y
@@ -1916,15 +1870,15 @@ pub fn render_settings_section_spec<M: Clone>(
                                 );
                                 let track2_rect = egui::Rect::from_min_size(
                                     egui::pos2(track1_rect.max.x + KEYBIND_TRACK_GAP, ctrl_y),
-                                    Vec2::new(KEYBIND_TRACK_2_WIDTH, KEYBIND_CONTROL_HEIGHT),
+                                    Vec2::new(KEYBIND_TRACK2_WIDTH, KEYBIND_CONTROL_HEIGHT),
                                 );
                                 let slot_a_rect = egui::Rect::from_min_size(
                                     egui::pos2(track2_rect.max.x + KEYBIND_TRACK_GAP, ctrl_y),
-                                    Vec2::new(KEYBIND_SLOT_A_WIDTH, KEYBIND_CONTROL_HEIGHT),
+                                    Vec2::new(KEYBIND_TRACK3_RECORD_WIDTH, KEYBIND_CONTROL_HEIGHT),
                                 );
                                 let slot_b_rect = egui::Rect::from_min_size(
-                                    egui::pos2(slot_a_rect.max.x + KEYBIND_SLOT_GAP, ctrl_y),
-                                    Vec2::new(KEYBIND_SLOT_B_WIDTH, KEYBIND_CONTROL_HEIGHT),
+                                    egui::pos2(slot_a_rect.max.x + KEYBIND_TRACK3_GAP, ctrl_y),
+                                    Vec2::new(KEYBIND_TRACK3_RESET_WIDTH, KEYBIND_CONTROL_HEIGHT),
                                 );
 
                                 let mut t1_ui = ui.new_child(
@@ -1949,20 +1903,21 @@ pub fn render_settings_section_spec<M: Clone>(
                                     ui_compact_collision_pill(&mut t1_ui, badge, p);
                                 }
 
-                                let actual_t2 =
+                                let _actual_t2 =
                                     render_track2_at(ui, track2_rect, slot_b_rect, out_msgs);
-                                let (actual_sa, actual_sb) =
+                                let (_actual_sa, _actual_sb) =
                                     render_track3_at(ui, slot_a_rect, slot_b_rect, out_msgs);
 
+                                #[cfg(test)]
                                 KEYBIND_GEOMETRY_RECORDER.with(|cell| {
                                     if let Some(ref mut rec) = *cell.borrow_mut() {
                                         rec.rows.push(EguiKeybindRowGeometry {
                                             label: label.clone(),
                                             row_rect,
                                             track1_rect,
-                                            track2_rect: actual_t2,
-                                            slot_a_rect: actual_sa,
-                                            slot_b_rect: actual_sb,
+                                            track2_rect: _actual_t2,
+                                            slot_a_rect: _actual_sa,
+                                            slot_b_rect: _actual_sb,
                                         });
                                     }
                                 });
@@ -2253,9 +2208,9 @@ mod tests {
 
         let ref_row = &base_rows[0];
         assert!((ref_row.row_rect.height() - KEYBIND_ROW_HEIGHT).abs() <= 0.5);
-        assert!((ref_row.track2_rect.width() - KEYBIND_TRACK_2_WIDTH).abs() <= 0.5);
-        assert!((ref_row.slot_a_rect.width() - KEYBIND_SLOT_A_WIDTH).abs() <= 0.5);
-        assert!((ref_row.slot_b_rect.width() - KEYBIND_SLOT_B_WIDTH).abs() <= 0.5);
+        assert!((ref_row.track2_rect.width() - KEYBIND_TRACK2_WIDTH).abs() <= 0.5);
+        assert!((ref_row.slot_a_rect.width() - KEYBIND_TRACK3_RECORD_WIDTH).abs() <= 0.5);
+        assert!((ref_row.slot_b_rect.width() - KEYBIND_TRACK3_RESET_WIDTH).abs() <= 0.5);
         assert!(
             ref_row.track1_rect.min.x < ref_row.track2_rect.min.x
                 && ref_row.track2_rect.min.x < ref_row.slot_a_rect.min.x
@@ -2291,7 +2246,7 @@ mod tests {
             );
             assert!(
                 (r.track2_rect.min.x - ref_row.track2_rect.min.x).abs() <= 0.5
-                    && (r.track2_rect.width() - KEYBIND_TRACK_2_WIDTH).abs() <= 0.5,
+                    && (r.track2_rect.width() - KEYBIND_TRACK2_WIDTH).abs() <= 0.5,
                 "row {idx} ({}) Track 2 {:?} diverged from {:?}",
                 r.label,
                 r.track2_rect,
@@ -2451,5 +2406,111 @@ mod tests {
             ctrl.shell_settings().shell_keybinds.get("select_next_tab"),
             Some(&vec!["Alt+m".to_string()])
         );
+
+        // Verify RequestResetAllKeybindings at standard desktop width (`920.0px`, `KeybindScopeFilter::All`)
+        // shifts Card #1 ("Shared Stream & Composer") and all keybind rows below by 0.0px while
+        // painting "Confirm Reset All Keybindings" exactly once!
+        ctrl.set_keybind_scope_filter(KeybindScopeFilter::All);
+        let measure_desktop = |ctrl: &SettingsController, router: &RuntimeRouter| -> MeasurePass {
+            let recorder = EguiKeybindGeometryRecorder::new();
+            let spec = ctrl.global_section_spec("keybindings", router);
+            let mut msgs = Vec::new();
+            let mut dialogs = Vec::new();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960.0, 8000.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        render_settings_section_spec(
+                            ui,
+                            &spec,
+                            920.0,
+                            &DARK_PALETTE,
+                            &mut msgs,
+                            &mut dialogs,
+                        );
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            let mut galleys = Vec::new();
+            collect_galley_positions(&out.shapes, &mut galleys);
+            MeasurePass {
+                cards: recorder.take_cards(),
+                rows: recorder.take_rows(),
+                msgs,
+                galleys,
+            }
+        };
+
+        let before_all_reset = measure_desktop(&ctrl, &router);
+        assert_eq!(
+            before_all_reset
+                .galleys
+                .iter()
+                .filter(|(_, t)| t == "Reset All Keybindings")
+                .count(),
+            1
+        );
+        assert_eq!(
+            before_all_reset
+                .galleys
+                .iter()
+                .filter(|(_, t)| t == "Confirm Reset All Keybindings")
+                .count(),
+            0
+        );
+        let shared_before = before_all_reset
+            .cards
+            .iter()
+            .find(|(t, _)| t == "Shared Stream & Composer")
+            .expect("Shared Stream & Composer card")
+            .1;
+
+        let _ = ctrl.handle(
+            SettingsEvent::ui(ShellSettingsMessage::RequestResetAllKeybindings, false),
+            &mut router,
+        );
+        let during_all_reset = measure_desktop(&ctrl, &router);
+        assert_eq!(
+            during_all_reset
+                .galleys
+                .iter()
+                .filter(|(_, t)| t == "Confirm Reset All Keybindings")
+                .count(),
+            1,
+            "Expected 'Confirm Reset All Keybindings' painted exactly once"
+        );
+        let shared_during = during_all_reset
+            .cards
+            .iter()
+            .find(|(t, _)| t == "Shared Stream & Composer")
+            .expect("Shared Stream & Composer card")
+            .1;
+        assert!(
+            (shared_during.min.y - shared_before.min.y).abs() <= 0.01
+                && (shared_during.height() - shared_before.height()).abs() <= 0.01,
+            "RequestResetAllKeybindings shifted Card #1 ('Shared Stream & Composer') from {shared_before:?} to {shared_during:?}"
+        );
+        assert_eq!(before_all_reset.rows.len(), during_all_reset.rows.len());
+        for (idx, (b, d)) in before_all_reset
+            .rows
+            .iter()
+            .zip(during_all_reset.rows.iter())
+            .enumerate()
+        {
+            assert!(
+                (d.row_rect.min.y - b.row_rect.min.y).abs() <= 0.01,
+                "RequestResetAllKeybindings shifted row {idx} ({}) Y from {} to {}",
+                b.label,
+                b.row_rect.min.y,
+                d.row_rect.min.y
+            );
+        }
     }
 }

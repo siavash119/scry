@@ -365,6 +365,7 @@ pub fn decode_plugin_event<C: PluginCore>(
 trait ErasedPluginCore: Send + 'static {
     fn id(&self) -> &'static str;
     fn name(&self) -> &'static str;
+    fn short_display_name(&self) -> &str;
     fn description(&self) -> &'static str;
     fn wrapper_any(&self) -> &dyn Any;
     fn wrapper_any_mut(&mut self) -> &mut dyn Any;
@@ -400,7 +401,14 @@ trait ErasedPluginCore: Send + 'static {
     fn sync_open_panels_erased(&mut self, panels: Vec<OpenPanelInfo>);
     fn open_panels(&self) -> &[OpenPanelInfo];
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec>;
+    fn legacy_shared_keybind_migrations(&self) -> &'static [(&'static str, &'static str)];
     fn supports_shared_stream_keybinds(&self) -> bool;
+    fn has_focused_custom_control_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        active_tab: Option<TabId>,
+        media: &MediaStore,
+    ) -> bool;
     fn settings_sections(&self) -> Vec<PluginSettingsSection>;
     fn settings_section_spec_erased(&self, section_id: &str) -> SettingsSectionSpec<RouterMessage>;
 
@@ -638,6 +646,10 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.core.name()
     }
 
+    fn short_display_name(&self) -> &str {
+        self.core.short_display_name()
+    }
+
     fn description(&self) -> &'static str {
         self.core.description()
     }
@@ -774,8 +786,22 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.core.keybind_specs()
     }
 
+    fn legacy_shared_keybind_migrations(&self) -> &'static [(&'static str, &'static str)] {
+        self.core.legacy_shared_keybind_migrations()
+    }
+
     fn supports_shared_stream_keybinds(&self) -> bool {
         self.core.supports_shared_stream_keybinds()
+    }
+
+    fn has_focused_custom_control_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        active_tab: Option<TabId>,
+        media: &MediaStore,
+    ) -> bool {
+        self.core
+            .has_focused_custom_control(self.snapshot(workspace, active_tab, media))
     }
 
     fn settings_sections(&self) -> Vec<PluginSettingsSection> {
@@ -1592,6 +1618,29 @@ impl RuntimeRouter {
             .is_some_and(|e| e.plugin.supports_shared_stream_keybinds())
     }
 
+    pub fn legacy_shared_keybind_migrations(
+        &self,
+    ) -> Vec<(&'static str, &'static [(&'static str, &'static str)])> {
+        self.entries
+            .iter()
+            .map(|e| (e.plugin.id(), e.plugin.legacy_shared_keybind_migrations()))
+            .filter(|(_, m)| !m.is_empty())
+            .collect()
+    }
+
+    pub fn has_focused_custom_control(
+        &self,
+        workspace: &ShellWorkspace,
+        plugin_id: &str,
+        active_tab: Option<TabId>,
+        media: &MediaStore,
+    ) -> bool {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .is_some_and(|e| e.plugin.has_focused_custom_control_erased(workspace, active_tab, media))
+    }
+
     pub fn plugin_keybind_specs(&self, plugin_id: &str) -> Vec<PluginKeybindSpec> {
         self.entries
             .iter()
@@ -1641,6 +1690,7 @@ impl RuntimeRouter {
             out.push(PluginSettingsSummary {
                 plugin_id: pid.clone(),
                 plugin_name: entry.plugin.name().to_string(),
+                short_name: entry.plugin.short_display_name().to_string(),
                 description: entry.plugin.description().to_string(),
                 enabled: self.is_plugin_enabled(&pid, shell_settings, is_standalone),
                 sections,
@@ -2734,6 +2784,15 @@ impl SettingsPluginHost for RuntimeRouter {
 
     fn plugin_keybind_specs(&self, plugin_id: &str) -> Vec<PluginKeybindSpec> {
         self.plugin_keybind_specs(plugin_id)
+    }
+
+    fn legacy_shared_keybind_migrations(
+        &self,
+    ) -> Vec<(&str, &'static [(&'static str, &'static str)])> {
+        RuntimeRouter::legacy_shared_keybind_migrations(self)
+            .into_iter()
+            .map(|(pid, m)| (pid as &str, m))
+            .collect()
     }
 
     fn recompile_plugin_keybinds(&mut self, settings: &ShellSettings) {

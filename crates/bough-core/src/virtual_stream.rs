@@ -29,6 +29,17 @@ pub fn clamp_stream_item_key(raw: u64) -> u64 {
     raw.min(VIRTUAL_STREAM_SENTINEL_START - 1)
 }
 
+/// Computes the vertical pixel distance (`80%` of `viewport_height`, floored at `240.0`px viewport
+/// / `80.0`px step) for a single `stream_page_up` or `stream_page_down` scroll action.
+pub fn stream_page_scroll_delta(viewport_height: f32) -> f32 {
+    let vh = if viewport_height.is_finite() {
+        viewport_height.max(240.0)
+    } else {
+        240.0
+    };
+    (vh * 0.8).max(80.0)
+}
+
 fn sanitize_jump_scroll_y(scroll_y: f32) -> f32 {
     if scroll_y.is_finite() {
         scroll_y.max(0.0)
@@ -212,6 +223,17 @@ impl<SubKey: Clone + PartialEq> StreamJumpList<SubKey> {
 
         if self.cursor > 0 {
             self.cursor -= 1;
+            self.entries.get(self.cursor).cloned()
+        } else {
+            None
+        }
+    }
+
+    /// Steps backward one entry directly from the current `cursor` without pushing a new live tip
+    /// snapshot, used when skipping unresolvable intermediate history entries.
+    pub fn step_backward_from_cursor(&mut self) -> Option<StreamJumpEntry<SubKey>> {
+        if self.cursor > 0 && !self.entries.is_empty() {
+            self.cursor = self.cursor.min(self.entries.len()).saturating_sub(1);
             self.entries.get(self.cursor).cloned()
         } else {
             None
