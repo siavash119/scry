@@ -175,12 +175,7 @@ impl ChanCore {
                 if let Ok(key) = &result {
                     self.repo.record_validated_media_key(key);
                     media.invalidate_handle(key.clone());
-                    if key
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("gif"))
-                    {
-                        let _ = media.ensure_gif(key.clone());
-                    }
+                    media.pin_tab_expanded(tab_id, key);
                 }
                 if result.is_ok()
                     && Some(tab_id) == topo.active_tab
@@ -229,6 +224,7 @@ impl ChanCore {
                             state.set_pending_media_check(exp_path);
                         }
                     }
+                    self.sync_tab_expanded_media_residency(tabs, topo, tab_id, &tab_kind);
                 }
                 PluginTask::none()
             }
@@ -241,12 +237,6 @@ impl ChanCore {
                 if let Ok(key) = &result {
                     self.repo.record_validated_media_key(key);
                     media.invalidate_handle(key.clone());
-                    if key
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("gif"))
-                    {
-                        let _ = media.ensure_gif(key.clone());
-                    }
                 }
                 if let Some(payload) = clipboard_payload {
                     self.last_clipboard_payload = Some(payload.clone());

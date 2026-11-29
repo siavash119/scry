@@ -854,6 +854,7 @@ impl ChanCore {
                     && let Some(state) = tabs.get_mut(id)
                 {
                     state.clear_expanded_media();
+                    media.demote_tab_expanded(id);
                 }
                 PluginTask::none()
             }

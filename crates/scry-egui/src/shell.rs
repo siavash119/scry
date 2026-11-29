@@ -1239,14 +1239,15 @@ impl BrowserShell {
             }
         }
 
-        if !fx.purged_private_media_keys.is_empty() {
+        let mut all_evicted = fx.purged_private_media_keys;
+        all_evicted.extend(self.core.media_store().drain_evicted_keys());
+        if !all_evicted.is_empty() {
             if let Ok(guard) = self.repaint_ctx.lock()
                 && let Some(ref ctx) = guard.ctx
             {
-                forget_private_media_keys(ctx, &fx.purged_private_media_keys);
+                forget_private_media_keys(ctx, &all_evicted);
             }
-            self.pending_purged_private_keys
-                .extend(fx.purged_private_media_keys);
+            self.pending_purged_private_keys.extend(all_evicted);
         }
 
         for payload in fx.clipboard_writes {
@@ -2350,9 +2351,10 @@ impl BrowserShell {
     pub fn ui_root(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
 
-        if !self.pending_purged_private_keys.is_empty() {
-            let purged = std::mem::take(&mut self.pending_purged_private_keys);
-            forget_private_media_keys(&ctx, &purged);
+        let mut upfront_evicted = std::mem::take(&mut self.pending_purged_private_keys);
+        upfront_evicted.extend(self.core.media_store().drain_evicted_keys());
+        if !upfront_evicted.is_empty() {
+            forget_private_media_keys(&ctx, &upfront_evicted);
         }
 
         self.apply_pending_focus_ops(&ctx);
@@ -2513,6 +2515,7 @@ impl BrowserShell {
 
     fn ui_browser_window(&mut self, ui: &mut egui::Ui, wid: RuntimeWindowId) {
         let ctx = ui.ctx().clone();
+        self.core.media_store().begin_surface_pass(wid.as_u64());
         let sidebar_p = self.sidebar_palette_for_window(wid);
         let content_p = self.content_palette_for_window(wid);
 
@@ -2639,6 +2642,11 @@ impl BrowserShell {
         });
 
         self.ui_docked_panels_for_window(&ctx, wid, central_resp.response.rect, &content_p);
+        self.core.media_store().finish_surface_pass(wid.as_u64());
+        let evicted = self.core.media_store().drain_evicted_keys();
+        if !evicted.is_empty() {
+            forget_private_media_keys(&ctx, &evicted);
+        }
     }
 
     fn ui_window_active_content(

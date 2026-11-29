@@ -619,7 +619,7 @@ fn test_egui_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
     if let Ok(mut g) = repo_ref.private_bytes().write()
         && let MediaKey::Ephemeral(k) = &thumb_ephem
     {
-        g.insert(k.clone(), std::sync::Arc::new(cyan_png));
+        g.insert(k.clone(), std::sync::Arc::from(cyan_png));
     }
 
     shell.send_plugin_message::<ChanPlugin>(
@@ -1244,7 +1244,7 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
     if let Ok(mut g) = repo_ref.private_bytes().write()
         && let MediaKey::Ephemeral(k) = &thumb_ephem
     {
-        g.insert(k.clone(), std::sync::Arc::new(magenta_png));
+        g.insert(k.clone(), std::sync::Arc::from(magenta_png));
     }
 
     shell.send_plugin_message::<ChanPlugin>(

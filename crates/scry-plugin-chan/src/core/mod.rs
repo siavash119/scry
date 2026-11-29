@@ -83,6 +83,7 @@ pub struct ChanCore {
     pub latest_private_clipboard_screenshot: Option<(u64, u64)>,
     pub private_screenshot_epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub plugin_ctx: Option<PluginContext>,
+    pub media_store: Option<scry_runtime::MediaStore>,
     pub pending_route_target_posts:
         HashMap<(crate::model::api::SiteId, String, u64), u64>,
     pub pending_post_url_lookups:
@@ -143,6 +144,7 @@ impl ChanCore {
             latest_private_clipboard_screenshot: None,
             private_screenshot_epoch: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             plugin_ctx: None,
+            media_store: None,
             pending_route_target_posts: HashMap::new(),
             pending_post_url_lookups: std::collections::HashSet::new(),
         }

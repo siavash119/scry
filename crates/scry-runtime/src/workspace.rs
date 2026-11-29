@@ -15,6 +15,10 @@ impl RuntimeWindowId {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
     }
+
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
 }
 
 /// Concrete [`scry_core::WindowWorkspace`] specialization keyed by toolkit-free [`RuntimeWindowId`].

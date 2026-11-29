@@ -492,7 +492,7 @@ mod tests {
         private_bytes
             .write()
             .expect("write lock")
-            .insert("secret/green.png".to_string(), Arc::new(priv_buf));
+            .insert("secret/green.png".to_string(), Arc::from(priv_buf));
 
         let disk_uri = media_key_to_uri(&scry_core::MediaKey::Disk(disk_png_path));
         let priv_uri = media_key_to_uri(&scry_core::MediaKey::ephemeral("secret/green.png"));

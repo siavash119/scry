@@ -1,10 +1,10 @@
-# Scry
+# scry
 
 A fast, offline-first, mouseless Tree Style Tab desktop browser shell (**`scry`**) and dedicated standalone single-plugin applications (**`scry-chan`** and **`scry-x`**) written in Rust, supporting both **`iced`** and **`egui`** UI frontends as well as headless CLI builds:
 
-- **`scry` (root package)**: Primary multi-plugin desktop browser (`ShellProfile::multi_plugin("scry", "Scry")`) bundling **`ChanPlugin`** (`4chan` + `8chan.moe` + FoolFuuka external archives), **`XPlugin`** (`x.com` / `twitter.com` personal-session browsing, regional trends, publishing, and local archiving), and **`NotesPlugin`** (`note:` workspace notes & scratchpad).
-- **`scry-chan` (`crates/scry-chan`)**: Standalone single-plugin imageboard client & archiver locked to **`ChanPlugin`** (`"Scry Chan"`, isolated `~/.config/scry-chan` & `~/.local/share/scry-chan`, `scry-chan-<toolkit>.sock` IPC, and top-level imageboard CLI subcommands).
-- **`scry-x` (`crates/scry-x`)**: Standalone single-plugin X client & archiver locked to **`XPlugin`** (`"Scry X"`, isolated `~/.config/scry-x` & `~/.local/share/scry-x`, `scry-x-<toolkit>.sock` IPC, and top-level X CLI subcommands).
+- **`scry` (root package)**: Primary multi-plugin desktop browser (`ShellProfile::multi_plugin("scry", "scry")`) bundling **`ChanPlugin`** (`4chan` + `8chan.moe` + FoolFuuka external archives), **`XPlugin`** (`x.com` / `twitter.com` personal-session browsing, regional trends, publishing, and local archiving), and **`NotesPlugin`** (`note:` workspace notes & scratchpad).
+- **`scry-chan` (`crates/scry-chan`)**: Standalone single-plugin imageboard client & archiver locked to **`ChanPlugin`** (`"scry-chan"`, isolated `~/.config/scry-chan` & `~/.local/share/scry-chan`, `scry-chan-<toolkit>.sock` IPC, and top-level imageboard CLI subcommands).
+- **`scry-x` (`crates/scry-x`)**: Standalone single-plugin X client & archiver locked to **`XPlugin`** (`"scry-x"`, isolated `~/.config/scry-x` & `~/.local/share/scry-x`, `scry-x-<toolkit>.sock` IPC, and top-level X CLI subcommands).
 
 ## Features
 
@@ -56,7 +56,7 @@ cargo build --release -p scry-x --no-default-features --features egui-glow
 ./target/release/scry x import-cookies --from-browser
 ./target/release/scry x download https://x.com/rustlang/status/1800000000000000000
 ./target/release/scry x trends "United States"
-./target/release/scry x post "Hello from Scry"
+./target/release/scry x post "Hello from scry"
 
 # Standalone `scry-chan` GUI & top-level CLI
 ./target/release/scry-chan

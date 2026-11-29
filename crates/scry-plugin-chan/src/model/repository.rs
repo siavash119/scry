@@ -985,14 +985,14 @@ impl ScopedChanRepo {
         self.client.effective_cookie_header_for_url(url)
     }
 
-    pub fn get_private_media(&self, key: &MediaKey) -> Option<Arc<Vec<u8>>> {
+    pub fn get_private_media(&self, key: &MediaKey) -> Option<Arc<[u8]>> {
         self.client.get_private_media(key)
     }
 
     pub fn store_private_media(
         &self,
         key: impl Into<MediaKey>,
-        bytes: impl Into<Arc<Vec<u8>>>,
+        bytes: impl Into<Arc<[u8]>>,
     ) {
         self.client.store_private_media(key, bytes);
     }

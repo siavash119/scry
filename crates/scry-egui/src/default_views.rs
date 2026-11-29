@@ -1261,6 +1261,9 @@ fn render_unified_feed(
     }
     let updated_stream = uf_state.stream.clone();
     *shell.core.unified_feed_stream_mut(container_id, is_private) = updated_stream;
+    shell
+        .core
+        .sync_unified_feed_media_residency(container_id, feed_items);
 
     if let Some(cid) = focus_child_tab {
         let _ = shell.dispatch_shell(ShellAction::SelectTab {

@@ -1435,7 +1435,13 @@ impl XCore {
                         scry_core::MediaExpansionMode::Thumbnail,
                     );
                 }
-                let need_orig = is_expanded && !tab.media_origs.contains_key(&att.media_id);
+                let existing_orig = tab.media_origs.get(&att.media_id).cloned();
+                let need_orig = Self::sync_attachment_expansion_residency(
+                    state.media,
+                    tab_id,
+                    existing_orig.as_ref(),
+                    is_expanded,
+                );
                 let mut out = PluginOutcome::none().with_scroll_intent(ScrollIntent {
                     tab_id,
                     scroller: StreamScrollerKind::Primary,
@@ -1485,7 +1491,13 @@ impl XCore {
         let mode = tab
             .stream
             .toggle_media_zoom(clamp_stream_item_key(status_id), Some(sub));
-        let need_orig = mode.is_expanded() && !tab.media_origs.contains_key(&att.media_id);
+        let existing_orig = tab.media_origs.get(&att.media_id).cloned();
+        let need_orig = Self::sync_attachment_expansion_residency(
+            state.media,
+            tab_id,
+            existing_orig.as_ref(),
+            mode.is_expanded(),
+        );
         let mut out = PluginOutcome::none().with_scroll_intent(ScrollIntent {
             tab_id,
             scroller: StreamScrollerKind::Primary,
@@ -1505,6 +1517,74 @@ impl XCore {
             ));
         }
         out
+    }
+
+    fn sync_attachment_expansion_residency(
+        media: &scry_runtime::MediaStore,
+        tab_id: TabId,
+        existing_orig_key: Option<&MediaKey>,
+        is_expanded: bool,
+    ) -> bool {
+        let orig_valid =
+            existing_orig_key.is_some_and(|k| !k.is_ephemeral() || media.has_private_bytes(k));
+        if let Some(ok) = existing_orig_key {
+            if is_expanded {
+                media.pin_tab_expanded(tab_id, ok);
+            } else {
+                media.notify_media_collapsed(Some(tab_id), ok);
+            }
+        }
+        is_expanded && !orig_valid
+    }
+
+    fn rehydrate_evicted_expanded_originals(
+        &self,
+        tab_id: TabId,
+        is_priv: bool,
+        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+    ) -> PluginTask<XMessage> {
+        let media_ref = state.media.shallow_static_clone();
+        let Some(tab) = state.tab(tab_id) else {
+            return PluginTask::none();
+        };
+        if tab.stream.expanded_media.is_empty() {
+            return PluginTask::none();
+        }
+        let pinned = tab.is_pinned;
+        let persist = pinned || self.settings.retention_policy.persists_unpinned();
+        let mut scheduled_ids = HashSet::new();
+        let mut tasks = Vec::new();
+        for sk in &tab.stream.expanded_media {
+            let (owner_sid, tile_idx) = match sk.sub_key {
+                Some(XSubKey::NestedPost { path, media_tile }) => {
+                    (path.leaf_id(), media_tile.unwrap_or(0))
+                }
+                Some(XSubKey::MediaTile(i)) => (sk.item_key, i),
+                Some(XSubKey::QuotedPost(_)) => continue,
+                None => (sk.item_key, 0),
+            };
+            let Some(post) = tab.find_post(owner_sid) else {
+                continue;
+            };
+            let Some(att) = post.media.get(usize::from(tile_idx)) else {
+                continue;
+            };
+            if !matches!(att.kind, XMediaKind::Image) {
+                continue;
+            }
+            let need_orig = Self::sync_attachment_expansion_residency(
+                &media_ref,
+                tab_id,
+                tab.media_origs.get(&att.media_id),
+                true,
+            );
+            if need_orig && scheduled_ids.insert(att.media_id.clone()) {
+                tasks.push(self.spawn_orig_download(
+                    tab_id, owner_sid, att, persist, pinned, is_priv,
+                ));
+            }
+        }
+        PluginTask::batch(tasks)
     }
 
     fn build_media_player(&self) -> ExternalMediaPlayer {
@@ -1819,7 +1899,13 @@ impl XCore {
                         scry_core::MediaExpansionMode::Thumbnail,
                     );
                 }
-                let need_orig = is_expanded && !tab.media_origs.contains_key(&att.media_id);
+                let existing_orig = tab.media_origs.get(&att.media_id).cloned();
+                let need_orig = Self::sync_attachment_expansion_residency(
+                    state.media,
+                    tab_id,
+                    existing_orig.as_ref(),
+                    is_expanded,
+                );
                 let mut out = PluginOutcome::none();
                 if need_orig {
                     out = out.with_task(self.spawn_orig_download(
@@ -1862,7 +1948,13 @@ impl XCore {
         let mode = tab
             .stream
             .toggle_media_zoom(clamp_stream_item_key(root_sid), Some(sub_key));
-        let need_orig = mode.is_expanded() && !tab.media_origs.contains_key(&att.media_id);
+        let existing_orig = tab.media_origs.get(&att.media_id).cloned();
+        let need_orig = Self::sync_attachment_expansion_residency(
+            state.media,
+            tab_id,
+            existing_orig.as_ref(),
+            mode.is_expanded(),
+        );
         let mut out = PluginOutcome::none();
         if need_orig {
             out = out.with_task(self.spawn_orig_download(
@@ -1878,6 +1970,7 @@ impl XCore {
         state: &mut PluginStateRef<'_, XRoute, XTabState>,
     ) -> PluginOutcome<XRoute, XMessage> {
         let is_priv = state.is_tab_private(tab_id);
+        let media_ref = state.media.shallow_static_clone();
         let settings_snap = self.settings.clone();
         let Some(tab) = state.tab_mut(tab_id) else {
             return PluginOutcome::none();
@@ -1932,7 +2025,12 @@ impl XCore {
                     Some(sub),
                     target_mode,
                 );
-                if !all_expanded && !tab.media_origs.contains_key(&att.media_id) {
+                if Self::sync_attachment_expansion_residency(
+                    &media_ref,
+                    tab_id,
+                    tab.media_origs.get(&att.media_id),
+                    !all_expanded,
+                ) {
                     tasks.push(self.spawn_orig_download(
                         tab_id, leaf_sid, att, persist, pinned, is_priv,
                     ));
@@ -1979,7 +2077,12 @@ impl XCore {
                 Some(sub),
                 target_mode,
             );
-            if !all_expanded && !tab.media_origs.contains_key(&att.media_id) {
+            if Self::sync_attachment_expansion_residency(
+                &media_ref,
+                tab_id,
+                tab.media_origs.get(&att.media_id),
+                !all_expanded,
+            ) {
                 tasks.push(self.spawn_orig_download(
                     tab_id,
                     post.status_id,
@@ -2013,6 +2116,7 @@ impl XCore {
         state: &mut PluginStateRef<'_, XRoute, XTabState>,
     ) -> PluginOutcome<XRoute, XMessage> {
         let is_priv = state.is_tab_private(tab_id);
+        let media_ref = state.media.shallow_static_clone();
         let settings_snap = self.settings.clone();
         let Some(tab) = state.tab_mut(tab_id) else {
             return PluginOutcome::none();
@@ -2082,10 +2186,13 @@ impl XCore {
                 Some(*sub),
                 target_mode,
             );
-            if !all_expanded
-                && !tab.media_origs.contains_key(&att.media_id)
-                && scheduled_ids.insert(att.media_id.clone())
-            {
+            let need_orig = Self::sync_attachment_expansion_residency(
+                &media_ref,
+                tab_id,
+                tab.media_origs.get(&att.media_id),
+                !all_expanded,
+            );
+            if need_orig && scheduled_ids.insert(att.media_id.clone()) {
                 tasks.push(self.spawn_orig_download(
                     tab_id, *owner_sid, att, persist, pinned, is_priv,
                 ));
@@ -3578,15 +3685,31 @@ impl PluginCore for XCore {
                 disk_path,
                 bytes,
             } => {
+                let real_private_tab = state.is_tab_private(tab_id);
                 let key = if is_private {
                     let kind_tag = if is_orig { "orig" } else { "thumb" };
+                    let role = if is_orig {
+                        scry_core::EphemeralMediaRole::FullOriginal
+                    } else {
+                        scry_core::EphemeralMediaRole::Thumbnail
+                    };
                     let eph = MediaKey::ephemeral(format!("x_{tab_id}_{kind_tag}_{media_id}"));
                     if let Some(raw_bytes) = bytes {
-                        state.media.store_private_bytes(&eph, raw_bytes);
+                        state.media.store_ephemeral_bytes(
+                            tab_id,
+                            role,
+                            real_private_tab,
+                            &eph,
+                            raw_bytes,
+                        );
                     }
                     eph
                 } else if let Some(p) = disk_path {
-                    MediaKey::disk(p)
+                    let dk = MediaKey::disk(p);
+                    if is_orig {
+                        state.media.pin_tab_expanded(tab_id, &dk);
+                    }
+                    dk
                 } else {
                     return PluginOutcome::none();
                 };
@@ -4509,14 +4632,17 @@ impl PluginCore for XCore {
                 route,
                 is_private,
             } => {
+                let eff_priv = is_private || state.is_tab_private(tab_id);
                 let default_mode = self.settings.default_conversation_mode;
-                let tab = state.tab_or_default(tab_id, is_private);
+                let tab = state.tab_or_default(tab_id, eff_priv);
                 if !tab.has_loaded_content() && !tab.loading {
                     tab.display_mode = default_mode;
-                    let task = self.spawn_route_load(tab_id, &route, is_private, tab);
+                    let task = self.spawn_route_load(tab_id, &route, eff_priv, tab);
                     return PluginOutcome::from_task(task);
                 }
-                PluginOutcome::none()
+                PluginOutcome::from_task(
+                    self.rehydrate_evicted_expanded_originals(tab_id, eff_priv, &mut state),
+                )
             }
             PluginEvent::AllPrivateClosed => {
                 self.cookie_store.shared().clear_private_overlay();
@@ -5566,8 +5692,10 @@ impl PluginCore for XCore {
     }
 
     fn on_tab_closed(&mut self, tab_id: TabId, is_private: bool) {
-        if is_private {
-            self.purge_private_tab_ephemeral_media(tab_id);
+        if !is_private
+            && let Some(ref ms) = self.media_store
+        {
+            let _ = ms.purge_tab_ephemeral_originals(tab_id);
         }
     }
 

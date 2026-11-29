@@ -798,7 +798,7 @@ async fn test_headless_chan_core_private_tab_isolation_and_purge() {
         .expect("lock")
         .insert(
             "https://example.invalid/secret.png".to_string(),
-            std::sync::Arc::new(vec![1, 2, 3]),
+            std::sync::Arc::from(vec![1u8, 2, 3]),
         );
 
     // Open a second private tab in the private window, copy private text on priv_tid,

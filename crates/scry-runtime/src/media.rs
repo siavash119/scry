@@ -1,8 +1,8 @@
-//! Toolkit-independent `MediaStore`, `"scry-media-worker"` background RGBA/tile decoder,
-//! `GifAnimation` RGBA frame sequences, fast header dimension probing, and `MediaCacheEpoch`
-//! private-browsing invalidation.
+//! Toolkit-independent `MediaStore`, `"scry-media-worker"` background RGBA/tile/GIF-ring decoder,
+//! zero-copy `Arc<[u8]>` pixel and ephemeral buffers, byte-weighted `MediaResidencyPolicy` working-set
+//! eviction, `(TabId, EphemeralMediaRole)` scope tracking, and `MediaCacheEpoch` private invalidation.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufReader, Cursor};
 use std::path::Path;
@@ -10,31 +10,44 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use scry_core::MediaKey;
 use image::AnimationDecoder;
 use image::codecs::gif::GifDecoder;
+use scry_core::{
+    EphemeralMediaRole, MediaKey, MediaPinScope, MediaResidencyConfig, MediaResidencyPolicy, TabId,
+};
 
 /// Maximum RGBA pixel count (`width * height` = `512_000` RGBA pixels, `< 2 MiB`) so synchronous
 /// preview and tile texture uploads stay bounded without blocking window resize passes.
 pub const MAX_SYNC_RGBA_PIXELS: u32 = 512_000;
 
 /// Maximum pixel width (`2048`px) per [`RgbaTile`] so every tile fits inside a standard `2048x2048`
-/// GPU texture-atlas layer without driver slicing.
+/// GPU texture-atlas page without driver slicing.
 pub const MAX_ATLAS_TILE_WIDTH: u32 = 2048;
 
-const MAX_CACHED_IMAGE_HANDLES: usize = 2048;
-const MAX_CACHED_FULL_IMAGES: usize = 128;
-const MAX_CACHED_TILED_RENDERS: usize = 256;
+/// Bounded frame lookahead capacity per active expanded animated GIF stream (`<= 8 MiB` total).
+pub const STREAMING_GIF_RING_FRAMES: usize = 4;
+
+const MAX_DIMENSION_CACHE_ENTRIES: usize = 4096;
+/// Intra-pass coalescing cap (matching 4-tile `CardMediaGrid` bursts); `trim_transient_sources_after_frame`
+/// trims `transient_sources` down to at most `1` active resize source at the end of every surface pass.
+const MAX_INTRA_FRAME_DECODE_COALESCE: usize = 4;
+const MAX_ACTIVE_RESIZE_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+const WORKER_SCRATCH_RETAIN_CAP_BYTES: usize = 8 * 1024 * 1024;
 const RESIZE_SETTLE_DEBOUNCE: Duration = Duration::from_millis(35);
 
-type PrivateBytesMap = HashMap<String, Arc<Vec<u8>>>;
+type PrivateBytesMap = HashMap<String, Arc<[u8]>>;
 type TiledRenderKey = (MediaKey, u32, u32);
 type PendingGpuDecodeList = Vec<(MediaKey, MediaCacheEpoch, Arc<image::RgbaImage>)>;
 
-/// Thread-safe shared map of ephemeral in-memory media bytes for private tabs/windows.
+/// Thread-safe shared map of zero-copy in-memory media byte slices for private and unpinned tabs.
 pub type SharedPrivateBytes = Arc<RwLock<PrivateBytesMap>>;
 
-/// Captures a detached point-in-time snapshot of `src` by cloning only the `String -> Arc<Vec<u8>>`
+fn vec_into_shared_slice(mut v: Vec<u8>) -> Arc<[u8]> {
+    v.shrink_to_fit();
+    Arc::from(v.into_boxed_slice())
+}
+
+/// Captures a detached point-in-time snapshot of `src` by cloning only the `String -> Arc<[u8]>`
 /// map handles when non-empty, so background offscreen screenshot workers never contend with or
 /// race a concurrent `clear_private()` on the UI thread.
 pub fn snapshot_shared_private_bytes(src: &SharedPrivateBytes) -> SharedPrivateBytes {
@@ -45,12 +58,29 @@ pub fn snapshot_shared_private_bytes(src: &SharedPrivateBytes) -> SharedPrivateB
     Arc::new(RwLock::new(map))
 }
 
-/// Decoded RGBA8 pixel buffer (`width * height * 4` bytes).
+/// Observable residency and byte-accounting snapshot at the [`MediaStore`] interface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MediaResidencyStats {
+    pub preview_count: usize,
+    pub preview_bytes: usize,
+    pub pinned_full_res_count: usize,
+    pub warm_unpinned_count: usize,
+    pub warm_unpinned_bytes: usize,
+    pub total_full_res_bytes: usize,
+    pub tiled_render_count: usize,
+    pub transient_source_count: usize,
+    pub streaming_gif_count: usize,
+    pub streaming_gif_frames_buffered: usize,
+    pub ephemeral_entry_count: usize,
+    pub ephemeral_bytes: usize,
+}
+
+/// Decoded zero-copy RGBA8 pixel buffer (`width * height * 4` bytes).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodedRgbaBuffer {
     pub width: u32,
     pub height: u32,
-    pub rgba: Arc<Vec<u8>>,
+    pub rgba: Arc<[u8]>,
 }
 
 /// Single synchronous sub-`512k` (`<= 2048`px wide) physical-pixel RGBA tile.
@@ -60,7 +90,7 @@ pub struct RgbaTile {
     pub y: u32,
     pub width: u32,
     pub height: u32,
-    pub rgba: Arc<Vec<u8>>,
+    pub rgba: Arc<[u8]>,
 }
 
 /// Physical-pixel resampled image partitioned into seamless edge-to-edge [`RgbaTile`]s.
@@ -69,6 +99,14 @@ pub struct TiledRgbaImage {
     pub physical_width: u32,
     pub physical_height: u32,
     pub tiles: Vec<RgbaTile>,
+}
+
+impl TiledRgbaImage {
+    pub fn byte_len(&self) -> usize {
+        self.tiles
+            .iter()
+            .fold(0usize, |acc, t| acc.saturating_add(t.rgba.len()))
+    }
 }
 
 /// Slices `img` into seamless edge-to-edge [`RgbaTile`]s each bounded by [`MAX_ATLAS_TILE_WIDTH`]
@@ -87,7 +125,7 @@ pub fn slice_rgba_into_sync_tiles(img: &image::RgbaImage) -> TiledRgbaImage {
                 y: 0,
                 width: phys_w,
                 height: phys_h,
-                rgba: Arc::new(img.as_raw().clone()),
+                rgba: Arc::from(img.as_raw().as_slice()),
             }],
         };
     }
@@ -106,7 +144,7 @@ pub fn slice_rgba_into_sync_tiles(img: &image::RgbaImage) -> TiledRgbaImage {
                 y,
                 width: col_w,
                 height: row_h,
-                rgba: Arc::new(sub.into_raw()),
+                rgba: vec_into_shared_slice(sub.into_raw()),
             });
             y = y.saturating_add(row_h);
         }
@@ -141,7 +179,7 @@ pub fn cap_rgba_buffer(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<Dec
         return Some(DecodedRgbaBuffer {
             width,
             height,
-            rgba: Arc::new(rgba),
+            rgba: vec_into_shared_slice(rgba),
         });
     }
 
@@ -161,7 +199,7 @@ pub fn cap_rgba_buffer(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<Dec
     Some(DecodedRgbaBuffer {
         width: resized.width(),
         height: resized.height(),
-        rgba: Arc::new(resized.into_raw()),
+        rgba: vec_into_shared_slice(resized.into_raw()),
     })
 }
 
@@ -179,16 +217,39 @@ pub fn try_load_capped_rgba_from_path(path: &Path) -> Option<DecodedRgbaBuffer> 
     cap_rgba_buffer(rgba.width(), rgba.height(), rgba.into_raw())
 }
 
-/// Single decoded RGBA frame of a [`GifAnimation`].
+fn decode_gif_frame(frame: image::Frame) -> GifFrameRgba {
+    let delay_ratio = frame.delay().numer_denom_ms();
+    let delay_ms = if delay_ratio.1 == 0 || delay_ratio.0 == 0 {
+        100
+    } else {
+        u64::from(delay_ratio.0) / u64::from(delay_ratio.1)
+    };
+    let delay = Duration::from_millis(delay_ms.max(20));
+    let buffer = frame.into_buffer();
+    let capped = cap_rgba_buffer(buffer.width(), buffer.height(), buffer.into_raw())
+        .unwrap_or_else(|| DecodedRgbaBuffer {
+            width: 1,
+            height: 1,
+            rgba: Arc::from([0u8, 0, 0, 0].as_slice()),
+        });
+    GifFrameRgba {
+        width: capped.width,
+        height: capped.height,
+        rgba: capped.rgba,
+        delay,
+    }
+}
+
+/// Single decoded RGBA frame of a [`GifAnimation`] or streamed GIF ring.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GifFrameRgba {
     pub width: u32,
     pub height: u32,
-    pub rgba: Arc<Vec<u8>>,
+    pub rgba: Arc<[u8]>,
     pub delay: Duration,
 }
 
-/// Toolkit-free decoded animated GIF sequence with pre-capped RGBA frame buffers.
+/// Toolkit-free decoded animated GIF sequence with pre-capped zero-copy RGBA frame buffers.
 #[derive(Clone)]
 pub struct GifAnimation {
     pub frames: Arc<Vec<GifFrameRgba>>,
@@ -208,36 +269,14 @@ impl GifAnimation {
     fn from_raw_frames(raw_frames: Vec<image::Frame>) -> Result<Self, String> {
         let mut frames = Vec::with_capacity(raw_frames.len());
         let mut total_duration = Duration::ZERO;
-
-        for frame in raw_frames {
-            let delay_ratio = frame.delay().numer_denom_ms();
-            let delay_ms = if delay_ratio.1 == 0 || delay_ratio.0 == 0 {
-                100
-            } else {
-                u64::from(delay_ratio.0) / u64::from(delay_ratio.1)
-            };
-            let delay = Duration::from_millis(delay_ms.max(20));
-            total_duration += delay;
-
-            let buffer = frame.into_buffer();
-            let capped = cap_rgba_buffer(buffer.width(), buffer.height(), buffer.into_raw())
-                .unwrap_or_else(|| DecodedRgbaBuffer {
-                    width: 1,
-                    height: 1,
-                    rgba: Arc::new(vec![0, 0, 0, 0]),
-                });
-            frames.push(GifFrameRgba {
-                width: capped.width,
-                height: capped.height,
-                rgba: capped.rgba,
-                delay,
-            });
+        for raw in raw_frames {
+            let decoded = decode_gif_frame(raw);
+            total_duration += decoded.delay;
+            frames.push(decoded);
         }
-
         if frames.is_empty() {
             return Err("No frames found in GIF".to_string());
         }
-
         Ok(Self {
             frames: Arc::new(frames),
             total_duration,
@@ -263,6 +302,12 @@ impl GifAnimation {
             .collect_frames()
             .map_err(|e| e.to_string())?;
         Self::from_raw_frames(raw_frames)
+    }
+
+    pub fn byte_len(&self) -> usize {
+        self.frames
+            .iter()
+            .fold(0usize, |acc, f| acc.saturating_add(f.rgba.len()))
     }
 
     pub fn frame_count(&self) -> usize {
@@ -328,7 +373,7 @@ impl EpochTracker {
             .copied()
             .unwrap_or(0)
             .wrapping_add(1);
-        if self.key_epochs.len() >= MAX_CACHED_IMAGE_HANDLES * 2
+        if self.key_epochs.len() >= MAX_DIMENSION_CACHE_ENTRIES
             && !self.key_epochs.contains_key(key)
         {
             self.global_epoch = self.global_epoch.wrapping_add(1);
@@ -342,6 +387,507 @@ impl EpochTracker {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct EphemeralEntryMeta {
+    tab_id: Option<TabId>,
+    role: EphemeralMediaRole,
+    is_private: bool,
+}
+
+#[derive(Default)]
+struct EphemeralScopeRegistry {
+    meta: HashMap<String, EphemeralEntryMeta>,
+    by_tab: HashMap<TabId, HashSet<String>>,
+}
+
+impl EphemeralScopeRegistry {
+    fn register(&mut self, ephem_key: String, meta: EphemeralEntryMeta) {
+        if let Some(prev) = self.meta.insert(ephem_key.clone(), meta)
+            && let Some(prev_tid) = prev.tab_id
+            && Some(prev_tid) != meta.tab_id
+            && let Some(set) = self.by_tab.get_mut(&prev_tid)
+        {
+            set.remove(&ephem_key);
+            if set.is_empty() {
+                self.by_tab.remove(&prev_tid);
+            }
+        }
+        if let Some(tid) = meta.tab_id {
+            self.by_tab.entry(tid).or_default().insert(ephem_key);
+        }
+    }
+
+    fn remove_key(&mut self, ephem_key: &str) -> Option<EphemeralEntryMeta> {
+        let removed = self.meta.remove(ephem_key)?;
+        if let Some(tid) = removed.tab_id
+            && let Some(set) = self.by_tab.get_mut(&tid)
+        {
+            set.remove(ephem_key);
+            if set.is_empty() {
+                self.by_tab.remove(&tid);
+            }
+        }
+        Some(removed)
+    }
+
+    fn take_tab_keys(&mut self, tab_id: TabId) -> Vec<String> {
+        let Some(keys) = self.by_tab.remove(&tab_id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(keys.len());
+        for k in keys {
+            self.meta.remove(&k);
+            out.push(k);
+        }
+        out
+    }
+
+    fn take_tab_original_keys(&mut self, tab_id: TabId) -> Vec<String> {
+        let Some(set) = self.by_tab.get_mut(&tab_id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        set.retain(|k| {
+            let is_orig = self
+                .meta
+                .get(k)
+                .is_some_and(|m| m.role == EphemeralMediaRole::FullOriginal);
+            if is_orig {
+                self.meta.remove(k);
+                out.push(k.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if set.is_empty() {
+            self.by_tab.remove(&tab_id);
+        }
+        out
+    }
+
+    fn take_private_keys(&mut self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.meta.retain(|k, m| {
+            if m.is_private {
+                out.push(k.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for k in &out {
+            for set in self.by_tab.values_mut() {
+                set.remove(k);
+            }
+        }
+        self.by_tab.retain(|_, s| !s.is_empty());
+        out
+    }
+
+    fn retain_tabs(&mut self, keep_tabs: &HashSet<TabId>) -> Vec<String> {
+        let dead_tabs: Vec<TabId> = self
+            .by_tab
+            .keys()
+            .copied()
+            .filter(|tid| !keep_tabs.contains(tid))
+            .collect();
+        let mut out = Vec::new();
+        for tid in dead_tabs {
+            if let Some(keys) = self.by_tab.remove(&tid) {
+                for k in keys {
+                    self.meta.remove(&k);
+                    out.push(k);
+                }
+            }
+        }
+        out
+    }
+
+    fn clear_all(&mut self) {
+        self.meta.clear();
+        self.by_tab.clear();
+    }
+}
+
+#[derive(Default)]
+struct PreviewLru {
+    entries: HashMap<MediaKey, (DecodedRgbaBuffer, u64)>,
+    order: BTreeMap<u64, MediaKey>,
+    next_seq: u64,
+    total_bytes: usize,
+}
+
+impl PreviewLru {
+    fn touch_seq(&mut self) -> u64 {
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.next_seq
+    }
+
+    fn peek_and_touch(&mut self, key: &MediaKey) -> Option<DecodedRgbaBuffer> {
+        let (buf, old_seq) = self.entries.get(key)?.clone();
+        self.order.remove(&old_seq);
+        let seq = self.touch_seq();
+        self.entries.insert(key.clone(), (buf.clone(), seq));
+        self.order.insert(seq, key.clone());
+        Some(buf)
+    }
+
+    fn insert(
+        &mut self,
+        key: MediaKey,
+        buf: DecodedRgbaBuffer,
+        budget_bytes: usize,
+    ) -> Vec<MediaKey> {
+        self.remove(&key);
+        let cost = buf.rgba.len();
+        let seq = self.touch_seq();
+        self.total_bytes = self.total_bytes.saturating_add(cost);
+        self.order.insert(seq, key.clone());
+        self.entries.insert(key, (buf, seq));
+        self.trim_to(budget_bytes)
+    }
+
+    fn trim_to(&mut self, budget_bytes: usize) -> Vec<MediaKey> {
+        let mut evicted = Vec::new();
+        while self.total_bytes > budget_bytes && self.entries.len() > 1 {
+            let Some((&oldest_seq, _)) = self.order.iter().next() else {
+                break;
+            };
+            let Some(oldest_key) = self.order.remove(&oldest_seq) else {
+                break;
+            };
+            if let Some((old_buf, _)) = self.entries.remove(&oldest_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(old_buf.rgba.len());
+                evicted.push(oldest_key);
+            }
+        }
+        if budget_bytes == 0 {
+            for (k, _) in self.entries.drain() {
+                evicted.push(k);
+            }
+            self.order.clear();
+            self.total_bytes = 0;
+        }
+        evicted
+    }
+
+    fn remove(&mut self, key: &MediaKey) -> bool {
+        if let Some((buf, seq)) = self.entries.remove(key) {
+            self.order.remove(&seq);
+            self.total_bytes = self.total_bytes.saturating_sub(buf.rgba.len());
+            true
+        } else {
+            false
+        }
+    }
+
+    fn retain_keys(&mut self, mut keep: impl FnMut(&MediaKey) -> bool) {
+        let mut drop_keys = Vec::new();
+        for k in self.entries.keys() {
+            if !keep(k) {
+                drop_keys.push(k.clone());
+            }
+        }
+        for k in drop_keys {
+            self.remove(&k);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
+}
+
+struct StreamingGifState {
+    epoch: MediaCacheEpoch,
+    current_seq: u64,
+    current_frame: Option<GifFrameRgba>,
+    next_due: Instant,
+    ring: VecDeque<GifFrameRgba>,
+    owner_worker: Option<usize>,
+    refill_queued: bool,
+    single_frame: bool,
+}
+
+impl StreamingGifState {
+    fn buffered_frames(&self) -> usize {
+        usize::from(self.current_frame.is_some()).saturating_add(self.ring.len())
+    }
+
+    fn byte_len(&self) -> usize {
+        let cur = self.current_frame.as_ref().map_or(0, |f| f.rgba.len());
+        self.ring
+            .iter()
+            .fold(cur, |acc, f| acc.saturating_add(f.rgba.len()))
+    }
+}
+
+#[derive(Default)]
+struct FullResRecord {
+    tiled_size: Option<(u32, u32)>,
+    tiled_bytes: usize,
+    gpu_texture_bytes: usize,
+    gif_bytes: usize,
+    ephemeral_orig_bytes: usize,
+    last_seq: u64,
+}
+
+impl FullResRecord {
+    fn effective_bytes(&self) -> usize {
+        self.tiled_bytes
+            .max(self.gpu_texture_bytes)
+            .saturating_add(self.gif_bytes)
+            .saturating_add(self.ephemeral_orig_bytes)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.tiled_bytes == 0
+            && self.gpu_texture_bytes == 0
+            && self.gif_bytes == 0
+            && self.ephemeral_orig_bytes == 0
+    }
+}
+
+#[derive(Default)]
+struct ResidencyState {
+    config: MediaResidencyConfig,
+    preview_lru: PreviewLru,
+    tiled_renders: HashMap<TiledRenderKey, Arc<TiledRgbaImage>>,
+    transient_sources: VecDeque<(MediaKey, MediaCacheEpoch, Arc<image::RgbaImage>)>,
+    gifs: HashMap<MediaKey, GifAnimation>,
+    private_gif_keys: HashSet<MediaKey>,
+    gif_streams: HashMap<MediaKey, StreamingGifState>,
+    records: HashMap<MediaKey, FullResRecord>,
+    order: BTreeMap<u64, MediaKey>,
+    next_seq: u64,
+    frame_tracking_active: bool,
+    active_surface_id: Option<u64>,
+    surface_visible_keys: HashMap<u64, HashSet<MediaKey>>,
+    viewport_visible_this_frame: HashSet<MediaKey>,
+    pinned_keys: HashSet<MediaKey>,
+    tab_expanded_keys: HashMap<TabId, HashSet<MediaKey>>,
+    active_tabs: HashSet<TabId>,
+    evicted_keys: HashSet<MediaKey>,
+}
+
+impl ResidencyState {
+    fn bump_seq(&mut self) -> u64 {
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.next_seq
+    }
+
+    fn touch_record(&mut self, key: &MediaKey) -> &mut FullResRecord {
+        let seq = self.bump_seq();
+        let rec = self.records.entry(key.clone()).or_default();
+        if rec.last_seq != 0 {
+            self.order.remove(&rec.last_seq);
+        }
+        rec.last_seq = seq;
+        self.order.insert(seq, key.clone());
+        self.records.entry(key.clone()).or_default()
+    }
+
+    fn prune_empty_record(&mut self, key: &MediaKey) {
+        let empty_seq = self
+            .records
+            .get(key)
+            .and_then(|r| r.is_empty().then_some(r.last_seq));
+        if let Some(seq) = empty_seq {
+            self.records.remove(key);
+            if seq != 0 {
+                self.order.remove(&seq);
+            }
+        }
+    }
+
+    fn is_key_pinned_in(
+        pinned_keys: &HashSet<MediaKey>,
+        viewport_visible: &HashSet<MediaKey>,
+        pin_scope: MediaPinScope,
+        active_tabs: &HashSet<TabId>,
+        tab_expanded_keys: &HashMap<TabId, HashSet<MediaKey>>,
+        key: &MediaKey,
+    ) -> bool {
+        if pinned_keys.contains(key) || viewport_visible.contains(key) {
+            return true;
+        }
+        if pin_scope == MediaPinScope::ActiveTabExpanded {
+            return active_tabs
+                .iter()
+                .any(|tid| tab_expanded_keys.get(tid).is_some_and(|s| s.contains(key)));
+        }
+        false
+    }
+
+    fn is_key_pinned(&self, key: &MediaKey) -> bool {
+        Self::is_key_pinned_in(
+            &self.pinned_keys,
+            &self.viewport_visible_this_frame,
+            self.config.pin_scope,
+            &self.active_tabs,
+            &self.tab_expanded_keys,
+            key,
+        )
+    }
+
+    fn insert_tiled_render(&mut self, key: MediaKey, phys_w: u32, phys_h: u32, tiled: Arc<TiledRgbaImage>) {
+        // Immediately drop any superseded `(key, old_w, old_h)` render for the same MediaKey.
+        self.tiled_renders
+            .retain(|(k, w, h), _| k != &key || (*w == phys_w && *h == phys_h));
+        let bytes = tiled.byte_len();
+        self.tiled_renders
+            .insert((key.clone(), phys_w, phys_h), tiled);
+        let rec = self.touch_record(&key);
+        rec.tiled_size = Some((phys_w, phys_h));
+        rec.tiled_bytes = bytes;
+    }
+
+    fn insert_transient_source(
+        &mut self,
+        key: MediaKey,
+        epoch: MediaCacheEpoch,
+        img: Arc<image::RgbaImage>,
+    ) {
+        self.transient_sources.retain(|(k, _, _)| k != &key);
+        while self.transient_sources.len() >= MAX_INTRA_FRAME_DECODE_COALESCE {
+            self.transient_sources.pop_front();
+        }
+        self.transient_sources.push_back((key, epoch, img));
+    }
+
+    fn trim_transient_sources_after_frame(&mut self) {
+        if self.config.policy == MediaResidencyPolicy::EvictOnCollapse {
+            let pinned = &self.pinned_keys;
+            let visible = &self.viewport_visible_this_frame;
+            let scope = self.config.pin_scope;
+            let active = &self.active_tabs;
+            let tab_exp = &self.tab_expanded_keys;
+            self.transient_sources.retain(|(k, _, _)| {
+                Self::is_key_pinned_in(pinned, visible, scope, active, tab_exp, k)
+            });
+        }
+        while self.transient_sources.len() > 1 {
+            self.transient_sources.pop_front();
+        }
+        if let Some((_, _, img)) = self.transient_sources.front() {
+            let raw_bytes = img.as_raw().len();
+            if raw_bytes > MAX_ACTIVE_RESIZE_SOURCE_BYTES
+                || raw_bytes > self.config.effective_warm_budget_bytes()
+            {
+                self.transient_sources.clear();
+            }
+        }
+    }
+
+    fn remove_full_res_key_internal(
+        &mut self,
+        key: &MediaKey,
+        evicted_ephemeral_originals: &mut Vec<String>,
+        emit_adapter_eviction: bool,
+    ) {
+        self.tiled_renders.retain(|(k, _, _), _| k != key);
+        self.transient_sources.retain(|(k, _, _)| k != key);
+        self.gifs.remove(key);
+        self.private_gif_keys.remove(key);
+        self.gif_streams.remove(key);
+        self.pinned_keys.remove(key);
+        self.viewport_visible_this_frame.remove(key);
+        if let Some(rec) = self.records.remove(key) {
+            if rec.last_seq != 0 {
+                self.order.remove(&rec.last_seq);
+            }
+            if rec.ephemeral_orig_bytes > 0
+                && let Some(ephem) = key.as_ephemeral_key()
+            {
+                evicted_ephemeral_originals.push(ephem.to_string());
+            }
+        }
+        if emit_adapter_eviction {
+            self.evicted_keys.insert(key.clone());
+        }
+    }
+
+    fn unpinned_warm_bytes(&self) -> usize {
+        self.records
+            .iter()
+            .filter(|(k, _)| !self.is_key_pinned(k))
+            .fold(0usize, |acc, (_, r)| acc.saturating_add(r.effective_bytes()))
+    }
+
+    fn enforce_budgets(&mut self) -> Vec<String> {
+        let mut evicted_ephemeral_originals = Vec::new();
+        let preview_evicted = self
+            .preview_lru
+            .trim_to(self.config.thumbnail_budget_bytes);
+        for pk in preview_evicted {
+            if !self.is_key_pinned(&pk) {
+                self.evicted_keys.insert(pk);
+            }
+        }
+
+        // Drop streaming GIF decoders immediately once a GIF leaves the pinned set when frame
+        // tracking is active or when policy is EvictOnCollapse.
+        if self.frame_tracking_active || self.config.policy == MediaResidencyPolicy::EvictOnCollapse
+        {
+            let stale_stream_keys: Vec<MediaKey> = self
+                .gif_streams
+                .keys()
+                .filter(|k| !self.is_key_pinned(k))
+                .cloned()
+                .collect();
+            for sk in stale_stream_keys {
+                self.gif_streams.remove(&sk);
+                let fallback_gif_bytes = self.gifs.get(&sk).map_or(0, GifAnimation::byte_len);
+                if let Some(rec) = self.records.get_mut(&sk) {
+                    rec.gif_bytes = fallback_gif_bytes;
+                }
+                self.prune_empty_record(&sk);
+                self.evicted_keys.insert(sk);
+            }
+        }
+
+        let warm_budget = self.config.effective_warm_budget_bytes();
+        let mut unpinned_bytes = self.unpinned_warm_bytes();
+        if unpinned_bytes <= warm_budget && warm_budget > 0 {
+            return evicted_ephemeral_originals;
+        }
+
+        let candidate_keys: Vec<MediaKey> = self
+            .order
+            .values()
+            .filter(|k| !self.is_key_pinned(k))
+            .cloned()
+            .collect();
+
+        for key in candidate_keys {
+            if warm_budget > 0 && unpinned_bytes <= warm_budget {
+                break;
+            }
+            let cost = self
+                .records
+                .get(&key)
+                .map_or(0, FullResRecord::effective_bytes);
+            self.remove_full_res_key_internal(&key, &mut evicted_ephemeral_originals, true);
+            unpinned_bytes = unpinned_bytes.saturating_sub(cost);
+        }
+
+        if warm_budget == 0 {
+            let pinned = &self.pinned_keys;
+            let visible = &self.viewport_visible_this_frame;
+            let scope = self.config.pin_scope;
+            let active = &self.active_tabs;
+            let tab_exp = &self.tab_expanded_keys;
+            self.transient_sources.retain(|(k, _, _)| {
+                Self::is_key_pinned_in(pinned, visible, scope, active, tab_exp, k)
+            });
+        }
+        evicted_ephemeral_originals
+    }
+}
+
 struct PendingTiledJob {
     phys_w: u32,
     phys_h: u32,
@@ -352,6 +898,7 @@ struct PendingTiledJob {
 enum WorkerJob {
     Tiled(MediaKey, PendingTiledJob),
     DirectGpu(MediaKey, MediaCacheEpoch),
+    GifRefill(MediaKey, MediaCacheEpoch),
 }
 
 #[derive(Default)]
@@ -360,6 +907,8 @@ struct WorkerQueue {
     tiled_jobs: HashMap<MediaKey, PendingTiledJob>,
     direct_gpu_order: VecDeque<MediaKey>,
     direct_gpu_jobs: HashMap<MediaKey, MediaCacheEpoch>,
+    gif_order: VecDeque<MediaKey>,
+    gif_jobs: HashMap<MediaKey, (MediaCacheEpoch, Option<usize>)>,
     active_tiled_keys: HashSet<MediaKey>,
     active_jobs: usize,
     shutdown: bool,
@@ -367,12 +916,30 @@ struct WorkerQueue {
 
 impl WorkerQueue {
     fn is_idle(&self) -> bool {
-        self.tiled_jobs.is_empty() && self.direct_gpu_jobs.is_empty() && self.active_jobs == 0
+        self.tiled_jobs.is_empty()
+            && self.direct_gpu_jobs.is_empty()
+            && self.gif_jobs.is_empty()
+            && self.active_jobs == 0
     }
 
     fn enqueue_direct_gpu(&mut self, key: MediaKey, epoch: MediaCacheEpoch) {
         if self.direct_gpu_jobs.insert(key.clone(), epoch).is_none() {
             self.direct_gpu_order.push_back(key);
+        }
+    }
+
+    fn enqueue_gif_refill(
+        &mut self,
+        key: MediaKey,
+        epoch: MediaCacheEpoch,
+        owner_worker: Option<usize>,
+    ) {
+        if self
+            .gif_jobs
+            .insert(key.clone(), (epoch, owner_worker))
+            .is_none()
+        {
+            self.gif_order.push_back(key);
         }
     }
 
@@ -418,6 +985,8 @@ impl WorkerQueue {
         self.tiled_order.retain(|k| k != key);
         self.direct_gpu_jobs.remove(key);
         self.direct_gpu_order.retain(|k| k != key);
+        self.gif_jobs.remove(key);
+        self.gif_order.retain(|k| k != key);
     }
 
     fn purge_private(&mut self, purged_keys: &HashSet<MediaKey>) {
@@ -429,6 +998,10 @@ impl WorkerQueue {
             .retain(|k, _| !k.is_ephemeral() && !purged_keys.contains(k));
         self.direct_gpu_order
             .retain(|k| !k.is_ephemeral() && !purged_keys.contains(k));
+        self.gif_jobs
+            .retain(|k, _| !k.is_ephemeral() && !purged_keys.contains(k));
+        self.gif_order
+            .retain(|k| !k.is_ephemeral() && !purged_keys.contains(k));
     }
 
     fn clear_all(&mut self) {
@@ -436,9 +1009,27 @@ impl WorkerQueue {
         self.tiled_order.clear();
         self.direct_gpu_jobs.clear();
         self.direct_gpu_order.clear();
+        self.gif_jobs.clear();
+        self.gif_order.clear();
     }
 
-    fn pop_ready_job(&mut self, now: Instant) -> Option<WorkerJob> {
+    fn pop_ready_job(&mut self, worker_idx: usize, now: Instant) -> Option<WorkerJob> {
+        let gif_len = self.gif_order.len();
+        for _ in 0..gif_len {
+            let Some(key) = self.gif_order.pop_front() else {
+                break;
+            };
+            let Some((epoch, owner)) = self.gif_jobs.remove(&key) else {
+                continue;
+            };
+            if owner.is_none() || owner == Some(worker_idx) {
+                self.active_jobs = self.active_jobs.saturating_add(1);
+                return Some(WorkerJob::GifRefill(key, epoch));
+            }
+            self.gif_jobs.insert(key.clone(), (epoch, owner));
+            self.gif_order.push_back(key);
+        }
+
         while let Some(key) = self.direct_gpu_order.pop_front() {
             if let Some(epoch) = self.direct_gpu_jobs.remove(&key) {
                 self.active_jobs = self.active_jobs.saturating_add(1);
@@ -462,8 +1053,12 @@ impl WorkerQueue {
         None
     }
 
-    fn next_wait_duration(&self, now: Instant) -> Option<Duration> {
-        if !self.direct_gpu_jobs.is_empty() {
+    fn next_wait_duration(&self, worker_idx: usize, now: Instant) -> Option<Duration> {
+        let has_claimable_gif = self
+            .gif_jobs
+            .values()
+            .any(|(_, owner)| owner.is_none() || *owner == Some(worker_idx));
+        if has_claimable_gif || !self.direct_gpu_jobs.is_empty() {
             return Some(Duration::ZERO);
         }
         self.tiled_jobs
@@ -474,16 +1069,31 @@ impl WorkerQueue {
     }
 }
 
+#[derive(Default)]
+struct WorkerScratch {
+    pixel_scratch: Vec<u8>,
+    gif_decoders: HashMap<MediaKey, (MediaCacheEpoch, image::Frames<'static>)>,
+}
+
+impl WorkerScratch {
+    fn trim_idle(&mut self, active_stream_keys: &HashSet<MediaKey>) {
+        if self.pixel_scratch.capacity() > WORKER_SCRATCH_RETAIN_CAP_BYTES {
+            self.pixel_scratch = Vec::new();
+        } else {
+            self.pixel_scratch.clear();
+        }
+        self.gif_decoders
+            .retain(|k, _| active_stream_keys.contains(k));
+    }
+}
+
 struct MediaStoreShared {
     epochs: RwLock<EpochTracker>,
     private_bytes: SharedPrivateBytes,
-    preview_buffers: RwLock<HashMap<MediaKey, DecodedRgbaBuffer>>,
+    ephemeral_scopes: RwLock<EphemeralScopeRegistry>,
     full_dimensions: RwLock<HashMap<MediaKey, (u32, u32)>>,
-    full_images: RwLock<HashMap<MediaKey, Arc<image::RgbaImage>>>,
-    gifs: RwLock<HashMap<MediaKey, GifAnimation>>,
-    private_gif_keys: RwLock<HashSet<MediaKey>>,
+    residency: Mutex<ResidencyState>,
     pending_gpu_decodes: Mutex<PendingGpuDecodeList>,
-    tiled_renders: RwLock<HashMap<TiledRenderKey, Arc<TiledRgbaImage>>>,
     inflight_decodes: Mutex<HashSet<MediaKey>>,
     decode_condvar: Condvar,
     queue: Mutex<WorkerQueue>,
@@ -519,13 +1129,10 @@ impl MediaStoreShared {
         Self {
             epochs: RwLock::new(EpochTracker::default()),
             private_bytes,
-            preview_buffers: RwLock::new(HashMap::new()),
+            ephemeral_scopes: RwLock::new(EphemeralScopeRegistry::default()),
             full_dimensions: RwLock::new(HashMap::new()),
-            full_images: RwLock::new(HashMap::new()),
-            gifs: RwLock::new(HashMap::new()),
-            private_gif_keys: RwLock::new(HashSet::new()),
+            residency: Mutex::new(ResidencyState::default()),
             pending_gpu_decodes: Mutex::new(Vec::new()),
-            tiled_renders: RwLock::new(HashMap::new()),
             inflight_decodes: Mutex::new(HashSet::new()),
             decode_condvar: Condvar::new(),
             queue: Mutex::new(WorkerQueue::default()),
@@ -561,27 +1168,45 @@ impl MediaStoreShared {
         ep.matches(key, expected) && (!key.is_ephemeral() || self.has_private_bytes(key))
     }
 
-    fn evict_key_caches_under_epoch_write(&self, key: &MediaKey) {
-        if let Ok(mut p_guard) = self.preview_buffers.write() {
-            p_guard.remove(key);
+    fn apply_evicted_ephemeral_originals(&self, ephem_keys: Vec<String>) {
+        if ephem_keys.is_empty() {
+            return;
         }
+        if let Ok(mut ep) = self.epochs.write() {
+            if let Ok(mut pbytes) = self.private_bytes.write() {
+                for k in &ephem_keys {
+                    pbytes.remove(k);
+                }
+            }
+            if let Ok(mut scopes) = self.ephemeral_scopes.write() {
+                for k in &ephem_keys {
+                    scopes.remove_key(k);
+                }
+            }
+            for k in ephem_keys {
+                let mk = MediaKey::Ephemeral(k);
+                ep.bump_key(&mk);
+                if let Ok(mut dim_guard) = self.full_dimensions.write() {
+                    dim_guard.remove(&mk);
+                }
+                if let Ok(mut q) = self.queue.lock() {
+                    q.remove_key(&mk);
+                }
+            }
+        }
+    }
+
+    fn evict_key_caches_under_epoch_write(&self, key: &MediaKey, emit_adapter_eviction: bool) {
         if let Ok(mut dim_guard) = self.full_dimensions.write() {
             dim_guard.remove(key);
         }
-        if let Ok(mut f_guard) = self.full_images.write() {
-            f_guard.remove(key);
-        }
-        if let Ok(mut gif_guard) = self.gifs.write() {
-            gif_guard.remove(key);
-        }
-        if let Ok(mut priv_gif_guard) = self.private_gif_keys.write() {
-            priv_gif_guard.remove(key);
+        if let Ok(mut res) = self.residency.lock() {
+            res.preview_lru.remove(key);
+            let mut unused = Vec::new();
+            res.remove_full_res_key_internal(key, &mut unused, emit_adapter_eviction);
         }
         if let Ok(mut p_guard) = self.pending_gpu_decodes.lock() {
             p_guard.retain(|(k, _, _)| k != key);
-        }
-        if let Ok(mut t_guard) = self.tiled_renders.write() {
-            t_guard.retain(|(k, _, _), _| k != key);
         }
         if let Ok(mut q) = self.queue.lock() {
             q.remove_key(key);
@@ -591,7 +1216,7 @@ impl MediaStoreShared {
         }
     }
 
-    fn lookup_cached_full_image(
+    fn lookup_transient_full_image(
         &self,
         key: &MediaKey,
         expected_epoch: MediaCacheEpoch,
@@ -602,11 +1227,12 @@ impl MediaStoreShared {
         if !self.is_epoch_valid_under_lock(&ep, key, expected_epoch) {
             return Err(());
         }
-        let cached = self
-            .full_images
-            .read()
-            .ok()
-            .and_then(|guard| guard.get(key).cloned());
+        let cached = self.residency.lock().ok().and_then(|res| {
+            res.transient_sources
+                .iter()
+                .find(|(k, ep_tok, _)| k == key && *ep_tok == expected_epoch)
+                .map(|(_, _, img)| Arc::clone(img))
+        });
         Ok(cached)
     }
 
@@ -614,9 +1240,11 @@ impl MediaStoreShared {
         &self,
         key: &MediaKey,
         expected_epoch: MediaCacheEpoch,
+        cache_result: bool,
+        scratch: Option<&mut Vec<u8>>,
     ) -> Option<Arc<image::RgbaImage>> {
         let _decode_guard = loop {
-            match self.lookup_cached_full_image(key, expected_epoch) {
+            match self.lookup_transient_full_image(key, expected_epoch) {
                 Ok(Some(existing)) => return Some(existing),
                 Ok(None) => {}
                 Err(()) => return None,
@@ -638,9 +1266,7 @@ impl MediaStoreShared {
             };
         };
 
-        // Re-check after claiming `inflight_decodes` in case a sibling worker populated
-        // `full_images` and released its guard right before we locked `inflight_decodes`.
-        match self.lookup_cached_full_image(key, expected_epoch) {
+        match self.lookup_transient_full_image(key, expected_epoch) {
             Ok(Some(existing)) => return Some(existing),
             Ok(None) => {}
             Err(()) => return None,
@@ -660,14 +1286,20 @@ impl MediaStoreShared {
             return None;
         }
         let dims = (rgba.width(), rgba.height());
-        let needs_preview = self
-            .preview_buffers
-            .read()
-            .ok()
-            .is_some_and(|g| !g.contains_key(key));
-        let capped_opt = needs_preview
-            .then(|| cap_rgba_buffer(dims.0, dims.1, rgba.as_raw().clone()))
-            .flatten();
+        let needs_preview = cache_result
+            && self
+                .residency
+                .lock()
+                .ok()
+                .is_some_and(|res| !res.preview_lru.entries.contains_key(key));
+        let capped_opt = if needs_preview {
+            let mut copy_vec = scratch.map(std::mem::take).unwrap_or_default();
+            copy_vec.clear();
+            copy_vec.extend_from_slice(rgba.as_raw());
+            cap_rgba_buffer(dims.0, dims.1, copy_vec)
+        } else {
+            None
+        };
         let shared = Arc::new(rgba);
 
         let Ok(ep) = self.epochs.read() else {
@@ -678,24 +1310,29 @@ impl MediaStoreShared {
         }
 
         if let Ok(mut dim_guard) = self.full_dimensions.write() {
-            if dim_guard.len() >= MAX_CACHED_IMAGE_HANDLES {
+            if dim_guard.len() >= MAX_DIMENSION_CACHE_ENTRIES {
                 dim_guard.clear();
             }
             dim_guard.insert(key.clone(), dims);
         }
-        if let Some(capped) = capped_opt
-            && let Ok(mut p_guard) = self.preview_buffers.write()
-        {
-            if p_guard.len() >= MAX_CACHED_IMAGE_HANDLES {
-                p_guard.clear();
-            }
-            p_guard.insert(key.clone(), capped);
-        }
-        if let Ok(mut f_guard) = self.full_images.write() {
-            if f_guard.len() >= MAX_CACHED_FULL_IMAGES {
-                f_guard.clear();
-            }
-            f_guard.insert(key.clone(), Arc::clone(&shared));
+        if cache_result {
+            let evicted_origs = if let Ok(mut res) = self.residency.lock() {
+                if let Some(capped) = capped_opt {
+                    let thumb_budget = res.config.thumbnail_budget_bytes;
+                    let ev = res.preview_lru.insert(key.clone(), capped, thumb_budget);
+                    for pk in ev {
+                        if !res.is_key_pinned(&pk) {
+                            res.evicted_keys.insert(pk);
+                        }
+                    }
+                }
+                res.insert_transient_source(key.clone(), expected_epoch, Arc::clone(&shared));
+                res.enforce_budgets()
+            } else {
+                Vec::new()
+            };
+            drop(ep);
+            self.apply_evicted_ephemeral_originals(evicted_origs);
         }
         Some(shared)
     }
@@ -706,17 +1343,23 @@ impl MediaStoreShared {
         phys_w: u32,
         phys_h: u32,
         expected_epoch: MediaCacheEpoch,
+        scratch: &mut WorkerScratch,
     ) {
         let cache_key = (key.clone(), phys_w, phys_h);
         if self
-            .tiled_renders
-            .read()
+            .residency
+            .lock()
             .ok()
-            .is_some_and(|g| g.contains_key(&cache_key))
+            .is_some_and(|res| res.tiled_renders.contains_key(&cache_key))
         {
             return;
         }
-        let Some(src) = self.decode_or_get_full_image(&key, expected_epoch) else {
+        let Some(src) = self.decode_or_get_full_image(
+            &key,
+            expected_epoch,
+            true,
+            Some(&mut scratch.pixel_scratch),
+        ) else {
             return;
         };
         let tiled = if src.width() == phys_w && src.height() == phys_h {
@@ -731,13 +1374,12 @@ impl MediaStoreShared {
             slice_rgba_into_sync_tiles(&resampled)
         };
         let shared = Arc::new(tiled);
+        let mut evicted_origs = Vec::new();
         let inserted = if let Ok(ep) = self.epochs.read() {
             if self.is_epoch_valid_under_lock(&ep, &key, expected_epoch) {
-                if let Ok(mut guard) = self.tiled_renders.write() {
-                    if guard.len() >= MAX_CACHED_TILED_RENDERS {
-                        guard.clear();
-                    }
-                    guard.insert(cache_key, shared);
+                if let Ok(mut res) = self.residency.lock() {
+                    res.insert_tiled_render(key.clone(), phys_w, phys_h, shared);
+                    evicted_origs = res.enforce_budgets();
                 }
                 true
             } else {
@@ -746,17 +1388,37 @@ impl MediaStoreShared {
         } else {
             false
         };
+        self.apply_evicted_ephemeral_originals(evicted_origs);
         if inserted {
             self.completion_notify.notify_one();
         }
     }
 
-    fn process_direct_gpu_job(&self, key: MediaKey, expected_epoch: MediaCacheEpoch) {
-        let Some(src) = self.decode_or_get_full_image(&key, expected_epoch) else {
+    fn process_direct_gpu_job(
+        &self,
+        key: MediaKey,
+        expected_epoch: MediaCacheEpoch,
+        scratch: &mut WorkerScratch,
+    ) {
+        let Some(src) = self.decode_or_get_full_image(
+            &key,
+            expected_epoch,
+            true,
+            Some(&mut scratch.pixel_scratch),
+        ) else {
             return;
         };
+        let tex_bytes = (src.width() as usize)
+            .saturating_mul(src.height() as usize)
+            .saturating_mul(4);
+        let mut evicted_origs = Vec::new();
         let queued = if let Ok(ep) = self.epochs.read() {
             if self.is_epoch_valid_under_lock(&ep, &key, expected_epoch) {
+                if let Ok(mut res) = self.residency.lock() {
+                    let rec = res.touch_record(&key);
+                    rec.gpu_texture_bytes = tex_bytes;
+                    evicted_origs = res.enforce_budgets();
+                }
                 if let Ok(mut pending) = self.pending_gpu_decodes.lock() {
                     pending.retain(|(k, _, _)| k != &key);
                     pending.push((key, expected_epoch, src));
@@ -768,7 +1430,187 @@ impl MediaStoreShared {
         } else {
             false
         };
+        self.apply_evicted_ephemeral_originals(evicted_origs);
         if queued {
+            self.completion_notify.notify_one();
+        }
+    }
+
+    fn open_gif_frames_iterator(&self, key: &MediaKey) -> Option<image::Frames<'static>> {
+        match key {
+            MediaKey::Disk(path) => {
+                let file = File::open(path).ok()?;
+                let reader = BufReader::new(file);
+                let dec = GifDecoder::new(reader).ok()?;
+                Some(dec.into_frames())
+            }
+            MediaKey::Ephemeral(ephem) => {
+                let bytes = self
+                    .private_bytes
+                    .read()
+                    .ok()
+                    .and_then(|g| g.get(ephem).cloned())?;
+                let dec = GifDecoder::new(Cursor::new(bytes)).ok()?;
+                Some(dec.into_frames())
+            }
+        }
+    }
+
+    fn process_gif_refill_job(
+        &self,
+        worker_idx: usize,
+        key: MediaKey,
+        expected_epoch: MediaCacheEpoch,
+        scratch: &mut WorkerScratch,
+    ) {
+        let needed = {
+            let Ok(ep) = self.epochs.read() else {
+                return;
+            };
+            if !self.is_epoch_valid_under_lock(&ep, &key, expected_epoch) {
+                scratch.gif_decoders.remove(&key);
+                return;
+            }
+            let Ok(mut res) = self.residency.lock() else {
+                return;
+            };
+            let Some(st) = res.gif_streams.get_mut(&key) else {
+                scratch.gif_decoders.remove(&key);
+                return;
+            };
+            if st.epoch != expected_epoch || st.single_frame {
+                st.refill_queued = false;
+                return;
+            }
+            st.owner_worker = Some(worker_idx);
+            let target = if st.current_frame.is_none() {
+                STREAMING_GIF_RING_FRAMES + 1
+            } else {
+                STREAMING_GIF_RING_FRAMES.saturating_sub(st.ring.len())
+            };
+            if target == 0 {
+                st.refill_queued = false;
+                return;
+            }
+            target
+        };
+
+        let needs_reopen = scratch
+            .gif_decoders
+            .get(&key)
+            .is_none_or(|(ep_tok, _)| *ep_tok != expected_epoch);
+        if needs_reopen {
+            let Some(iter) = self.open_gif_frames_iterator(&key) else {
+                if let Ok(mut res) = self.residency.lock() {
+                    res.gif_streams.remove(&key);
+                }
+                return;
+            };
+            scratch.gif_decoders.insert(key.clone(), (expected_epoch, iter));
+        }
+
+        let mut decoded_batch = Vec::with_capacity(needed);
+        let mut detected_single_frame = false;
+        for step in 0..needed {
+            let next_raw = scratch
+                .gif_decoders
+                .get_mut(&key)
+                .and_then(|(_, it)| it.next());
+            match next_raw {
+                Some(Ok(frame)) => decoded_batch.push(decode_gif_frame(frame)),
+                None => {
+                    // End of GIF sequence: loop back to frame 0 cleanly!
+                    let had_only_one = step == 1 && !decoded_batch.is_empty();
+                    scratch.gif_decoders.remove(&key);
+                    if had_only_one {
+                        detected_single_frame = true;
+                        break;
+                    }
+                    let Some(mut fresh_iter) = self.open_gif_frames_iterator(&key) else {
+                        break;
+                    };
+                    match fresh_iter.next() {
+                        Some(Ok(first)) => {
+                            let second_probe = fresh_iter.next();
+                            decoded_batch.push(decode_gif_frame(first));
+                            match second_probe {
+                                Some(Ok(second)) => {
+                                    if decoded_batch.len() < needed {
+                                        decoded_batch.push(decode_gif_frame(second));
+                                    }
+                                    scratch
+                                        .gif_decoders
+                                        .insert(key.clone(), (expected_epoch, fresh_iter));
+                                }
+                                _ => {
+                                    detected_single_frame = true;
+                                    break;
+                                }
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                Some(Err(_)) => {
+                    scratch.gif_decoders.remove(&key);
+                    break;
+                }
+            }
+        }
+
+        if decoded_batch.is_empty() {
+            if let Ok(mut res) = self.residency.lock()
+                && let Some(st) = res.gif_streams.get_mut(&key)
+            {
+                st.refill_queued = false;
+            }
+            return;
+        }
+
+        let first_dims = (decoded_batch[0].width, decoded_batch[0].height);
+        if let Ok(mut dim_guard) = self.full_dimensions.write() {
+            dim_guard.entry(key.clone()).or_insert(first_dims);
+        }
+
+        let mut evicted_origs = Vec::new();
+        let mut notify_ui = false;
+        if let Ok(ep) = self.epochs.read()
+            && self.is_epoch_valid_under_lock(&ep, &key, expected_epoch)
+            && let Ok(mut res) = self.residency.lock()
+        {
+            if let Some(st) = res.gif_streams.get_mut(&key)
+                && st.epoch == expected_epoch
+            {
+                let mut iter = decoded_batch.into_iter();
+                if st.current_frame.is_none()
+                    && let Some(first) = iter.next()
+                {
+                    st.next_due = Instant::now() + first.delay;
+                    st.current_frame = Some(first);
+                    st.current_seq = st.current_seq.wrapping_add(1);
+                    notify_ui = true;
+                }
+                for f in iter {
+                    if st.ring.len() < STREAMING_GIF_RING_FRAMES {
+                        st.ring.push_back(f);
+                    }
+                }
+                if detected_single_frame {
+                    st.single_frame = true;
+                    st.ring.clear();
+                    scratch.gif_decoders.remove(&key);
+                }
+                st.refill_queued = false;
+                let bytes = st.byte_len();
+                let rec = res.touch_record(&key);
+                rec.gif_bytes = bytes;
+                evicted_origs = res.enforce_budgets();
+            } else {
+                scratch.gif_decoders.remove(&key);
+            }
+        }
+        self.apply_evicted_ephemeral_originals(evicted_origs);
+        if notify_ui {
             self.completion_notify.notify_one();
         }
     }
@@ -802,7 +1644,7 @@ impl MediaWorkerOwner {
             let shared = Arc::clone(&self.shared);
             if let Ok(handle) = std::thread::Builder::new()
                 .name(format!("scry-media-worker-{idx}"))
-                .spawn(move || Self::worker_loop(shared))
+                .spawn(move || Self::worker_loop(idx, shared))
             {
                 handles.push(handle);
             }
@@ -810,7 +1652,8 @@ impl MediaWorkerOwner {
         *jh_guard = handles;
     }
 
-    fn worker_loop(shared: Arc<MediaStoreShared>) {
+    fn worker_loop(worker_idx: usize, shared: Arc<MediaStoreShared>) {
+        let mut scratch = WorkerScratch::default();
         loop {
             let job_item = {
                 let Ok(mut q) = shared.queue.lock() else {
@@ -821,10 +1664,10 @@ impl MediaWorkerOwner {
                         return;
                     }
                     let now = Instant::now();
-                    if let Some(ready) = q.pop_ready_job(now) {
+                    if let Some(ready) = q.pop_ready_job(worker_idx, now) {
                         break ready;
                     }
-                    if let Some(wait_dur) = q.next_wait_duration(now) {
+                    if let Some(wait_dur) = q.next_wait_duration(worker_idx, now) {
                         match shared.condvar.wait_timeout(q, wait_dur) {
                             Ok((next_q, _)) => q = next_q,
                             Err(_) => return,
@@ -832,6 +1675,28 @@ impl MediaWorkerOwner {
                     } else {
                         if q.is_idle() && !shared.has_inflight_decodes() {
                             shared.idle_condvar.notify_all();
+                        }
+                        if !scratch.gif_decoders.is_empty()
+                            || scratch.pixel_scratch.capacity() > WORKER_SCRATCH_RETAIN_CAP_BYTES
+                        {
+                            drop(q);
+                            let active_gif_keys: HashSet<MediaKey> = shared
+                                .residency
+                                .lock()
+                                .ok()
+                                .map(|r| r.gif_streams.keys().cloned().collect())
+                                .unwrap_or_default();
+                            scratch.trim_idle(&active_gif_keys);
+                            let Ok(re_q) = shared.queue.lock() else {
+                                return;
+                            };
+                            q = re_q;
+                            if q.shutdown {
+                                return;
+                            }
+                            if let Some(ready) = q.pop_ready_job(worker_idx, Instant::now()) {
+                                break ready;
+                            }
                         }
                         match shared.condvar.wait(q) {
                             Ok(next_q) => q = next_q,
@@ -843,11 +1708,21 @@ impl MediaWorkerOwner {
 
             let tiled_key_to_clear = match job_item {
                 WorkerJob::Tiled(key, job) => {
-                    shared.process_tiled_job(key.clone(), job.phys_w, job.phys_h, job.epoch);
+                    shared.process_tiled_job(
+                        key.clone(),
+                        job.phys_w,
+                        job.phys_h,
+                        job.epoch,
+                        &mut scratch,
+                    );
                     Some(key)
                 }
                 WorkerJob::DirectGpu(key, epoch) => {
-                    shared.process_direct_gpu_job(key, epoch);
+                    shared.process_direct_gpu_job(key, epoch, &mut scratch);
+                    None
+                }
+                WorkerJob::GifRefill(key, epoch) => {
+                    shared.process_gif_refill_job(worker_idx, key, epoch, &mut scratch);
                     None
                 }
             };
@@ -886,28 +1761,29 @@ impl Drop for MediaWorkerOwner {
     }
 }
 
-/// Toolkit-independent media decoding, dimension probing, physical tile resampling, GIF animation,
-/// and `PrivateTab` epoch-guarded cache store.
+/// Toolkit-independent media residency authority owning zero-copy `Arc<[u8]>` pixel/byte buffers,
+/// byte-weighted working-set eviction, `4`-frame streaming GIF rings, `(TabId, EphemeralMediaRole)`
+/// scopes, and `PrivateTab` epoch-guarded teardown.
 #[derive(Clone)]
 pub struct MediaStore {
     owner: Arc<MediaWorkerOwner>,
     progressive_async: Arc<AtomicBool>,
+    ephemeral_capture_scope: bool,
     animation_start: Instant,
 }
 
 impl std::fmt::Debug for MediaStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = &self.owner.shared;
-        let priv_len = s.private_bytes.read().ok().map(|g| g.len()).unwrap_or(0);
-        let preview_len = s.preview_buffers.read().ok().map(|g| g.len()).unwrap_or(0);
-        let full_len = s.full_images.read().ok().map(|g| g.len()).unwrap_or(0);
-        let gifs_len = s.gifs.read().ok().map(|g| g.len()).unwrap_or(0);
+        let stats = self.residency_stats();
         f.debug_struct("MediaStore")
-            .field("private_bytes_len", &priv_len)
-            .field("preview_buffers_len", &preview_len)
-            .field("full_images_len", &full_len)
+            .field("preview_count", &stats.preview_count)
+            .field("preview_bytes", &stats.preview_bytes)
+            .field("tiled_render_count", &stats.tiled_render_count)
+            .field("total_full_res_bytes", &stats.total_full_res_bytes)
+            .field("streaming_gif_count", &stats.streaming_gif_count)
+            .field("ephemeral_entry_count", &stats.ephemeral_entry_count)
             .field("progressive_async", &self.is_progressive_async())
-            .field("gifs_len", &gifs_len)
+            .field("ephemeral_capture_scope", &self.ephemeral_capture_scope)
             .field("elapsed", &self.animation_start.elapsed())
             .finish()
     }
@@ -928,15 +1804,17 @@ impl MediaStore {
         Self {
             owner: Arc::new(MediaWorkerOwner::new(private_bytes)),
             progressive_async: Arc::new(AtomicBool::new(false)),
+            ephemeral_capture_scope: false,
             animation_start: Instant::now(),
         }
     }
 
-    /// Lightweight clone sharing the worker, static pixel caches, and GIF animations.
+    /// Lightweight clone sharing the worker, pixel caches, residency state, and GIF streams.
     pub fn shallow_static_clone(&self) -> Self {
         Self {
             owner: Arc::clone(&self.owner),
             progressive_async: Arc::clone(&self.progressive_async),
+            ephemeral_capture_scope: self.ephemeral_capture_scope,
             animation_start: self.animation_start,
         }
     }
@@ -949,19 +1827,23 @@ impl MediaStore {
         self.progressive_async.store(enabled, Ordering::Release);
     }
 
+    pub fn is_ephemeral_capture_scope(&self) -> bool {
+        self.ephemeral_capture_scope
+    }
+
+    /// Returns a synchronous capture-scoped handle that reads already-warm entries without
+    /// promoting newly decoded offscreen screenshot buffers into the live window's residency pool.
     pub fn without_progressive_async(&self) -> Self {
         let mut cloned = self.shallow_static_clone();
         cloned.progressive_async = Arc::new(AtomicBool::new(false));
+        cloned.ephemeral_capture_scope = true;
         cloned
     }
 
-    /// Event-driven async notification handle signaled whenever a background decode or tile
-    /// resample finishes on `"scry-media-worker"`.
     pub fn completion_notify(&self) -> Arc<tokio::sync::Notify> {
         Arc::clone(&self.owner.shared.completion_notify)
     }
 
-    /// Blocks up to `timeout` until all queued and active background decode/resample jobs complete.
     pub fn wait_for_background_idle(&self, timeout: Duration) -> bool {
         let s = &self.owner.shared;
         let has_worker = self
@@ -995,7 +1877,6 @@ impl MediaStore {
         true
     }
 
-    /// Names of spawned background media worker threads (`scry-media-worker-0..N`).
     #[cfg(test)]
     pub fn worker_thread_names(&self) -> Vec<String> {
         self.owner
@@ -1009,6 +1890,408 @@ impl MediaStore {
             })
             .unwrap_or_default()
     }
+
+    // --- Residency Policy, Pinning, & Eviction Drain ---
+
+    pub fn residency_config(&self) -> MediaResidencyConfig {
+        self.owner
+            .shared
+            .residency
+            .lock()
+            .ok()
+            .map(|r| r.config)
+            .unwrap_or_default()
+    }
+
+    pub fn set_residency_config(&self, config: MediaResidencyConfig) {
+        let evicted_origs = if let Ok(mut res) = self.owner.shared.residency.lock() {
+            res.config = config;
+            res.enforce_budgets()
+        } else {
+            Vec::new()
+        };
+        self.owner.shared.apply_evicted_ephemeral_originals(evicted_origs);
+    }
+
+    pub fn set_active_tabs(&self, active_tabs: HashSet<TabId>) {
+        let evicted_origs = if let Ok(mut res) = self.owner.shared.residency.lock() {
+            if res.active_tabs == active_tabs {
+                return;
+            }
+            res.active_tabs = active_tabs;
+            res.enforce_budgets()
+        } else {
+            Vec::new()
+        };
+        self.owner.shared.apply_evicted_ephemeral_originals(evicted_origs);
+    }
+
+    /// Marks `key` as actively rendered in expanded mode during the current UI frame, recording
+    /// its approximate GPU/mipmap footprint when rendered directly by a toolkit loader.
+    pub fn mark_expanded_visible(
+        &self,
+        tab_id: Option<TabId>,
+        key: &MediaKey,
+        natural_dims: Option<(u32, u32)>,
+    ) {
+        if self.ephemeral_capture_scope {
+            return;
+        }
+        if let Ok(mut res) = self.owner.shared.residency.lock() {
+            res.frame_tracking_active = true;
+            if let Some(sid) = res.active_surface_id {
+                res.surface_visible_keys
+                    .entry(sid)
+                    .or_default()
+                    .insert(key.clone());
+            } else {
+                res.viewport_visible_this_frame.insert(key.clone());
+            }
+            res.pinned_keys.insert(key.clone());
+            if let Some(tid) = tab_id {
+                res.tab_expanded_keys
+                    .entry(tid)
+                    .or_default()
+                    .insert(key.clone());
+            }
+            let est_gpu_bytes = natural_dims.map_or(0, |(w, h)| {
+                let base = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+                base.saturating_add(base / 3)
+            });
+            let rec = res.touch_record(key);
+            if est_gpu_bytes > rec.gpu_texture_bytes {
+                rec.gpu_texture_bytes = est_gpu_bytes;
+            }
+        }
+    }
+
+    /// Explicitly registers `key` as expanded on `tab_id` (supporting `MediaPinScope::ActiveTabExpanded`).
+    pub fn pin_tab_expanded(&self, tab_id: TabId, key: &MediaKey) {
+        if self.ephemeral_capture_scope {
+            return;
+        }
+        if let Ok(mut res) = self.owner.shared.residency.lock() {
+            res.pinned_keys.insert(key.clone());
+            res.tab_expanded_keys
+                .entry(tab_id)
+                .or_default()
+                .insert(key.clone());
+            let _ = res.touch_record(key);
+        }
+    }
+
+    /// Records the decoded GPU texture footprint for `key` (e.g. `DirectGpu` uploads) and enforces
+    /// [`MediaResidencyPolicy`].
+    pub fn record_gpu_texture_bytes(&self, key: &MediaKey, width: u32, height: u32) {
+        if self.ephemeral_capture_scope {
+            return;
+        }
+        let est_gpu_bytes = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
+        let evicted_origs = if let Ok(mut res) = self.owner.shared.residency.lock() {
+            let rec = res.touch_record(key);
+            if est_gpu_bytes > rec.gpu_texture_bytes {
+                rec.gpu_texture_bytes = est_gpu_bytes;
+            }
+            res.enforce_budgets()
+        } else {
+            Vec::new()
+        };
+        self.owner.shared.apply_evicted_ephemeral_originals(evicted_origs);
+    }
+
+    /// Reconciles the exact set of expanded media keys on `tab_id`, pinning newly expanded items
+    /// and immediately demoting any keys that were collapsed since the previous sync.
+    pub fn sync_tab_expanded_keys(&self, tab_id: TabId, expanded_keys: HashSet<MediaKey>) {
+        if self.ephemeral_capture_scope {
+            return;
+        }
+        let evicted_origs = if let Ok(mut res) = self.owner.shared.residency.lock() {
+            if let Some(prev_keys) = res.tab_expanded_keys.remove(&tab_id) {
+                for old_key in prev_keys {
+                    if !expanded_keys.contains(&old_key) {
+                        res.pinned_keys.remove(&old_key);
+                        res.viewport_visible_this_frame.remove(&old_key);
+                        for surf_set in res.surface_visible_keys.values_mut() {
+                            surf_set.remove(&old_key);
+                        }
+                        if res.gif_streams.remove(&old_key).is_some() {
+                            let fb_gif = res.gifs.get(&old_key).map_or(0, GifAnimation::byte_len);
+                            if let Some(rec) = res.records.get_mut(&old_key) {
+                                rec.gif_bytes = fb_gif;
+                            }
+                            res.prune_empty_record(&old_key);
+                            res.evicted_keys.insert(old_key);
+                        }
+                    }
+                }
+            }
+            if !expanded_keys.is_empty() {
+                for key in &expanded_keys {
+                    res.pinned_keys.insert(key.clone());
+                    let _ = res.touch_record(key);
+                }
+                res.tab_expanded_keys.insert(tab_id, expanded_keys);
+            }
+            res.enforce_budgets()
+        } else {
+            Vec::new()
+        };
+        self.owner.shared.apply_evicted_ephemeral_originals(evicted_origs);
+    }
+
+    /// Demotes `key` out of the active expanded set upon user collapse (`e` / `Escape` / click),
+    /// immediately enforcing [`MediaResidencyPolicy`] (`WarmLru` vs `EvictOnCollapse`).
+    pub fn notify_media_collapsed(&self, tab_id: Option<TabId>, key: &MediaKey) {
+        let evicted_origs = if let Ok(mut res) = self.owner.shared.residency.lock() {
+            res.pinned_keys.remove(key);
+            res.viewport_visible_this_frame.remove(key);
+            for surf_set in res.surface_visible_keys.values_mut() {
+                surf_set.remove(key);
+            }
+            if let Some(tid) = tab_id {
+                if let Some(set) = res.tab_expanded_keys.get_mut(&tid) {
+                    set.remove(key);
+                    if set.is_empty() {
+                        res.tab_expanded_keys.remove(&tid);
+                    }
+                }
+            } else {
+                for set in res.tab_expanded_keys.values_mut() {
+                    set.remove(key);
+                }
+                res.tab_expanded_keys.retain(|_, s| !s.is_empty());
+            }
+            if res.gif_streams.remove(key).is_some() {
+                let fallback_gif_bytes = res.gifs.get(key).map_or(0, GifAnimation::byte_len);
+                if let Some(rec) = res.records.get_mut(key) {
+                    rec.gif_bytes = fallback_gif_bytes;
+                }
+                res.prune_empty_record(key);
+                res.evicted_keys.insert(key.clone());
+            }
+            res.enforce_budgets()
+        } else {
+            Vec::new()
+        };
+        self.owner.shared.apply_evicted_ephemeral_originals(evicted_origs);
+    }
+
+    /// Clears all expanded-media pins associated with `tab_id` and enforces residency budgets.
+    pub fn demote_tab_expanded(&self, tab_id: TabId) {
+        self.sync_tab_expanded_keys(tab_id, HashSet::new());
+    }
+
+    /// Begins recording visible expanded media for window/surface `surface_id`.
+    pub fn begin_surface_pass(&self, surface_id: u64) {
+        if self.ephemeral_capture_scope {
+            return;
+        }
+        if let Ok(mut res) = self.owner.shared.residency.lock() {
+            res.frame_tracking_active = true;
+            res.active_surface_id = Some(surface_id);
+            res.surface_visible_keys.insert(surface_id, HashSet::new());
+        }
+    }
+
+    fn finish_surface_pass_internal(&self, clear_surface_id: Option<u64>) {
+        if self.ephemeral_capture_scope {
+            return;
+        }
+        let evicted_origs = if let Ok(mut res) = self.owner.shared.residency.lock() {
+            res.frame_tracking_active = true;
+            match clear_surface_id {
+                Some(sid) if res.active_surface_id == Some(sid) => {
+                    res.active_surface_id = None;
+                }
+                None => {
+                    res.active_surface_id = None;
+                }
+                _ => {}
+            }
+            let mut union_visible = std::mem::take(&mut res.viewport_visible_this_frame);
+            for surf_set in res.surface_visible_keys.values() {
+                union_visible.extend(surf_set.iter().cloned());
+            }
+            res.pinned_keys = union_visible;
+            let origs = res.enforce_budgets();
+            res.trim_transient_sources_after_frame();
+            origs
+        } else {
+            Vec::new()
+        };
+        self.owner.shared.apply_evicted_ephemeral_originals(evicted_origs);
+    }
+
+    /// Completes the render pass for `surface_id`, recomputing `pinned_keys` as the union across
+    /// all open window surfaces and enforcing [`MediaResidencyPolicy`].
+    pub fn finish_surface_pass(&self, surface_id: u64) {
+        self.finish_surface_pass_internal(Some(surface_id));
+    }
+
+    /// Removes a closed window surface's visible expanded media pins and enforces residency budgets.
+    pub fn remove_surface_pass(&self, surface_id: u64) {
+        let evicted_origs = if let Ok(mut res) = self.owner.shared.residency.lock() {
+            if res.active_surface_id == Some(surface_id) {
+                res.active_surface_id = None;
+            }
+            if res.surface_visible_keys.remove(&surface_id).is_some() {
+                let mut union_visible = res.viewport_visible_this_frame.clone();
+                for surf_set in res.surface_visible_keys.values() {
+                    union_visible.extend(surf_set.iter().cloned());
+                }
+                res.pinned_keys = union_visible;
+                res.enforce_budgets()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        self.owner.shared.apply_evicted_ephemeral_originals(evicted_origs);
+    }
+
+    /// Completes the current UI render frame's residency sweep, promoting this frame's visible
+    /// expanded media into the active pinned set, demoting newly off-screen or collapsed entries,
+    /// trimming transient decode sources, and enforcing `MediaResidencyPolicy`.
+    pub fn finish_residency_frame(&self) {
+        self.finish_surface_pass_internal(None);
+    }
+
+    /// Drains all `MediaKey`s evicted since the previous drain so the active toolkit frontend
+    /// (`MediaCache` or `ctx.forget_image`) drops GPU textures and loader entries in lockstep.
+    pub fn drain_evicted_keys(&self) -> HashSet<MediaKey> {
+        self.owner
+            .shared
+            .residency
+            .lock()
+            .ok()
+            .map(|mut r| std::mem::take(&mut r.evicted_keys))
+            .unwrap_or_default()
+    }
+
+    /// Drops all cached decoded previews, physical tiles, transient decode sources, GIF frames,
+    /// GPU texture leases, and collapsed/inactive unpinned public `FullOriginal` bytes while
+    /// preserving `PrivateTab` source bytes, currently active expanded `FullOriginal` source bytes,
+    /// and on-disk archives.
+    pub fn purge_cached_media(&self) -> HashSet<MediaKey> {
+        let s = &self.owner.shared;
+        let mut evicted_set = HashSet::new();
+        let mut origs_to_drop = Vec::new();
+        if let Ok(mut res) = s.residency.lock() {
+            let active_expanded: HashSet<MediaKey> = res
+                .active_tabs
+                .iter()
+                .filter_map(|tid| res.tab_expanded_keys.get(tid))
+                .flatten()
+                .cloned()
+                .collect();
+            for k in res.preview_lru.entries.keys() {
+                evicted_set.insert(k.clone());
+            }
+            for (k, _, _) in res.tiled_renders.keys() {
+                evicted_set.insert(k.clone());
+            }
+            for k in res.gifs.keys() {
+                evicted_set.insert(k.clone());
+            }
+            for k in res.gif_streams.keys() {
+                evicted_set.insert(k.clone());
+            }
+            let mut retained_active_origs: Vec<(MediaKey, usize)> = Vec::new();
+            for (k, rec) in &res.records {
+                evicted_set.insert(k.clone());
+                if rec.ephemeral_orig_bytes > 0 {
+                    if active_expanded.contains(k) {
+                        retained_active_origs.push((k.clone(), rec.ephemeral_orig_bytes));
+                    } else if let Some(ephem) = k.as_ephemeral_key() {
+                        origs_to_drop.push(ephem.to_string());
+                    }
+                }
+            }
+            res.preview_lru.clear();
+            res.tiled_renders.clear();
+            res.transient_sources.clear();
+            res.gifs.clear();
+            res.private_gif_keys.clear();
+            res.gif_streams.clear();
+            res.records.clear();
+            res.order.clear();
+            res.pinned_keys.clear();
+            res.viewport_visible_this_frame.clear();
+            for (k, orig_bytes) in retained_active_origs {
+                res.pinned_keys.insert(k.clone());
+                let rec = res.touch_record(&k);
+                rec.ephemeral_orig_bytes = orig_bytes;
+            }
+            res.evicted_keys.extend(evicted_set.iter().cloned());
+        }
+        if let Ok(mut pending) = s.pending_gpu_decodes.lock() {
+            pending.clear();
+        }
+        if let Ok(mut q) = s.queue.lock() {
+            q.clear_all();
+        }
+        s.apply_evicted_ephemeral_originals(origs_to_drop);
+        evicted_set
+    }
+
+    pub fn residency_stats(&self) -> MediaResidencyStats {
+        let s = &self.owner.shared;
+        let (ephemeral_entry_count, ephemeral_bytes) = s
+            .private_bytes
+            .read()
+            .ok()
+            .map(|g| {
+                let bytes = g.values().fold(0usize, |acc, b| acc.saturating_add(b.len()));
+                (g.len(), bytes)
+            })
+            .unwrap_or((0, 0));
+
+        let Ok(res) = s.residency.lock() else {
+            return MediaResidencyStats {
+                ephemeral_entry_count,
+                ephemeral_bytes,
+                ..Default::default()
+            };
+        };
+        let mut pinned_full_res_count = 0usize;
+        let mut warm_unpinned_count = 0usize;
+        let mut warm_unpinned_bytes = 0usize;
+        let mut total_full_res_bytes = 0usize;
+        for (k, rec) in &res.records {
+            let b = rec.effective_bytes();
+            total_full_res_bytes = total_full_res_bytes.saturating_add(b);
+            if res.is_key_pinned(k) {
+                pinned_full_res_count = pinned_full_res_count.saturating_add(1);
+            } else {
+                warm_unpinned_count = warm_unpinned_count.saturating_add(1);
+                warm_unpinned_bytes = warm_unpinned_bytes.saturating_add(b);
+            }
+        }
+        let streaming_gif_frames_buffered = res
+            .gif_streams
+            .values()
+            .fold(0usize, |acc, st| acc.saturating_add(st.buffered_frames()));
+
+        MediaResidencyStats {
+            preview_count: res.preview_lru.entries.len(),
+            preview_bytes: res.preview_lru.total_bytes,
+            pinned_full_res_count,
+            warm_unpinned_count,
+            warm_unpinned_bytes,
+            total_full_res_bytes,
+            tiled_render_count: res.tiled_renders.len(),
+            transient_source_count: res.transient_sources.len(),
+            streaming_gif_count: res.gif_streams.len(),
+            streaming_gif_frames_buffered,
+            ephemeral_entry_count,
+            ephemeral_bytes,
+        }
+    }
+
+    // --- Ephemeral & Private Media Scopes ---
 
     pub fn private_bytes(&self) -> &SharedPrivateBytes {
         &self.owner.shared.private_bytes
@@ -1036,21 +2319,142 @@ impl MediaStore {
         s.is_epoch_valid_under_lock(&ep, key, expected)
     }
 
-    pub fn store_private_bytes(&self, key: &MediaKey, bytes: impl Into<Arc<Vec<u8>>>) {
+    /// Registers a tab-scoped RAM media payload (`Thumbnail` vs `FullOriginal`, `PrivateTab` vs
+    /// unpinned public tab) with zero-copy `Arc<[u8]>` storage.
+    pub fn store_ephemeral_bytes(
+        &self,
+        tab_id: TabId,
+        role: EphemeralMediaRole,
+        is_private: bool,
+        key: &MediaKey,
+        bytes: impl Into<Arc<[u8]>>,
+    ) {
+        self.store_ephemeral_internal(Some(tab_id), role, is_private, key, bytes.into());
+    }
+
+    pub fn store_private_bytes(&self, key: &MediaKey, bytes: impl Into<Arc<[u8]>>) {
+        self.store_ephemeral_internal(
+            None,
+            EphemeralMediaRole::Thumbnail,
+            true,
+            key,
+            bytes.into(),
+        );
+    }
+
+    fn store_ephemeral_internal(
+        &self,
+        tab_id: Option<TabId>,
+        role: EphemeralMediaRole,
+        is_private: bool,
+        key: &MediaKey,
+        shared_bytes: Arc<[u8]>,
+    ) {
         let Some(ephemeral_key) = key.as_ephemeral_key() else {
             return;
         };
+        let byte_len = shared_bytes.len();
         let s = &self.owner.shared;
+        let mut evicted_origs = Vec::new();
         if let Ok(mut ep) = s.epochs.write() {
             ep.bump_key(key);
             if let Ok(mut guard) = s.private_bytes.write() {
-                guard.insert(ephemeral_key.to_string(), bytes.into());
+                guard.insert(ephemeral_key.to_string(), shared_bytes);
             }
-            s.evict_key_caches_under_epoch_write(key);
+            if let Ok(mut scopes) = s.ephemeral_scopes.write() {
+                scopes.register(
+                    ephemeral_key.to_string(),
+                    EphemeralEntryMeta {
+                        tab_id,
+                        role,
+                        is_private,
+                    },
+                );
+            }
+            s.evict_key_caches_under_epoch_write(key, false);
+            if !is_private
+                && role == EphemeralMediaRole::FullOriginal
+                && let Ok(mut res) = s.residency.lock()
+            {
+                if let Some(tid) = tab_id {
+                    res.pinned_keys.insert(key.clone());
+                    res.tab_expanded_keys
+                        .entry(tid)
+                        .or_default()
+                        .insert(key.clone());
+                }
+                let rec = res.touch_record(key);
+                rec.ephemeral_orig_bytes = byte_len;
+                evicted_origs = res.enforce_budgets();
+            }
         }
+        s.apply_evicted_ephemeral_originals(evicted_origs);
     }
 
-    pub fn get_private_bytes(&self, key: &MediaKey) -> Option<Arc<Vec<u8>>> {
+    /// Purges all ephemeral media payloads (`Thumbnail` and `FullOriginal`, private or unpinned)
+    /// owned by `tab_id` in O(1), returning the evicted [`MediaKey`] set.
+    pub fn purge_tab_ephemeral(&self, tab_id: TabId) -> HashSet<MediaKey> {
+        let s = &self.owner.shared;
+        let ephem_keys = s
+            .ephemeral_scopes
+            .write()
+            .ok()
+            .map(|mut sc| sc.take_tab_keys(tab_id))
+            .unwrap_or_default();
+        self.demote_tab_expanded(tab_id);
+        self.purge_ephemeral_key_list(ephem_keys)
+    }
+
+    /// Purges only `FullOriginal` ephemeral payloads owned by `tab_id` (used when stashing a
+    /// non-private tab into Undo Close Tab history so multi-megabyte originals free immediately
+    /// while compact thumbnails remain available for undo).
+    pub fn purge_tab_ephemeral_originals(&self, tab_id: TabId) -> HashSet<MediaKey> {
+        let s = &self.owner.shared;
+        let ephem_keys = s
+            .ephemeral_scopes
+            .write()
+            .ok()
+            .map(|mut sc| sc.take_tab_original_keys(tab_id))
+            .unwrap_or_default();
+        self.demote_tab_expanded(tab_id);
+        self.purge_ephemeral_key_list(ephem_keys)
+    }
+
+    /// Purges ephemeral media owned by tabs that are neither live nor retained in closed-tab undo history.
+    pub fn prune_closed_ephemeral_tabs(&self, keep_tabs: &HashSet<TabId>) -> HashSet<MediaKey> {
+        let s = &self.owner.shared;
+        let ephem_keys = s
+            .ephemeral_scopes
+            .write()
+            .ok()
+            .map(|mut sc| sc.retain_tabs(keep_tabs))
+            .unwrap_or_default();
+        self.purge_ephemeral_key_list(ephem_keys)
+    }
+
+    fn purge_ephemeral_key_list(&self, ephem_keys: Vec<String>) -> HashSet<MediaKey> {
+        if ephem_keys.is_empty() {
+            return HashSet::new();
+        }
+        let s = &self.owner.shared;
+        let mut out = HashSet::with_capacity(ephem_keys.len());
+        if let Ok(mut ep) = s.epochs.write() {
+            if let Ok(mut pbytes) = s.private_bytes.write() {
+                for k in &ephem_keys {
+                    pbytes.remove(k);
+                }
+            }
+            for k in ephem_keys {
+                let mk = MediaKey::Ephemeral(k);
+                ep.bump_key(&mk);
+                s.evict_key_caches_under_epoch_write(&mk, true);
+                out.insert(mk);
+            }
+        }
+        out
+    }
+
+    pub fn get_private_bytes(&self, key: &MediaKey) -> Option<Arc<[u8]>> {
         let ephemeral_key = key.as_ephemeral_key()?;
         self.owner
             .shared
@@ -1070,13 +2474,15 @@ impl MediaStore {
         let s = &self.owner.shared;
         if let Ok(mut ep) = s.epochs.write() {
             ep.bump_key(&key);
-            s.evict_key_caches_under_epoch_write(&key);
+            s.evict_key_caches_under_epoch_write(&key, true);
         }
     }
 
     pub fn invalidate_handle(&self, key: impl Into<MediaKey>) {
         self.invalidate_key(key);
     }
+
+    // --- Header Probing & Preview Buffers ---
 
     fn cache_probed_dimensions(
         &self,
@@ -1094,8 +2500,10 @@ impl MediaStore {
         if !s.is_epoch_valid_under_lock(&ep, key, expected_epoch) {
             return false;
         }
-        if let Ok(mut guard) = s.full_dimensions.write() {
-            if guard.len() >= MAX_CACHED_IMAGE_HANDLES {
+        if !self.ephemeral_capture_scope
+            && let Ok(mut guard) = s.full_dimensions.write()
+        {
+            if guard.len() >= MAX_DIMENSION_CACHE_ENTRIES {
                 guard.clear();
             }
             guard.insert(key.clone(), dims);
@@ -1117,10 +2525,11 @@ impl MediaStore {
             }
             ep.snapshot(key)
         };
-        if let Ok(guard) = s.full_images.read()
-            && let Some(img) = guard.get(key)
+        if let Ok(res) = s.residency.lock()
+            && let Some((_, _, img)) = res.transient_sources.iter().find(|(k, _, _)| k == key)
         {
             let dims = (img.width(), img.height());
+            drop(res);
             if !self.cache_probed_dimensions(key, dims, epoch) {
                 return None;
             }
@@ -1140,7 +2549,7 @@ impl MediaStore {
                     {
                         Some(dims)
                     } else {
-                        s.decode_or_get_full_image(key, epoch)
+                        s.decode_or_get_full_image(key, epoch, !self.ephemeral_capture_scope, None)
                             .map(|img| (img.width(), img.height()))
                     }
                 } else {
@@ -1149,14 +2558,14 @@ impl MediaStore {
             }
             MediaKey::Ephemeral(_) => {
                 let bytes = self.get_private_bytes(key)?;
-                if let Some(dims) = image::ImageReader::new(Cursor::new(bytes.as_slice()))
+                if let Some(dims) = image::ImageReader::new(Cursor::new(bytes.as_ref()))
                     .with_guessed_format()
                     .ok()
                     .and_then(|r| r.into_dimensions().ok())
                 {
                     Some(dims)
                 } else {
-                    s.decode_or_get_full_image(key, epoch)
+                    s.decode_or_get_full_image(key, epoch, !self.ephemeral_capture_scope, None)
                         .map(|img| (img.width(), img.height()))
                 }
             }
@@ -1168,13 +2577,11 @@ impl MediaStore {
         (probed.0 > 1 || probed.1 > 1).then_some(probed)
     }
 
-    /// Resolves uncapped `(width, height)` via lightweight header probing without decoding RGBA buffers.
     pub fn resolve_full_dimensions(&self, key: impl Into<MediaKey>) -> Option<(u32, u32)> {
         let key = key.into();
         self.probe_header_dimensions(&key)
     }
 
-    /// Returns `true` if `key` refers to an available image with valid `(width, height)` dimensions.
     pub fn is_media_available(&self, key: impl Into<MediaKey>) -> bool {
         let key = key.into();
         if self.peek_preview_buffer(&key).is_some() {
@@ -1193,9 +2600,13 @@ impl MediaStore {
             return None;
         }
         let epoch = ep.snapshot(key);
-        let guard = s.preview_buffers.read().ok()?;
-        let existing = guard.get(key)?;
-        (existing.width > 1 || existing.height > 1).then(|| (epoch, existing.clone()))
+        let mut res = s.residency.lock().ok()?;
+        let existing = if self.ephemeral_capture_scope {
+            res.preview_lru.entries.get(key).map(|(b, _)| b.clone())?
+        } else {
+            res.preview_lru.peek_and_touch(key)?
+        };
+        (existing.width > 1 || existing.height > 1).then_some((epoch, existing))
     }
 
     pub fn resolve_preview_buffer_with_epoch(
@@ -1218,11 +2629,16 @@ impl MediaStore {
         if !s.is_epoch_valid_under_lock(&ep, key, epoch) {
             return None;
         }
-        if let Ok(mut guard) = s.preview_buffers.write() {
-            if guard.len() >= MAX_CACHED_IMAGE_HANDLES {
-                guard.clear();
+        if !self.ephemeral_capture_scope
+            && let Ok(mut res) = s.residency.lock()
+        {
+            let budget = res.config.thumbnail_budget_bytes;
+            let ev = res.preview_lru.insert(key.clone(), decoded.clone(), budget);
+            for pk in ev {
+                if !res.is_key_pinned(&pk) {
+                    res.evicted_keys.insert(pk);
+                }
             }
-            guard.insert(key.clone(), decoded.clone());
         }
         Some((epoch, decoded))
     }
@@ -1232,16 +2648,26 @@ impl MediaStore {
         self.resolve_preview_buffer_with_epoch(&key).map(|(_, b)| b)
     }
 
+    // --- Full-Resolution & Tiled Renders ---
+
     pub fn resolve_full_image_with_epoch(
         &self,
         key: &MediaKey,
     ) -> Option<(MediaCacheEpoch, Arc<image::RgbaImage>)> {
         let epoch = self.current_epoch_for(key)?;
-        let img = self.owner.shared.decode_or_get_full_image(key, epoch)?;
+        let img = self.owner.shared.decode_or_get_full_image(
+            key,
+            epoch,
+            !self.ephemeral_capture_scope,
+            None,
+        )?;
         Some((epoch, img))
     }
 
     pub fn enqueue_direct_gpu_decode(&self, key: MediaKey) {
+        if self.ephemeral_capture_scope {
+            return;
+        }
         let Some(epoch) = self.current_epoch_for(&key) else {
             return;
         };
@@ -1292,15 +2718,19 @@ impl MediaStore {
                 return None;
             }
             let snap = ep.snapshot(key);
-            if let Ok(guard) = s.tiled_renders.read()
-                && let Some(existing) = guard.get(&cache_key)
+            if let Ok(mut res) = s.residency.lock()
+                && let Some(existing) = res.tiled_renders.get(&cache_key).cloned()
             {
-                return Some((snap, Arc::clone(existing)));
+                if !self.ephemeral_capture_scope {
+                    let _ = res.touch_record(key);
+                }
+                return Some((snap, existing));
             }
             snap
         };
 
-        let src = s.decode_or_get_full_image(key, epoch)?;
+        let src =
+            s.decode_or_get_full_image(key, epoch, !self.ephemeral_capture_scope, None)?;
         let tiled = if src.width() == phys_w && src.height() == phys_h {
             slice_rgba_into_sync_tiles(&src)
         } else {
@@ -1317,11 +2747,15 @@ impl MediaStore {
         if !s.is_epoch_valid_under_lock(&ep, key, epoch) {
             return None;
         }
-        if let Ok(mut guard) = s.tiled_renders.write() {
-            if guard.len() >= MAX_CACHED_TILED_RENDERS {
-                guard.clear();
-            }
-            guard.insert(cache_key, Arc::clone(&shared));
+        if !self.ephemeral_capture_scope {
+            let evicted_origs = if let Ok(mut res) = s.residency.lock() {
+                res.insert_tiled_render(key.clone(), phys_w, phys_h, Arc::clone(&shared));
+                res.enforce_budgets()
+            } else {
+                Vec::new()
+            };
+            drop(ep);
+            s.apply_evicted_ephemeral_originals(evicted_origs);
         }
         Some((epoch, shared))
     }
@@ -1353,16 +2787,23 @@ impl MediaStore {
                 return None;
             }
             let snap = ep.snapshot(key);
-            let prior = if let Ok(guard) = s.tiled_renders.read() {
-                if let Some(existing) = guard.get(&cache_key) {
-                    return Some((snap, Arc::clone(existing)));
+            let prior = if let Ok(mut res) = s.residency.lock() {
+                if let Some(existing) = res.tiled_renders.get(&cache_key).cloned() {
+                    if !self.ephemeral_capture_scope {
+                        let _ = res.touch_record(key);
+                    }
+                    return Some((snap, existing));
                 }
-                guard.keys().any(|(k, _, _)| k == key)
+                res.tiled_renders.keys().any(|(k, _, _)| k == key)
             } else {
                 false
             };
             (snap, prior)
         };
+
+        if self.ephemeral_capture_scope {
+            return self.resolve_tiled_rgba_with_epoch(key, phys_w, phys_h);
+        }
 
         self.owner.ensure_spawned();
         if let Ok(mut q) = self.owner.shared.queue.lock()
@@ -1394,53 +2835,228 @@ impl MediaStore {
         let k = (key.clone(), physical_w.max(1), physical_h.max(1));
         self.owner
             .shared
-            .tiled_renders
-            .read()
+            .residency
+            .lock()
             .ok()
-            .is_some_and(|g| g.contains_key(&k))
+            .is_some_and(|r| r.tiled_renders.contains_key(&k))
     }
 
     pub fn cached_tiled_render_count_for(&self, key: &MediaKey) -> usize {
         self.owner
             .shared
-            .tiled_renders
-            .read()
+            .residency
+            .lock()
             .ok()
-            .map(|g| g.keys().filter(|(k, _, _)| k == key).count())
+            .map(|r| r.tiled_renders.keys().filter(|(k, _, _)| k == key).count())
             .unwrap_or(0)
     }
 
     pub fn has_cached_full_media(&self, key: &MediaKey) -> bool {
-        let s = &self.owner.shared;
-        let in_full = s
-            .full_images
-            .read()
+        self.owner
+            .shared
+            .residency
+            .lock()
             .ok()
-            .is_some_and(|g| g.contains_key(key));
-        let in_tiled = s
-            .tiled_renders
-            .read()
-            .ok()
-            .is_some_and(|g| g.keys().any(|(k, _, _)| k == key));
-        in_full || in_tiled
+            .is_some_and(|r| {
+                r.tiled_renders.keys().any(|(k, _, _)| k == key)
+                    || r.transient_sources.iter().any(|(k, _, _)| k == key)
+            })
+    }
+
+    // --- Animated GIFs & 4-Frame Streaming GIF Ring ---
+
+    /// Advances or initializes a bounded `4`-frame streaming GIF ring for `key`, returning
+    /// `(frame_sequence_id, current_frame, remaining_frame_delay)` when ready.
+    pub fn poll_gif_stream_frame(
+        &self,
+        tab_id: Option<TabId>,
+        key: &MediaKey,
+    ) -> Option<(u64, GifFrameRgba, Duration)> {
+        let epoch = self.current_epoch_for(key)?;
+        if !self.ephemeral_capture_scope {
+            self.mark_expanded_visible(tab_id, key, None);
+        }
+
+        // Fast path: if an explicit `GifAnimation` was inserted (e.g. unit tests), serve from it.
+        if let Ok(mut res) = self.owner.shared.residency.lock()
+            && let Some(anim) = res.gifs.get(key).cloned()
+        {
+            let elapsed = self.elapsed();
+            let idx = anim.frame_index_at(elapsed);
+            let frame = anim.frames.get(idx)?.clone();
+            let seq = (elapsed.as_millis() / 20) as u64 + (idx as u64);
+            let delay = frame.delay;
+            let _ = res.touch_record(key);
+            return Some((seq, frame, delay));
+        }
+
+        if self.ephemeral_capture_scope {
+            // Isolated single-frame decode for offscreen screenshots: never mutates live caches.
+            let mut iter = self.owner.shared.open_gif_frames_iterator(key)?;
+            let first = iter.next()?.ok()?;
+            let decoded = decode_gif_frame(first);
+            let delay = decoded.delay;
+            return Some((1, decoded, delay));
+        }
+
+        let need_sync_prime = if !self.is_progressive_async() {
+            self.owner
+                .shared
+                .residency
+                .lock()
+                .ok()
+                .is_some_and(|res| {
+                    !res.gif_streams
+                        .get(key)
+                        .is_some_and(|st| st.epoch == epoch && st.current_frame.is_some())
+                })
+        } else {
+            false
+        };
+
+        let sync_primed = if need_sync_prime {
+            let mut iter = self.owner.shared.open_gif_frames_iterator(key)?;
+            let first_raw = iter.next()?.ok()?;
+            let first = decode_gif_frame(first_raw);
+            let mut ring = VecDeque::with_capacity(STREAMING_GIF_RING_FRAMES);
+            let mut single_frame = false;
+            match iter.next() {
+                Some(Ok(second_raw)) => {
+                    ring.push_back(decode_gif_frame(second_raw));
+                    while ring.len() < STREAMING_GIF_RING_FRAMES {
+                        if let Some(Ok(next_raw)) = iter.next() {
+                            ring.push_back(decode_gif_frame(next_raw));
+                        } else if let Some(mut wrapped) =
+                            self.owner.shared.open_gif_frames_iterator(key)
+                        {
+                            if let Some(Ok(next_raw)) = wrapped.next() {
+                                ring.push_back(decode_gif_frame(next_raw));
+                                iter = wrapped;
+                            } else {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    single_frame = true;
+                }
+            }
+            Some((first, ring, single_frame))
+        } else {
+            None
+        };
+
+        let mut enqueue_owner: Option<Option<usize>> = None;
+        let out = {
+            let Ok(mut res) = self.owner.shared.residency.lock() else {
+                return None;
+            };
+            if key.is_ephemeral()
+                && self
+                    .owner
+                    .shared
+                    .ephemeral_scopes
+                    .read()
+                    .ok()
+                    .is_none_or(|sc| {
+                        key.as_ephemeral_key()
+                            .and_then(|ek| sc.meta.get(ek))
+                            .is_none_or(|m| m.is_private)
+                    })
+            {
+                res.private_gif_keys.insert(key.clone());
+            }
+            let now = Instant::now();
+            let st = res
+                .gif_streams
+                .entry(key.clone())
+                .or_insert_with(|| StreamingGifState {
+                    epoch,
+                    current_seq: 0,
+                    current_frame: None,
+                    next_due: now,
+                    ring: VecDeque::with_capacity(STREAMING_GIF_RING_FRAMES),
+                    owner_worker: None,
+                    refill_queued: false,
+                    single_frame: false,
+                });
+            if st.epoch != epoch {
+                *st = StreamingGifState {
+                    epoch,
+                    current_seq: 0,
+                    current_frame: None,
+                    next_due: now,
+                    ring: VecDeque::with_capacity(STREAMING_GIF_RING_FRAMES),
+                    owner_worker: None,
+                    refill_queued: false,
+                    single_frame: false,
+                };
+            }
+            if st.current_frame.is_none()
+                && let Some((first, ring, single_frame)) = sync_primed
+            {
+                st.next_due = now + first.delay;
+                st.current_frame = Some(first);
+                st.current_seq = 1;
+                st.ring = ring;
+                st.single_frame = single_frame;
+            } else if st.current_frame.is_some()
+                && !st.single_frame
+                && now >= st.next_due
+                && let Some(next_f) = st.ring.pop_front()
+            {
+                st.next_due = now + next_f.delay;
+                st.current_frame = Some(next_f);
+                st.current_seq = st.current_seq.wrapping_add(1);
+            }
+            let want_refill = !st.single_frame
+                && (st.current_frame.is_none() || st.ring.len() < STREAMING_GIF_RING_FRAMES)
+                && !st.refill_queued;
+            if want_refill {
+                st.refill_queued = true;
+                enqueue_owner = Some(st.owner_worker);
+            }
+            let res_frame = st.current_frame.as_ref().map(|f| {
+                let rem = st.next_due.saturating_duration_since(now).max(Duration::from_millis(16));
+                (st.current_seq, f.clone(), rem)
+            });
+            let bytes = st.byte_len();
+            let rec = res.touch_record(key);
+            rec.gif_bytes = bytes;
+            res_frame
+        };
+
+        if let Some(owner_worker) = enqueue_owner {
+            self.owner.ensure_spawned();
+            if let Ok(mut q) = self.owner.shared.queue.lock()
+                && !q.shutdown
+            {
+                q.enqueue_gif_refill(key.clone(), epoch, owner_worker);
+                self.owner.shared.condvar.notify_all();
+            }
+        }
+        out
     }
 
     pub fn has_gifs(&self) -> bool {
         self.owner
             .shared
-            .gifs
-            .read()
+            .residency
+            .lock()
             .ok()
-            .is_some_and(|g| !g.is_empty())
+            .is_some_and(|r| !r.gifs.is_empty() || !r.gif_streams.is_empty())
     }
 
     pub fn gif_keys(&self) -> Vec<MediaKey> {
         self.owner
             .shared
-            .gifs
-            .read()
+            .residency
+            .lock()
             .ok()
-            .map(|g| g.keys().cloned().collect())
+            .map(|r| r.gifs.keys().cloned().collect())
             .unwrap_or_default()
     }
 
@@ -1452,10 +3068,10 @@ impl MediaStore {
         }
         self.owner
             .shared
-            .gifs
-            .read()
+            .residency
+            .lock()
             .ok()
-            .and_then(|g| g.get(&key).cloned())
+            .and_then(|r| r.gifs.get(&key).cloned())
     }
 
     pub fn insert_gif(
@@ -1466,28 +3082,26 @@ impl MediaStore {
     ) {
         let key = key.into();
         let s = &self.owner.shared;
-        if (is_private || key.is_ephemeral())
-            && let Ok(mut priv_guard) = s.private_gif_keys.write()
-        {
-            priv_guard.insert(key.clone());
-        }
-        if let Ok(mut gif_guard) = s.gifs.write() {
-            gif_guard.insert(key, animation);
-        }
+        let bytes = animation.byte_len();
+        let evicted_origs = if let Ok(mut res) = s.residency.lock() {
+            if is_private || key.is_ephemeral() {
+                res.private_gif_keys.insert(key.clone());
+            }
+            res.gifs.insert(key.clone(), animation);
+            let rec = res.touch_record(&key);
+            rec.gif_bytes = bytes;
+            res.enforce_budgets()
+        } else {
+            Vec::new()
+        };
+        s.apply_evicted_ephemeral_originals(evicted_origs);
     }
 
     pub fn ensure_gif(&self, key: impl Into<MediaKey>) -> Option<GifAnimation> {
         let key = key.into();
         let epoch = self.current_epoch_for(&key)?;
-        let existing = self
-            .owner
-            .shared
-            .gifs
-            .read()
-            .ok()
-            .and_then(|g| g.get(&key).cloned());
-        if let Some(anim) = existing {
-            return Some(anim);
+        if let Some(existing) = self.get_gif(&key) {
+            return Some(existing);
         }
 
         let loaded = match &key {
@@ -1508,44 +3122,61 @@ impl MediaStore {
         Some(anim)
     }
 
-    /// Purges all ephemeral private media bytes, their decoded RGBA buffers, dimensions,
-    /// full-resolution images, [`TiledRgbaImage`] tiles, and private GIF animations while
-    /// bumping the global [`MediaCacheEpoch`] so any in-flight worker job or downstream GPU
-    /// handle cache invalidates immediately.
+    /// Purges all ephemeral `PrivateTab` media bytes, decoded RGBA buffers, dimensions,
+    /// full-resolution tiles, and private GIF streams while preserving non-private public media.
     pub fn clear_private(&mut self) -> HashSet<MediaKey> {
         let s = &self.owner.shared;
-        let mut purged_keys: HashSet<MediaKey> = s
-            .private_gif_keys
+        let scoped_priv_keys = s
+            .ephemeral_scopes
             .write()
             .ok()
-            .map(|mut g| std::mem::take(&mut *g))
+            .map(|mut sc| sc.take_private_keys())
             .unwrap_or_default();
+        let mut purged_keys: HashSet<MediaKey> = scoped_priv_keys
+            .into_iter()
+            .map(MediaKey::Ephemeral)
+            .collect();
+
         if let Ok(mut ep) = s.epochs.write() {
             ep.bump_global();
             if let Ok(mut guard) = s.private_bytes.write() {
-                for (k, _) in guard.drain() {
+                // Remove all keys flagged private in `ephemeral_scopes`, plus any legacy unscoped entries.
+                let unflagged: Vec<String> = guard
+                    .keys()
+                    .filter(|k| {
+                        s.ephemeral_scopes
+                            .read()
+                            .ok()
+                            .is_none_or(|sc| !sc.meta.contains_key(*k))
+                    })
+                    .cloned()
+                    .collect();
+                for k in unflagged {
+                    guard.remove(&k);
                     purged_keys.insert(MediaKey::Ephemeral(k));
                 }
+                for mk in &purged_keys {
+                    if let Some(ek) = mk.as_ephemeral_key() {
+                        guard.remove(ek);
+                    }
+                }
             }
-            ep.key_epochs
-                .retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
-            if let Ok(mut p_guard) = s.preview_buffers.write() {
-                p_guard.retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
-            }
+            ep.key_epochs.retain(|key, _| !purged_keys.contains(key));
             if let Ok(mut dim_guard) = s.full_dimensions.write() {
-                dim_guard.retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
+                dim_guard.retain(|key, _| !purged_keys.contains(key));
             }
-            if let Ok(mut f_guard) = s.full_images.write() {
-                f_guard.retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
-            }
-            if let Ok(mut gif_guard) = s.gifs.write() {
-                gif_guard.retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
+            if let Ok(mut res) = s.residency.lock() {
+                let extra_priv = std::mem::take(&mut res.private_gif_keys);
+                purged_keys.extend(extra_priv);
+                res.preview_lru.retain_keys(|k| !purged_keys.contains(k));
+                let mut unused = Vec::new();
+                let to_evict: Vec<MediaKey> = purged_keys.iter().cloned().collect();
+                for k in to_evict {
+                    res.remove_full_res_key_internal(&k, &mut unused, true);
+                }
             }
             if let Ok(mut g_guard) = s.pending_gpu_decodes.lock() {
-                g_guard.retain(|(key, _, _)| !key.is_ephemeral() && !purged_keys.contains(key));
-            }
-            if let Ok(mut t_guard) = s.tiled_renders.write() {
-                t_guard.retain(|(key, _, _), _| !key.is_ephemeral() && !purged_keys.contains(key));
+                g_guard.retain(|(key, _, _)| !purged_keys.contains(key));
             }
             if let Ok(mut q) = s.queue.lock() {
                 q.purge_private(&purged_keys);
@@ -1567,26 +3198,28 @@ impl MediaStore {
             if let Ok(mut guard) = s.private_bytes.write() {
                 guard.clear();
             }
-            if let Ok(mut p_guard) = s.preview_buffers.write() {
-                p_guard.clear();
+            if let Ok(mut scopes) = s.ephemeral_scopes.write() {
+                scopes.clear_all();
             }
             if let Ok(mut dim_guard) = s.full_dimensions.write() {
                 dim_guard.clear();
             }
-            if let Ok(mut f_guard) = s.full_images.write() {
-                f_guard.clear();
-            }
-            if let Ok(mut gif_guard) = s.gifs.write() {
-                gif_guard.clear();
-            }
-            if let Ok(mut priv_gif_guard) = s.private_gif_keys.write() {
-                priv_gif_guard.clear();
+            if let Ok(mut res) = s.residency.lock() {
+                res.preview_lru.clear();
+                res.tiled_renders.clear();
+                res.transient_sources.clear();
+                res.gifs.clear();
+                res.private_gif_keys.clear();
+                res.gif_streams.clear();
+                res.records.clear();
+                res.order.clear();
+                res.pinned_keys.clear();
+                res.viewport_visible_this_frame.clear();
+                res.tab_expanded_keys.clear();
+                res.evicted_keys.clear();
             }
             if let Ok(mut g_guard) = s.pending_gpu_decodes.lock() {
                 g_guard.clear();
-            }
-            if let Ok(mut t_guard) = s.tiled_renders.write() {
-                t_guard.clear();
             }
             if let Ok(mut q) = s.queue.lock() {
                 q.clear_all();
@@ -1601,8 +3234,9 @@ impl MediaStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::codecs::gif::{GifEncoder, Repeat};
+    use image::{Delay, Frame, ImageFormat, Rgba, RgbaImage};
     use scry_core::TestSandbox;
-    use image::{ImageFormat, Rgba, RgbaImage};
 
     fn encode_solid_png(w: u32, h: u32, color: [u8; 4]) -> Vec<u8> {
         let img = RgbaImage::from_pixel(w, h, Rgba(color));
@@ -1611,6 +3245,25 @@ mod tests {
             .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
             .expect("encode test png");
         out
+    }
+
+    fn encode_multi_frame_gif(frame_count: usize, w: u32, h: u32) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut encoder = GifEncoder::new(&mut buf);
+            encoder.set_repeat(Repeat::Infinite).expect("set repeat");
+            for idx in 0..frame_count {
+                let c = ((idx * 37) % 255) as u8;
+                let frame = Frame::from_parts(
+                    RgbaImage::from_pixel(w, h, Rgba([c, 255u8.wrapping_sub(c), 90, 255])),
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(25, 1),
+                );
+                encoder.encode_frame(frame).expect("encode gif frame");
+            }
+        }
+        buf
     }
 
     fn encode_patterned_png(w: u32, h: u32, seed: u8) -> Vec<u8> {
@@ -1633,6 +3286,27 @@ mod tests {
         out
     }
 
+    fn encode_tinted_patterned_png(w: u32, h: u32, dom_rgb: [u8; 3], seed: u8) -> Vec<u8> {
+        let mut raw = vec![0u8; (w as usize) * (h as usize) * 4];
+        let mut state: u32 = u32::from(seed).wrapping_mul(0x85EB_CA6B).wrapping_add(1);
+        for px in raw.as_chunks_mut::<4>().0 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let jitter = (state & 0x0F) as u8;
+            px[0] = dom_rgb[0].saturating_add(jitter);
+            px[1] = dom_rgb[1].saturating_add(jitter);
+            px[2] = dom_rgb[2].saturating_add(jitter);
+            px[3] = 255;
+        }
+        let img = RgbaImage::from_raw(w, h, raw).expect("build tinted rgba");
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+            .expect("encode tinted png");
+        out
+    }
+
     #[tokio::test]
     async fn test_multi_worker_pool_parallel_execution_wait_until_idle_and_drop_join() {
         let sandbox = TestSandbox::new("media_store_multi_worker_pool");
@@ -1648,7 +3322,6 @@ mod tests {
         store.set_progressive_async(true);
         assert!(store.worker_thread_names().is_empty());
 
-        // Prepare one large ephemeral image and three disk images in TestSandbox.
         let blocked_ephem = MediaKey::ephemeral("blocked_worker_0.png");
         store.store_private_bytes(&blocked_ephem, encode_patterned_png(1024, 1024, 7));
 
@@ -1660,10 +3333,6 @@ mod tests {
             disk_keys.push(MediaKey::from(p.as_path()));
         }
 
-        // Enqueue `blocked_ephem` first (FIFO index 0), then hold a write guard on `shared_priv`
-        // on a dedicated OS thread so the worker that pops `blocked_ephem` blocks deterministically
-        // on `private_bytes.read()`. Sibling workers (`1..N`) must still decode all three `Disk`
-        // keys concurrently without stalling!
         store.enqueue_direct_gpu_decode(blocked_ephem.clone());
         let (locked_tx, locked_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -1700,15 +3369,12 @@ mod tests {
             let now = tokio::time::Instant::now();
             assert!(
                 now < deadline,
-                "Sibling media workers failed to complete disk decodes while worker 0 was blocked; completed {}/{}",
-                completed_disk.len(),
-                disk_keys.len()
+                "Sibling media workers failed to complete disk decodes while worker 0 was blocked"
             );
             let _ = tokio::time::timeout(deadline - now, notify.notified()).await;
         }
         assert_eq!(completed_disk.len(), disk_keys.len());
 
-        // Release `blocked_ephem` and verify `wait_until_idle` drains the blocked worker cleanly.
         let _ = release_tx.send(());
         holder_thread.join().expect("join write guard holder");
         assert!(store.wait_for_background_idle(Duration::from_secs(5)));
@@ -1717,9 +3383,6 @@ mod tests {
         assert_eq!(remaining[0].0, blocked_ephem);
         assert_eq!((remaining[0].2.width(), remaining[0].2.height()), (1024, 1024));
 
-        // Enqueue heavy multi-key work and drop `store` immediately without waiting:
-        // `Drop` must join every `scry-media-worker-0..N` thread before returning, dropping
-        // every worker's `Arc<MediaStoreShared>` so `shared_priv` strong_count is immediately 1.
         for idx in 0..4u8 {
             let p = sandbox.join(format!("drop_inflight_{idx}.png"));
             std::fs::write(&p, encode_patterned_png(900, 900, idx + 40)).expect("write drop png");
@@ -1742,8 +3405,6 @@ mod tests {
         let store = MediaStore::new();
         store.set_progressive_async(true);
 
-        // 1. Corrupt / invalid image early-return must release the RAII in-flight guard cleanly
-        // without stranding waiters or blocking `wait_until_idle`, and recover once valid bytes exist.
         let bad_path = sandbox.join("corrupt_then_valid.png");
         std::fs::write(&bad_path, b"not-a-valid-image-stream").expect("write corrupt file");
         let bad_key = MediaKey::from(bad_path.as_path());
@@ -1779,8 +3440,6 @@ mod tests {
         assert!(bad_r2.is_none());
         assert!(store.wait_for_background_idle(Duration::from_secs(5)));
 
-        // Replace corrupt file with valid PNG and evict key: decode must succeed immediately
-        // (proving `bad_key` was removed from `inflight_decodes` on early return).
         std::fs::write(&bad_path, encode_solid_png(320, 240, [30, 180, 90, 255]))
             .expect("overwrite valid png");
         store.invalidate_key(&bad_key);
@@ -1789,8 +3448,6 @@ mod tests {
             .expect("decode recovered png");
         assert_eq!((recovered.width(), recovered.height()), (320, 240));
 
-        // 2. Concurrent DirectGpu + Tiled worker jobs + barrier-synchronized callers on the same
-        // large patterned PNG must perform a single full-image decode and share the exact same Arc!
         let heavy_path = sandbox.join("coalesced_heavy.png");
         std::fs::write(&heavy_path, encode_patterned_png(1600, 1200, 99))
             .expect("write heavy patterned png");
@@ -1836,22 +3493,11 @@ mod tests {
             .resolve_full_image_with_epoch(&heavy_key)
             .expect("cached full image for heavy_key");
 
-        assert!(
-            Arc::ptr_eq(&arc_a, &arc_b),
-            "Concurrent callers on the same MediaKey must coalesce onto the exact same Arc<RgbaImage>"
-        );
-        assert!(
-            Arc::ptr_eq(&arc_a, arc_gpu),
-            "DirectGpu worker job must share the exact same coalesced Arc<RgbaImage>"
-        );
-        assert!(
-            Arc::ptr_eq(&arc_a, &arc_cached),
-            "Cached full_images entry must match the coalesced Arc<RgbaImage>"
-        );
+        assert!(Arc::ptr_eq(&arc_a, &arc_b));
+        assert!(Arc::ptr_eq(&arc_a, arc_gpu));
+        assert!(Arc::ptr_eq(&arc_a, &arc_cached));
         assert!(store.has_cached_tiled_render(&heavy_key, 1200, 900));
 
-        // 3. Pure worker-to-worker contention: simultaneous DirectGpu + Tiled jobs enqueued for
-        // the same uncached MediaKey across multiple keys must share the exact same Arc<RgbaImage>.
         let mut pair_keys = Vec::new();
         for idx in 0..4u8 {
             let p = sandbox.join(format!("worker_pair_{idx}.png"));
@@ -1873,33 +3519,9 @@ mod tests {
             let (_, cached_img) = store
                 .resolve_full_image_with_epoch(k)
                 .expect("pair cached full image");
-            assert!(
-                Arc::ptr_eq(gpu_img, &cached_img),
-                "Simultaneous Tiled + DirectGpu worker jobs for {k:?} must share a single decoded Arc<RgbaImage>"
-            );
+            assert!(Arc::ptr_eq(gpu_img, &cached_img));
             assert!(store.has_cached_tiled_render(k, 700, 525));
         }
-    }
-
-    fn encode_tinted_patterned_png(w: u32, h: u32, dom_rgb: [u8; 3], seed: u8) -> Vec<u8> {
-        let mut raw = vec![0u8; (w as usize) * (h as usize) * 4];
-        let mut state: u32 = u32::from(seed).wrapping_mul(0x85EB_CA6B).wrapping_add(1);
-        for px in raw.as_chunks_mut::<4>().0 {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            let jitter = (state & 0x0F) as u8;
-            px[0] = dom_rgb[0].saturating_add(jitter);
-            px[1] = dom_rgb[1].saturating_add(jitter);
-            px[2] = dom_rgb[2].saturating_add(jitter);
-            px[3] = 255;
-        }
-        let img = RgbaImage::from_raw(w, h, raw).expect("build tinted rgba");
-        let mut out = Vec::new();
-        image::DynamicImage::ImageRgba8(img)
-            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
-            .expect("encode tinted png");
-        out
     }
 
     #[test]
@@ -1910,9 +3532,6 @@ mod tests {
         let mut store = MediaStore::new();
         store.set_progressive_async(true);
 
-        // 1. Multi-worker `clear_private()` while 6 private keys (DirectGpu + Tiled + sync preview)
-        // are actively decoding across the worker pool: zero private pixels or metadata may survive
-        // in any cache or return after `clear_private()`.
         let mut priv_keys = Vec::new();
         for idx in 0..6u8 {
             let k = MediaKey::ephemeral(format!("secret_inflight_{idx}.png"));
@@ -1939,7 +3558,6 @@ mod tests {
                 let _ = store.peek_or_enqueue_tiled_rgba(k, 1000, 750);
             }
             start_barrier.wait();
-            // Let workers and `resolve_preview_buffer` enter active PNG decompression before purge
             std::thread::sleep(Duration::from_millis(3));
             let purged = store.clear_private();
             assert_eq!(purged.len(), priv_keys.len());
@@ -1947,15 +3565,9 @@ mod tests {
             reader_handle.join().expect("join preview reader")
         });
 
-        assert!(
-            in_flight_preview.is_none(),
-            "In-flight preview decode invalidated by clear_private() must return None rather than leaking purged private pixels"
-        );
+        assert!(in_flight_preview.is_none());
         assert!(store.wait_for_background_idle(Duration::from_secs(10)));
-        assert!(
-            store.drain_pending_gpu_decodes().is_empty(),
-            "Zero stale private DirectGpu decodes may enter pending_gpu_decodes after clear_private()"
-        );
+        assert!(store.drain_pending_gpu_decodes().is_empty());
         for k in &priv_keys {
             assert!(!store.has_private_bytes(k));
             assert!(!store.has_cached_full_media(k));
@@ -1964,9 +3576,6 @@ mod tests {
             assert_eq!(store.resolve_full_dimensions(k), None);
         }
 
-        // 2. Multi-worker `evict_key()` while stale RED DirectGpu + Tiled decodes are in flight,
-        // immediately followed by atomic replacement with GREEN and re-enqueue:
-        // stale RED decodes must be discarded and coalesced waiters/new jobs must resolve GREEN.
         let target_path = sandbox.join("mutable_media.png");
         let tmp_green_path = sandbox.join("mutable_media.green.tmp");
         std::fs::write(
@@ -1983,12 +3592,10 @@ mod tests {
         let disk_key = MediaKey::from(target_path.as_path());
         let stale_epoch = store.current_epoch_for(&disk_key).expect("initial disk epoch");
 
-        // Launch stale RED DirectGpu + Tiled jobs across workers
         store.enqueue_direct_gpu_decode(disk_key.clone());
         let _ = store.peek_or_enqueue_tiled_rgba(&disk_key, 800, 600);
         std::thread::sleep(Duration::from_millis(2));
 
-        // Atomically replace file on disk with GREEN, evict stale key epoch, and enqueue fresh jobs
         std::fs::rename(&tmp_green_path, &target_path).expect("atomic rename to green png");
         store.invalidate_key(&disk_key);
         assert!(!store.is_epoch_valid(&disk_key, stale_epoch));
@@ -2003,10 +3610,7 @@ mod tests {
         assert_eq!(got_key, &disk_key);
         assert!(store.is_epoch_valid(&disk_key, *got_ep));
         let px_gpu = got_gpu_img.get_pixel(0, 0).0;
-        assert!(
-            px_gpu[1] >= 220 && px_gpu[0] < 40,
-            "DirectGpu decode after evict_key() must contain fresh GREEN pixels, got {px_gpu:?}"
-        );
+        assert!(px_gpu[1] >= 220 && px_gpu[0] < 40);
 
         let (_, full_img) = store
             .resolve_full_image_with_epoch(&disk_key)
@@ -2017,9 +3621,273 @@ mod tests {
             .peek_or_enqueue_tiled_rgba(&disk_key, 800, 600)
             .expect("fresh cached 800x600 tiles");
         let tile0_px = &tiled.tiles[0].rgba[0..4];
-        assert!(
-            tile0_px[1] >= 200 && tile0_px[0] < 50,
-            "Tiled render after evict_key() must contain fresh GREEN pixels, got {tile0_px:?}"
+        assert!(tile0_px[1] >= 200 && tile0_px[0] < 50);
+    }
+
+    #[test]
+    fn test_byte_budgeted_residency_warm_lru_evict_on_collapse_pin_scopes_and_single_tile_size() {
+        let sandbox = TestSandbox::new("media_store_byte_residency");
+        let store = MediaStore::new();
+
+        let mut keys = Vec::new();
+        for idx in 0..4u8 {
+            let p = sandbox.join(format!("expand_{idx}.png"));
+            std::fs::write(&p, encode_patterned_png(1000, 1000, idx + 1)).expect("write png");
+            keys.push(MediaKey::from(p.as_path()));
+        }
+
+        // 1. Single-size tile invariant: resizing / zooming `keys[0]` across 3 dimensions keeps strictly 1 cached tile set!
+        let _ = store.resolve_tiled_rgba(&keys[0], 600, 600).expect("600x600");
+        let _ = store.resolve_tiled_rgba(&keys[0], 800, 800).expect("800x800");
+        let _ = store
+            .resolve_tiled_rgba(&keys[0], 1000, 1000)
+            .expect("1000x1000");
+        assert_eq!(
+            store.cached_tiled_render_count_for(&keys[0]),
+            1,
+            "Superseded (width, height) tile renders for the same MediaKey must be pruned immediately"
         );
+        assert!(!store.has_cached_tiled_render(&keys[0], 600, 600));
+        assert!(store.has_cached_tiled_render(&keys[0], 1000, 1000));
+
+        // 2. WarmLru byte budget (set to 9 MiB -> holds at most two 4 MiB 1000x1000 RGBA renders when unpinned):
+        store.set_residency_config(MediaResidencyConfig {
+            policy: MediaResidencyPolicy::WarmLru,
+            pin_scope: MediaPinScope::ViewportVisible,
+            warm_budget_bytes: 9 * 1024 * 1024,
+            thumbnail_budget_bytes: 8 * 1024 * 1024,
+        });
+        let _ = store.drain_evicted_keys();
+
+        for k in &keys[0..3] {
+            let _ = store.resolve_tiled_rgba(k, 1000, 1000).expect("tile render");
+        }
+        let stats = store.residency_stats();
+        assert!(
+            stats.warm_unpinned_bytes <= 9 * 1024 * 1024,
+            "Warm unpinned bytes ({}) must never exceed 9 MiB budget",
+            stats.warm_unpinned_bytes
+        );
+        assert!(!store.has_cached_tiled_render(&keys[0], 1000, 1000));
+        assert!(store.has_cached_tiled_render(&keys[1], 1000, 1000));
+        assert!(store.has_cached_tiled_render(&keys[2], 1000, 1000));
+        let evicted = store.drain_evicted_keys();
+        assert!(evicted.contains(&keys[0]));
+
+        // 3. EvictOnCollapse + ActiveTabExpanded vs ViewportVisible:
+        store.set_residency_config(MediaResidencyConfig {
+            policy: MediaResidencyPolicy::EvictOnCollapse,
+            pin_scope: MediaPinScope::ActiveTabExpanded,
+            warm_budget_bytes: 9 * 1024 * 1024,
+            thumbnail_budget_bytes: 8 * 1024 * 1024,
+        });
+        // Switching to EvictOnCollapse immediately drops unpinned warm entries!
+        assert_eq!(store.residency_stats().warm_unpinned_bytes, 0);
+        let _ = store.drain_evicted_keys();
+
+        // Pin `keys[3]` on active tab 42, resolve thumbnail + full tile, then scroll off-screen (`finish_residency_frame` with empty viewport):
+        store.set_active_tabs(HashSet::from([42]));
+        store.pin_tab_expanded(42, &keys[3]);
+        let _ = store.resolve_preview_buffer(&keys[3]).expect("thumb");
+        let _ = store
+            .resolve_tiled_rgba(&keys[3], 1000, 1000)
+            .expect("pinned tile");
+        store.finish_residency_frame();
+        assert!(
+            store.has_cached_tiled_render(&keys[3], 1000, 1000),
+            "ActiveTabExpanded must keep off-screen expanded media on active tab 42 pinned"
+        );
+
+        // Collapse `keys[3]`: full-res tiles evict immediately while thumbnail stays in isolated 8 MiB floor!
+        store.notify_media_collapsed(Some(42), &keys[3]);
+        assert!(!store.has_cached_tiled_render(&keys[3], 1000, 1000));
+        assert!(
+            store.peek_preview_buffer(&keys[3]).is_some(),
+            "Collapsing full-res media under EvictOnCollapse must preserve isolated thumbnail preview"
+        );
+        assert!(store.drain_evicted_keys().contains(&keys[3]));
+
+        // 4. Ephemeral screenshot scope (`without_progressive_async`) leaves 0 new full-res entries in live store:
+        let snap_store = store.without_progressive_async();
+        let shot_tiles = snap_store
+            .resolve_tiled_rgba(&keys[0], 900, 900)
+            .expect("screenshot sync tiles");
+        assert_eq!(shot_tiles.physical_width, 900);
+        assert!(
+            !store.has_cached_tiled_render(&keys[0], 900, 900),
+            "Ephemeral screenshot scope must not pollute live MediaStore full-res caches"
+        );
+    }
+
+    #[test]
+    fn test_scoped_ephemeral_unpinned_original_demotion_and_streaming_4_frame_gif_ring() {
+        let store = MediaStore::new();
+        store.set_progressive_async(true);
+        store.set_residency_config(MediaResidencyConfig {
+            policy: MediaResidencyPolicy::EvictOnCollapse,
+            pin_scope: MediaPinScope::ViewportVisible,
+            warm_budget_bytes: 32 * 1024 * 1024,
+            thumbnail_budget_bytes: 16 * 1024 * 1024,
+        });
+
+        // 1. Unpinned public XStream tab 7: Thumbnail stays resident while FullOriginal evicts on collapse!
+        let thumb_k = MediaKey::ephemeral("x_7_thumb_m1.png");
+        let orig_k = MediaKey::ephemeral("x_7_orig_m1.png");
+        let priv_k = MediaKey::ephemeral("priv_99_secret.png");
+        store.store_ephemeral_bytes(
+            7,
+            EphemeralMediaRole::Thumbnail,
+            false,
+            &thumb_k,
+            encode_solid_png(64, 64, [20, 90, 200, 255]),
+        );
+        store.store_ephemeral_bytes(
+            7,
+            EphemeralMediaRole::FullOriginal,
+            false,
+            &orig_k,
+            encode_patterned_png(800, 600, 12),
+        );
+        store.store_ephemeral_bytes(
+            99,
+            EphemeralMediaRole::FullOriginal,
+            true,
+            &priv_k,
+            encode_solid_png(128, 128, [220, 40, 90, 255]),
+        );
+        assert!(store.has_private_bytes(&thumb_k));
+        assert!(store.has_private_bytes(&orig_k));
+        assert!(store.has_private_bytes(&priv_k));
+
+        // Collapse `orig_k`: unpinned public FullOriginal bytes free immediately; thumbnail & PrivateTab secret survive!
+        store.notify_media_collapsed(Some(7), &orig_k);
+        assert!(
+            !store.has_private_bytes(&orig_k),
+            "Collapsed unpinned FullOriginal must be reclaimed under residency policy"
+        );
+        assert!(store.has_private_bytes(&thumb_k));
+        assert!(store.has_private_bytes(&priv_k));
+
+        // Closing tab 7 purges `thumb_k` in O(1) without touching PrivateTab 99:
+        let closed_7 = store.purge_tab_ephemeral(7);
+        assert!(closed_7.contains(&thumb_k));
+        assert!(!store.has_private_bytes(&thumb_k));
+        assert!(store.has_private_bytes(&priv_k));
+
+        // 2. 20-frame animated GIF streamed through 4-frame ring (`<= STREAMING_GIF_RING_FRAMES + 1` buffered frames):
+        let gif_k = MediaKey::ephemeral("priv_99_anim.gif");
+        store.store_ephemeral_bytes(
+            99,
+            EphemeralMediaRole::FullOriginal,
+            true,
+            &gif_k,
+            encode_multi_frame_gif(20, 64, 64),
+        );
+        let _ = store.poll_gif_stream_frame(Some(99), &gif_k);
+        assert!(store.wait_for_background_idle(Duration::from_secs(5)));
+        let (seq1, f1, _) = store
+            .poll_gif_stream_frame(Some(99), &gif_k)
+            .expect("streamed frame 1");
+        assert_eq!((f1.width, f1.height), (64, 64));
+        let stats = store.residency_stats();
+        assert_eq!(stats.streaming_gif_count, 1);
+        assert!(
+            stats.streaming_gif_frames_buffered <= STREAMING_GIF_RING_FRAMES + 1,
+            "20-frame GIF must buffer at most {} frames in ring, got {}",
+            STREAMING_GIF_RING_FRAMES + 1,
+            stats.streaming_gif_frames_buffered
+        );
+
+        std::thread::sleep(Duration::from_millis(35));
+        let (seq2, _, _) = store
+            .poll_gif_stream_frame(Some(99), &gif_k)
+            .expect("streamed frame 2");
+        assert!(seq2 > seq1, "Streaming GIF ring must advance frame sequence");
+
+        // Collapsing GIF drops streaming state to 0 buffered frames immediately!
+        store.notify_media_collapsed(Some(99), &gif_k);
+        let post_collapse = store.residency_stats();
+        assert_eq!(post_collapse.streaming_gif_count, 0);
+        assert_eq!(post_collapse.streaming_gif_frames_buffered, 0);
+    }
+
+    #[test]
+    fn test_sync_tab_expanded_keys_stash_thumbnails_history_prune_and_active_purge_preservation() {
+        let store = MediaStore::new();
+        store.set_residency_config(MediaResidencyConfig {
+            policy: MediaResidencyPolicy::EvictOnCollapse,
+            pin_scope: MediaPinScope::ActiveTabExpanded,
+            warm_budget_bytes: 16 * 1024 * 1024,
+            thumbnail_budget_bytes: 16 * 1024 * 1024,
+        });
+        store.set_active_tabs(HashSet::from([11]));
+
+        let thumb_k = MediaKey::ephemeral("x_11_thumb_a.png");
+        let orig_a = MediaKey::ephemeral("x_11_orig_a.png");
+        let orig_b = MediaKey::ephemeral("x_11_orig_b.png");
+        store.store_ephemeral_bytes(
+            11,
+            EphemeralMediaRole::Thumbnail,
+            false,
+            &thumb_k,
+            encode_solid_png(64, 64, [10, 80, 190, 255]),
+        );
+        store.store_ephemeral_bytes(
+            11,
+            EphemeralMediaRole::FullOriginal,
+            false,
+            &orig_a,
+            encode_patterned_png(512, 512, 31),
+        );
+        store.store_ephemeral_bytes(
+            11,
+            EphemeralMediaRole::FullOriginal,
+            false,
+            &orig_b,
+            encode_patterned_png(512, 512, 32),
+        );
+
+        // 1. Bulk sync (`sync_tab_expanded_keys`) pins `{orig_a, orig_b}` on active tab 11; shrinking to `{orig_a}` evicts `orig_b` immediately:
+        store.sync_tab_expanded_keys(11, HashSet::from([orig_a.clone(), orig_b.clone()]));
+        store.record_gpu_texture_bytes(&orig_a, 512, 512);
+        store.record_gpu_texture_bytes(&orig_b, 512, 512);
+        store.finish_residency_frame();
+        assert!(store.has_private_bytes(&orig_a));
+        assert!(store.has_private_bytes(&orig_b));
+
+        store.sync_tab_expanded_keys(11, HashSet::from([orig_a.clone()]));
+        assert!(store.has_private_bytes(&orig_a));
+        assert!(
+            !store.has_private_bytes(&orig_b),
+            "Bulk collapse via sync_tab_expanded_keys must demote and evict unselected FullOriginals"
+        );
+
+        // 2. Manual `purge_cached_media` drops decoded pixels & previews while preserving active-tab expanded `orig_a` source bytes:
+        let _ = store.resolve_preview_buffer(&thumb_k).expect("thumb preview");
+        let purged_set = store.purge_cached_media();
+        assert!(purged_set.contains(&thumb_k));
+        assert!(store.peek_preview_buffer(&thumb_k).is_none());
+        assert!(
+            store.has_private_bytes(&orig_a),
+            "Active-tab expanded FullOriginal source bytes must survive manual cache purge so open expanded cards do not stall"
+        );
+        assert!(store.has_private_bytes(&thumb_k));
+
+        // 3. Stashing tab 11 (`purge_tab_ephemeral_originals`) frees `orig_a` while keeping `thumb_k` for Undo Close Tab,
+        //    and `prune_closed_ephemeral_tabs` reclaims `thumb_k` once tab 11 ages out of undo history:
+        let stash_evicted = store.purge_tab_ephemeral_originals(11);
+        assert!(stash_evicted.contains(&orig_a));
+        assert!(!store.has_private_bytes(&orig_a));
+        assert!(
+            store.has_private_bytes(&thumb_k),
+            "Stashing a non-private tab must keep compact thumbnails intact for Undo Close Tab"
+        );
+
+        assert!(store.prune_closed_ephemeral_tabs(&HashSet::from([11])).is_empty());
+        assert!(store.has_private_bytes(&thumb_k));
+
+        let pruned_history = store.prune_closed_ephemeral_tabs(&HashSet::new());
+        assert!(pruned_history.contains(&thumb_k));
+        assert!(!store.has_private_bytes(&thumb_k));
     }
 }

@@ -119,8 +119,20 @@ A shared two-lane (`Interactive` ahead of `Background`) request scheduler in the
 _Avoid_: ThrottleLoop, SleepTimer
 
 **MediaStore**:
-The shared media authority supplying plugins and views with decoded images, resampled previews, animated frames, and isolated ephemeral `PrivateTab` media buffers that are wiped immediately when private browsing closes.
+The shared media authority supplying plugins and views with decoded images, resampled previews, streamed animated frames, tab-scoped ephemeral downloads, and isolated `PrivateTab` media buffers wiped when private browsing closes, enforcing `MediaResidencyPolicy` across active and collapsed media.
 _Avoid_: ImageCache, TexturePool, MediaLoader
+
+**MediaResidencyPolicy**:
+The user-configurable shell rule governing whether collapsed or demoted full-resolution media stays warm within a bounded memory budget (`WarmLru`) or is evicted immediately (`EvictOnCollapse`).
+_Avoid_: CacheEvictionMode, TextureRetentionFlag
+
+**MediaPinScope**:
+The user-configurable shell rule defining which expanded media items count as actively pinned against eviction: only those mounted in an open window's visible viewport pass (`ViewportVisible`) or all expanded media across active tabs (`ActiveTabExpanded`).
+_Avoid_: ViewportPinMode, OffscreenRetentionFlag
+
+**EphemeralMediaRole**:
+The lifecycle classification (`Thumbnail` versus `FullOriginal`) attached to tab-scoped in-memory media payloads inside `MediaStore`, allowing compact stream thumbnails to remain resident for open and stashed tabs while multi-megabyte unpinned originals demote under `MediaResidencyPolicy`.
+_Avoid_: EphemeralKind, TempMediaType
 
 **DockablePanel**:
 A floating, draggable, resizable secondary panel hosted by `BrowserShell` on behalf of a `ViewPlugin` — either workspace-scoped (a single panel across tabs, optionally pinned to one tab) or tab-scoped (at most one panel per tab, visible inline only on its owning tab when docked and remaining bound to its owning tab when detached) — that switches seamlessly between an in-window viewport-clamped overlay and a detached operating-system `AuxiliaryWindow`.

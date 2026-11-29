@@ -543,6 +543,7 @@ impl ChanCore {
                     let to_download = tabs
                         .entry_or_default(id, is_priv)
                         .toggle_focused_post_all_attachments(&tab_kind, &self.compiled_filters);
+                    self.sync_tab_expanded_media_residency(tabs, topo, id, &tab_kind);
                     if !to_download.is_empty() {
                         let tasks: Vec<_> = to_download
                             .into_iter()
@@ -593,6 +594,7 @@ impl ChanCore {
                     let to_download = tabs
                         .entry_or_default(id, is_priv)
                         .toggle_all_inline_media(&tab_kind);
+                    self.sync_tab_expanded_media_residency(tabs, topo, id, &tab_kind);
                     if !to_download.is_empty() {
                         let tasks: Vec<_> = to_download
                             .into_iter()
