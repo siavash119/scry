@@ -76,9 +76,16 @@ pub fn execute_cli_with_context(
         };
         settings.bind_default_dirs(
             ctx.default_data_subdir("storage"),
-            ctx.default_data_subdir("screenshots"),
+            ctx.screenshots_directory.clone(),
         );
+        core::ChanCore::apply_context_screenshot_prefs(&mut settings, ctx);
         fallback_settings = Some(settings);
+    }
+    if !args.iter().any(|a| a == "--width" || a.starts_with("--width="))
+        && let Some(custom_w) = ctx.screenshot_render_width
+        && let Some(cli::CliCommand::Screenshot { ref mut width, .. }) = cli_args.command
+    {
+        *width = custom_w;
     }
 
     let cli_opts = cli::CliExecutionOptions {

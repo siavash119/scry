@@ -858,6 +858,16 @@ impl CliDispatchHost for ViewRouter {
         self.runtime.cli_subcommand_specs()
     }
 
+    fn claim_plugin_for_cli_url(
+        &self,
+        url: &str,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Option<&'static str> {
+        self.runtime
+            .claim_plugin_for_cli_url(url, shell_settings, is_standalone)
+    }
+
     fn execute_plugin_cli(
         &self,
         profile: &ShellProfile,

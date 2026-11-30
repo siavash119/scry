@@ -78,6 +78,7 @@ pub use router::{
 pub use screenshot::{
     NO_WGPU_SCREENSHOT_ERROR, OffscreenRenderOptions, is_offscreen_wgpu_available,
     render_egui_offscreen_to_png, render_egui_offscreen_with_options,
+    render_unified_feed_screenshot,
 };
 pub use scroll_ops::{
     DEFAULT_SCROLL_INSET, ExpandedMediaPlacement, NonVirtualScrollPlan, ScrollAlignmentMode,
@@ -118,8 +119,8 @@ pub use universal_card::{
     note_inner_response_consumption, reset_card_interaction_flags, resolve_card_outer_width,
     show_collapsible_body,
     universal_card_action_button, universal_card_clickable_pill, universal_card_colored_pill,
-    universal_card_pill, was_card_pointer_consumed, was_middle_press_consumed,
-    was_middle_reserved_for_autoscroll,
+    universal_card_pill, universal_card_select_checkbox_toggled, was_card_pointer_consumed,
+    was_middle_press_consumed, was_middle_reserved_for_autoscroll,
 };
 pub use virtual_stream::{
     CardSlotRects, EguiVirtualStreamState, MiddleClickAutoScroll, compute_egui_stream_geometry_key,

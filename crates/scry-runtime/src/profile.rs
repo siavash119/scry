@@ -239,12 +239,26 @@ impl ShellProfile {
             .unwrap_or_else(|| self.default_session_file_path())
     }
 
+    pub fn default_screenshots_dir(&self) -> PathBuf {
+        self.data_dir.join("screenshots")
+    }
+
+    pub fn effective_screenshots_dir(&self, settings: &ShellSettings) -> PathBuf {
+        settings
+            .screenshots_directory_override
+            .clone()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| self.default_screenshots_dir())
+    }
+
     pub fn plugin_context(&self, plugin_id: &str) -> PluginContext {
+        let default_settings = ShellSettings::default();
         self.build_plugin_context(
             plugin_id,
             ThemePreset::Dark.colors(),
             scry_core::DEFAULT_SHELL_USER_AGENT.to_string(),
             false,
+            &default_settings,
         )
     }
 
@@ -258,6 +272,7 @@ impl ShellProfile {
             shell_settings.resolve_plugin_theme(plugin_id),
             shell_settings.default_user_agent.clone(),
             shell_settings.use_account_cookies_in_private_tabs,
+            shell_settings,
         )
     }
 
@@ -274,6 +289,7 @@ impl ShellProfile {
         effective_theme: scry_core::CustomColors,
         default_user_agent: String,
         use_account_cookies_in_private_tabs: bool,
+        shell_settings: &ShellSettings,
     ) -> PluginContext {
         PluginContext {
             plugin_id: plugin_id.to_string(),
@@ -291,6 +307,12 @@ impl ShellProfile {
             effective_theme,
             default_user_agent,
             use_account_cookies_in_private_tabs,
+            screenshots_directory: self.effective_screenshots_dir(shell_settings),
+            screenshot_storage_mode: shell_settings.screenshot_storage_mode,
+            screenshot_render_width: shell_settings.screenshot_render_width,
+            screenshot_filename_config: shell_settings.screenshot_filename_config.clone(),
+            screenshot_save_to_disk: shell_settings.screenshot_save_to_disk,
+            screenshot_copy_to_clipboard: shell_settings.screenshot_copy_to_clipboard,
         }
     }
 }
@@ -310,6 +332,12 @@ pub struct PluginContext {
     pub effective_theme: scry_core::CustomColors,
     pub default_user_agent: String,
     pub use_account_cookies_in_private_tabs: bool,
+    pub screenshots_directory: PathBuf,
+    pub screenshot_storage_mode: scry_core::ScreenshotStorageMode,
+    pub screenshot_render_width: Option<u32>,
+    pub screenshot_filename_config: scry_core::ScreenshotFilenameConfig,
+    pub screenshot_save_to_disk: bool,
+    pub screenshot_copy_to_clipboard: bool,
 }
 
 impl PluginContext {
@@ -482,4 +510,91 @@ pub fn open_local_folder(path: &Path) -> bool {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     cmd.spawn().is_ok()
+}
+
+/// Atomically writes `bytes` to `dest` via a sibling temporary file (`0600` permissions on Unix).
+pub fn write_atomic_bytes(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+    }
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let base_name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("output.png");
+    let tmp_path = dest.with_file_name(format!(".{base_name}.tmp.{pid}.{seq}"));
+
+    #[cfg(unix)]
+    let write_res = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp_path)
+            .and_then(|mut f| {
+                f.write_all(bytes)?;
+                f.flush()
+            })
+    };
+    #[cfg(not(unix))]
+    let write_res = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&tmp_path)
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            f.flush()
+        });
+
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed to write {}: {err}", dest.display()));
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, dest) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed to finalize {}: {err}", dest.display()));
+    }
+    Ok(())
+}
+
+/// Copies encoded PNG bytes to the host OS clipboard from headless CLI (`wl-copy` on Wayland,
+/// `xclip` on X11).
+pub fn copy_png_to_system_clipboard(png_bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let candidates: &[(&str, &[&str])] = &[
+        ("wl-copy", &["--type", "image/png"]),
+        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-i"]),
+    ];
+
+    for (bin, args) in candidates {
+        if let Ok(mut child) = Command::new(bin)
+            .args(*args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(png_bytes);
+            }
+            if let Ok(status) = child.wait()
+                && status.success()
+            {
+                return Ok(());
+            }
+        }
+    }
+    Err("No compatible clipboard utility (wl-copy or xclip) succeeded".to_string())
 }

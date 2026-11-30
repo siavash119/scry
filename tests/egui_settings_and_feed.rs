@@ -66,11 +66,11 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
     shell.open_settings_tab(Some("chan:general"));
 
     for section_id in [
+        "screenshots",
         "chan:general",
         "chan:auth",
         "chan:storage",
         "chan:external_archives",
-        "chan:screenshots",
         "chan:filters",
         "notes:general",
     ] {
@@ -145,7 +145,7 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
         scry_plugin_chan::Message::Settings(scry_plugin_chan::model::settings::SettingsMessage::SavePostFilters),
     );
 
-    for section_id in ["appearance", "chan:general", "chan:screenshots", "chan:filters"] {
+    for section_id in ["appearance", "screenshots", "chan:general", "chan:filters"] {
         shell.apply_settings_event(SettingsEvent::ui(
             ShellSettingsMessage::SelectSection(section_id.to_string()),
             false,

@@ -382,8 +382,9 @@ impl PluginCore for ChanCore {
         self.plugin_ctx = Some(ctx.clone());
         settings.bind_default_dirs(
             ctx.default_data_subdir("storage"),
-            ctx.default_data_subdir("screenshots"),
+            ctx.screenshots_directory.clone(),
         );
+        Self::apply_context_screenshot_prefs(&mut settings, ctx);
 
         if self.cookie_store.cookie_path().is_none() && self.cookie_store.is_empty() {
             let cookie_path = ctx.plugin_data_dir.join("cookies.json");
@@ -415,7 +416,7 @@ impl PluginCore for ChanCore {
         if let Some(ctx) = &self.plugin_ctx {
             self.settings.to_portable_export(
                 &ctx.default_data_subdir("storage"),
-                &ctx.default_data_subdir("screenshots"),
+                &ctx.screenshots_directory,
             )
         } else {
             self.settings.clone()
@@ -431,7 +432,7 @@ impl PluginCore for ChanCore {
         if let Some(ctx) = &self.plugin_ctx {
             settings.bind_default_dirs(
                 ctx.default_data_subdir("storage"),
-                ctx.default_data_subdir("screenshots"),
+                ctx.screenshots_directory.clone(),
             );
         }
         self.settings = settings;
@@ -838,6 +839,50 @@ impl PluginCore for ChanCore {
                 scry_core::STREAM_ACTION_DELETE_POST,
                 scry_core::STREAM_ACTION_DELETE_POST,
             ),
+            (
+                "toggle_post_selection",
+                scry_core::STREAM_ACTION_TOGGLE_SELECTION,
+            ),
+            (
+                scry_core::STREAM_ACTION_TOGGLE_SELECTION,
+                scry_core::STREAM_ACTION_TOGGLE_SELECTION,
+            ),
+            (
+                "clear_post_selection",
+                scry_core::STREAM_ACTION_CLEAR_SELECTION,
+            ),
+            (
+                scry_core::STREAM_ACTION_CLEAR_SELECTION,
+                scry_core::STREAM_ACTION_CLEAR_SELECTION,
+            ),
+            (
+                scry_core::STREAM_ACTION_TOGGLE_SELECTED_ONLY,
+                scry_core::STREAM_ACTION_TOGGLE_SELECTED_ONLY,
+            ),
+            (
+                "screenshot_selected_posts",
+                scry_core::STREAM_ACTION_SCREENSHOT_SELECTED,
+            ),
+            (
+                scry_core::STREAM_ACTION_SCREENSHOT_SELECTED,
+                scry_core::STREAM_ACTION_SCREENSHOT_SELECTED,
+            ),
+            (
+                "screenshot_thread",
+                scry_core::STREAM_ACTION_SCREENSHOT_STREAM,
+            ),
+            (
+                scry_core::STREAM_ACTION_SCREENSHOT_STREAM,
+                scry_core::STREAM_ACTION_SCREENSHOT_STREAM,
+            ),
+            (
+                "save_screenshot_as",
+                scry_core::STREAM_ACTION_SCREENSHOT_SAVE_AS,
+            ),
+            (
+                scry_core::STREAM_ACTION_SCREENSHOT_SAVE_AS,
+                scry_core::STREAM_ACTION_SCREENSHOT_SAVE_AS,
+            ),
             ("open_quick_reply", scry_core::STREAM_ACTION_OPEN_COMPOSER),
             (
                 scry_core::STREAM_ACTION_OPEN_COMPOSER,
@@ -1236,6 +1281,7 @@ impl PluginCore for ChanCore {
             .shared()
             .sync_shell_privacy_policy(settings);
         self.sync_cookie_and_privacy_to_repo();
+        self.sync_screenshot_prefs_from_shell(settings);
     }
 
     fn supports_custom_container(&self) -> bool {
@@ -1563,10 +1609,6 @@ impl PluginCore for ChanCore {
                 label: "External Archives & Network".to_string(),
             },
             PluginSettingsSection {
-                id: "screenshots".to_string(),
-                label: "Screenshots".to_string(),
-            },
-            PluginSettingsSection {
                 id: "filters".to_string(),
                 label: "4chan X Filters".to_string(),
             },
@@ -1622,6 +1664,83 @@ impl PluginCore for ChanCore {
         }
 
         subs
+    }
+
+    fn archive_screenshot_dir(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Option<std::path::PathBuf> {
+        if snap.is_tab_private(tab_id) {
+            return None;
+        }
+        if let ChanRoute::Thread {
+            board_code,
+            thread_no,
+            ..
+        } = route
+        {
+            let site_id = self.route_site_id(route);
+            let store = crate::model::archive_store::ArchiveStore::with_site(
+                &self.settings.storage_directory,
+                site_id,
+            );
+            return store
+                .find_thread_dir(board_code, *thread_no)
+                .map(|t_dir| t_dir.join("screenshots"));
+        }
+        None
+    }
+
+    fn prepare_screenshot(
+        &mut self,
+        ctx: PluginUpdateContext,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        tab_id: TabId,
+        scope: scry_core::ScreenshotCaptureScope,
+        render_width_override: Option<u32>,
+        effective_theme: scry_core::CustomColors,
+    ) -> Result<scry_runtime::PreparedStreamScreenshot, String> {
+        self.sync_update_ctx(ctx, state.media);
+        crate::core::screenshot::ChanScreenshotJob::prepare_for_shell(
+            self,
+            state.tabs,
+            state.topology,
+            tab_id,
+            scope,
+            render_width_override,
+            effective_theme,
+        )
+    }
+
+    fn on_screenshot_status_changed(
+        &mut self,
+        tabs: &mut PluginTabStore<Self::TabState>,
+        tab_id: TabId,
+        status: Option<&str>,
+        in_progress: bool,
+    ) {
+        if let Some(st) = tabs.get_mut(tab_id) {
+            if in_progress {
+                if let Some(msg) = status {
+                    st.set_screenshot_in_progress_status(msg.to_string());
+                }
+            } else {
+                st.set_screenshot_status(status.map(str::to_string));
+            }
+        }
+    }
+
+    fn on_screenshot_clipboard_written(&mut self, payload: &scry_runtime::ClipboardPayload) {
+        self.last_clipboard_payload = Some(payload.clone());
+    }
+
+    fn claims_cli_url(&self, url: &str) -> bool {
+        self.settings
+            .site_registry
+            .parse_target_url_with_post(url, &self.settings.external_archives)
+            .is_some()
     }
 
     fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {

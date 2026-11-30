@@ -80,6 +80,10 @@ enum AsyncShellEvent {
     Plugin(RouterMessage),
     Settings(SettingsEvent),
     ExternalOpen(ExternalOpenRequest),
+    SaveScreenshotAsPicked {
+        tab_id: TabId,
+        path: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1250,6 +1254,19 @@ impl BrowserShell {
             self.pending_purged_private_keys.extend(all_evicted);
         }
 
+        if fx.clear_private_clipboard {
+            if let Ok(guard) = self.repaint_ctx.lock()
+                && let Some(ref ctx) = guard.ctx
+            {
+                ctx.copy_text(String::new());
+            }
+            if !self.core.settings().profile().is_sandboxed
+                && let Ok(mut cb) = arboard::Clipboard::new()
+            {
+                let _ = cb.set_text(String::new());
+            }
+        }
+
         for payload in fx.clipboard_writes {
             self.write_clipboard(payload);
         }
@@ -1321,27 +1338,50 @@ impl BrowserShell {
             }
         }
 
+        let mut immediate_save_screenshot_followups: Vec<(TabId, Option<PathBuf>)> = Vec::new();
         for picker in fx.settings_pickers {
             if is_sandboxed {
-                let sev = match picker {
-                    SettingsPickerKind::BackupFile { .. } => SettingsEvent::backup_file_picked(None),
-                    SettingsPickerKind::ExportFile { .. } => SettingsEvent::export_file_picked(None),
-                    SettingsPickerKind::ImportFile { .. } => SettingsEvent::import_file_picked(None),
+                match picker {
+                    SettingsPickerKind::BackupFile { .. } => {
+                        immediate_settings_followups.push(SettingsEvent::backup_file_picked(None));
+                    }
+                    SettingsPickerKind::ExportFile { .. } => {
+                        immediate_settings_followups.push(SettingsEvent::export_file_picked(None));
+                    }
+                    SettingsPickerKind::ImportFile { .. } => {
+                        immediate_settings_followups.push(SettingsEvent::import_file_picked(None));
+                    }
                     SettingsPickerKind::CookieImportFile { .. } => {
-                        SettingsEvent::cookie_import_file_picked(None)
+                        immediate_settings_followups
+                            .push(SettingsEvent::cookie_import_file_picked(None));
                     }
                     SettingsPickerKind::ProfilePath { kind, .. } => {
-                        SettingsEvent::profile_path_picked(kind, None)
+                        immediate_settings_followups
+                            .push(SettingsEvent::profile_path_picked(kind, None));
                     }
-                };
-                immediate_settings_followups.push(sev);
+                    SettingsPickerKind::ScreenshotsDirectory { .. } => {
+                        immediate_settings_followups
+                            .push(SettingsEvent::screenshots_dir_picked(None));
+                    }
+                    SettingsPickerKind::SaveScreenshotAs { tab_id, .. } => {
+                        immediate_save_screenshot_followups.push((tab_id, None));
+                    }
+                }
             } else {
                 self.spawn_settings_picker_dialog(picker);
             }
         }
 
         for (pid, shot_req) in fx.screenshot_requests {
-            match self.views.plugin_screenshot_renderer(&pid) {
+            let renderer_res: Result<Option<crate::plugin::OffscreenScreenshotRenderer>, String> =
+                if pid == scry_runtime::UNIFIED_FEED_SCREENSHOT_PLUGIN_ID {
+                    Ok(Some(Arc::new(
+                        crate::screenshot::render_unified_feed_screenshot,
+                    )))
+                } else {
+                    self.views.plugin_screenshot_renderer(&pid)
+                };
+            match renderer_res {
                 Ok(Some(renderer)) => {
                     let private_snapshot = scry_runtime::snapshot_shared_private_bytes(
                         self.core.media_store().private_bytes(),
@@ -1398,6 +1438,12 @@ impl BrowserShell {
             }
         }
 
+        for (tab_id, path) in immediate_save_screenshot_followups {
+            let next_fx = self
+                .core
+                .dispatch(ShellAction::SaveScreenshotAsPicked { tab_id, path });
+            self.apply_host_effects(next_fx);
+        }
         for sev in immediate_settings_followups {
             let next_fx = self.core.dispatch(ShellAction::Settings(sev));
             self.apply_host_effects(next_fx);
@@ -1451,12 +1497,22 @@ impl BrowserShell {
                 AsyncShellEvent::ExternalOpen(req) => {
                     let _ = self.dispatch_shell(ShellAction::ExternalOpen(req));
                 }
+                AsyncShellEvent::SaveScreenshotAsPicked { tab_id, path } => {
+                    let _ = self.dispatch_shell(ShellAction::SaveScreenshotAsPicked {
+                        tab_id,
+                        path,
+                    });
+                }
             }
         }
     }
 
     pub fn pending_screenshot_count(&self) -> usize {
         self.core.screenshot_pool().pending_count()
+    }
+
+    pub fn stage_next_save_screenshot_path(&mut self, path: Option<std::path::PathBuf>) {
+        self.core.stage_next_save_screenshot_path(path);
     }
 
     pub fn wait_for_pending_screenshots(&mut self, timeout: Duration) -> bool {
@@ -1784,6 +1840,26 @@ impl BrowserShell {
                 };
                 self.spawn_os_file_dialog(spec, move |p| {
                     AsyncShellEvent::Settings(SettingsEvent::profile_path_picked(kind, p))
+                });
+            }
+            SettingsPickerKind::ScreenshotsDirectory { start } => {
+                let spec = FileDialogSpec::directory("Select Screenshots Directory", Some(start));
+                self.spawn_os_file_dialog(spec, |p| {
+                    AsyncShellEvent::Settings(SettingsEvent::screenshots_dir_picked(p))
+                });
+            }
+            SettingsPickerKind::SaveScreenshotAs {
+                tab_id,
+                default_path,
+            } => {
+                let spec = FileDialogSpec::save_file(
+                    "Save Screenshot As",
+                    Some(default_path),
+                    "PNG Images",
+                    ["png"],
+                );
+                self.spawn_os_file_dialog(spec, move |path| {
+                    AsyncShellEvent::SaveScreenshotAsPicked { tab_id, path }
                 });
             }
         }
@@ -2625,6 +2701,53 @@ impl BrowserShell {
                     bar_ui.set_style(search_style);
                     crate::search_bar::ui_search_bar_for_window(self, bar_ui, wid, &content_p);
                 });
+        }
+
+        if let Some(active_id) = self
+            .core
+            .workspace()
+            .window(wid)
+            .and_then(|w| w.active_tab_id())
+            && let Some(shot_msg) = self
+                .core
+                .tab_screenshot_status(active_id)
+                .map(str::to_string)
+        {
+            let is_err = shot_msg.starts_with("Screenshot failed")
+                || shot_msg.starts_with("Screenshot error")
+                || shot_msg.contains("failed");
+            let dot = if is_err { "⚠" } else { "✓" };
+            let fg = if is_err {
+                content_p.danger
+            } else {
+                content_p.accent_green
+            };
+            let toast_frame = Frame::NONE
+                .fill(content_p.bg_surface)
+                .stroke(Stroke::new(1.0, content_p.border_subtle))
+                .inner_margin(Margin::symmetric(12, 6));
+            let mut dismiss_toast = false;
+            egui::Panel::bottom(egui::Id::unique(("scry_screenshot_toast", wid)))
+                .frame(toast_frame)
+                .show(ui, |toast_ui| {
+                    toast_ui.horizontal(|row_ui| {
+                        row_ui.label(
+                            egui::RichText::new(format!("{dot} {shot_msg}"))
+                                .size(12.0)
+                                .color(fg),
+                        );
+                        row_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r_ui| {
+                            if r_ui.small_button("✕").clicked() {
+                                dismiss_toast = true;
+                            }
+                        });
+                    });
+                });
+            if dismiss_toast {
+                let _ = self.dispatch_shell(ShellAction::DismissTabScreenshotStatus(active_id));
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
         }
 
         let mut content_style = (*ctx.global_style()).clone();

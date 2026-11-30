@@ -445,6 +445,28 @@ pub struct ShellSettings {
     /// Whether `UnifiedFeed` filters to media-bearing items only (`i` / `🖼 Media Only` toggle).
     #[serde(default)]
     pub unified_feed_media_only: bool,
+    /// Whether offscreen screenshots save PNG files to disk (automatically suppressed on `PrivateTab`s).
+    #[serde(default = "default_true", alias = "screenshot_save_to_archive")]
+    pub screenshot_save_to_disk: bool,
+    /// Whether offscreen screenshots copy RGBA pixels to the clipboard.
+    #[serde(default = "default_true")]
+    pub screenshot_copy_to_clipboard: bool,
+    /// Custom global directory override for `HardPath` screenshot storage (and fallback for unarchived streams).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "screenshots_directory"
+    )]
+    pub screenshots_directory_override: Option<PathBuf>,
+    /// Destination directory rule (`HardPath` vs. `RelativeToArchive`).
+    #[serde(default)]
+    pub screenshot_storage_mode: crate::screenshot::ScreenshotStorageMode,
+    /// Optional explicit render width override in logical pixels (`240..=4096`) for offscreen captures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot_render_width: Option<u32>,
+    /// Token-expanded filename templates for single-card, `StreamSelection`, and full-stream captures.
+    #[serde(default)]
+    pub screenshot_filename_config: crate::screenshot::ScreenshotFilenameConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_config_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -488,6 +510,12 @@ impl Default for ShellSettings {
             unified_feed_card_width_mode: None,
             unified_feed_max_card_width: default_unified_feed_max_card_width(),
             unified_feed_media_only: false,
+            screenshot_save_to_disk: true,
+            screenshot_copy_to_clipboard: true,
+            screenshots_directory_override: None,
+            screenshot_storage_mode: crate::screenshot::ScreenshotStorageMode::default(),
+            screenshot_render_width: None,
+            screenshot_filename_config: crate::screenshot::ScreenshotFilenameConfig::default(),
             custom_config_dir: None,
             custom_data_dir: None,
             custom_session_file: None,
@@ -511,6 +539,13 @@ impl ShellSettings {
         } else {
             self.unified_feed_max_card_width.clamp(320, 2400)
         };
+        self.screenshots_directory_override = self
+            .screenshots_directory_override
+            .take()
+            .filter(|p| !p.as_os_str().is_empty());
+        self.screenshot_render_width =
+            crate::screenshot::normalize_screenshot_render_width(self.screenshot_render_width);
+        self.screenshot_filename_config.normalize();
         let sanitized_ua: String = self
             .default_user_agent
             .chars()
@@ -527,6 +562,76 @@ impl ShellSettings {
         }
         self.migrate_legacy_keybinds();
         self
+    }
+
+    /// Returns `true` when a serialized `ShellSettings` JSON object already contains explicit
+    /// global screenshot fields (preventing repeated legacy `chan.json` migration).
+    pub fn json_has_explicit_screenshot_settings(shell_obj: &serde_json::Value) -> bool {
+        let Some(map) = shell_obj.as_object() else {
+            return false;
+        };
+        [
+            "screenshot_save_to_disk",
+            "screenshot_save_to_archive",
+            "screenshot_copy_to_clipboard",
+            "screenshots_directory_override",
+            "screenshots_directory",
+            "screenshot_storage_mode",
+            "screenshot_render_width",
+            "screenshot_filename_config",
+        ]
+        .iter()
+        .any(|k| map.contains_key(*k))
+    }
+
+    /// Migrates legacy screenshot fields from a serialized `ChanPlugin` JSON value (`chan.json`
+    /// or `SettingsBundle::plugins["chan"]`) into `self`, returning `true` if any field migrated.
+    pub fn migrate_legacy_chan_plugin_json(&mut self, chan_val: &serde_json::Value) -> bool {
+        let Some(map) = chan_val.as_object() else {
+            return false;
+        };
+        let mut migrated = false;
+        if let Some(save) = map
+            .get("screenshot_save_to_archive")
+            .or_else(|| map.get("screenshot_save_to_disk"))
+            .and_then(serde_json::Value::as_bool)
+        {
+            self.screenshot_save_to_disk = save;
+            migrated = true;
+        }
+        if let Some(copy) = map
+            .get("screenshot_copy_to_clipboard")
+            .and_then(serde_json::Value::as_bool)
+        {
+            self.screenshot_copy_to_clipboard = copy;
+            migrated = true;
+        }
+        if let Some(dir_str) = map
+            .get("screenshots_directory")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.screenshots_directory_override = Some(PathBuf::from(dir_str));
+            migrated = true;
+        }
+        if let Some(mode_val) = map.get("screenshot_storage_mode")
+            && let Ok(mode) =
+                serde_json::from_value::<crate::screenshot::ScreenshotStorageMode>(mode_val.clone())
+        {
+            self.screenshot_storage_mode = mode;
+            migrated = true;
+        }
+        if let Some(cfg_val) = map.get("screenshot_filename_config")
+            && let Ok(mut cfg) = serde_json::from_value::<crate::screenshot::ScreenshotFilenameConfig>(
+                cfg_val.clone(),
+            )
+        {
+            cfg.normalize();
+            self.screenshot_filename_config = cfg;
+            migrated = true;
+        }
+        migrated
     }
 
     /// Canonicalizes and deduplicates `shell_keybinds`, `stream_keybinds`, and `plugin_keybinds`
@@ -710,6 +815,7 @@ impl ShellSettings {
         copy.custom_config_dir = None;
         copy.custom_data_dir = None;
         copy.custom_session_file = None;
+        copy.screenshots_directory_override = None;
         copy
     }
 
@@ -836,8 +942,16 @@ impl SettingsBundle {
         if !val.is_object() {
             return Err("Invalid settings bundle: top-level JSON value must be an object".to_string());
         }
+        let has_explicit_shots = val
+            .get("shell")
+            .is_some_and(ShellSettings::json_has_explicit_screenshot_settings);
         let mut parsed: Self =
             serde_json::from_value(val).map_err(|e| format!("Invalid settings bundle schema: {e}"))?;
+        if !has_explicit_shots
+            && let Some(chan_val) = parsed.plugins.get("chan")
+        {
+            parsed.shell.migrate_legacy_chan_plugin_json(chan_val);
+        }
         parsed.shell = parsed.shell.normalized();
         Ok(parsed)
     }
@@ -927,6 +1041,10 @@ where
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedShellCli {
     GuiLaunch(ExternalOpenRequest),
+    TopLevelSubcommand {
+        subcommand: String,
+        args: Vec<String>,
+    },
     PluginSubcommand {
         plugin_id: String,
         subcommand: String,
@@ -983,6 +1101,12 @@ where
             });
         }
     } else {
+        if first == "screenshot" {
+            return Ok(ParsedShellCli::TopLevelSubcommand {
+                subcommand: "screenshot".to_string(),
+                args: raw[1..].to_vec(),
+            });
+        }
         // Support both `scry <plugin_id> <subcommand> ...` and `scry plugin <plugin_id> <subcommand> ...`
         let (candidate_plugin, rest) = if first == "plugin" && raw.len() >= 3 {
             (raw[1].as_str(), &raw[2..])
@@ -1058,6 +1182,16 @@ pub fn format_shell_help(
     plugins: &[(&str, &[PluginCliSubcommand])],
 ) -> String {
     let mut formatted_subs: Vec<(String, &str)> = Vec::new();
+    if !is_standalone
+        && plugins
+            .iter()
+            .any(|(_, subs)| subs.iter().any(|s| s.name == "screenshot"))
+    {
+        formatted_subs.push((
+            format!("{app_id} screenshot <URL> [OPTIONS]"),
+            "Render a PNG screenshot of a stream URL routed to its claiming plugin",
+        ));
+    }
     for (plugin_id, subs) in plugins {
         for sub in *subs {
             let synopsis = sub.args_synopsis.trim();

@@ -241,6 +241,17 @@ impl DisplayTypographyViewModel {
     }
 }
 
+/// Normalizes legacy plugin screenshot section identifiers (`"chan:screenshots"`) to the unified
+/// global `"screenshots"` section.
+pub fn normalize_settings_section_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("chan:screenshots") {
+        "screenshots".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Returns the ordered list of left-rail section identifiers for keyboard section cycling.
 pub fn ordered_settings_sections(
     is_standalone: bool,
@@ -250,6 +261,7 @@ pub fn ordered_settings_sections(
         "appearance".to_string(),
         "keybindings".to_string(),
         "privacy".to_string(),
+        "screenshots".to_string(),
     ];
     if !is_standalone {
         out.push("plugins".to_string());
@@ -433,6 +445,24 @@ pub enum ShellSettingsMessage {
     RequestResetAllSettings,
     CancelPendingReset,
     ConfirmPendingReset,
+    ToggleScreenshotSaveToDisk(bool),
+    ToggleScreenshotCopyToClipboard(bool),
+    SetScreenshotStorageMode(scry_core::ScreenshotStorageMode),
+    ScreenshotsDirChanged(String),
+    SaveScreenshotsDir,
+    BrowseScreenshotsDir,
+    OpenScreenshotsFolder,
+    ResetScreenshotsDir,
+    ToggleScreenshotCustomRenderWidth(bool),
+    StepScreenshotRenderWidth(i32),
+    ResetScreenshotRenderWidth,
+    ScreenshotFilenameTemplateChanged {
+        field: String,
+        value: String,
+    },
+    SaveScreenshotFilenameConfig,
+    ResetScreenshotFilenameConfig,
+    ResetScreenshotSettings,
 }
 
 /// Toolkit-free native file/folder dialog request emitted by [`SettingsController`] when running
@@ -446,6 +476,11 @@ pub enum SettingsPickerKind {
     ProfilePath {
         kind: ProfilePathKind,
         start: PathBuf,
+    },
+    ScreenshotsDirectory { start: PathBuf },
+    SaveScreenshotAs {
+        tab_id: scry_core::TabId,
+        default_path: PathBuf,
     },
 }
 
@@ -484,6 +519,7 @@ enum SettingsEventInner {
         kind: ProfilePathKind,
         path: Option<PathBuf>,
     },
+    ScreenshotsDirPicked(Option<PathBuf>),
     ExportCompleted(Result<PathBuf, String>),
     ImportCompleted(Result<Box<(PathBuf, SettingsBundle)>, String>),
     CookieFileLoaded {
@@ -520,6 +556,10 @@ impl SettingsEvent {
 
     pub fn profile_path_picked(kind: ProfilePathKind, path: Option<PathBuf>) -> Self {
         Self(SettingsEventInner::ProfilePathPicked { kind, path })
+    }
+
+    pub fn screenshots_dir_picked(path: Option<PathBuf>) -> Self {
+        Self(SettingsEventInner::ScreenshotsDirPicked(path))
     }
 }
 
@@ -714,6 +754,7 @@ trait SettingsIo: std::fmt::Debug + Send + Sync {
     fn pick_import_file(&self, default_path: PathBuf) -> PickerAction;
     fn pick_cookie_import_file(&self, start_dir: PathBuf) -> PickerAction;
     fn pick_profile_path(&self, kind: ProfilePathKind, start: PathBuf) -> PickerAction;
+    fn pick_screenshots_dir(&self, start: PathBuf) -> PickerAction;
     fn load_cookie_import_file(
         &self,
         path: PathBuf,
@@ -792,6 +833,10 @@ impl SettingsIo for OsSettingsIo {
 
     fn pick_profile_path(&self, kind: ProfilePathKind, start: PathBuf) -> PickerAction {
         PickerAction::Request(SettingsPickerKind::ProfilePath { kind, start })
+    }
+
+    fn pick_screenshots_dir(&self, start: PathBuf) -> PickerAction {
+        PickerAction::Request(SettingsPickerKind::ScreenshotsDirectory { start })
     }
 
     fn load_cookie_import_file(
@@ -894,6 +939,10 @@ impl SettingsIo for SandboxedFsIo {
     }
 
     fn pick_profile_path(&self, _kind: ProfilePathKind, start: PathBuf) -> PickerAction {
+        PickerAction::Immediate(Some(start))
+    }
+
+    fn pick_screenshots_dir(&self, start: PathBuf) -> PickerAction {
         PickerAction::Immediate(Some(start))
     }
 
@@ -1012,6 +1061,10 @@ impl SettingsIo for InMemorySettingsIo {
         PickerAction::Immediate(Some(start))
     }
 
+    fn pick_screenshots_dir(&self, start: PathBuf) -> PickerAction {
+        PickerAction::Immediate(Some(start))
+    }
+
     fn load_cookie_import_file(
         &self,
         path: PathBuf,
@@ -1090,6 +1143,8 @@ pub struct SettingsController {
     cookie_inspector_plugin_id: Option<String>,
     cookie_inspector_domain: Option<String>,
     domain_user_agent_drafts: HashMap<(String, String), String>,
+    screenshots_dir_draft: String,
+    screenshot_filename_drafts: scry_core::ScreenshotFilenameConfig,
     sandbox_browser_dirs: Vec<PathBuf>,
     sandbox_cookie_import_file: Option<PathBuf>,
     color_revision: u64,
@@ -1165,8 +1220,19 @@ impl SettingsController {
     }
 
     fn load_with_io(mut profile: ShellProfile, io: Box<dyn SettingsIo>) -> Self {
-        let settings = Self::load_effective_shell_settings(&profile, io.as_ref());
+        let (mut settings, had_explicit_screenshots) =
+            Self::load_effective_shell_settings(&profile, io.as_ref());
         profile.apply_shell_path_overrides(&settings);
+        let mut migrated_legacy_screenshots = false;
+        if !had_explicit_screenshots {
+            let chan_cfg_path = profile.config_dir.join("plugins").join("chan.json");
+            if let Some(chan_raw) = io.read_text_file(&chan_cfg_path)
+                && let Ok(chan_val) = serde_json::from_str::<serde_json::Value>(&chan_raw)
+                && settings.migrate_legacy_chan_plugin_json(&chan_val)
+            {
+                migrated_legacy_screenshots = true;
+            }
+        }
         let compiled_keybinds = CompiledKeybinds::from_overrides(&settings.shell_keybinds);
         let compiled_scoped_stream_keybinds = scry_core::CompiledScopedKeybinds::compile(
             &default_stream_keybind_specs(),
@@ -1194,8 +1260,13 @@ impl SettingsController {
             .clone()
             .unwrap_or_default();
         let default_user_agent_draft = settings.default_user_agent.clone();
+        let screenshots_dir_draft = profile
+            .effective_screenshots_dir(&settings)
+            .to_string_lossy()
+            .into_owned();
+        let screenshot_filename_drafts = settings.screenshot_filename_config.clone();
 
-        Self {
+        let ctrl = Self {
             profile,
             settings,
             compiled_keybinds,
@@ -1226,30 +1297,46 @@ impl SettingsController {
             cookie_inspector_plugin_id: None,
             cookie_inspector_domain: None,
             domain_user_agent_drafts: HashMap::new(),
+            screenshots_dir_draft,
+            screenshot_filename_drafts,
             sandbox_browser_dirs: Vec::new(),
             sandbox_cookie_import_file: None,
             color_revision: 1,
             io,
+        };
+        if migrated_legacy_screenshots {
+            ctrl.persist_shell_settings();
         }
+        ctrl
     }
 
-    fn parse_shell_settings_from_io(path: &Path, io: &dyn SettingsIo) -> ShellSettings {
-        io.read_text_file(path)
-            .and_then(|s| serde_json::from_str::<ShellSettings>(&s).ok())
+    fn parse_shell_settings_from_io(path: &Path, io: &dyn SettingsIo) -> (ShellSettings, bool) {
+        let Some(raw) = io.read_text_file(path) else {
+            return (ShellSettings::default(), false);
+        };
+        let had_explicit_screenshots = serde_json::from_str::<serde_json::Value>(&raw)
+            .is_ok_and(|val| ShellSettings::json_has_explicit_screenshot_settings(&val));
+        let parsed = serde_json::from_str::<ShellSettings>(&raw)
             .unwrap_or_default()
-            .normalized()
+            .normalized();
+        (parsed, had_explicit_screenshots)
     }
 
-    fn load_effective_shell_settings(profile: &ShellProfile, io: &dyn SettingsIo) -> ShellSettings {
+    fn load_effective_shell_settings(
+        profile: &ShellProfile,
+        io: &dyn SettingsIo,
+    ) -> (ShellSettings, bool) {
         let bootstrap_path = profile.bootstrap_shell_settings_path();
-        let bootstrap = Self::parse_shell_settings_from_io(&bootstrap_path, io);
+        let (bootstrap, bootstrap_explicit) =
+            Self::parse_shell_settings_from_io(&bootstrap_path, io);
         if let Some(ref custom_cfg) = bootstrap.custom_config_dir
             && !custom_cfg.as_os_str().is_empty()
             && custom_cfg != &profile.default_config_dir
         {
             let relocated_path = custom_cfg.join("shell.json");
             if io.file_exists(&relocated_path) {
-                let mut relocated = Self::parse_shell_settings_from_io(&relocated_path, io);
+                let (mut relocated, relocated_explicit) =
+                    Self::parse_shell_settings_from_io(&relocated_path, io);
                 if relocated.custom_config_dir.is_none() {
                     relocated.custom_config_dir = Some(custom_cfg.clone());
                 }
@@ -1259,10 +1346,10 @@ impl SettingsController {
                 if relocated.custom_session_file.is_none() {
                     relocated.custom_session_file = bootstrap.custom_session_file.clone();
                 }
-                return relocated.normalized();
+                return (relocated.normalized(), relocated_explicit || bootstrap_explicit);
             }
         }
-        bootstrap
+        (bootstrap, bootstrap_explicit)
     }
 
     fn refresh_cached_colors(&mut self) {
@@ -1314,6 +1401,11 @@ impl SettingsController {
                 .to_string_lossy()
                 .into_owned();
         }
+        self.screenshots_dir_draft = self
+            .profile
+            .effective_screenshots_dir(&self.settings)
+            .to_string_lossy()
+            .into_owned();
     }
 
     fn clear_all_drafts(&mut self) {
@@ -1328,6 +1420,7 @@ impl SettingsController {
             .clone()
             .unwrap_or_default();
         self.default_user_agent_draft = self.settings.default_user_agent.clone();
+        self.screenshot_filename_drafts = self.settings.screenshot_filename_config.clone();
         self.sync_profile_drafts(true);
     }
 
@@ -1350,6 +1443,10 @@ impl SettingsController {
 
     pub fn shell_settings(&self) -> &ShellSettings {
         &self.settings
+    }
+
+    pub fn effective_screenshots_directory(&self) -> PathBuf {
+        self.profile.effective_screenshots_dir(&self.settings)
     }
 
     pub fn color_revision(&self) -> u64 {
@@ -1702,13 +1799,13 @@ impl SettingsController {
     pub fn select_window_section(&mut self, section: impl Into<String>) {
         self.pending_reset = None;
         let _ = self.cancel_keybind_recording_for_surface(true);
-        self.window_section = section.into();
+        self.window_section = normalize_settings_section_id(&section.into());
     }
 
     pub fn mark_window_open(&mut self, section: Option<&str>) {
         if let Some(sec) = section.map(str::trim).filter(|s| !s.is_empty()) {
             let _ = self.cancel_keybind_recording_for_surface(true);
-            self.window_section = sec.to_string();
+            self.window_section = normalize_settings_section_id(sec);
         }
         self.pending_reset = None;
         self.is_window_open = true;
@@ -2795,6 +2892,12 @@ impl SettingsController {
         if self.settings.default_user_agent != prev_ua {
             self.default_user_agent_draft = self.settings.default_user_agent.clone();
         }
+        self.screenshots_dir_draft = self
+            .profile
+            .effective_screenshots_dir(&self.settings)
+            .to_string_lossy()
+            .into_owned();
+        self.screenshot_filename_drafts = self.settings.screenshot_filename_config.clone();
         let theme_changed = self.settings.theme != prev_theme
             || self.settings.custom_colors != prev_colors
             || self.settings.plugin_themes != prev_plugin_themes;
@@ -2870,6 +2973,12 @@ impl SettingsController {
                 }
                 SettingsOutcome::none()
             }
+            SettingsEventInner::ScreenshotsDirPicked(opt_path) => {
+                if let Some(p) = opt_path {
+                    return self.relocate_screenshots_dir(Some(p), host);
+                }
+                SettingsOutcome::none()
+            }
             SettingsEventInner::ExportCompleted(res) => {
                 self.finish_export(res);
                 SettingsOutcome::none()
@@ -2924,14 +3033,15 @@ impl SettingsController {
     ) -> SettingsOutcome {
         match msg {
             ShellSettingsMessage::SelectSection(sec) => {
+                let norm = normalize_settings_section_id(&sec);
                 self.pending_reset = None;
                 let _ = self.cancel_keybind_recording_for_surface(from_window);
                 if from_window {
-                    self.window_section = sec;
+                    self.window_section = norm;
                     SettingsOutcome::none()
                 } else {
                     let mut out = SettingsOutcome::none();
-                    out.select_tab_section = Some(sec);
+                    out.select_tab_section = Some(norm);
                     out
                 }
             }
@@ -3423,6 +3533,178 @@ impl SettingsController {
                 SettingsOutcome::none()
             }
             ShellSettingsMessage::ConfirmPendingReset => self.confirm_pending_reset(host),
+            ShellSettingsMessage::ToggleScreenshotSaveToDisk(enabled) => {
+                self.settings.screenshot_save_to_disk = enabled;
+                host.sync_shell_settings(&self.settings);
+                self.persist_shell_settings();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ToggleScreenshotCopyToClipboard(enabled) => {
+                self.settings.screenshot_copy_to_clipboard = enabled;
+                host.sync_shell_settings(&self.settings);
+                self.persist_shell_settings();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetScreenshotStorageMode(mode) => {
+                self.settings.screenshot_storage_mode = mode;
+                host.sync_shell_settings(&self.settings);
+                self.persist_shell_settings();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ScreenshotsDirChanged(val) => {
+                self.screenshots_dir_draft = val;
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SaveScreenshotsDir => self.save_screenshots_dir_draft(host),
+            ShellSettingsMessage::BrowseScreenshotsDir => self.browse_screenshots_dir(host),
+            ShellSettingsMessage::OpenScreenshotsFolder => {
+                let dir = self.effective_screenshots_directory();
+                self.open_folder(dir);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetScreenshotsDir => self.relocate_screenshots_dir(None, host),
+            ShellSettingsMessage::ToggleScreenshotCustomRenderWidth(custom) => {
+                self.settings.screenshot_render_width = if custom {
+                    Some(
+                        scry_core::normalize_screenshot_render_width(
+                            self.settings.screenshot_render_width,
+                        )
+                        .unwrap_or(scry_core::DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET),
+                    )
+                } else {
+                    None
+                };
+                host.sync_shell_settings(&self.settings);
+                self.persist_shell_settings();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::StepScreenshotRenderWidth(delta) => {
+                let cur = scry_core::normalize_screenshot_render_width(
+                    self.settings.screenshot_render_width,
+                )
+                .unwrap_or(scry_core::DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET);
+                let next_raw =
+                    (cur as i32 + delta).max(scry_core::MIN_SCREENSHOT_RENDER_WIDTH as i32) as u32;
+                self.settings.screenshot_render_width =
+                    scry_core::normalize_screenshot_render_width(Some(next_raw));
+                host.sync_shell_settings(&self.settings);
+                self.persist_shell_settings();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetScreenshotRenderWidth => {
+                self.settings.screenshot_render_width = None;
+                host.sync_shell_settings(&self.settings);
+                self.persist_shell_settings();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ScreenshotFilenameTemplateChanged { field, value } => {
+                match field.as_str() {
+                    "thread_template" => self.screenshot_filename_drafts.thread_template = value,
+                    "container_template" => {
+                        self.screenshot_filename_drafts.container_template = value
+                    }
+                    "target_single_post" => {
+                        self.screenshot_filename_drafts.target_single_post = value
+                    }
+                    "target_selected_posts" => {
+                        self.screenshot_filename_drafts.target_selected_posts = value
+                    }
+                    "target_full_stream" => {
+                        self.screenshot_filename_drafts.target_full_stream = value
+                    }
+                    _ => {}
+                }
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SaveScreenshotFilenameConfig => {
+                self.settings.screenshot_filename_config =
+                    self.screenshot_filename_drafts.clone().normalized();
+                self.screenshot_filename_drafts = self.settings.screenshot_filename_config.clone();
+                host.sync_shell_settings(&self.settings);
+                self.persist_shell_settings();
+                self.status = Some(SettingsStatus::Success(
+                    "Saved screenshot filename templates.".to_string(),
+                ));
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetScreenshotFilenameConfig => {
+                self.settings.screenshot_filename_config =
+                    scry_core::ScreenshotFilenameConfig::default();
+                self.screenshot_filename_drafts = self.settings.screenshot_filename_config.clone();
+                host.sync_shell_settings(&self.settings);
+                self.persist_shell_settings();
+                self.status = Some(SettingsStatus::Success(
+                    "Reset screenshot filename templates to default.".to_string(),
+                ));
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetScreenshotSettings => {
+                self.settings.screenshot_save_to_disk = true;
+                self.settings.screenshot_copy_to_clipboard = true;
+                self.settings.screenshots_directory_override = None;
+                self.settings.screenshot_storage_mode = scry_core::ScreenshotStorageMode::default();
+                self.settings.screenshot_render_width = None;
+                self.settings.screenshot_filename_config =
+                    scry_core::ScreenshotFilenameConfig::default();
+                self.screenshots_dir_draft = self
+                    .effective_screenshots_directory()
+                    .to_string_lossy()
+                    .into_owned();
+                self.screenshot_filename_drafts = self.settings.screenshot_filename_config.clone();
+                host.sync_shell_settings(&self.settings);
+                self.persist_shell_settings();
+                self.status = Some(SettingsStatus::Success(
+                    "Reset screenshot settings to factory defaults.".to_string(),
+                ));
+                SettingsOutcome::none().with_rebind(false)
+            }
+        }
+    }
+
+    fn save_screenshots_dir_draft(
+        &mut self,
+        host: &mut impl SettingsPluginHost,
+    ) -> SettingsOutcome {
+        let raw = self.screenshots_dir_draft.trim().to_string();
+        if raw.is_empty() {
+            self.status = Some(SettingsStatus::Error(
+                "Screenshots Directory cannot be empty (use Reset to restore default).".to_string(),
+            ));
+            return SettingsOutcome::none();
+        }
+        self.relocate_screenshots_dir(Some(PathBuf::from(raw)), host)
+    }
+
+    fn relocate_screenshots_dir(
+        &mut self,
+        new_path: Option<PathBuf>,
+        host: &mut impl SettingsPluginHost,
+    ) -> SettingsOutcome {
+        let default_dir = self.profile.default_screenshots_dir();
+        self.settings.screenshots_directory_override =
+            new_path.filter(|p| !p.as_os_str().is_empty() && p != &default_dir);
+        let eff = self.effective_screenshots_directory();
+        self.screenshots_dir_draft = eff.to_string_lossy().into_owned();
+        host.sync_shell_settings(&self.settings);
+        self.persist_shell_settings();
+        self.status = Some(SettingsStatus::Success(format!(
+            "Saved Screenshots Directory: {}",
+            eff.display()
+        )));
+        SettingsOutcome::none().with_rebind(false)
+    }
+
+    fn browse_screenshots_dir(&mut self, host: &mut impl SettingsPluginHost) -> SettingsOutcome {
+        let raw = self.screenshots_dir_draft.trim();
+        let start = if raw.is_empty() {
+            self.effective_screenshots_directory()
+        } else {
+            PathBuf::from(raw)
+        };
+        match self.io.pick_screenshots_dir(start) {
+            PickerAction::Immediate(Some(path)) => self.relocate_screenshots_dir(Some(path), host),
+            PickerAction::Immediate(None) => SettingsOutcome::none(),
+            PickerAction::Request(req) => SettingsOutcome::none().with_picker_request(req),
         }
     }
 
@@ -4237,20 +4519,285 @@ impl SettingsController {
     // --- Declarative Global Shell SettingsSectionSpec Projection ---
 
     /// Emits a complete, toolkit-free [`SettingsSectionSpec<ShellSettingsMessage>`] for any of the
-    /// 5 built-in global shell sections (`"appearance"`, `"privacy"`, `"keybindings"`, `"plugins"`, `"backup"`).
+    /// 6 built-in global shell sections (`"appearance"`, `"privacy"`, `"screenshots"`, `"keybindings"`, `"plugins"`, `"backup"`).
     pub fn global_section_spec<H: SettingsPluginHost + ?Sized>(
         &self,
         section_id: &str,
         host: &H,
     ) -> SettingsSectionSpec<ShellSettingsMessage> {
         let summaries = host.settings_summaries(&self.settings, self.profile.is_standalone);
-        match section_id.trim() {
+        match normalize_settings_section_id(section_id).as_str() {
             "keybindings" => self.build_keybindings_spec(&summaries),
             "privacy" => self.build_privacy_spec(host),
+            "screenshots" => self.build_screenshots_spec(),
             "plugins" if !self.profile.is_standalone => self.build_plugins_spec(&summaries),
             "backup" => self.build_backup_spec(),
             _ => self.build_appearance_spec(&summaries),
         }
+    }
+
+    fn build_screenshots_spec(&self) -> SettingsSectionSpec<ShellSettingsMessage> {
+        let default_shots_str = self
+            .profile
+            .default_screenshots_dir()
+            .to_string_lossy()
+            .into_owned();
+        let active_shots_str = self
+            .effective_screenshots_directory()
+            .to_string_lossy()
+            .into_owned();
+        let is_shots_custom = self.settings.screenshots_directory_override.is_some();
+        let show_shots_reset =
+            is_shots_custom || self.screenshots_dir_draft.trim() != default_shots_str;
+
+        let mut shots_path_row = SettingsPathRowData::new(
+            "Screenshots Directory",
+            "Path to screenshots directory...",
+            &self.screenshots_dir_draft,
+            &active_shots_str,
+            ShellSettingsMessage::ScreenshotsDirChanged,
+        )
+        .with_save(ShellSettingsMessage::SaveScreenshotsDir)
+        .with_on_browse(ShellSettingsMessage::BrowseScreenshotsDir)
+        .with_open_folder(ShellSettingsMessage::OpenScreenshotsFolder)
+        .with_reset(show_shots_reset.then_some(ShellSettingsMessage::ResetScreenshotsDir));
+        shots_path_row.show_active_caption = is_shots_custom;
+
+        let storage_mode = self.settings.screenshot_storage_mode;
+        let storage_opts = vec![
+            SettingsChoiceOption::new(
+                "scry_settings_screenshot_storage_hard_path",
+                "Global Screenshots Folder",
+                storage_mode == scry_core::ScreenshotStorageMode::HardPath,
+                ShellSettingsMessage::SetScreenshotStorageMode(
+                    scry_core::ScreenshotStorageMode::HardPath,
+                ),
+            ),
+            SettingsChoiceOption::new(
+                "scry_settings_screenshot_storage_relative_archive",
+                "Relative to Archive",
+                storage_mode == scry_core::ScreenshotStorageMode::RelativeToArchive,
+                ShellSettingsMessage::SetScreenshotStorageMode(
+                    scry_core::ScreenshotStorageMode::RelativeToArchive,
+                ),
+            ),
+        ];
+
+        let outputs_card = SettingsCardSpec::new(
+            "Outputs & Destination",
+            vec![
+                SettingsControlSpec::toggle_with_id(
+                    "scry_settings_screenshot_save_to_disk",
+                    "Save screenshots to disk",
+                    Some(
+                        "Automatically write captured PNGs to disk on public tabs. Private tabs never auto-write to disk unless saved explicitly via Save Screenshot As…."
+                            .to_string(),
+                    ),
+                    self.settings.screenshot_save_to_disk,
+                    ShellSettingsMessage::ToggleScreenshotSaveToDisk,
+                ),
+                SettingsControlSpec::toggle_with_id(
+                    "scry_settings_screenshot_copy_to_clipboard",
+                    "Copy screenshots to clipboard",
+                    Some(
+                        "Copy captured RGBA images directly to the system clipboard."
+                            .to_string(),
+                    ),
+                    self.settings.screenshot_copy_to_clipboard,
+                    ShellSettingsMessage::ToggleScreenshotCopyToClipboard,
+                ),
+                SettingsControlSpec::SegmentedChoices {
+                    label: Some("Storage Mode".to_string()),
+                    description: Some(
+                        "Relative to Archive saves inside a thread or conversation's local archive screenshots/ folder when archived/pinned, and falls back cleanly to Screenshots Directory for unarchived streams and Unified Feeds."
+                            .to_string(),
+                    ),
+                    options: storage_opts,
+                    trailing_badges: Vec::new(),
+                    reset: None,
+                },
+                SettingsControlSpec::PathRow(shots_path_row),
+            ],
+        )
+        .with_id("scry_settings_screenshots_outputs_card")
+        .with_subtitle(
+            "Configure where card and stream screenshots are saved and copied across all plugins and Unified Feeds.",
+        );
+
+        let custom_width = self.settings.screenshot_render_width;
+        let width_opts = vec![
+            SettingsChoiceOption::new(
+                "scry_settings_screenshot_width_viewport",
+                "Active Viewport Width",
+                custom_width.is_none(),
+                ShellSettingsMessage::ToggleScreenshotCustomRenderWidth(false),
+            ),
+            SettingsChoiceOption::new(
+                "scry_settings_screenshot_width_fixed",
+                "Fixed Width Override",
+                custom_width.is_some(),
+                ShellSettingsMessage::ToggleScreenshotCustomRenderWidth(true),
+            ),
+        ];
+        let mut geom_controls = vec![SettingsControlSpec::SegmentedChoices {
+            label: Some("Offscreen Render Width".to_string()),
+            description: Some(
+                "Use the active tab's content width or lock offscreen captures to a consistent pixel width."
+                    .to_string(),
+            ),
+            options: width_opts,
+            trailing_badges: Vec::new(),
+            reset: None,
+        }];
+        if let Some(clamped) = scry_core::normalize_screenshot_render_width(custom_width) {
+            geom_controls.push(SettingsControlSpec::Stepper {
+                label: "Fixed Render Width".to_string(),
+                description: Some(
+                    "Logical pixel width for offscreen card layout (240px – 4096px)."
+                        .to_string(),
+                ),
+                value_display: format!("{clamped}px"),
+                inline_input: None,
+                decrement_label: "−80px".to_string(),
+                on_decrement: (clamped > scry_core::MIN_SCREENSHOT_RENDER_WIDTH).then_some(
+                    ShellSettingsMessage::StepScreenshotRenderWidth(
+                        -scry_core::SCREENSHOT_RENDER_WIDTH_STEP,
+                    ),
+                ),
+                increment_label: "+80px".to_string(),
+                on_increment: (clamped < scry_core::MAX_SCREENSHOT_RENDER_WIDTH).then_some(
+                    ShellSettingsMessage::StepScreenshotRenderWidth(
+                        scry_core::SCREENSHOT_RENDER_WIDTH_STEP,
+                    ),
+                ),
+                extra_chips: Vec::new(),
+                reset: Some(SettingsButtonSpec::chip(
+                    "Use Viewport",
+                    ShellSettingsMessage::ResetScreenshotRenderWidth,
+                )),
+            });
+        }
+        let geom_card = SettingsCardSpec::new("Render Geometry", geom_controls).with_subtitle(
+            "Cards are rendered headlessly without focus rings, hover highlights, or selection checkboxes.",
+        );
+
+        let fn_draft = &self.screenshot_filename_drafts;
+        let fn_saved = &self.settings.screenshot_filename_config;
+        let fn_default = scry_core::ScreenshotFilenameConfig::default();
+        let fn_dirty = fn_draft.clone().normalized() != *fn_saved;
+        let fn_modified = *fn_saved != fn_default || fn_dirty;
+        let sample_preview = fn_draft.clone().normalized().format_filename_utc(
+            &scry_core::ScreenshotFilenameContext {
+                plugin: "chan".to_string(),
+                site: "4chan".to_string(),
+                collection: "g".to_string(),
+                stream: "110203754".to_string(),
+                author: "Anonymous".to_string(),
+                title: "rust-daily".to_string(),
+                mode: "thread".to_string(),
+                scope: scry_core::ScreenshotCaptureScope::SelectedOrFocused,
+                item_ids: vec![110203754, 110203800],
+                is_container: false,
+            },
+            1_750_000_000,
+        );
+
+        let make_tpl_row = |field_key: &'static str,
+                            label: &'static str,
+                            desc: &'static str,
+                            val: &str,
+                            placeholder: &'static str| {
+            SettingsControlSpec::TextInput {
+                label: label.to_string(),
+                description: Some(desc.to_string()),
+                value: val.to_string(),
+                placeholder: placeholder.to_string(),
+                is_password: false,
+                input_width: Some(320.0),
+                on_input: Arc::new(move |value| {
+                    ShellSettingsMessage::ScreenshotFilenameTemplateChanged {
+                        field: field_key.to_string(),
+                        value,
+                    }
+                }),
+                on_submit: Some(ShellSettingsMessage::SaveScreenshotFilenameConfig),
+                trailing_button: None,
+                reset: None,
+            }
+        };
+
+        let templates_card = SettingsCardSpec::new(
+            "Filename Templates",
+            vec![
+                SettingsControlSpec::InfoCallout {
+                    id: Some("scry_settings_screenshot_tokens_help".to_string()),
+                    text: format!(
+                        "Tokens: {{plugin}}, {{site}}, {{collection}}/{{board}}, {{stream}}/{{thread}}, {{author}}, {{title}}, {{mode}}, {{target}}, {{post}}, {{first}}, {{last}}, {{count}}, and strftime {{%Y%m%d-%H%M%S}}. Preview: {sample_preview}"
+                    ),
+                    tone: SettingsTone::Info,
+                    trailing_button: None,
+                },
+                make_tpl_row(
+                    "thread_template",
+                    "Stream / Thread Filename",
+                    "Used for single-tab threads, conversations, and timelines.",
+                    &fn_draft.thread_template,
+                    scry_core::DEFAULT_SCREENSHOT_THREAD_TEMPLATE,
+                ),
+                make_tpl_row(
+                    "container_template",
+                    "Container / Unified Feed Filename",
+                    "Used for merged containers and cross-plugin Unified Feeds.",
+                    &fn_draft.container_template,
+                    scry_core::DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE,
+                ),
+                make_tpl_row(
+                    "target_single_post",
+                    "Single Card {target} Segment",
+                    "Substituted into {target} when capturing one card.",
+                    &fn_draft.target_single_post,
+                    scry_core::DEFAULT_SCREENSHOT_TARGET_SINGLE_POST,
+                ),
+                make_tpl_row(
+                    "target_selected_posts",
+                    "Selected Cards {target} Segment",
+                    "Substituted into {target} when capturing multiple selected cards.",
+                    &fn_draft.target_selected_posts,
+                    scry_core::DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS,
+                ),
+                make_tpl_row(
+                    "target_full_stream",
+                    "Full Stream {target} Segment",
+                    "Substituted into {target} on Screenshot Stream.",
+                    &fn_draft.target_full_stream,
+                    scry_core::DEFAULT_SCREENSHOT_TARGET_FULL_STREAM,
+                ),
+                SettingsControlSpec::ButtonRow {
+                    label: None,
+                    description: None,
+                    buttons: {
+                        let mut btns = vec![SettingsButtonSpec::secondary(
+                            "Save Filename Templates",
+                            ShellSettingsMessage::SaveScreenshotFilenameConfig,
+                        )];
+                        if fn_modified {
+                            btns.push(SettingsButtonSpec::secondary(
+                                "Reset Filename Templates",
+                                ShellSettingsMessage::ResetScreenshotFilenameConfig,
+                            ));
+                        }
+                        btns.push(SettingsButtonSpec::secondary(
+                            "Reset All Screenshot Settings",
+                            ShellSettingsMessage::ResetScreenshotSettings,
+                        ));
+                        btns
+                    },
+                },
+            ],
+        )
+        .with_subtitle("Customize automatic PNG filenames across all plugins.");
+
+        SettingsSectionSpec::new(vec![outputs_card, geom_card, templates_card])
     }
 
     fn build_appearance_spec(

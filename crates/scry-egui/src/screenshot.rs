@@ -460,6 +460,37 @@ pub fn render_egui_offscreen_to_png(
     render_egui_offscreen_with_options(&opts, private_bytes, ui_fn)
 }
 
+/// Renders a prepared [`scry_runtime::UnifiedFeedScreenshotJob`] offscreen via `scry-egui`'s
+/// `wgpu` offscreen rasterizer.
+pub fn render_unified_feed_screenshot(
+    payload: &(dyn std::any::Any + Send + Sync),
+    private_bytes: &SharedPrivateBytes,
+) -> Result<RenderedScreenshot, String> {
+    use crate::theme::CustomColorsExt as _;
+    let job = payload
+        .downcast_ref::<scry_runtime::UnifiedFeedScreenshotJob>()
+        .ok_or_else(|| "Invalid UnifiedFeedScreenshotJob payload".to_string())?;
+    if job.items.is_empty() {
+        return Err("No UnifiedFeed items to capture".to_string());
+    }
+    let palette = job.effective_theme.to_palette();
+    let media_store = scry_runtime::MediaStore::with_shared_private_bytes(private_bytes.clone());
+    let mut opts = OffscreenRenderOptions::new(
+        (job.render_width.round() as u32).clamp(240, 8192),
+        palette.bg_base,
+    );
+    opts.palette = Some(palette);
+    opts.crop_to_content_width = job.crop_to_content_width;
+    render_egui_offscreen_with_options(&opts, private_bytes.clone(), |ui| {
+        crate::default_views::render_unified_feed_screenshot_cards(
+            ui,
+            job,
+            &media_store,
+            &palette,
+        );
+    })
+}
+
 #[cfg(all(test, feature = "wgpu"))]
 mod tests {
     use std::collections::HashMap;

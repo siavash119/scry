@@ -1206,6 +1206,14 @@ impl ChanCore {
                     state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
                 }
             }
+            AppCommand::ClearPostSelection => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let state = tabs.entry_or_default(id, is_priv);
+                    state.clear_post_selection();
+                    state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
+                }
+            }
             AppCommand::ScreenshotSelectedPosts => {
                 return self.trigger_active_screenshot(
                     tabs,
@@ -1221,6 +1229,9 @@ impl ChanCore {
                     out,
                     ScreenshotScope::EntireThread,
                 );
+            }
+            AppCommand::ScreenshotSaveAs => {
+                return self.trigger_active_screenshot_save_as(tabs, topo, out);
             }
             AppCommand::OpenInBrowser => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {

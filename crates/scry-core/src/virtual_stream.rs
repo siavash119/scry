@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
@@ -484,13 +484,77 @@ pub struct ScrollUpdateOutcome<SubKey = ()> {
     pub realign_target: Option<StreamScrollTarget<SubKey>>,
 }
 
+/// Per-tab set of user-marked root cards within a [`VirtualStream`] targeted for selective
+/// stream filtering (`Selected (N)`) or multi-card `StreamScreenshot` capture, distinct from
+/// single-card keyboard focus.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamSelection {
+    pub selected_keys: BTreeSet<u64>,
+    pub selected_only: bool,
+}
+
+impl StreamSelection {
+    pub fn is_empty(&self) -> bool {
+        self.selected_keys.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.selected_keys.len()
+    }
+
+    pub fn contains(&self, root_key: u64) -> bool {
+        self.selected_keys.contains(&clamp_stream_item_key(root_key))
+    }
+
+    /// Toggles `root_key` in `selected_keys`, returning `true` if now selected and `false` if unmarked.
+    /// Automatically disables `selected_only` if the last marked card is unmarked.
+    pub fn toggle(&mut self, root_key: u64) -> bool {
+        let key = clamp_stream_item_key(root_key);
+        if self.selected_keys.remove(&key) {
+            if self.selected_keys.is_empty() {
+                self.selected_only = false;
+            }
+            false
+        } else {
+            self.selected_keys.insert(key);
+            true
+        }
+    }
+
+    /// Clears `selected_keys` and resets `selected_only` to `false`, returning `true` if any
+    /// selection or filter state changed.
+    pub fn clear(&mut self) -> bool {
+        let changed = !self.selected_keys.is_empty() || self.selected_only;
+        self.selected_keys.clear();
+        self.selected_only = false;
+        changed
+    }
+
+    /// Deterministic `u64` fingerprint of `selected_keys` and `selected_only` (`0` when empty and unfiltered).
+    pub fn state_hash(&self) -> u64 {
+        if self.selected_keys.is_empty() && !self.selected_only {
+            return 0;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        5u8.hash(&mut h);
+        self.selected_only.hash(&mut h);
+        self.selected_keys.len().hash(&mut h);
+        for &k in &self.selected_keys {
+            k.hash(&mut h);
+        }
+        h.finish()
+    }
+}
+
 /// Toolkit-free state for a windowed vertical sequence of cards or items, tracking root and
-/// optional intra-card `SubKey` focus, scroll metrics with sub-pixel deadband filtering,
-/// symmetrical viewport focus clamping, and pending two-phase scroll stabilization targets.
+/// optional intra-card `SubKey` focus, root-card `StreamSelection`, scroll metrics with sub-pixel
+/// deadband filtering, symmetrical viewport focus clamping, and pending two-phase scroll
+/// stabilization targets.
 #[derive(Debug, Clone)]
 pub struct VirtualStream<SubKey = ()> {
     pub focused_idx: usize,
     pub sub_focus: Option<SubKey>,
+    pub selection: StreamSelection,
     pub scroll_y: f32,
     pub viewport_y: f32,
     pub viewport_width: f32,
@@ -510,6 +574,7 @@ impl<SubKey: Eq + Hash> PartialEq for VirtualStream<SubKey> {
     fn eq(&self, other: &Self) -> bool {
         self.focused_idx == other.focused_idx
             && self.sub_focus == other.sub_focus
+            && self.selection == other.selection
             && self.scroll_y == other.scroll_y
             && self.viewport_y == other.viewport_y
             && self.viewport_width == other.viewport_width
@@ -536,6 +601,7 @@ impl<SubKey> VirtualStream<SubKey> {
         Self {
             focused_idx: 0,
             sub_focus: None,
+            selection: StreamSelection::default(),
             scroll_y: 0.0,
             viewport_y: 48.0,
             viewport_width: 900.0,
@@ -555,6 +621,58 @@ impl<SubKey> VirtualStream<SubKey> {
     pub fn set_post_layout_check(&mut self, check: StreamPostLayoutCheck<SubKey>) {
         self.pending_layout_check_seq = self.pending_layout_check_seq.wrapping_add(1);
         self.pending_post_layout_check = Some(check);
+    }
+
+    pub fn selected_keys(&self) -> &BTreeSet<u64> {
+        &self.selection.selected_keys
+    }
+
+    pub fn selected_keys_mut(&mut self) -> &mut BTreeSet<u64> {
+        &mut self.selection.selected_keys
+    }
+
+    pub fn selected_count(&self) -> usize {
+        self.selection.len()
+    }
+
+    pub fn is_selected_only(&self) -> bool {
+        self.selection.selected_only
+    }
+
+    pub fn set_selected_only(&mut self, enabled: bool) -> bool {
+        if self.selection.selected_only != enabled {
+            self.selection.selected_only = enabled;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn toggle_selected_only(&mut self) -> bool {
+        self.selection.selected_only = !self.selection.selected_only;
+        self.selection.selected_only
+    }
+
+    pub fn is_card_selected(&self, root_key: u64) -> bool {
+        self.selection.contains(root_key)
+    }
+
+    pub fn toggle_card_selected(&mut self, root_key: u64) -> bool {
+        self.selection.toggle(root_key)
+    }
+
+    pub fn toggle_focused_card_selected(&mut self, visible_root_keys: &[u64]) -> Option<(u64, bool)> {
+        if visible_root_keys.is_empty() {
+            return None;
+        }
+        let idx = self.focused_idx.min(visible_root_keys.len().saturating_sub(1));
+        let key = visible_root_keys[idx];
+        let now_selected = self.selection.toggle(key);
+        Some((clamp_stream_item_key(key), now_selected))
+    }
+
+    pub fn clear_selection(&mut self) -> bool {
+        self.selection.clear()
     }
 }
 
@@ -909,13 +1027,15 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
     }
 
     /// Computes a deterministic, order-independent `u64` fingerprint of `expanded_media`,
-    /// `zoomed_media`, `expanded_bodies`, and `revealed_sensitive_media` suitable for geometry
-    /// cache invalidation (`0` when nothing is expanded or revealed).
+    /// `zoomed_media`, `expanded_bodies`, `revealed_sensitive_media`, and `selection` suitable
+    /// for geometry and virtual-row cache invalidation (`0` when all are empty/default).
     pub fn expansion_state_hash(&self) -> u64 {
+        let sel_h = self.selection.state_hash();
         if self.expanded_media.is_empty()
             && self.zoomed_media.is_empty()
             && self.expanded_bodies.is_empty()
             && self.revealed_sensitive_media.is_empty()
+            && sel_h == 0
         {
             return 0;
         }
@@ -947,6 +1067,7 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         body_h.hash(&mut combined);
         zoom_h.hash(&mut combined);
         sens_h.hash(&mut combined);
+        sel_h.hash(&mut combined);
         combined.finish()
     }
 }

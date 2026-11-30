@@ -317,6 +317,13 @@ pub(crate) fn run_settings_picker_task(req: SettingsPickerKind) -> Task<Settings
                 move |p| SettingsEvent::profile_path_picked(kind, p),
             ),
         },
+        SettingsPickerKind::ScreenshotsDirectory { start } => Task::perform(
+            pick_directory("Select Screenshots Directory", start),
+            SettingsEvent::screenshots_dir_picked,
+        ),
+        SettingsPickerKind::SaveScreenshotAs { .. } => {
+            Task::done(SettingsEvent::screenshots_dir_picked(None))
+        }
     }
 }
 

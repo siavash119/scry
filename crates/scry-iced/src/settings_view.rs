@@ -403,6 +403,15 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
         p,
         map_shell_msg(ShellSettingsMessage::SelectSection("privacy".to_string())),
     ));
+    nav_col = nav_col.push(section_nav_btn(
+        "Screenshots",
+        active_section == "screenshots",
+        ui_pt,
+        p,
+        map_shell_msg(ShellSettingsMessage::SelectSection(
+            "screenshots".to_string(),
+        )),
+    ));
     if !is_standalone {
         nav_col = nav_col.push(section_nav_btn(
             "Plugins",
@@ -480,6 +489,7 @@ fn build_top_nav_bar<'a, M: Clone + 'static>(
         ("appearance", "Appearance", true),
         ("keybindings", "Keybindings", true),
         ("privacy", "Privacy", true),
+        ("screenshots", "Screenshots", true),
         ("plugins", "Plugins", !is_standalone),
         ("backup", "Backup & Reset", true),
     ];
@@ -537,6 +547,7 @@ fn active_section_title(active_section: &str, plugins: &[PluginSettingsSummary])
         "appearance" => "Appearance".to_string(),
         "keybindings" => "Keybindings".to_string(),
         "privacy" => "Session & Privacy".to_string(),
+        "screenshots" => "Screenshots".to_string(),
         "plugins" => "Plugins".to_string(),
         "backup" => "Backup & Reset".to_string(),
         other => {

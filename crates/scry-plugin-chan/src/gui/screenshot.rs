@@ -1,12 +1,8 @@
-use std::io::Cursor;
 use std::path::PathBuf;
 
 use scry_core::PluginTabStore;
 use scry_iced::AppPalette;
-use iced::advanced::layout::Limits;
-use iced::advanced::renderer::Headless;
-use iced::advanced::{Layout, Widget};
-use iced::{Element, Rectangle, Size};
+use iced::Element;
 
 use crate::gui::app::state::{ScreenshotPlan, ScreenshotScope, TabSession};
 use crate::gui::app::{ChanPlugin, ChanTopology};
@@ -24,82 +20,30 @@ impl RenderedScreenshot {
     }
 }
 
-/// Renders an arbitrary `Element<'_, M>` offscreen at `width` using Iced's
-/// CPU `tiny-skia` [`Headless`] renderer and encodes the resulting RGBA buffer as a PNG image.
+/// Renders an arbitrary `Element<'_, M>` offscreen at `width` using `scry_iced::screenshot`'s
+/// shared headless `tiny-skia` rasterizer.
 pub fn render_element_to_png<M>(
     root: Element<'_, M>,
     width: f32,
     palette: &AppPalette,
 ) -> Result<(u32, u32, Vec<u8>, Vec<u8>), String> {
-    render_element_to_png_with_mode(root, width, false, palette)
+    scry_iced::screenshot::render_element_to_png(root, width, palette)
 }
 
-/// Renders an `Element<'_, M>` offscreen, optionally cropping the output width
-/// to the natural layout width when `crop_to_content_width` is `true`.
+/// Renders an `Element<'_, M>` offscreen via `scry_iced::screenshot`, optionally cropping the
+/// output width to the natural layout width when `crop_to_content_width` is `true`.
 pub fn render_element_to_png_with_mode<M>(
-    mut root: Element<'_, M>,
+    root: Element<'_, M>,
     width: f32,
     crop_to_content_width: bool,
     palette: &AppPalette,
 ) -> Result<(u32, u32, Vec<u8>, Vec<u8>), String> {
-    let mut renderer = iced::futures::executor::block_on(
-        <iced::Renderer as Headless>::new(
-            iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
-        ),
+    scry_iced::screenshot::render_element_to_png_with_mode(
+        root,
+        width,
+        crop_to_content_width,
+        palette,
     )
-    .ok_or_else(|| "Failed to initialize headless tiny-skia renderer".to_string())?;
-
-    let clamped_width = width.clamp(240.0, 4096.0);
-    let min_width = if crop_to_content_width {
-        0.0
-    } else {
-        clamped_width
-    };
-    let mut tree = iced::advanced::widget::Tree::empty();
-    tree.diff(&mut root);
-    root.layout(
-        &mut tree,
-        &renderer,
-        &Limits::new(
-            Size::new(min_width, 0.0),
-            Size::new(clamped_width, 100_000.0),
-        ),
-    );
-
-    let layout_size = tree.size;
-    let phys_w = (layout_size.width.ceil() as u32).clamp(1, 8192);
-    let phys_h = (layout_size.height.ceil() as u32).clamp(1, 65535);
-    let viewport = Rectangle::with_size(Size::new(phys_w as f32, phys_h as f32));
-
-    <iced::Renderer as iced::advanced::Renderer>::reset(&mut renderer, viewport);
-    root.draw(
-        &tree,
-        &mut renderer,
-        &iced::Theme::Dark,
-        &iced::advanced::renderer::Style {
-            text_color: palette.text_primary,
-        },
-        Layout::new(layout_size),
-        iced::advanced::mouse::Cursor::Unavailable,
-        &viewport,
-    );
-
-    let rgba = <iced::Renderer as Headless>::screenshot(
-        &mut renderer,
-        Size::new(phys_w, phys_h),
-        1.0,
-        palette.bg_base,
-    );
-
-    let img = image::RgbaImage::from_raw(phys_w, phys_h, rgba.clone())
-        .ok_or_else(|| "Failed to construct RGBA image buffer from screenshot".to_string())?;
-    let mut png_bytes = Vec::new();
-    image::DynamicImage::ImageRgba8(img)
-        .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
-        .map_err(|e| format!("PNG encoding failed: {}", e))?;
-
-    Ok((phys_w, phys_h, rgba, png_bytes))
 }
 
 /// Point-in-time snapshot of a tab's state and rendering settings for offscreen screenshot capture.

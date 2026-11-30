@@ -314,18 +314,24 @@ pub fn build_post_header_specs(
     } else {
         post.author.name.clone()
     };
-    let mut left = vec![
-        HeaderItemSpec {
-            label: Cow::Owned(author_lbl),
-            font_size: 13.5 * scale,
-            horizontal_padding: 4.0,
-        },
-        HeaderItemSpec {
-            label: Cow::Owned(format!("@{}", post.author.handle)),
-            font_size: 12.5 * scale,
-            horizontal_padding: 4.0,
-        },
-    ];
+    let mut left = Vec::with_capacity(6);
+    if !is_nested {
+        left.push(HeaderItemSpec {
+            label: Cow::Borrowed("☐"),
+            font_size: 13.0 * scale,
+            horizontal_padding: 6.0,
+        });
+    }
+    left.push(HeaderItemSpec {
+        label: Cow::Owned(author_lbl),
+        font_size: 13.5 * scale,
+        horizontal_padding: 4.0,
+    });
+    left.push(HeaderItemSpec {
+        label: Cow::Owned(format!("@{}", post.author.handle)),
+        font_size: 12.5 * scale,
+        horizontal_padding: 4.0,
+    });
     if !post.created_at_display.is_empty() {
         left.push(HeaderItemSpec {
             label: Cow::Owned(post.created_at_display.clone()),

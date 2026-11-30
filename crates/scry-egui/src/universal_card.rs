@@ -2,8 +2,8 @@
 //! helpers, and `egui` geometry wrappers over [`scry_core::UniversalCardSpec`].
 
 use egui::{
-    Align, Color32, CornerRadius, Frame, Id, Layout, Margin, PointerButton, Pos2, Rect, RichText,
-    Sense, Stroke, Ui, UiBuilder, Vec2,
+    Align, Color32, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, PointerButton, Pos2,
+    Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2,
 };
 
 pub use scry_core::{
@@ -335,6 +335,108 @@ pub fn universal_card_action_button(
     resp
 }
 
+fn checkbox_drag_paint_slot_id() -> Id {
+    Id::unique("scry_egui_checkbox_drag_paint_target")
+}
+
+/// Renders a root-card selection checkbox (`☐` / `✓`) with expanded touch/mouse hit padding,
+/// crisp outline visibility, immediate mouse-down toggling, and click-and-drag paint selection
+/// across multiple cards. Returns `true` if `is_selected` should be toggled on this frame.
+pub fn universal_card_select_checkbox_toggled(
+    ui: &mut Ui,
+    is_selected: bool,
+    font_size: f32,
+    corner_radius: u8,
+    palette: &AppPalette,
+) -> bool {
+    let p = *palette;
+    let chk_fg = if is_selected {
+        p.text_primary
+    } else {
+        p.text_secondary
+    };
+    let font_id = egui::FontId::proportional(font_size.max(8.0));
+    let (galley, fixed_text_size) = ui.fonts_mut(|f| {
+        let g_box = f.layout_no_wrap("☐".to_string(), font_id.clone(), chk_fg);
+        let g_chk = f.layout_no_wrap("✓".to_string(), font_id, chk_fg);
+        let max_sz = g_box.size().max(g_chk.size());
+        let active = if is_selected { g_chk } else { g_box };
+        (active, max_sz)
+    });
+    let pad = egui::vec2(3.0, 1.0);
+    let desired_size = (fixed_text_size + pad * 2.0).ceil();
+    let (chk_rect, resp) = ui.allocate_exact_size(desired_size, Sense::click());
+    let hit_rect = chk_rect.expand2(egui::vec2(3.0, 3.0));
+
+    let ctx = ui.ctx();
+    let drag_slot = checkbox_drag_paint_slot_id();
+    let (primary_pressed, primary_down, pointer_pos) = ctx.input(|i| {
+        (
+            i.pointer.button_pressed(PointerButton::Primary),
+            i.pointer.button_down(PointerButton::Primary),
+            i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
+        )
+    });
+    if !primary_down {
+        ctx.data_mut(|d| d.remove_temp::<bool>(drag_slot));
+    }
+
+    let pointer_in_hit = resp.hovered()
+        || (ui.is_rect_visible(chk_rect) && pointer_pos.is_some_and(|pt| hit_rect.contains(pt)));
+    let mut toggled = false;
+
+    if pointer_in_hit {
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
+        if primary_pressed {
+            let target_selected = !is_selected;
+            ctx.data_mut(|d| d.insert_temp(drag_slot, target_selected));
+            mark_card_pointer_consumed(ctx);
+            toggled = true;
+        } else if primary_down
+            && let Some(target_selected) = ctx.data(|d| d.get_temp::<bool>(drag_slot))
+        {
+            mark_card_pointer_consumed(ctx);
+            if is_selected != target_selected {
+                toggled = true;
+            }
+        } else if ctx.input(|i| {
+            i.pointer.button_released(PointerButton::Primary)
+                || i.pointer.button_pressed(PointerButton::Secondary)
+                || i.pointer.button_released(PointerButton::Secondary)
+        }) {
+            mark_card_pointer_consumed(ctx);
+        }
+    }
+    if resp.secondary_clicked() {
+        mark_card_pointer_consumed(ctx);
+    }
+
+    if ui.is_rect_visible(chk_rect) {
+        let fill = if is_selected {
+            p.accent
+        } else if pointer_in_hit {
+            p.bg_card_hover
+        } else {
+            p.bg_input
+        };
+        let stroke = if is_selected || pointer_in_hit {
+            Stroke::new(1.0, p.accent)
+        } else {
+            Stroke::new(1.0, p.border_subtle)
+        };
+        ui.painter().rect(
+            chk_rect,
+            CornerRadius::same(corner_radius),
+            fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        let text_pos = chk_rect.center() - galley.size() * 0.5;
+        ui.painter().galley(text_pos, galley, chk_fg);
+    }
+    toggled
+}
+
 /// Result of rendering a height-capped collapsible body inside [`UniversalCard`].
 #[derive(Debug, Clone, Copy)]
 pub struct CollapsibleBodyResponse {
@@ -421,6 +523,7 @@ pub struct UniversalCardResponse {
     pub media_slot_rects: Vec<Rect>,
     pub attachment_clicked: Option<usize>,
     pub clicked: bool,
+    pub selection_toggled: bool,
     pub middle_clicked: bool,
     pub secondary_clicked: bool,
     pub body_toggle_clicked: bool,
@@ -466,6 +569,7 @@ pub struct UniversalCard<'a> {
     for_screenshot: bool,
     semantic_border: Option<(Color32, f32)>,
     background_override: Option<Color32>,
+    selected: Option<bool>,
     sense_click: bool,
     sense_middle_click: bool,
     header_left: Option<UiSlot<'a>>,
@@ -503,6 +607,7 @@ impl<'a> UniversalCard<'a> {
             for_screenshot: false,
             semantic_border: None,
             background_override: None,
+            selected: None,
             sense_click: false,
             sense_middle_click: false,
             header_left: None,
@@ -585,6 +690,20 @@ impl<'a> UniversalCard<'a> {
 
     pub fn background_override(mut self, bg: Option<Color32>) -> Self {
         self.background_override = bg;
+        self
+    }
+
+    pub fn selectable(mut self, is_selected: bool) -> Self {
+        self.selected = Some(is_selected);
+        self.sense_click = true;
+        self
+    }
+
+    pub fn selectable_maybe(mut self, is_selected: Option<bool>) -> Self {
+        self.selected = is_selected;
+        if is_selected.is_some() {
+            self.sense_click = true;
+        }
         self
     }
 
@@ -739,12 +858,20 @@ impl<'a> UniversalCard<'a> {
 
         let show_focus = self.is_focused && !self.for_screenshot;
         let show_match = self.is_matched && !self.for_screenshot;
+        let selectable_state = if self.for_screenshot {
+            None
+        } else {
+            self.selected
+        };
+        let is_selected_card = selectable_state.unwrap_or(false);
         let (border_color, border_width) = if show_focus {
             (p.accent, 2.0)
         } else if show_match {
             (p.match_highlight, 2.0)
         } else if let Some((sem_col, sem_w)) = self.semantic_border {
             (sem_col, sem_w)
+        } else if is_selected_card {
+            (p.accent, 1.5)
         } else {
             (p.border_color, 1.0)
         };
@@ -768,6 +895,7 @@ impl<'a> UniversalCard<'a> {
         let mut after_body_media_rect: Option<Rect> = None;
         let mut media_slot_rects: Vec<(usize, Rect)> = Vec::new();
         let mut body_toggle_clicked = false;
+        let mut selection_toggled = false;
         let mut body_content_bottom_y: Option<f32> = None;
         let for_screenshot = self.for_screenshot;
 
@@ -795,10 +923,12 @@ impl<'a> UniversalCard<'a> {
 
                 let body_top = cui.cursor().min;
 
-                let has_header =
-                    header_left_fn.is_some() || header_right_fn.is_some() || show_match;
+                let has_header = selectable_state.is_some()
+                    || header_left_fn.is_some()
+                    || header_right_fn.is_some()
+                    || show_match;
                 if has_header {
-                    let render_left_and_match =
+                    let mut render_left_and_match =
                         |ui: &mut Ui, left_fn: Option<UiSlot<'_>>, min_row_h: f32| {
                             ui.spacing_mut().interact_size =
                                 Vec2::new(0.0, min_row_h.max(base_row_h));
@@ -808,6 +938,17 @@ impl<'a> UniversalCard<'a> {
                                     egui::vec2(EGUI_HEADER_ITEM_SPACING, 2.0);
                                 if row_w >= 200.0 {
                                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                }
+                                if let Some(is_sel) = selectable_state
+                                    && universal_card_select_checkbox_toggled(
+                                        ui,
+                                        is_sel,
+                                        (11.0 * scale).round(),
+                                        3,
+                                        &p,
+                                    )
+                                {
+                                    selection_toggled = true;
                                 }
                                 if let Some(lfn) = left_fn {
                                     lfn(ui);
@@ -854,7 +995,7 @@ impl<'a> UniversalCard<'a> {
                             0.0
                         };
 
-                        if header_left_fn.is_some() || show_match {
+                        if selectable_state.is_some() || header_left_fn.is_some() || show_match {
                             let side_avail_w = if right_used_w > 0.0 {
                                 target_inner_w - right_used_w - EGUI_HEADER_ITEM_SPACING
                             } else {
@@ -1129,6 +1270,9 @@ impl<'a> UniversalCard<'a> {
                 && ctx.input(|i| i.pointer.button_pressed(PointerButton::Primary))
             {
                 clicked = true;
+                if selectable_state.is_some() && ctx.input(|i| i.modifiers.alt) {
+                    selection_toggled = true;
+                }
                 mark_card_pointer_consumed(ctx);
             }
             if self.sense_click
@@ -1180,6 +1324,7 @@ impl<'a> UniversalCard<'a> {
             media_slot_rects: slot_rects_out,
             attachment_clicked,
             clicked,
+            selection_toggled,
             middle_clicked,
             secondary_clicked,
             body_toggle_clicked,

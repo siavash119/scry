@@ -129,6 +129,12 @@ pub enum ShellMessage {
     WindowFocused(iced::window::Id),
     WindowScoped(iced::window::Id, Box<ShellMessage>),
     AsyncMediaReady,
+    SaveScreenshotAsPicked {
+        tab_id: TabId,
+        path: Option<PathBuf>,
+    },
+    DismissTabScreenshotStatus(TabId),
+    ScreenshotToastTick,
     DirectGpuAllocated {
         key: scry_core::MediaKey,
         epoch: MediaCacheEpoch,
@@ -954,6 +960,10 @@ impl BrowserShell {
         self.core.screenshot_pool().pending_count()
     }
 
+    pub fn stage_next_save_screenshot_path(&mut self, path: Option<std::path::PathBuf>) {
+        self.core.stage_next_save_screenshot_path(path);
+    }
+
     pub fn wait_for_pending_screenshots(&mut self, timeout: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
         loop {
@@ -1272,6 +1282,7 @@ impl BrowserShell {
             ctrl.set_smooth_scrolling(wheel, kb);
             ctrl.stream.focused_idx = core_stream.focused_idx;
             ctrl.stream.sub_focus = core_stream.sub_focus;
+            ctrl.stream.selection = core_stream.selection;
             ctrl.stream.expanded_media = core_stream.expanded_media;
             ctrl.stream.zoomed_media = core_stream.zoomed_media;
             ctrl.stream.revealed_sensitive_media = core_stream.revealed_sensitive_media;
@@ -1517,6 +1528,12 @@ impl BrowserShell {
 
         // 8. Clipboard writes & reads
         let is_sandboxed = self.core.settings().profile().is_sandboxed;
+        if fx.clear_private_clipboard {
+            self.last_clipboard_content = None;
+            if !is_sandboxed {
+                tasks.push(iced::clipboard::write(iced::clipboard::Content::Text(String::new())).discard());
+            }
+        }
         for payload in fx.clipboard_writes {
             if let Some(clip) = clipboard_payload_to_iced(payload) {
                 self.last_clipboard_content = Some(clip.clone());
@@ -1578,7 +1595,28 @@ impl BrowserShell {
             tasks.push(self.run_plugin_file_dialog(dialog_req));
         }
         for picker_req in fx.settings_pickers {
-            if is_sandboxed {
+            if let SettingsPickerKind::SaveScreenshotAs {
+                tab_id,
+                default_path,
+            } = picker_req
+            {
+                if is_sandboxed {
+                    tasks.push(self.update(ShellMessage::SaveScreenshotAsPicked {
+                        tab_id,
+                        path: None,
+                    }));
+                } else {
+                    tasks.push(Task::perform(
+                        crate::profile::pick_save_file(
+                            "Save Screenshot As",
+                            default_path,
+                            "PNG Images",
+                            &["png"],
+                        ),
+                        move |path| ShellMessage::SaveScreenshotAsPicked { tab_id, path },
+                    ));
+                }
+            } else if is_sandboxed {
                 let sev = match picker_req {
                     SettingsPickerKind::BackupFile { .. } => SettingsEvent::backup_file_picked(None),
                     SettingsPickerKind::ExportFile { .. } => SettingsEvent::export_file_picked(None),
@@ -1589,6 +1627,10 @@ impl BrowserShell {
                     SettingsPickerKind::ProfilePath { kind, .. } => {
                         SettingsEvent::profile_path_picked(kind, None)
                     }
+                    SettingsPickerKind::ScreenshotsDirectory { .. }
+                    | SettingsPickerKind::SaveScreenshotAs { .. } => {
+                        SettingsEvent::screenshots_dir_picked(None)
+                    }
                 };
                 tasks.push(self.update(ShellMessage::Settings(sev)));
             } else {
@@ -1598,12 +1640,20 @@ impl BrowserShell {
 
         // 10. Offscreen screenshots via ShellCore's owned ScreenshotWorkerPool
         for (pid, shot_req) in fx.screenshot_requests {
-            match self
-                .views
-                .plugin_screenshot_renderer(self.core.router(), &pid)
-            {
+            let renderer_res: Result<Option<crate::plugin::OffscreenScreenshotRenderer>, String> =
+                if pid == scry_runtime::UNIFIED_FEED_SCREENSHOT_PLUGIN_ID {
+                    Ok(Some(std::sync::Arc::new(
+                        crate::screenshot::render_unified_feed_screenshot,
+                    )))
+                } else {
+                    self.views
+                        .plugin_screenshot_renderer(self.core.router(), &pid)
+                };
+            match renderer_res {
                 Ok(Some(renderer)) => {
-                    let pal = self.content_palette_for_plugin(Some(&pid));
+                    let pal_plugin = (pid != scry_runtime::UNIFIED_FEED_SCREENSHOT_PLUGIN_ID)
+                        .then_some(pid.as_str());
+                    let pal = self.content_palette_for_plugin(pal_plugin);
                     let private_snapshot = scry_runtime::snapshot_shared_private_bytes(
                         self.media_cache.private_bytes(),
                     );
@@ -2990,6 +3040,13 @@ impl BrowserShell {
                     .collect();
                 Task::batch(tasks)
             }
+            ShellMessage::SaveScreenshotAsPicked { tab_id, path } => {
+                self.dispatch_core(ShellAction::SaveScreenshotAsPicked { tab_id, path })
+            }
+            ShellMessage::DismissTabScreenshotStatus(tid) => {
+                self.dispatch_core(ShellAction::DismissTabScreenshotStatus(tid))
+            }
+            ShellMessage::ScreenshotToastTick => Task::none(),
             ShellMessage::DirectGpuAllocated {
                 key,
                 epoch,
@@ -3091,6 +3148,19 @@ impl BrowserShell {
                 self.core.settings_mut().toggle_feed_media_only();
                 self.sync_active_unified_feed_bodies();
                 Task::none()
+            }
+            DefaultViewMessage::ToggleFeedCardSelection {
+                container_id,
+                item_key,
+            } => self.dispatch_core(ShellAction::ToggleUnifiedFeedCardSelection {
+                container_id,
+                item_key,
+            }),
+            DefaultViewMessage::ClearFeedSelection(container_id) => {
+                self.dispatch_core(ShellAction::ClearUnifiedFeedSelection { container_id })
+            }
+            DefaultViewMessage::ToggleFeedSelectedOnly(container_id) => {
+                self.dispatch_core(ShellAction::ToggleUnifiedFeedSelectedOnly { container_id })
             }
             DefaultViewMessage::RefreshUnifiedFeed(cid) => {
                 self.dispatch_core(ShellAction::UnifiedFeedStreamAction {
@@ -4285,6 +4355,68 @@ impl BrowserShell {
             .width(Length::Fill)
             .height(Length::Fill);
 
+        if let Some(active_id) = tab_tree.active_tab_id
+            && let Some(shot_msg) = self.core.tab_screenshot_status(active_id)
+        {
+            let is_err = shot_msg.starts_with("Screenshot failed")
+                || shot_msg.starts_with("Screenshot error")
+                || shot_msg.contains("failed");
+            let dot = if is_err { "⚠" } else { "✓" };
+            let fg = if is_err { p.danger } else { p.accent_green };
+            let msg_owned = format!("{dot} {shot_msg}");
+            let dismiss_btn = iced::widget::button(
+                iced::widget::text("✕").size(11).color(p.text_secondary),
+            )
+            .padding([2, 6])
+            .style(move |_theme, st| iced::widget::button::Style {
+                background: Some(
+                    if matches!(st, iced::widget::button::Status::Hovered) {
+                        p.bg_card_hover
+                    } else {
+                        p.bg_surface
+                    }
+                    .into(),
+                ),
+                border: iced::Border {
+                    color: p.border_subtle,
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                text_color: p.text_secondary,
+                ..Default::default()
+            })
+            .on_press(ShellMessage::DismissTabScreenshotStatus(active_id));
+
+            let toast_bar = container(
+                row![
+                    container(
+                        iced::widget::text(msg_owned)
+                            .size(12)
+                            .color(fg)
+                            .wrapping(iced::widget::text::Wrapping::None),
+                    )
+                    .width(Length::Fill)
+                    .clip(true),
+                    dismiss_btn,
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([6, 12])
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_surface.into()),
+                border: iced::Border {
+                    color: p.border_subtle,
+                    width: 1.0,
+                    radius: 0.0.into(),
+                },
+                ..Default::default()
+            })
+            .boxed();
+            content_col = content_col.push(toast_bar);
+        }
+
         if is_search_open {
             let (query, highlight_enabled, status) =
                 if let Some(active_id) = tab_tree.active_tab_id {
@@ -4543,6 +4675,8 @@ impl BrowserShell {
                         card_width_mode: surface.card_width_mode,
                         max_card_width: surface.max_card_width,
                         media_only: surface.media_only,
+                        selected_count: surface.selected_count,
+                        selected_only: surface.selected_only,
                         child_tab_count: surface.child_tab_count,
                         modifiers: view_ctx.modifiers,
                         palette: p,
@@ -4724,6 +4858,16 @@ impl BrowserShell {
             subs.push(
                 iced::time::every(std::time::Duration::from_millis(50))
                     .map(|_| ShellMessage::TabBlinkTick),
+            );
+        }
+
+        if active_tab
+            .and_then(|tid| self.core.tab_screenshot_status(tid))
+            .is_some()
+        {
+            subs.push(
+                iced::time::every(std::time::Duration::from_millis(250))
+                    .map(|_| ShellMessage::ScreenshotToastTick),
             );
         }
 

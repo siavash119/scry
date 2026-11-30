@@ -1962,6 +1962,7 @@ fn active_section_title(active_section: &str, plugins: &[PluginSettingsSummary])
         "appearance" => "Appearance".to_string(),
         "keybindings" => "Keybindings".to_string(),
         "privacy" => "Session & Privacy".to_string(),
+        "screenshots" => "Screenshots".to_string(),
         "plugins" => "Plugins".to_string(),
         "backup" => "Backup & Reset".to_string(),
         other => {
@@ -2031,6 +2032,7 @@ fn ui_left_rail_nav(
         ("appearance", "Appearance", true),
         ("keybindings", "Keybindings", true),
         ("privacy", "Session & Privacy", true),
+        ("screenshots", "Screenshots", true),
         ("plugins", "Plugins", !is_standalone),
         ("backup", "Backup & Reset", true),
     ];
@@ -2074,6 +2076,7 @@ fn ui_top_nav_bar(
             ("appearance", "Appearance", true),
             ("keybindings", "Keybindings", true),
             ("privacy", "Privacy", true),
+            ("screenshots", "Screenshots", true),
             ("plugins", "Plugins", !is_standalone),
             ("backup", "Backup & Reset", true),
         ];

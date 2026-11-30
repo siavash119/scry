@@ -19,8 +19,8 @@ use crate::media::MediaStore;
 use crate::plugin::{
     ClipboardPayload, ClipboardReadData, ClipboardReadKind, OpenPanelInfo, PluginCore, PluginEvent,
     PluginHeaderContext, PluginInputEvent, PluginOutcome, PluginSnapshot, PluginStateRef,
-    PluginSubscriptions, PluginTask, PluginTopology, PluginUpdateContext, RegisteredPluginTypes,
-    RouteInPlaceUpdate, SearchStatus,
+    PluginSubscriptions, PluginTask, PluginTopology, PluginUpdateContext, PreparedStreamScreenshot,
+    RegisteredPluginTypes, RouteInPlaceUpdate, SearchStatus,
 };
 use crate::profile::{PluginContext, ShellProfile, persist_file_nonblocking};
 use crate::route::{PluginHeaderAction, PluginRoute, PluginSettingsSection, SYSTEM_PLUGIN_ID};
@@ -37,6 +37,12 @@ pub const NO_UI_FRONTEND_ERROR: &str =
 /// execution live in a single canonical implementation in `scry-runtime`.
 pub trait CliDispatchHost {
     fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])>;
+    fn claim_plugin_for_cli_url(
+        &self,
+        url: &str,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Option<&'static str>;
     fn execute_plugin_cli(
         &self,
         profile: &ShellProfile,
@@ -75,6 +81,38 @@ pub fn format_runtime_shell_help<H: CliDispatchHost + ?Sized>(
         "    --toolkit <iced|egui>     Select UI frontend toolkit at launch\n    --no-ipc                  Disable single-instance IPC socket forwarding and binding\n    --profile-dir <DIR>",
         1,
     )
+}
+
+fn extract_first_positional_cli_arg(args: &[String]) -> Option<&str> {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            return args.get(i + 1).map(String::as_str);
+        }
+        if matches!(
+            a,
+            "-o" | "--output"
+                | "--posts"
+                | "--width"
+                | "--mode"
+                | "-d"
+                | "--directory"
+                | "-c"
+                | "--config"
+                | "--site"
+                | "--api-base"
+        ) {
+            i += 2;
+            continue;
+        }
+        if a.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return Some(a);
+    }
+    None
 }
 
 /// Shared CLI argument resolver and subcommand dispatcher used by both `BrowserShell::run` and
@@ -131,6 +169,45 @@ pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
     match parse_shell_cli_args(&stripped_args, standalone_plugin, &subcommand_slices) {
         Ok(ParsedShellCli::Help) => {
             Ok(RuntimeCliOutcome::Help(format_runtime_shell_help(host, &profile)))
+        }
+        Ok(ParsedShellCli::TopLevelSubcommand { subcommand, args }) => {
+            if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+                return Ok(RuntimeCliOutcome::Help(format!(
+                    "Usage: {} {subcommand} <URL> [--posts <IDS>] [--width <PX>] [--expand-images] [-o <PATH>] [--clipboard]\n",
+                    profile.app_id
+                )));
+            }
+            let Some(target_url) = extract_first_positional_cli_arg(&args) else {
+                return Err((
+                    1,
+                    format!(
+                        "Error: Missing <URL> for '{subcommand}'. Usage: {} {subcommand} <URL> [--posts <IDS>] [--width <PX>] [--expand-images] [-o <PATH>] [--clipboard]",
+                        profile.app_id
+                    ),
+                ));
+            };
+            let settings = SettingsController::load(profile);
+            let Some(plugin_id) = host.claim_plugin_for_cli_url(
+                target_url,
+                &settings,
+                settings.profile().is_standalone,
+            ) else {
+                return Err((
+                    1,
+                    format!(
+                        "Error: No enabled plugin claims URL '{target_url}' for '{subcommand}'"
+                    ),
+                ));
+            };
+            host.execute_plugin_cli(
+                settings.profile(),
+                &settings,
+                plugin_id,
+                &subcommand,
+                &args,
+            )
+            .map(|()| RuntimeCliOutcome::SubcommandExecuted)
+            .map_err(|code| (code, String::new()))
         }
         Ok(ParsedShellCli::PluginSubcommand {
             plugin_id,
@@ -491,6 +568,7 @@ trait ErasedPluginCore: Send + 'static {
     ) -> PluginSubscriptions<RouterMessage>;
 
     fn cli_subcommands(&self) -> &'static [PluginCliSubcommand];
+    fn claims_cli_url(&self, url: &str) -> bool;
     fn execute_cli(
         &self,
         ctx: &PluginContext,
@@ -502,6 +580,31 @@ trait ErasedPluginCore: Send + 'static {
     fn cookie_domains(&self) -> Vec<scry_core::CookieDomainSpec>;
     fn on_cookies_updated(&mut self);
     fn on_shell_settings_changed(&mut self, settings: &ShellSettings);
+    fn archive_screenshot_dir_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        media: &MediaStore,
+    ) -> Option<std::path::PathBuf>;
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_screenshot_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        ctx: PluginUpdateContext,
+        media: &mut MediaStore,
+        tab_id: TabId,
+        scope: scry_core::ScreenshotCaptureScope,
+        render_width_override: Option<u32>,
+        effective_theme: scry_core::CustomColors,
+    ) -> Result<PreparedStreamScreenshot, String>;
+    fn on_screenshot_status_changed_erased(
+        &mut self,
+        tab_id: TabId,
+        status: Option<&str>,
+        in_progress: bool,
+    );
+    fn on_screenshot_clipboard_written_erased(&mut self, payload: &ClipboardPayload);
 }
 
 struct CoreSlotWrapper<C: PluginCore> {
@@ -625,6 +728,7 @@ impl<C: PluginCore> CoreSlotWrapper<C> {
                 .into_iter()
                 .map(|s| s.map(move |m| RouterMessage::new(pid, m)))
                 .collect(),
+            stream_screenshot_intents: outcome.stream_screenshot_intents,
             nav_actions,
             private_nav_actions,
             cross_url_actions: outcome.cross_url_actions,
@@ -634,6 +738,7 @@ impl<C: PluginCore> CoreSlotWrapper<C> {
             shell_commands: outcome.shell_commands,
             open_settings_section: outcome.open_settings_section,
             settings_status: outcome.settings_status,
+            shell_settings_messages: outcome.shell_settings_messages,
             panel_actions: outcome.panel_actions,
             save_settings: outcome.save_settings,
         }
@@ -1071,6 +1176,10 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.core.cli_subcommands()
     }
 
+    fn claims_cli_url(&self, url: &str) -> bool {
+        self.core.claims_cli_url(url)
+    }
+
     fn execute_cli(
         &self,
         ctx: &PluginContext,
@@ -1094,6 +1203,63 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
 
     fn on_shell_settings_changed(&mut self, settings: &ShellSettings) {
         self.core.on_shell_settings_changed(settings);
+    }
+
+    fn archive_screenshot_dir_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        media: &MediaStore,
+    ) -> Option<std::path::PathBuf> {
+        let typed = route.typed::<C::Route>()?;
+        self.core
+            .archive_screenshot_dir(tab_id, typed, self.snapshot(workspace, Some(tab_id), media))
+    }
+
+    fn prepare_screenshot_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        ctx: PluginUpdateContext,
+        media: &mut MediaStore,
+        tab_id: TabId,
+        scope: scry_core::ScreenshotCaptureScope,
+        render_width_override: Option<u32>,
+        effective_theme: scry_core::CustomColors,
+    ) -> Result<PreparedStreamScreenshot, String> {
+        let topology = PluginTopology::new(
+            workspace,
+            self.core.id(),
+            Some(tab_id),
+            &self.open_panels_cache,
+        );
+        let state = PluginStateRef {
+            tabs: &mut self.tabs,
+            topology,
+            media,
+        };
+        self.core.prepare_screenshot(
+            ctx,
+            state,
+            tab_id,
+            scope,
+            render_width_override,
+            effective_theme,
+        )
+    }
+
+    fn on_screenshot_status_changed_erased(
+        &mut self,
+        tab_id: TabId,
+        status: Option<&str>,
+        in_progress: bool,
+    ) {
+        self.core
+            .on_screenshot_status_changed(&mut self.tabs, tab_id, status, in_progress);
+    }
+
+    fn on_screenshot_clipboard_written_erased(&mut self, payload: &ClipboardPayload) {
+        self.core.on_screenshot_clipboard_written(payload);
     }
 }
 
@@ -1412,11 +1578,75 @@ impl RuntimeRouter {
         }
     }
 
+    pub fn plugin_archive_screenshot_dir(
+        &self,
+        workspace: &ShellWorkspace,
+        plugin_id: &str,
+        tab_id: TabId,
+        route: &PluginRoute,
+        media: &MediaStore,
+    ) -> Option<std::path::PathBuf> {
+        let entry = self.entries.iter().find(|e| e.plugin.id() == plugin_id)?;
+        entry
+            .plugin
+            .archive_screenshot_dir_erased(workspace, tab_id, route, media)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_plugin_screenshot(
+        &mut self,
+        workspace: &ShellWorkspace,
+        plugin_id: &str,
+        ctx: PluginUpdateContext,
+        media: &mut MediaStore,
+        tab_id: TabId,
+        scope: scry_core::ScreenshotCaptureScope,
+        render_width_override: Option<u32>,
+        effective_theme: scry_core::CustomColors,
+    ) -> Result<PreparedStreamScreenshot, String> {
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.plugin.id() == plugin_id)
+        else {
+            return Err(format!("Plugin '{plugin_id}' is not registered"));
+        };
+        entry.plugin.prepare_screenshot_erased(
+            workspace,
+            ctx,
+            media,
+            tab_id,
+            scope,
+            render_width_override,
+            effective_theme,
+        )
+    }
+
     pub fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])> {
         self.entries
             .iter()
             .map(|e| (e.plugin.id(), e.plugin.cli_subcommands()))
             .collect()
+    }
+
+    pub fn claim_plugin_for_cli_url(
+        &self,
+        url: &str,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Option<&'static str> {
+        let reg_ids = self.registered_ids();
+        for pid in shell_settings.effective_plugin_order(&reg_ids) {
+            if !is_standalone && !shell_settings.is_plugin_enabled(&pid) {
+                continue;
+            }
+            if let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == pid)
+                && entry.plugin.claims_cli_url(url)
+            {
+                return Some(entry.plugin.id());
+            }
+        }
+        None
     }
 
     pub fn format_help(&self, profile: &ShellProfile) -> String {
@@ -2789,11 +3019,52 @@ impl RuntimeRouter {
         }
         all
     }
+
+    pub fn notify_plugin_screenshot_status(
+        &mut self,
+        plugin_id: &str,
+        tab_id: TabId,
+        status: Option<&str>,
+        in_progress: bool,
+    ) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.plugin.id() == plugin_id)
+        {
+            entry
+                .plugin
+                .on_screenshot_status_changed_erased(tab_id, status, in_progress);
+        }
+    }
+
+    pub fn notify_plugin_screenshot_clipboard(
+        &mut self,
+        plugin_id: &str,
+        payload: &ClipboardPayload,
+    ) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.plugin.id() == plugin_id)
+        {
+            entry.plugin.on_screenshot_clipboard_written_erased(payload);
+        }
+    }
 }
 
 impl CliDispatchHost for RuntimeRouter {
     fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])> {
         self.cli_subcommand_specs()
+    }
+
+    fn claim_plugin_for_cli_url(
+        &self,
+        url: &str,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Option<&'static str> {
+        self.claim_plugin_for_cli_url(url, shell_settings, is_standalone)
     }
 
     fn execute_plugin_cli(

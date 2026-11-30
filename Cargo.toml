@@ -126,6 +126,10 @@ required-features = ["egui", "chan", "notes"]
 name = "standalone_and_multi_plugin_profiles"
 required-features = ["chan", "x"]
 
+[[test]]
+name = "stream_selection_and_screenshots"
+required-features = ["iced", "egui", "chan", "notes", "x"]
+
 [profile.release]
 strip = true
 lto = "fat"

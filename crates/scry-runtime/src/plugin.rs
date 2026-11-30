@@ -1366,6 +1366,62 @@ impl Drop for ScreenshotWorkerPool {
     }
 }
 
+/// Synthetic renderer identifier targeting built-in `UnifiedFeed` offscreen screenshot capture.
+pub const UNIFIED_FEED_SCREENSHOT_PLUGIN_ID: &str = "__unified_feed__";
+
+/// Toolkit-free snapshot of a `Container`'s `UnifiedFeed` cards and stream state prepared by
+/// `ShellCore` for offscreen `StreamScreenshot` rasterization.
+#[derive(Debug, Clone)]
+pub struct UnifiedFeedScreenshotJob {
+    pub container_id: TabId,
+    pub items: Vec<FeedItem>,
+    pub stream: scry_core::VirtualStream<u8>,
+    pub render_width: f32,
+    pub render_height: f32,
+    pub font_scale: f32,
+    pub card_width_mode: scry_core::CardWidthMode,
+    pub max_card_width: f32,
+    pub crop_to_content_width: bool,
+    pub effective_theme: scry_core::CustomColors,
+    pub is_private: bool,
+}
+
+/// Self-contained offscreen capture snapshot prepared by [`PluginCore::prepare_screenshot`] (or
+/// `ShellCore` for `UnifiedFeed`) and orchestrated by `ShellCore` onto [`ScreenshotWorkerPool`].
+pub struct PreparedStreamScreenshot {
+    pub plugin_id: String,
+    pub tab_id: TabId,
+    pub is_private: bool,
+    pub metadata: scry_core::ScreenshotFilenameContext,
+    pub preformatted_filename: Option<String>,
+    pub archive_screenshots_dir: Option<PathBuf>,
+    pub payload: Box<dyn Any + Send + Sync>,
+}
+
+impl std::fmt::Debug for PreparedStreamScreenshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedStreamScreenshot")
+            .field("plugin_id", &self.plugin_id)
+            .field("tab_id", &self.tab_id)
+            .field("is_private", &self.is_private)
+            .field("metadata", &self.metadata)
+            .field("archive_screenshots_dir", &self.archive_screenshots_dir)
+            .finish()
+    }
+}
+
+/// Declarative intent requesting `ShellCore` to capture or prompt `Save Screenshot As…` for a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamScreenshotIntent {
+    Capture {
+        tab_id: TabId,
+        scope: scry_core::ScreenshotCaptureScope,
+    },
+    SaveAs {
+        tab_id: TabId,
+    },
+}
+
 /// Toolkit-free offscreen screenshot rasterization request emitted by [`PluginCore`].
 pub struct PluginScreenshotRequest<M> {
     pub tab_id: Option<TabId>,
@@ -1595,6 +1651,7 @@ pub struct PluginOutcome<R, M> {
     pub clipboard_reads: Vec<ClipboardReadRequest<M>>,
     pub file_dialogs: Vec<FileDialogRequest<M>>,
     pub screenshot_requests: Vec<PluginScreenshotRequest<M>>,
+    pub stream_screenshot_intents: Vec<StreamScreenshotIntent>,
     pub nav_actions: Vec<(Option<TabId>, NavAction<R>)>,
     pub private_nav_actions: Vec<(Option<TabId>, NavAction<R>)>,
     pub cross_url_actions: Vec<CrossUrlRequest>,
@@ -1604,6 +1661,7 @@ pub struct PluginOutcome<R, M> {
     pub shell_commands: Vec<ShellCommand>,
     pub open_settings_section: Option<String>,
     pub settings_status: Option<SettingsStatus>,
+    pub shell_settings_messages: Vec<crate::settings_controller::ShellSettingsMessage>,
     pub panel_actions: Vec<PluginPanelAction>,
     pub save_settings: bool,
 }
@@ -1625,6 +1683,7 @@ impl<R, M> PluginOutcome<R, M> {
             clipboard_reads: Vec::new(),
             file_dialogs: Vec::new(),
             screenshot_requests: Vec::new(),
+            stream_screenshot_intents: Vec::new(),
             nav_actions: Vec::new(),
             private_nav_actions: Vec::new(),
             cross_url_actions: Vec::new(),
@@ -1634,6 +1693,7 @@ impl<R, M> PluginOutcome<R, M> {
             shell_commands: Vec::new(),
             open_settings_section: None,
             settings_status: None,
+            shell_settings_messages: Vec::new(),
             panel_actions: Vec::new(),
             save_settings: false,
         }
@@ -1670,6 +1730,8 @@ impl<R, M> PluginOutcome<R, M> {
         self.clipboard_reads.extend(other.clipboard_reads);
         self.file_dialogs.extend(other.file_dialogs);
         self.screenshot_requests.extend(other.screenshot_requests);
+        self.stream_screenshot_intents
+            .extend(other.stream_screenshot_intents);
         self.nav_actions.extend(other.nav_actions);
         self.private_nav_actions.extend(other.private_nav_actions);
         self.cross_url_actions.extend(other.cross_url_actions);
@@ -1683,6 +1745,8 @@ impl<R, M> PluginOutcome<R, M> {
         if other.settings_status.is_some() {
             self.settings_status = other.settings_status;
         }
+        self.shell_settings_messages
+            .extend(other.shell_settings_messages);
         self.panel_actions.extend(other.panel_actions);
         self.save_settings |= other.save_settings;
     }
@@ -1719,6 +1783,11 @@ impl<R, M> PluginOutcome<R, M> {
 
     pub fn with_screenshot_request(mut self, req: PluginScreenshotRequest<M>) -> Self {
         self.screenshot_requests.push(req);
+        self
+    }
+
+    pub fn with_stream_screenshot(mut self, intent: StreamScreenshotIntent) -> Self {
+        self.stream_screenshot_intents.push(intent);
         self
     }
 
@@ -2013,8 +2082,57 @@ pub trait PluginCore: Any + Send + 'static {
 
     fn on_shell_settings_changed(&mut self, _settings: &scry_core::ShellSettings) {}
 
+    /// Optional archive screenshot directory for `tab_id` when `ShellSettings::screenshot_storage_mode`
+    /// is [`scry_core::ScreenshotStorageMode::RelativeToArchive`].
+    ///
+    /// Returns `Some(dir)` when the stream is archived/pinned locally; returns `None` for unarchived
+    /// streams so `ShellCore` falls back cleanly to the global `screenshots_directory`.
+    fn archive_screenshot_dir(
+        &self,
+        _tab_id: TabId,
+        _route: &Self::Route,
+        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Option<PathBuf> {
+        None
+    }
+
+    /// Prepares a toolkit-free [`PreparedStreamScreenshot`] snapshot for offscreen rasterization
+    /// orchestrated by `ShellCore`.
+    fn prepare_screenshot(
+        &mut self,
+        _ctx: PluginUpdateContext,
+        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        _tab_id: TabId,
+        _scope: scry_core::ScreenshotCaptureScope,
+        _render_width_override: Option<u32>,
+        _effective_theme: scry_core::CustomColors,
+    ) -> Result<PreparedStreamScreenshot, String> {
+        Err(format!("{} does not support stream screenshots", self.name()))
+    }
+
+    /// Notified by `ShellCore` when a centralized stream screenshot begins, finishes, or expires
+    /// on `tab_id` so plugins with inline toolbar status pills stay in sync.
+    fn on_screenshot_status_changed(
+        &mut self,
+        _tabs: &mut PluginTabStore<Self::TabState>,
+        _tab_id: TabId,
+        _status: Option<&str>,
+        _in_progress: bool,
+    ) {
+    }
+
+    /// Notified by `ShellCore` when a centralized stream screenshot copies an image to the
+    /// clipboard for this plugin.
+    fn on_screenshot_clipboard_written(&mut self, _payload: &ClipboardPayload) {}
+
     fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
         &[]
+    }
+
+    /// Returns `true` when this plugin claims `<URL>` for top-level multi-plugin CLI dispatch
+    /// (such as `scry screenshot <URL>`).
+    fn claims_cli_url(&self, _url: &str) -> bool {
+        false
     }
 
     fn execute_cli(

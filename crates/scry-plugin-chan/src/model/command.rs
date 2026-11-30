@@ -5,20 +5,22 @@ pub use scry_core::{
 };
 use scry_core::{
     KeybindScope, STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP,
-    STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLOSE_NESTED,
-    STREAM_ACTION_COPY_TEXT, STREAM_ACTION_DELETE_POST, STREAM_ACTION_JUMP_BACK,
-    STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT,
-    STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_BACKGROUND, STREAM_ACTION_OPEN_COMPOSER,
-    STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_PRIVATE,
-    STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
-    STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT,
-    STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH, STREAM_ACTION_REPLY_POST,
-    STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP, STREAM_ACTION_SUBMIT_COMPOSER,
-    STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_AUTO_REFRESH,
-    STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_MEDIA_ONLY,
-    STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_POST_NESTING,
-    STREAM_ACTION_TOGGLE_SUB_NESTING, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
-    deduplicate_keybind_sequences,
+    STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLEAR_SELECTION,
+    STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT, STREAM_ACTION_DELETE_POST,
+    STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT,
+    STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_BACKGROUND,
+    STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
+    STREAM_ACTION_OPEN_PRIVATE, STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN,
+    STREAM_ACTION_PAGE_UP, STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_PREV,
+    STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH,
+    STREAM_ACTION_REPLY_POST, STREAM_ACTION_SCREENSHOT_SAVE_AS,
+    STREAM_ACTION_SCREENSHOT_SELECTED, STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_SCROLL_DOWN,
+    STREAM_ACTION_SCROLL_UP, STREAM_ACTION_SUBMIT_COMPOSER, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
+    STREAM_ACTION_TOGGLE_AUTO_REFRESH, STREAM_ACTION_TOGGLE_INLINE_EXPAND,
+    STREAM_ACTION_TOGGLE_MEDIA_ONLY, STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
+    STREAM_ACTION_TOGGLE_POST_NESTING, STREAM_ACTION_TOGGLE_SELECTED_ONLY,
+    STREAM_ACTION_TOGGLE_SELECTION, STREAM_ACTION_TOGGLE_SUB_NESTING, STREAM_ACTION_TOP,
+    STREAM_ACTION_ZOOM_MEDIA, deduplicate_keybind_sequences,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -103,8 +105,10 @@ pub enum AppCommand {
     NavigatePrevYouReply,
     JumpToNewPosts,
     TogglePostSelection,
+    ClearPostSelection,
     ScreenshotSelectedPosts,
     ScreenshotThread,
+    ScreenshotSaveAs,
 }
 
 impl AppCommand {
@@ -125,7 +129,6 @@ impl AppCommand {
                 AppCommand::ToggleCatalog,
                 AppCommand::CycleCatalogSort,
                 AppCommand::ToggleGallery,
-                AppCommand::ToggleSelectedOnly,
                 AppCommand::ToggleVideoPlayback,
                 AppCommand::ToggleVideoMute,
                 AppCommand::CopyPostMedia,
@@ -146,14 +149,6 @@ impl AppCommand {
                 AppCommand::QrToggleRandomizeFilename,
                 AppCommand::QrTogglePin,
                 AppCommand::QrToggleDetach,
-            ],
-        },
-        KeybindSection {
-            title: "Screenshots",
-            commands: &[
-                AppCommand::TogglePostSelection,
-                AppCommand::ScreenshotSelectedPosts,
-                AppCommand::ScreenshotThread,
             ],
         },
         KeybindSection {
@@ -241,8 +236,10 @@ impl AppCommand {
             AppCommand::NavigatePrevYouReply,
             AppCommand::JumpToNewPosts,
             AppCommand::TogglePostSelection,
+            AppCommand::ClearPostSelection,
             AppCommand::ScreenshotSelectedPosts,
             AppCommand::ScreenshotThread,
+            AppCommand::ScreenshotSaveAs,
         ]
     }
 
@@ -285,6 +282,12 @@ impl AppCommand {
                 | AppCommand::ToggleImagesOnly
                 | AppCommand::CopyPostText
                 | AppCommand::DeleteSelectedPost
+                | AppCommand::TogglePostSelection
+                | AppCommand::ClearPostSelection
+                | AppCommand::ToggleSelectedOnly
+                | AppCommand::ScreenshotSelectedPosts
+                | AppCommand::ScreenshotThread
+                | AppCommand::ScreenshotSaveAs
                 | AppCommand::OpenQuickReply
                 | AppCommand::QuoteSelectedPost
                 | AppCommand::SubmitPost
@@ -327,7 +330,7 @@ impl AppCommand {
             AppCommand::OpenFileExplorer => "open_file_explorer",
             AppCommand::ToggleImagesOnly => STREAM_ACTION_TOGGLE_MEDIA_ONLY,
             AppCommand::ToggleGallery => "toggle_gallery",
-            AppCommand::ToggleSelectedOnly => "toggle_selected_only",
+            AppCommand::ToggleSelectedOnly => STREAM_ACTION_TOGGLE_SELECTED_ONLY,
             AppCommand::ToggleCatalog => "toggle_catalog",
             AppCommand::RefreshView => STREAM_ACTION_REFRESH,
             AppCommand::RefreshAllThreads => "refresh_all_threads",
@@ -380,9 +383,11 @@ impl AppCommand {
             AppCommand::NavigateNextYouReply => "navigate_next_you_reply",
             AppCommand::NavigatePrevYouReply => "navigate_prev_you_reply",
             AppCommand::JumpToNewPosts => "jump_to_new_posts",
-            AppCommand::TogglePostSelection => "toggle_post_selection",
-            AppCommand::ScreenshotSelectedPosts => "screenshot_selected_posts",
-            AppCommand::ScreenshotThread => "screenshot_thread",
+            AppCommand::TogglePostSelection => STREAM_ACTION_TOGGLE_SELECTION,
+            AppCommand::ClearPostSelection => STREAM_ACTION_CLEAR_SELECTION,
+            AppCommand::ScreenshotSelectedPosts => STREAM_ACTION_SCREENSHOT_SELECTED,
+            AppCommand::ScreenshotThread => STREAM_ACTION_SCREENSHOT_STREAM,
+            AppCommand::ScreenshotSaveAs => STREAM_ACTION_SCREENSHOT_SAVE_AS,
         }
     }
 
@@ -405,7 +410,7 @@ impl AppCommand {
             AppCommand::OpenFileExplorer => "Open Archive Folder in File Manager",
             AppCommand::ToggleImagesOnly => "Toggle Media-Only Filter",
             AppCommand::ToggleGallery => "Toggle Gallery Mode",
-            AppCommand::ToggleSelectedOnly => "Toggle Selected Posts Mode",
+            AppCommand::ToggleSelectedOnly => "Toggle Selected Cards Filter",
             AppCommand::ToggleCatalog => "Toggle Board Index / Catalog",
             AppCommand::RefreshView => "Refresh Stream",
             AppCommand::RefreshAllThreads => "Refresh All Threads",
@@ -458,9 +463,11 @@ impl AppCommand {
             AppCommand::NavigateNextYouReply => "Jump to Next (You) Post / Reply",
             AppCommand::NavigatePrevYouReply => "Jump to Prev (You) Post / Reply",
             AppCommand::JumpToNewPosts => "Jump to First New Post",
-            AppCommand::TogglePostSelection => "Mark / Unmark Post for Screenshot",
-            AppCommand::ScreenshotSelectedPosts => "Screenshot Focused / Selected Post(s)",
-            AppCommand::ScreenshotThread => "Screenshot Entire Thread / Container",
+            AppCommand::TogglePostSelection => "Mark / Unmark Focused Card",
+            AppCommand::ClearPostSelection => "Clear Marked Cards",
+            AppCommand::ScreenshotSelectedPosts => "Screenshot Focused / Selected Card(s)",
+            AppCommand::ScreenshotThread => "Screenshot Entire Stream",
+            AppCommand::ScreenshotSaveAs => "Save Screenshot As…",
         }
     }
 
@@ -495,7 +502,7 @@ impl AppCommand {
                 Some(AppCommand::ToggleImagesOnly)
             }
             "toggle_gallery" => Some(AppCommand::ToggleGallery),
-            "toggle_selected_only" => Some(AppCommand::ToggleSelectedOnly),
+            STREAM_ACTION_TOGGLE_SELECTED_ONLY => Some(AppCommand::ToggleSelectedOnly),
             "toggle_catalog" => Some(AppCommand::ToggleCatalog),
             STREAM_ACTION_REFRESH | "refresh_view" => Some(AppCommand::RefreshView),
             "refresh_all_threads" => Some(AppCommand::RefreshAllThreads),
@@ -558,9 +565,21 @@ impl AppCommand {
             "navigate_next_you_reply" => Some(AppCommand::NavigateNextYouReply),
             "navigate_prev_you_reply" => Some(AppCommand::NavigatePrevYouReply),
             "jump_to_new_posts" => Some(AppCommand::JumpToNewPosts),
-            "toggle_post_selection" => Some(AppCommand::TogglePostSelection),
-            "screenshot_selected_posts" => Some(AppCommand::ScreenshotSelectedPosts),
-            "screenshot_thread" => Some(AppCommand::ScreenshotThread),
+            STREAM_ACTION_TOGGLE_SELECTION | "toggle_post_selection" => {
+                Some(AppCommand::TogglePostSelection)
+            }
+            STREAM_ACTION_CLEAR_SELECTION | "clear_post_selection" => {
+                Some(AppCommand::ClearPostSelection)
+            }
+            STREAM_ACTION_SCREENSHOT_SELECTED | "screenshot_selected_posts" => {
+                Some(AppCommand::ScreenshotSelectedPosts)
+            }
+            STREAM_ACTION_SCREENSHOT_STREAM | "screenshot_thread" => {
+                Some(AppCommand::ScreenshotThread)
+            }
+            STREAM_ACTION_SCREENSHOT_SAVE_AS | "save_screenshot_as" => {
+                Some(AppCommand::ScreenshotSaveAs)
+            }
             _ => None,
         }
     }
@@ -585,7 +604,9 @@ impl AppCommand {
                 | AppCommand::FocusFilterInput
                 | AppCommand::OpenArchive
                 | AppCommand::ScreenshotThread
+                | AppCommand::ScreenshotSaveAs
                 | AppCommand::TogglePostSelection
+                | AppCommand::ClearPostSelection
                 | AppCommand::ToggleSelectedOnly
                 | AppCommand::ToggleQuickReply
         )
@@ -615,10 +636,6 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     let mut m = HashMap::new();
     m.insert("open_file_explorer".to_string(), vec!["Ctrl+e".to_string()]);
     m.insert("toggle_gallery".to_string(), vec!["v".to_string()]);
-    m.insert(
-        "toggle_selected_only".to_string(),
-        vec!["Alt+Shift+v".to_string()],
-    );
     m.insert("toggle_catalog".to_string(), vec!["V".to_string()]);
     m.insert("refresh_all_threads".to_string(), vec!["R".to_string()]);
     m.insert(
@@ -669,18 +686,6 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
         vec!["[".to_string()],
     );
     m.insert("jump_to_new_posts".to_string(), vec!["Alt+n".to_string()]);
-    m.insert(
-        "toggle_post_selection".to_string(),
-        vec!["Alt+s".to_string()],
-    );
-    m.insert(
-        "screenshot_selected_posts".to_string(),
-        vec!["S".to_string()],
-    );
-    m.insert(
-        "screenshot_thread".to_string(),
-        vec!["Ctrl+Shift+s".to_string()],
-    );
     for seqs in m.values_mut() {
         *seqs = deduplicate_keybind_sequences(seqs);
     }
@@ -857,9 +862,9 @@ mod tests {
     }
 
     #[test]
-    fn test_all_39_shared_stream_actions_map_cleanly_in_app_command() {
+    fn test_all_45_shared_stream_actions_map_cleanly_in_app_command() {
         let shared = default_stream_keybind_specs();
-        assert_eq!(shared.len(), 39);
+        assert_eq!(shared.len(), 45);
         for spec in &shared {
             let cmd = AppCommand::from_action_name(&spec.action_id).unwrap_or_else(|| {
                 panic!(
