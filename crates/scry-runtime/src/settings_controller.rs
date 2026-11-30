@@ -7,26 +7,33 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use scry_core::{
-    CompiledKeybinds, CompiledPluginKeybinds, CookieClass, CookieDomainSpec, CookieImportFormat,
-    CookieStore, CustomColors, DEFAULT_SHELL_USER_AGENT, DockablePanelPrefs, DomainKey,
-    DomainKeyCode, DomainNamedKey, ImageScalingMode, KeyPressInput, KeySequenceState, KeybindChord,
-    KeybindSequence, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH,
-    PluginKeybindSpec, PluginThemeOverride, SequenceMatchOutcome, SettingsBundle, ShellCommand,
-    ShellSettings, SidebarTabStyle, ThemePreset, assign_plugin_keybind_exclusive,
-    assign_shell_keybind_exclusive, deduplicate_keybind_sequences,
-    default_shell_keybinds, default_stream_keybind_specs, extract_candidate_chords,
-    format_cookie_expiry, normalize_cookie_domain, parse_cookie_import_input,
-    parse_keybind_sequence_csv, resolve_bare_cookie_name, resolve_domain_key, resolve_theme_colors,
-    shell_command_category,
+    AuthRecoveryAction, CompiledKeybinds, CompiledPluginKeybinds, CookieClass, CookieDomainSpec,
+    CookieImportFormat, CookieImportSource, CookieImportSourceOption, CookieStore, CustomColors,
+    DEFAULT_SHELL_USER_AGENT, DockablePanelPrefs, DomainKey, DomainKeyCode, DomainNamedKey,
+    ImageScalingMode, KeyPressInput, KeySequenceState, KeybindChord, KeybindSequence,
+    MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, PluginKeybindSpec, PluginThemeOverride,
+    SequenceMatchOutcome, SettingsBundle, ShellCommand, ShellSettings, SidebarTabStyle,
+    ThemePreset, assign_plugin_keybind_exclusive, assign_shell_keybind_exclusive,
+    deduplicate_keybind_sequences, default_shell_keybinds, default_stream_keybind_specs,
+    extract_candidate_chords, format_cookie_expiry, normalize_cookie_domain,
+    parse_cookie_import_input, parse_keybind_sequence_csv, resolve_bare_cookie_name,
+    resolve_domain_key, resolve_theme_colors, shell_command_category,
 };
 
 use crate::cookies::{
-    BrowserCookieImportReport, PluginCookieTarget, SharedCookieStore, current_unix_timestamp,
-    import_cookies_from_browser_dirs, import_cookies_from_sqlite_file, import_from_local_browsers,
-    is_sqlite_cookie_file,
+    BrowserCookieImportReport, PluginCookieTarget, SharedCookieStore,
+    build_cookie_import_source_options, current_unix_timestamp, discover_browser_profiles_in_dirs,
+    discover_local_browser_profiles, import_cookies_from_browser_dirs, import_cookies_from_source,
+    import_cookies_from_sqlite_file, is_sqlite_cookie_file,
 };
-use crate::plugin::{ClipboardPayload, ClipboardReadKind, ClipboardReadRequest};
-use crate::profile::{ShellProfile, launch_external_url, open_local_folder, persist_file_nonblocking};
+use crate::plugin::{
+    AuthRecoveryRequest, AuthRecoveryResolution, ClipboardPayload, ClipboardReadKind,
+    ClipboardReadRequest,
+};
+use crate::profile::{
+    ShellProfile, launch_external_url, open_local_folder, persist_file_nonblocking,
+    resolve_browser_binary_in_dirs, resolve_browser_binary_on_path,
+};
 use crate::route::SettingsStatus;
 use crate::settings_spec::{
     SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
@@ -77,6 +84,9 @@ struct PrivacyCookiesViewModel {
     use_account_cookies_in_private_tabs: bool,
     default_user_agent_draft: String,
     is_default_user_agent_modified: bool,
+    cookie_import_source: CookieImportSource,
+    cookie_import_source_options: Vec<CookieImportSourceOption>,
+    custom_browser_profile_dir_draft: String,
     import_scope: String,
     import_domain_draft: String,
     import_domain_pills: Vec<String>,
@@ -371,6 +381,11 @@ pub enum ShellSettingsMessage {
     SetDefaultUserAgent(String),
     ResetDefaultUserAgent,
     SelectCookieImportScope(String),
+    SelectCookieImportSource(CookieImportSource),
+    CustomBrowserProfileDirChanged(String),
+    SaveCustomBrowserProfileDir,
+    BrowseCustomBrowserProfileDir,
+    ResetCustomBrowserProfileDir,
     SetCookieImportDomain(String),
     SetCookieImportText(String),
     ImportCookiesFromText,
@@ -465,6 +480,13 @@ pub enum ShellSettingsMessage {
     ResetScreenshotSettings,
 }
 
+/// Recorded external browser launch in sandboxed/in-memory profiles for deterministic verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalLaunchRecord {
+    pub url: String,
+    pub browser_command: Option<String>,
+}
+
 /// Toolkit-free native file/folder dialog request emitted by [`SettingsController`] when running
 /// against a non-sandboxed OS filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -473,6 +495,7 @@ pub enum SettingsPickerKind {
     ExportFile { default_path: PathBuf },
     ImportFile { default_path: PathBuf },
     CookieImportFile { start_dir: PathBuf },
+    CustomBrowserProfileDir { start_dir: PathBuf },
     ProfilePath {
         kind: ProfilePathKind,
         start: PathBuf,
@@ -514,6 +537,7 @@ enum SettingsEventInner {
     ExportFilePicked(Option<PathBuf>),
     ImportFilePicked(Option<PathBuf>),
     CookieImportFilePicked(Option<PathBuf>),
+    CustomBrowserProfileDirPicked(Option<PathBuf>),
     CookieClipboardRead(Option<String>),
     ProfilePathPicked {
         kind: ProfilePathKind,
@@ -531,6 +555,10 @@ enum SettingsEventInner {
         scope: String,
         report: BrowserCookieImportReport,
     },
+    AuthRecoveryClipboardRead(Box<(String, AuthRecoveryRequest, Option<String>)>),
+    AuthRecoveryBrowserCookiesLoaded(
+        Box<(String, AuthRecoveryRequest, BrowserCookieImportReport)>,
+    ),
 }
 
 impl SettingsEvent {
@@ -552,6 +580,10 @@ impl SettingsEvent {
 
     pub fn cookie_import_file_picked(path: Option<PathBuf>) -> Self {
         Self(SettingsEventInner::CookieImportFilePicked(path))
+    }
+
+    pub fn custom_browser_profile_dir_picked(path: Option<PathBuf>) -> Self {
+        Self(SettingsEventInner::CustomBrowserProfileDirPicked(path))
     }
 
     pub fn profile_path_picked(kind: ProfilePathKind, path: Option<PathBuf>) -> Self {
@@ -578,6 +610,7 @@ pub struct SettingsOutcome {
     pub save_session: bool,
     pub unfocus_inputs: bool,
     pub purge_media_caches: bool,
+    pub auth_recovery_resolutions: Vec<(String, AuthRecoveryResolution)>,
 }
 
 impl std::fmt::Debug for SettingsOutcome {
@@ -595,6 +628,7 @@ impl std::fmt::Debug for SettingsOutcome {
             .field("save_session", &self.save_session)
             .field("unfocus_inputs", &self.unfocus_inputs)
             .field("purge_media_caches", &self.purge_media_caches)
+            .field("auth_recovery_resolutions", &self.auth_recovery_resolutions)
             .finish()
     }
 }
@@ -614,6 +648,7 @@ impl SettingsOutcome {
             save_session: false,
             unfocus_inputs: false,
             purge_media_caches: false,
+            auth_recovery_resolutions: Vec::new(),
         }
     }
 
@@ -722,13 +757,18 @@ fn load_cookie_import_file_sync(
 }
 
 fn load_browser_cookies_sync(
-    custom_dirs: Option<Vec<PathBuf>>,
+    source: CookieImportSource,
+    explicit_dirs: Option<Vec<PathBuf>>,
+    sandbox_dirs: Vec<PathBuf>,
     domain_specs: &[CookieDomainSpec],
     is_sandboxed: bool,
 ) -> BrowserCookieImportReport {
-    match custom_dirs {
+    match explicit_dirs {
         Some(dirs) => import_cookies_from_browser_dirs(&dirs, domain_specs),
-        None => import_from_local_browsers(domain_specs, is_sandboxed),
+        None => {
+            let staged = (!sandbox_dirs.is_empty()).then_some(sandbox_dirs.as_slice());
+            import_cookies_from_source(&source, domain_specs, is_sandboxed, staged)
+        }
     }
 }
 
@@ -753,6 +793,7 @@ trait SettingsIo: std::fmt::Debug + Send + Sync {
     fn pick_export_file(&self, default_path: PathBuf) -> PickerAction;
     fn pick_import_file(&self, default_path: PathBuf) -> PickerAction;
     fn pick_cookie_import_file(&self, start_dir: PathBuf) -> PickerAction;
+    fn pick_custom_browser_profile_dir(&self, start_dir: PathBuf) -> PickerAction;
     fn pick_profile_path(&self, kind: ProfilePathKind, start: PathBuf) -> PickerAction;
     fn pick_screenshots_dir(&self, start: PathBuf) -> PickerAction;
     fn load_cookie_import_file(
@@ -762,7 +803,9 @@ trait SettingsIo: std::fmt::Debug + Send + Sync {
     ) -> SettingsIoFuture<CookieFileImportPayload>;
     fn load_browser_cookies(
         &self,
-        custom_dirs: Option<Vec<PathBuf>>,
+        source: CookieImportSource,
+        explicit_dirs: Option<Vec<PathBuf>>,
+        sandbox_dirs: Vec<PathBuf>,
         domain_specs: Vec<CookieDomainSpec>,
         is_sandboxed: bool,
     ) -> SettingsIoFuture<BrowserCookieImportReport>;
@@ -770,6 +813,7 @@ trait SettingsIo: std::fmt::Debug + Send + Sync {
     fn launch_external_url(&mut self, url: &str, fallback_cmd: Option<&str>);
     fn opened_folders(&self) -> &[PathBuf];
     fn external_urls_launched(&self) -> &[String];
+    fn external_launches(&self) -> &[ExternalLaunchRecord];
     fn virtual_file(&self, path: &Path) -> Option<String>;
 }
 
@@ -831,6 +875,10 @@ impl SettingsIo for OsSettingsIo {
         PickerAction::Request(SettingsPickerKind::CookieImportFile { start_dir })
     }
 
+    fn pick_custom_browser_profile_dir(&self, start_dir: PathBuf) -> PickerAction {
+        PickerAction::Request(SettingsPickerKind::CustomBrowserProfileDir { start_dir })
+    }
+
     fn pick_profile_path(&self, kind: ProfilePathKind, start: PathBuf) -> PickerAction {
         PickerAction::Request(SettingsPickerKind::ProfilePath { kind, start })
     }
@@ -853,13 +901,21 @@ impl SettingsIo for OsSettingsIo {
 
     fn load_browser_cookies(
         &self,
-        custom_dirs: Option<Vec<PathBuf>>,
+        source: CookieImportSource,
+        explicit_dirs: Option<Vec<PathBuf>>,
+        sandbox_dirs: Vec<PathBuf>,
         domain_specs: Vec<CookieDomainSpec>,
         is_sandboxed: bool,
     ) -> SettingsIoFuture<BrowserCookieImportReport> {
         SettingsIoFuture::Async(Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                load_browser_cookies_sync(custom_dirs, &domain_specs, is_sandboxed)
+                load_browser_cookies_sync(
+                    source,
+                    explicit_dirs,
+                    sandbox_dirs,
+                    &domain_specs,
+                    is_sandboxed,
+                )
             })
             .await
             .map_err(|e| format!("Background browser cookie import failed: {e}"))
@@ -886,6 +942,10 @@ impl SettingsIo for OsSettingsIo {
         &[]
     }
 
+    fn external_launches(&self) -> &[ExternalLaunchRecord] {
+        &[]
+    }
+
     fn virtual_file(&self, _path: &Path) -> Option<String> {
         None
     }
@@ -895,6 +955,7 @@ impl SettingsIo for OsSettingsIo {
 struct SandboxedFsIo {
     opened_folders: Vec<PathBuf>,
     external_urls: Vec<String>,
+    external_launches: Vec<ExternalLaunchRecord>,
 }
 
 impl SettingsIo for SandboxedFsIo {
@@ -938,6 +999,10 @@ impl SettingsIo for SandboxedFsIo {
         PickerAction::Immediate(None)
     }
 
+    fn pick_custom_browser_profile_dir(&self, _start_dir: PathBuf) -> PickerAction {
+        PickerAction::Immediate(None)
+    }
+
     fn pick_profile_path(&self, _kind: ProfilePathKind, start: PathBuf) -> PickerAction {
         PickerAction::Immediate(Some(start))
     }
@@ -956,12 +1021,16 @@ impl SettingsIo for SandboxedFsIo {
 
     fn load_browser_cookies(
         &self,
-        custom_dirs: Option<Vec<PathBuf>>,
+        source: CookieImportSource,
+        explicit_dirs: Option<Vec<PathBuf>>,
+        sandbox_dirs: Vec<PathBuf>,
         domain_specs: Vec<CookieDomainSpec>,
         is_sandboxed: bool,
     ) -> SettingsIoFuture<BrowserCookieImportReport> {
         SettingsIoFuture::Immediate(Ok(load_browser_cookies_sync(
-            custom_dirs,
+            source,
+            explicit_dirs,
+            sandbox_dirs,
             &domain_specs,
             is_sandboxed,
         )))
@@ -973,8 +1042,12 @@ impl SettingsIo for SandboxedFsIo {
         Ok(())
     }
 
-    fn launch_external_url(&mut self, url: &str, _fallback_cmd: Option<&str>) {
+    fn launch_external_url(&mut self, url: &str, fallback_cmd: Option<&str>) {
         self.external_urls.push(url.to_string());
+        self.external_launches.push(ExternalLaunchRecord {
+            url: url.to_string(),
+            browser_command: fallback_cmd.map(str::to_string),
+        });
     }
 
     fn opened_folders(&self) -> &[PathBuf] {
@@ -983,6 +1056,10 @@ impl SettingsIo for SandboxedFsIo {
 
     fn external_urls_launched(&self) -> &[String] {
         &self.external_urls
+    }
+
+    fn external_launches(&self) -> &[ExternalLaunchRecord] {
+        &self.external_launches
     }
 
     fn virtual_file(&self, _path: &Path) -> Option<String> {
@@ -995,6 +1072,7 @@ struct InMemorySettingsIo {
     files: Arc<Mutex<HashMap<PathBuf, String>>>,
     opened_folders: Vec<PathBuf>,
     external_urls: Vec<String>,
+    external_launches: Vec<ExternalLaunchRecord>,
 }
 
 impl SettingsIo for InMemorySettingsIo {
@@ -1057,6 +1135,10 @@ impl SettingsIo for InMemorySettingsIo {
         PickerAction::Immediate(None)
     }
 
+    fn pick_custom_browser_profile_dir(&self, _start_dir: PathBuf) -> PickerAction {
+        PickerAction::Immediate(None)
+    }
+
     fn pick_profile_path(&self, _kind: ProfilePathKind, start: PathBuf) -> PickerAction {
         PickerAction::Immediate(Some(start))
     }
@@ -1075,12 +1157,16 @@ impl SettingsIo for InMemorySettingsIo {
 
     fn load_browser_cookies(
         &self,
-        custom_dirs: Option<Vec<PathBuf>>,
+        source: CookieImportSource,
+        explicit_dirs: Option<Vec<PathBuf>>,
+        sandbox_dirs: Vec<PathBuf>,
         domain_specs: Vec<CookieDomainSpec>,
         is_sandboxed: bool,
     ) -> SettingsIoFuture<BrowserCookieImportReport> {
         SettingsIoFuture::Immediate(Ok(load_browser_cookies_sync(
-            custom_dirs,
+            source,
+            explicit_dirs,
+            sandbox_dirs,
             &domain_specs,
             is_sandboxed,
         )))
@@ -1091,8 +1177,12 @@ impl SettingsIo for InMemorySettingsIo {
         Ok(())
     }
 
-    fn launch_external_url(&mut self, url: &str, _fallback_cmd: Option<&str>) {
+    fn launch_external_url(&mut self, url: &str, fallback_cmd: Option<&str>) {
         self.external_urls.push(url.to_string());
+        self.external_launches.push(ExternalLaunchRecord {
+            url: url.to_string(),
+            browser_command: fallback_cmd.map(str::to_string),
+        });
     }
 
     fn opened_folders(&self) -> &[PathBuf] {
@@ -1101,6 +1191,10 @@ impl SettingsIo for InMemorySettingsIo {
 
     fn external_urls_launched(&self) -> &[String] {
         &self.external_urls
+    }
+
+    fn external_launches(&self) -> &[ExternalLaunchRecord] {
+        &self.external_launches
     }
 
     fn virtual_file(&self, path: &Path) -> Option<String> {
@@ -1138,6 +1232,7 @@ pub struct SettingsController {
     fallback_browser_draft: String,
     default_user_agent_draft: String,
     cookie_import_scope: String,
+    custom_browser_profile_dir_draft: String,
     cookie_import_domain_draft: String,
     cookie_import_text_draft: String,
     cookie_inspector_plugin_id: Option<String>,
@@ -1146,6 +1241,7 @@ pub struct SettingsController {
     screenshots_dir_draft: String,
     screenshot_filename_drafts: scry_core::ScreenshotFilenameConfig,
     sandbox_browser_dirs: Vec<PathBuf>,
+    sandbox_path_dirs: Option<Vec<PathBuf>>,
     sandbox_cookie_import_file: Option<PathBuf>,
     color_revision: u64,
     io: Box<dyn SettingsIo>,
@@ -1265,6 +1361,10 @@ impl SettingsController {
             .to_string_lossy()
             .into_owned();
         let screenshot_filename_drafts = settings.screenshot_filename_config.clone();
+        let custom_browser_profile_dir_draft = match &settings.cookie_import_source {
+            CookieImportSource::CustomDir(p) => p.to_string_lossy().into_owned(),
+            _ => String::new(),
+        };
 
         let ctrl = Self {
             profile,
@@ -1292,6 +1392,7 @@ impl SettingsController {
             fallback_browser_draft,
             default_user_agent_draft,
             cookie_import_scope: ALL_PLUGINS_COOKIE_SCOPE.to_string(),
+            custom_browser_profile_dir_draft,
             cookie_import_domain_draft: String::new(),
             cookie_import_text_draft: String::new(),
             cookie_inspector_plugin_id: None,
@@ -1300,6 +1401,7 @@ impl SettingsController {
             screenshots_dir_draft,
             screenshot_filename_drafts,
             sandbox_browser_dirs: Vec::new(),
+            sandbox_path_dirs: None,
             sandbox_cookie_import_file: None,
             color_revision: 1,
             io,
@@ -1421,6 +1523,10 @@ impl SettingsController {
             .unwrap_or_default();
         self.default_user_agent_draft = self.settings.default_user_agent.clone();
         self.screenshot_filename_drafts = self.settings.screenshot_filename_config.clone();
+        self.custom_browser_profile_dir_draft = match &self.settings.cookie_import_source {
+            CookieImportSource::CustomDir(p) => p.to_string_lossy().into_owned(),
+            _ => String::new(),
+        };
         self.sync_profile_drafts(true);
     }
 
@@ -1708,6 +1814,10 @@ impl SettingsController {
         self.io.external_urls_launched()
     }
 
+    pub fn external_launches(&self) -> &[ExternalLaunchRecord] {
+        self.io.external_launches()
+    }
+
     pub fn virtual_file(&self, path: &Path) -> Option<String> {
         self.io.virtual_file(path)
     }
@@ -1770,6 +1880,41 @@ impl SettingsController {
             trimmed,
             self.settings.fallback_browser_command.as_deref(),
         );
+    }
+
+    /// Launches an `AuthRecoveryBanner` target URL: honors an explicit
+    /// `fallback_browser_command` first, otherwise when a specific browser is selected in
+    /// [`CookieImportSource`] resolves that browser's executable on `$PATH` (falling back cleanly
+    /// to the OS default opener if missing).
+    pub fn launch_auth_recovery_url(&mut self, url: &str) {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(cmd) = self
+            .settings
+            .fallback_browser_command
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.io.launch_external_url(trimmed, Some(cmd));
+            return;
+        }
+        let resolved_browser = self
+            .settings
+            .cookie_import_source
+            .browser_kind()
+            .and_then(|kind| {
+                if let Some(ref dirs) = self.sandbox_path_dirs {
+                    resolve_browser_binary_in_dirs(kind, dirs)
+                } else if self.profile.is_sandboxed {
+                    None
+                } else {
+                    resolve_browser_binary_on_path(kind)
+                }
+            });
+        self.io.launch_external_url(trimmed, resolved_browser);
     }
 
     pub fn open_folder(&mut self, folder: PathBuf) {
@@ -2865,6 +3010,7 @@ impl SettingsController {
         let prev_sess = self.settings.custom_session_file.clone();
         let prev_fb = self.settings.fallback_browser_command.clone();
         let prev_ua = self.settings.default_user_agent.clone();
+        let prev_src = self.settings.cookie_import_source.clone();
         let prev_theme = self.settings.theme.clone();
         let prev_colors = self.settings.custom_colors.clone();
         let prev_plugin_themes = self.settings.plugin_themes.clone();
@@ -2898,6 +3044,12 @@ impl SettingsController {
             .to_string_lossy()
             .into_owned();
         self.screenshot_filename_drafts = self.settings.screenshot_filename_config.clone();
+        if self.settings.cookie_import_source != prev_src {
+            self.custom_browser_profile_dir_draft = match &self.settings.cookie_import_source {
+                CookieImportSource::CustomDir(p) => p.to_string_lossy().into_owned(),
+                _ => String::new(),
+            };
+        }
         let theme_changed = self.settings.theme != prev_theme
             || self.settings.custom_colors != prev_colors
             || self.settings.plugin_themes != prev_plugin_themes;
@@ -2950,6 +3102,13 @@ impl SettingsController {
             SettingsEventInner::CookieImportFilePicked(opt_path) => {
                 if let Some(path) = opt_path {
                     return self.start_cookie_file_import(path, host);
+                }
+                SettingsOutcome::none()
+            }
+            SettingsEventInner::CustomBrowserProfileDirPicked(opt_path) => {
+                if let Some(path) = opt_path {
+                    self.custom_browser_profile_dir_draft = path.to_string_lossy().into_owned();
+                    self.set_cookie_import_source(CookieImportSource::CustomDir(path), host);
                 }
                 SettingsOutcome::none()
             }
@@ -3018,6 +3177,14 @@ impl SettingsController {
             },
             SettingsEventInner::BrowserCookiesLoaded { scope, report } => {
                 self.apply_browser_report_for_scope(&scope, report, None, host)
+            }
+            SettingsEventInner::AuthRecoveryClipboardRead(boxed) => {
+                let (plugin_id, req, text) = *boxed;
+                self.finish_auth_recovery_clipboard_read(&plugin_id, req, text, host)
+            }
+            SettingsEventInner::AuthRecoveryBrowserCookiesLoaded(boxed) => {
+                let (plugin_id, req, report) = *boxed;
+                self.finish_auth_recovery_browser_import(&plugin_id, req, report, host)
             }
             SettingsEventInner::Ui { msg, from_window } => {
                 self.handle_ui_message(msg, from_window, host)
@@ -3295,6 +3462,51 @@ impl SettingsController {
                 self.select_cookie_import_scope(scope);
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::SelectCookieImportSource(source) => {
+                self.set_cookie_import_source(source, host);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::CustomBrowserProfileDirChanged(val) => {
+                self.custom_browser_profile_dir_draft = val;
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SaveCustomBrowserProfileDir => {
+                let raw = self.custom_browser_profile_dir_draft.trim().to_string();
+                if raw.is_empty() {
+                    self.status = Some(SettingsStatus::Error(
+                        "Custom browser profile directory cannot be empty.".to_string(),
+                    ));
+                } else {
+                    let path = PathBuf::from(&raw);
+                    self.set_cookie_import_source(CookieImportSource::CustomDir(path), host);
+                    self.status = Some(SettingsStatus::Success(format!(
+                        "Selected custom browser profile directory: {raw}"
+                    )));
+                }
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::BrowseCustomBrowserProfileDir => {
+                let start = if self.custom_browser_profile_dir_draft.trim().is_empty() {
+                    self.profile.config_dir.clone()
+                } else {
+                    PathBuf::from(self.custom_browser_profile_dir_draft.trim())
+                };
+                match self.io.pick_custom_browser_profile_dir(start) {
+                    PickerAction::Immediate(Some(path)) => {
+                        self.custom_browser_profile_dir_draft =
+                            path.to_string_lossy().into_owned();
+                        self.set_cookie_import_source(CookieImportSource::CustomDir(path), host);
+                        SettingsOutcome::none()
+                    }
+                    PickerAction::Immediate(None) => SettingsOutcome::none(),
+                    PickerAction::Request(req) => SettingsOutcome::none().with_picker_request(req),
+                }
+            }
+            ShellSettingsMessage::ResetCustomBrowserProfileDir => {
+                self.custom_browser_profile_dir_draft.clear();
+                self.set_cookie_import_source(CookieImportSource::Auto, host);
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::SetCookieImportDomain(dom) => {
                 self.cookie_import_domain_draft = dom;
                 SettingsOutcome::none()
@@ -3345,12 +3557,7 @@ impl SettingsController {
                 self.start_cookie_file_import(path, host)
             }
             ShellSettingsMessage::ImportCookiesFromLocalBrowser => {
-                let custom = if self.profile.is_sandboxed && !self.sandbox_browser_dirs.is_empty() {
-                    Some(self.sandbox_browser_dirs.clone())
-                } else {
-                    None
-                };
-                self.start_browser_cookie_import(custom, host)
+                self.start_browser_cookie_import(None, host)
             }
             ShellSettingsMessage::ImportCookiesFromBrowserDirs(dirs) => {
                 self.start_browser_cookie_import(Some(dirs), host)
@@ -3734,6 +3941,54 @@ impl SettingsController {
         self.sandbox_browser_dirs = dirs;
     }
 
+    pub fn sandbox_browser_dirs(&self) -> &[PathBuf] {
+        &self.sandbox_browser_dirs
+    }
+
+    /// Configures deterministic `$PATH` directories used when resolving browser executables inside
+    /// a sandboxed test profile.
+    pub fn set_sandbox_path_dirs(&mut self, dirs: Option<Vec<PathBuf>>) {
+        self.sandbox_path_dirs = dirs;
+    }
+
+    pub fn cookie_import_source(&self) -> &CookieImportSource {
+        &self.settings.cookie_import_source
+    }
+
+    pub fn available_cookie_import_sources(&self) -> Vec<CookieImportSourceOption> {
+        let detected = if !self.sandbox_browser_dirs.is_empty() || self.profile.is_sandboxed {
+            discover_browser_profiles_in_dirs(&self.sandbox_browser_dirs)
+        } else {
+            discover_local_browser_profiles(false)
+        };
+        build_cookie_import_source_options(&detected, &self.settings.cookie_import_source)
+    }
+
+    pub fn sync_cookie_import_sources_to_host<H: SettingsPluginHost + ?Sized>(&self, host: &H) {
+        let options = self.available_cookie_import_sources();
+        for pid in host.registered_ids() {
+            if let Some(store) = host.plugin_cookie_store(pid) {
+                store.set_cookie_import_source(self.settings.cookie_import_source.clone());
+                store.set_available_import_sources(options.clone());
+            }
+        }
+    }
+
+    pub fn set_cookie_import_source(
+        &mut self,
+        source: CookieImportSource,
+        host: &mut impl SettingsPluginHost,
+    ) {
+        if let CookieImportSource::CustomDir(ref p) = source {
+            self.custom_browser_profile_dir_draft = p.to_string_lossy().into_owned();
+        }
+        self.settings.cookie_import_source = source;
+        self.settings = self.settings.clone().normalized();
+        self.persist_shell_settings();
+        host.sync_shell_settings(&self.settings);
+        self.sync_cookie_import_sources_to_host(host);
+    }
+
     /// Stages a deterministic sandbox cookie file path used when
     /// [`ShellSettingsMessage::BrowseCookieImportFile`] runs inside a sandboxed profile.
     pub fn set_sandbox_cookie_import_file(&mut self, file: Option<PathBuf>) {
@@ -3871,10 +4126,13 @@ impl SettingsController {
             ));
             return SettingsOutcome::none();
         }
-        match self
-            .io
-            .load_browser_cookies(custom_dirs, specs, self.profile.is_sandboxed)
-        {
+        match self.io.load_browser_cookies(
+            self.settings.cookie_import_source.clone(),
+            custom_dirs,
+            self.sandbox_browser_dirs.clone(),
+            specs,
+            self.profile.is_sandboxed,
+        ) {
             SettingsIoFuture::Immediate(Ok(report)) => {
                 self.apply_browser_report_for_scope(&scope, report, None, host)
             }
@@ -3969,6 +4227,7 @@ impl SettingsController {
             let mut plugin_hits = 0usize;
             let mut first_hit: Option<(String, Option<String>)> = None;
             let mut warnings: Vec<String> = Vec::new();
+            let mut resolutions: Vec<(String, AuthRecoveryResolution)> = Vec::new();
 
             for target in targets {
                 let eff_specs = Self::effective_plugin_specs(&target.store, &target.domains);
@@ -3989,6 +4248,18 @@ impl SettingsController {
                     }
                     target.store.save_nonblocking(self.profile.is_sandboxed);
                     host.notify_plugin_cookies_updated(&target.plugin_id);
+                    let applied = count.max(usize::from(ua_count > 0));
+                    resolutions.push((
+                        target.plugin_id.clone(),
+                        AuthRecoveryResolution {
+                            tab_id: None,
+                            sub_key: None,
+                            is_private: false,
+                            is_manual_retry: false,
+                            imported_count: applied,
+                            status_feedback: None,
+                        },
+                    ));
                     if first_hit.is_none() {
                         let first_dom = filtered
                             .entries
@@ -3997,11 +4268,12 @@ impl SettingsController {
                             .or_else(|| filtered.user_agents.keys().next().cloned());
                         first_hit = Some((target.plugin_id.clone(), first_dom));
                     }
-                    total_applied = total_applied.saturating_add(count.max(usize::from(ua_count > 0)));
+                    total_applied = total_applied.saturating_add(applied);
                     plugin_hits = plugin_hits.saturating_add(1);
                 }
             }
 
+            let mut out = SettingsOutcome::none();
             if total_applied > 0 {
                 if let Some((hit_pid, hit_dom)) = first_hit
                     && self.cookie_inspector_plugin_id.is_none()
@@ -4014,6 +4286,7 @@ impl SettingsController {
                 self.status = Some(SettingsStatus::Success(format!(
                     "Imported {total_applied} cookie update(s) across {plugin_hits} plugin(s){src_suffix}."
                 )));
+                out.auth_recovery_resolutions = resolutions;
             } else if let Some(first_warn) = warnings.first() {
                 self.status = Some(SettingsStatus::Error(first_warn.clone()));
             } else {
@@ -4021,7 +4294,7 @@ impl SettingsController {
                     "No cookies matched any enabled plugin's declared domains{src_suffix}."
                 )));
             }
-            return SettingsOutcome::none();
+            return out;
         }
 
         // Single-plugin target scope
@@ -4061,6 +4334,7 @@ impl SettingsController {
             parsed.clone()
         };
 
+        let mut out = SettingsOutcome::none();
         let count = store.apply_import_batch(&batch);
         let ua_count = batch.user_agents.len();
         if count > 0 || ua_count > 0 {
@@ -4083,6 +4357,17 @@ impl SettingsController {
             self.status = Some(SettingsStatus::Success(format!(
                 "Imported {reported} cookie update(s) into {scope}{src_suffix}."
             )));
+            out.auth_recovery_resolutions.push((
+                scope.to_string(),
+                AuthRecoveryResolution {
+                    tab_id: None,
+                    sub_key: None,
+                    is_private: false,
+                    is_manual_retry: false,
+                    imported_count: reported,
+                    status_feedback: None,
+                },
+            ));
         } else if let Some(first_warn) = parsed.warnings.first() {
             self.status = Some(SettingsStatus::Error(first_warn.clone()));
         } else {
@@ -4090,7 +4375,7 @@ impl SettingsController {
                 "No matching cookies found for {scope}{src_suffix}."
             )));
         }
-        SettingsOutcome::none()
+        out
     }
 
     fn apply_browser_report_for_scope(
@@ -4114,6 +4399,7 @@ impl SettingsController {
             let mut total_applied = 0usize;
             let mut plugin_hits = 0usize;
             let mut first_hit: Option<(String, Option<String>)> = None;
+            let mut resolutions: Vec<(String, AuthRecoveryResolution)> = Vec::new();
 
             for target in targets {
                 let eff_specs = Self::effective_plugin_specs(&target.store, &target.domains);
@@ -4126,6 +4412,17 @@ impl SettingsController {
                     }
                     target.store.save_nonblocking(self.profile.is_sandboxed);
                     host.notify_plugin_cookies_updated(&target.plugin_id);
+                    resolutions.push((
+                        target.plugin_id.clone(),
+                        AuthRecoveryResolution {
+                            tab_id: None,
+                            sub_key: None,
+                            is_private: false,
+                            is_manual_retry: false,
+                            imported_count: count,
+                            status_feedback: None,
+                        },
+                    ));
                     if first_hit.is_none() {
                         let first_dom = filtered
                             .entries
@@ -4139,6 +4436,7 @@ impl SettingsController {
                 }
             }
 
+            let mut out = SettingsOutcome::none();
             if total_applied > 0 {
                 if let Some((hit_pid, hit_dom)) = first_hit
                     && self.cookie_inspector_plugin_id.is_none()
@@ -4151,6 +4449,7 @@ impl SettingsController {
                 self.status = Some(SettingsStatus::Success(format!(
                     "Imported {total_applied} cookie update(s) across {plugin_hits} plugin(s) {src_label}."
                 )));
+                out.auth_recovery_resolutions = resolutions;
             } else if let Some(diag) = report.diagnostics.first() {
                 self.status = Some(SettingsStatus::Error(diag.clone()));
             } else {
@@ -4158,7 +4457,7 @@ impl SettingsController {
                     "No matching cookies found {src_label}."
                 )));
             }
-            return SettingsOutcome::none();
+            return out;
         }
 
         let Some(store) = host.plugin_cookie_store(scope) else {
@@ -4174,6 +4473,7 @@ impl SettingsController {
             filter_specs.push(CookieDomainSpec::new(custom_dom));
         }
         let filtered = report.batch.filtered_to_specs(&filter_specs);
+        let mut out = SettingsOutcome::none();
         let count = store.apply_import_batch(&filtered);
         if count > 0 {
             for dom in filtered.user_agents.keys() {
@@ -4194,6 +4494,17 @@ impl SettingsController {
             self.status = Some(SettingsStatus::Success(format!(
                 "Imported {count} cookie update(s) into {scope} {src_label}."
             )));
+            out.auth_recovery_resolutions.push((
+                scope.to_string(),
+                AuthRecoveryResolution {
+                    tab_id: None,
+                    sub_key: None,
+                    is_private: false,
+                    is_manual_retry: false,
+                    imported_count: count,
+                    status_feedback: None,
+                },
+            ));
         } else if let Some(diag) = report.diagnostics.first() {
             self.status = Some(SettingsStatus::Error(diag.clone()));
         } else {
@@ -4201,7 +4512,256 @@ impl SettingsController {
                 "No matching cookies found for {scope} {src_label}."
             )));
         }
-        SettingsOutcome::none()
+        out
+    }
+
+    /// Executes an inline [`AuthRecoveryRequest`] for `plugin_id` centrally through
+    /// [`SettingsController`], returning any async/clipboard/picker tasks or ready
+    /// [`AuthRecoveryResolution`]s.
+    pub fn handle_auth_recovery_request(
+        &mut self,
+        plugin_id: &str,
+        req: AuthRecoveryRequest,
+        host: &mut impl SettingsPluginHost,
+    ) -> SettingsOutcome {
+        match req.action.clone() {
+            AuthRecoveryAction::OpenBrowser => {
+                self.launch_auth_recovery_url(&req.browser_url);
+                SettingsOutcome::none()
+            }
+            AuthRecoveryAction::SelectSource(source) => {
+                self.set_cookie_import_source(source, host);
+                SettingsOutcome::none()
+            }
+            AuthRecoveryAction::BrowseCustomSourceDir => {
+                self.handle_ui_message(ShellSettingsMessage::BrowseCustomBrowserProfileDir, false, host)
+            }
+            AuthRecoveryAction::Retry => {
+                let mut out = SettingsOutcome::none();
+                out.auth_recovery_resolutions.push((
+                    plugin_id.to_string(),
+                    AuthRecoveryResolution {
+                        tab_id: req.tab_id,
+                        sub_key: req.sub_key,
+                        is_private: req.is_private,
+                        is_manual_retry: true,
+                        imported_count: 0,
+                        status_feedback: None,
+                    },
+                ));
+                out
+            }
+            AuthRecoveryAction::PasteCookies => {
+                let pid = plugin_id.to_string();
+                SettingsOutcome::none().with_clipboard_read(ClipboardReadRequest::new(
+                    ClipboardReadKind::Text,
+                    move |data| {
+                        SettingsEvent(SettingsEventInner::AuthRecoveryClipboardRead(Box::new((
+                            pid.clone(),
+                            req.clone(),
+                            data.text,
+                        ))))
+                    },
+                ))
+            }
+            AuthRecoveryAction::ImportFromBrowser => {
+                let Some(store) = host.plugin_cookie_store(plugin_id) else {
+                    return SettingsOutcome::none();
+                };
+                let declared = host.plugin_cookie_domains(plugin_id);
+                let mut specs = Self::effective_plugin_specs(&store, &declared);
+                let norm_dom = normalize_cookie_domain(&req.domain);
+                if !norm_dom.is_empty() && !specs.iter().any(|s| s.matches_host(&norm_dom)) {
+                    specs.push(CookieDomainSpec::new(norm_dom));
+                }
+                let staged_dirs = if !self.sandbox_browser_dirs.is_empty() {
+                    self.sandbox_browser_dirs.clone()
+                } else {
+                    req.sandbox_browser_dirs.clone()
+                };
+                let pid = plugin_id.to_string();
+                let req_clone = req.clone();
+                match self.io.load_browser_cookies(
+                    self.settings.cookie_import_source.clone(),
+                    None,
+                    staged_dirs,
+                    specs,
+                    self.profile.is_sandboxed,
+                ) {
+                    SettingsIoFuture::Immediate(Ok(report)) => {
+                        self.finish_auth_recovery_browser_import(&pid, req_clone, report, host)
+                    }
+                    SettingsIoFuture::Immediate(Err(err)) => {
+                        let mut out = SettingsOutcome::none();
+                        out.auth_recovery_resolutions.push((
+                            pid,
+                            AuthRecoveryResolution {
+                                tab_id: req.tab_id,
+                                sub_key: req.sub_key,
+                                is_private: req.is_private,
+                                is_manual_retry: false,
+                                imported_count: 0,
+                                status_feedback: Some(err),
+                            },
+                        ));
+                        out
+                    }
+                    SettingsIoFuture::Async(fut) => {
+                        SettingsOutcome::none().with_async_task(Box::pin(async move {
+                            let report = match fut.await {
+                                Ok(r) => r,
+                                Err(e) => BrowserCookieImportReport {
+                                    diagnostics: vec![e],
+                                    ..BrowserCookieImportReport::default()
+                                },
+                            };
+                            SettingsEvent(SettingsEventInner::AuthRecoveryBrowserCookiesLoaded(
+                                Box::new((pid, req_clone, report)),
+                            ))
+                        }))
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish_auth_recovery_browser_import(
+        &mut self,
+        plugin_id: &str,
+        req: AuthRecoveryRequest,
+        report: BrowserCookieImportReport,
+        host: &mut impl SettingsPluginHost,
+    ) -> SettingsOutcome {
+        let mut out = SettingsOutcome::none();
+        let Some(store) = host.plugin_cookie_store(plugin_id) else {
+            return out;
+        };
+        let declared = host.plugin_cookie_domains(plugin_id);
+        let mut filter_specs = Self::effective_plugin_specs(&store, &declared);
+        let norm_dom = normalize_cookie_domain(&req.domain);
+        if !norm_dom.is_empty() && !filter_specs.iter().any(|s| s.matches_host(&norm_dom)) {
+            filter_specs.push(CookieDomainSpec::new(norm_dom.clone()));
+        }
+        let filtered = report.batch.filtered_to_specs(&filter_specs);
+        let count = store.apply_import_batch_with_privacy(&filtered, req.is_private);
+        if count > 0 {
+            if !req.is_private {
+                for dom in filtered.user_agents.keys() {
+                    self.domain_user_agent_drafts
+                        .remove(&(plugin_id.to_string(), dom.clone()));
+                }
+                store.save_nonblocking(self.profile.is_sandboxed);
+            }
+            host.notify_plugin_cookies_updated(plugin_id);
+        }
+        let src_label = self.settings.cookie_import_source.display_label();
+        let target_label = if norm_dom.is_empty() {
+            plugin_id
+        } else {
+            norm_dom.as_str()
+        };
+        let feedback = if count > 0 {
+            None
+        } else if let Some(diag) = report.diagnostics.first() {
+            Some(diag.clone())
+        } else {
+            Some(format!(
+                "No matching cookies found in {src_label} for {target_label}."
+            ))
+        };
+        out.auth_recovery_resolutions.push((
+            plugin_id.to_string(),
+            AuthRecoveryResolution {
+                tab_id: req.tab_id,
+                sub_key: req.sub_key,
+                is_private: req.is_private,
+                is_manual_retry: false,
+                imported_count: count,
+                status_feedback: feedback,
+            },
+        ));
+        out
+    }
+
+    fn finish_auth_recovery_clipboard_read(
+        &mut self,
+        plugin_id: &str,
+        req: AuthRecoveryRequest,
+        text: Option<String>,
+        host: &mut impl SettingsPluginHost,
+    ) -> SettingsOutcome {
+        let mut out = SettingsOutcome::none();
+        let Some(raw) = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+            out.auth_recovery_resolutions.push((
+                plugin_id.to_string(),
+                AuthRecoveryResolution {
+                    tab_id: req.tab_id,
+                    sub_key: req.sub_key,
+                    is_private: req.is_private,
+                    is_manual_retry: false,
+                    imported_count: 0,
+                    status_feedback: Some(
+                        "Clipboard does not contain cookies, HTTP headers, or a Copy as cURL command."
+                            .to_string(),
+                    ),
+                },
+            ));
+            return out;
+        };
+        let Some(store) = host.plugin_cookie_store(plugin_id) else {
+            return out;
+        };
+        let declared = host.plugin_cookie_domains(plugin_id);
+        let eff_specs = Self::effective_plugin_specs(&store, &declared);
+        let mut parse_specs = eff_specs.clone();
+        let norm_dom = normalize_cookie_domain(&req.domain);
+        if !norm_dom.is_empty() && !parse_specs.iter().any(|s| s.matches_host(&norm_dom)) {
+            parse_specs.push(CookieDomainSpec::new(norm_dom.clone()));
+        }
+        let fallback_dom = (!norm_dom.is_empty())
+            .then_some(norm_dom.as_str())
+            .or_else(|| eff_specs.first().map(|s| s.primary_domain.as_str()));
+        let parsed = Self::parse_batch_with_store_json_fallback(&raw, fallback_dom, &parse_specs);
+        let filtered = if !parse_specs.is_empty() {
+            parsed.filtered_to_specs(&parse_specs)
+        } else {
+            parsed.clone()
+        };
+        let count = store.apply_import_batch_with_privacy(&filtered, req.is_private);
+        let ua_count = filtered.user_agents.len();
+        let applied = count.max(usize::from(ua_count > 0));
+        if applied > 0 {
+            if !req.is_private {
+                for dom in filtered.user_agents.keys() {
+                    self.domain_user_agent_drafts
+                        .remove(&(plugin_id.to_string(), dom.clone()));
+                }
+                store.save_nonblocking(self.profile.is_sandboxed);
+            }
+            host.notify_plugin_cookies_updated(plugin_id);
+        }
+        let target_label = fallback_dom.unwrap_or(plugin_id);
+        let feedback = if applied > 0 {
+            None
+        } else if let Some(first_warn) = parsed.warnings.first() {
+            Some(first_warn.clone())
+        } else {
+            Some(format!(
+                "No matching cookies found in clipboard for {target_label}."
+            ))
+        };
+        out.auth_recovery_resolutions.push((
+            plugin_id.to_string(),
+            AuthRecoveryResolution {
+                tab_id: req.tab_id,
+                sub_key: req.sub_key,
+                is_private: req.is_private,
+                is_manual_retry: false,
+                imported_count: applied,
+                status_feedback: feedback,
+            },
+        ));
+        out
     }
 
     pub fn set_cookie_domain_user_agent(
@@ -4497,6 +5057,9 @@ impl SettingsController {
             use_account_cookies_in_private_tabs: self.settings.use_account_cookies_in_private_tabs,
             default_user_agent_draft: self.default_user_agent_draft.clone(),
             is_default_user_agent_modified,
+            cookie_import_source: self.settings.cookie_import_source.clone(),
+            cookie_import_source_options: self.available_cookie_import_sources(),
+            custom_browser_profile_dir_draft: self.custom_browser_profile_dir_draft.clone(),
             import_scope: eff_import_scope,
             import_domain_draft: self.cookie_import_domain_draft.clone(),
             import_domain_pills,
@@ -6191,10 +6754,72 @@ impl SettingsController {
             SettingsButtonSpec::disabled("Import Text")
         };
 
+        let mut source_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> = vm
+            .cookie_import_source_options
+            .iter()
+            .enumerate()
+            .map(|(idx, opt)| {
+                SettingsChoiceOption::new(
+                    format!("scry_settings_cookie_source_{idx}"),
+                    opt.label.clone(),
+                    vm.cookie_import_source == opt.source,
+                    ShellSettingsMessage::SelectCookieImportSource(opt.source.clone()),
+                )
+            })
+            .collect();
+        let source_reset = (vm.cookie_import_source != CookieImportSource::Auto).then(|| {
+            SettingsButtonSpec::chip(
+                "Reset",
+                ShellSettingsMessage::SelectCookieImportSource(CookieImportSource::Auto),
+            )
+        });
+        // Ensure explicit Custom Dir chip is always reachable even before typing/browsing
+        if !matches!(vm.cookie_import_source, CookieImportSource::CustomDir(_)) {
+            let seed_dir = if !vm.custom_browser_profile_dir_draft.trim().is_empty() {
+                PathBuf::from(vm.custom_browser_profile_dir_draft.trim())
+            } else {
+                self.profile.config_dir.clone()
+            };
+            source_opts.push(SettingsChoiceOption::new(
+                "scry_settings_cookie_source_custom_dir",
+                "Custom Dir…",
+                false,
+                ShellSettingsMessage::SelectCookieImportSource(CookieImportSource::CustomDir(
+                    seed_dir,
+                )),
+            ));
+        }
+
+        let show_custom_dir_reset = matches!(vm.cookie_import_source, CookieImportSource::CustomDir(_))
+            || !vm.custom_browser_profile_dir_draft.trim().is_empty();
+        let custom_dir_row = SettingsPathRowData::new(
+            "Custom Browser Profile Directory",
+            "Path to Firefox or Chromium profile directory…",
+            &vm.custom_browser_profile_dir_draft,
+            "",
+            ShellSettingsMessage::CustomBrowserProfileDirChanged,
+        )
+        .with_save(ShellSettingsMessage::SaveCustomBrowserProfileDir)
+        .with_on_browse(ShellSettingsMessage::BrowseCustomBrowserProfileDir)
+        .with_reset(
+            show_custom_dir_reset.then_some(ShellSettingsMessage::ResetCustomBrowserProfileDir),
+        );
+
         cards.push(
             SettingsCardSpec::new(
                 "Import Cookies & Browser Clearance",
                 vec![
+                    SettingsControlSpec::SegmentedChoices {
+                        label: Some("Browser Cookie Source".to_string()),
+                        description: Some(
+                            "Auto resolves duplicate cookies across browsers by newest timestamp; or pin a specific browser, profile, or custom directory."
+                                .to_string(),
+                        ),
+                        options: source_opts,
+                        trailing_badges: Vec::new(),
+                        reset: source_reset,
+                    },
+                    SettingsControlSpec::PathRow(custom_dir_row),
                     SettingsControlSpec::SegmentedChoices {
                         label: Some("Target Plugin Scope".to_string()),
                         description: None,

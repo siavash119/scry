@@ -159,15 +159,13 @@ pub fn ui_catalog_view(
     let sa_out = sa.show_viewport(ui, |ui, rel_viewport| {
         scroll_plan.begin_content(ui);
         Frame::NONE.inner_margin(Margin::same(pad_i8)).show(ui, |ui| {
-            if let Some(cf) = session.cf_challenge() {
-                crate::egui_view::thread_view::render_cf_challenge_banner_egui(
+            if let Some(rec) = session.auth_recovery() {
+                crate::egui_view::thread_view::show_chan_auth_recovery_banner_egui(
                     ui,
-                    &cf.domain,
-                    &cf.url,
-                    Some(cf.message.as_str()),
-                    core.cookie_store
-                        .shared()
-                        .has_unverified_clearance_ua_in_context(&cf.domain, is_private),
+                    Some(tab_id),
+                    rec,
+                    core.cookie_store.shared(),
+                    is_private,
                     None,
                     scale,
                     &p,
@@ -199,7 +197,7 @@ pub fn ui_catalog_view(
             }
 
             if threads.is_empty() {
-                if session.cf_challenge().is_none() && session.load_error().is_none() {
+                if session.auth_recovery().is_none() && session.load_error().is_none() {
                     ui.vertical_centered(|ui| {
                         ui.add_space(36.0);
                         ui.label(

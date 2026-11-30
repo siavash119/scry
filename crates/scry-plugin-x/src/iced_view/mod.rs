@@ -258,11 +258,20 @@ impl XIcedView {
         if let Some(tab) = tab_opt
             && let Some(ref recovery) = tab.auth_recovery
         {
+            let is_priv = snap.is_tab_private(tab_id);
+            let active_src = core.cookie_store.shared().cookie_import_source();
+            let src_opts = core.cookie_store.shared().available_import_sources();
             let banner = AuthRecoveryBanner::new(recovery, &p)
                 .scope(format!("x_tab_{tab_id}"))
                 .font_scale(scale)
-                .on_open_browser(ViewEvent::Core(XMessage::OpenAuthRecoveryBrowser(tab_id)))
-                .on_import_cookies(ViewEvent::Core(XMessage::ImportCookiesFromBrowser(tab_id)))
+                .import_source(&active_src, &src_opts)
+                .on_action(move |action| {
+                    ViewEvent::Core(XMessage::AuthRecovery {
+                        tab_id: Some(tab_id),
+                        is_private: is_priv,
+                        action,
+                    })
+                })
                 .into_element();
             outer_col.push(
                 container(banner)

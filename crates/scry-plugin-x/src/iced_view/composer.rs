@@ -151,16 +151,18 @@ pub fn view_composer_panel<'a>(
 
     // Inline AuthRecoveryBanner on 226 / 326 / 32 / 401 / Cloudflare challenge
     if let Some(ref rec) = lane.auth_recovery {
+        let active_src = core.cookie_store.shared().cookie_import_source();
+        let src_opts = core.cookie_store.shared().available_import_sources();
         let banner = AuthRecoveryBanner::new(rec, &p)
             .scope("x_composer_recovery")
-            .on_open_browser(ViewEvent::Core(XMessage::ComposerOpenAuthRecoveryBrowser {
-                is_private: is_priv,
-            }))
-            .on_import_cookies(ViewEvent::Core(
-                XMessage::ComposerImportCookiesFromBrowser {
+            .import_source(&active_src, &src_opts)
+            .on_action(move |action| {
+                ViewEvent::Core(XMessage::AuthRecovery {
+                    tab_id: None,
                     is_private: is_priv,
-                },
-            ))
+                    action,
+                })
+            })
             .into_element();
         col_items.push(banner);
     } else if let Some(ref err_msg) = lane.status_error {

@@ -63,12 +63,23 @@ pub struct MergedPostItem {
 /// Ordered sequence of post numbers (or synthetic cross-thread child keys) from a root post down through inline-expanded quotes.
 pub type NestedReplyPath = Vec<u64>;
 
-/// Inline recovery banner state when a thread fetch or refresh hits a Cloudflare `403`/`503` challenge.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CloudflareChallengeBanner {
-    pub domain: String,
-    pub url: String,
-    pub message: String,
+/// Builds a domain-neutral [`scry_core::AuthRecoveryState`] classifying `8chan.moe` POWBlock /
+/// Terms-of-Service site gates as [`scry_core::AuthRecoveryKind::SiteChallenge`] and standard
+/// Cloudflare `403`/`503` challenges as [`scry_core::AuthRecoveryKind::CloudflareChallenge`].
+pub fn chan_auth_recovery_for_challenge(
+    domain: &str,
+    url: &str,
+    detail_message: Option<&str>,
+) -> scry_core::AuthRecoveryState {
+    let is_site_gate = domain.contains("8chan")
+        || detail_message.is_some_and(|m| {
+            m.contains("POWBlock") || m.contains("Terms of Service") || m.contains("site gate")
+        });
+    if is_site_gate {
+        scry_core::AuthRecoveryState::site_challenge(domain, url)
+    } else {
+        scry_core::AuthRecoveryState::cloudflare_challenge(domain, url)
+    }
 }
 
 /// Inline display and resolution state for a cross-thread or cross-board quote child
@@ -697,7 +708,7 @@ pub struct TabSession {
     screenshot_status: Option<String>,
     screenshot_status_set_at: Option<std::time::Instant>,
     latest_screenshot_seq: u64,
-    cf_challenge: Option<CloudflareChallengeBanner>,
+    auth_recovery: Option<scry_core::AuthRecoveryState>,
     load_error: Option<String>,
     show_archive_subposts: bool,
     cross_quote_states: HashMap<u64, CrossQuoteState>,
@@ -741,7 +752,7 @@ impl Default for TabSession {
             screenshot_status: None,
             screenshot_status_set_at: None,
             latest_screenshot_seq: 0,
-            cf_challenge: None,
+            auth_recovery: None,
             load_error: None,
             show_archive_subposts: true,
             cross_quote_states: HashMap::new(),
@@ -909,8 +920,8 @@ impl TabSession {
         self.latest_screenshot_seq
     }
 
-    pub fn cf_challenge(&self) -> Option<&CloudflareChallengeBanner> {
-        self.cf_challenge.as_ref()
+    pub fn auth_recovery(&self) -> Option<&scry_core::AuthRecoveryState> {
+        self.auth_recovery.as_ref()
     }
 
     pub fn load_error(&self) -> Option<&str> {
@@ -1307,15 +1318,20 @@ impl TabSession {
         }
     }
 
-    pub fn set_cf_challenge(&mut self, banner: Option<CloudflareChallengeBanner>) {
-        let changed = match (&self.cf_challenge, &banner) {
-            (None, None) => false,
-            (Some(a), Some(b)) => a.domain != b.domain || a.url != b.url || a.message != b.message,
-            _ => true,
-        };
-        self.cf_challenge = banner;
-        if changed {
+    pub fn set_auth_recovery(&mut self, banner: Option<scry_core::AuthRecoveryState>) {
+        if self.auth_recovery != banner {
+            self.auth_recovery = banner;
             self.invalidate_all_layouts();
+        }
+    }
+
+    pub fn set_auth_recovery_status_feedback(&mut self, feedback: Option<String>) {
+        if let Some(ref mut rec) = self.auth_recovery {
+            let prev = rec.status_feedback.clone();
+            rec.set_status_feedback(feedback);
+            if rec.status_feedback != prev {
+                self.invalidate_all_layouts();
+            }
         }
     }
 
@@ -1334,13 +1350,13 @@ impl TabSession {
         } = error
         {
             self.load_error = None;
-            self.set_cf_challenge(Some(CloudflareChallengeBanner {
-                domain: domain.clone(),
-                url: url.clone(),
-                message: message.clone(),
-            }));
+            self.set_auth_recovery(Some(chan_auth_recovery_for_challenge(
+                domain,
+                url,
+                Some(message.as_str()),
+            )));
         } else {
-            self.cf_challenge = None;
+            self.auth_recovery = None;
             self.set_load_error(Some(error.to_string()));
         }
     }
@@ -2230,7 +2246,7 @@ impl TabSession {
 
     pub fn set_thread_data(&mut self, thread: Option<Thread>) {
         if thread.is_some() {
-            self.cf_challenge = None;
+            self.auth_recovery = None;
             self.load_error = None;
         }
         self.thread_session_mut().thread = thread;
@@ -2314,7 +2330,7 @@ impl TabSession {
 
     pub fn set_board_data(&mut self, page: Option<IndexPage>) {
         if page.is_some() {
-            self.cf_challenge = None;
+            self.auth_recovery = None;
             self.load_error = None;
         }
         self.board_session_mut().page = page;
@@ -2344,7 +2360,7 @@ impl TabSession {
 
     pub fn set_catalog_data(&mut self, threads: Option<Vec<CatalogThread>>) {
         if threads.is_some() {
-            self.cf_challenge = None;
+            self.auth_recovery = None;
             self.load_error = None;
         }
         self.catalog_session_mut().threads = threads;
@@ -7787,7 +7803,7 @@ impl TabSession {
             incoming
         };
 
-        self.set_cf_challenge(None);
+        self.set_auth_recovery(None);
         self.set_show_archive_subposts(params.show_archive_subposts);
 
         let route_board_tno = match params.tab_kind {
@@ -7893,11 +7909,11 @@ impl TabSession {
             message,
         } = error
         {
-            self.set_cf_challenge(Some(CloudflareChallengeBanner {
-                domain: domain.clone(),
-                url: url.clone(),
-                message: message.clone(),
-            }));
+            self.set_auth_recovery(Some(chan_auth_recovery_for_challenge(
+                domain,
+                url,
+                Some(message.as_str()),
+            )));
             return SessionTransition::default();
         }
 

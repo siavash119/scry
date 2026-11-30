@@ -178,15 +178,13 @@ pub fn ui_board_view(
         Frame::NONE.inner_margin(Margin::same(12)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
 
-            if let Some(cf) = session.cf_challenge() {
-                crate::egui_view::thread_view::render_cf_challenge_banner_egui(
+            if let Some(rec) = session.auth_recovery() {
+                crate::egui_view::thread_view::show_chan_auth_recovery_banner_egui(
                     ui,
-                    &cf.domain,
-                    &cf.url,
-                    Some(cf.message.as_str()),
-                    core.cookie_store
-                        .shared()
-                        .has_unverified_clearance_ua_in_context(&cf.domain, is_private),
+                    Some(tab_id),
+                    rec,
+                    core.cookie_store.shared(),
+                    is_private,
                     None,
                     scale,
                     &p,
@@ -216,7 +214,7 @@ pub fn ui_board_view(
             }
 
             let Some(index_page) = session.board_data() else {
-                if session.cf_challenge().is_none() && session.load_error().is_none() {
+                if session.auth_recovery().is_none() && session.load_error().is_none() {
                     ui.vertical_centered(|ui| {
                         ui.add_space(24.0);
                         ui.label(

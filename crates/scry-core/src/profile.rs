@@ -432,6 +432,8 @@ pub struct ShellSettings {
     pub default_user_agent: String,
     #[serde(default)]
     pub use_account_cookies_in_private_tabs: bool,
+    #[serde(default)]
+    pub cookie_import_source: crate::cookie::CookieImportSource,
     #[serde(default = "default_true")]
     pub unified_feed_newest_first: bool,
     /// Explicit card width mode for `UnifiedFeed` containers (`None` = `Auto`, inheriting the
@@ -506,6 +508,7 @@ impl Default for ShellSettings {
             fallback_browser_command: None,
             default_user_agent: default_shell_user_agent(),
             use_account_cookies_in_private_tabs: false,
+            cookie_import_source: crate::cookie::CookieImportSource::Auto,
             unified_feed_newest_first: true,
             unified_feed_card_width_mode: None,
             unified_feed_max_card_width: default_unified_feed_max_card_width(),
@@ -816,6 +819,12 @@ impl ShellSettings {
         copy.custom_data_dir = None;
         copy.custom_session_file = None;
         copy.screenshots_directory_override = None;
+        if matches!(
+            copy.cookie_import_source,
+            crate::cookie::CookieImportSource::CustomDir(_)
+        ) {
+            copy.cookie_import_source = crate::cookie::CookieImportSource::Auto;
+        }
         copy
     }
 
@@ -1041,7 +1050,7 @@ where
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedShellCli {
     GuiLaunch(ExternalOpenRequest),
-    TopLevelSubcommand {
+    ShellSubcommand {
         subcommand: String,
         args: Vec<String>,
     },
@@ -1101,9 +1110,9 @@ where
             });
         }
     } else {
-        if first == "screenshot" {
-            return Ok(ParsedShellCli::TopLevelSubcommand {
-                subcommand: "screenshot".to_string(),
+        if matches!(first, "import-cookies" | "screenshot") {
+            return Ok(ParsedShellCli::ShellSubcommand {
+                subcommand: first.to_string(),
                 args: raw[1..].to_vec(),
             });
         }
@@ -1182,6 +1191,14 @@ pub fn format_shell_help(
     plugins: &[(&str, &[PluginCliSubcommand])],
 ) -> String {
     let mut formatted_subs: Vec<(String, &str)> = Vec::new();
+    if !is_standalone && !plugins.is_empty() {
+        formatted_subs.push((
+            format!(
+                "{app_id} import-cookies [--from-browser [<BROWSER[:PROFILE]|DIR>]] [--file <FILE>] [--raw <INPUT>] [--domain <DOMAIN>] [<INPUT>]"
+            ),
+            "Import browser, file, or cURL cookies across all enabled plugins",
+        ));
+    }
     if !is_standalone
         && plugins
             .iter()

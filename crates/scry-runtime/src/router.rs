@@ -39,10 +39,21 @@ pub trait CliDispatchHost {
     fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])>;
     fn claim_plugin_for_cli_url(
         &self,
-        url: &str,
-        shell_settings: &ShellSettings,
-        is_standalone: bool,
-    ) -> Option<&'static str>;
+        _url: &str,
+        _shell_settings: &ShellSettings,
+        _is_standalone: bool,
+    ) -> Option<&'static str> {
+        None
+    }
+    fn execute_shell_cli(
+        &self,
+        _profile: &ShellProfile,
+        _shell_settings: &ShellSettings,
+        _subcommand: &str,
+        _args: &[String],
+    ) -> Result<(), i32> {
+        Err(1)
+    }
     fn execute_plugin_cli(
         &self,
         profile: &ShellProfile,
@@ -170,44 +181,51 @@ pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
         Ok(ParsedShellCli::Help) => {
             Ok(RuntimeCliOutcome::Help(format_runtime_shell_help(host, &profile)))
         }
-        Ok(ParsedShellCli::TopLevelSubcommand { subcommand, args }) => {
-            if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
-                return Ok(RuntimeCliOutcome::Help(format!(
-                    "Usage: {} {subcommand} <URL> [--posts <IDS>] [--width <PX>] [--expand-images] [-o <PATH>] [--clipboard]\n",
-                    profile.app_id
-                )));
-            }
-            let Some(target_url) = extract_first_positional_cli_arg(&args) else {
-                return Err((
-                    1,
-                    format!(
-                        "Error: Missing <URL> for '{subcommand}'. Usage: {} {subcommand} <URL> [--posts <IDS>] [--width <PX>] [--expand-images] [-o <PATH>] [--clipboard]",
+        Ok(ParsedShellCli::ShellSubcommand { subcommand, args }) => {
+            if subcommand == "screenshot" {
+                if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+                    return Ok(RuntimeCliOutcome::Help(format!(
+                        "Usage: {} {subcommand} <URL> [--posts <IDS>] [--width <PX>] [--expand-images] [-o <PATH>] [--clipboard]\n",
                         profile.app_id
-                    ),
-                ));
-            };
+                    )));
+                }
+                let Some(target_url) = extract_first_positional_cli_arg(&args) else {
+                    return Err((
+                        1,
+                        format!(
+                            "Error: Missing <URL> for '{subcommand}'. Usage: {} {subcommand} <URL> [--posts <IDS>] [--width <PX>] [--expand-images] [-o <PATH>] [--clipboard]",
+                            profile.app_id
+                        ),
+                    ));
+                };
+                let settings = SettingsController::load(profile);
+                let Some(plugin_id) = host.claim_plugin_for_cli_url(
+                    target_url,
+                    &settings,
+                    settings.profile().is_standalone,
+                ) else {
+                    return Err((
+                        1,
+                        format!(
+                            "Error: No enabled plugin claims URL '{target_url}' for '{subcommand}'"
+                        ),
+                    ));
+                };
+                return host
+                    .execute_plugin_cli(
+                        settings.profile(),
+                        &settings,
+                        plugin_id,
+                        &subcommand,
+                        &args,
+                    )
+                    .map(|()| RuntimeCliOutcome::SubcommandExecuted)
+                    .map_err(|code| (code, String::new()));
+            }
             let settings = SettingsController::load(profile);
-            let Some(plugin_id) = host.claim_plugin_for_cli_url(
-                target_url,
-                &settings,
-                settings.profile().is_standalone,
-            ) else {
-                return Err((
-                    1,
-                    format!(
-                        "Error: No enabled plugin claims URL '{target_url}' for '{subcommand}'"
-                    ),
-                ));
-            };
-            host.execute_plugin_cli(
-                settings.profile(),
-                &settings,
-                plugin_id,
-                &subcommand,
-                &args,
-            )
-            .map(|()| RuntimeCliOutcome::SubcommandExecuted)
-            .map_err(|code| (code, String::new()))
+            host.execute_shell_cli(settings.profile(), &settings, &subcommand, &args)
+                .map(|()| RuntimeCliOutcome::SubcommandExecuted)
+                .map_err(|code| (code, String::new()))
         }
         Ok(ParsedShellCli::PluginSubcommand {
             plugin_id,
@@ -436,6 +454,7 @@ pub fn decode_plugin_event<C: PluginCore>(
             panel_key,
             pinned_tab_id,
         }),
+        PluginEvent::AuthRecoveryResolved(res) => Some(PluginEvent::AuthRecoveryResolved(res)),
     }
 }
 
@@ -729,6 +748,7 @@ impl<C: PluginCore> CoreSlotWrapper<C> {
                 .map(|s| s.map(move |m| RouterMessage::new(pid, m)))
                 .collect(),
             stream_screenshot_intents: outcome.stream_screenshot_intents,
+            auth_recovery_requests: outcome.auth_recovery_requests,
             nav_actions,
             private_nav_actions,
             cross_url_actions: outcome.cross_url_actions,
@@ -1651,6 +1671,100 @@ impl RuntimeRouter {
 
     pub fn format_help(&self, profile: &ShellProfile) -> String {
         format_runtime_shell_help(self, profile)
+    }
+
+    pub fn execute_shell_cli(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        subcommand: &str,
+        args: &[String],
+    ) -> Result<(), i32> {
+        if subcommand != "import-cookies" {
+            eprintln!("Unknown shell subcommand: {subcommand}");
+            return Err(1);
+        }
+        let parsed = match crate::cookies::parse_import_cookies_cli_args(args, true) {
+            Ok(p) => p,
+            Err(err) => {
+                eprintln!("Error: {err}");
+                eprintln!(
+                    "Usage: {} import-cookies {}",
+                    profile.app_id,
+                    crate::cookies::IMPORT_COOKIES_SYNOPSIS
+                );
+                return Err(1);
+            }
+        };
+        if parsed.help_requested {
+            println!(
+                "Usage: {} import-cookies {}",
+                profile.app_id,
+                crate::cookies::IMPORT_COOKIES_SYNOPSIS
+            );
+            return Ok(());
+        }
+
+        let reg_ids = self.registered_ids();
+        let ordered = shell_settings.effective_plugin_order(&reg_ids);
+        let mut targets: Vec<crate::cookies::CookieCliTarget> = Vec::new();
+        for pid in ordered {
+            if !self.is_plugin_enabled(&pid, shell_settings, profile.is_standalone) {
+                continue;
+            }
+            let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
+                continue;
+            };
+            let specs = entry.plugin.cookie_domains();
+            if specs.is_empty() && entry.plugin.cookie_store().is_none() {
+                continue;
+            }
+            let ctx = profile.plugin_context_for(&pid, shell_settings);
+            let cookie_path = ctx.plugin_data_dir.join("cookies.json");
+            let legacy_fallback = specs
+                .first()
+                .map(|s| s.primary_domain.as_str())
+                .unwrap_or("");
+            let store = crate::cookies::SharedCookieStore::load_from_path(
+                &cookie_path,
+                legacy_fallback,
+                &specs,
+            );
+            store.sync_shell_privacy_policy(shell_settings);
+            targets.push(crate::cookies::CookieCliTarget {
+                plugin_id: pid,
+                store,
+                domain_specs: specs,
+            });
+        }
+
+        let summary = match crate::cookies::execute_import_cookies_cli_on_targets(
+            &parsed,
+            &shell_settings.cookie_import_source,
+            profile.is_sandboxed,
+            false,
+            &targets,
+        ) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("Error: {err}");
+                return Err(1);
+            }
+        };
+
+        for diag in &summary.diagnostics {
+            eprintln!("Note: {diag}");
+        }
+        if summary.imported_count == 0 {
+            eprintln!("No matching cookies found to import.");
+            return Err(1);
+        }
+        println!(
+            "Imported {} cookie update(s) across {} plugin store(s).",
+            summary.imported_count,
+            summary.updated_files.len()
+        );
+        Ok(())
     }
 
     pub fn execute_plugin_cli(
@@ -3065,6 +3179,16 @@ impl CliDispatchHost for RuntimeRouter {
         is_standalone: bool,
     ) -> Option<&'static str> {
         self.claim_plugin_for_cli_url(url, shell_settings, is_standalone)
+    }
+
+    fn execute_shell_cli(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        subcommand: &str,
+        args: &[String],
+    ) -> Result<(), i32> {
+        self.execute_shell_cli(profile, shell_settings, subcommand, args)
     }
 
     fn execute_plugin_cli(

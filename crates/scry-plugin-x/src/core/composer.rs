@@ -1,13 +1,14 @@
 use std::path::PathBuf;
 
 use scry_core::{
-    AuthRecoveryState, PluginKeybindSpec, STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_DELETE_POST,
-    STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_REPLY_POST,
-    STREAM_ACTION_SUBMIT_COMPOSER, TabId,
+    AuthRecoveryAction, AuthRecoveryState, PluginKeybindSpec, STREAM_ACTION_ATTACH_COMPOSER,
+    STREAM_ACTION_DELETE_POST, STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_PASTE_COMPOSER,
+    STREAM_ACTION_REPLY_POST, STREAM_ACTION_SUBMIT_COMPOSER, TabId,
 };
 use scry_runtime::{
-    ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CrossUrlMode, FileDialogRequest,
-    FocusTarget, PluginInputRole, PluginOutcome, PluginPanelAction, PluginStateRef, PluginTask,
+    AuthRecoveryRequest, ClipboardReadData, ClipboardReadKind, ClipboardReadRequest,
+    FileDialogRequest, FocusTarget, PluginInputRole, PluginOutcome, PluginPanelAction,
+    PluginStateRef, PluginTask,
 };
 
 use crate::client::publish::{
@@ -711,11 +712,15 @@ impl XCore {
                     .as_ref()
                     .map(|r| r.browser_url.clone())
                     .unwrap_or_else(|| self.endpoints.web_home_url());
-                Some(PluginOutcome::none().with_cross_url(
-                    None,
-                    target_url,
-                    CrossUrlMode::ForceExternal,
-                ))
+                Some(PluginOutcome::none().with_auth_recovery(AuthRecoveryRequest {
+                    tab_id: None,
+                    sub_key: None,
+                    is_private,
+                    domain: "x.com".to_string(),
+                    browser_url: target_url,
+                    action: AuthRecoveryAction::OpenBrowser,
+                    sandbox_browser_dirs: Vec::new(),
+                }))
             }
             XMessage::ComposerImportCookiesFromBrowser { is_private } => {
                 let report = self

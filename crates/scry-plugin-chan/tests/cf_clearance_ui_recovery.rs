@@ -429,9 +429,9 @@ fn test_egui_cf_clearance_banner_paste_clipboard_browser_import_cross_quote_and_
     };
     shell.run_headless_frame(&ctx, frame_input());
 
-    // 2. Open /g/thread/77700 -> ChanSite 404s -> Archive returns 403 CF Challenge -> Inline CF banner renders!
+    // 2. Open /g/thread/77700 -> ChanSite 404s -> Archive returns 403 CF Challenge -> Shared AuthRecoveryBanner renders!
     shell.submit_url("/g/thread/77700");
-    let expected_banner = format!("Cloudflare Clearance Required ({})", rig.archive_domain);
+    let expected_banner = format!("Security Verification Required ({})", rig.archive_domain);
     let mut out = shell.run_headless_frame(&ctx, frame_input());
     for _ in 0..60 {
         if contains_rendered_substr(&out, &expected_banner) {
@@ -442,17 +442,18 @@ fn test_egui_cf_clearance_banner_paste_clipboard_browser_import_cross_quote_and_
     }
     assert!(
         contains_rendered_substr(&out, &expected_banner),
-        "ChanEguiView must render inline '{expected_banner}' banner on 403 CF challenge"
+        "ChanEguiView must render shared '{expected_banner}' AuthRecoveryBanner on 403 CF challenge"
     );
     for btn_label in [
         "Open in Browser",
-        "Import from Local Browser",
+        "Import from Browser",
         "Paste from Clipboard",
         "Retry",
+        "Source:",
     ] {
         assert!(
             contains_rendered_substr(&out, btn_label),
-            "CF banner in ChanEguiView must render button {btn_label:?}"
+            "AuthRecoveryBanner in ChanEguiView must render {btn_label:?}"
         );
     }
     assert!(
@@ -577,13 +578,13 @@ fn test_egui_cf_clearance_banner_paste_clipboard_browser_import_cross_quote_and_
         "Inline cross-thread quote hitting 403 CF challenge must render inline CF clearance card"
     );
 
-    // Click "Import from Local Browser" on the inline cross-quote CF card -> imports Gecko DB + auto-retries!
+    // Click "Import from Browser" on the inline cross-quote AuthRecoveryBanner -> imports Gecko DB + auto-retries!
     out = click_rendered_label(
         &mut shell,
         &ctx,
         screen,
         &out,
-        "📥 Import from Local Browser",
+        "📥 Import from Browser",
     );
     for _ in 0..80 {
         if contains_rendered_substr(&out, "Recovered cross-board reply after browser import") {
@@ -608,14 +609,15 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
     use iced::advanced::widget::{Operation, Tree};
     use iced::advanced::{Layout, Shell, Widget};
     use iced::{Point, Rectangle, Size};
-    use scry_iced::scroll_ops::find_bounds;
-    use scry_runtime::seed_sandbox_gecko_profile;
-    use scry_plugin_chan::gui::components::{
-        cf_challenge_banner_id, cf_challenge_import_browser_btn_id,
-        cf_challenge_open_browser_btn_id, cf_challenge_paste_btn_id, cf_challenge_retry_btn_id,
-        cf_challenge_unmatched_ua_id,
+    use scry_iced::{
+        auth_recovery_banner_id, auth_recovery_import_cookies_btn_id,
+        auth_recovery_open_browser_btn_id, auth_recovery_paste_cookies_btn_id,
+        auth_recovery_retry_btn_id, auth_recovery_unmatched_ua_id,
     };
+    use scry_iced::scroll_ops::find_bounds;
+    use scry_plugin_chan::core::chan_auth_recovery_scope;
     use scry_plugin_chan::model::tab::{ChanTabKindExt, TabKind};
+    use scry_runtime::seed_sandbox_gecko_profile;
 
     let rig = spawn_cf_gated_ui_rig();
     let mut app = common::create_test_app();
@@ -755,13 +757,14 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
         }
     };
 
+    let scope = chan_auth_recovery_scope(tab_id, None);
     assert!(
-        check_mounted(&app, cf_challenge_banner_id(None)).is_some(),
-        "ChanIcedView must mount cf_challenge_banner_id(None) when thread hits CF challenge"
+        check_mounted(&app, auth_recovery_banner_id(&scope)).is_some(),
+        "ChanIcedView must mount shared AuthRecoveryBanner when thread hits CF challenge"
     );
 
     // 2. Click "Open in Browser" & verify all 4 inline banner action buttons are mounted in ChanIcedView
-    click_id(&mut app, cf_challenge_open_browser_btn_id(None));
+    click_id(&mut app, auth_recovery_open_browser_btn_id(&scope));
     assert!(
         app.external_urls_launched()
             .iter()
@@ -769,8 +772,8 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
         "Clicking Open in Browser in ChanIcedView must record external URL"
     );
     assert!(
-        check_mounted(&app, cf_challenge_retry_btn_id(None)).is_some(),
-        "ChanIcedView inline CF banner must mount Retry button"
+        check_mounted(&app, auth_recovery_retry_btn_id(&scope)).is_some(),
+        "ChanIcedView shared AuthRecoveryBanner must mount Retry button"
     );
 
     // 3. Stage cookies.txt without UA -> click "Paste from Clipboard" -> mounts Unmatched UA warning!
@@ -779,27 +782,27 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
         rig.archive_domain
     );
     app.set_sandbox_clipboard_text(unverified_txt);
-    click_id(&mut app, cf_challenge_paste_btn_id(None));
+    click_id(&mut app, auth_recovery_paste_cookies_btn_id(&scope));
     assert!(
-        check_mounted(&app, cf_challenge_unmatched_ua_id(None)).is_some(),
+        check_mounted(&app, auth_recovery_unmatched_ua_id(&scope)).is_some(),
         "ChanIcedView must mount Unmatched User-Agent callout when cf_clearance lacks verified UA"
     );
 
-    // 4. Stage Copy as cURL with verified UA -> click "Paste from Clipboard", then click "Import from Local Browser"!
+    // 4. Stage Copy as cURL with verified UA -> click "Paste from Clipboard", then click "Import from Browser"!
     let curl_cmd = format!(
         "curl '{}/_/api/chan/thread/?board=g&num=77700' -H 'User-Agent: {VERIFIED_CF_UA}' -H 'Cookie: cf_clearance=curl_tok'",
         rig.archive_base
     );
     app.set_sandbox_clipboard_text(curl_cmd);
-    click_id(&mut app, cf_challenge_paste_btn_id(None));
+    click_id(&mut app, auth_recovery_paste_cookies_btn_id(&scope));
     assert!(
-        check_mounted(&app, cf_challenge_unmatched_ua_id(None)).is_none(),
+        check_mounted(&app, auth_recovery_unmatched_ua_id(&scope)).is_none(),
         "Unmatched User-Agent callout must disappear once Copy as cURL binds verified User-Agent"
     );
 
-    // Click "Import from Local Browser" -> imports `valid_cf_tok` from sandbox Gecko SQLite DB,
-    // enabling fetch_thread("g", 77700) to succeed 200 OK and clear the CF banner!
-    click_id(&mut app, cf_challenge_import_browser_btn_id(None));
+    // Click "Import from Browser" -> imports `valid_cf_tok` from sandbox Gecko SQLite DB,
+    // enabling fetch_thread("g", 77700) to succeed 200 OK and clear the banner!
+    click_id(&mut app, auth_recovery_import_cookies_btn_id(&scope));
     let recovered = app
         .chan()
         .repo
@@ -811,12 +814,12 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
             scry_plugin_chan::model::api::RequestPriority::Interactive,
         )
         .await
-        .expect("fetch_thread must succeed 200 OK after Import from Local Browser")
+        .expect("fetch_thread must succeed 200 OK after Import from Browser")
         .thread;
     let _ = app.send_thread_loaded(tab_id, Ok(recovered));
     assert!(
-        check_mounted(&app, cf_challenge_banner_id(None)).is_none(),
-        "CF challenge banner in ChanIcedView must unmount once thread loads 200 OK"
+        check_mounted(&app, auth_recovery_banner_id(&scope)).is_none(),
+        "AuthRecoveryBanner in ChanIcedView must unmount once thread loads 200 OK"
     );
     assert!(
         rig.chan_hits.load(Ordering::SeqCst) >= 2 && rig.archive_hits.load(Ordering::SeqCst) >= 2

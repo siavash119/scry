@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use scry_core::{CookieClass, CookieDomainSpec, CookieImportBatch, OriginCookieJar, StoredCookie};
+use scry_core::{CookieDomainSpec, CookieImportBatch};
 use scry_runtime::{BrowserCookieImportReport, SharedCookieStore, current_unix_timestamp};
 
 use crate::client::XEndpoints;
@@ -22,6 +22,8 @@ pub fn x_cookie_domain_specs() -> Vec<CookieDomainSpec> {
     vec![
         CookieDomainSpec::new("x.com")
             .with_aliases(["twitter.com"])
+            .with_allowed_cookies(X_ALLOWED_SESSION_COOKIES.iter().copied())
+            .with_consolidate_to_primary_domain(true)
             .with_default_bare_cookie_name("auth_token"),
     ]
 }
@@ -65,137 +67,27 @@ impl Default for XCookieStore {
 
 impl XCookieStore {
     pub fn in_memory() -> Self {
-        let store = Self {
+        Self {
             inner: SharedCookieStore::in_memory_with_specs("x.com", &x_cookie_domain_specs()),
-        };
-        store.normalize_in_place();
-        store
+        }
     }
 
     pub fn from_shared(inner: SharedCookieStore) -> Self {
-        let store = Self { inner };
-        store.normalize_in_place();
-        store
+        let specs = x_cookie_domain_specs();
+        if inner.domain_specs() != specs {
+            inner.set_domain_specs(specs);
+        }
+        Self { inner }
     }
 
     pub fn load_from_path(path: impl AsRef<Path>) -> Self {
-        let store = Self {
+        Self {
             inner: SharedCookieStore::load_from_path(path, "x.com", &x_cookie_domain_specs()),
-        };
-        store.normalize_in_place();
-        store
+        }
     }
 
     pub fn shared(&self) -> SharedCookieStore {
         self.inner.clone()
-    }
-
-    /// Normalizes `.x.com` / `twitter.com` session cookies in place:
-    /// 1. Consolidates allowlisted session cookies (`auth_token`, `ct0`, `kdt`, `twid`, `lang`)
-    ///    into the canonical `"x.com"` jar with `host_only = false` and `path = "/"` so subdomains
-    ///    (`upload.x.com`, `api.x.com`) receive them.
-    /// 2. Deduplicates `ct0` across sibling jars (`x.com` vs `.x.com` vs `twitter.com`).
-    /// 3. Strips non-allowlisted gateway/tracking cookies (`cf_clearance`, `__cf_bm`, `guest_id`)
-    ///    from X jars so stale Cloudflare cookies never trigger error `226`.
-    pub fn normalize_in_place(&self) {
-        let specs = x_cookie_domain_specs();
-        self.inner.write(|store| {
-            let mut merged_cookies: BTreeMap<String, StoredCookie> = BTreeMap::new();
-            let mut best_ua: Option<(String, bool)> = None;
-
-            let matching_keys: Vec<String> = store
-                .origins
-                .keys()
-                .filter(|k| specs.iter().any(|s| s.matches_host(k)))
-                .cloned()
-                .collect();
-
-            // Process aliases first, then primary "x.com" last so "x.com" wins on conflicts.
-            let mut ordered_keys = matching_keys;
-            ordered_keys.sort_by_key(|k| usize::from(k == "x.com"));
-
-            for key in &ordered_keys {
-                if let Some(jar) = store.origins.get(key) {
-                    if let Some(ref ua) = jar.user_agent
-                        && !ua.trim().is_empty()
-                        && best_ua
-                            .as_ref()
-                            .is_none_or(|(_, prev_ver)| jar.ua_verified || !*prev_ver)
-                    {
-                        best_ua = Some((ua.clone(), jar.ua_verified));
-                    }
-                    for cookie in jar.cookies.values() {
-                        if !is_allowed_session_cookie(&cookie.name) || cookie.value.trim().is_empty()
-                        {
-                            continue;
-                        }
-                        let mut normalized = cookie.clone();
-                        normalized.name = normalized.name.trim().to_string();
-                        normalized.domain = "x.com".to_string();
-                        normalized.host_only = false;
-                        normalized.path = "/".to_string();
-                        normalized.secure = normalized.name != "lang";
-                        normalized.class = CookieClass::Account;
-                        merged_cookies.insert(normalized.name.clone(), normalized);
-                    }
-                }
-            }
-
-            for key in &ordered_keys {
-                if key != "x.com" {
-                    store.origins.remove(key);
-                }
-            }
-
-            if !merged_cookies.is_empty() || best_ua.is_some() {
-                let x_jar = store
-                    .origins
-                    .entry("x.com".to_string())
-                    .or_insert_with(|| OriginCookieJar {
-                        domain_key: "x.com".to_string(),
-                        cookies: BTreeMap::new(),
-                        user_agent: None,
-                        ua_verified: false,
-                    });
-                x_jar.domain_key = "x.com".to_string();
-                x_jar.cookies = merged_cookies;
-                if let Some((ua, verified)) = best_ua {
-                    x_jar.user_agent = Some(ua);
-                    x_jar.ua_verified = verified;
-                }
-            } else if let Some(x_jar) = store.origins.get_mut("x.com") {
-                x_jar
-                    .cookies
-                    .retain(|name, c| is_allowed_session_cookie(name) && !c.value.trim().is_empty());
-            }
-
-            // Also normalize any private_overlay X entries (`host_only = false`, allowlist only).
-            let priv_keys: Vec<String> = store
-                .private_overlay
-                .keys()
-                .filter(|k| specs.iter().any(|s| s.matches_host(k)))
-                .cloned()
-                .collect();
-            let mut merged_priv: BTreeMap<String, StoredCookie> = BTreeMap::new();
-            for key in &priv_keys {
-                if let Some(ov) = store.private_overlay.remove(key) {
-                    for (_, mut cookie) in ov {
-                        if is_allowed_session_cookie(&cookie.name) && !cookie.value.trim().is_empty()
-                        {
-                            cookie.domain = "x.com".to_string();
-                            cookie.host_only = false;
-                            cookie.path = "/".to_string();
-                            cookie.secure = cookie.name != "lang";
-                            cookie.class = CookieClass::Account;
-                            merged_priv.insert(cookie.name.clone(), cookie);
-                        }
-                    }
-                }
-            }
-            if !merged_priv.is_empty() {
-                store.private_overlay.insert("x.com".to_string(), merged_priv);
-            }
-        });
     }
 
     pub fn import_from_browser_dirs(
@@ -206,7 +98,6 @@ impl XCookieStore {
         let mut report = self
             .inner
             .import_from_browser_dirs_with_privacy(dirs, is_private);
-        self.normalize_in_place();
         report.imported_count = self.active_cookie_count(is_private);
         report
     }
@@ -219,7 +110,6 @@ impl XCookieStore {
         let mut report = self
             .inner
             .import_from_local_browsers_with_privacy(is_sandboxed, is_private);
-        self.normalize_in_place();
         report.imported_count = self.active_cookie_count(is_private);
         report
     }
@@ -236,17 +126,14 @@ impl XCookieStore {
             true,
             is_private,
         );
-        self.normalize_in_place();
         (self.active_cookie_count(is_private), batch)
     }
 
     pub fn save(&self) -> Result<(), String> {
-        self.normalize_in_place();
         self.inner.save()
     }
 
     pub fn save_nonblocking(&self, is_sandboxed: bool) {
-        self.normalize_in_place();
         self.inner.save_nonblocking(is_sandboxed);
     }
 
@@ -506,29 +393,16 @@ impl XCookieStore {
         if set_cookies.is_empty() {
             return false;
         }
-        let filtered: Vec<String> = set_cookies
-            .iter()
-            .filter(|raw| {
-                let first_pair = raw.split(';').next().unwrap_or("");
-                let name = first_pair.split('=').next().unwrap_or("").trim();
-                is_allowed_session_cookie(name)
-            })
-            .cloned()
-            .collect();
-        if filtered.is_empty() {
-            return false;
-        }
         // Ingest against canonical X web home URL so Secure `.x.com` Set-Cookie headers
         // apply identically in both production HTTPS and `http://127.0.0.1:<port>` loopback tests.
         let _ = url;
         let canonical_home = XEndpoints::default().web_home_url();
         let changed = self.inner.ingest_set_cookie_headers_for_url(
             &canonical_home,
-            &filtered,
+            set_cookies,
             is_successful,
             is_private,
         );
-        self.normalize_in_place();
         if changed && !is_private {
             self.inner.save_nonblocking(is_sandboxed);
         }

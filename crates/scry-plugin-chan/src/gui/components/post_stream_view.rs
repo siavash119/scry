@@ -38,184 +38,37 @@ const THREAD_PLACEHOLDER_KEY: u64 = PLACEHOLDER_KEY - 1;
 const CONTAINER_PLACEHOLDER_KEY: u64 = PLACEHOLDER_KEY - 2;
 const CF_BANNER_KEY: u64 = PLACEHOLDER_KEY - 3;
 
-fn cf_scope_suffix(cross_child_key: Option<u64>) -> String {
-    match cross_child_key {
-        Some(ck) => format!("cross_{ck}"),
-        None => "thread".to_string(),
-    }
-}
-
-pub fn cf_challenge_banner_id(cross_child_key: Option<u64>) -> Id {
-    Id::from(format!("chan_cf_banner_{}", cf_scope_suffix(cross_child_key)))
-}
-
-pub fn cf_challenge_unmatched_ua_id(cross_child_key: Option<u64>) -> Id {
-    Id::from(format!(
-        "chan_cf_unmatched_ua_{}",
-        cf_scope_suffix(cross_child_key)
-    ))
-}
-
-pub fn cf_challenge_open_browser_btn_id(cross_child_key: Option<u64>) -> Id {
-    Id::from(format!(
-        "chan_cf_open_browser_btn_{}",
-        cf_scope_suffix(cross_child_key)
-    ))
-}
-
-pub fn cf_challenge_import_browser_btn_id(cross_child_key: Option<u64>) -> Id {
-    Id::from(format!(
-        "chan_cf_import_browser_btn_{}",
-        cf_scope_suffix(cross_child_key)
-    ))
-}
-
-pub fn cf_challenge_paste_btn_id(cross_child_key: Option<u64>) -> Id {
-    Id::from(format!(
-        "chan_cf_paste_btn_{}",
-        cf_scope_suffix(cross_child_key)
-    ))
-}
-
-pub fn cf_challenge_retry_btn_id(cross_child_key: Option<u64>) -> Id {
-    Id::from(format!(
-        "chan_cf_retry_btn_{}",
-        cf_scope_suffix(cross_child_key)
-    ))
-}
-
-pub(crate) fn render_cf_challenge_banner_iced<'a>(
-    domain: &str,
-    url: &str,
-    detail_message: Option<&str>,
-    has_unverified_ua: bool,
+pub(crate) fn build_chan_auth_recovery_banner_iced<'a>(
+    tab_id: crate::model::tab::TabId,
+    base_state: &scry_core::AuthRecoveryState,
+    cookie_store: &scry_runtime::SharedCookieStore,
+    is_private: bool,
     cross_child_key: Option<u64>,
     font_scale: f32,
     palette: &scry_iced::AppPalette,
 ) -> Element<'a, ChanIcedEvent> {
-    let p = *palette;
-    let scale = font_scale.clamp(0.5, 3.0);
-    let s_title = (14.0 * scale).round();
-    let s_body = (12.0 * scale).round();
-    let s_btn = (12.0 * scale).round();
+    let unmatched =
+        cookie_store.has_unverified_clearance_ua_in_context(&base_state.domain, is_private);
+    let state = base_state.clone().with_unmatched_user_agent(unmatched);
+    let active_src = cookie_store.cookie_import_source();
+    let src_opts = cookie_store.available_import_sources();
+    let domain = state.domain.clone();
+    let browser_url = state.browser_url.clone();
+    let scope = crate::core::chan_auth_recovery_scope(tab_id, cross_child_key);
 
-    let is_site_gate = domain.contains("8chan")
-        || detail_message.is_some_and(|m| {
-            m.contains("POWBlock") || m.contains("Terms of Service") || m.contains("site gate")
-        });
-    let title_str = if is_site_gate {
-        format!("🛡 Site Verification Required ({domain})")
-    } else {
-        format!("🛡 Cloudflare Clearance Required ({domain})")
-    };
-    let guidance_str = if is_site_gate {
-        "Open in your browser on the same network, complete the POWBlock check and accept the Terms of Service if prompted, then click Import from Local Browser or Copy as cURL -> Paste from Clipboard."
-    } else {
-        "Solve the challenge in your browser on the same network, then click Import from Local Browser or Copy as cURL -> Paste from Clipboard."
-    };
-
-    let mut col = column![
-        text(title_str)
-            .size(s_title)
-            .color(p.accent_orange)
-            .boxed(),
-        text(guidance_str)
-            .size(s_body)
-            .color(p.text_secondary)
-            .boxed(),
-    ]
-    .spacing(8);
-
-    if has_unverified_ua {
-        let ua_callout = container(
-            text(
-                "⚠ Unmatched User-Agent: cf_clearance is present for this domain without a verified matching User-Agent. Import via Copy as cURL or set your browser's exact User-Agent in Session & Privacy.",
-            )
-            .size((11.5 * scale).round())
-            .color(p.accent_orange),
-        )
-        .id(cf_challenge_unmatched_ua_id(cross_child_key))
-        .padding([8, 10])
-        .width(Length::Fill)
-        .style(move |_theme| iced::widget::container::Style {
-            background: Some(p.bg_input.into()),
-            border: iced::Border {
-                color: p.accent_orange,
-                width: 1.0,
-                radius: 6.0.into(),
-            },
-            ..Default::default()
-        });
-        col = col.push(ua_callout.boxed());
-    }
-
-    let make_btn = |id: Id, label: &'static str, primary: bool, msg: PostStreamMessage| {
-        container(
-            button(text(label).size(s_btn).wrapping(Wrapping::None))
-                .padding([5, 10])
-                .style(move |_theme, _status| iced::widget::button::Style {
-                    background: Some((if primary { p.accent } else { p.bg_input }).into()),
-                    text_color: p.text_primary,
-                    border: iced::Border {
-                        color: if primary { p.accent } else { p.border_subtle },
-                        width: 1.0,
-                        radius: 5.0.into(),
-                    },
-                    ..Default::default()
-                })
-                .on_press(post_stream_event(msg)),
-        )
-        .id(id)
-        .boxed()
-    };
-
-    let buttons = row![
-        make_btn(
-            cf_challenge_open_browser_btn_id(cross_child_key),
-            "🌐 Open in Browser",
-            false,
-            PostStreamMessage::CfOpenInBrowser {
-                url: url.to_string(),
-            },
-        ),
-        make_btn(
-            cf_challenge_import_browser_btn_id(cross_child_key),
-            "📥 Import from Local Browser",
-            true,
-            PostStreamMessage::CfImportFromBrowser { cross_child_key },
-        ),
-        make_btn(
-            cf_challenge_paste_btn_id(cross_child_key),
-            "📋 Paste from Clipboard",
-            true,
-            PostStreamMessage::CfPasteFromClipboard { cross_child_key },
-        ),
-        make_btn(
-            cf_challenge_retry_btn_id(cross_child_key),
-            "↻ Retry",
-            false,
-            PostStreamMessage::CfRetry { cross_child_key },
-        ),
-    ]
-    .spacing(8)
-    .wrap();
-
-    col = col.push(buttons.boxed());
-
-    container(col)
-        .id(cf_challenge_banner_id(cross_child_key))
-        .padding([14, 16])
-        .width(Length::Fill)
-        .style(move |_theme| iced::widget::container::Style {
-            background: Some(p.bg_card.into()),
-            border: iced::Border {
-                color: p.accent_orange,
-                width: 1.5,
-                radius: 8.0.into(),
-            },
-            ..Default::default()
+    scry_iced::AuthRecoveryBanner::new(&state, palette)
+        .scope(scope)
+        .font_scale(font_scale)
+        .import_source(&active_src, &src_opts)
+        .on_action(move |action| {
+            post_stream_event(PostStreamMessage::AuthRecovery {
+                cross_child_key,
+                domain: domain.clone(),
+                browser_url: browser_url.clone(),
+                action,
+            })
         })
-        .boxed()
+        .into_element()
 }
 
 /// Identifies whether `PostStreamView` is rendering a single thread or a merged container stream.
@@ -739,14 +592,12 @@ impl PostStreamView {
                     .padding(12.0)
                     .cache_item_layouts(true);
 
-                    if let Some(cf) = ctx.tab_state.cf_challenge() {
-                        let banner = render_cf_challenge_banner_iced(
-                            &cf.domain,
-                            &cf.url,
-                            Some(cf.message.as_str()),
-                            ctx.repo
-                                .cookie_store()
-                                .has_unverified_clearance_ua_in_context(&cf.domain, ctx.is_private),
+                    if let Some(rec) = ctx.tab_state.auth_recovery() {
+                        let banner = build_chan_auth_recovery_banner_iced(
+                            ctx.tab_id,
+                            rec,
+                            ctx.repo.cookie_store(),
+                            ctx.is_private,
                             None,
                             ctx.font_scale,
                             palette,
@@ -846,7 +697,7 @@ impl PostStreamView {
                                 .boxed(),
                             );
                         }
-                    } else if ctx.tab_state.cf_challenge().is_none() {
+                    } else if ctx.tab_state.auth_recovery().is_none() {
                         match variant {
                             PostStreamVariant::Thread { is_dead, .. } => {
                                 let empty_msg = if is_dead {

@@ -263,9 +263,7 @@ impl ScreenshotFilenameConfig {
         let target_tmpl = match ctx.scope {
             ScreenshotCaptureScope::FullStream => self.effective_target_full_stream(),
             ScreenshotCaptureScope::SelectedOrFocused => {
-                if !ctx.is_container && ctx.item_ids.len() == 1 {
-                    self.effective_target_single_post()
-                } else if ctx.item_ids.len() == 1 {
+                if ctx.item_ids.len() == 1 {
                     self.effective_target_single_post()
                 } else {
                     self.effective_target_selected_posts()
@@ -385,11 +383,12 @@ fn sanitize_ident_token(raw: &str, fallback: &str) -> String {
         if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '@' | '.') {
             out.push(ch.to_ascii_lowercase());
             prev_hyphen = false;
-        } else if ch == '-' || ch.is_whitespace() || ch == '/' {
-            if !prev_hyphen && !out.is_empty() {
-                out.push('-');
-                prev_hyphen = true;
-            }
+        } else if (ch == '-' || ch.is_whitespace() || ch == '/')
+            && !prev_hyphen
+            && !out.is_empty()
+        {
+            out.push('-');
+            prev_hyphen = true;
         }
     }
     let trimmed = out.trim_matches(|c| c == '-' || c == '.');

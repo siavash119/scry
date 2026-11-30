@@ -303,6 +303,10 @@ pub(crate) fn run_settings_picker_task(req: SettingsPickerKind) -> Task<Settings
             pick_open_cookie_import_file(start_dir),
             SettingsEvent::cookie_import_file_picked,
         ),
+        SettingsPickerKind::CustomBrowserProfileDir { start_dir } => Task::perform(
+            pick_directory("Select Browser Profile Directory", start_dir),
+            SettingsEvent::custom_browser_profile_dir_picked,
+        ),
         SettingsPickerKind::ProfilePath { kind, start } => match kind {
             ProfilePathKind::ConfigDir => Task::perform(
                 pick_directory("Select Config Directory", start),
