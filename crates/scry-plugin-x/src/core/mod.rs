@@ -4,7 +4,6 @@ mod containers;
 mod media_tasks;
 pub mod nested_replies;
 mod settings_spec;
-pub mod ytdlp;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -62,8 +61,7 @@ use crate::model::post::{
 };
 use crate::model::route::{ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute};
 use crate::model::settings::{
-    DEFAULT_AUTO_REFRESH_INTERVAL_SECS, DEFAULT_EXTERNAL_PLAYER_COMMAND, DEFAULT_YT_DLP_COMMAND,
-    XExternalPlaybackMode, XSettings,
+    DEFAULT_AUTO_REFRESH_INTERVAL_SECS, XExternalPlaybackMode, XSettings,
 };
 use crate::model::store::{
     DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB, RetentionPolicy, XStore,
@@ -698,10 +696,6 @@ pub enum XMessage {
         status_id: u64,
     },
     SetExternalPlaybackMode(XExternalPlaybackMode),
-    SetYtDlpCommand(String),
-    ResetYtDlpCommand,
-    SetExternalPlayerCommand(String),
-    ResetExternalPlayerCommand,
     TogglePreferStatusUrlForPlayer(bool),
     ToggleHidePostsBeforeOp(bool),
     LoadMoreFocal(TabId),
@@ -723,6 +717,8 @@ pub struct XCore {
     pub media_store: Option<scry_runtime::MediaStore>,
     pub data_dir: Option<PathBuf>,
     pub is_sandboxed: bool,
+    pub external_player_command: String,
+    pub yt_dlp_command: String,
     pub last_external_media_played: Option<String>,
     pub composer: XComposerState,
     pub filter_draft_kind: XFilterKind,
@@ -887,6 +883,8 @@ impl XCore {
             media_store: None,
             data_dir: None,
             is_sandboxed: false,
+            external_player_command: scry_core::DEFAULT_EXTERNAL_PLAYER_COMMAND.to_string(),
+            yt_dlp_command: scry_core::DEFAULT_YT_DLP_COMMAND.to_string(),
             last_external_media_played: None,
             composer: XComposerState::default(),
             filter_draft_kind: XFilterKind::Keyword,
@@ -1593,7 +1591,7 @@ impl XCore {
     }
 
     fn build_media_player(&self) -> ExternalMediaPlayer {
-        let cmd = self.settings.external_player_command.trim();
+        let cmd = self.external_player_command.trim();
         if cmd.is_empty() {
             ExternalMediaPlayer::new()
         } else {
@@ -1700,7 +1698,7 @@ impl XCore {
             None => return PluginOutcome::none(),
         };
 
-        let yt_dlp_cmd = self.settings.yt_dlp_command.clone();
+        let yt_dlp_cmd = self.yt_dlp_command.clone();
         let netscape_cookies = self.cookie_store.netscape_cookies_txt(is_private);
         let ua = Some(self.cookie_store.user_agent(is_private));
         let data_dir = self.data_dir.clone();
@@ -1718,7 +1716,7 @@ impl XCore {
         PluginOutcome::from_task(PluginTask::future(async move {
             let post_url_for_ytdlp = canonical_url.clone();
             let ytdlp_res = tokio::task::spawn_blocking(move || {
-                ytdlp::download_with_yt_dlp_blocking(
+                scry_runtime::download_with_yt_dlp_blocking(
                     &yt_dlp_cmd,
                     &post_url_for_ytdlp,
                     tile_idx,
@@ -2528,6 +2526,8 @@ impl PluginCore for XCore {
         self.data_dir = Some(ctx.plugin_data_dir.clone());
         self.store = Some(XStore::new(&ctx.plugin_data_dir));
         self.is_sandboxed = ctx.is_sandboxed;
+        self.external_player_command = ctx.external_player_command.clone();
+        self.yt_dlp_command = ctx.yt_dlp_command.clone();
         self.cookie_store = XCookieStore::load_from_path(ctx.plugin_data_dir.join("cookies.json"));
         self.cookie_store
             .shared()
@@ -4280,23 +4280,6 @@ impl PluginCore for XCore {
                 self.settings.external_playback_mode = mode;
                 PluginOutcome::none().with_save_settings()
             }
-            XMessage::SetYtDlpCommand(cmd) => {
-                self.settings.yt_dlp_command = cmd;
-                PluginOutcome::none().with_save_settings()
-            }
-            XMessage::ResetYtDlpCommand => {
-                self.settings.yt_dlp_command = DEFAULT_YT_DLP_COMMAND.to_string();
-                PluginOutcome::none().with_save_settings()
-            }
-            XMessage::SetExternalPlayerCommand(cmd) => {
-                self.settings.external_player_command = cmd;
-                PluginOutcome::none().with_save_settings()
-            }
-            XMessage::ResetExternalPlayerCommand => {
-                self.settings.external_player_command =
-                    DEFAULT_EXTERNAL_PLAYER_COMMAND.to_string();
-                PluginOutcome::none().with_save_settings()
-            }
             XMessage::TogglePreferStatusUrlForPlayer(enabled) => {
                 self.settings.prefer_status_url_for_player = enabled;
                 PluginOutcome::none().with_save_settings()
@@ -4655,6 +4638,8 @@ impl PluginCore for XCore {
                 self.data_dir = Some(pctx.plugin_data_dir.clone());
                 self.store = Some(XStore::new(&pctx.plugin_data_dir));
                 self.is_sandboxed = pctx.is_sandboxed;
+                self.external_player_command = pctx.external_player_command.clone();
+                self.yt_dlp_command = pctx.yt_dlp_command.clone();
                 self.cookie_store =
                     XCookieStore::load_from_path(pctx.plugin_data_dir.join("cookies.json"));
                 self.ops_registry
@@ -5889,10 +5874,16 @@ impl PluginCore for XCore {
             .shared()
             .sync_shell_privacy_policy(settings);
         self.merged_newest_first = settings.unified_feed_newest_first;
+        self.external_player_command = settings.external_player_command.clone();
+        self.yt_dlp_command = settings.yt_dlp_command.clone();
     }
 
     fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
         X_CLI_SUBCOMMAND_SPECS
+    }
+
+    fn claims_cli_download_url(&self, _ctx: &PluginContext, url: &str) -> bool {
+        XRoute::parse_claimed_url_with_web_origin(url, &self.endpoints.web_origin).is_some()
     }
 
     fn execute_cli(

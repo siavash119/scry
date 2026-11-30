@@ -13,6 +13,7 @@ pub mod router;
 pub mod settings_controller;
 pub mod settings_spec;
 pub mod shell_core;
+pub mod verified_io;
 pub mod workspace;
 
 pub use chrome_models::{
@@ -53,7 +54,8 @@ pub use media::{
     slice_rgba_into_sync_tiles, snapshot_shared_private_bytes, try_load_capped_rgba_from_path,
 };
 pub use player::{
-    ExternalMediaPlayer, ephemeral_runtime_base_dir, open_ephemeral_media_player,
+    ExternalMediaPlayer, YtDlpDownloadedMedia, download_with_yt_dlp_and_cookie_store_blocking,
+    download_with_yt_dlp_blocking, ephemeral_runtime_base_dir, open_ephemeral_media_player,
     open_ephemeral_media_player_with, open_native_media_player, open_url_in_native_media_player,
     purge_ephemeral_player_files,
 };
@@ -109,6 +111,12 @@ pub use shell_core::{
     ShellBoot, ShellCore, ShellFocusRequest, ShellFrame, ViewLifecycleStep, WindowFrame,
     apply_plugin_outcome_core_mutations, apply_settings_tab_section_update,
     resolve_container_view_mode, resolve_target_window,
+};
+pub use verified_io::{
+    ExpectedMediaDigest, SniffedMediaFormat, check_magic_bytes_on_disk,
+    is_challenge_or_error_payload, md5_base64, md5_bytes, md5_hex, sha256_bytes, sha256_hex,
+    sniff_media_extension, sniff_media_format, verify_attachment_payload, verify_digest,
+    verify_media_payload, write_atomic_0600,
 };
 pub use workspace::{RuntimeWindowId, ShellWorkspace};
 

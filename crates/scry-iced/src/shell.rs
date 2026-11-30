@@ -3117,15 +3117,7 @@ impl BrowserShell {
                 Task::none()
             }
             DefaultViewMessage::PlayFeedMediaExternal { target, is_file } => {
-                let is_sandboxed = self.core.settings().profile().is_sandboxed;
-                if !target.trim().is_empty() {
-                    if is_file {
-                        let _ = scry_runtime::ExternalMediaPlayer::new().play(&target, is_sandboxed);
-                    } else {
-                        let _ =
-                            scry_runtime::ExternalMediaPlayer::new().play_url(&target, is_sandboxed);
-                    }
-                }
+                let _ = self.core.play_unified_feed_external_media(&target, is_file);
                 Task::none()
             }
             DefaultViewMessage::OpenFeedItem {

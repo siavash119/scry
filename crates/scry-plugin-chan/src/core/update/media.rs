@@ -287,6 +287,7 @@ impl ChanCore {
                 thread_no,
                 board_code,
             } => {
+                let is_sandboxed = self.is_sandboxed();
                 let scoped_repo =
                     self.scoped_repo_for_post(tabs, topo, tab_id, &board_code, thread_no, Some(&post));
                 let op_time = self.op_time_for_post(
@@ -298,44 +299,24 @@ impl ChanCore {
                     Some(&post),
                     post.time,
                 );
-                if self.is_sandboxed() {
-                    PluginTask::perform(
-                        async move {
-                            scoped_repo
-                                .download_thread_post_original(
-                                    board_code,
-                                    thread_no,
-                                    op_time,
-                                    post,
-                                )
-                                .await
-                        },
-                        move |(p_no, result)| Message::OriginalMediaDownloaded {
-                            tab_id,
-                            post_no: p_no,
-                            result,
-                        },
-                    )
-                } else {
-                    PluginTask::perform(
-                        async move {
-                            scoped_repo
-                                .download_and_open_video(
-                                    board_code,
-                                    thread_no,
-                                    op_time,
-                                    post,
-                                    false,
-                                )
-                                .await
-                        },
-                        move |(p_no, result)| Message::OriginalMediaDownloaded {
-                            tab_id,
-                            post_no: p_no,
-                            result,
-                        },
-                    )
-                }
+                PluginTask::perform(
+                    async move {
+                        scoped_repo
+                            .download_and_open_video(
+                                board_code,
+                                thread_no,
+                                op_time,
+                                post,
+                                is_sandboxed,
+                            )
+                            .await
+                    },
+                    move |(p_no, result)| Message::OriginalMediaDownloaded {
+                        tab_id,
+                        post_no: p_no,
+                        result,
+                    },
+                )
             }
             MediaToggleOutcome::ExpandedImage {
                 post,

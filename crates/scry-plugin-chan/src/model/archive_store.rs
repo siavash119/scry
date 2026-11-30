@@ -209,108 +209,27 @@ impl ArchiveStore {
 
     /// Sniffs the canonical media file extension (including leading dot) from magic bytes.
     pub fn sniff_media_extension(bytes: &[u8]) -> Option<&'static str> {
-        if bytes.is_empty() || bytes.windows(4).any(|w| w == b"Mock") {
-            return None;
-        }
-        if bytes.starts_with(b"\xFF\xD8\xFF") {
-            Some(".jpg")
-        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            Some(".png")
-        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-            Some(".gif")
-        } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-            Some(".webp")
-        } else if bytes.len() >= 14 && bytes.starts_with(b"BM") {
-            Some(".bmp")
-        } else if bytes.starts_with(b"OggS") {
-            Some(".ogg")
-        } else if bytes.starts_with(b"\x1A\x45\xDF\xA3") {
-            Some(".webm")
-        } else if bytes.len() >= 8 && &bytes[4..8] == b"ftyp" {
-            Some(".mp4")
-        } else if Self::is_svg_bytes(bytes) {
-            Some(".svg")
-        } else {
-            None
-        }
-    }
-
-    fn is_svg_bytes(bytes: &[u8]) -> bool {
-        let head = &bytes[..bytes.len().min(256)];
-        std::str::from_utf8(head).is_ok_and(|s| {
-            let t = s.trim_start_matches('\u{feff}').trim_start();
-            t.starts_with("<svg") || (t.starts_with("<?xml") && t.contains("<svg"))
-        })
+        scry_runtime::sniff_media_extension(bytes)
     }
 
     /// Validates magic bytes on an in-memory slice (JPEG, PNG, GIF, WEBP, BMP, OGG, WebM, MP4, SVG).
     pub fn check_magic_bytes_slice(bytes: &[u8]) -> bool {
-        Self::sniff_media_extension(bytes).is_some()
+        scry_runtime::sniff_media_format(bytes).is_some()
     }
 
     /// Validates an attachment slice against its declared extension (supporting `.txt` plain text
     /// attachments on LynxChan boards while preserving strict binary magic-byte checks for images/media).
     pub fn is_valid_attachment_bytes(bytes: &[u8], declared_ext: &str) -> bool {
-        if bytes.is_empty() || bytes.windows(4).any(|w| w == b"Mock") {
-            return false;
-        }
-        if declared_ext.trim().trim_start_matches('.').eq_ignore_ascii_case("txt") {
-            let check_len = {
-                let mut end = bytes.len().min(512);
-                while end > 0 && (bytes[end - 1] & 0b1100_0000) == 0b1000_0000 {
-                    end -= 1;
-                }
-                if end > 0 && bytes[end - 1] >= 0x80 && std::str::from_utf8(&bytes[..end]).is_err() {
-                    end - 1
-                } else {
-                    bytes.len().min(512)
-                }
-            };
-            return check_len > 0 && std::str::from_utf8(&bytes[..check_len]).is_ok();
-        }
-        Self::check_magic_bytes_slice(bytes)
+        scry_runtime::verify_attachment_payload(bytes, Some(declared_ext), None).is_ok()
     }
 
     fn check_magic_bytes_on_disk(path: &Path) -> bool {
-        use std::io::Read;
-        if let Ok(mut file) = std::fs::File::open(path)
-            && let Ok(meta) = file.metadata()
-        {
-            if meta.len() == 0 {
-                return false;
-            }
-            let mut buf = [0u8; 256];
-            let n = file.read(&mut buf).unwrap_or(0);
-            return Self::check_magic_bytes_slice(&buf[..n]);
-        }
-        false
+        scry_runtime::check_magic_bytes_on_disk(path)
     }
 
-    /// Atomically writes `bytes` to `dest` on disk via a temporary `.part` sibling file.
+    /// Atomically writes `bytes` to `dest` on disk with `0600` Unix permissions via a temporary sibling file.
     pub fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
-        static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed creating directory {}: {}", parent.display(), e))?;
-        }
-        let seq = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let pid = std::process::id();
-        let temp_dest = match dest.file_name().and_then(|n| n.to_str()) {
-            Some(fname) => dest.with_file_name(format!("{fname}.{pid}.{seq}.part")),
-            None => dest.with_extension(format!("{pid}.{seq}.part")),
-        };
-        std::fs::write(&temp_dest, bytes)
-            .map_err(|e| format!("Storage write error ({}): {}", temp_dest.display(), e))?;
-        std::fs::rename(&temp_dest, dest).map_err(|e| {
-            let _ = std::fs::remove_file(&temp_dest);
-            format!(
-                "Atomic rename error ({} -> {}): {}",
-                temp_dest.display(),
-                dest.display(),
-                e
-            )
-        })
+        scry_runtime::write_atomic_0600(dest, bytes)
     }
 
     /// Atomically writes `bytes` to `dest` and updates this `ArchiveStore`'s media caches.

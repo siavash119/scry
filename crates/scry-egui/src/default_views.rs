@@ -787,7 +787,6 @@ fn render_unified_feed(
     let cur_focused_idx =
         uf_state.peek_anchored_focused_idx(feed_items.len(), |i| feed_items[i].stable_u64_key());
     let media_store = shell.core.media_store();
-    let is_sandboxed = shell.core.settings().profile().is_sandboxed;
     let est_scroll_y = uf_state.stream.scroll_y;
     let est_content_h = uf_state.stream.content_height;
     let stream_snapshot = uf_state.stream.clone();
@@ -1268,14 +1267,8 @@ fn render_unified_feed(
         });
         ui.ctx().request_repaint();
     }
-    if let Some((target, is_file)) = play_external_media
-        && !target.trim().is_empty()
-    {
-        if is_file {
-            let _ = scry_runtime::ExternalMediaPlayer::new().play(&target, is_sandboxed);
-        } else {
-            let _ = scry_runtime::ExternalMediaPlayer::new().play_url(&target, is_sandboxed);
-        }
+    if let Some((target, is_file)) = play_external_media {
+        let _ = shell.core.play_unified_feed_external_media(&target, is_file);
     }
     let updated_stream = uf_state.stream.clone();
     *shell.core.unified_feed_stream_mut(container_id, is_private) = updated_stream;

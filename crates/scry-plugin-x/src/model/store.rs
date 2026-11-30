@@ -123,27 +123,16 @@ fn sanitize_ext(ext: &str) -> String {
 }
 
 pub fn verify_image_bytes(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
-        return Some("png");
-    }
-    if bytes.starts_with(&[0xFF, 0xD8]) {
-        return Some("jpg");
-    }
-    if bytes.starts_with(b"GIF8") {
-        return Some("gif");
-    }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some("webp");
-    }
-    None
+    let fmt = scry_runtime::verify_media_payload(bytes, None).ok()?;
+    fmt.is_raster_or_vector_image()
+        .then(|| fmt.bare_extension())
 }
 
 pub fn verify_mp4_bytes(bytes: &[u8]) -> bool {
-    bytes.len() >= 8
-        && matches!(
-            &bytes[4..8],
-            b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free"
-        )
+    matches!(
+        scry_runtime::verify_media_payload(bytes, None),
+        Ok(scry_runtime::SniffedMediaFormat::Mp4 | scry_runtime::SniffedMediaFormat::Webm)
+    )
 }
 
 pub fn mp4_suffix_from_url(url: &str) -> String {
@@ -339,35 +328,7 @@ pub async fn archive_thread_and_all_media(
 }
 
 fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
-    }
-    let tmp_name = format!(
-        ".{}.part.{}",
-        target
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("asset"),
-        std::process::id()
-    );
-    let tmp_path = target
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(tmp_name);
-    std::fs::write(&tmp_path, bytes)
-        .map_err(|e| format!("Failed to write temp media {}: {e}", tmp_path.display()))?;
-    let written_len = std::fs::metadata(&tmp_path)
-        .map(|m| m.len())
-        .map_err(|e| format!("Failed to stat temp media {}: {e}", tmp_path.display()))?;
-    if written_len != bytes.len() as u64 {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err("Media write verification size mismatch".to_string());
-    }
-    std::fs::rename(&tmp_path, target).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp_path);
-        format!("Failed to commit media {}: {e}", target.display())
-    })
+    scry_runtime::write_atomic_0600(target, bytes)
 }
 
 fn merge_post_preserving_pinned_deleted(archived: &XPost, incoming: &XPost) -> XPost {

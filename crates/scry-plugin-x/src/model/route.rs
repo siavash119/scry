@@ -232,6 +232,20 @@ impl XRoute {
         false
     }
 
+    pub fn parse_claimed_url_with_web_origin(input: &str, web_origin: &str) -> Option<Self> {
+        if let Some(route) = Self::parse_claimed_url(input) {
+            return Some(route);
+        }
+        let web_base = web_origin.trim().trim_end_matches('/');
+        if !web_base.is_empty()
+            && let Some(rest) = input.trim().strip_prefix(web_base)
+        {
+            let rewritten = format!("https://x.com/{}", rest.trim_start_matches('/'));
+            return Self::parse_claimed_url(&rewritten);
+        }
+        None
+    }
+
     pub fn parse_claimed_url(input: &str) -> Option<Self> {
         let trimmed = input.trim();
         if trimmed.is_empty() {

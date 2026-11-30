@@ -246,6 +246,8 @@ impl ShellProfile {
             scry_core::DEFAULT_SHELL_USER_AGENT.to_string(),
             false,
             scry_core::CookieImportSource::Auto,
+            scry_core::DEFAULT_EXTERNAL_PLAYER_COMMAND.to_string(),
+            scry_core::DEFAULT_YT_DLP_COMMAND.to_string(),
         )
     }
 
@@ -260,6 +262,8 @@ impl ShellProfile {
             shell_settings.default_user_agent.clone(),
             shell_settings.use_account_cookies_in_private_tabs,
             shell_settings.cookie_import_source.clone(),
+            shell_settings.external_player_command.clone(),
+            shell_settings.yt_dlp_command.clone(),
         )
     }
 
@@ -270,6 +274,7 @@ impl ShellProfile {
         settings.profile().plugin_context_for(plugin_id, &settings)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_plugin_context(
         &self,
         plugin_id: &str,
@@ -277,6 +282,8 @@ impl ShellProfile {
         default_user_agent: String,
         use_account_cookies_in_private_tabs: bool,
         cookie_import_source: scry_core::CookieImportSource,
+        external_player_command: String,
+        yt_dlp_command: String,
     ) -> PluginContext {
         PluginContext {
             plugin_id: plugin_id.to_string(),
@@ -295,6 +302,8 @@ impl ShellProfile {
             default_user_agent,
             use_account_cookies_in_private_tabs,
             cookie_import_source,
+            external_player_command,
+            yt_dlp_command,
         }
     }
 }
@@ -315,6 +324,8 @@ pub struct PluginContext {
     pub default_user_agent: String,
     pub use_account_cookies_in_private_tabs: bool,
     pub cookie_import_source: scry_core::CookieImportSource,
+    pub external_player_command: String,
+    pub yt_dlp_command: String,
 }
 
 impl PluginContext {

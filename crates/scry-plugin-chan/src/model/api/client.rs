@@ -2853,6 +2853,29 @@ impl ChanClient {
         priority: RequestPriority,
         archive_source_domain: Option<&str>,
     ) -> Result<MediaKey, ApiError> {
+        self.download_bytes_with_priority_source_and_digest(
+            url,
+            dest,
+            store,
+            retries,
+            priority,
+            archive_source_domain,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn download_bytes_with_priority_source_and_digest(
+        &self,
+        url: &str,
+        dest: &MediaKey,
+        store: Option<&ArchiveStore>,
+        retries: usize,
+        priority: RequestPriority,
+        archive_source_domain: Option<&str>,
+        expected_digest: Option<&scry_runtime::ExpectedMediaDigest>,
+    ) -> Result<MediaKey, ApiError> {
         let HttpTransport::Reqwest { ref client, .. } = self.transport else {
             return Err(ApiError::InvalidFormat(
                 "Offline fixture transport".to_string(),
@@ -2914,6 +2937,19 @@ impl ChanClient {
                             ApiError::InvalidFormat(format!("Failed reading response stream: {}", e))
                         })?;
                         drop(permit);
+                        let declared_ext = match dest {
+                            MediaKey::Disk(path) => path.extension().and_then(|e| e.to_str()),
+                            MediaKey::Ephemeral(raw) => {
+                                Path::new(raw).extension().and_then(|e| e.to_str())
+                            }
+                        };
+                        if let Err(verify_err) = scry_runtime::verify_attachment_payload(
+                            &bytes,
+                            declared_ext,
+                            expected_digest,
+                        ) {
+                            return Err(ApiError::InvalidFormat(verify_err));
+                        }
                         self.rate_limiter.record_success(&origin_bucket);
                         match (dest, store) {
                             (MediaKey::Disk(path), Some(s)) => {
@@ -3269,11 +3305,12 @@ impl ChanClient {
 
         let filename = ArchiveStore::post_original_filename(post);
         let eff_op_time = if op_time > 0 { op_time } else { post.time };
+        let expected_digest = Self::expected_original_digest_for_post(post);
 
         if let Some(ref arch_media) = post.archive_media_url
             && !arch_media.is_empty()
             && let Ok(key) = self
-                .download_and_save_original_with_source(
+                .download_and_save_original_with_source_and_digest(
                     &clean_board,
                     thread_no,
                     eff_op_time,
@@ -3281,6 +3318,7 @@ impl ChanClient {
                     &filename,
                     store,
                     post.archive_source_domain.as_deref(),
+                    expected_digest.as_ref(),
                 )
                 .await
         {
@@ -3296,13 +3334,15 @@ impl ChanClient {
                     self.site.image_url(&clean_board, tim, ext)
                 });
             if let Ok(key) = self
-                .download_and_save_original(
+                .download_and_save_original_with_source_and_digest(
                     &clean_board,
                     thread_no,
                     eff_op_time,
                     &site_url,
                     &filename,
                     store,
+                    None,
+                    expected_digest.as_ref(),
                 )
                 .await
             {
@@ -3331,8 +3371,12 @@ impl ChanClient {
                     && let Some(ref alt_media) = lookup.post.archive_media_url
                     && !alt_media.is_empty()
                     && post.archive_media_url.as_ref() != Some(alt_media)
-                    && let Ok(key) = self
-                        .download_and_save_original_with_source(
+                {
+                    let alt_digest = expected_digest
+                        .clone()
+                        .or_else(|| Self::expected_original_digest_for_post(&lookup.post));
+                    if let Ok(key) = self
+                        .download_and_save_original_with_source_and_digest(
                             &clean_board,
                             thread_no,
                             eff_op_time,
@@ -3340,10 +3384,12 @@ impl ChanClient {
                             &filename,
                             store,
                             Some(&provider.domain),
+                            alt_digest.as_ref(),
                         )
                         .await
-                {
-                    return Ok(key);
+                    {
+                        return Ok(key);
+                    }
                 }
             }
         }
@@ -3351,6 +3397,38 @@ impl ChanClient {
         Err(ApiError::NotFound(
             "File unavailable on archive".to_string(),
         ))
+    }
+
+    pub fn expected_original_digest_for_attachment(
+        att: &crate::model::api::post::PostAttachment,
+    ) -> Option<scry_runtime::ExpectedMediaDigest> {
+        if let Some(sha) = att
+            .sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Some(scry_runtime::ExpectedMediaDigest::Sha256(sha.to_string()));
+        }
+        if let Some(md5) = att.md5.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(scry_runtime::ExpectedMediaDigest::Md5(md5.to_string()));
+        }
+        None
+    }
+
+    pub fn expected_original_digest_for_post(
+        post: &Post,
+    ) -> Option<scry_runtime::ExpectedMediaDigest> {
+        if let Some(att) = post.attachments.first()
+            && let Some(dig) = Self::expected_original_digest_for_attachment(att)
+        {
+            return Some(dig);
+        }
+        post.md5
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|m| scry_runtime::ExpectedMediaDigest::Md5(m.to_string()))
     }
 
     /// Downloads an original full-resolution image or video into the thread's archive folder
@@ -3364,7 +3442,7 @@ impl ChanClient {
         filename: &str,
         store: Option<&ArchiveStore>,
     ) -> Result<MediaKey, ApiError> {
-        self.download_and_save_original_with_source(
+        self.download_and_save_original_with_source_and_digest(
             board,
             thread_no,
             op_time,
@@ -3372,12 +3450,37 @@ impl ChanClient {
             filename,
             store,
             None,
+            None,
         )
         .await
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn download_and_save_original_with_source(
+    pub async fn download_and_save_original_with_digest(
+        &self,
+        board: &str,
+        thread_no: u64,
+        op_time: u64,
+        media_url: &str,
+        filename: &str,
+        store: Option<&ArchiveStore>,
+        expected_digest: Option<&scry_runtime::ExpectedMediaDigest>,
+    ) -> Result<MediaKey, ApiError> {
+        self.download_and_save_original_with_source_and_digest(
+            board,
+            thread_no,
+            op_time,
+            media_url,
+            filename,
+            store,
+            None,
+            expected_digest,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn download_and_save_original_with_source_and_digest(
         &self,
         board: &str,
         thread_no: u64,
@@ -3386,6 +3489,7 @@ impl ChanClient {
         filename: &str,
         store: Option<&ArchiveStore>,
         archive_source_domain: Option<&str>,
+        expected_digest: Option<&scry_runtime::ExpectedMediaDigest>,
     ) -> Result<MediaKey, ApiError> {
         let dest = match store {
             Some(s) => MediaKey::Disk(
@@ -3435,13 +3539,14 @@ impl ChanClient {
         };
 
         let res = self
-            .download_bytes_with_priority_and_source(
+            .download_bytes_with_priority_source_and_digest(
                 media_url,
                 &dest,
                 store,
                 3,
                 RequestPriority::Interactive,
                 archive_source_domain,
+                expected_digest,
             )
             .await;
         if res.is_ok()
