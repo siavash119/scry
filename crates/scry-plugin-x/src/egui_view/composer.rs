@@ -126,17 +126,17 @@ pub fn ui_composer_panel(
 
     // 2. Inline AuthRecoveryBanner or validation error
     if let Some(ref rec) = lane.auth_recovery {
+        let active_src = core.cookie_store.shared().cookie_import_source();
+        let src_opts = core.cookie_store.shared().available_import_sources();
         let resp = AuthRecoveryBanner::new(rec, &p)
             .id_salt("x_egui_composer_recovery")
+            .import_source(&active_src, &src_opts)
             .show(ui);
-        if resp.open_browser_clicked {
-            emit(XMessage::ComposerOpenAuthRecoveryBrowser {
+        if let Some(action) = resp.action {
+            emit(XMessage::AuthRecovery {
+                tab_id: None,
                 is_private: is_priv,
-            });
-        }
-        if resp.import_cookies_clicked {
-            emit(XMessage::ComposerImportCookiesFromBrowser {
-                is_private: is_priv,
+                action,
             });
         }
     } else if let Some(ref err_msg) = lane.status_error {

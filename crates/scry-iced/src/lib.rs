@@ -26,20 +26,23 @@ pub mod workspace;
 
 pub use scry_core::*;
 pub use scry_runtime::{
-    self, ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, ActiveSurface,
-    BYPASS_MEDIA_CONCURRENCY_CEILING, BrowserCookieImportReport, BrowserKind,
-    DEFAULT_BACKGROUND_QUOTA_FLOOR, DEFAULT_KEYBIND_RECORD_TIMEOUT, EndpointBucketConfig,
-    EndpointInflightHandle, EndpointMediaPermit, EndpointRateLimitConfig, EndpointRateLimiter,
-    HostCapabilities, HostEffects, LogicalPanelId, LogicalPanelState, LogicalPanelUiAction,
-    PanelFrame, RateLimitWindowState, RecordingTarget, RequestPriority, RuntimeWindowChrome,
-    SettingsWindowFrame, SharedCookieStore, ShellAction, ShellBoot, ShellCore, ShellFocusRequest,
-    ShellFrame, WindowFrame, import_cookies_from_browser_dirs,
-    import_cookies_from_browser_dirs_with_secret_provider, import_from_local_browsers,
-    parse_rate_limit_headers, seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
+    self, ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, ActiveSurface, AuthRecoveryRequest,
+    AuthRecoveryResolution, BYPASS_MEDIA_CONCURRENCY_CEILING, BrowserCookieImportReport,
+    BrowserKind, DEFAULT_BACKGROUND_QUOTA_FLOOR, DEFAULT_KEYBIND_RECORD_TIMEOUT,
+    EndpointBucketConfig, EndpointInflightHandle, EndpointMediaPermit, EndpointRateLimitConfig,
+    EndpointRateLimiter, ExternalLaunchRecord, HostCapabilities, HostEffects, LogicalPanelId,
+    LogicalPanelState, LogicalPanelUiAction, PanelFrame, RateLimitWindowState, RecordingTarget,
+    RequestPriority, RuntimeWindowChrome, SettingsWindowFrame, SharedCookieStore, ShellAction,
+    ShellBoot, ShellCore, ShellFocusRequest, ShellFrame, WindowFrame,
+    import_cookies_from_browser_dirs, import_cookies_from_browser_dirs_with_secret_provider,
+    import_from_local_browsers, parse_rate_limit_headers, seed_sandbox_chromium_profile,
+    seed_sandbox_gecko_profile,
 };
 pub use auth_recovery::{
-    AuthRecoveryBanner, auth_recovery_banner_id, auth_recovery_import_cookies_btn_id,
-    auth_recovery_open_browser_btn_id, auth_recovery_unmatched_ua_id,
+    AuthRecoveryBanner, auth_recovery_banner_id, auth_recovery_custom_dir_btn_id,
+    auth_recovery_import_cookies_btn_id, auth_recovery_open_browser_btn_id,
+    auth_recovery_paste_cookies_btn_id, auth_recovery_retry_btn_id, auth_recovery_source_chip_id,
+    auth_recovery_status_id, auth_recovery_unmatched_ua_id,
 };
 pub use collapsible::{
     CollapsibleContainer, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
@@ -8008,8 +8011,7 @@ mod tests {
 
         #[derive(Debug, Clone, PartialEq, Eq)]
         enum RecoveryAct {
-            OpenBrowser(String),
-            ImportCookies,
+            Action(AuthRecoveryAction),
         }
 
         let renderer = <iced::Renderer as Headless>::new(
@@ -8021,22 +8023,41 @@ mod tests {
 
         let limits = Limits::new(Size::ZERO, Size::new(900.0, 600.0));
         let vp = Rectangle::with_size(Size::new(900.0, 600.0));
+        let src_opts = vec![
+            CookieImportSourceOption::new(CookieImportSource::Auto, "Auto (Newest)"),
+            CookieImportSourceOption::new(
+                CookieImportSource::Browser(BrowserKind::Firefox),
+                "Firefox",
+            ),
+        ];
 
         for state in [
             AuthRecoveryState::missing_session("x.com", "https://x.com/i/flow/login"),
             AuthRecoveryState::cloudflare_challenge("x.com", "https://x.com/rustlang")
                 .with_unmatched_user_agent(true),
+            AuthRecoveryState::site_challenge("8chan.moe", "https://8chan.moe/t/")
+                .with_status_feedback("No matching cookies found in Firefox."),
             AuthRecoveryState::account_locked("x.com", "https://x.com/account/access"),
             AuthRecoveryState::guest_partial_replies("x.com", "https://x.com/rustlang/status/42"),
         ] {
             let scope = "x_tab_1";
+            let active_src = CookieImportSource::Auto;
             let build = |st: &AuthRecoveryState| -> Element<'static, RecoveryAct> {
+                let st_owned = st.clone();
+                let opts_owned = src_opts.clone();
+                let src_owned = active_src.clone();
                 iced::widget::scrollable(
-                    AuthRecoveryBanner::new(st, &DARK_PALETTE)
-                        .scope(scope)
-                        .on_open_browser(RecoveryAct::OpenBrowser(st.browser_url.clone()))
-                        .on_import_cookies(RecoveryAct::ImportCookies)
-                        .into_element(),
+                    AuthRecoveryBanner::new(
+                        Box::leak(Box::new(st_owned)),
+                        &DARK_PALETTE,
+                    )
+                    .scope(scope)
+                    .import_source(
+                        Box::leak(Box::new(src_owned)),
+                        Box::leak(opts_owned.into_boxed_slice()),
+                    )
+                    .on_action(RecoveryAct::Action)
+                    .into_element(),
                 )
                 .boxed()
             };
@@ -8065,6 +8086,10 @@ mod tests {
             assert_eq!(
                 locate(auth_recovery_unmatched_ua_id(scope)).is_some(),
                 state.unmatched_user_agent
+            );
+            assert_eq!(
+                locate(auth_recovery_status_id(scope)).is_some(),
+                state.status_feedback.is_some()
             );
 
             let click_btn = |id: iced::widget::Id| -> Vec<RecoveryAct> {
@@ -8104,11 +8129,25 @@ mod tests {
 
             assert_eq!(
                 click_btn(auth_recovery_open_browser_btn_id(scope)),
-                vec![RecoveryAct::OpenBrowser(state.browser_url.clone())]
+                vec![RecoveryAct::Action(AuthRecoveryAction::OpenBrowser)]
             );
             assert_eq!(
                 click_btn(auth_recovery_import_cookies_btn_id(scope)),
-                vec![RecoveryAct::ImportCookies]
+                vec![RecoveryAct::Action(AuthRecoveryAction::ImportFromBrowser)]
+            );
+            assert_eq!(
+                click_btn(auth_recovery_paste_cookies_btn_id(scope)),
+                vec![RecoveryAct::Action(AuthRecoveryAction::PasteCookies)]
+            );
+            assert_eq!(
+                click_btn(auth_recovery_retry_btn_id(scope)),
+                vec![RecoveryAct::Action(AuthRecoveryAction::Retry)]
+            );
+            assert_eq!(
+                click_btn(auth_recovery_source_chip_id(scope, 1)),
+                vec![RecoveryAct::Action(AuthRecoveryAction::SelectSource(
+                    CookieImportSource::Browser(BrowserKind::Firefox),
+                ))]
             );
         }
     }

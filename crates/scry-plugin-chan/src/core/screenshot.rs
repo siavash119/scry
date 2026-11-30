@@ -321,9 +321,8 @@ pub async fn execute_cli_screenshot_with_renderer(
         effective_theme,
         fallback_settings,
         &crate::cli::CliExecutionOptions {
-            cookie_file: None,
-            shell_default_user_agent: None,
             is_sandboxed: skip_system_clipboard,
+            ..Default::default()
         },
         skip_system_clipboard,
         render_fn,

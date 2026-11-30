@@ -1586,6 +1586,9 @@ impl BrowserShell {
                     SettingsPickerKind::CookieImportFile { .. } => {
                         SettingsEvent::cookie_import_file_picked(None)
                     }
+                    SettingsPickerKind::CustomBrowserProfileDir { .. } => {
+                        SettingsEvent::custom_browser_profile_dir_picked(None)
+                    }
                     SettingsPickerKind::ProfilePath { kind, .. } => {
                         SettingsEvent::profile_path_picked(kind, None)
                     }

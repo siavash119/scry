@@ -1,7 +1,9 @@
-//! Toolkit-independent `AuthRecoveryState` and `AuthRecoveryKind` model for reusable inline
-//! session/challenge recovery banners across browser shell frontends.
+//! Toolkit-independent `AuthRecoveryState`, `AuthRecoveryKind`, and `AuthRecoveryAction` model
+//! for reusable inline session/challenge recovery banners across browser shell frontends.
 
 use serde::{Deserialize, Serialize};
+
+use crate::cookie::CookieImportSource;
 
 /// Domain-neutral reason why an origin withheld full content or rejected an action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -9,13 +11,27 @@ use serde::{Deserialize, Serialize};
 pub enum AuthRecoveryKind {
     MissingSession,
     CloudflareChallenge,
+    SiteChallenge,
     AccountLocked,
     GuestPartialReplies,
 }
 
+/// Domain-neutral user action emitted by an inline `AuthRecoveryBanner` and orchestrated centrally
+/// by `ShellCore`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthRecoveryAction {
+    OpenBrowser,
+    ImportFromBrowser,
+    PasteCookies,
+    Retry,
+    SelectSource(CookieImportSource),
+    BrowseCustomSourceDir,
+}
+
 /// Toolkit-free descriptor for [`AuthRecoveryKind`] inline recovery banners, carrying the origin
-/// domain, external browser target URL, optional context detail, and optional User-Agent mismatch
-/// warning state.
+/// domain, external browser target URL, optional context detail, optional User-Agent mismatch
+/// warning state, and optional inline status feedback.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthRecoveryState {
     pub kind: AuthRecoveryKind,
@@ -25,6 +41,8 @@ pub struct AuthRecoveryState {
     pub detail: Option<String>,
     #[serde(default)]
     pub unmatched_user_agent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_feedback: Option<String>,
 }
 
 impl AuthRecoveryState {
@@ -39,6 +57,7 @@ impl AuthRecoveryState {
             browser_url: browser_url.into(),
             detail: None,
             unmatched_user_agent: false,
+            status_feedback: None,
         }
     }
 
@@ -51,6 +70,10 @@ impl AuthRecoveryState {
         browser_url: impl Into<String>,
     ) -> Self {
         Self::new(AuthRecoveryKind::CloudflareChallenge, domain, browser_url)
+    }
+
+    pub fn site_challenge(domain: impl Into<String>, browser_url: impl Into<String>) -> Self {
+        Self::new(AuthRecoveryKind::SiteChallenge, domain, browser_url)
     }
 
     pub fn account_locked(domain: impl Into<String>, browser_url: impl Into<String>) -> Self {
@@ -77,10 +100,27 @@ impl AuthRecoveryState {
         self
     }
 
+    pub fn with_status_feedback(mut self, feedback: impl Into<String>) -> Self {
+        let f = feedback.into();
+        let trimmed = f.trim();
+        if !trimmed.is_empty() {
+            self.status_feedback = Some(trimmed.to_string());
+        }
+        self
+    }
+
+    pub fn set_status_feedback(&mut self, feedback: Option<String>) {
+        self.status_feedback = feedback
+            .map(|f| f.trim().to_string())
+            .filter(|f| !f.is_empty());
+    }
+
     pub fn is_warning_tone(&self) -> bool {
         matches!(
             self.kind,
-            AuthRecoveryKind::CloudflareChallenge | AuthRecoveryKind::AccountLocked
+            AuthRecoveryKind::CloudflareChallenge
+                | AuthRecoveryKind::SiteChallenge
+                | AuthRecoveryKind::AccountLocked
         )
     }
 
@@ -94,6 +134,9 @@ impl AuthRecoveryState {
             AuthRecoveryKind::MissingSession => format!("🔒 Session Required{suffix}"),
             AuthRecoveryKind::CloudflareChallenge => {
                 format!("🛡 Security Verification Required{suffix}")
+            }
+            AuthRecoveryKind::SiteChallenge => {
+                format!("🛡 Site Verification Required{suffix}")
             }
             AuthRecoveryKind::AccountLocked => {
                 format!("⚠ Account Verification Required{suffix}")
@@ -115,10 +158,13 @@ impl AuthRecoveryState {
         };
         match self.kind {
             AuthRecoveryKind::MissingSession => format!(
-                "Sign in to {host} in your browser, then import your browser cookies to view this page."
+                "Sign in to {host} in your browser, then import your browser cookies or paste from clipboard to view this page."
             ),
             AuthRecoveryKind::CloudflareChallenge => format!(
-                "Complete the challenge on {host} in your browser on the same network, then import cookies to continue. Automated retries are paused."
+                "Complete the challenge on {host} in your browser on the same network, then import cookies or paste from clipboard to continue. Automated retries are paused."
+            ),
+            AuthRecoveryKind::SiteChallenge => format!(
+                "Open {host} in your browser on the same network, complete any site verification or proof-of-work prompt and accept Terms of Service if shown, then import cookies or paste from clipboard to continue."
             ),
             AuthRecoveryKind::AccountLocked => format!(
                 "Your session was flagged or locked by {host}. Resolve any verification prompt in your browser, then import updated cookies. Automated retries are paused."
@@ -138,6 +184,14 @@ impl AuthRecoveryState {
     }
 
     pub fn import_cookies_label(&self) -> &'static str {
-        "📥 Import Cookies from Browser"
+        "📥 Import from Browser"
+    }
+
+    pub fn paste_cookies_label(&self) -> &'static str {
+        "📋 Paste from Clipboard"
+    }
+
+    pub fn retry_label(&self) -> &'static str {
+        "↻ Retry"
     }
 }

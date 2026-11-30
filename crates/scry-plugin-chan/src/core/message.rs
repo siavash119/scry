@@ -257,7 +257,21 @@ pub enum PostStreamMessage {
     CfRetry {
         cross_child_key: Option<u64>,
     },
+    AuthRecovery {
+        cross_child_key: Option<u64>,
+        domain: String,
+        browser_url: String,
+        action: scry_core::AuthRecoveryAction,
+    },
     QuickReply(QuickReplyMessage),
+}
+
+/// Stable widget scope identifier for `ChanPlugin`'s `AuthRecoveryBanner` instances.
+pub fn chan_auth_recovery_scope(tab_id: TabId, cross_child_key: Option<u64>) -> String {
+    match cross_child_key {
+        Some(ck) => format!("chan_tab_{tab_id}_cross_{ck}"),
+        None => format!("chan_tab_{tab_id}"),
+    }
 }
 
 #[derive(Debug, Clone)]

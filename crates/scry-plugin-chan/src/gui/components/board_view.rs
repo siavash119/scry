@@ -90,18 +90,17 @@ impl BoardView {
         let available_stream_w = (ctx.viewport_width - 24.0).max(240.0);
         let is_multiboard = crate::model::api::BoardSpec::is_multiboard_code(board_code);
 
-        if let Some(cf) = ctx.tab_state.cf_challenge() {
-            let banner = crate::gui::components::post_stream_view::render_cf_challenge_banner_iced(
-                &cf.domain,
-                &cf.url,
-                Some(cf.message.as_str()),
-                ctx.repo
-                    .cookie_store()
-                    .has_unverified_clearance_ua_in_context(&cf.domain, ctx.is_private),
-                None,
-                ctx.font_scale,
-                palette,
-            );
+        if let Some(rec) = ctx.tab_state.auth_recovery() {
+            let banner =
+                crate::gui::components::post_stream_view::build_chan_auth_recovery_banner_iced(
+                    ctx.tab_id,
+                    rec,
+                    ctx.repo.cookie_store(),
+                    ctx.is_private,
+                    None,
+                    ctx.font_scale,
+                    palette,
+                );
             thread_list = thread_list.push(
                 container(banner)
                     .padding(if index_page.is_some() { 4 } else { 20 })
@@ -419,7 +418,7 @@ impl BoardView {
                     thread_list = thread_list.push(op_card.view());
                 }
             }
-        } else if ctx.tab_state.cf_challenge().is_none() && ctx.tab_state.load_error().is_none() {
+        } else if ctx.tab_state.auth_recovery().is_none() && ctx.tab_state.load_error().is_none() {
             thread_list = thread_list.push(
                 container(text("Loading board index...").size(14).color(p.text_muted))
                     .padding(24)

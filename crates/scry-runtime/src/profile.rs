@@ -245,6 +245,7 @@ impl ShellProfile {
             ThemePreset::Dark.colors(),
             scry_core::DEFAULT_SHELL_USER_AGENT.to_string(),
             false,
+            scry_core::CookieImportSource::Auto,
         )
     }
 
@@ -258,6 +259,7 @@ impl ShellProfile {
             shell_settings.resolve_plugin_theme(plugin_id),
             shell_settings.default_user_agent.clone(),
             shell_settings.use_account_cookies_in_private_tabs,
+            shell_settings.cookie_import_source.clone(),
         )
     }
 
@@ -274,6 +276,7 @@ impl ShellProfile {
         effective_theme: scry_core::CustomColors,
         default_user_agent: String,
         use_account_cookies_in_private_tabs: bool,
+        cookie_import_source: scry_core::CookieImportSource,
     ) -> PluginContext {
         PluginContext {
             plugin_id: plugin_id.to_string(),
@@ -291,6 +294,7 @@ impl ShellProfile {
             effective_theme,
             default_user_agent,
             use_account_cookies_in_private_tabs,
+            cookie_import_source,
         }
     }
 }
@@ -310,6 +314,7 @@ pub struct PluginContext {
     pub effective_theme: scry_core::CustomColors,
     pub default_user_agent: String,
     pub use_account_cookies_in_private_tabs: bool,
+    pub cookie_import_source: scry_core::CookieImportSource,
 }
 
 impl PluginContext {
@@ -450,6 +455,54 @@ pub fn launch_external_url(url: &str, explicit_browser_cmd: Option<&str>) -> boo
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     cmd.spawn().is_ok()
+}
+
+/// Searches `search_dirs` for the first executable binary matching `kind.candidate_binaries()`.
+pub fn resolve_browser_binary_in_dirs(
+    kind: scry_core::BrowserKind,
+    search_dirs: &[PathBuf],
+) -> Option<&'static str> {
+    for &bin in kind.candidate_binaries() {
+        for dir in search_dirs {
+            let candidate = dir.join(bin);
+            if is_executable_file(&candidate) {
+                return Some(bin);
+            }
+            #[cfg(windows)]
+            {
+                let exe_candidate = dir.join(format!("{bin}.exe"));
+                if is_executable_file(&exe_candidate) {
+                    return Some(bin);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolves the preferred executable name for `kind` on the current process `$PATH`.
+pub fn resolve_browser_binary_on_path(kind: scry_core::BrowserKind) -> Option<&'static str> {
+    let path_var = std::env::var_os("PATH")?;
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
+    resolve_browser_binary_in_dirs(kind, &dirs)
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 /// Ensures `path` exists on disk and opens it in the host OS file manager.
