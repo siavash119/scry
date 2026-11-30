@@ -3213,6 +3213,71 @@ pub fn tokenize_rich_line<'a>(line: &'a str) -> Vec<RichCommentSpan<'a>> {
     tokenize_rich_comment_line(line, &mut in_code)
 }
 
+/// Converts an HTML-cleaned (and optionally `(You)`-annotated) imageboard comment into domain-neutral
+/// [`scry_core::RichTextSpan<QuoteTarget>`]s, overlaying optional UTF-8 byte `match_ranges` cleanly
+/// across syntax, quote, and URL boundaries.
+pub fn build_comment_rich_spans(
+    annotated_clean: &str,
+    match_ranges: &[std::ops::Range<usize>],
+) -> Vec<scry_core::RichTextSpan<QuoteTarget>> {
+    use scry_core::{RichTextSpan, RichTextStyle, split_spans_with_match_ranges};
+
+    let mut spans: Vec<RichTextSpan<QuoteTarget>> = Vec::new();
+    let mut in_multiline_code = false;
+
+    for (line_idx, line) in annotated_clean.split('\n').enumerate() {
+        if line_idx > 0 {
+            spans.push(RichTextSpan::plain("\n"));
+        }
+        if line.is_empty() {
+            continue;
+        }
+        for rspan in tokenize_rich_comment_line(line, &mut in_multiline_code) {
+            match rspan.token {
+                CommentToken::Text(txt) => {
+                    if !txt.is_empty() {
+                        let style = match rspan.style {
+                            RichCommentStyle::Normal => RichTextStyle::Plain,
+                            RichCommentStyle::Greentext => RichTextStyle::Quote,
+                            RichCommentStyle::Pinktext => RichTextStyle::PinkQuote,
+                            RichCommentStyle::Redtext => RichTextStyle::Danger,
+                            RichCommentStyle::Spoiler => RichTextStyle::Spoiler { revealed: false },
+                            RichCommentStyle::Code => RichTextStyle::InlineCode,
+                            RichCommentStyle::DiceRoll => RichTextStyle::Callout,
+                        };
+                        spans.push(RichTextSpan::styled(txt, style));
+                    }
+                }
+                CommentToken::Quote { text, target } => {
+                    if !text.is_empty() {
+                        let style = if text.ends_with(" (You)") {
+                            RichTextStyle::AccentOrange
+                        } else {
+                            RichTextStyle::Accent
+                        };
+                        spans.push(
+                            RichTextSpan::link(text, target)
+                                .with_style(style)
+                                .with_underline(true),
+                        );
+                    }
+                }
+                CommentToken::Url { text, url } => {
+                    if !text.is_empty() {
+                        spans.push(
+                            RichTextSpan::link(text, QuoteTarget::Url(url))
+                                .with_style(RichTextStyle::Accent)
+                                .with_underline(true),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    split_spans_with_match_ranges(spans, match_ranges)
+}
+
 /// Extracts the link or quote target at a given character column in a line of text.
 pub fn quote_target_at_col(line: &str, col: usize) -> Option<QuoteTarget> {
     if line.is_empty() {

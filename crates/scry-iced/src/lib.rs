@@ -9,6 +9,7 @@ pub mod media_grid;
 pub mod page_layout;
 pub mod plugin;
 pub mod profile;
+pub mod rich_text;
 pub mod router;
 pub mod screenshot;
 pub mod scroll_ops;
@@ -109,6 +110,10 @@ pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, execute_file_dialog_spec, launch_external_url,
     open_local_folder, persist_file_nonblocking, pick_directory, pick_open_cookie_import_file,
     pick_open_file, pick_open_settings_file, pick_save_file, pick_save_settings_file,
+};
+pub use rich_text::{
+    build_iced_rich_text_spans, link_yielding_click_area, render_rich_text_spans,
+    rich_code_text_color, rich_pinktext_color,
 };
 pub use router::{
     DynPluginMessage, IcedViewTable, IntoRegisteredPlugin, PairedPlugin, RegisteredPluginBundle,

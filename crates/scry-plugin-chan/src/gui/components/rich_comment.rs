@@ -4,17 +4,18 @@ use std::sync::{Arc, OnceLock};
 use scry_iced::theme::AppPalette;
 use scry_iced::{
     BodyClickedToken, BodyHighlight, BodyLineHighlighter, SelectableBodyEvent, SelectableBodyStyle,
-    ViewEvent, build_selectable_body,
+    ViewEvent, build_iced_rich_text_spans, build_selectable_body, render_rich_text_spans,
 };
 use iced::Widget;
-use iced::widget::{Space, column, container, mouse_area, rich_text, row, span, text};
+use iced::widget::{Space, column, container, mouse_area, rich_text, row, text};
 use iced::{Element, Length};
 
 use crate::gui::components::{PostStreamMessage, ViewContext};
 use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage, post_stream_event};
 pub use crate::model::api::post::{
-    CommentSpan, CommentToken, QuoteTarget, RichCommentSpan, RichCommentStyle, parse_quote_target,
-    tokenize_comment_line, tokenize_comment_spans, tokenize_rich_comment_line, tokenize_rich_line,
+    CommentSpan, CommentToken, QuoteTarget, RichCommentSpan, RichCommentStyle,
+    build_comment_rich_spans, parse_quote_target, tokenize_comment_line, tokenize_comment_spans,
+    tokenize_rich_comment_line, tokenize_rich_line,
 };
 
 /// Derives the `<pinktext` color from semantic [`AppPalette`] tokens (`danger`, `accent`, `text_primary`).
@@ -135,6 +136,41 @@ pub fn render_selectable_comment_with_you<'a>(
     base_font_size: f32,
     you_posts: &std::collections::HashMap<u64, String>,
 ) -> Element<'a, ChanIcedEvent> {
+    if let Some((_, matcher)) = ctx.tab_state.active_highlight_matcher() {
+        let index = ctx.tab_state.stream_index();
+        let clean = index
+            .clean_comments
+            .get(&post_no)
+            .cloned()
+            .unwrap_or_else(|| crate::model::api::clean_html_comment(raw_com));
+        let annotated = if you_posts.is_empty() {
+            clean
+        } else {
+            crate::model::api::annotate_you_quotes(&clean, you_posts)
+        };
+        let match_ranges = matcher.find_ranges(&annotated);
+        if !match_ranges.is_empty() {
+            let scale = ctx.font_scale.clamp(0.5, 3.0);
+            let s_body = (base_font_size * scale).round().max(8.0);
+            let spans = build_comment_rich_spans(&annotated, &match_ranges);
+            let path_vec = current_path.to_vec();
+            return render_rich_text_spans(
+                &spans,
+                s_body,
+                ctx.palette.text_primary,
+                ctx.palette,
+                true,
+                false,
+                move |target| {
+                    post_stream_event(PostStreamMessage::QuoteLeftClicked {
+                        path: path_vec.clone(),
+                        target,
+                    })
+                },
+            );
+        }
+    }
+
     if let Some(entry) = ctx.view_cache.comment_contents.entry(current_path) {
         let path_vec = current_path.to_vec();
         build_selectable_body(
@@ -189,6 +225,28 @@ pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
     base_font_size: f32,
     on_event: impl Fn(Vec<u64>, u64, SelectableBodyEvent) -> Message + Clone + 'a,
 ) -> Element<'a, Message> {
+    if let Some((_, matcher)) = ctx.tab_state.active_highlight_matcher() {
+        let clean = crate::model::api::clean_html_comment(raw_com);
+        let match_ranges = matcher.find_ranges(&clean);
+        if !match_ranges.is_empty() {
+            let scale = ctx.font_scale.clamp(0.5, 3.0);
+            let s_body = (base_font_size * scale).round().max(8.0);
+            let spans = build_highlighted_comment_spans_with_matches::<std::convert::Infallible>(
+                &clean,
+                &match_ranges,
+                ctx.palette.text_primary,
+                ctx.palette,
+            );
+            return rich_text(spans)
+                .on_link_click(iced::never)
+                .size(s_body)
+                .color(ctx.palette.text_primary)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                .selectable(true)
+                .boxed();
+        }
+    }
+
     if let Some(entry) = ctx.view_cache.comment_contents.entry(current_path) {
         let path_vec = current_path.to_vec();
         build_selectable_body(
@@ -370,58 +428,35 @@ pub fn render_cleaned_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
 /// `>greentext` in `palette.accent_green`, `<pinktext` in [`iced_pinktext_color`], `==redtext==` in
 /// `palette.danger`, `[spoiler]`/`**spoiler**` in `palette.text_muted` on `palette.bg_input`,
 /// `[code]` in [`iced::Font::MONOSPACE`], and `/roll` dice rolls in `palette.accent_orange`.
-pub fn build_highlighted_comment_spans<'a, Link>(
+pub fn build_highlighted_comment_spans<'a, Link: Clone>(
     clean: &str,
     default_text_color: iced::Color,
     palette: &AppPalette,
 ) -> Vec<iced::widget::text::Span<'a, Link>> {
-    let mut spans = Vec::new();
-    let mut in_multiline_code = false;
-    let pink_col = iced_pinktext_color(palette);
-    let code_col = iced_code_text_color(palette);
-    for (idx, line) in clean.split('\n').enumerate() {
-        if idx > 0 {
-            spans.push(span("\n").color(default_text_color));
-        }
-        if line.is_empty() {
-            continue;
-        }
-        for rspan in tokenize_rich_comment_line(line, &mut in_multiline_code) {
-            match rspan.token {
-                CommentToken::Text(t) => {
-                    if !t.is_empty() {
-                        let sp = match rspan.style {
-                            RichCommentStyle::Normal => {
-                                span(t.to_string()).color(default_text_color)
-                            }
-                            RichCommentStyle::Greentext => {
-                                span(t.to_string()).color(palette.accent_green)
-                            }
-                            RichCommentStyle::Pinktext => span(t.to_string()).color(pink_col),
-                            RichCommentStyle::Redtext => span(t.to_string()).color(palette.danger),
-                            RichCommentStyle::Spoiler => span(t.to_string())
-                                .color(palette.text_muted)
-                                .background(palette.bg_input),
-                            RichCommentStyle::Code => span(t.to_string())
-                                .font(iced::Font::MONOSPACE)
-                                .color(code_col)
-                                .background(palette.bg_surface),
-                            RichCommentStyle::DiceRoll => span(t.to_string())
-                                .color(palette.accent_orange)
-                                .background(palette.bg_input),
-                        };
-                        spans.push(sp);
-                    }
-                }
-                CommentToken::Quote { text: qt, .. } | CommentToken::Url { text: qt, .. } => {
-                    if !qt.is_empty() {
-                        spans.push(span(qt.to_string()).color(palette.accent));
-                    }
-                }
-            }
-        }
-    }
-    spans
+    build_highlighted_comment_spans_with_matches(clean, &[], default_text_color, palette)
+}
+
+/// Builds syntax-highlighted [`iced::widget::text::Span`] fragments with inline search-match
+/// byte ranges overlaid via [`build_comment_rich_spans`] and [`build_iced_rich_text_spans`].
+pub fn build_highlighted_comment_spans_with_matches<'a, Link: Clone>(
+    clean: &str,
+    match_ranges: &[Range<usize>],
+    default_text_color: iced::Color,
+    palette: &AppPalette,
+) -> Vec<iced::widget::text::Span<'a, Link>> {
+    let rich_spans: Vec<scry_core::RichTextSpan<Link>> =
+        build_comment_rich_spans(clean, match_ranges)
+            .into_iter()
+            .map(|sp| scry_core::RichTextSpan {
+                text: sp.text,
+                style: sp.style,
+                link: None,
+                underline: false,
+                bold: sp.bold,
+                highlight: sp.highlight,
+            })
+            .collect();
+    build_iced_rich_text_spans(&rich_spans, default_text_color, palette, false)
 }
 
 /// Renders formatted comment text without interactive quote click actions.

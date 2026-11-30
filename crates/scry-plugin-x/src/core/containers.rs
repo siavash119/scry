@@ -51,7 +51,19 @@ impl XCore {
                     .iter()
                     .map(|(k, v)| (k.clone(), v.clone())),
             );
-            merged_revealed.extend(child_tab.stream.revealed_sensitive_media.iter().cloned());
+            for key in &child_tab.stream.revealed_sensitive_media {
+                merged_revealed.insert(key.clone());
+                if let Some(XSubKey::NestedPost {
+                    path,
+                    media_tile: Some(ti),
+                }) = key.sub_key
+                {
+                    merged_revealed.insert(scry_core::StreamItemKey::new(
+                        scry_core::clamp_stream_item_key(path.leaf_id()),
+                        Some(XSubKey::MediaTile(ti)),
+                    ));
+                }
+            }
             merged_pins.extend(child_tab.pinned_post_ids.iter().copied());
             if child_tab.is_pinned {
                 for p in child_tab.collect_all_posts() {
@@ -119,89 +131,6 @@ impl XCore {
             resolved_location_name: None,
         });
         self.clamp_tab_focus_after_filter_change(ctab);
-    }
-
-    pub(crate) fn sync_open_merged_containers(
-        &self,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
-    ) {
-        let open_containers: Vec<(TabId, Vec<(TabId, XRoute)>)> = state
-            .tabs
-            .live_ids()
-            .into_iter()
-            .filter_map(|tid| {
-                let t = state.tab(tid)?;
-                t.is_merged_container
-                    .then(|| (tid, t.container_descendants.clone()))
-            })
-            .collect();
-        for (cid, descs) in open_containers {
-            self.rebuild_merged_container_tab(cid, &descs, state);
-        }
-    }
-
-    pub(crate) fn propagate_media_key_to_merged_containers(
-        &self,
-        source_tab_id: TabId,
-        media_id: &str,
-        key: &MediaKey,
-        is_orig: bool,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
-    ) {
-        let matching_containers: Vec<TabId> = state
-            .tabs
-            .live_ids()
-            .into_iter()
-            .filter(|&cid| {
-                cid != source_tab_id
-                    && state.tab(cid).is_some_and(|ctab| {
-                        ctab.is_merged_container
-                            && ctab
-                                .container_descendants
-                                .iter()
-                                .any(|(child_id, _)| *child_id == source_tab_id)
-                    })
-            })
-            .collect();
-        for cid in matching_containers {
-            if let Some(ctab) = state.tab_mut(cid) {
-                if is_orig {
-                    ctab.media_origs.insert(media_id.to_string(), key.clone());
-                } else {
-                    ctab.media_thumbs.insert(media_id.to_string(), key.clone());
-                }
-            }
-        }
-    }
-
-    pub(crate) fn propagate_sensitive_reveal_to_merged_containers(
-        &self,
-        source_tab_id: TabId,
-        status_id: u64,
-        tile_idx: u8,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
-    ) {
-        let matching_containers: Vec<TabId> = state
-            .tabs
-            .live_ids()
-            .into_iter()
-            .filter(|&cid| {
-                cid != source_tab_id
-                    && state.tab(cid).is_some_and(|ctab| {
-                        ctab.is_merged_container
-                            && ctab
-                                .container_descendants
-                                .iter()
-                                .any(|(child_id, _)| *child_id == source_tab_id)
-                    })
-            })
-            .collect();
-        for cid in matching_containers {
-            if let Some(ctab) = state.tab_mut(cid) {
-                ctab.stream
-                    .reveal_sensitive_media(status_id, Some(XSubKey::MediaTile(tile_idx)));
-            }
-        }
     }
 
     pub(crate) fn clamp_tab_focus_after_filter_change(&self, tab: &mut XTabState) {

@@ -2,13 +2,12 @@
 //! cached `Galley` + span hit-test tables (`CachedRichComment`), cached height estimates, and
 //! `ScrollIntent` / pull-based `SessionRevisions` reconciliation.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ops::Range;
-use std::sync::Arc;
 
 use scry_core::StreamPostLayoutCheck;
-use scry_egui::{EguiVirtualStreamState, MiddleClickAutoScroll};
+use scry_egui::{
+    CachedRichText, EguiVirtualStreamState, MiddleClickAutoScroll, RichTextCache, RichTextCacheKey,
+};
 use scry_runtime::{ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, StreamScrollerKind};
 
 use crate::model::api::post::QuoteTarget;
@@ -16,24 +15,15 @@ use crate::model::session::{DirtyPosts, NestedReplyPath, SessionRevisions};
 
 /// Cache key for a tokenized [`egui::text::LayoutJob`] + interactive span table of a post or
 /// nested-reply comment (`Galley` shaping & atlas UV lifecycle are owned by `epaint::GalleyCache`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RichCommentCacheKey {
-    pub path: Vec<u64>,
-    pub wrap_width_px: u32,
-    pub font_size_tenths: u32,
-    pub palette_sig: u64,
-    pub you_posts_sig: u64,
-    pub clear_epoch: u64,
-}
+pub type RichCommentCacheKey = RichTextCacheKey<Vec<u64>>;
 
 /// Pre-tokenized [`egui::text::LayoutJob`] paired with Unicode scalar (`CharIndex`) interactive
 /// spans so HTML cleaning and quote/URL span parsing happen once while `ui.fonts_mut(|f| f.layout_job(...))`
 /// keeps `Galley` atlas UVs synchronized with `epaint`'s `GlyphAtlas` across resets.
-#[derive(Clone)]
-pub struct CachedRichComment {
-    pub job: Arc<egui::text::LayoutJob>,
-    pub interactive_spans: Arc<Vec<(Range<usize>, QuoteTarget)>>,
-}
+pub type CachedRichComment = CachedRichText<QuoteTarget>;
+
+/// Per-tab rich comment `LayoutJob` + `CharIndex` span cache backed by [`scry_egui::RichTextCache`].
+pub type RichCommentCache = RichTextCache<Vec<u64>, QuoteTarget>;
 
 /// Decoded RAM-only `egui::TextureHandle`s for a single step in a 2026 multi-task CAPTCHA.
 #[derive(Clone)]
@@ -72,7 +62,7 @@ pub struct ChanEguiTabCache {
     pub pending_gallery_ops: Vec<ScrollOp>,
     pub gallery_scroll_y: f32,
     pub gallery_suppress_next_clamp: bool,
-    pub rich_comments: RefCell<HashMap<RichCommentCacheKey, CachedRichComment>>,
+    pub rich_comments: RichCommentCache,
     pub synced_revisions: SessionRevisions,
     pub last_seen_scroll_target_seq: u64,
     pub last_seen_layout_check_seq: u64,
@@ -95,15 +85,12 @@ impl ChanEguiTabCache {
     }
 
     pub fn clear_comments(&mut self) {
-        if let Ok(mut map) = self.rich_comments.try_borrow_mut() {
-            map.clear();
-        }
+        self.rich_comments.clear();
     }
 
     pub fn invalidate_post_comments(&mut self, post_no: u64) {
-        if let Ok(mut map) = self.rich_comments.try_borrow_mut() {
-            map.retain(|k, _| !k.path.contains(&post_no));
-        }
+        self.rich_comments
+            .retain_items(|path| !path.contains(&post_no));
     }
 
     pub fn reset_all_layouts(&mut self) {

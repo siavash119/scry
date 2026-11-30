@@ -762,6 +762,12 @@ impl TabSession {
         self.in_page_search_highlight
     }
 
+    pub fn active_highlight_matcher(&self) -> Option<(&str, &scry_runtime::CompiledTextMatcher)> {
+        let q = self.in_page_search_query.trim();
+        (self.in_page_search_highlight && !q.is_empty() && !self.in_page_search_matcher.is_empty())
+            .then_some((q, &self.in_page_search_matcher))
+    }
+
     pub fn is_filter_stub_expanded(&self, item_key: u64) -> bool {
         self.stream.is_filter_stub_expanded(item_key)
     }

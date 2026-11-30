@@ -204,42 +204,6 @@ pub fn compute_reply_pills_natural_width(
     (total + 10.0, Some(spec))
 }
 
-fn scan_unique_urls_for_width(raw_text: &str) -> Vec<String> {
-    let mut urls = Vec::new();
-    for word in raw_text.split_whitespace() {
-        let trimmed = word.trim_matches(['(', ')', '[', ']', '"', '\'', ',', '.', ';', '!', '?']);
-        if (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
-            && trimmed.len() > 10
-            && !urls.iter().any(|u| u == trimmed)
-        {
-            urls.push(trimmed.to_string());
-        }
-    }
-    urls
-}
-
-fn compute_url_chips_dims(raw_text: &str, scale: f32) -> (f32, f32) {
-    let urls = scan_unique_urls_for_width(raw_text);
-    if urls.is_empty() {
-        return (0.0, 0.0);
-    }
-    let fs = (11.5 * scale).round().max(9.0);
-    let mut row_w = 0.0_f32;
-    for (i, u) in urls.iter().enumerate() {
-        if i > 0 {
-            row_w += 6.0;
-        }
-        let disp = if u.chars().count() > 54 {
-            let s: String = u.chars().take(52).collect();
-            format!("🔗 {s}…")
-        } else {
-            format!("🔗 {u}")
-        };
-        row_w += estimate_chip_width(&disp, fs, 16.0);
-    }
-    (row_w + 8.0, 26.0 * scale)
-}
-
 pub fn build_post_media_grid_spec(
     post: &XPost,
     tab: &XTabState,
@@ -381,8 +345,7 @@ pub fn build_post_header_specs(
 
 pub fn estimate_extra_children_height(post: &XPost, tab: &XTabState, font_scale: f32) -> f32 {
     let scale = font_scale.clamp(0.5, 3.0);
-    let (_, url_h) = compute_url_chips_dims(&post.text, scale);
-    let mut extra_h = url_h;
+    let mut extra_h = 0.0;
     if let Some(ref poll) = post.poll {
         let rows = poll.options.len() as f32;
         extra_h += (rows * 26.0 + 28.0) * scale;
@@ -441,7 +404,6 @@ pub fn build_nested_node_card_spec(
     let (unloaded_replies, _) = unloaded_reply_count_for_post(post, &node.backlinks, tab);
     let (reply_pills_w, wrapped_pills) =
         compute_reply_pills_natural_width(&node.backlinks, unloaded_replies, scale);
-    let (url_chips_w, _) = compute_url_chips_dims(&post.text, scale);
     let is_pinned = tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
     let footer_w = compute_post_footer_natural_width(post, false, false, is_pinned, scale);
     let media_spec =
@@ -449,7 +411,7 @@ pub fn build_nested_node_card_spec(
     let (children_h, children_max_w) =
         estimate_nested_nodes_metrics(&node.children, tab, settings, scale, is_full_available);
     let extra_h = estimate_extra_children_height(post, tab, scale) + children_h;
-    let pills_min_w = footer_w.max(reply_pills_w).max(url_chips_w);
+    let pills_min_w = footer_w.max(reply_pills_w);
 
     UniversalCardSpec {
         font_scale: scale,
@@ -640,7 +602,6 @@ pub fn build_stream_item_card_spec_with_index(
             let (unloaded_replies, _) = unloaded_reply_count_for_post(post, backlinks, tab);
             let (reply_pills_w, wrapped_pills) =
                 compute_reply_pills_natural_width(backlinks, unloaded_replies, scale);
-            let (url_chips_w, _) = compute_url_chips_dims(&post.text, scale);
             let is_own = !post.author.rest_id.is_empty()
                 && own_author_ids.contains(post.author.rest_id.trim());
             let is_pinned = tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
@@ -659,7 +620,7 @@ pub fn build_stream_item_card_spec_with_index(
 
             let media_spec = build_post_media_grid_spec(post, tab, settings, is_full_available);
             let extra_h = estimate_extra_children_height(post, tab, scale) + nested_h;
-            let pills_min_w = footer_w.max(reply_pills_w).max(url_chips_w);
+            let pills_min_w = footer_w.max(reply_pills_w);
 
             UniversalCardSpec {
                 font_scale: scale,

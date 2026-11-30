@@ -10,17 +10,20 @@ use scry_egui::{
     AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CardSlotRects,
     CustomColorsExt, EguiPanelMeta, EguiViewContext, EguiVirtualStreamState, IntoRegisteredPlugin,
     OffscreenRenderOptions, OffscreenScreenshotRenderer, PluginSnapshot, PluginView,
-    RegisteredPluginBundle, ScrollIntent, UniversalCard, body_line_height,
-    compute_egui_card_geometry, compute_egui_stream_geometry_key, mark_card_pointer_consumed,
-    media_key_to_uri, note_inner_response_consumption, record_tab_private_media,
-    render_egui_offscreen_with_options, show_nested_card_rail, trilinear_mipmap_texture_options,
-    universal_card_colored_pill,
+    RegisteredPluginBundle, RichTextCache, RichTextInteraction, ScrollIntent, UniversalCard,
+    build_rich_text_layout_job, compute_egui_card_geometry, compute_egui_stream_geometry_key,
+    mark_card_pointer_consumed, media_key_to_uri, note_inner_response_consumption,
+    record_tab_private_media, render_egui_offscreen_with_options, show_nested_card_rail,
+    show_selectable_rich_text, trilinear_mipmap_texture_options, universal_card_colored_pill,
+    was_card_pointer_consumed,
 };
-use scry_runtime::{FocusTarget, MediaStore, RenderedScreenshot, SharedPrivateBytes};
+use scry_runtime::{
+    CompiledTextMatcher, FocusTarget, MediaStore, RenderedScreenshot, SharedPrivateBytes,
+};
 use egui::text::LayoutJob;
 use egui::{
-    Align, CornerRadius, CursorIcon, FontId, Frame, Id, Image, Layout, Margin, Pos2, Rect,
-    RichText, Sense, Stroke, TextEdit, TextFormat, Vec2,
+    Align, CornerRadius, FontId, Frame, Id, Image, Layout, Margin, RichText, Sense, Stroke,
+    TextEdit, TextFormat, Vec2,
 };
 
 use crate::core::card_spec::{
@@ -32,8 +35,8 @@ use crate::core::nested_replies::{
 };
 use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XScreenshotJob, XTabState};
 use crate::model::post::{
-    ConversationDisplayMode, XNestedPath, XPoll, XPost, XStreamItem, XSubKey, XTextToken,
-    tokenize_x_text_spans,
+    ConversationDisplayMode, XNestedPath, XPoll, XPost, XRichLink, XStreamItem, XSubKey,
+    build_x_rich_spans,
 };
 use crate::model::route::{
     ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,
@@ -47,183 +50,123 @@ use self::composer::{
     render_egui_post_footer, ui_composer_panel,
 };
 
-fn scan_urls_simple(text: &str) -> Vec<String> {
-    let mut urls = Vec::new();
-    for tok in tokenize_x_text_spans(text) {
-        if let XTextToken::Url { url, .. } = tok
-            && url.len() > 10
-            && !urls.iter().any(|u| u == url)
-        {
-            urls.push(url.to_string());
-        }
-    }
-    urls
+pub type XBodyLinkTarget = XRichLink;
+
+/// Stable inspection [`Id`] for a root post body `Galley` in `XEguiView`.
+pub fn egui_x_post_body_id(tab_id: TabId, status_id: u64) -> Id {
+    Id::unique(("x_egui_post_body", tab_id, status_id))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum XBodyLinkTarget {
-    Mention(String),
-    Url(String),
+/// Stable inspection [`Id`] for a quoted post body `Galley` in `XEguiView`.
+pub fn egui_x_quoted_body_id(tab_id: TabId, origin_status_id: u64, quoted_status_id: u64) -> Id {
+    Id::unique(("x_egui_quote_body", tab_id, origin_status_id, quoted_status_id))
 }
 
 /// Builds a highlighted [`LayoutJob`] and Unicode scalar (`CharIndex`) span table for an X post
-/// body, coloring `@handle` mentions and inline URLs in `palette.accent` (matching Chan `>>quote`
-/// links) while keeping surrounding prose in `palette.text_primary`.
+/// body, coloring `@handle` mentions, `#hashtags`, and inline URLs in `palette.accent` while
+/// keeping surrounding prose in `palette.text_primary`.
 pub fn build_x_body_layout_job(
     raw_text: &str,
     wrap_width: f32,
     font_size: f32,
     p: &AppPalette,
 ) -> (LayoutJob, Vec<(Range<usize>, XBodyLinkTarget)>) {
-    let mut job = LayoutJob::default();
-    job.wrap.max_width = wrap_width.max(40.0);
-    let font_id = FontId::proportional(font_size.max(8.0));
-    let line_height = Some(body_line_height(font_size));
-    let mut spans: Vec<(Range<usize>, XBodyLinkTarget)> = Vec::new();
-    let mut char_cursor = 0usize;
+    let spans = build_x_rich_spans(raw_text, &[]);
+    build_rich_text_layout_job(&spans, wrap_width, font_size, p.text_primary, p)
+}
 
-    for tok in tokenize_x_text_spans(raw_text) {
-        match tok {
-            XTextToken::Text(txt) => {
-                if !txt.is_empty() {
-                    let len_chars = txt.chars().count();
-                    job.append(
-                        txt,
-                        0.0,
-                        TextFormat {
-                            font_id: font_id.clone(),
-                            line_height,
-                            color: p.text_primary,
-                            ..Default::default()
-                        },
-                    );
-                    char_cursor += len_chars;
+fn hash_rich_item_key(val: impl Hash) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    val.hash(&mut h);
+    h.finish()
+}
+
+fn resolve_x_search_highlight_matcher(
+    search: Option<&scry_runtime::TabSearchState>,
+    tab: &XTabState,
+) -> Option<(String, CompiledTextMatcher)> {
+    let q = if let Some(s) = search {
+        (s.highlight_enabled && !s.query.trim().is_empty()).then_some(s.query.trim())
+    } else {
+        (tab.search_highlight_enabled && !tab.search_query.trim().is_empty())
+            .then_some(tab.search_query.trim())
+    }?;
+    Some((q.to_string(), CompiledTextMatcher::compile_search(q)))
+}
+
+fn dispatch_x_link_interaction(
+    tab_id: TabId,
+    interaction: RichTextInteraction<XRichLink>,
+    emit_fn: &mut dyn FnMut(XMessage),
+) {
+    match interaction {
+        RichTextInteraction::PrimaryClick(target) => match target {
+            XRichLink::Mention(handle) => emit_fn(XMessage::ActivateMention { tab_id, handle }),
+            XRichLink::Hashtag(tag) => emit_fn(XMessage::ActivateHashtag { tab_id, tag }),
+            XRichLink::Url(url) => emit_fn(XMessage::OpenOutboundUrl { tab_id, url }),
+        },
+        RichTextInteraction::MiddleClick(target) | RichTextInteraction::SecondaryClick(target) => {
+            match target {
+                XRichLink::Mention(handle) => {
+                    emit_fn(XMessage::ActivateMentionBackground { tab_id, handle })
                 }
-            }
-            XTextToken::Mention { text: mt, handle } => {
-                let len_chars = mt.chars().count();
-                job.append(
-                    mt,
-                    0.0,
-                    TextFormat {
-                        font_id: font_id.clone(),
-                        line_height,
-                        color: p.accent,
-                        ..Default::default()
-                    },
-                );
-                spans.push((
-                    char_cursor..(char_cursor + len_chars),
-                    XBodyLinkTarget::Mention(handle.to_string()),
-                ));
-                char_cursor += len_chars;
-            }
-            XTextToken::Url { text: ut, url } => {
-                let len_chars = ut.chars().count();
-                job.append(
-                    ut,
-                    0.0,
-                    TextFormat {
-                        font_id: font_id.clone(),
-                        line_height,
-                        color: p.accent,
-                        underline: Stroke::new(1.0, p.accent),
-                        ..Default::default()
-                    },
-                );
-                spans.push((
-                    char_cursor..(char_cursor + len_chars),
-                    XBodyLinkTarget::Url(url.to_string()),
-                ));
-                char_cursor += len_chars;
+                XRichLink::Hashtag(tag) => {
+                    emit_fn(XMessage::ActivateHashtagBackground { tab_id, tag })
+                }
+                XRichLink::Url(url) => emit_fn(XMessage::OpenOutboundUrlBackground { tab_id, url }),
             }
         }
     }
-
-    (job, spans)
 }
 
-fn hit_test_x_galley_span<'a>(
-    galley: &egui::Galley,
-    label_rect: Rect,
-    pointer_pos: Pos2,
-    spans_by_char_range: &'a [(Range<usize>, XBodyLinkTarget)],
-) -> Option<&'a XBodyLinkTarget> {
-    if spans_by_char_range.is_empty() || !label_rect.expand(2.0).contains(pointer_pos) {
-        return None;
-    }
-    let local_pos = pointer_pos - label_rect.min;
-    let ccursor = galley.cursor_from_pos(local_pos);
-    let char_idx = ccursor.index.0;
-    let cursor_rect = galley.pos_from_cursor(ccursor);
-    if (local_pos.x - cursor_rect.min.x).abs() > 24.0
-        || local_pos.y < cursor_rect.min.y - 6.0
-        || local_pos.y > cursor_rect.max.y + 6.0
-    {
-        return None;
-    }
-    spans_by_char_range
-        .iter()
-        .find(|(range, _)| range.contains(&char_idx))
-        .map(|(_, target)| target)
-}
-
+#[allow(clippy::too_many_arguments)]
 fn render_egui_rich_body(
     ui: &mut egui::Ui,
-    id_salt: impl Hash + std::fmt::Debug,
+    widget_id: Id,
+    inspection_id: Option<Id>,
+    cache: Option<&RichTextCache<u64, XRichLink>>,
+    cache_item_key: u64,
     raw_text: &str,
+    search_hl: Option<&(String, CompiledTextMatcher)>,
     font_size: f32,
     p: &AppPalette,
+    for_screenshot: bool,
     on_emit: Option<(TabId, &mut dyn FnMut(XMessage))>,
 ) {
-    let wrap_w = ui.available_width().max(60.0);
-    let (job, spans) = build_x_body_layout_job(raw_text, wrap_w, font_size, p);
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
-    let Some((tab_id, emit_fn)) = on_emit else {
-        ui.add(egui::Label::new(Arc::clone(&galley)));
-        return;
-    };
-    let response = ui
-        .push_id(id_salt, |ui| {
-            ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true))
-        })
-        .inner;
-    if spans.is_empty() {
-        return;
+    let mut sig_h = std::collections::hash_map::DefaultHasher::new();
+    raw_text.hash(&mut sig_h);
+    if let Some((q, _)) = search_hl {
+        1u8.hash(&mut sig_h);
+        q.hash(&mut sig_h);
+    } else {
+        0u8.hash(&mut sig_h);
     }
-    if response.hovered()
-        && let Some(hover_pos) = ui.input(|i| i.pointer.hover_pos())
-        && hit_test_x_galley_span(&galley, response.rect, hover_pos, &spans).is_some()
-    {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let was_dragged = ui.input(|i| {
-        i.pointer
-            .press_origin()
-            .zip(i.pointer.interact_pos())
-            .is_some_and(|(orig, cur)| orig.distance(cur) > 5.0)
-    });
-    if response.clicked()
-        && !was_dragged
-        && let Some(pos) = response.interact_pointer_pos()
-        && let Some(target) = hit_test_x_galley_span(&galley, response.rect, pos, &spans)
-    {
-        ui.ctx()
-            .plugin::<egui::text_selection::LabelSelectionState>()
-            .lock()
-            .clear_selection();
-        mark_card_pointer_consumed(ui.ctx());
-        note_inner_response_consumption(ui.ctx(), &response);
-        match target {
-            XBodyLinkTarget::Mention(handle) => emit_fn(XMessage::ActivateMention {
-                tab_id,
-                handle: handle.clone(),
-            }),
-            XBodyLinkTarget::Url(url) => emit_fn(XMessage::OpenOutboundUrl {
-                tab_id,
-                url: url.clone(),
-            }),
-        }
+    let content_sig = sig_h.finish();
+    let interactive_links = on_emit.is_some() && !for_screenshot;
+
+    let act = show_selectable_rich_text(
+        ui,
+        widget_id,
+        inspection_id,
+        cache,
+        cache_item_key,
+        content_sig,
+        font_size,
+        p,
+        interactive_links,
+        interactive_links,
+        for_screenshot,
+        |wrap_w, eff_fs| {
+            let match_ranges = search_hl
+                .map(|(_, m)| m.find_ranges(raw_text))
+                .unwrap_or_default();
+            let spans = build_x_rich_spans(raw_text, &match_ranges);
+            build_rich_text_layout_job(&spans, wrap_w, eff_fs, p.text_primary, p)
+        },
+    );
+
+    if let (Some(interaction), Some((tab_id, emit_fn))) = (act, on_emit) {
+        dispatch_x_link_interaction(tab_id, interaction, emit_fn);
     }
 }
 
@@ -261,10 +204,17 @@ struct CachedEguiProjection {
     available_origs: Arc<HashSet<String>>,
 }
 
+type StashedXStreamEntry = (
+    EguiVirtualStreamState<XSubKey>,
+    Arc<RichTextCache<u64, XRichLink>>,
+    bool,
+);
+
 #[derive(Default)]
 pub struct XEguiView {
     streams: HashMap<TabId, EguiVirtualStreamState<XSubKey>>,
-    stashed_streams: HashMap<TabId, (EguiVirtualStreamState<XSubKey>, bool)>,
+    rich_texts: HashMap<TabId, Arc<RichTextCache<u64, XRichLink>>>,
+    stashed_streams: HashMap<TabId, StashedXStreamEntry>,
     projections: HashMap<TabId, CachedEguiProjection>,
 }
 
@@ -289,11 +239,37 @@ impl XEguiView {
         self.streams.contains_key(&tab_id)
     }
 
+    pub fn rich_text_cache(&self, tab_id: TabId) -> Option<&RichTextCache<u64, XRichLink>> {
+        self.rich_texts.get(&tab_id).map(Arc::as_ref)
+    }
+
+    fn ensure_rich_cache(&mut self, tab_id: TabId) -> Arc<RichTextCache<u64, XRichLink>> {
+        if let Some(rc) = self.rich_texts.get(&tab_id) {
+            return Arc::clone(rc);
+        }
+        let restored = self
+            .stashed_streams
+            .get(&tab_id)
+            .map(|(_, rc, _)| Arc::clone(rc))
+            .unwrap_or_else(|| Arc::new(RichTextCache::new()));
+        self.rich_texts.insert(tab_id, Arc::clone(&restored));
+        restored
+    }
+
     fn ensure_stream_mut(&mut self, tab_id: TabId) -> &mut EguiVirtualStreamState<XSubKey> {
         let stashed = &mut self.stashed_streams;
-        self.streams
-            .entry(tab_id)
-            .or_insert_with(|| stashed.remove(&tab_id).map(|(s, _)| s).unwrap_or_default())
+        let rich_texts = &mut self.rich_texts;
+        self.streams.entry(tab_id).or_insert_with(|| {
+            if let Some((s, rc, _)) = stashed.remove(&tab_id) {
+                rich_texts.entry(tab_id).or_insert(rc);
+                s
+            } else {
+                rich_texts
+                    .entry(tab_id)
+                    .or_insert_with(|| Arc::new(RichTextCache::new()));
+                EguiVirtualStreamState::default()
+            }
+        })
     }
 
     fn compute_projection_key(core: &XCore, tab: &XTabState) -> u64 {
@@ -511,10 +487,9 @@ impl XEguiView {
             true,
         );
 
-        let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
-        let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
-        let match_set: HashSet<usize> = if highlight_on && !query.trim().is_empty() {
-            core.matching_indices_for_tab(tab, query).into_iter().collect()
+        let search_hl = resolve_x_search_highlight_matcher(ctx.search, tab);
+        let match_set: HashSet<usize> = if let Some((ref hl_q, _)) = search_hl {
+            core.matching_indices_for_tab(tab, hl_q).into_iter().collect()
         } else {
             HashSet::new()
         };
@@ -523,6 +498,7 @@ impl XEguiView {
             own_author_ids.insert(twid);
         }
 
+        let rich_cache = self.ensure_rich_cache(tab_id);
         let vstate = self.ensure_stream_mut(tab_id);
         vstate.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
         vstate.ensure_geometry_keys(width_key, filter_key);
@@ -540,8 +516,8 @@ impl XEguiView {
 
         let mut est_cfg_h = std::collections::hash_map::DefaultHasher::new();
         filter_key.hash(&mut est_cfg_h);
-        if highlight_on && !query.trim().is_empty() {
-            query.trim().hash(&mut est_cfg_h);
+        if let Some((ref hl_q, _)) = search_hl {
+            hl_q.hash(&mut est_cfg_h);
         }
         let est_config_key = est_cfg_h.finish();
 
@@ -981,47 +957,27 @@ impl XEguiView {
                         }
 
                         if !post.text.is_empty() {
-                            let urls = scan_urls_simple(&post.text);
                             let body_txt = post.text.clone();
                             let post_sid = post.status_id;
                             let row_emits_ref = &row_emits;
+                            let rich_cache_ref = rich_cache.as_ref();
+                            let search_hl_ref = search_hl.as_ref();
                             card = card.body(move |ui| {
                                 let mut push_msg = |m| row_emits_ref.borrow_mut().push(m);
+                                let body_id = egui_x_post_body_id(tab_id, post_sid);
                                 render_egui_rich_body(
                                     ui,
-                                    ("x_egui_post_body", tab_id, post_sid),
+                                    body_id,
+                                    Some(body_id),
+                                    Some(rich_cache_ref),
+                                    hash_rich_item_key(("root_post", post_sid)),
                                     &body_txt,
+                                    search_hl_ref,
                                     (13.5 * scale).round(),
                                     &p,
+                                    false,
                                     Some((tab_id, &mut push_msg)),
                                 );
-                                if !urls.is_empty() {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        for u in &urls {
-                                            let short_lbl = if u.chars().count() > 54 {
-                                                let s: String = u.chars().take(52).collect();
-                                                format!("🔗 {s}…")
-                                            } else {
-                                                format!("🔗 {u}")
-                                            };
-                                            let btn_resp = ui.button(
-                                                RichText::new(short_lbl)
-                                                    .size((11.5 * scale).round())
-                                                    .color(p.accent),
-                                            );
-                                            note_inner_response_consumption(ui.ctx(), &btn_resp);
-                                            if btn_resp.clicked() {
-                                                row_emits_ref.borrow_mut().push(
-                                                    XMessage::OpenOutboundUrl {
-                                                        tab_id,
-                                                        url: u.clone(),
-                                                    },
-                                                );
-                                            }
-                                        }
-                                    });
-                                }
                             });
                         }
 
@@ -1117,22 +1073,35 @@ impl XEguiView {
                             let row_emits_ref = &row_emits;
                             let nested_slots_ref = &nested_slots;
                             let is_priv_extra = ctx.is_private;
+                            let rich_cache_ref = rich_cache.as_ref();
+                            let search_hl_ref = search_hl.as_ref();
                             card = card.extra_children(move |ui| {
                                 ui.spacing_mut().item_spacing.y = 6.0;
                                 if let Some(ref poll) = post.poll {
                                     render_egui_poll(ui, poll, scale, &p);
                                 }
-                                if let Some(ref qp) = post.quoted_post
-                                    && render_egui_quoted_post(ui, qp, scale, &p)
-                                {
-                                    row_emits_ref.borrow_mut().push(
-                                        XMessage::ActivateQuotedPost {
-                                            tab_id,
-                                            origin_status_id: post.status_id,
-                                            quoted_status_id: qp.status_id,
-                                            quoted_author_handle: qp.author.handle.clone(),
-                                        },
-                                    );
+                                if let Some(ref qp) = post.quoted_post {
+                                    let mut push_msg = |m| row_emits_ref.borrow_mut().push(m);
+                                    if render_egui_quoted_post(
+                                        ui,
+                                        Some(rich_cache_ref),
+                                        post.status_id,
+                                        qp,
+                                        search_hl_ref,
+                                        scale,
+                                        &p,
+                                        false,
+                                        Some((tab_id, &mut push_msg)),
+                                    ) {
+                                        row_emits_ref.borrow_mut().push(
+                                            XMessage::ActivateQuotedPost {
+                                                tab_id,
+                                                origin_status_id: post.status_id,
+                                                quoted_status_id: qp.status_id,
+                                                quoted_author_handle: qp.author.handle.clone(),
+                                            },
+                                        );
+                                    }
                                 }
                                 if has_inline_confirm {
                                     let mut conf_msgs = Vec::new();
@@ -1157,6 +1126,8 @@ impl XEguiView {
                                         is_priv_extra,
                                         scale,
                                         &p,
+                                        rich_cache_ref,
+                                        search_hl_ref,
                                         row_emits_ref,
                                         nested_slots_ref,
                                     );
@@ -1394,6 +1365,8 @@ fn render_egui_nested_nodes(
     is_private: bool,
     scale: f32,
     p: &AppPalette,
+    rich_cache: &RichTextCache<u64, XRichLink>,
+    search_hl: Option<&(String, CompiledTextMatcher)>,
     row_emits_ref: &std::cell::RefCell<Vec<XMessage>>,
     nested_slots_ref: &std::cell::RefCell<Vec<NestedSlotEntry>>,
 ) {
@@ -1588,46 +1561,23 @@ fn render_egui_nested_nodes(
                     }
 
                     if !post.text.is_empty() {
-                        let urls = scan_urls_simple(&post.text);
                         let body_txt = post.text.clone();
                         let inner_ref = &inner_emits;
                         card = card.body(move |ui| {
                             let mut push_msg = |m| inner_ref.borrow_mut().push(m);
                             render_egui_rich_body(
                                 ui,
-                                ("x_egui_nested_body", tab_id, path_copy),
+                                Id::unique(("x_egui_nested_body", tab_id, path_copy)),
+                                None,
+                                Some(rich_cache),
+                                hash_rich_item_key(("nested_post", path_copy)),
                                 &body_txt,
+                                search_hl,
                                 (13.0 * scale).round(),
                                 p,
+                                false,
                                 Some((tab_id, &mut push_msg)),
                             );
-                            if !urls.is_empty() {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    for u in &urls {
-                                        let short_lbl = if u.chars().count() > 50 {
-                                            let s: String = u.chars().take(48).collect();
-                                            format!("🔗 {s}…")
-                                        } else {
-                                            format!("🔗 {u}")
-                                        };
-                                        let btn_resp = ui.button(
-                                            RichText::new(short_lbl)
-                                                .size((11.0 * scale).round())
-                                                .color(p.accent),
-                                        );
-                                        note_inner_response_consumption(ui.ctx(), &btn_resp);
-                                        if btn_resp.clicked() {
-                                            inner_ref.borrow_mut().push(
-                                                XMessage::OpenOutboundUrl {
-                                                    tab_id,
-                                                    url: u.clone(),
-                                                },
-                                            );
-                                        }
-                                    }
-                                });
-                            }
                         });
                     }
 
@@ -1734,15 +1684,26 @@ fn render_egui_nested_nodes(
                             if let Some(ref poll) = post.poll {
                                 render_egui_poll(ui, poll, scale, p);
                             }
-                            if let Some(ref qp) = post.quoted_post
-                                && render_egui_quoted_post(ui, qp, scale, p)
-                            {
-                                inner_ref.borrow_mut().push(XMessage::ActivateQuotedPost {
-                                    tab_id,
-                                    origin_status_id: post.status_id,
-                                    quoted_status_id: qp.status_id,
-                                    quoted_author_handle: qp.author.handle.clone(),
-                                });
+                            if let Some(ref qp) = post.quoted_post {
+                                let mut push_msg = |m| inner_ref.borrow_mut().push(m);
+                                if render_egui_quoted_post(
+                                    ui,
+                                    Some(rich_cache),
+                                    post.status_id,
+                                    qp,
+                                    search_hl,
+                                    scale,
+                                    p,
+                                    false,
+                                    Some((tab_id, &mut push_msg)),
+                                ) {
+                                    inner_ref.borrow_mut().push(XMessage::ActivateQuotedPost {
+                                        tab_id,
+                                        origin_status_id: post.status_id,
+                                        quoted_status_id: qp.status_id,
+                                        quoted_author_handle: qp.author.handle.clone(),
+                                    });
+                                }
                             }
                             if has_conf {
                                 let mut conf_msgs = Vec::new();
@@ -1767,6 +1728,8 @@ fn render_egui_nested_nodes(
                                     is_private,
                                     scale,
                                     p,
+                                    rich_cache,
+                                    search_hl,
                                     inner_ref,
                                     nested_slots_ref,
                                 );
@@ -1981,12 +1944,20 @@ fn render_egui_poll(ui: &mut egui::Ui, poll: &XPoll, scale: f32, p: &AppPalette)
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_egui_quoted_post(
     ui: &mut egui::Ui,
+    rich_cache: Option<&RichTextCache<u64, XRichLink>>,
+    origin_status_id: u64,
     qp: &XPost,
+    search_hl: Option<&(String, CompiledTextMatcher)>,
     scale: f32,
     p: &AppPalette,
+    for_screenshot: bool,
+    on_emit: Option<(TabId, &mut dyn FnMut(XMessage))>,
 ) -> bool {
+    let tab_id_opt = on_emit.as_ref().map(|(tid, _)| *tid);
+    let consumed_before = was_card_pointer_consumed(ui.ctx());
     let mut clicked = false;
     let frame_resp = Frame::NONE
         .fill(p.bg_surface)
@@ -2011,37 +1982,79 @@ fn render_egui_quoted_post(
                             .color(p.text_secondary),
                     );
                 });
+                let qid = tab_id_opt
+                    .map(|tid| egui_x_quoted_body_id(tid, origin_status_id, qp.status_id))
+                    .unwrap_or_else(|| Id::unique(("x_egui_quote_body", origin_status_id, qp.status_id)));
                 render_egui_rich_body(
                     ui,
-                    ("x_egui_quote_body", qp.status_id),
+                    qid,
+                    tab_id_opt.map(|tid| egui_x_quoted_body_id(tid, origin_status_id, qp.status_id)),
+                    rich_cache,
+                    hash_rich_item_key(("quoted_post", origin_status_id, qp.status_id)),
                     &qp.text,
+                    search_hl,
                     (12.5 * scale).round(),
                     p,
-                    None,
+                    for_screenshot,
+                    on_emit,
                 );
             });
         });
 
-    let hit = ui.interact(
-        frame_resp.response.rect,
-        Id::unique(("x_egui_quote_hit", qp.status_id)),
-        Sense::click(),
-    );
-    note_inner_response_consumption(ui.ctx(), &hit);
-    if hit.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    if for_screenshot {
+        return false;
     }
-    if hit.clicked() {
-        clicked = true;
+
+    let inner_link_consumed = !consumed_before && was_card_pointer_consumed(ui.ctx());
+    let qrect = frame_resp.response.rect;
+    let press_id = Id::unique(("x_egui_quote_press", tab_id_opt, origin_status_id, qp.status_id));
+    let ctx = ui.ctx();
+    if ui.rect_contains_pointer(qrect) {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let (pressed_pos, released_pos) = ctx.input(|i| {
+        let cur = i.pointer.interact_pos().or_else(|| i.pointer.latest_pos());
+        let p_pos = i
+            .pointer
+            .button_pressed(egui::PointerButton::Primary)
+            .then_some(cur)
+            .flatten();
+        let r_pos = i
+            .pointer
+            .button_released(egui::PointerButton::Primary)
+            .then_some(cur)
+            .flatten();
+        (p_pos, r_pos)
+    });
+    if let Some(pos) = pressed_pos {
+        if qrect.contains(pos) {
+            ctx.data_mut(|d| d.insert_temp(press_id, pos));
+            mark_card_pointer_consumed(ctx);
+        } else {
+            ctx.data_mut(|d| d.remove_temp::<egui::Pos2>(press_id));
+        }
+    }
+    if let Some(cur) = released_pos {
+        let prev = ctx.data_mut(|d| d.remove_temp::<egui::Pos2>(press_id));
+        if !inner_link_consumed
+            && let Some(orig) = prev
+            && qrect.contains(cur)
+            && orig.distance(cur) <= 5.0
+        {
+            mark_card_pointer_consumed(ctx);
+            clicked = true;
+        }
     }
     clicked
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_egui_user_profile_header(
     ui: &mut egui::Ui,
     tab_id: TabId,
     prof: &XUserProfile,
     tab: &XTabState,
+    rich_cache: &RichTextCache<u64, XRichLink>,
     scale: f32,
     p: &AppPalette,
     emit: &mut dyn FnMut(XMessage),
@@ -2132,30 +2145,17 @@ fn render_egui_user_profile_header(
                             if !prof.bio.is_empty() {
                                 render_egui_rich_body(
                                     ui,
-                                    ("x_egui_profile_bio", tab_id),
+                                    Id::unique(("x_egui_profile_bio", tab_id)),
+                                    None,
+                                    Some(rich_cache),
+                                    hash_rich_item_key(("profile_bio", &prof.handle)),
                                     &prof.bio,
+                                    None,
                                     (13.0 * scale).round(),
                                     p,
+                                    false,
                                     Some((tab_id, emit)),
                                 );
-                                let bio_urls = scan_urls_simple(&prof.bio);
-                                if !bio_urls.is_empty() {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        for u in bio_urls {
-                                            if ui
-                                                .button(
-                                                    RichText::new(format!("🔗 {u}"))
-                                                        .size((11.5 * scale).round())
-                                                        .color(p.accent),
-                                                )
-                                                .clicked()
-                                            {
-                                                emit(XMessage::OpenOutboundUrl { tab_id, url: u });
-                                            }
-                                        }
-                                    });
-                                }
                             }
 
                             if let Some(ref site) = prof.website_url
@@ -2510,7 +2510,17 @@ impl PluginView<XCore> for XEguiView {
             && matches!(route, XRoute::UserProfile { .. })
             && let Some(ref prof) = tab.user_profile
         {
-            render_egui_user_profile_header(ui, tab_id, prof, tab, scale, &p, emit);
+            let rich_cache = self.ensure_rich_cache(tab_id);
+            render_egui_user_profile_header(
+                ui,
+                tab_id,
+                prof,
+                tab,
+                &rich_cache,
+                scale,
+                &p,
+                emit,
+            );
         }
 
         if let Some(tab) = tab_opt
@@ -2666,22 +2676,28 @@ impl PluginView<XCore> for XEguiView {
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
         self.projections.remove(&tab_id);
+        let rc = self
+            .rich_texts
+            .remove(&tab_id)
+            .unwrap_or_else(|| Arc::new(RichTextCache::new()));
         if let Some(st) = self.streams.remove(&tab_id) {
-            self.stashed_streams.insert(tab_id, (st, is_private));
+            self.stashed_streams.insert(tab_id, (st, rc, is_private));
         } else if let Some(entry) = self.stashed_streams.get_mut(&tab_id) {
-            entry.1 |= is_private;
+            entry.2 |= is_private;
         }
     }
 
     fn on_tab_closed(&mut self, tab_id: TabId) {
         self.projections.remove(&tab_id);
         self.streams.remove(&tab_id);
+        self.rich_texts.remove(&tab_id);
         self.stashed_streams.remove(&tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
         self.projections.remove(&tab_id);
         self.streams.remove(&tab_id);
+        self.rich_texts.remove(&tab_id);
     }
 
     fn on_prune_closed(&mut self, retained_ids: &HashSet<TabId>) {
@@ -2691,7 +2707,7 @@ impl PluginView<XCore> for XEguiView {
 
     fn on_all_private_closed(&mut self) {
         self.projections.clear();
-        self.stashed_streams.retain(|_, (_, is_priv)| !*is_priv);
+        self.stashed_streams.retain(|_, (_, _, is_priv)| !*is_priv);
     }
 }
 
@@ -2808,10 +2824,15 @@ fn render_egui_nested_nodes_for_screenshot(
                         card = card.body(move |ui| {
                             render_egui_rich_body(
                                 ui,
-                                ("x_shot_nested_body", tab_id, post_sid),
+                                Id::unique(("x_shot_nested_body", tab_id, post_sid)),
+                                None,
+                                None,
+                                hash_rich_item_key(("shot_nested", post_sid)),
                                 &body_txt,
+                                None,
                                 (13.0 * scale).round(),
                                 p,
+                                true,
                                 None,
                             );
                         });
@@ -2864,7 +2885,17 @@ fn render_egui_nested_nodes_for_screenshot(
                                 render_egui_poll(ui, poll, scale, p);
                             }
                             if let Some(ref qp) = post.quoted_post {
-                                let _ = render_egui_quoted_post(ui, qp, scale, p);
+                                let _ = render_egui_quoted_post(
+                                    ui,
+                                    None,
+                                    post.status_id,
+                                    qp,
+                                    None,
+                                    scale,
+                                    p,
+                                    true,
+                                    None,
+                                );
                             }
                             if !node.children.is_empty() {
                                 render_egui_nested_nodes_for_screenshot(
@@ -3150,36 +3181,22 @@ pub fn render_x_screenshot_job(
                                 }
 
                                 if !post.text.is_empty() {
-                                    let urls = scan_urls_simple(&post.text);
                                     let body_txt = post.text.clone();
                                     let post_sid = post.status_id;
                                     card = card.body(move |ui| {
                                         render_egui_rich_body(
                                             ui,
-                                            ("x_shot_body", tab_id, post_sid),
+                                            Id::unique(("x_shot_body", tab_id, post_sid)),
+                                            None,
+                                            None,
+                                            hash_rich_item_key(("shot_root", post_sid)),
                                             &body_txt,
+                                            None,
                                             (13.5 * scale).round(),
                                             &palette,
+                                            true,
                                             None,
                                         );
-                                        if !urls.is_empty() {
-                                            ui.horizontal_wrapped(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 6.0;
-                                                for u in &urls {
-                                                    let short_lbl = if u.chars().count() > 54 {
-                                                        let s: String = u.chars().take(52).collect();
-                                                        format!("🔗 {s}…")
-                                                    } else {
-                                                        format!("🔗 {u}")
-                                                    };
-                                                    let _ = ui.button(
-                                                        RichText::new(short_lbl)
-                                                            .size((11.5 * scale).round())
-                                                            .color(palette.accent),
-                                                    );
-                                                }
-                                            });
-                                        }
                                     });
                                 }
 
@@ -3239,7 +3256,17 @@ pub fn render_x_screenshot_job(
                                             render_egui_poll(ui, poll, scale, &palette);
                                         }
                                         if let Some(ref qp) = post.quoted_post {
-                                            let _ = render_egui_quoted_post(ui, qp, scale, &palette);
+                                            let _ = render_egui_quoted_post(
+                                                ui,
+                                                None,
+                                                post.status_id,
+                                                qp,
+                                                None,
+                                                scale,
+                                                &palette,
+                                                true,
+                                                None,
+                                            );
                                         }
                                         if !nested_nodes.is_empty() {
                                             render_egui_nested_nodes_for_screenshot(

@@ -8,6 +8,7 @@ pub mod input;
 pub mod media;
 pub mod media_grid;
 pub mod plugin;
+pub mod rich_text;
 pub mod router;
 pub mod screenshot;
 pub mod scroll_ops;
@@ -71,6 +72,12 @@ pub use media_grid::{
 pub use plugin::{
     EguiPanelMeta, EguiViewContext, OffscreenScreenshotRenderer, PlaceholderPluginView, PluginView,
     ViewPlugin, unimplemented_route_placeholder,
+};
+pub use rich_text::{
+    CachedRichText, RenderedRichTextInspection, RichTextCache, RichTextCacheKey,
+    RichTextInteraction, build_rich_text_layout_job, find_span_screen_rect, hit_test_galley_span,
+    palette_rich_text_signature, rich_code_text_color, rich_pinktext_color,
+    show_selectable_rich_text,
 };
 pub use x11_wm_class::format_wm_class_bytes;
 pub use router::{

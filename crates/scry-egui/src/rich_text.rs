@@ -1,0 +1,718 @@
+//! Shared cached selectable `Arc<egui::Galley>` + `CharIndex` link hit-tester and
+//! [`RichTextSpan<Link>`] renderer for `scry-egui` stream cards.
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::sync::{Arc, Mutex};
+
+use egui::text::{CCursor, LayoutJob};
+use egui::{Color32, CursorIcon, FontId, Id, PointerButton, Pos2, Rect, Stroke, TextFormat, Ui};
+use scry_core::{RichTextSpan, RichTextStyle};
+
+use crate::theme::{AppPalette, body_line_height, contrast_text_on_highlight};
+use crate::universal_card::{
+    mark_card_pointer_consumed, mark_middle_press_consumed, note_inner_response_consumption,
+    was_middle_reserved_for_autoscroll,
+};
+
+fn blend_color32(a: Color32, b: Color32, weight_a_pct: u16) -> Color32 {
+    let wa = weight_a_pct.min(100);
+    let wb = 100 - wa;
+    let mix = |ca: u8, cb: u8| -> u8 {
+        ((u32::from(ca) * u32::from(wa) + u32::from(cb) * u32::from(wb) + 50) / 100) as u8
+    };
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
+}
+
+/// Derives the secondary quote (`<pinktext`) color purely from [`AppPalette`] semantic tokens.
+pub fn rich_pinktext_color(p: &AppPalette) -> Color32 {
+    let rose = blend_color32(p.danger, p.accent, 58);
+    blend_color32(rose, p.text_primary, 85)
+}
+
+/// Derives the inline/block code monospace text color purely from [`AppPalette`] semantic tokens.
+pub fn rich_code_text_color(p: &AppPalette) -> Color32 {
+    blend_color32(p.accent, p.text_secondary, 65)
+}
+
+/// Computes a deterministic `u64` signature of all [`AppPalette`] tokens used by [`build_rich_text_layout_job`].
+pub fn palette_rich_text_signature(p: &AppPalette) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    p.text_primary.to_array().hash(&mut h);
+    p.text_secondary.to_array().hash(&mut h);
+    p.text_muted.to_array().hash(&mut h);
+    p.bg_input.to_array().hash(&mut h);
+    p.bg_card.to_array().hash(&mut h);
+    p.accent.to_array().hash(&mut h);
+    p.accent_green.to_array().hash(&mut h);
+    p.accent_orange.to_array().hash(&mut h);
+    p.danger.to_array().hash(&mut h);
+    p.match_highlight.to_array().hash(&mut h);
+    h.finish()
+}
+
+/// Cache key for a pre-tokenized [`LayoutJob`] + `CharIndex` interactive link table.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RichTextCacheKey<K> {
+    pub item_key: K,
+    pub wrap_width_px: u32,
+    pub font_size_tenths: u32,
+    pub palette_sig: u64,
+    pub content_sig: u64,
+}
+
+/// Cached [`LayoutJob`] and Unicode scalar (`CharIndex`) interactive link table.
+#[derive(Clone)]
+pub struct CachedRichText<Link> {
+    pub job: Arc<LayoutJob>,
+    pub interactive_spans: Arc<Vec<(Range<usize>, Link)>>,
+}
+
+struct RichTextCacheInner<K, Link> {
+    entries: HashMap<RichTextCacheKey<K>, CachedRichText<Link>>,
+    max_entries: usize,
+    cache_hits: u64,
+    job_builds: u64,
+}
+
+/// Thread-safe, cheaply cloneable per-tab cache of tokenized [`LayoutJob`]s and `CharIndex` link
+/// span tables.
+///
+/// Resolving each cached `LayoutJob` via `ui.fonts_mut(|f| f.layout_job((*cached.job).clone()))`
+/// hits `epaint`'s built-in `GalleyCache` in $O(1)$ across scroll frames while automatically
+/// refreshing glyph UV coordinates if `GlyphAtlas` resizes.
+#[derive(Clone)]
+pub struct RichTextCache<K, Link> {
+    inner: Arc<Mutex<RichTextCacheInner<K, Link>>>,
+}
+
+impl<K, Link> Default for RichTextCache<K, Link> {
+    fn default() -> Self {
+        Self::with_capacity(512)
+    }
+}
+
+impl<K, Link> RichTextCache<K, Link> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_capacity(max_entries: usize) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(RichTextCacheInner {
+                entries: HashMap::new(),
+                max_entries: max_entries.max(16),
+                cache_hits: 0,
+                job_builds: 0,
+            })),
+        }
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.entries.clear();
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.lock().map(|g| g.entries.len()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn cache_hits(&self) -> u64 {
+        self.inner.lock().map(|g| g.cache_hits).unwrap_or(0)
+    }
+
+    pub fn job_builds(&self) -> u64 {
+        self.inner.lock().map(|g| g.job_builds).unwrap_or(0)
+    }
+
+    pub fn retain_items(&self, mut predicate: impl FnMut(&K) -> bool) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.entries.retain(|k, _| predicate(&k.item_key));
+        }
+    }
+}
+
+impl<K: Eq + Hash, Link: Clone> RichTextCache<K, Link> {
+    pub fn get_or_build(
+        &self,
+        key: RichTextCacheKey<K>,
+        build: impl FnOnce() -> CachedRichText<Link>,
+    ) -> CachedRichText<Link> {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(hit) = guard.entries.get(&key).cloned()
+        {
+            guard.cache_hits = guard.cache_hits.saturating_add(1);
+            return hit;
+        }
+        let built = build();
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.job_builds = guard.job_builds.saturating_add(1);
+            if guard.entries.len() >= guard.max_entries {
+                guard.entries.clear();
+            }
+            guard.entries.insert(key, built.clone());
+        }
+        built
+    }
+}
+
+/// Stored metadata for a rendered rich-text widget on the current frame, keyed by an explicit
+/// inspection [`Id`] in `egui::Context::data`.
+#[derive(Clone)]
+pub struct RenderedRichTextInspection<Link> {
+    pub rect: Rect,
+    pub galley: Arc<egui::Galley>,
+    pub spans: Arc<Vec<(Range<usize>, Link)>>,
+}
+
+/// Click interaction dispatched from a selectable rich-text `Galley`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RichTextInteraction<Link> {
+    PrimaryClick(Link),
+    SecondaryClick(Link),
+    MiddleClick(Link),
+}
+
+/// Builds a styled [`LayoutJob`] and Unicode scalar (`CharIndex`) interactive link table from
+/// domain-neutral [`RichTextSpan<Link>`]s.
+pub fn build_rich_text_layout_job<Link: Clone + PartialEq>(
+    spans: &[RichTextSpan<Link>],
+    wrap_width: f32,
+    font_size: f32,
+    default_text_color: Color32,
+    palette: &AppPalette,
+) -> (LayoutJob, Vec<(Range<usize>, Link)>) {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap_width.max(40.0);
+
+    let font_id = FontId::proportional(font_size.max(8.0));
+    let mono_font_id = FontId::monospace((font_size * 0.92).round().max(8.0));
+    let pink_col = rich_pinktext_color(palette);
+    let code_col = rich_code_text_color(palette);
+    let line_height = Some(body_line_height(font_size));
+
+    let mut spans_by_char_range: Vec<(Range<usize>, Link)> = Vec::new();
+    let mut char_cursor = 0usize;
+
+    for span in spans {
+        if span.text.is_empty() {
+            continue;
+        }
+        let len_chars = span.text.chars().count();
+
+        let (this_font, mut fg, mut bg) = match span.style {
+            RichTextStyle::Plain => (
+                font_id.clone(),
+                if span.link.is_some() {
+                    palette.accent
+                } else {
+                    default_text_color
+                },
+                Color32::TRANSPARENT,
+            ),
+            RichTextStyle::Muted => (font_id.clone(), palette.text_muted, Color32::TRANSPARENT),
+            RichTextStyle::Accent => (font_id.clone(), palette.accent, Color32::TRANSPARENT),
+            RichTextStyle::AccentOrange => {
+                (font_id.clone(), palette.accent_orange, Color32::TRANSPARENT)
+            }
+            RichTextStyle::Quote => (font_id.clone(), palette.accent_green, Color32::TRANSPARENT),
+            RichTextStyle::PinkQuote => (font_id.clone(), pink_col, Color32::TRANSPARENT),
+            RichTextStyle::Danger => (font_id.clone(), palette.danger, Color32::TRANSPARENT),
+            RichTextStyle::Callout => (font_id.clone(), palette.accent_orange, palette.bg_input),
+            RichTextStyle::Spoiler { revealed: false } => {
+                (font_id.clone(), palette.text_muted, palette.bg_input)
+            }
+            RichTextStyle::Spoiler { revealed: true } => {
+                (font_id.clone(), default_text_color, palette.bg_input)
+            }
+            RichTextStyle::InlineCode | RichTextStyle::BlockCode => {
+                (mono_font_id.clone(), code_col, palette.bg_input)
+            }
+        };
+
+        if span.highlight {
+            bg = palette.match_highlight;
+            fg = contrast_text_on_highlight(palette);
+        }
+
+        let underline = if span.underline {
+            Stroke::new(1.0, fg)
+        } else {
+            Stroke::NONE
+        };
+
+        job.append(
+            &span.text,
+            0.0,
+            TextFormat {
+                font_id: this_font,
+                line_height,
+                color: fg,
+                background: bg,
+                underline,
+                ..Default::default()
+            },
+        );
+
+        if let Some(ref link) = span.link {
+            let new_end = char_cursor + len_chars;
+            if let Some((prev_range, prev_link)) = spans_by_char_range.last_mut()
+                && prev_range.end == char_cursor
+                && prev_link == link
+            {
+                prev_range.end = new_end;
+            } else {
+                spans_by_char_range.push((char_cursor..new_end, link.clone()));
+            }
+        }
+
+        char_cursor += len_chars;
+    }
+
+    (job, spans_by_char_range)
+}
+
+/// Hit-tests `pointer_pos` against `galley` inside `label_rect`, guarding against empty-space
+/// clicks beyond the end of short lines.
+pub fn hit_test_galley_span<'a, Link>(
+    galley: &egui::Galley,
+    label_rect: Rect,
+    pointer_pos: Pos2,
+    spans_by_char_range: &'a [(Range<usize>, Link)],
+) -> Option<&'a Link> {
+    if spans_by_char_range.is_empty() || !label_rect.expand(2.0).contains(pointer_pos) {
+        return None;
+    }
+    let local_pos = pointer_pos - label_rect.min;
+    let ccursor = galley.cursor_from_pos(local_pos);
+    let char_idx = ccursor.index.0;
+    let cursor_rect = galley.pos_from_cursor(ccursor);
+    if (local_pos.x - cursor_rect.min.x).abs() > 24.0
+        || local_pos.y < cursor_rect.min.y - 6.0
+        || local_pos.y > cursor_rect.max.y + 6.0
+    {
+        return None;
+    }
+    spans_by_char_range
+        .iter()
+        .find(|(range, _)| range.contains(&char_idx))
+        .map(|(_, target)| target)
+}
+
+/// Computes the approximate screen-space bounding [`Rect`] of the first matching interactive span
+/// inside a rendered rich-text `Galley` (useful for deterministic headless UI click testing).
+pub fn find_span_screen_rect<Link>(
+    galley: &egui::Galley,
+    label_rect: Rect,
+    spans_by_char_range: &[(Range<usize>, Link)],
+    predicate: impl Fn(&Link) -> bool,
+) -> Option<Rect> {
+    let (range, _) = spans_by_char_range.iter().find(|(_, t)| predicate(t))?;
+    let r_start = galley.pos_from_cursor(CCursor::new(range.start));
+    let r_end = galley.pos_from_cursor(CCursor::new(range.end));
+    let min = label_rect.min + r_start.min.to_vec2();
+    let max_x = if (r_end.min.y - r_start.min.y).abs() < 4.0 {
+        label_rect.min.x + r_end.min.x.max(r_start.min.x + 8.0)
+    } else {
+        label_rect.max.x
+    };
+    let max = Pos2::new(
+        max_x,
+        label_rect.min.y + r_start.max.y.max(r_start.min.y + 8.0),
+    );
+    Some(Rect::from_min_max(min, max))
+}
+
+/// Renders a cached selectable `Arc<egui::Galley>` with `CharIndex` link hit-testing,
+/// `CursorIcon::PointingHand` hover feedback, drag-selection preservation, primary/secondary/middle
+/// link click dispatch, and non-interactive `for_screenshot` mode.
+#[allow(clippy::too_many_arguments)]
+pub fn show_selectable_rich_text<K, Link>(
+    ui: &mut Ui,
+    widget_id: Id,
+    inspection_id: Option<Id>,
+    cache: Option<&RichTextCache<K, Link>>,
+    item_key: K,
+    content_sig: u64,
+    font_size: f32,
+    palette: &AppPalette,
+    interactive_links: bool,
+    enable_middle_click: bool,
+    for_screenshot: bool,
+    build_spans: impl FnOnce(f32, f32) -> (LayoutJob, Vec<(Range<usize>, Link)>),
+) -> Option<RichTextInteraction<Link>>
+where
+    K: Eq + Hash,
+    Link: Clone + Send + Sync + 'static,
+{
+    let avail_w = ui.available_width().max(40.0);
+    let wrap_width_px = avail_w.round().max(40.0) as u32;
+    let eff_font_size = font_size.max(8.0);
+    let font_size_tenths = (eff_font_size * 10.0).round() as u32;
+    let cache_key = RichTextCacheKey {
+        item_key,
+        wrap_width_px,
+        font_size_tenths,
+        palette_sig: palette_rich_text_signature(palette),
+        content_sig,
+    };
+
+    let build_fresh = || {
+        let (job, spans) = build_spans(wrap_width_px as f32, eff_font_size);
+        CachedRichText {
+            job: Arc::new(job),
+            interactive_spans: Arc::new(spans),
+        }
+    };
+
+    let cached = if let Some(rich_cache) = cache {
+        rich_cache.get_or_build(cache_key, build_fresh)
+    } else {
+        build_fresh()
+    };
+
+    let galley = ui.fonts_mut(|f| f.layout_job((*cached.job).clone()));
+
+    if for_screenshot {
+        let response = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(false));
+        if let Some(cid) = inspection_id {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    cid,
+                    RenderedRichTextInspection {
+                        rect: response.rect,
+                        galley: Arc::clone(&galley),
+                        spans: Arc::clone(&cached.interactive_spans),
+                    },
+                );
+            });
+        }
+        return None;
+    }
+
+    // Do NOT chain `.sense(Sense::click())` onto `.selectable(true)`: `.selectable(true)` already
+    // enables click+drag selection + clicked()/secondary_clicked() without stealing wheel scroll.
+    let response = ui
+        .push_id(widget_id, |ui| {
+            ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true))
+        })
+        .inner;
+
+    if let Some(cid) = inspection_id {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                cid,
+                RenderedRichTextInspection {
+                    rect: response.rect,
+                    galley: Arc::clone(&galley),
+                    spans: Arc::clone(&cached.interactive_spans),
+                },
+            );
+        });
+    }
+
+    if !interactive_links || cached.interactive_spans.is_empty() {
+        return None;
+    }
+
+    if response.hovered()
+        && let Some(hover_pos) = ui.input(|i| i.pointer.hover_pos())
+        && hit_test_galley_span(
+            &galley,
+            response.rect,
+            hover_pos,
+            &cached.interactive_spans,
+        )
+        .is_some()
+    {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let was_dragged = ui.input(|i| {
+        i.pointer
+            .press_origin()
+            .zip(i.pointer.interact_pos())
+            .is_some_and(|(orig, cur)| orig.distance(cur) > 5.0)
+    });
+
+    // Reserve middle-press over an interactive link span when `enable_middle_click` is active so
+    // enclosing MiddleClickAutoScroll yields on link middle-clicks while remaining active on prose.
+    if enable_middle_click
+        && !was_middle_reserved_for_autoscroll(ui.ctx())
+        && let Some(ptr) = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+        && hit_test_galley_span(&galley, response.rect, ptr, &cached.interactive_spans).is_some()
+    {
+        if ui.input(|i| {
+            i.pointer.button_pressed(PointerButton::Middle)
+                || i.pointer.button_down(PointerButton::Middle)
+        }) {
+            mark_middle_press_consumed(ui.ctx());
+        }
+        if !was_dragged
+            && ui.input(|i| i.pointer.button_clicked(PointerButton::Middle))
+            && let Some(target) =
+                hit_test_galley_span(&galley, response.rect, ptr, &cached.interactive_spans)
+        {
+            mark_card_pointer_consumed(ui.ctx());
+            mark_middle_press_consumed(ui.ctx());
+            note_inner_response_consumption(ui.ctx(), &response);
+            return Some(RichTextInteraction::MiddleClick(target.clone()));
+        }
+    }
+
+    if response.clicked()
+        && !was_dragged
+        && let Some(pos) = response.interact_pointer_pos()
+        && let Some(target) = hit_test_galley_span(
+            &galley,
+            response.rect,
+            pos,
+            &cached.interactive_spans,
+        )
+    {
+        ui.ctx()
+            .plugin::<egui::text_selection::LabelSelectionState>()
+            .lock()
+            .clear_selection();
+        mark_card_pointer_consumed(ui.ctx());
+        note_inner_response_consumption(ui.ctx(), &response);
+        let mod_bg =
+            enable_middle_click && ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+        return Some(if mod_bg {
+            RichTextInteraction::MiddleClick(target.clone())
+        } else {
+            RichTextInteraction::PrimaryClick(target.clone())
+        });
+    }
+
+    if response.secondary_clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+        && let Some(target) = hit_test_galley_span(
+            &galley,
+            response.rect,
+            pos,
+            &cached.interactive_spans,
+        )
+    {
+        mark_card_pointer_consumed(ui.ctx());
+        note_inner_response_consumption(ui.ctx(), &response);
+        return Some(RichTextInteraction::SecondaryClick(target.clone()));
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::DARK_PALETTE;
+    use scry_core::split_spans_with_match_ranges;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum TestLink {
+        Mention(String),
+        Hashtag(String),
+        Url(String),
+    }
+
+    #[test]
+    fn cached_rich_text_reuses_job_and_galley_and_preserves_drag_selection_vs_link_clicks() {
+        let ctx = egui::Context::default();
+        let cache: RichTextCache<u64, TestLink> = RichTextCache::new();
+        let base_spans = vec![
+            RichTextSpan::plain("Follow "),
+            RichTextSpan::link("@rustlang", TestLink::Mention("rustlang".to_string())),
+            RichTextSpan::plain(" on "),
+            RichTextSpan::link("#rust", TestLink::Hashtag("rust".to_string())),
+            RichTextSpan::plain(" via "),
+            RichTextSpan::link(
+                "https://www.rust-lang.org",
+                TestLink::Url("https://www.rust-lang.org".to_string()),
+            )
+            .with_underline(true),
+        ];
+        let highlighted =
+            split_spans_with_match_ranges(base_spans, std::slice::from_ref(&(7..16)));
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(640.0, 320.0));
+        let inspect_id = Id::unique("test_rich_inspect");
+
+        let run_frame = |events: Vec<egui::Event>, for_screenshot: bool| {
+            let mut interaction = None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        interaction = show_selectable_rich_text(
+                            ui,
+                            Id::unique("rich_1"),
+                            Some(inspect_id),
+                            Some(&cache),
+                            1u64,
+                            42u64,
+                            14.0,
+                            &DARK_PALETTE,
+                            true,
+                            true,
+                            for_screenshot,
+                            |wrap_w, fs| {
+                                build_rich_text_layout_job(
+                                    &highlighted,
+                                    wrap_w,
+                                    fs,
+                                    DARK_PALETTE.text_primary,
+                                    &DARK_PALETTE,
+                                )
+                            },
+                        );
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            (interaction, out.platform_output.cursor_icon)
+        };
+
+        // Frame 1: builds LayoutJob once
+        let (act1, _) = run_frame(Vec::new(), false);
+        assert!(act1.is_none());
+        assert_eq!(cache.job_builds(), 1);
+        assert_eq!(cache.cache_hits(), 0);
+
+        let inspected1: RenderedRichTextInspection<TestLink> = ctx
+            .data(|d| d.get_temp(inspect_id))
+            .expect("inspection stored");
+        assert_eq!(inspected1.spans.len(), 3);
+        // Match highlight applied to @rustlang section
+        assert!(
+            inspected1
+                .galley
+                .job
+                .sections
+                .iter()
+                .any(|s| s.format.background == DARK_PALETTE.match_highlight)
+        );
+
+        // Frame 2: hits cache without rebuilding LayoutJob and reuses Arc<Galley> pointer!
+        let _ = run_frame(Vec::new(), false);
+        assert_eq!(cache.job_builds(), 1);
+        assert_eq!(cache.cache_hits(), 1);
+        let inspected2: RenderedRichTextInspection<TestLink> = ctx
+            .data(|d| d.get_temp(inspect_id))
+            .expect("inspection 2");
+        assert!(
+            Arc::ptr_eq(&inspected1.galley, &inspected2.galley),
+            "epaint GalleyCache must reuse identical Arc<Galley> across scroll frames"
+        );
+
+        let tag_rect = find_span_screen_rect(
+            &inspected2.galley,
+            inspected2.rect,
+            &inspected2.spans,
+            |l| *l == TestLink::Hashtag("rust".to_string()),
+        )
+        .expect("hashtag rect");
+        let tag_center = tag_rect.center();
+
+        // Hover over #rust -> PointingHand cursor
+        let (_, hover_cursor) = run_frame(vec![egui::Event::PointerMoved(tag_center)], false);
+        assert_eq!(hover_cursor, CursorIcon::PointingHand);
+
+        // Drag selection across >5px starting on #rust -> must NOT fire link click!
+        let _ = run_frame(
+            vec![
+                egui::Event::PointerMoved(tag_center),
+                egui::Event::PointerButton {
+                    pos: tag_center,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+        let drag_end = Pos2::new(tag_center.x + 28.0, tag_center.y);
+        let (drag_act, _) = run_frame(
+            vec![
+                egui::Event::PointerMoved(drag_end),
+                egui::Event::PointerButton {
+                    pos: drag_end,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+        assert!(
+            drag_act.is_none(),
+            "Dragging across text must preserve selection instead of firing link click"
+        );
+
+        // Clean click on #rust -> fires PrimaryClick(Hashtag("rust"))
+        let _ = run_frame(
+            vec![
+                egui::Event::PointerMoved(tag_center),
+                egui::Event::PointerButton {
+                    pos: tag_center,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+        let (click_act, _) = run_frame(
+            vec![egui::Event::PointerButton {
+                pos: tag_center,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            false,
+        );
+        assert_eq!(
+            click_act,
+            Some(RichTextInteraction::PrimaryClick(TestLink::Hashtag(
+                "rust".to_string()
+            )))
+        );
+
+        // Screenshot mode: non-interactive (click produces None)
+        let _ = run_frame(
+            vec![
+                egui::Event::PointerMoved(tag_center),
+                egui::Event::PointerButton {
+                    pos: tag_center,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            true,
+        );
+        let (shot_act, _) = run_frame(
+            vec![egui::Event::PointerButton {
+                pos: tag_center,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            true,
+        );
+        assert!(shot_act.is_none());
+    }
+}
