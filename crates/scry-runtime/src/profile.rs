@@ -283,6 +283,7 @@ impl ShellProfile {
         settings.profile().plugin_context_for(plugin_id, &settings)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_plugin_context(
         &self,
         plugin_id: &str,
@@ -308,6 +309,8 @@ impl ShellProfile {
             default_user_agent,
             use_account_cookies_in_private_tabs,
             cookie_import_source: shell_settings.cookie_import_source.clone(),
+            external_player_command: shell_settings.external_player_command.clone(),
+            yt_dlp_command: shell_settings.yt_dlp_command.clone(),
             screenshots_directory: self.effective_screenshots_dir(shell_settings),
             screenshot_storage_mode: shell_settings.screenshot_storage_mode,
             screenshot_render_width: shell_settings.screenshot_render_width,
@@ -334,6 +337,8 @@ pub struct PluginContext {
     pub default_user_agent: String,
     pub use_account_cookies_in_private_tabs: bool,
     pub cookie_import_source: scry_core::CookieImportSource,
+    pub external_player_command: String,
+    pub yt_dlp_command: String,
     pub screenshots_directory: PathBuf,
     pub screenshot_storage_mode: scry_core::ScreenshotStorageMode,
     pub screenshot_render_width: Option<u32>,

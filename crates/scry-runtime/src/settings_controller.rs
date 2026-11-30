@@ -376,6 +376,11 @@ pub enum ShellSettingsMessage {
     CancelRecordingKeybind,
     RequestResetAllKeybindings,
     SetFallbackBrowser(String),
+    SetExternalPlayerCommand(String),
+    ResetExternalPlayerCommand,
+    SetYtDlpCommand(String),
+    ResetYtDlpCommand,
+    ResetExternalPlaybackCommands,
     ClearClosedHistory,
     ToggleUseAccountCookiesInPrivateTabs(bool),
     SetDefaultUserAgent(String),
@@ -1230,6 +1235,8 @@ pub struct SettingsController {
     keybind_modified_only: bool,
     keybind_scope_filter: KeybindScopeFilter,
     fallback_browser_draft: String,
+    external_player_draft: String,
+    yt_dlp_draft: String,
     default_user_agent_draft: String,
     cookie_import_scope: String,
     custom_browser_profile_dir_draft: String,
@@ -1329,6 +1336,18 @@ impl SettingsController {
                 migrated_legacy_screenshots = true;
             }
         }
+        let x_cfg_path = profile.config_dir.join("plugins").join("x.json");
+        if let Some(raw_x) = io.read_text_file(&x_cfg_path)
+            && let Ok(mut x_val) = serde_json::from_str::<serde_json::Value>(&raw_x)
+        {
+            let (shell_changed, x_cleaned) = settings.migrate_legacy_x_player_settings(&mut x_val);
+            if shell_changed && let Ok(shell_json) = settings.to_json_pretty() {
+                io.write_text_file(&profile.shell_settings_path(), &shell_json);
+            }
+            if x_cleaned && let Ok(cleaned_x_json) = serde_json::to_string_pretty(&x_val) {
+                io.write_text_file(&x_cfg_path, &cleaned_x_json);
+            }
+        }
         let compiled_keybinds = CompiledKeybinds::from_overrides(&settings.shell_keybinds);
         let compiled_scoped_stream_keybinds = scry_core::CompiledScopedKeybinds::compile(
             &default_stream_keybind_specs(),
@@ -1355,6 +1374,8 @@ impl SettingsController {
             .fallback_browser_command
             .clone()
             .unwrap_or_default();
+        let external_player_draft = settings.external_player_command.clone();
+        let yt_dlp_draft = settings.yt_dlp_command.clone();
         let default_user_agent_draft = settings.default_user_agent.clone();
         let screenshots_dir_draft = profile
             .effective_screenshots_dir(&settings)
@@ -1390,6 +1411,8 @@ impl SettingsController {
             keybind_modified_only: false,
             keybind_scope_filter: KeybindScopeFilter::All,
             fallback_browser_draft,
+            external_player_draft,
+            yt_dlp_draft,
             default_user_agent_draft,
             cookie_import_scope: ALL_PLUGINS_COOKIE_SCOPE.to_string(),
             custom_browser_profile_dir_draft,
@@ -1521,6 +1544,8 @@ impl SettingsController {
             .fallback_browser_command
             .clone()
             .unwrap_or_default();
+        self.external_player_draft = self.settings.external_player_command.clone();
+        self.yt_dlp_draft = self.settings.yt_dlp_command.clone();
         self.default_user_agent_draft = self.settings.default_user_agent.clone();
         self.screenshot_filename_drafts = self.settings.screenshot_filename_config.clone();
         self.custom_browser_profile_dir_draft = match &self.settings.cookie_import_source {
@@ -2677,6 +2702,47 @@ impl SettingsController {
         self.persist_shell_settings();
     }
 
+    pub fn set_external_player_command(&mut self, command: impl Into<String>) {
+        let raw = command.into();
+        let sanitized: String = raw.chars().filter(|&c| c != '\r' && c != '\n').collect();
+        self.external_player_draft = sanitized.clone();
+        self.settings.external_player_command = sanitized.trim().to_string();
+        self.persist_shell_settings();
+    }
+
+    pub fn reset_external_player_command(&mut self) {
+        self.settings.external_player_command =
+            scry_core::DEFAULT_EXTERNAL_PLAYER_COMMAND.to_string();
+        self.external_player_draft = self.settings.external_player_command.clone();
+        self.persist_shell_settings();
+    }
+
+    pub fn set_yt_dlp_command(&mut self, command: impl Into<String>) {
+        let raw = command.into();
+        let sanitized: String = raw.chars().filter(|&c| c != '\r' && c != '\n').collect();
+        self.yt_dlp_draft = sanitized.clone();
+        let trimmed = sanitized.trim();
+        self.settings.yt_dlp_command = if trimmed.is_empty() {
+            scry_core::DEFAULT_YT_DLP_COMMAND.to_string()
+        } else {
+            trimmed.to_string()
+        };
+        self.persist_shell_settings();
+    }
+
+    pub fn reset_yt_dlp_command(&mut self) {
+        self.settings.yt_dlp_command = scry_core::DEFAULT_YT_DLP_COMMAND.to_string();
+        self.yt_dlp_draft = self.settings.yt_dlp_command.clone();
+        self.persist_shell_settings();
+    }
+
+    pub fn reset_external_playback_commands(&mut self) {
+        self.settings.reset_external_playback_commands();
+        self.external_player_draft = self.settings.external_player_command.clone();
+        self.yt_dlp_draft = self.settings.yt_dlp_command.clone();
+        self.persist_shell_settings();
+    }
+
     pub fn set_backup_path_draft(&mut self, draft: impl Into<String>) {
         self.backup_path_draft = draft.into();
     }
@@ -3009,6 +3075,8 @@ impl SettingsController {
         let prev_data = self.settings.custom_data_dir.clone();
         let prev_sess = self.settings.custom_session_file.clone();
         let prev_fb = self.settings.fallback_browser_command.clone();
+        let prev_ext_player = self.settings.external_player_command.clone();
+        let prev_ytdlp = self.settings.yt_dlp_command.clone();
         let prev_ua = self.settings.default_user_agent.clone();
         let prev_src = self.settings.cookie_import_source.clone();
         let prev_theme = self.settings.theme.clone();
@@ -3034,6 +3102,12 @@ impl SettingsController {
                 .fallback_browser_command
                 .clone()
                 .unwrap_or_default();
+        }
+        if self.settings.external_player_command != prev_ext_player {
+            self.external_player_draft = self.settings.external_player_command.clone();
+        }
+        if self.settings.yt_dlp_command != prev_ytdlp {
+            self.yt_dlp_draft = self.settings.yt_dlp_command.clone();
         }
         if self.settings.default_user_agent != prev_ua {
             self.default_user_agent_draft = self.settings.default_user_agent.clone();
@@ -3436,6 +3510,31 @@ impl SettingsController {
             }
             ShellSettingsMessage::SetFallbackBrowser(val) => {
                 self.set_fallback_browser(val);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetExternalPlayerCommand(cmd) => {
+                self.set_external_player_command(cmd);
+                host.sync_shell_settings(&self.settings);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetExternalPlayerCommand => {
+                self.reset_external_player_command();
+                host.sync_shell_settings(&self.settings);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetYtDlpCommand(cmd) => {
+                self.set_yt_dlp_command(cmd);
+                host.sync_shell_settings(&self.settings);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetYtDlpCommand => {
+                self.reset_yt_dlp_command();
+                host.sync_shell_settings(&self.settings);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetExternalPlaybackCommands => {
+                self.reset_external_playback_commands();
+                host.sync_shell_settings(&self.settings);
                 SettingsOutcome::none()
             }
             ShellSettingsMessage::ClearClosedHistory => {
@@ -5682,6 +5781,66 @@ impl SettingsController {
                 residency_card.with_reset("Reset", ShellSettingsMessage::ResetMediaResidency);
         }
         cards.push(residency_card);
+
+        // 4c. External Media Playback
+        let is_player_modified =
+            self.settings.external_player_command != scry_core::DEFAULT_EXTERNAL_PLAYER_COMMAND;
+        let is_ytdlp_modified = self.settings.yt_dlp_command != scry_core::DEFAULT_YT_DLP_COMMAND;
+        let mut playback_card = SettingsCardSpec::new(
+            "External Media Playback",
+            vec![
+                SettingsControlSpec::TextInput {
+                    label: "External Media Player Command".to_string(),
+                    description: Some(
+                        "Leave empty to use your OS default media player, or set a custom player command (e.g. mpv --keep-open=yes or vlc)."
+                            .to_string(),
+                    ),
+                    value: self.external_player_draft.clone(),
+                    placeholder: "OS Default Media Player (e.g. mpv --keep-open=yes)".to_string(),
+                    is_password: false,
+                    input_width: Some(300.0),
+                    on_input: Arc::new(ShellSettingsMessage::SetExternalPlayerCommand),
+                    on_submit: None,
+                    trailing_button: None,
+                    reset: is_player_modified.then(|| {
+                        SettingsButtonSpec::secondary(
+                            "Reset",
+                            ShellSettingsMessage::ResetExternalPlayerCommand,
+                        )
+                    }),
+                },
+                SettingsControlSpec::TextInput {
+                    label: "yt-dlp Command".to_string(),
+                    description: Some(
+                        "Executable invoked when staging streaming video+audio into verified local media before external playback."
+                            .to_string(),
+                    ),
+                    value: self.yt_dlp_draft.clone(),
+                    placeholder: scry_core::DEFAULT_YT_DLP_COMMAND.to_string(),
+                    is_password: false,
+                    input_width: Some(300.0),
+                    on_input: Arc::new(ShellSettingsMessage::SetYtDlpCommand),
+                    on_submit: None,
+                    trailing_button: None,
+                    reset: is_ytdlp_modified.then(|| {
+                        SettingsButtonSpec::secondary(
+                            "Reset",
+                            ShellSettingsMessage::ResetYtDlpCommand,
+                        )
+                    }),
+                },
+            ],
+        )
+        .with_subtitle(
+            "Shared across all plugins and Unified Feed containers when opening videos, animations, or media in an external player.",
+        );
+        if is_player_modified || is_ytdlp_modified {
+            playback_card = playback_card.with_reset(
+                "Reset",
+                ShellSettingsMessage::ResetExternalPlaybackCommands,
+            );
+        }
+        cards.push(playback_card);
 
         // 5. Unified Feed Cards
         let uf_mode = self.settings.unified_feed_card_width_mode;

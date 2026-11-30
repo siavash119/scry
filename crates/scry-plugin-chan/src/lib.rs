@@ -130,21 +130,21 @@ pub fn execute_cli_with_context(
             }
         }
         Some(cli::CliCommand::Download { .. }) => {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| {
-                    tracing::error!(error = %e, "failed to initialize async runtime for CLI");
-                    eprintln!("Error: {}", e);
-                    1
-                })?;
             cli_args.private = false;
-            match rt.block_on(cli::run_cli_download_with_options(
-                cli_args,
-                fallback_settings,
-                &cli_opts,
-            )) {
-                Ok(summary) => {
+            let join_res = std::thread::spawn(move || -> Result<cli::DownloadSummary, String> {
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| format!("Failed to initialize async runtime for CLI: {e}"))?;
+                rt.block_on(cli::run_cli_download_with_options(
+                    cli_args,
+                    fallback_settings,
+                    &cli_opts,
+                ))
+            })
+            .join();
+            match join_res {
+                Ok(Ok(summary)) => {
                     tracing::info!(
                         board = %summary.board,
                         thread_no = summary.thread_no,
@@ -156,9 +156,14 @@ pub fn execute_cli_with_context(
                     );
                     Ok(())
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     tracing::error!(error = %e, "download failed");
                     eprintln!("Error: {}", e);
+                    Err(1)
+                }
+                Err(_) => {
+                    tracing::error!("download worker thread terminated unexpectedly");
+                    eprintln!("Error: Download worker thread terminated unexpectedly");
                     Err(1)
                 }
             }

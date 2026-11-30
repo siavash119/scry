@@ -17,7 +17,7 @@ use std::sync::{Arc, RwLock};
 
 use scry_core::MediaKey;
 use scry_runtime::{
-    ClipboardPayload, SharedCookieStore, open_ephemeral_media_player, open_native_media_player,
+    ClipboardPayload, ExternalMediaPlayer, SharedCookieStore, open_ephemeral_media_player_with,
 };
 
 use crate::model::api::catalog::{CatalogExt, CatalogResponse, CatalogThread};
@@ -267,6 +267,7 @@ pub struct ChanRepository {
     archive: ArchiveStore,
     sites: Arc<RwLock<SiteRegistry>>,
     public_caches: Arc<RwLock<PublicRepoCaches>>,
+    media_player: Arc<RwLock<ExternalMediaPlayer>>,
 }
 
 impl ChanRepository {
@@ -286,6 +287,13 @@ impl ChanRepository {
             archive,
             sites: Arc::new(RwLock::new(registry)),
             public_caches: Arc::new(RwLock::new(PublicRepoCaches::default())),
+            media_player: Arc::new(RwLock::new(ExternalMediaPlayer::new())),
+        }
+    }
+
+    pub fn set_media_player(&self, player: ExternalMediaPlayer) {
+        if let Ok(mut guard) = self.media_player.write() {
+            *guard = player;
         }
     }
 
@@ -404,6 +412,7 @@ impl ChanRepository {
             archive: self.archive.with_site_id(&eff_id),
             sites: Arc::clone(&self.sites),
             public_caches: Arc::clone(&self.public_caches),
+            media_player: Arc::clone(&self.media_player),
         }
     }
 
@@ -423,6 +432,7 @@ impl ChanRepository {
             client: self.client.for_tab(is_private),
             storage,
             sites: Arc::clone(&self.sites),
+            media_player: Arc::clone(&self.media_player),
         }
     }
 
@@ -929,6 +939,7 @@ pub struct ScopedChanRepo {
     client: ChanClient,
     storage: RepoStorageScope,
     sites: Arc<RwLock<SiteRegistry>>,
+    media_player: Arc<RwLock<ExternalMediaPlayer>>,
 }
 
 impl ScopedChanRepo {
@@ -2598,16 +2609,20 @@ impl ScopedChanRepo {
         key: &MediaKey,
         is_sandboxed: bool,
     ) -> Result<(), String> {
+        let player = self
+            .media_player
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
         match key {
-            MediaKey::Disk(disk_path) => {
-                open_native_media_player(&disk_path.to_string_lossy(), is_sandboxed)
-            }
+            MediaKey::Disk(disk_path) => player.play(&disk_path.to_string_lossy(), is_sandboxed),
             MediaKey::Ephemeral(_) => {
                 let bytes = self
                     .client
                     .get_private_media(key)
                     .ok_or_else(|| "Ephemeral media bytes missing".to_string())?;
-                open_ephemeral_media_player(&bytes, key.extension(), is_sandboxed).map(|_| ())
+                open_ephemeral_media_player_with(&player, &bytes, key.extension(), is_sandboxed)
+                    .map(|_| ())
             }
         }
     }
@@ -3057,14 +3072,17 @@ impl MaintenanceRepo {
                         .await
                 } else {
                     let orig_url = att.resolved_original_url(&client.site, &eff_b);
+                    let expected_dig =
+                        crate::model::api::ChanClient::expected_original_digest_for_attachment(att);
                     client
-                        .download_and_save_original(
+                        .download_and_save_original_with_digest(
                             &eff_b,
                             thread_no,
                             op_time,
                             &orig_url,
                             &filename,
                             Some(store),
+                            expected_dig.as_ref(),
                         )
                         .await
                 };
