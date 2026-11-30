@@ -15,7 +15,8 @@ use scry_core::{
     NavAction, PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, STREAM_ACTION_ACTIVATE,
     STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM,
     STREAM_ACTION_CLEAR_SELECTION, STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT,
-    STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT,
+    STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_JUMP_TO_NESTED_POST,
+    STREAM_ACTION_NEXT,
     STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
     STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
     STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_NESTED,
@@ -2967,6 +2968,10 @@ impl PluginCore for XCore {
             (STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_NEXT_NESTED),
             (STREAM_ACTION_PREV_NESTED, STREAM_ACTION_PREV_NESTED),
             (STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_CLOSE_NESTED),
+            (
+                STREAM_ACTION_JUMP_TO_NESTED_POST,
+                STREAM_ACTION_JUMP_TO_NESTED_POST,
+            ),
             (STREAM_ACTION_ACTIVATE, STREAM_ACTION_ACTIVATE),
             (
                 STREAM_ACTION_TOGGLE_INLINE_EXPAND,
@@ -6138,6 +6143,98 @@ impl PluginCore for XCore {
                         });
                         if let Some(path) = focused_path {
                             return self.update(ctx, state, XMessage::UnnestPath { tab_id, path });
+                        }
+                        PluginOutcome::none()
+                    }
+                    STREAM_ACTION_JUMP_TO_NESTED_POST => {
+                        let settings_snap = self.settings.clone();
+                        let fallback_nav = if let Some(tab) = state.tab_mut(tab_id) {
+                            let items = tab.projected_items_with_settings(&settings_snap);
+                            let resolved = match tab.stream.sub_focus {
+                                Some(XSubKey::NestedPost { path, .. }) => {
+                                    let sid = path.leaf_id();
+                                    let hint =
+                                        tab.find_post(sid).map(|p| p.author.handle.clone());
+                                    (sid != 0).then_some((sid, hint))
+                                }
+                                Some(XSubKey::QuotedPost(quoted_sid)) => {
+                                    let sid = if quoted_sid != 0 {
+                                        Some(quoted_sid)
+                                    } else {
+                                        items.get(tab.stream.focused_idx).and_then(|it| match it {
+                                            XStreamItem::Post { post, .. } => {
+                                                post.quoted_post.as_ref().map(|qp| qp.status_id)
+                                            }
+                                            _ => None,
+                                        })
+                                    };
+                                    sid.filter(|&id| id != 0).map(|id| {
+                                        let hint = tab
+                                            .find_post(id)
+                                            .map(|p| p.author.handle.clone())
+                                            .or_else(|| {
+                                                items.get(tab.stream.focused_idx).and_then(|it| {
+                                                    match it {
+                                                        XStreamItem::Post { post, .. } => post
+                                                            .quoted_post
+                                                            .as_ref()
+                                                            .filter(|qp| qp.status_id == id)
+                                                            .map(|qp| qp.author.handle.clone()),
+                                                        _ => None,
+                                                    }
+                                                })
+                                            });
+                                        (id, hint)
+                                    })
+                                }
+                                _ => None,
+                            };
+                            let Some((target_status_id, author_hint)) = resolved else {
+                                return PluginOutcome::none();
+                            };
+                            if let Some(target_idx) = items.iter().position(|it| {
+                                matches!(
+                                    it,
+                                    XStreamItem::Post { post, .. }
+                                        | XStreamItem::CollapsedFilterStub { post, .. }
+                                        if post.status_id == target_status_id
+                                )
+                            }) {
+                                if let Some(origin_item) = items.get(tab.stream.focused_idx) {
+                                    let origin_sub = tab.stream.sub_focus;
+                                    let origin_scroll = tab.stream.scroll_y;
+                                    tab.stream.jump_list.record_jump(StreamJumpEntry::new(
+                                        origin_item.stream_key(),
+                                        origin_sub,
+                                        origin_scroll,
+                                    ));
+                                }
+                                let _ = tab.stream.set_focus(target_idx, None);
+                                return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                                    tab_id,
+                                    scroller: StreamScrollerKind::Primary,
+                                    op: ScrollOp::AlignItem {
+                                        item_key: clamp_stream_item_key(target_status_id),
+                                        sub_path: None,
+                                        slot: ScrollSlot::Card,
+                                        mode: ScrollAlignMode::AlignEdge { align_top: true },
+                                    },
+                                });
+                            }
+                            Some((target_status_id, author_hint))
+                        } else {
+                            None
+                        };
+                        if let Some((target_status_id, author_hint)) = fallback_nav {
+                            let hint =
+                                author_hint.filter(|h| !h.trim().is_empty() && h != "unknown");
+                            let route = XRoute::ConversationThread {
+                                status_id: target_status_id,
+                                author_hint: hint,
+                            };
+                            let title = route.default_title();
+                            return PluginOutcome::none()
+                                .with_nav(Some(tab_id), NavAction::OpenNew { title, route });
                         }
                         PluginOutcome::none()
                     }

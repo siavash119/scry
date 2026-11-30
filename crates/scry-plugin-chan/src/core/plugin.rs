@@ -767,6 +767,10 @@ impl PluginCore for ChanCore {
                 scry_core::STREAM_ACTION_CLOSE_NESTED,
                 scry_core::STREAM_ACTION_CLOSE_NESTED,
             ),
+            (
+                scry_core::STREAM_ACTION_JUMP_TO_NESTED_POST,
+                scry_core::STREAM_ACTION_JUMP_TO_NESTED_POST,
+            ),
             ("open_selected", scry_core::STREAM_ACTION_ACTIVATE),
             (
                 scry_core::STREAM_ACTION_ACTIVATE,

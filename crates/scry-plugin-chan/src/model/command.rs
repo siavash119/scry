@@ -7,7 +7,8 @@ use scry_core::{
     KeybindScope, STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP,
     STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLEAR_SELECTION,
     STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT, STREAM_ACTION_DELETE_POST,
-    STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT,
+    STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_JUMP_TO_NESTED_POST,
+    STREAM_ACTION_NEXT,
     STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_BACKGROUND,
     STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
     STREAM_ACTION_OPEN_PRIVATE, STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN,
@@ -71,6 +72,7 @@ pub enum AppCommand {
     NavigatePrevNested,
     ToggleSubNesting,
     CloseFocusedNestedPost,
+    JumpToFocusedNestedPost,
     JumpBackward,
     JumpForward,
     ScrollViewUp,
@@ -202,6 +204,7 @@ impl AppCommand {
             AppCommand::NavigatePrevNested,
             AppCommand::ToggleSubNesting,
             AppCommand::CloseFocusedNestedPost,
+            AppCommand::JumpToFocusedNestedPost,
             AppCommand::JumpBackward,
             AppCommand::JumpForward,
             AppCommand::ScrollViewUp,
@@ -265,6 +268,7 @@ impl AppCommand {
                 | AppCommand::NavigateNextNested
                 | AppCommand::NavigatePrevNested
                 | AppCommand::CloseFocusedNestedPost
+                | AppCommand::JumpToFocusedNestedPost
                 | AppCommand::OpenSelected
                 | AppCommand::OpenThreadBackground
                 | AppCommand::OpenThreadPrivate
@@ -350,6 +354,7 @@ impl AppCommand {
             AppCommand::NavigatePrevNested => STREAM_ACTION_PREV_NESTED,
             AppCommand::ToggleSubNesting => STREAM_ACTION_TOGGLE_SUB_NESTING,
             AppCommand::CloseFocusedNestedPost => STREAM_ACTION_CLOSE_NESTED,
+            AppCommand::JumpToFocusedNestedPost => STREAM_ACTION_JUMP_TO_NESTED_POST,
             AppCommand::JumpBackward => STREAM_ACTION_JUMP_BACK,
             AppCommand::JumpForward => STREAM_ACTION_JUMP_FORWARD,
             AppCommand::ScrollViewUp => STREAM_ACTION_SCROLL_UP,
@@ -430,6 +435,7 @@ impl AppCommand {
             AppCommand::NavigatePrevNested => "Previous Inline Nested Reply",
             AppCommand::ToggleSubNesting => "Toggle Focused Sub-Replies",
             AppCommand::CloseFocusedNestedPost => "Close Focused Nested Reply",
+            AppCommand::JumpToFocusedNestedPost => "Jump to Focused Nested Post",
             AppCommand::JumpBackward => "Jump Backward in Stream",
             AppCommand::JumpForward => "Jump Forward in Stream",
             AppCommand::ScrollViewUp => "Scroll View Up",
@@ -528,6 +534,7 @@ impl AppCommand {
             STREAM_ACTION_PREV_NESTED => Some(AppCommand::NavigatePrevNested),
             STREAM_ACTION_TOGGLE_SUB_NESTING => Some(AppCommand::ToggleSubNesting),
             STREAM_ACTION_CLOSE_NESTED => Some(AppCommand::CloseFocusedNestedPost),
+            STREAM_ACTION_JUMP_TO_NESTED_POST => Some(AppCommand::JumpToFocusedNestedPost),
             STREAM_ACTION_JUMP_BACK | "jump_backward" => Some(AppCommand::JumpBackward),
             STREAM_ACTION_JUMP_FORWARD | "jump_forward" => Some(AppCommand::JumpForward),
             STREAM_ACTION_SCROLL_UP | "scroll_view_up" => Some(AppCommand::ScrollViewUp),
@@ -862,9 +869,9 @@ mod tests {
     }
 
     #[test]
-    fn test_all_45_shared_stream_actions_map_cleanly_in_app_command() {
+    fn test_all_46_shared_stream_actions_map_cleanly_in_app_command() {
         let shared = default_stream_keybind_specs();
-        assert_eq!(shared.len(), 45);
+        assert_eq!(shared.len(), 46);
         for spec in &shared {
             let cmd = AppCommand::from_action_name(&spec.action_id).unwrap_or_else(|| {
                 panic!(

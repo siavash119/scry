@@ -865,6 +865,81 @@ impl ChanCore {
                     }
                 }
             }
+            AppCommand::JumpToFocusedNestedPost => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let Some(path) = tabs
+                        .get(id)
+                        .and_then(|s| s.focused_nested_path().map(|p| p.to_vec()))
+                    else {
+                        return PluginTask::none();
+                    };
+                    let Some(&target_key) = path.last() else {
+                        return PluginTask::none();
+                    };
+                    if !crate::model::api::post::is_cross_thread_child_key(target_key) {
+                        let tr_opt = tabs
+                            .entry_or_default(id, is_priv)
+                            .jump_to_local_post_and_focus_card(&tab_kind, target_key, false);
+                        if let Some(tr) = tr_opt {
+                            return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
+                        }
+                        if let TabKind::View(ChanRoute::Board { ref board_code, .. }) = tab_kind
+                            && let Some(&op_no) = path.first()
+                            && path.len() >= 2
+                        {
+                            let site_id = self.resolve_path_site_id(tabs, topo, id, &path);
+                            return self.open_cross_thread_tab_for_site(
+                                topo,
+                                out,
+                                Some(id),
+                                Some(site_id),
+                                board_code.clone(),
+                                op_no,
+                                Some(target_key),
+                            );
+                        }
+                    } else {
+                        let cross_info = tabs.get(id).and_then(|s| {
+                            let cq = s.cross_quote_states().get(&target_key)?;
+                            Some((
+                                cq.board_code().to_string(),
+                                cq.resolved_thread_no(),
+                                cq.post_key(),
+                            ))
+                        });
+                        if let Some((board_code, thread_no, post_key)) = cross_info {
+                            let local_in_merged = matches!(tab_kind, TabKind::Container)
+                                && tabs.get(id).is_some_and(|s| {
+                                    let clean_b = crate::model::repository::ChanRepository::clean_board(&board_code);
+                                    s.merged_posts().iter().any(|it| {
+                                        it.board_code.eq_ignore_ascii_case(&clean_b)
+                                            && it.post.stream_key() == post_key
+                                    })
+                                });
+                            if local_in_merged
+                                && let Some(tr) = tabs
+                                    .entry_or_default(id, is_priv)
+                                    .jump_to_local_post_and_focus_card(&tab_kind, post_key, false)
+                            {
+                                return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
+                            }
+                            let quote_site = self.resolve_path_site_id(tabs, topo, id, &path);
+                            return self.navigate_to_cross_thread_post(
+                                tabs,
+                                topo,
+                                out,
+                                id,
+                                is_priv,
+                                quote_site,
+                                board_code,
+                                thread_no,
+                                post_key,
+                            );
+                        }
+                    }
+                }
+            }
             AppCommand::ScrollViewUp => {
                 return self.scroll_active_view(tabs, topo, out, -80.0);
             }

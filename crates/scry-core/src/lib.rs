@@ -80,7 +80,8 @@ pub use keybind::{
     STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP,
     STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLEAR_SELECTION,
     STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT, STREAM_ACTION_DELETE_POST,
-    STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT,
+    STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_JUMP_TO_NESTED_POST,
+    STREAM_ACTION_NEXT,
     STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_BACKGROUND,
     STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
     STREAM_ACTION_OPEN_PRIVATE, STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN,
@@ -2300,9 +2301,9 @@ mod tests {
 
     #[test]
     fn test_shared_stream_keybind_registry_scoped_compilation_dedup_categories_and_legacy_migration() {
-        // 1. All 45 canonical SharedKeybind actions with exact scopes, g/Home top, t/b align, zero conflicts
+        // 1. All 46 canonical SharedKeybind actions with exact scopes, g/Home top, t/b align, T nested jump, zero conflicts
         let specs = default_stream_keybind_specs();
-        assert_eq!(specs.len(), 45);
+        assert_eq!(specs.len(), 46);
 
         let expected_actions = [
             (STREAM_ACTION_NEXT, "stream_next", KeybindScope::Tab, &["j"][..], false),
@@ -2322,6 +2323,7 @@ mod tests {
             (STREAM_ACTION_NEXT_NESTED, "navigate_next_nested", KeybindScope::Tab, &["J", "Shift+ArrowDown"][..], false),
             (STREAM_ACTION_PREV_NESTED, "navigate_prev_nested", KeybindScope::Tab, &["K", "Shift+ArrowUp"][..], false),
             (STREAM_ACTION_CLOSE_NESTED, "close_focused_nested_post", KeybindScope::Tab, &["d"][..], false),
+            (STREAM_ACTION_JUMP_TO_NESTED_POST, "jump_to_focused_nested_post", KeybindScope::Tab, &["T"][..], false),
             (STREAM_ACTION_ACTIVATE, "stream_activate", KeybindScope::Tab, &["Enter", "o"][..], false),
             (STREAM_ACTION_OPEN_BACKGROUND, "stream_open_background", KeybindScope::Tab, &["Alt+o"][..], false),
             (STREAM_ACTION_OPEN_PRIVATE, "stream_open_private", KeybindScope::Tab, &["Ctrl+Alt+o"][..], false),
@@ -2359,6 +2361,15 @@ mod tests {
             assert_eq!(spec.default_sequences, exp_vec);
             assert_eq!(spec.allow_while_input_focused, expected_allow_input);
         }
+        let jump_nested_spec = specs
+            .iter()
+            .find(|s| s.action_id == STREAM_ACTION_JUMP_TO_NESTED_POST)
+            .expect("jump_to_focused_nested_post");
+        assert_eq!(jump_nested_spec.label, "Jump to Focused Nested Post");
+        assert_eq!(
+            jump_nested_spec.category.as_deref(),
+            Some("Inline Reply Nesting")
+        );
 
         // Zero intra-scope conflicts and zero ShellCommand collisions
         let mut seen: Vec<(String, KeybindSequence)> = Vec::new();
