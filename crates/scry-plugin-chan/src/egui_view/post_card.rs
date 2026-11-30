@@ -763,10 +763,6 @@ fn render_projected_nested_replies(
                 quote_header,
                 ..
             } => {
-                let has_unverified_ua = env
-                    .repo
-                    .cookie_store()
-                    .has_unverified_clearance_ua_in_context(domain, env.is_private);
                 ui.horizontal_top(|ui| {
                     ui.add_space(20.0);
                     let card_rect = ui
@@ -807,12 +803,16 @@ fn render_projected_nested_replies(
                                 }
                             });
                             if !for_screenshot {
-                                crate::egui_view::thread_view::render_cf_challenge_banner_egui(
+                                let rec =
+                                    crate::model::session::chan_auth_recovery_for_challenge(
+                                        domain, url, None,
+                                    );
+                                crate::egui_view::thread_view::show_chan_auth_recovery_banner_egui(
                                     ui,
-                                    domain,
-                                    url,
-                                    None,
-                                    has_unverified_ua,
+                                    env.tab_id,
+                                    &rec,
+                                    env.repo.cookie_store(),
+                                    env.is_private,
                                     Some(quoted_no),
                                     env.font_scale,
                                     &p,

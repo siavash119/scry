@@ -805,11 +805,10 @@ async fn egui_browser_shell_renders_authenticated_and_guest_conversation_threads
     }
     let banner_joined = banner_texts.join("\n");
     assert!(banner_joined.contains("Open in Browser"));
-    assert!(banner_joined.contains("Import Cookies from Browser"));
-    assert!(
-        !banner_joined.contains("Paste from Clipboard") && !banner_joined.contains("↻ Retry"),
-        "AuthRecoveryBanner must only render explanation + Open in Browser + Import Cookies from Browser, got:\n{banner_joined}"
-    );
+    assert!(banner_joined.contains("Import from Browser"));
+    assert!(banner_joined.contains("Paste from Clipboard"));
+    assert!(banner_joined.contains("Retry"));
+    assert!(banner_joined.contains("Source:"));
     assert!(
         shell
             .recorded_external_urls()

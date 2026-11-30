@@ -2052,9 +2052,10 @@ fn test_eight_chan_moe_never_falls_back_to_bundled_fixtures_and_surfaces_board_c
             .and_then(|t| t.get(board_tab))
             .unwrap_or(&chan_ref.default_state);
         let cf = board_session
-            .cf_challenge()
-            .expect("POWBlock on 8chan.moe BoardView must set cf_challenge on TabSession!");
-        assert_eq!(cf.url, format!("{base_url}/t/"));
+            .auth_recovery()
+            .expect("POWBlock on 8chan.moe BoardView must set AuthRecoveryState on TabSession!");
+        assert_eq!(cf.kind, scry_core::AuthRecoveryKind::SiteChallenge);
+        assert_eq!(cf.browser_url, format!("{base_url}/t/"));
         assert!(board_session.board_data().is_none());
     }
 
@@ -2076,9 +2077,10 @@ fn test_eight_chan_moe_never_falls_back_to_bundled_fixtures_and_surfaces_board_c
             .and_then(|t| t.get(cat_tab))
             .unwrap_or(&chan_ref.default_state);
         let cf = cat_session
-            .cf_challenge()
-            .expect("POWBlock on 8chan.moe CatalogView must set cf_challenge on TabSession!");
-        assert_eq!(cf.url, format!("{base_url}/t/catalog.html"));
+            .auth_recovery()
+            .expect("POWBlock on 8chan.moe CatalogView must set AuthRecoveryState on TabSession!");
+        assert_eq!(cf.kind, scry_core::AuthRecoveryKind::SiteChallenge);
+        assert_eq!(cf.browser_url, format!("{base_url}/t/catalog.html"));
         assert!(cat_session.catalog_data().is_none());
     }
 
@@ -2118,8 +2120,8 @@ fn test_eight_chan_moe_never_falls_back_to_bundled_fixtures_and_surfaces_board_c
             .and_then(|t| t.get(board_tab))
             .unwrap_or(&chan_ref.default_state);
         assert!(
-            board_session.cf_challenge().is_none(),
-            "Successful refresh must clear cf_challenge on BoardView"
+            board_session.auth_recovery().is_none(),
+            "Successful refresh must clear AuthRecoveryState on BoardView"
         );
         let page = board_session.board_data().expect("live 8chan index loaded");
         let op = page.threads[0].op().expect("op");

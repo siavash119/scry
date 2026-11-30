@@ -26,13 +26,18 @@ pub use chrome_models::{
     project_sidebar_rows, project_tab_context_menu, project_unclaimed_url_model,
 };
 pub use cookies::{
-    BrowserCookieImportReport, BrowserKind, PluginCookieTarget, SharedCookieStore,
-    browser_root_candidates_for_os, current_unix_timestamp, derive_chromium_user_agent_for_os,
-    derive_gecko_user_agent_for_os, discover_local_browser_roots,
+    BrowserCookieImportReport, BrowserKind, CookieCliImportSummary, CookieCliTarget,
+    DetectedBrowserProfile, IMPORT_COOKIES_SYNOPSIS, PluginCookieTarget, SharedCookieStore,
+    UnifiedImportCookiesArgs, browser_root_candidates_for_os, build_cookie_import_source_options,
+    current_unix_timestamp, derive_chromium_user_agent_for_os, derive_gecko_user_agent_for_os,
+    discover_browser_profiles_in_dirs, discover_local_browser_profiles,
+    discover_local_browser_roots, execute_import_cookies_cli_on_targets,
     format_chromium_user_agent_for_os, format_gecko_user_agent_for_os,
     import_cookies_from_browser_dirs, import_cookies_from_browser_dirs_with_secret_provider,
-    import_cookies_from_sqlite_file, import_from_local_browsers, is_sqlite_cookie_file,
-    seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
+    import_cookies_from_source, import_cookies_from_sqlite_file, import_from_local_browsers,
+    is_sqlite_cookie_file, parse_import_cookies_cli_args, seed_sandbox_chromium_profile,
+    seed_sandbox_chromium_profile_with_timestamps, seed_sandbox_gecko_profile,
+    seed_sandbox_gecko_profile_with_timestamps,
 };
 
 pub use ipc::{
@@ -53,9 +58,9 @@ pub use player::{
     purge_ephemeral_player_files,
 };
 pub use plugin::{
-    ClipboardPayload, ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CrossUrlMode,
-    CrossUrlRequest, FocusCycleIntent, FocusTarget, InFlightTaskGuard, InFlightTracker,
-    LivePluginTab, OpenPanelInfo, PluginBoxFuture, PluginCore, PluginEvent, PluginHeaderContext,
+    AuthRecoveryRequest, AuthRecoveryResolution, ClipboardPayload, ClipboardReadData,
+    ClipboardReadKind, ClipboardReadRequest, CrossUrlMode, CrossUrlRequest, FocusCycleIntent,
+    FocusTarget, InFlightTaskGuard, InFlightTracker, LivePluginTab, OpenPanelInfo, PluginBoxFuture, PluginCore, PluginEvent, PluginHeaderContext,
     PluginInputEvent, PluginInputRole, PluginOutcome, PluginPanelAction, PluginScreenshotRequest,
     PluginSnapshot, PluginStateRef, PluginSubscriptions, PluginTask, PluginTimerSpec,
     PluginTopology, PluginUpdateContext, PluginWakeupSpec, PreparedStreamScreenshot,
@@ -67,7 +72,8 @@ pub use plugin::{
 };
 pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, copy_png_to_system_clipboard,
-    launch_external_url, open_local_folder, persist_file_nonblocking, user_home_dir,
+    launch_external_url, open_local_folder, persist_file_nonblocking,
+    resolve_browser_binary_in_dirs, resolve_browser_binary_on_path, user_home_dir,
     write_atomic_bytes,
 };
 pub use scry_core::TestSandbox;
@@ -87,7 +93,7 @@ pub use router::{
 };
 pub use settings_controller::{
     ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, DEFAULT_KEYBIND_RECORD_TIMEOUT,
-    KeybindDraftKey, KeybindScopeFilter, KeybindTarget, PendingSettingsReset,
+    ExternalLaunchRecord, KeybindDraftKey, KeybindScopeFilter, KeybindTarget, PendingSettingsReset,
     PluginSettingsSummary, ProfilePathKind, RecordingTarget, SettingsAsyncFuture,
     SettingsBackupStatus, SettingsController, SettingsEvent, SettingsOutcome, SettingsPickerKind,
     SettingsPluginHost, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,

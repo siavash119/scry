@@ -439,18 +439,23 @@ impl XEguiView {
         if let Some(tab) = tab_opt
             && let Some(ref recovery) = tab.auth_recovery
         {
+            let is_priv = snap.is_tab_private(tab_id);
+            let active_src = core.cookie_store.shared().cookie_import_source();
+            let src_opts = core.cookie_store.shared().available_import_sources();
             Frame::NONE
                 .inner_margin(Margin::symmetric(16, 8))
                 .show(ui, |ui| {
                     let resp = AuthRecoveryBanner::new(recovery, &p)
                         .id_salt(("x_egui_recovery", tab_id))
                         .font_scale(scale)
+                        .import_source(&active_src, &src_opts)
                         .show(ui);
-                    if resp.open_browser_clicked {
-                        emit(XMessage::OpenAuthRecoveryBrowser(tab_id));
-                    }
-                    if resp.import_cookies_clicked {
-                        emit(XMessage::ImportCookiesFromBrowser(tab_id));
+                    if let Some(action) = resp.action {
+                        emit(XMessage::AuthRecovery {
+                            tab_id: Some(tab_id),
+                            is_private: is_priv,
+                            action,
+                        });
                     }
                 });
         }

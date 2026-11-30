@@ -16,12 +16,13 @@ pub mod universal_card;
 pub mod virtual_stream;
 pub mod workspace;
 
-pub use auth_recovery::{AuthRecoveryKind, AuthRecoveryState};
+pub use auth_recovery::{AuthRecoveryAction, AuthRecoveryKind, AuthRecoveryState};
 pub use cookie::{
-    CookieClass, CookieDomainSpec, CookieImportBatch, CookieImportFormat, CookieStore,
-    ImportedCookieEntry, OriginCookieJar, StoredCookie, extract_url_host, format_cookie_expiry,
-    host_matches_domain, normalize_cookie_domain, parse_cookie_import_input,
-    resolve_bare_cookie_name, resolve_domain_key,
+    BrowserKind, CookieClass, CookieDomainSpec, CookieImportBatch, CookieImportFormat,
+    CookieImportSource, CookieImportSourceOption, CookieStore, ImportedCookieEntry,
+    OriginCookieJar, StoredCookie, extract_url_host, format_cookie_expiry, host_matches_domain,
+    normalize_cookie_domain, parse_cookie_import_input, resolve_bare_cookie_name,
+    resolve_domain_key,
 };
 
 pub use universal_card::{
@@ -1903,24 +1904,34 @@ mod tests {
     }
 
     #[test]
-    fn test_auth_recovery_state_all_four_variants_copy_and_serde_roundtrip() {
+    fn test_auth_recovery_state_all_variants_actions_and_serde_roundtrip() {
         let cases = [
             (
                 AuthRecoveryState::missing_session("x.com", "https://x.com/i/flow/login"),
                 AuthRecoveryKind::MissingSession,
                 false,
+                "x.com",
             ),
             (
                 AuthRecoveryState::cloudflare_challenge("x.com", "https://x.com/rustlang")
                     .with_unmatched_user_agent(true),
                 AuthRecoveryKind::CloudflareChallenge,
                 true,
+                "x.com",
+            ),
+            (
+                AuthRecoveryState::site_challenge("8chan.moe", "https://8chan.moe/t/")
+                    .with_status_feedback("No matching cookies found in Firefox."),
+                AuthRecoveryKind::SiteChallenge,
+                true,
+                "8chan.moe",
             ),
             (
                 AuthRecoveryState::account_locked("x.com", "https://x.com/account/access")
                     .with_detail("Arkose verification lock (code 326)."),
                 AuthRecoveryKind::AccountLocked,
                 true,
+                "x.com",
             ),
             (
                 AuthRecoveryState::guest_partial_replies(
@@ -1929,24 +1940,39 @@ mod tests {
                 ),
                 AuthRecoveryKind::GuestPartialReplies,
                 false,
+                "x.com",
             ),
         ];
 
-        for (state, expected_kind, expected_warn) in cases {
+        for (state, expected_kind, expected_warn, expected_domain) in cases {
             assert_eq!(state.kind, expected_kind);
             assert_eq!(state.is_warning_tone(), expected_warn);
-            assert!(state.title().contains("x.com"));
+            assert!(state.title().contains(expected_domain));
             assert!(!state.explanation().is_empty());
             assert_eq!(state.open_browser_label(), "🌐 Open in Browser");
-            assert_eq!(
-                state.import_cookies_label(),
-                "📥 Import Cookies from Browser"
-            );
+            assert_eq!(state.import_cookies_label(), "📥 Import from Browser");
+            assert_eq!(state.paste_cookies_label(), "📋 Paste from Clipboard");
+            assert_eq!(state.retry_label(), "↻ Retry");
 
             let json = serde_json::to_string(&state).expect("serialize AuthRecoveryState");
             let decoded: AuthRecoveryState =
                 serde_json::from_str(&json).expect("deserialize AuthRecoveryState");
             assert_eq!(decoded, state);
+        }
+
+        let actions = [
+            AuthRecoveryAction::OpenBrowser,
+            AuthRecoveryAction::ImportFromBrowser,
+            AuthRecoveryAction::PasteCookies,
+            AuthRecoveryAction::Retry,
+            AuthRecoveryAction::SelectSource(CookieImportSource::Browser(BrowserKind::Firefox)),
+            AuthRecoveryAction::BrowseCustomSourceDir,
+        ];
+        for act in actions {
+            let json = serde_json::to_string(&act).expect("serialize AuthRecoveryAction");
+            let decoded: AuthRecoveryAction =
+                serde_json::from_str(&json).expect("deserialize AuthRecoveryAction");
+            assert_eq!(decoded, act);
         }
     }
 

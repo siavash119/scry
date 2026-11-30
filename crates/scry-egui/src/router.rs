@@ -636,6 +636,17 @@ impl CliDispatchHost for ViewRouterRef<'_> {
             .claim_plugin_for_cli_url(url, shell_settings, is_standalone)
     }
 
+    fn execute_shell_cli(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        subcommand: &str,
+        args: &[String],
+    ) -> Result<(), i32> {
+        self.runtime
+            .execute_shell_cli(profile, shell_settings, subcommand, args)
+    }
+
     fn execute_plugin_cli(
         &self,
         profile: &ShellProfile,
@@ -1260,6 +1271,17 @@ impl CliDispatchHost for ViewRouter {
     ) -> Option<&'static str> {
         self.runtime
             .claim_plugin_for_cli_url(url, shell_settings, is_standalone)
+    }
+
+    fn execute_shell_cli(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        subcommand: &str,
+        args: &[String],
+    ) -> Result<(), i32> {
+        self.runtime
+            .execute_shell_cli(profile, shell_settings, subcommand, args)
     }
 
     fn execute_plugin_cli(

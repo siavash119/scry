@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use scry_core::{
-    ContainerViewMode, CustomColors, DomainKey, DomainKeyCode, DomainNamedKey, ExternalOpenRequest,
-    FeedItem, HistoryDirection, HistoryPruneOp, KeyModifiers, KeyPressInput, KeySequenceScope,
+    AuthRecoveryAction, ContainerViewMode, CustomColors, DomainKey, DomainKeyCode, DomainNamedKey,
+    ExternalOpenRequest, FeedItem, HistoryDirection, HistoryPruneOp, KeyModifiers, KeyPressInput, KeySequenceScope,
     KeySequenceState, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, MediaKey, NavAction,
     PluginTabStore, RouteMeta, STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM,
     STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLEAR_SELECTION,
@@ -54,8 +54,8 @@ use crate::profile::{ShellProfile, write_atomic_bytes};
 use crate::route::{PluginHeaderAction, PluginRoute, SYSTEM_PLUGIN_ID, SettingsStatus};
 use crate::router::{RouterHeaderAction, RouterMessage, RuntimeRouter};
 use crate::settings_controller::{
-    PendingSettingsReset, SettingsAsyncFuture, SettingsController, SettingsEvent, SettingsOutcome,
-    SettingsPickerKind, SettingsPluginHost,
+    ExternalLaunchRecord, PendingSettingsReset, SettingsAsyncFuture, SettingsController,
+    SettingsEvent, SettingsOutcome, SettingsPickerKind, SettingsPluginHost,
 };
 use crate::settings_spec::FileDialogRequest;
 use crate::workspace::{RuntimeWindowId, ShellWorkspace};
@@ -979,6 +979,8 @@ where
         };
 
         let mut effects = HostEffects::none();
+        core.settings
+            .sync_cookie_import_sources_to_host(&core.router);
         effects.plugin_tasks.extend(init_tasks);
         effects.merge(core.commit_workspace_effects(init_ws_fx));
         (core, effects)
@@ -1141,6 +1143,20 @@ where
         &self.recorded_external_urls
     }
 
+    pub fn external_launches(&self) -> &[ExternalLaunchRecord] {
+        self.settings.external_launches()
+    }
+
+    pub fn set_sandbox_browser_dirs(&mut self, dirs: Vec<PathBuf>) {
+        self.settings.set_sandbox_browser_dirs(dirs);
+        self.settings
+            .sync_cookie_import_sources_to_host(&self.router);
+    }
+
+    pub fn set_sandbox_path_dirs(&mut self, dirs: Option<Vec<PathBuf>>) {
+        self.settings.set_sandbox_path_dirs(dirs);
+    }
+
     pub fn recorded_external_media(&self) -> &[String] {
         &self.recorded_external_media
     }
@@ -1151,6 +1167,8 @@ where
         self.settings = self.settings.reload_from_io_with_host(&mut self.router);
         self.router.as_mut().recompile_plugin_keybinds(&self.settings);
         self.router.as_mut().sync_shell_settings(&self.settings);
+        self.settings
+            .sync_cookie_import_sources_to_host(&self.router);
     }
 
     pub fn dockable_panels(&self) -> &HashMap<LogicalPanelId, LogicalPanelState> {
@@ -2066,6 +2084,9 @@ where
             SettingsPickerKind::CookieImportFile { .. } => {
                 SettingsEvent::cookie_import_file_picked(None)
             }
+            SettingsPickerKind::CustomBrowserProfileDir { .. } => {
+                SettingsEvent::custom_browser_profile_dir_picked(None)
+            }
             SettingsPickerKind::ProfilePath { kind, .. } => {
                 SettingsEvent::profile_path_picked(kind, None)
             }
@@ -2622,10 +2643,10 @@ where
                 }
             }
             ShellAction::CaptureTabScreenshot { tab_id, scope } => {
-                self.start_tab_screenshot_internal(tab_id, scope, None)
+                self.start_tab_screenshot_internal(tab_id, scope, None, None)
             }
             ShellAction::SaveTabScreenshotAs { tab_id } => {
-                self.start_save_screenshot_as_internal(tab_id)
+                self.start_save_screenshot_as_internal(tab_id, None)
             }
             ShellAction::SaveScreenshotAsPicked { tab_id, path } => {
                 if let Some(dest) = path {
@@ -2633,6 +2654,7 @@ where
                         tab_id,
                         ScreenshotCaptureScope::SelectedOrFocused,
                         Some(dest),
+                        None,
                     )
                 } else {
                     HostEffects::none()
@@ -4018,7 +4040,8 @@ where
                 DispatchStage::UnifiedFeed { container_id } => {
                     this.handle_unified_feed_stream_action_internal(*container_id, &action_id)
                 }
-                DispatchStage::SharedAnyPanel { .. } | DispatchStage::SharedStreamTab { .. }
+                DispatchStage::SharedAnyPanel { plugin_id }
+                | DispatchStage::SharedStreamTab { plugin_id }
                     if matches!(
                         action_id.as_str(),
                         STREAM_ACTION_SCREENSHOT_SELECTED
@@ -4034,14 +4057,16 @@ where
                             tid,
                             ScreenshotCaptureScope::SelectedOrFocused,
                             None,
+                            Some(plugin_id),
                         ),
                         STREAM_ACTION_SCREENSHOT_STREAM => this.start_tab_screenshot_internal(
                             tid,
                             ScreenshotCaptureScope::FullStream,
                             None,
+                            Some(plugin_id),
                         ),
                         STREAM_ACTION_SCREENSHOT_SAVE_AS => {
-                            this.start_save_screenshot_as_internal(tid)
+                            this.start_save_screenshot_as_internal(tid, Some(plugin_id))
                         }
                         _ => HostEffects::none(),
                     }
@@ -4906,6 +4931,20 @@ where
             for pact in outcome.panel_actions {
                 fx.merge(self.handle_plugin_panel_action_internal(pid, pact));
             }
+            for req in outcome.auth_recovery_requests {
+                if req.action == AuthRecoveryAction::OpenBrowser {
+                    let trimmed = req.browser_url.trim();
+                    if !trimmed.is_empty() {
+                        self.recorded_external_urls.push(trimmed.to_string());
+                        self.settings.launch_auth_recovery_url(trimmed);
+                    }
+                } else {
+                    let set_out =
+                        self.settings
+                            .handle_auth_recovery_request(pid, req, &mut self.router);
+                    fx.merge(self.apply_settings_outcome_internal(set_out));
+                }
+            }
         }
         if !outcome.shell_settings_messages.is_empty() {
             for smsg in outcome.shell_settings_messages {
@@ -4921,10 +4960,15 @@ where
         for s_intent in outcome.stream_screenshot_intents {
             match s_intent {
                 StreamScreenshotIntent::Capture { tab_id, scope } => {
-                    fx.merge(self.start_tab_screenshot_internal(tab_id, scope, None));
+                    fx.merge(self.start_tab_screenshot_internal(
+                        tab_id,
+                        scope,
+                        None,
+                        source_plugin_id,
+                    ));
                 }
                 StreamScreenshotIntent::SaveAs { tab_id } => {
-                    fx.merge(self.start_save_screenshot_as_internal(tab_id));
+                    fx.merge(self.start_save_screenshot_as_internal(tab_id, source_plugin_id));
                 }
             }
         }
@@ -4962,8 +5006,19 @@ where
             fx.purged_private_media_keys.extend(purged);
         }
         self.router.as_mut().sync_shell_settings(&self.settings);
+        self.settings
+            .sync_cookie_import_sources_to_host(&self.router);
         fx.view_events.push(ViewLifecycleStep::ShellSettingsChanged);
         fx.view_events.push(ViewLifecycleStep::PluginSettingsSynced);
+
+        for (pid, res) in out.auth_recovery_resolutions {
+            let ctx = self.make_plugin_update_ctx(None);
+            fx.merge(self.dispatch_plugin_event_and_record(
+                &pid,
+                ctx,
+                PluginEvent::AuthRecoveryResolved(res),
+            ));
+        }
 
         if out.unfocus_inputs {
             fx.focus_requests.push(ShellFocusRequest::Unfocus);
@@ -5708,6 +5763,7 @@ where
                 container_id,
                 ScreenshotCaptureScope::SelectedOrFocused,
                 None,
+                None,
             );
         }
         if action_id == STREAM_ACTION_SCREENSHOT_STREAM {
@@ -5715,10 +5771,11 @@ where
                 container_id,
                 ScreenshotCaptureScope::FullStream,
                 None,
+                None,
             );
         }
         if action_id == STREAM_ACTION_SCREENSHOT_SAVE_AS {
-            return self.start_save_screenshot_as_internal(container_id);
+            return self.start_save_screenshot_as_internal(container_id, None);
         }
 
         let Some((feed_items, is_priv)) = self.workspace.window(wid).map(|win| {
@@ -6529,6 +6586,7 @@ where
         &mut self,
         tab_id: TabId,
         scope: ScreenshotCaptureScope,
+        preferred_plugin_id: Option<&str>,
     ) -> Result<PreparedStreamScreenshot, String> {
         let Some(wid) = self.workspace.window_containing_tab(tab_id) else {
             return Err("Target tab is no longer open".to_string());
@@ -6573,30 +6631,59 @@ where
                 )
             }
             ShellTabKind::Container => {
-                let hom_pid = if matches!(
+                if matches!(
                     node.container_view_mode,
                     ContainerViewMode::Auto | ContainerViewMode::PluginMerged
                 ) {
-                    self.homogeneous_container_plugin(tree, tab_id)
+                    if let Some(pid) = self
+                        .homogeneous_container_plugin(tree, tab_id)
                         .map(|(pid, _)| pid.to_string())
-                } else {
-                    None
-                };
-                if let Some(pid) = hom_pid {
-                    let eff_theme = self.settings.content_colors(Some(&pid)).clone();
-                    let mut ctx = self.make_plugin_update_ctx(Some(wid));
-                    ctx.active_tab = Some(tab_id);
-                    ctx.is_private = is_private;
-                    return self.router.as_mut().prepare_plugin_screenshot(
-                        &self.workspace,
-                        &pid,
-                        ctx,
-                        &mut self.media,
-                        tab_id,
-                        scope,
-                        render_width_override,
-                        eff_theme,
-                    );
+                    {
+                        let eff_theme = self.settings.content_colors(Some(&pid)).clone();
+                        let mut ctx = self.make_plugin_update_ctx(Some(wid));
+                        ctx.active_tab = Some(tab_id);
+                        ctx.is_private = is_private;
+                        return self.router.as_mut().prepare_plugin_screenshot(
+                            &self.workspace,
+                            &pid,
+                            ctx,
+                            &mut self.media,
+                            tab_id,
+                            scope,
+                            render_width_override,
+                            eff_theme,
+                        );
+                    }
+                    let fallback_pid = preferred_plugin_id.map(str::to_string).or_else(|| {
+                        is_standalone
+                            .then(|| {
+                                self.router
+                                    .as_ref()
+                                    .registered_ids()
+                                    .into_iter()
+                                    .find(|pid| *pid != SYSTEM_PLUGIN_ID)
+                                    .map(str::to_string)
+                            })
+                            .flatten()
+                    });
+                    if let Some(pid) = fallback_pid {
+                        let eff_theme = self.settings.content_colors(Some(&pid)).clone();
+                        let mut ctx = self.make_plugin_update_ctx(Some(wid));
+                        ctx.active_tab = Some(tab_id);
+                        ctx.is_private = is_private;
+                        if let Ok(prep) = self.router.as_mut().prepare_plugin_screenshot(
+                            &self.workspace,
+                            &pid,
+                            ctx,
+                            &mut self.media,
+                            tab_id,
+                            scope,
+                            render_width_override,
+                            eff_theme,
+                        ) {
+                            return Ok(prep);
+                        }
+                    }
                 }
                 self.prepare_unified_feed_screenshot(wid, tab_id, scope)
             }
@@ -6734,22 +6821,28 @@ where
         })
     }
 
-    fn start_save_screenshot_as_internal(&mut self, tab_id: TabId) -> HostEffects {
-        let prep = match self
-            .prepare_tab_screenshot_snapshot(tab_id, ScreenshotCaptureScope::SelectedOrFocused)
-        {
+    fn start_save_screenshot_as_internal(
+        &mut self,
+        tab_id: TabId,
+        preferred_plugin_id: Option<&str>,
+    ) -> HostEffects {
+        let prep = match self.prepare_tab_screenshot_snapshot(
+            tab_id,
+            ScreenshotCaptureScope::SelectedOrFocused,
+            preferred_plugin_id,
+        ) {
             Ok(p) => p,
             Err(err) => {
                 let seq = self.next_screenshot_seq;
                 self.next_screenshot_seq = self.next_screenshot_seq.saturating_add(1);
-                self.tab_screenshot_statuses.insert(
-                    tab_id,
-                    (
-                        format!("⚠ {err}"),
-                        Some(Instant::now() + Duration::from_secs(3)),
-                        seq,
-                    ),
-                );
+                let msg = format!("⚠ {err}");
+                if let Some(pid) = preferred_plugin_id {
+                    self.router
+                        .as_mut()
+                        .notify_plugin_screenshot_status(pid, tab_id, Some(&msg), false);
+                }
+                self.tab_screenshot_statuses
+                    .insert(tab_id, (msg, Some(Instant::now() + Duration::from_secs(3)), seq));
                 return HostEffects::none();
             }
         };
@@ -6776,20 +6869,21 @@ where
         tab_id: TabId,
         scope: ScreenshotCaptureScope,
         explicit_dest: Option<PathBuf>,
+        preferred_plugin_id: Option<&str>,
     ) -> HostEffects {
-        match self.prepare_tab_screenshot_snapshot(tab_id, scope) {
+        match self.prepare_tab_screenshot_snapshot(tab_id, scope, preferred_plugin_id) {
             Ok(prep) => self.enqueue_prepared_screenshot(prep, explicit_dest),
             Err(err) => {
                 let seq = self.next_screenshot_seq;
                 self.next_screenshot_seq = self.next_screenshot_seq.saturating_add(1);
-                self.tab_screenshot_statuses.insert(
-                    tab_id,
-                    (
-                        format!("⚠ {err}"),
-                        Some(Instant::now() + Duration::from_secs(3)),
-                        seq,
-                    ),
-                );
+                let msg = format!("⚠ {err}");
+                if let Some(pid) = preferred_plugin_id {
+                    self.router
+                        .as_mut()
+                        .notify_plugin_screenshot_status(pid, tab_id, Some(&msg), false);
+                }
+                self.tab_screenshot_statuses
+                    .insert(tab_id, (msg, Some(Instant::now() + Duration::from_secs(3)), seq));
                 HostEffects::none()
             }
         }
@@ -6823,6 +6917,12 @@ where
             } else {
                 "⚠ Screenshot outputs are disabled in Settings → Screenshots".to_string()
             };
+            self.router.as_mut().notify_plugin_screenshot_status(
+                &prep.plugin_id,
+                tab_id,
+                Some(&msg),
+                false,
+            );
             self.tab_screenshot_statuses.insert(
                 tab_id,
                 (msg, Some(Instant::now() + Duration::from_secs(3)), seq),
@@ -6831,13 +6931,16 @@ where
         }
 
         if !self.capabilities.offscreen_capture {
+            let msg = "⚠ Offscreen screenshot capture disabled by host capabilities".to_string();
+            self.router.as_mut().notify_plugin_screenshot_status(
+                &prep.plugin_id,
+                tab_id,
+                Some(&msg),
+                false,
+            );
             self.tab_screenshot_statuses.insert(
                 tab_id,
-                (
-                    "⚠ Offscreen screenshot capture disabled by host capabilities".to_string(),
-                    Some(Instant::now() + Duration::from_secs(3)),
-                    seq,
-                ),
+                (msg, Some(Instant::now() + Duration::from_secs(3)), seq),
             );
             return HostEffects::none();
         }

@@ -1,38 +1,51 @@
-//! Domain-neutral `AuthRecoveryBanner` widget for `scry-egui`.
+//! Domain-neutral 4-action `AuthRecoveryBanner` widget for `scry-egui`.
 
 use std::hash::{Hash, Hasher};
 
-use scry_core::AuthRecoveryState;
 use egui::{CornerRadius, Frame, Margin, Rect, RichText, Stroke, Ui};
+use scry_core::{
+    AuthRecoveryAction, AuthRecoveryState, CookieImportSource, CookieImportSourceOption,
+};
 
 use crate::theme::AppPalette;
 use crate::universal_card::note_inner_response_consumption;
 
 /// Immediate-mode interaction outcome returned by [`AuthRecoveryBanner::show`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AuthRecoveryBannerResponse {
     pub rect: Rect,
+    pub action: Option<AuthRecoveryAction>,
     pub open_browser_clicked: bool,
     pub import_cookies_clicked: bool,
+    pub paste_cookies_clicked: bool,
+    pub retry_clicked: bool,
+    pub selected_source: Option<CookieImportSource>,
 }
 
 impl Default for AuthRecoveryBannerResponse {
     fn default() -> Self {
         Self {
             rect: Rect::NOTHING,
+            action: None,
             open_browser_clicked: false,
             import_cookies_clicked: false,
+            paste_cookies_clicked: false,
+            retry_clicked: false,
+            selected_source: None,
         }
     }
 }
 
 /// Reusable inline session/challenge recovery banner for `scry-egui` rendering an explanation,
-/// external browser launch button, and 1-click browser cookie import button.
+/// inline `CookieImportSource` selector, optional `User-Agent` / status feedback callouts, and
+/// all 4 recovery actions (**Open in Browser**, **Import from Browser**, **Paste from Clipboard**, **Retry**).
 pub struct AuthRecoveryBanner<'a> {
     state: &'a AuthRecoveryState,
     palette: AppPalette,
     id_hash: u64,
     font_scale: f32,
+    import_source: Option<&'a CookieImportSource>,
+    source_options: &'a [CookieImportSourceOption],
 }
 
 impl<'a> AuthRecoveryBanner<'a> {
@@ -42,6 +55,8 @@ impl<'a> AuthRecoveryBanner<'a> {
             palette: *palette,
             id_hash: 0,
             font_scale: 1.0,
+            import_source: None,
+            source_options: &[],
         }
     }
 
@@ -57,11 +72,22 @@ impl<'a> AuthRecoveryBanner<'a> {
         self
     }
 
+    pub fn import_source(
+        mut self,
+        active: &'a CookieImportSource,
+        options: &'a [CookieImportSourceOption],
+    ) -> Self {
+        self.import_source = Some(active);
+        self.source_options = options;
+        self
+    }
+
     pub fn show(self, ui: &mut Ui) -> AuthRecoveryBannerResponse {
         let p = self.palette;
         let scale = self.font_scale;
         let s_title = (14.0 * scale).round();
         let s_body = (12.0 * scale).round();
+        let s_chip = (11.0 * scale).round();
         let s_btn = (12.0 * scale).round();
         let border_col = if self.state.is_warning_tone() {
             p.accent_orange
@@ -107,6 +133,81 @@ impl<'a> AuthRecoveryBanner<'a> {
                                 });
                         }
 
+                        if let Some(ref feedback) = self.state.status_feedback {
+                            Frame::NONE
+                                .fill(p.bg_input)
+                                .stroke(Stroke::new(1.0, p.border_subtle))
+                                .corner_radius(CornerRadius::same(5))
+                                .inner_margin(Margin::symmetric(10, 6))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(feedback)
+                                            .size((11.5 * scale).round())
+                                            .color(p.accent_orange),
+                                    );
+                                });
+                        }
+
+                        if let Some(active_src) = self.import_source {
+                            let fallback_auto = [CookieImportSourceOption::new(
+                                CookieImportSource::Auto,
+                                CookieImportSource::Auto.display_label(),
+                            )];
+                            let opts = if self.source_options.is_empty() {
+                                fallback_auto.as_slice()
+                            } else {
+                                self.source_options
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                                ui.label(
+                                    RichText::new("Source:")
+                                        .size(s_chip)
+                                        .color(p.text_muted),
+                                );
+                                for opt in opts {
+                                    let selected = active_src == &opt.source;
+                                    let chip = egui::Button::new(
+                                        RichText::new(&opt.label).size(s_chip).color(if selected {
+                                            p.text_primary
+                                        } else {
+                                            p.text_secondary
+                                        }),
+                                    )
+                                    .fill(if selected { p.accent } else { p.bg_input })
+                                    .stroke(Stroke::new(
+                                        1.0,
+                                        if selected { p.accent } else { p.border_subtle },
+                                    ))
+                                    .corner_radius(CornerRadius::same(4));
+                                    let chip_resp = ui.add(chip);
+                                    note_inner_response_consumption(ui.ctx(), &chip_resp);
+                                    if chip_resp.clicked() {
+                                        out.selected_source = Some(opt.source.clone());
+                                        out.action = Some(AuthRecoveryAction::SelectSource(
+                                            opt.source.clone(),
+                                        ));
+                                    }
+                                }
+                                if !matches!(active_src, CookieImportSource::CustomDir(_)) {
+                                    let custom_chip = egui::Button::new(
+                                        RichText::new("Custom Dir…")
+                                            .size(s_chip)
+                                            .color(p.text_secondary),
+                                    )
+                                    .fill(p.bg_input)
+                                    .stroke(Stroke::new(1.0, p.border_subtle))
+                                    .corner_radius(CornerRadius::same(4));
+                                    let custom_resp = ui.add(custom_chip);
+                                    note_inner_response_consumption(ui.ctx(), &custom_resp);
+                                    if custom_resp.clicked() {
+                                        out.action =
+                                            Some(AuthRecoveryAction::BrowseCustomSourceDir);
+                                    }
+                                }
+                            });
+                        }
+
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
                             let make_btn = |label: &str, primary: bool| {
@@ -126,6 +227,7 @@ impl<'a> AuthRecoveryBanner<'a> {
                             note_inner_response_consumption(ui.ctx(), &open_resp);
                             if open_resp.clicked() {
                                 out.open_browser_clicked = true;
+                                out.action = Some(AuthRecoveryAction::OpenBrowser);
                             }
 
                             let import_resp =
@@ -133,6 +235,22 @@ impl<'a> AuthRecoveryBanner<'a> {
                             note_inner_response_consumption(ui.ctx(), &import_resp);
                             if import_resp.clicked() {
                                 out.import_cookies_clicked = true;
+                                out.action = Some(AuthRecoveryAction::ImportFromBrowser);
+                            }
+
+                            let paste_resp =
+                                ui.add(make_btn(self.state.paste_cookies_label(), true));
+                            note_inner_response_consumption(ui.ctx(), &paste_resp);
+                            if paste_resp.clicked() {
+                                out.paste_cookies_clicked = true;
+                                out.action = Some(AuthRecoveryAction::PasteCookies);
+                            }
+
+                            let retry_resp = ui.add(make_btn(self.state.retry_label(), false));
+                            note_inner_response_consumption(ui.ctx(), &retry_resp);
+                            if retry_resp.clicked() {
+                                out.retry_clicked = true;
+                                out.action = Some(AuthRecoveryAction::Retry);
                             }
                         });
                     });

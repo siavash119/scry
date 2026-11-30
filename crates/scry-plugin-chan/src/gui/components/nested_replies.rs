@@ -132,13 +132,14 @@ fn render_projected_nested_nodes<'a>(
                 }
 
                 let body_el: Element<'a, ChanIcedEvent> = if !for_screenshot {
-                    crate::gui::components::post_stream_view::render_cf_challenge_banner_iced(
-                        domain,
-                        url,
-                        None,
-                        ctx.repo
-                            .cookie_store()
-                            .has_unverified_clearance_ua_in_context(domain, ctx.is_private),
+                    let rec = crate::model::session::chan_auth_recovery_for_challenge(
+                        domain, url, None,
+                    );
+                    crate::gui::components::post_stream_view::build_chan_auth_recovery_banner_iced(
+                        ctx.tab_id,
+                        &rec,
+                        ctx.repo.cookie_store(),
+                        ctx.is_private,
                         Some(quoted_no),
                         ctx.font_scale,
                         palette,

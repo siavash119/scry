@@ -552,15 +552,13 @@ impl CatalogView {
             .view();
 
         let banner_opt: Option<Element<'a, crate::gui::iced_view::ChanIcedEvent>> =
-            if let Some(cf) = ctx.tab_state.cf_challenge() {
+            if let Some(rec) = ctx.tab_state.auth_recovery() {
                 Some(
-                    crate::gui::components::post_stream_view::render_cf_challenge_banner_iced(
-                        &cf.domain,
-                        &cf.url,
-                        Some(cf.message.as_str()),
-                        ctx.repo
-                            .cookie_store()
-                            .has_unverified_clearance_ua_in_context(&cf.domain, ctx.is_private),
+                    crate::gui::components::post_stream_view::build_chan_auth_recovery_banner_iced(
+                        ctx.tab_id,
+                        rec,
+                        ctx.repo.cookie_store(),
+                        ctx.is_private,
                         None,
                         ctx.font_scale,
                         palette,

@@ -21,30 +21,31 @@ pub mod virtual_stream;
 pub mod x11_wm_class;
 
 pub use scry_core::{
-    AuthRecoveryKind, AuthRecoveryState, CARD_MEDIA_GRID_GAP, CardMediaGridLayout,
-    CardMediaGridSpec, CardMediaTileKind, CardMediaTileLayout, CardMediaTileSpec, CookieClass,
-    CookieDomainSpec, CookieImportBatch, CookieImportFormat, CookieStore,
-    DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT, DomainKey, DomainKeyCode, DomainNamedKey,
-    FeedMediaAttachment, FeedMediaLayout, FeedQuotedCard, KeyModifiers, KeyPressInput,
-    MAX_CARD_MEDIA_GRID_TILES, MAX_STREAM_JUMP_ENTRIES, OriginCookieJar,
-    STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, ShellCommand, SidebarTabStyle,
-    StoredCookie, StreamJumpEntry, StreamJumpList, TabId, TestSandbox,
+    AuthRecoveryAction, AuthRecoveryKind, AuthRecoveryState, CARD_MEDIA_GRID_GAP,
+    CardMediaGridLayout, CardMediaGridSpec, CardMediaTileKind, CardMediaTileLayout,
+    CardMediaTileSpec, CookieClass, CookieDomainSpec, CookieImportBatch, CookieImportFormat,
+    CookieImportSource, CookieImportSourceOption, CookieStore, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT,
+    DomainKey, DomainKeyCode, DomainNamedKey, FeedMediaAttachment, FeedMediaLayout, FeedQuotedCard,
+    KeyModifiers, KeyPressInput, MAX_CARD_MEDIA_GRID_TILES, MAX_STREAM_JUMP_ENTRIES,
+    OriginCookieJar, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, ShellCommand,
+    SidebarTabStyle, StoredCookie, StreamJumpEntry, StreamJumpList, TabId, TestSandbox,
     UNIFIED_FEED_THUMB_MAX_BOX, compute_card_media_grid_layout, compute_cover_uv_bounds,
 };
 pub use scry_runtime::{
-    ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, ActiveSurface,
-    BYPASS_MEDIA_CONCURRENCY_CEILING, BrowserCookieImportReport, BrowserKind,
-    DEFAULT_BACKGROUND_QUOTA_FLOOR, DEFAULT_KEYBIND_RECORD_TIMEOUT, EndpointBucketConfig,
-    EndpointInflightHandle, EndpointMediaPermit, EndpointRateLimitConfig, EndpointRateLimiter,
-    HostCapabilities, HostEffects, LogicalPanelId, LogicalPanelState, LogicalPanelUiAction,
-    PanelFrame, PluginContext, PluginCore, PluginEvent, PluginOutcome, PluginRoute,
-    PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginTask, PluginUpdateContext,
-    RateLimitWindowState, RecordingTarget, RenderedScreenshot, RequestPriority, RouterHeaderAction,
-    RouterMessage, RuntimeWindowChrome, RuntimeWindowId, ScrollIntent, SettingsWindowFrame,
-    SharedCookieStore, ShellAction, ShellBoot, ShellCore, ShellFocusRequest, ShellFrame,
-    ShellProfile, ShellWorkspace, TabSearchState, WindowFrame, import_cookies_from_browser_dirs,
-    import_cookies_from_browser_dirs_with_secret_provider, import_from_local_browsers,
-    parse_rate_limit_headers, seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
+    ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, ActiveSurface, AuthRecoveryRequest,
+    AuthRecoveryResolution, BYPASS_MEDIA_CONCURRENCY_CEILING, BrowserCookieImportReport,
+    BrowserKind, DEFAULT_BACKGROUND_QUOTA_FLOOR, DEFAULT_KEYBIND_RECORD_TIMEOUT,
+    EndpointBucketConfig, EndpointInflightHandle, EndpointMediaPermit, EndpointRateLimitConfig,
+    EndpointRateLimiter, ExternalLaunchRecord, HostCapabilities, HostEffects, LogicalPanelId,
+    LogicalPanelState, LogicalPanelUiAction, PanelFrame, PluginContext, PluginCore, PluginEvent,
+    PluginOutcome, PluginRoute, PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginTask,
+    PluginUpdateContext, RateLimitWindowState, RecordingTarget, RenderedScreenshot,
+    RequestPriority, RouterHeaderAction, RouterMessage, RuntimeWindowChrome, RuntimeWindowId,
+    ScrollIntent, SettingsWindowFrame, SharedCookieStore, ShellAction, ShellBoot, ShellCore,
+    ShellFocusRequest, ShellFrame, ShellProfile, ShellWorkspace, TabSearchState, WindowFrame,
+    import_cookies_from_browser_dirs, import_cookies_from_browser_dirs_with_secret_provider,
+    import_from_local_browsers, parse_rate_limit_headers, seed_sandbox_chromium_profile,
+    seed_sandbox_gecko_profile,
 };
 
 pub use auth_recovery::{AuthRecoveryBanner, AuthRecoveryBannerResponse};
@@ -4596,11 +4597,21 @@ mod tests {
 
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 600.0));
+        let active_src = CookieImportSource::Auto;
+        let src_opts = vec![
+            CookieImportSourceOption::new(CookieImportSource::Auto, "Auto (Newest)"),
+            CookieImportSourceOption::new(
+                CookieImportSource::Browser(BrowserKind::Brave),
+                "Brave",
+            ),
+        ];
 
         for state in [
             AuthRecoveryState::missing_session("x.com", "https://x.com/i/flow/login"),
             AuthRecoveryState::cloudflare_challenge("x.com", "https://x.com/rustlang")
                 .with_unmatched_user_agent(true),
+            AuthRecoveryState::site_challenge("8chan.moe", "https://8chan.moe/t/")
+                .with_status_feedback("No matching cookies found in Brave."),
             AuthRecoveryState::account_locked("x.com", "https://x.com/account/access"),
             AuthRecoveryState::guest_partial_replies("x.com", "https://x.com/rustlang/status/42"),
         ] {
@@ -4614,6 +4625,7 @@ mod tests {
                     egui::CentralPanel::default().show(ui, |ui| {
                         last_resp = AuthRecoveryBanner::new(&state, &DARK_PALETTE)
                             .id_salt(("test_auth_banner", state.kind))
+                            .import_source(&active_src, &src_opts)
                             .show(ui);
                     });
                 },
@@ -4626,7 +4638,7 @@ mod tests {
                 collect_texts(&c.shape, &mut texts);
             }
             assert!(
-                texts.iter().any(|(t, _)| t.contains("x.com")),
+                texts.iter().any(|(t, _)| t.contains(&state.domain)),
                 "Banner title must render domain for {:?}",
                 state.kind
             );
@@ -4635,84 +4647,86 @@ mod tests {
                 state.unmatched_user_agent
             );
 
-            let open_pos = texts
+            let find_center = |needle: &str| {
+                texts
+                    .iter()
+                    .find(|(t, _)| t.contains(needle))
+                    .unwrap_or_else(|| panic!("missing button text '{needle}' in {texts:?}"))
+                    .1
+                    .center()
+            };
+            let open_pos = find_center("Open in Browser");
+            let import_pos = find_center("Import from Browser");
+            let paste_pos = find_center("Paste from Clipboard");
+            let retry_pos = find_center("Retry");
+            let brave_pos = texts
                 .iter()
-                .find(|(t, _)| t.contains("Open in Browser"))
-                .expect("Open in Browser button text")
-                .1
-                .center();
-            let import_pos = texts
-                .iter()
-                .find(|(t, _)| t.contains("Import Cookies from Browser"))
-                .expect("Import Cookies from Browser button text")
+                .find(|(t, _)| t == "Brave")
+                .unwrap_or_else(|| panic!("missing exact 'Brave' chip in {texts:?}"))
                 .1
                 .center();
 
-            let mut open_resp = AuthRecoveryBannerResponse::default();
-            let mut open_out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    events: vec![
-                        egui::Event::PointerMoved(open_pos),
-                        egui::Event::PointerButton {
-                            pos: open_pos,
-                            button: egui::PointerButton::Primary,
-                            pressed: true,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                        egui::Event::PointerButton {
-                            pos: open_pos,
-                            button: egui::PointerButton::Primary,
-                            pressed: false,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                    ..Default::default()
-                },
-                |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        open_resp = AuthRecoveryBanner::new(&state, &DARK_PALETTE)
-                            .id_salt(("test_auth_banner", state.kind))
-                            .show(ui);
-                    });
-                },
-            );
-            open_out.textures_delta.clear();
+            let click_at = |pos: egui::Pos2| {
+                let mut resp = AuthRecoveryBannerResponse::default();
+                let mut click_out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events: vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            resp = AuthRecoveryBanner::new(&state, &DARK_PALETTE)
+                                .id_salt(("test_auth_banner", state.kind))
+                                .import_source(&active_src, &src_opts)
+                                .show(ui);
+                        });
+                    },
+                );
+                click_out.textures_delta.clear();
+                resp
+            };
+
+            let open_resp = click_at(open_pos);
             assert!(open_resp.open_browser_clicked);
-            assert!(!open_resp.import_cookies_clicked);
+            assert_eq!(open_resp.action, Some(AuthRecoveryAction::OpenBrowser));
 
-            let mut import_resp = AuthRecoveryBannerResponse::default();
-            let mut import_out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(screen),
-                    events: vec![
-                        egui::Event::PointerMoved(import_pos),
-                        egui::Event::PointerButton {
-                            pos: import_pos,
-                            button: egui::PointerButton::Primary,
-                            pressed: true,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                        egui::Event::PointerButton {
-                            pos: import_pos,
-                            button: egui::PointerButton::Primary,
-                            pressed: false,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                    ..Default::default()
-                },
-                |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        import_resp = AuthRecoveryBanner::new(&state, &DARK_PALETTE)
-                            .id_salt(("test_auth_banner", state.kind))
-                            .show(ui);
-                    });
-                },
-            );
-            import_out.textures_delta.clear();
+            let import_resp = click_at(import_pos);
             assert!(import_resp.import_cookies_clicked);
-            assert!(!import_resp.open_browser_clicked);
+            assert_eq!(
+                import_resp.action,
+                Some(AuthRecoveryAction::ImportFromBrowser)
+            );
+
+            let paste_resp = click_at(paste_pos);
+            assert!(paste_resp.paste_cookies_clicked);
+            assert_eq!(paste_resp.action, Some(AuthRecoveryAction::PasteCookies));
+
+            let retry_resp = click_at(retry_pos);
+            assert!(retry_resp.retry_clicked);
+            assert_eq!(retry_resp.action, Some(AuthRecoveryAction::Retry));
+
+            let brave_resp = click_at(brave_pos);
+            assert_eq!(
+                brave_resp.action,
+                Some(AuthRecoveryAction::SelectSource(
+                    CookieImportSource::Browser(BrowserKind::Brave),
+                ))
+            );
         }
     }
 

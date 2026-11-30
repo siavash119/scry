@@ -3,8 +3,199 @@
 //! multi-format clipboard/file cookie import parsers.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+
+/// Supported local desktop browser families for SQLite cookie snapshot import and targeted external launch.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserKind {
+    Firefox,
+    LibreWolf,
+    Zen,
+    Chrome,
+    Brave,
+    Chromium,
+    Vivaldi,
+}
+
+impl BrowserKind {
+    pub const ALL: &'static [Self] = &[
+        Self::Firefox,
+        Self::LibreWolf,
+        Self::Zen,
+        Self::Chrome,
+        Self::Brave,
+        Self::Chromium,
+        Self::Vivaldi,
+    ];
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Firefox => "firefox",
+            Self::LibreWolf => "librewolf",
+            Self::Zen => "zen",
+            Self::Chrome => "chrome",
+            Self::Brave => "brave",
+            Self::Chromium => "chromium",
+            Self::Vivaldi => "vivaldi",
+        }
+    }
+
+    pub fn from_slug(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "firefox" | "firefox-esr" => Some(Self::Firefox),
+            "librewolf" => Some(Self::LibreWolf),
+            "zen" | "zen-browser" => Some(Self::Zen),
+            "chrome" | "google-chrome" | "google_chrome" | "google-chrome-stable" => {
+                Some(Self::Chrome)
+            }
+            "brave" | "brave-browser" | "brave-browser-stable" => Some(Self::Brave),
+            "chromium" | "chromium-browser" => Some(Self::Chromium),
+            "vivaldi" | "vivaldi-stable" => Some(Self::Vivaldi),
+            _ => None,
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Firefox => "Firefox",
+            Self::LibreWolf => "LibreWolf",
+            Self::Zen => "Zen",
+            Self::Chrome => "Google Chrome",
+            Self::Brave => "Brave",
+            Self::Chromium => "Chromium",
+            Self::Vivaldi => "Vivaldi",
+        }
+    }
+
+    pub const fn candidate_binaries(self) -> &'static [&'static str] {
+        match self {
+            Self::Firefox => &["firefox", "firefox-esr"],
+            Self::LibreWolf => &["librewolf"],
+            Self::Zen => &["zen-browser", "zen"],
+            Self::Chrome => &["google-chrome-stable", "google-chrome", "chrome"],
+            Self::Brave => &["brave-browser", "brave-browser-stable", "brave"],
+            Self::Chromium => &["chromium", "chromium-browser"],
+            Self::Vivaldi => &["vivaldi-stable", "vivaldi"],
+        }
+    }
+
+    pub const fn secret_tool_application(self) -> Option<&'static str> {
+        match self {
+            Self::Chrome | Self::Vivaldi => Some("chrome"),
+            Self::Brave => Some("brave"),
+            Self::Chromium => Some("chromium"),
+            Self::Firefox | Self::LibreWolf | Self::Zen => None,
+        }
+    }
+}
+
+/// User-selected browser/profile source for local cookie import and recovery browser launch.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CookieImportSource {
+    /// Scan all detected local browser profiles and resolve conflicts by newest cookie timestamp.
+    #[default]
+    Auto,
+    /// Import from all profiles of a specific browser family (and launch its binary on Open in Browser).
+    Browser(BrowserKind),
+    /// Import from a specific named profile of a browser family (`<browser>:<profile>`).
+    BrowserProfile {
+        kind: BrowserKind,
+        profile: String,
+    },
+    /// Import from an explicit custom browser profile directory.
+    CustomDir(PathBuf),
+}
+
+impl CookieImportSource {
+    pub fn parse_spec(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+            return Self::Auto;
+        }
+        if !trimmed.contains('/') && !trimmed.contains('\\') {
+            if let Some(kind) = BrowserKind::from_slug(trimmed) {
+                return Self::Browser(kind);
+            }
+            if let Some((lhs, rhs)) = trimmed.split_once(':')
+                && let Some(kind) = BrowserKind::from_slug(lhs.trim())
+            {
+                let prof = rhs.trim();
+                if prof.is_empty() {
+                    return Self::Browser(kind);
+                }
+                return Self::BrowserProfile {
+                    kind,
+                    profile: prof.to_string(),
+                };
+            }
+        }
+        Self::CustomDir(PathBuf::from(trimmed))
+    }
+
+    pub const fn browser_kind(&self) -> Option<BrowserKind> {
+        match self {
+            Self::Browser(k) | Self::BrowserProfile { kind: k, .. } => Some(*k),
+            Self::Auto | Self::CustomDir(_) => None,
+        }
+    }
+
+    pub fn id_slug(&self) -> String {
+        match self {
+            Self::Auto => "auto".to_string(),
+            Self::Browser(k) => k.slug().to_string(),
+            Self::BrowserProfile { kind, profile } => {
+                let clean: String = profile
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                    .collect();
+                format!("{}_{clean}", kind.slug())
+            }
+            Self::CustomDir(_) => "custom_dir".to_string(),
+        }
+    }
+
+    pub fn display_label(&self) -> String {
+        match self {
+            Self::Auto => "Auto (Newest)".to_string(),
+            Self::Browser(k) => k.display_name().to_string(),
+            Self::BrowserProfile { kind, profile } => {
+                format!("{} ({profile})", kind.display_name())
+            }
+            Self::CustomDir(path) => {
+                let leaf = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty());
+                match leaf {
+                    Some(name) => format!("Custom: {name}"),
+                    None => "Custom Dir".to_string(),
+                }
+            }
+        }
+    }
+}
+
+/// Selectable browser/profile source choice presented in **Session & Privacy** and inline on `AuthRecoveryBanner`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CookieImportSourceOption {
+    pub source: CookieImportSource,
+    pub label: String,
+}
+
+impl CookieImportSourceOption {
+    pub fn new(source: CookieImportSource, label: impl Into<String>) -> Self {
+        Self {
+            source,
+            label: label.into(),
+        }
+    }
+}
 
 /// Privacy classification distinguishing anonymous gateway clearance cookies (`Access`) from
 /// login/session cookies (`Account`).
@@ -73,7 +264,8 @@ impl CookieClass {
     }
 }
 
-/// Plugin-declared origin domain group, custom `AccessCookie` names, and optional bare-token fallback cookie name.
+/// Plugin-declared origin domain group, custom `AccessCookie` names, optional session-cookie
+/// allowlist, primary-domain consolidation, and optional bare-token fallback cookie name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct CookieDomainSpec {
     pub primary_domain: String,
@@ -81,6 +273,10 @@ pub struct CookieDomainSpec {
     pub alias_domains: Vec<String>,
     #[serde(default)]
     pub access_cookie_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_cookie_names: Option<Vec<String>>,
+    #[serde(default)]
+    pub consolidate_to_primary_domain: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_bare_cookie_name: Option<String>,
 }
@@ -91,6 +287,8 @@ impl CookieDomainSpec {
             primary_domain: normalize_cookie_domain(&primary_domain.into()),
             alias_domains: Vec::new(),
             access_cookie_names: Vec::new(),
+            allowed_cookie_names: None,
+            consolidate_to_primary_domain: false,
             default_bare_cookie_name: None,
         }
     }
@@ -121,10 +319,40 @@ impl CookieDomainSpec {
         self
     }
 
+    pub fn with_allowed_cookies<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let list: Vec<String> = names
+            .into_iter()
+            .map(|s| s.into().trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.allowed_cookie_names = Some(list);
+        self
+    }
+
+    pub fn with_consolidate_to_primary_domain(mut self, consolidate: bool) -> Self {
+        self.consolidate_to_primary_domain = consolidate;
+        self
+    }
+
     pub fn with_default_bare_cookie_name(mut self, name: impl Into<String>) -> Self {
         let trimmed = name.into().trim().to_string();
         self.default_bare_cookie_name = (!trimmed.is_empty()).then_some(trimmed);
         self
+    }
+
+    pub fn allows_cookie_name(&self, cookie_name: &str) -> bool {
+        let trimmed = cookie_name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        match &self.allowed_cookie_names {
+            Some(allowed) => allowed.iter().any(|n| n.trim() == trimmed),
+            None => true,
+        }
     }
 
     pub fn matches_host(&self, host: &str) -> bool {
@@ -242,7 +470,8 @@ pub struct CookieImportBatch {
 }
 
 impl CookieImportBatch {
-    /// Filters this import batch strictly to origins matching `domain_specs`.
+    /// Filters this import batch strictly to origins and cookie allowlists matching `domain_specs`,
+    /// applying primary-domain consolidation where declared.
     pub fn filtered_to_specs(&self, domain_specs: &[CookieDomainSpec]) -> Self {
         if domain_specs.is_empty() {
             return Self {
@@ -254,24 +483,61 @@ impl CookieImportBatch {
                 warnings: self.warnings.clone(),
             };
         }
-        let matches_any = |d: &str| domain_specs.iter().any(|s| s.matches_host(d));
-        let entries: Vec<ImportedCookieEntry> = self
-            .entries
-            .iter()
-            .filter(|e| matches_any(&e.cookie.domain) || matches_any(&e.domain_key))
-            .cloned()
-            .collect();
+        let find_spec = |d: &str| domain_specs.iter().find(|s| s.matches_host(d));
+        let mut entries: Vec<ImportedCookieEntry> = Vec::new();
+        for e in &self.entries {
+            let matched = find_spec(&e.cookie.domain).or_else(|| find_spec(&e.domain_key));
+            let Some(spec) = matched else {
+                continue;
+            };
+            if !spec.allows_cookie_name(&e.cookie.name) {
+                continue;
+            }
+            let mut next = e.clone();
+            next.cookie.name = next.cookie.name.trim().to_string();
+            if spec.consolidate_to_primary_domain {
+                let primary = normalize_cookie_domain(&spec.primary_domain);
+                next.domain_key = primary.clone();
+                next.cookie.domain = primary;
+                next.cookie.host_only = false;
+                next.cookie.path = "/".to_string();
+            } else {
+                next.domain_key = resolve_domain_key(&next.cookie.domain, domain_specs);
+            }
+            entries.push(next);
+        }
+
+        let keep_ua_for_spec = |spec: &CookieDomainSpec| -> bool {
+            if spec.allowed_cookie_names.is_none() || self.entries.is_empty() {
+                return true;
+            }
+            let primary = normalize_cookie_domain(&spec.primary_domain);
+            entries
+                .iter()
+                .any(|e| resolve_domain_key(&e.cookie.domain, domain_specs) == primary)
+        };
+
         let user_agents: BTreeMap<String, String> = self
             .user_agents
             .iter()
-            .filter(|(k, _)| matches_any(k))
-            .map(|(k, v)| (resolve_domain_key(k, domain_specs), v.clone()))
+            .filter_map(|(k, v)| {
+                let spec = find_spec(k)?;
+                if !keep_ua_for_spec(spec) {
+                    return None;
+                }
+                Some((resolve_domain_key(k, domain_specs), v.clone()))
+            })
             .collect();
         let verified_ua_domains: Vec<String> = self
             .verified_ua_domains
             .iter()
-            .filter(|k| matches_any(k))
-            .map(|k| resolve_domain_key(k, domain_specs))
+            .filter_map(|k| {
+                let spec = find_spec(k)?;
+                if !keep_ua_for_spec(spec) {
+                    return None;
+                }
+                Some(resolve_domain_key(k, domain_specs))
+            })
             .collect();
         let metadata = if !entries.is_empty() || !user_agents.is_empty() {
             self.metadata.clone()
@@ -307,21 +573,40 @@ impl CookieStore {
         Self::default()
     }
 
-    /// Inserts or updates a [`StoredCookie`] in its resolved [`OriginCookieJar`], preserving any
-    /// existing manual `class_overridden` choice unless the incoming cookie itself carries an explicit override.
-    pub fn upsert_cookie(&mut self, mut cookie: StoredCookie, domain_specs: &[CookieDomainSpec]) {
+    /// Inserts or updates a [`StoredCookie`] in its resolved [`OriginCookieJar`], enforcing any
+    /// matching [`CookieDomainSpec`] allowlist and primary-domain consolidation, and preserving
+    /// manual `class_overridden` choices. Returns `true` if the cookie was accepted.
+    pub fn upsert_cookie(
+        &mut self,
+        mut cookie: StoredCookie,
+        domain_specs: &[CookieDomainSpec],
+    ) -> bool {
         cookie.name = cookie.name.trim().to_string();
         if cookie.name.is_empty() {
-            return;
+            return false;
         }
         cookie.domain = normalize_cookie_domain(&cookie.domain);
         if cookie.domain.is_empty() {
-            return;
+            return false;
         }
         if cookie.path.trim().is_empty() || !cookie.path.starts_with('/') {
             cookie.path = "/".to_string();
         }
+        if let Some(spec) = domain_specs.iter().find(|s| s.matches_host(&cookie.domain)) {
+            if !spec.allows_cookie_name(&cookie.name) {
+                return false;
+            }
+            if spec.consolidate_to_primary_domain {
+                let primary = normalize_cookie_domain(&spec.primary_domain);
+                cookie.domain = primary;
+                cookie.host_only = false;
+                cookie.path = "/".to_string();
+            }
+        }
         let domain_key = resolve_domain_key(&cookie.domain, domain_specs);
+        if domain_key.is_empty() {
+            return false;
+        }
         let jar = self
             .origins
             .entry(domain_key.clone())
@@ -339,6 +624,105 @@ impl CookieStore {
             cookie.class_overridden = true;
         }
         jar.cookies.insert(cookie.name.clone(), cookie);
+        true
+    }
+
+    /// Enforces [`CookieDomainSpec`] allowlists and primary-domain consolidation across both
+    /// persisted `origins` and ephemeral `private_overlay` jars in place.
+    pub fn enforce_domain_specs(&mut self, domain_specs: &[CookieDomainSpec]) {
+        if domain_specs.is_empty() {
+            return;
+        }
+        let mut keys: Vec<String> = self.origins.keys().cloned().collect();
+        // Process alias keys before canonical primary domains so primary-domain cookies win on collision.
+        keys.sort_by_key(|k| {
+            let norm = normalize_cookie_domain(k);
+            usize::from(
+                domain_specs
+                    .iter()
+                    .any(|s| normalize_cookie_domain(&s.primary_domain) == norm),
+            )
+        });
+        let old_origins = std::mem::take(&mut self.origins);
+        for key in keys {
+            let Some(jar) = old_origins.get(&key) else {
+                continue;
+            };
+            let source_dom = if jar.domain_key.trim().is_empty() {
+                &key
+            } else {
+                &jar.domain_key
+            };
+            let norm_key = resolve_domain_key(source_dom, domain_specs);
+            if norm_key.is_empty() {
+                continue;
+            }
+            if let Some(ref ua) = jar.user_agent
+                && !ua.trim().is_empty()
+            {
+                let should_set_ua = self
+                    .origins
+                    .get(&norm_key)
+                    .and_then(|dest| dest.user_agent.as_ref().map(|_| dest.ua_verified))
+                    .is_none_or(|prev_ver| jar.ua_verified || !prev_ver);
+                if should_set_ua {
+                    self.set_domain_user_agent(&norm_key, Some(ua.clone()));
+                    if let Some(dest) = self.origins.get_mut(&norm_key) {
+                        dest.ua_verified = jar.ua_verified;
+                    }
+                }
+            }
+            for cookie in jar.cookies.values() {
+                let mut c = cookie.clone();
+                if !c.class_overridden {
+                    c.class = CookieClass::classify_default(&c.name, &norm_key, domain_specs);
+                }
+                let _ = self.upsert_cookie(c, domain_specs);
+            }
+        }
+        self.origins
+            .retain(|_, jar| !jar.cookies.is_empty() || jar.user_agent.is_some());
+
+        let mut priv_keys: Vec<String> = self.private_overlay.keys().cloned().collect();
+        priv_keys.sort_by_key(|k| {
+            let norm = normalize_cookie_domain(k);
+            usize::from(
+                domain_specs
+                    .iter()
+                    .any(|s| normalize_cookie_domain(&s.primary_domain) == norm),
+            )
+        });
+        let old_priv = std::mem::take(&mut self.private_overlay);
+        for key in priv_keys {
+            let Some(ov_map) = old_priv.get(&key) else {
+                continue;
+            };
+            let norm_key = resolve_domain_key(&key, domain_specs);
+            if norm_key.is_empty() {
+                continue;
+            }
+            let matched_spec = domain_specs.iter().find(|s| s.matches_host(&norm_key));
+            for cookie in ov_map.values() {
+                if let Some(spec) = matched_spec
+                    && !spec.allows_cookie_name(&cookie.name)
+                {
+                    continue;
+                }
+                let mut c = cookie.clone();
+                c.name = c.name.trim().to_string();
+                if let Some(spec) = matched_spec
+                    && spec.consolidate_to_primary_domain
+                {
+                    c.domain = normalize_cookie_domain(&spec.primary_domain);
+                    c.host_only = false;
+                    c.path = "/".to_string();
+                }
+                self.private_overlay
+                    .entry(norm_key.clone())
+                    .or_default()
+                    .insert(c.name.clone(), c);
+            }
+        }
     }
 
     /// Toggles a stored cookie's [`CookieClass`] (`Access <-> Account`) and marks `class_overridden = true`.
@@ -752,7 +1136,7 @@ impl CookieStore {
                 }
             }
 
-            let (cookie_domain, host_only) = if let Some(dom) = attr_domain {
+            let (mut cookie_domain, mut host_only) = if let Some(dom) = attr_domain {
                 // RFC 6265 §5.3 step 6: reject Set-Cookie whose Domain attribute does not domain-match request host.
                 if !host_matches_domain(&req_host, &dom) {
                     continue;
@@ -762,7 +1146,18 @@ impl CookieStore {
                 (req_host.clone(), true)
             };
 
-            let cookie_path = attr_path.unwrap_or_else(|| default_cookie_path_for_request(&req_path));
+            let mut cookie_path =
+                attr_path.unwrap_or_else(|| default_cookie_path_for_request(&req_path));
+            if let Some(spec) = domain_specs.iter().find(|s| s.matches_host(&cookie_domain)) {
+                if !spec.allows_cookie_name(name) {
+                    continue;
+                }
+                if spec.consolidate_to_primary_domain {
+                    cookie_domain = normalize_cookie_domain(&spec.primary_domain);
+                    host_only = false;
+                    cookie_path = "/".to_string();
+                }
+            }
             let domain_key = resolve_domain_key(&cookie_domain, domain_specs);
             if domain_key.is_empty() {
                 continue;
@@ -842,8 +1237,7 @@ impl CookieStore {
                     .get(&domain_key)
                     .and_then(|j| j.cookies.get(name))
                     .is_some_and(|prev| prev == &candidate);
-                if !already_same {
-                    self.upsert_cookie(candidate, domain_specs);
+                if !already_same && self.upsert_cookie(candidate, domain_specs) {
                     persisted_mutated = true;
                 }
             }
@@ -906,9 +1300,25 @@ impl CookieStore {
         domain_specs: &[CookieDomainSpec],
         is_private: bool,
     ) -> usize {
+        let can_bind_ua = |norm_key: &str| -> bool {
+            let Some(spec) = domain_specs.iter().find(|s| s.matches_host(norm_key)) else {
+                return true;
+            };
+            if spec.allowed_cookie_names.is_none() || batch.entries.is_empty() {
+                return true;
+            }
+            batch.entries.iter().any(|e| {
+                resolve_domain_key(&e.cookie.domain, domain_specs) == norm_key
+                    && spec.allows_cookie_name(&e.cookie.name)
+            })
+        };
+
         if is_private {
             for (dom, ua) in &batch.user_agents {
                 let norm_key = resolve_domain_key(dom, domain_specs);
+                if !can_bind_ua(&norm_key) {
+                    continue;
+                }
                 let cleaned: String = ua
                     .chars()
                     .filter(|&c| c != '\r' && c != '\n')
@@ -922,19 +1332,30 @@ impl CookieStore {
 
             let mut count = 0usize;
             for entry in &batch.entries {
-                let norm_dom = normalize_cookie_domain(&entry.cookie.domain);
+                let mut norm_dom = normalize_cookie_domain(&entry.cookie.domain);
                 let norm_key = resolve_domain_key(&norm_dom, domain_specs);
                 let clean_name = entry.cookie.name.trim().to_string();
                 if norm_key.is_empty() || norm_dom.is_empty() || clean_name.is_empty() {
                     continue;
                 }
-                let path = if entry.cookie.path.trim().is_empty()
+                let mut host_only = entry.cookie.host_only;
+                let mut path = if entry.cookie.path.trim().is_empty()
                     || !entry.cookie.path.starts_with('/')
                 {
                     "/".to_string()
                 } else {
                     entry.cookie.path.clone()
                 };
+                if let Some(spec) = domain_specs.iter().find(|s| s.matches_host(&norm_dom)) {
+                    if !spec.allows_cookie_name(&clean_name) {
+                        continue;
+                    }
+                    if spec.consolidate_to_primary_domain {
+                        norm_dom = normalize_cookie_domain(&spec.primary_domain);
+                        host_only = false;
+                        path = "/".to_string();
+                    }
+                }
                 let (resolved_class, resolved_override) = if entry.cookie.class_overridden {
                     (entry.cookie.class, true)
                 } else {
@@ -948,7 +1369,7 @@ impl CookieStore {
                             name: clean_name,
                             value: String::new(),
                             domain: norm_dom,
-                            host_only: entry.cookie.host_only,
+                            host_only,
                             path,
                             secure: entry.cookie.secure,
                             expires_at: Some(0),
@@ -963,7 +1384,7 @@ impl CookieStore {
                             name: clean_name,
                             value: entry.cookie.value.clone(),
                             domain: norm_dom,
-                            host_only: entry.cookie.host_only,
+                            host_only,
                             path,
                             secure: entry.cookie.secure,
                             expires_at: entry.cookie.expires_at,
@@ -979,6 +1400,9 @@ impl CookieStore {
 
         for (dom, ua) in &batch.user_agents {
             let norm_key = resolve_domain_key(dom, domain_specs);
+            if !can_bind_ua(&norm_key) {
+                continue;
+            }
             if !norm_key.is_empty() && !ua.trim().is_empty() {
                 self.set_domain_user_agent(&norm_key, Some(ua.clone()));
                 if let Some(jar) = self.origins.get_mut(&norm_key) {
@@ -1013,8 +1437,9 @@ impl CookieStore {
                     cookie.class =
                         CookieClass::classify_default(&cookie.name, &norm_key, domain_specs);
                 }
-                self.upsert_cookie(cookie, domain_specs);
-                count += 1;
+                if self.upsert_cookie(cookie, domain_specs) {
+                    count += 1;
+                }
             }
         }
         count
@@ -1108,7 +1533,7 @@ impl CookieStore {
                     }
                     let class =
                         CookieClass::classify_default(clean_name, &target_domain, domain_specs);
-                    migrated.upsert_cookie(
+                    let _ = migrated.upsert_cookie(
                         StoredCookie {
                             name: clean_name.to_string(),
                             value: clean_val.to_string(),
@@ -1139,38 +1564,42 @@ impl CookieStore {
             return Ok(migrated);
         }
 
-        let raw_store: Self =
+        let mut raw_store: Self =
             serde_json::from_value(val).map_err(|e| format!("Invalid CookieStore schema: {e}"))?;
-        let mut normalized = Self {
-            origins: BTreeMap::new(),
-            metadata: raw_store.metadata,
-            private_overlay: BTreeMap::new(),
-            private_user_agents: BTreeMap::new(),
-        };
-        for (raw_key, jar) in raw_store.origins {
-            let key_source = if jar.domain_key.trim().is_empty() {
-                &raw_key
-            } else {
-                &jar.domain_key
+        if domain_specs.is_empty() {
+            let mut normalized = Self {
+                origins: BTreeMap::new(),
+                metadata: raw_store.metadata,
+                private_overlay: BTreeMap::new(),
+                private_user_agents: BTreeMap::new(),
             };
-            let norm_key = resolve_domain_key(key_source, domain_specs);
-            if norm_key.is_empty() {
-                continue;
-            }
-            if let Some(ua) = jar.user_agent {
-                normalized.set_domain_user_agent(&norm_key, Some(ua));
-                if let Some(dest_jar) = normalized.origins.get_mut(&norm_key) {
-                    dest_jar.ua_verified = jar.ua_verified;
+            for (raw_key, jar) in raw_store.origins {
+                let key_source = if jar.domain_key.trim().is_empty() {
+                    &raw_key
+                } else {
+                    &jar.domain_key
+                };
+                let norm_key = normalize_cookie_domain(key_source);
+                if norm_key.is_empty() {
+                    continue;
+                }
+                if let Some(ua) = jar.user_agent {
+                    normalized.set_domain_user_agent(&norm_key, Some(ua));
+                    if let Some(dest_jar) = normalized.origins.get_mut(&norm_key) {
+                        dest_jar.ua_verified = jar.ua_verified;
+                    }
+                }
+                for (_, mut c) in jar.cookies {
+                    if !c.class_overridden {
+                        c.class = CookieClass::classify_default(&c.name, &norm_key, domain_specs);
+                    }
+                    let _ = normalized.upsert_cookie(c, domain_specs);
                 }
             }
-            for (_, mut c) in jar.cookies {
-                if !c.class_overridden {
-                    c.class = CookieClass::classify_default(&c.name, &norm_key, domain_specs);
-                }
-                normalized.upsert_cookie(c, domain_specs);
-            }
+            return Ok(normalized);
         }
-        Ok(normalized)
+        raw_store.enforce_domain_specs(domain_specs);
+        Ok(raw_store)
     }
 }
 

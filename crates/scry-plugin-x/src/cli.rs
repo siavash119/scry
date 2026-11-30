@@ -8,7 +8,9 @@ use scry_core::{
     ScreenshotFilenameContext, ScreenshotStorageMode,
 };
 use scry_runtime::{
-    EndpointRateLimiter, MediaStore, PluginContext, RequestPriority, SharedPrivateBytes,
+    CookieCliTarget, EndpointRateLimiter, IMPORT_COOKIES_SYNOPSIS, MediaStore, PluginContext,
+    RequestPriority, SharedPrivateBytes, UnifiedImportCookiesArgs,
+    execute_import_cookies_cli_on_targets, parse_import_cookies_cli_args,
 };
 
 use crate::client::conversation::fetch_conversation_thread_with_priority;
@@ -40,7 +42,7 @@ use crate::model::timeline::TimelineData;
 pub const X_CLI_SUBCOMMAND_SPECS: &[PluginCliSubcommand] = &[
     PluginCliSubcommand {
         name: "import-cookies",
-        args_synopsis: "[--from-browser [DIR]] [--file <FILE>] [--raw <INPUT>] [<INPUT>]",
+        args_synopsis: IMPORT_COOKIES_SYNOPSIS,
         summary: "Import personal .x.com browser session cookies into XPlugin's isolated cookies.json",
     },
     PluginCliSubcommand {
@@ -65,12 +67,7 @@ pub const X_CLI_SUBCOMMAND_SPECS: &[PluginCliSubcommand] = &[
     },
 ];
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ImportCookiesCliArgs {
-    pub from_browser: Option<Option<PathBuf>>,
-    pub file: Option<PathBuf>,
-    pub raw_input: Option<String>,
-}
+pub type ImportCookiesCliArgs = UnifiedImportCookiesArgs;
 
 pub fn x_cli_invocation_prefix(ctx: &PluginContext) -> String {
     if ctx.is_standalone {
@@ -88,63 +85,14 @@ fn parse_import_cookies_args_with_prefix(
     args: &[String],
     cli_prefix: Option<&str>,
 ) -> Result<ImportCookiesCliArgs, String> {
-    let mut parsed = ImportCookiesCliArgs::default();
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        match arg {
-            "--from-browser" => {
-                let maybe_dir = args
-                    .get(i + 1)
-                    .filter(|next| !next.starts_with('-'))
-                    .map(PathBuf::from);
-                if maybe_dir.is_some() {
-                    i += 1;
-                }
-                parsed.from_browser = Some(maybe_dir);
-            }
-            "--file" | "-f" => {
-                let Some(next) = args.get(i + 1) else {
-                    return Err("Missing file path after --file".to_string());
-                };
-                parsed.file = Some(PathBuf::from(next));
-                i += 1;
-            }
-            "--raw" => {
-                let Some(next) = args.get(i + 1) else {
-                    return Err("Missing cookie string after --raw".to_string());
-                };
-                parsed.raw_input = Some(next.clone());
-                i += 1;
-            }
-            "-h" | "--help" => {
-                let synopsis = "[--from-browser [DIR]] [--file <FILE>] [--raw <INPUT>] [<INPUT>]";
-                return Err(match cli_prefix {
-                    Some(prefix) => format!("Usage: {prefix} import-cookies {synopsis}"),
-                    None => format!(
-                        "Usage: scry x import-cookies {synopsis} (or: scry-x import-cookies {synopsis})"
-                    ),
-                });
-            }
-            other if other.starts_with('-') => {
-                return Err(format!("Unknown flag for import-cookies: {other}"));
-            }
-            positional => {
-                if parsed.raw_input.is_none() && parsed.file.is_none() {
-                    let candidate_path = PathBuf::from(positional);
-                    if candidate_path.is_file() {
-                        parsed.file = Some(candidate_path);
-                    } else {
-                        parsed.raw_input = Some(positional.to_string());
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
-
-    if parsed.from_browser.is_none() && parsed.file.is_none() && parsed.raw_input.is_none() {
-        parsed.from_browser = Some(None);
+    let parsed = parse_import_cookies_cli_args(args, true)?;
+    if parsed.help_requested {
+        return Err(match cli_prefix {
+            Some(prefix) => format!("Usage: {prefix} import-cookies {IMPORT_COOKIES_SYNOPSIS}"),
+            None => format!(
+                "Usage: scry x import-cookies {IMPORT_COOKIES_SYNOPSIS} (or: scry-x import-cookies {IMPORT_COOKIES_SYNOPSIS})"
+            ),
+        });
     }
     Ok(parsed)
 }
@@ -522,54 +470,40 @@ fn execute_import_cookies(ctx: &PluginContext, args: &[String]) -> Result<(), i3
 
     let cookie_path = ctx.plugin_data_dir.join("cookies.json");
     let store = XCookieStore::load_from_path(&cookie_path);
-
-    let mut imported_count = 0usize;
-    if let Some(browser_opt) = parsed.from_browser {
-        let report = match browser_opt {
-            Some(dir) => store.import_from_browser_dirs(&[dir], false),
-            None => store.import_from_local_browsers(ctx.is_sandboxed, false),
-        };
-        imported_count = imported_count.max(report.imported_count);
-        for diag in &report.diagnostics {
-            eprintln!("Note: {diag}");
+    let target = CookieCliTarget {
+        plugin_id: ctx.plugin_id.clone(),
+        store: store.shared().clone(),
+        domain_specs: store.shared().domain_specs(),
+    };
+    let summary = match execute_import_cookies_cli_on_targets(
+        &parsed,
+        &ctx.cookie_import_source,
+        ctx.is_sandboxed,
+        false,
+        &[target],
+    ) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("{err}");
+            return Err(1);
         }
+    };
+    for diag in &summary.diagnostics {
+        eprintln!("Note: {diag}");
     }
-
-    if let Some(ref file_path) = parsed.file {
-        let raw = match std::fs::read_to_string(file_path) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Failed to read cookie file {}: {e}", file_path.display());
-                return Err(1);
-            }
-        };
-        let (cnt, _) = store.import_from_raw_str(&raw, false);
-        imported_count = imported_count.max(cnt);
-    }
-
-    if let Some(ref raw_str) = parsed.raw_input {
-        let (cnt, _) = store.import_from_raw_str(raw_str, false);
-        imported_count = imported_count.max(cnt);
-    }
-
-    if imported_count == 0 {
+    if summary.imported_count == 0 {
         eprintln!("No valid .x.com session cookies found to import.");
         return Err(1);
     }
 
-    if let Err(e) = store.save() {
-        eprintln!("Failed to save {}: {e}", cookie_path.display());
-        return Err(1);
-    }
-
     tracing::info!(
-        imported_count,
+        imported_count = summary.imported_count,
         path = %cookie_path.display(),
         "imported .x.com session cookies"
     );
     println!(
         "Imported {} .x.com session cookie(s) into {}",
-        imported_count,
+        summary.imported_count,
         cookie_path.display()
     );
     Ok(())

@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use scry_core::{
-    ContainerViewMode, FeedItem, KeyModifiers, KeyPressInput, NavAction, PluginCliSubcommand,
-    PluginKeybindSpec, PluginTabStore, ShellCommand, Size2D, TabBadge, TabId,
+    AuthRecoveryAction, ContainerViewMode, FeedItem, KeyModifiers, KeyPressInput, NavAction,
+    PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, ShellCommand, Size2D, TabBadge, TabId,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -445,6 +445,31 @@ impl<'a, R, S, M> PluginStateRef<'a, R, S, M> {
     }
 }
 
+/// Declarative inline `AuthRecoveryBanner` action request emitted by [`PluginOutcome`] and
+/// executed centrally by `ShellCore`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthRecoveryRequest {
+    pub tab_id: Option<TabId>,
+    pub sub_key: Option<u64>,
+    pub is_private: bool,
+    pub domain: String,
+    pub browser_url: String,
+    pub action: AuthRecoveryAction,
+    pub sandbox_browser_dirs: Vec<PathBuf>,
+}
+
+/// Central shell completion payload delivered to [`PluginEvent::AuthRecoveryResolved`] after
+/// `ShellCore` executes a browser cookie import, clipboard paste, or manual retry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthRecoveryResolution {
+    pub tab_id: Option<TabId>,
+    pub sub_key: Option<u64>,
+    pub is_private: bool,
+    pub is_manual_retry: bool,
+    pub imported_count: usize,
+    pub status_feedback: Option<String>,
+}
+
 /// Lifecycle, search, panel, and shell events delivered to [`PluginCore::on_event`].
 #[derive(Debug, Clone)]
 pub enum PluginEvent<R> {
@@ -512,6 +537,7 @@ pub enum PluginEvent<R> {
         panel_key: String,
         pinned_tab_id: Option<TabId>,
     },
+    AuthRecoveryResolved(AuthRecoveryResolution),
 }
 
 /// Raw input events delivered to [`PluginCore::on_input`] when a plugin needs custom modal handling.
@@ -1652,6 +1678,7 @@ pub struct PluginOutcome<R, M> {
     pub file_dialogs: Vec<FileDialogRequest<M>>,
     pub screenshot_requests: Vec<PluginScreenshotRequest<M>>,
     pub stream_screenshot_intents: Vec<StreamScreenshotIntent>,
+    pub auth_recovery_requests: Vec<AuthRecoveryRequest>,
     pub nav_actions: Vec<(Option<TabId>, NavAction<R>)>,
     pub private_nav_actions: Vec<(Option<TabId>, NavAction<R>)>,
     pub cross_url_actions: Vec<CrossUrlRequest>,
@@ -1684,6 +1711,7 @@ impl<R, M> PluginOutcome<R, M> {
             file_dialogs: Vec::new(),
             screenshot_requests: Vec::new(),
             stream_screenshot_intents: Vec::new(),
+            auth_recovery_requests: Vec::new(),
             nav_actions: Vec::new(),
             private_nav_actions: Vec::new(),
             cross_url_actions: Vec::new(),
@@ -1732,6 +1760,8 @@ impl<R, M> PluginOutcome<R, M> {
         self.screenshot_requests.extend(other.screenshot_requests);
         self.stream_screenshot_intents
             .extend(other.stream_screenshot_intents);
+        self.auth_recovery_requests
+            .extend(other.auth_recovery_requests);
         self.nav_actions.extend(other.nav_actions);
         self.private_nav_actions.extend(other.private_nav_actions);
         self.cross_url_actions.extend(other.cross_url_actions);
@@ -1788,6 +1818,11 @@ impl<R, M> PluginOutcome<R, M> {
 
     pub fn with_stream_screenshot(mut self, intent: StreamScreenshotIntent) -> Self {
         self.stream_screenshot_intents.push(intent);
+        self
+    }
+
+    pub fn with_auth_recovery(mut self, req: AuthRecoveryRequest) -> Self {
+        self.auth_recovery_requests.push(req);
         self
     }
 
