@@ -236,3 +236,183 @@ fn test_unified_import_cookies_cli_top_level_and_plugin_subcommands_browser_pick
         "desu_file_cf"
     );
 }
+
+#[cfg(feature = "chan")]
+#[test]
+fn test_scry_binary_top_level_and_plugin_prefixed_download_subcommand_routing() {
+    use scry_plugin_chan::model::api::{ChanSite, SiteRegistry};
+    use scry_plugin_chan::model::settings::AppSettings;
+    use scry_runtime::{md5_base64, sha256_hex};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    const PNG_1X1: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE,
+    ];
+    const JPEG_MIN: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00];
+    const WEBP_MIN: &[u8] = &[
+        b'R', b'I', b'F', b'F', 0x10, 0x00, 0x00, 0x00, b'W', b'E', b'B', b'P', b'V', b'P', b'8',
+        b' ', 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+
+    let png_md5 = md5_base64(PNG_1X1);
+    let png_sha = sha256_hex(PNG_1X1);
+
+    let l4 = TcpListener::bind("127.0.0.1:0").expect("bind 4chan");
+    let origin_4 = format!("http://{}", l4.local_addr().expect("addr 4chan"));
+    let md5_srv = png_md5.clone();
+    std::thread::spawn(move || {
+        while let Ok((mut s, _)) = l4.accept() {
+            let mut b = [0u8; 2048];
+            let n = s.read(&mut b).unwrap_or(0);
+            let req = String::from_utf8_lossy(&b[..n]);
+            let path = req
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (ct, body): (&str, Vec<u8>) = if path == "/g/thread/100.json" {
+                (
+                    "application/json",
+                    format!(
+                        r#"{{"posts":[{{"no":100,"resto":0,"time":1710000100,"name":"Anonymous","sub":"CLI","com":"body","filename":"shot","ext":".png","w":1,"h":1,"tn_w":1,"tn_h":1,"tim":1710000100555,"md5":"{md5_srv}","fsize":{}}}]}}"#,
+                        PNG_1X1.len()
+                    )
+                    .into_bytes(),
+                )
+            } else if path.ends_with("s.jpg") {
+                ("image/jpeg", JPEG_MIN.to_vec())
+            } else {
+                ("image/png", PNG_1X1.to_vec())
+            };
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(hdr.as_bytes());
+            let _ = s.write_all(&body);
+        }
+    });
+
+    let l8 = TcpListener::bind("127.0.0.1:0").expect("bind 8chan.moe");
+    let origin_8 = format!("http://{}", l8.local_addr().expect("addr 8chan"));
+    let sha_srv = png_sha.clone();
+    std::thread::spawn(move || {
+        while let Ok((mut s, _)) = l8.accept() {
+            let mut b = [0u8; 2048];
+            let n = s.read(&mut b).unwrap_or(0);
+            let req = String::from_utf8_lossy(&b[..n]);
+            let path = req
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (ct, body): (&str, Vec<u8>) = if path == "/v/res/500.json" {
+                (
+                    "application/json",
+                    format!(
+                        r#"{{"threadId":500,"boardUri":"v","name":"Anon","subject":"8chan","message":"body","markdown":"body","creation":"2024-03-09T16:00:00.000Z","files":[{{"originalName":"frame.png","path":"/.media/{sha_srv}.png","thumb":"/.media/t_{sha_srv}","mime":"image/png","size":{},"width":1,"height":1,"sha256":"{sha_srv}"}}],"posts":[]}}"#,
+                        PNG_1X1.len()
+                    )
+                    .into_bytes(),
+                )
+            } else if path.starts_with("/.media/t_") {
+                ("image/webp", WEBP_MIN.to_vec())
+            } else {
+                ("image/png", PNG_1X1.to_vec())
+            };
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(hdr.as_bytes());
+            let _ = s.write_all(&body);
+        }
+    });
+
+    let sandbox = TestSandbox::new("scry_binary_top_level_download");
+    let mut reg =
+        SiteRegistry::with_default_site(ChanSite::custom("4chan", &origin_4, &origin_4, &origin_4));
+    let mut moe = ChanSite::eight_chan_moe();
+    moe.api_base = origin_8.clone();
+    moe.image_base = origin_8.clone();
+    moe.static_base = origin_8.clone();
+    moe.sys_base = origin_8.clone();
+    reg.upsert_site(moe);
+
+    let storage_dir = sandbox.join("xdg-data/scry/plugins/chan/storage");
+    let chan_settings = AppSettings {
+        storage_directory: storage_dir.clone(),
+        site_registry: reg,
+        enforce_rate_limits: false,
+        chan_api_min_interval_ms: 0,
+        ..Default::default()
+    };
+    let chan_cfg = sandbox.join("xdg-config/scry/plugins/chan.json");
+    std::fs::create_dir_all(chan_cfg.parent().expect("parent")).expect("mkdir");
+    std::fs::write(
+        &chan_cfg,
+        serde_json::to_string_pretty(&chan_settings).expect("chan json"),
+    )
+    .expect("write chan.json");
+
+    // 1. Top-level `scry download <4chan_url>`
+    let mut cmd1 = Command::new(env!("CARGO_BIN_EXE_scry"));
+    let out1 = sandbox
+        .isolate_command(&mut cmd1)
+        .args(["--no-ipc", "download", "https://boards.4chan.org/g/thread/100"])
+        .output()
+        .expect("run scry download 4chan");
+    assert!(
+        out1.status.success(),
+        "scry download 4chan failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(storage_dir.join("4chan/g/2024-03/100/1710000100555.png").is_file());
+
+    // 2. Top-level `scry download <8chan.moe_url>`
+    let mut cmd2 = Command::new(env!("CARGO_BIN_EXE_scry"));
+    let out2 = sandbox
+        .isolate_command(&mut cmd2)
+        .args(["--no-ipc", "download", "https://8chan.moe/v/res/500.html"])
+        .output()
+        .expect("run scry download 8chan.moe");
+    assert!(
+        out2.status.success(),
+        "scry download 8chan.moe failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert!(
+        storage_dir
+            .join("8chan.moe/v/2024-03/500")
+            .join(format!("{png_sha}.png"))
+            .is_file()
+    );
+
+    // 3. Plugin-prefixed `scry chan download` remains intact
+    let alt_dir = sandbox.join("alt_storage");
+    let mut cmd3 = Command::new(env!("CARGO_BIN_EXE_scry"));
+    let out3 = sandbox
+        .isolate_command(&mut cmd3)
+        .args([
+            "--no-ipc",
+            "chan",
+            "download",
+            "https://boards.4chan.org/g/thread/100",
+            "-d",
+            alt_dir.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .expect("run scry chan download");
+    assert!(
+        out3.status.success(),
+        "scry chan download failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out3.stdout),
+        String::from_utf8_lossy(&out3.stderr)
+    );
+    assert!(alt_dir.join("4chan/g/2024-03/100/1710000100555.png").is_file());
+}

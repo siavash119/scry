@@ -3,7 +3,6 @@
 //! `LibreWolf`, `Zen`) and Linux Chromium (`Chrome`, `Brave`, `Chromium`) profiles.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -641,60 +640,100 @@ impl SharedCookieStore {
         report.batch = filtered;
         report
     }
+
+    /// Exports cookies applicable to `url` (respecting `CookieDomainSpec` allowlists and
+    /// `PrivateTab` `Access` vs. `Account` privacy rules) in Netscape `cookies.txt` format for
+    /// transient `0600` `yt-dlp` staging.
+    pub fn netscape_cookies_for_url(&self, url: &str, is_private: bool) -> Option<String> {
+        let host = scry_core::extract_url_host(url)?;
+        let specs = self.domain_specs();
+        let domain_key = resolve_domain_key(&host, &specs);
+        if domain_key.is_empty() {
+            return None;
+        }
+        let matching_spec = specs.iter().find(|s| s.matches_host(&domain_key));
+        let allow_acct_in_priv = self.use_account_cookies_in_private_tabs();
+        let now = current_unix_timestamp();
+
+        let rows: Vec<(String, String, String, bool, u64, String, String)> = self.read(|store| {
+            let mut merged: BTreeMap<String, scry_core::StoredCookie> = BTreeMap::new();
+            if let Some(jar) = store.origins.get(&domain_key) {
+                for c in jar.cookies.values() {
+                    if c.value.trim().is_empty() || c.is_expired(now) {
+                        continue;
+                    }
+                    if let Some(spec) = matching_spec
+                        && !spec.allows_cookie_name(&c.name)
+                    {
+                        continue;
+                    }
+                    if is_private && c.class == CookieClass::Account && !allow_acct_in_priv {
+                        continue;
+                    }
+                    merged.insert(c.name.clone(), c.clone());
+                }
+            }
+            if is_private
+                && let Some(ov) = store.private_overlay.get(&domain_key)
+            {
+                for c in ov.values() {
+                    if c.value.trim().is_empty() || c.is_expired(now) {
+                        merged.remove(&c.name);
+                        continue;
+                    }
+                    if let Some(spec) = matching_spec
+                        && !spec.allows_cookie_name(&c.name)
+                    {
+                        continue;
+                    }
+                    merged.insert(c.name.clone(), c.clone());
+                }
+            }
+            let dot_domain = format!(".{}", domain_key.trim_start_matches('.'));
+            merged
+                .into_values()
+                .filter(|c| !c.value.contains(['\n', '\r', '\t']) && !c.name.contains(['\n', '\r', '\t']))
+                .map(|c| {
+                    let dom = if c.host_only {
+                        domain_key.trim_start_matches('.').to_string()
+                    } else {
+                        dot_domain.clone()
+                    };
+                    let path = if c.path.trim().is_empty() || c.path.contains(['\n', '\r', '\t']) {
+                        "/".to_string()
+                    } else {
+                        c.path
+                    };
+                    (
+                        dom,
+                        if c.host_only {
+                            "FALSE".to_string()
+                        } else {
+                            "TRUE".to_string()
+                        },
+                        path,
+                        c.secure,
+                        c.expires_at.unwrap_or(0),
+                        c.name,
+                        c.value,
+                    )
+                })
+                .collect()
+        });
+
+        if rows.is_empty() {
+            return None;
+        }
+        let mut out = String::from("# Netscape HTTP Cookie File\n");
+        for (dom, sub, path, secure, exp, name, val) in rows {
+            let sec_str = if secure { "TRUE" } else { "FALSE" };
+            out.push_str(&format!("{dom}\t{sub}\t{path}\t{sec_str}\t{exp}\t{name}\t{val}\n"));
+        }
+        Some(out)
+    }
 }
 
-fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
-    }
-
-    let seq = TEMP_SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("cookies.json");
-    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{pid}.{seq}"));
-
-    let write_res = (|| -> Result<(), String> {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts
-            .open(&tmp_path)
-            .map_err(|e| format!("Failed to open temp cookie file {}: {e}", tmp_path.display()))?;
-        file.write_all(bytes)
-            .map_err(|e| format!("Failed to write temp cookie file {}: {e}", tmp_path.display()))?;
-        let _ = file.sync_all();
-        drop(file);
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
-        }
-
-        std::fs::rename(&tmp_path, path).map_err(|e| {
-            format!(
-                "Failed to atomically rename {} to {}: {e}",
-                tmp_path.display(),
-                path.display()
-            )
-        })
-    })();
-
-    if write_res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-    }
-    write_res
-}
+use crate::verified_io::write_atomic_0600;
 
 /// RAII temporary snapshot directory ensuring copied browser SQLite files (`cookies.sqlite`,
 /// `Cookies`, `-wal`, `-shm`) are always deleted on drop.

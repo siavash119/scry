@@ -343,12 +343,13 @@ async fn inline_nested_replies_mpv_player_and_web_keybinds_round_trip() {
 
     // Default settings must pre-configure `DownloadArchiveThenPlay` (`yt-dlp` -> archive -> native OS player)
     let defaults = XSettings::default();
+    let shell_defaults = scry_core::ShellSettings::default();
     assert_eq!(
         defaults.external_playback_mode,
         XExternalPlaybackMode::DownloadArchiveThenPlay
     );
-    assert_eq!(defaults.yt_dlp_command, "yt-dlp");
-    assert_eq!(defaults.external_player_command, "");
+    assert_eq!(shell_defaults.yt_dlp_command, "yt-dlp");
+    assert_eq!(shell_defaults.external_player_command, "");
     assert!(defaults.prefer_status_url_for_player);
 
     // Create a sandbox-local mock `yt-dlp` executable script that verifies `.x.com` cookies were
@@ -384,8 +385,18 @@ printf '\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isomMOCKVIDEO' > "$DEST"
     if let Some(core) = shell.plugin_mut::<XPlugin>(X_PLUGIN_ID) {
         core.cookie_store
             .import_from_raw_str("auth_token=tok_nest; ct0=csrf_nest; twid=u%3D999", false);
-        core.settings.yt_dlp_command = mock_ytdlp.to_string_lossy().into_owned();
     }
+    let _ = shell.apply_settings(|s, r| {
+        s.handle(
+            scry_runtime::SettingsEvent::ui(
+                scry_runtime::ShellSettingsMessage::SetYtDlpCommand(
+                    mock_ytdlp.to_string_lossy().into_owned(),
+                ),
+                false,
+            ),
+            r,
+        )
+    });
 
     let _ = shell.update(scry_iced::ShellMessage::Sidebar(
         scry_iced::SidebarMessage::UrlInputChanged(

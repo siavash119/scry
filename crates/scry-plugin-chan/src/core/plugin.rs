@@ -86,6 +86,8 @@ impl ChanCore {
         let prev = self.settings.clone();
         let prev_data_dir = self.plugin_ctx.as_ref().map(|c| c.plugin_data_dir.clone());
         self.plugin_ctx = Some(ctx.clone());
+        self.media_player = scry_runtime::ExternalMediaPlayer::with_command(&ctx.external_player_command);
+        self.repo.set_media_player(self.media_player.clone());
         self.cookie_store
             .shared()
             .set_default_user_agent(&ctx.default_user_agent);
@@ -380,6 +382,8 @@ impl PluginCore for ChanCore {
         tabs: &mut PluginTabStore<Self::TabState>,
     ) -> PluginTask<Self::Message> {
         self.plugin_ctx = Some(ctx.clone());
+        self.media_player = scry_runtime::ExternalMediaPlayer::with_command(&ctx.external_player_command);
+        self.repo.set_media_player(self.media_player.clone());
         settings.bind_default_dirs(
             ctx.default_data_subdir("storage"),
             ctx.default_data_subdir("screenshots"),
@@ -1050,6 +1054,7 @@ impl PluginCore for ChanCore {
                     .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 self.latest_private_clipboard_screenshot = None;
                 self.last_clipboard_payload = None;
+                scry_runtime::purge_ephemeral_player_files();
                 PluginOutcome::none()
             }
             PluginEvent::ContainerActivated {
@@ -1273,6 +1278,8 @@ impl PluginCore for ChanCore {
     }
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
+        self.media_player = scry_runtime::ExternalMediaPlayer::from_settings(settings);
+        self.repo.set_media_player(self.media_player.clone());
         self.cookie_store
             .shared()
             .sync_shell_privacy_policy(settings);
@@ -1667,6 +1674,33 @@ impl PluginCore for ChanCore {
 
     fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
         crate::cli::CHAN_CLI_SUBCOMMAND_SPECS
+    }
+
+    fn claims_cli_download_url(&self, ctx: &PluginContext, url: &str) -> bool {
+        let trimmed = url.trim();
+        let matches_settings = |s: &crate::model::settings::AppSettings| -> bool {
+            let Some((parsed, _)) = s
+                .site_registry
+                .parse_target_url_with_post(trimmed, &s.external_archives)
+            else {
+                return false;
+            };
+            trimmed.contains("://")
+                || trimmed.starts_with('/')
+                || matches!(
+                    parsed,
+                    SiteParsedTarget::Thread(_) | SiteParsedTarget::ArchivePost { .. }
+                )
+        };
+        if matches_settings(&self.settings) {
+            return true;
+        }
+        if ctx.config_file.exists()
+            && let Some(loaded) = crate::model::settings::AppSettings::load_from(&ctx.config_file)
+        {
+            return matches_settings(&loaded);
+        }
+        false
     }
 
     fn execute_cli(

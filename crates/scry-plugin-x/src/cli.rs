@@ -351,7 +351,7 @@ fn parse_download_url_arg(
             "Missing <URL> argument. Usage: {cli_prefix} download <URL>"
         ));
     };
-    match XRoute::parse_claimed_url(raw_url) {
+    match XRoute::parse_claimed_url_with_web_origin(raw_url, &endpoints.web_origin) {
         Some(XRoute::ConversationThread { status_id, .. }) => Ok(status_id),
         Some(_) => Err(format!(
             "Expected an X status/thread URL (e.g. {}/<user>/status/<id>), got: {raw_url}",

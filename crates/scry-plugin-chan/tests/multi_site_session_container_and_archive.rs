@@ -617,7 +617,7 @@ async fn test_mixed_site_container_you_loading_quote_reply_media_and_8chan_scree
     store_4c.set_user_post("v", 500, 500, Some("pw4chan"));
     store_moe.set_user_post("v", 500, 505, Some("pw8chan"));
 
-    let sha_505: String = std::iter::repeat_n('7', 64).collect();
+    let sha_505 = scry_runtime::sha256_hex(&png_bytes);
     let att_505 = PostAttachment::from_lynxchan_sha256(LynxChanAttachmentSpec {
         site_id: &SiteId::eight_chan_moe(),
         board: "v",

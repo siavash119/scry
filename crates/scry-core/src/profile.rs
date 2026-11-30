@@ -27,6 +27,8 @@ pub const DEFAULT_THUMBNAIL_CACHE_BUDGET_MIB: u32 = 64;
 pub const SETTINGS_BUNDLE_VERSION: u32 = 1;
 pub const DEFAULT_SHELL_USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0";
+pub const DEFAULT_EXTERNAL_PLAYER_COMMAND: &str = "";
+pub const DEFAULT_YT_DLP_COMMAND: &str = "yt-dlp";
 
 /// Normalizes an application-wide UI & font zoom factor into `[MIN_UI_SCALE, MAX_UI_SCALE]`
 /// rounded to `0.05` precision (`1.0` fallback on non-finite values).
@@ -119,6 +121,14 @@ fn default_unified_feed_max_card_width() -> u32 {
 
 fn default_shell_user_agent() -> String {
     DEFAULT_SHELL_USER_AGENT.to_string()
+}
+
+fn default_external_player_command() -> String {
+    DEFAULT_EXTERNAL_PLAYER_COMMAND.to_string()
+}
+
+fn default_yt_dlp_command() -> String {
+    DEFAULT_YT_DLP_COMMAND.to_string()
 }
 
 fn default_dockable_panel_width() -> f32 {
@@ -428,6 +438,10 @@ pub struct ShellSettings {
     pub dockable_panels: HashMap<String, DockablePanelPrefs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_browser_command: Option<String>,
+    #[serde(default = "default_external_player_command")]
+    pub external_player_command: String,
+    #[serde(default = "default_yt_dlp_command")]
+    pub yt_dlp_command: String,
     #[serde(default = "default_shell_user_agent")]
     pub default_user_agent: String,
     #[serde(default)]
@@ -484,6 +498,8 @@ impl Default for ShellSettings {
             settings_window_height: default_settings_window_height(),
             dockable_panels: HashMap::new(),
             fallback_browser_command: None,
+            external_player_command: default_external_player_command(),
+            yt_dlp_command: default_yt_dlp_command(),
             default_user_agent: default_shell_user_agent(),
             use_account_cookies_in_private_tabs: false,
             cookie_import_source: crate::cookie::CookieImportSource::Auto,
@@ -524,6 +540,23 @@ impl ShellSettings {
             default_shell_user_agent()
         } else {
             trimmed_ua.to_string()
+        };
+        let sanitized_player: String = self
+            .external_player_command
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n')
+            .collect();
+        self.external_player_command = sanitized_player.trim().to_string();
+        let sanitized_ytdlp: String = self
+            .yt_dlp_command
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n')
+            .collect();
+        let trimmed_ytdlp = sanitized_ytdlp.trim();
+        self.yt_dlp_command = if trimmed_ytdlp.is_empty() {
+            default_yt_dlp_command()
+        } else {
+            trimmed_ytdlp.to_string()
         };
         for prefs in self.dockable_panels.values_mut() {
             *prefs = std::mem::take(prefs).normalized();
@@ -610,6 +643,62 @@ impl ShellSettings {
     /// Resets `default_user_agent` to [`DEFAULT_SHELL_USER_AGENT`].
     pub fn reset_default_user_agent(&mut self) {
         self.default_user_agent = default_shell_user_agent();
+    }
+
+    /// Resets `external_player_command` and `yt_dlp_command` to factory defaults.
+    pub fn reset_external_playback_commands(&mut self) {
+        self.external_player_command = default_external_player_command();
+        self.yt_dlp_command = default_yt_dlp_command();
+    }
+
+    /// Migrates legacy `external_player_command` and `yt_dlp_command` properties out of an `x`
+    /// plugin JSON object into [`Self`] when [`Self`] still holds default values, removing the
+    /// obsolete keys from `x_json` and returning `(shell_changed, x_json_cleaned)`.
+    pub fn migrate_legacy_x_player_settings(
+        &mut self,
+        x_json: &mut serde_json::Value,
+    ) -> (bool, bool) {
+        let Some(obj) = x_json.as_object_mut() else {
+            return (false, false);
+        };
+        let mut shell_changed = false;
+        let mut x_cleaned = false;
+
+        if let Some(ext_val) = obj.remove("external_player_command") {
+            x_cleaned = true;
+            if self.external_player_command.trim().is_empty()
+                && let Some(raw_str) = ext_val.as_str()
+            {
+                let sanitized: String = raw_str
+                    .chars()
+                    .filter(|&c| c != '\r' && c != '\n')
+                    .collect();
+                let trimmed = sanitized.trim();
+                if !trimmed.is_empty() {
+                    self.external_player_command = trimmed.to_string();
+                    shell_changed = true;
+                }
+            }
+        }
+
+        if let Some(ytdlp_val) = obj.remove("yt_dlp_command") {
+            x_cleaned = true;
+            let shell_is_default = self.yt_dlp_command.trim().is_empty()
+                || self.yt_dlp_command.trim() == DEFAULT_YT_DLP_COMMAND;
+            if shell_is_default && let Some(raw_str) = ytdlp_val.as_str() {
+                let sanitized: String = raw_str
+                    .chars()
+                    .filter(|&c| c != '\r' && c != '\n')
+                    .collect();
+                let trimmed = sanitized.trim();
+                if !trimmed.is_empty() && trimmed != DEFAULT_YT_DLP_COMMAND {
+                    self.yt_dlp_command = trimmed.to_string();
+                    shell_changed = true;
+                }
+            }
+        }
+
+        (shell_changed, x_cleaned)
     }
 
     /// Steps `ui_scale` by `delta` (e.g. `+0.1` or `-0.1`), clamping to `[MIN_UI_SCALE, MAX_UI_SCALE]`
@@ -827,10 +916,14 @@ pub struct SettingsBundle {
 }
 
 impl SettingsBundle {
-    pub fn new(shell: ShellSettings, plugins: HashMap<String, serde_json::Value>) -> Self {
+    pub fn new(mut shell: ShellSettings, mut plugins: HashMap<String, serde_json::Value>) -> Self {
+        shell = shell.normalized();
+        if let Some(x_val) = plugins.get_mut("x") {
+            let _ = shell.migrate_legacy_x_player_settings(x_val);
+        }
         Self {
             version: SETTINGS_BUNDLE_VERSION,
-            shell: shell.normalized(),
+            shell,
             plugins,
         }
     }
@@ -848,6 +941,9 @@ impl SettingsBundle {
         let mut parsed: Self =
             serde_json::from_value(val).map_err(|e| format!("Invalid settings bundle schema: {e}"))?;
         parsed.shell = parsed.shell.normalized();
+        if let Some(x_val) = parsed.plugins.get_mut("x") {
+            let _ = parsed.shell.migrate_legacy_x_player_settings(x_val);
+        }
         Ok(parsed)
     }
 
@@ -996,7 +1092,7 @@ where
             });
         }
     } else {
-        if first == "import-cookies" {
+        if matches!(first, "import-cookies" | "download") {
             return Ok(ParsedShellCli::ShellSubcommand {
                 subcommand: first.to_string(),
                 args: raw[1..].to_vec(),
@@ -1084,6 +1180,15 @@ pub fn format_shell_help(
             ),
             "Import browser, file, or cURL cookies across all enabled plugins",
         ));
+        if plugins
+            .iter()
+            .any(|(_, subs)| subs.iter().any(|s| s.name == "download"))
+        {
+            formatted_subs.push((
+                format!("{app_id} download <URL> [ARGS...]"),
+                "Archive a thread or post URL via the enabled plugin that claims <URL>",
+            ));
+        }
     }
     for (plugin_id, subs) in plugins {
         for sub in *subs {
