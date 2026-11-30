@@ -12,7 +12,7 @@ pub use crate::model::api::external_archive::{
     default_external_archive_providers, extract_domain_from_url, format_board_csv,
     import_4chan_x_archives_json, parse_board_csv, unique_provider_id,
 };
-use crate::model::api::rate_limiter::{
+use crate::model::api::endpoint::{
     DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS, DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT,
     DEFAULT_CHAN_API_MIN_INTERVAL_MS, DEFAULT_CHAN_MEDIA_MAX_CONCURRENT, RateLimitConfig,
 };

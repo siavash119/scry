@@ -61,7 +61,7 @@ A login, identity, or user-session cookie (the safe default classification for n
 _Avoid_: AuthCookie, LoginToken
 
 **AuthRecoveryBanner**:
-A reusable inline recovery bar displayed when an origin withholds content behind an anti-bot challenge, account lock, or missing `AccountCookie`, offering actions to open the target URL in the user's external browser and re-import browser cookies into `CookieStore`.
+A reusable inline recovery bar displayed when an origin withholds content behind an anti-bot challenge, account lock, or missing `AccessCookie` or `AccountCookie`, offering actions to open the target URL in a chosen external browser, import cookies from a browser profile or clipboard into `CookieStore`, and retry the blocked request.
 _Avoid_: ChallengePopup, CaptchaSolver, LoginModal
 
 **ClosedTabEntry**:
@@ -115,8 +115,8 @@ The per-plugin tab-state store inside `ViewRouter` owning each tab's live plugin
 _Avoid_: TabStateMap, StashCache
 
 **EndpointRateLimiter**:
-A shared two-lane (`Interactive` ahead of `Background`) request scheduler in the runtime that paces outgoing API and media calls per origin or endpoint using both minimum-interval spacing and server-reported quota reset windows.
-_Avoid_: ThrottleLoop, SleepTimer
+A shared two-lane (`Interactive` ahead of `Background`) request scheduler that paces outgoing API and media calls per origin or endpoint using minimum-interval spacing, optional per-resource poll cooldowns, in-flight request coalescing, and server-reported quota or backoff windows.
+_Avoid_: ThrottleLoop, SleepTimer, PluginRateLimiter
 
 **MediaStore**:
 The shared media authority supplying plugins and views with decoded images, resampled previews, streamed animated frames, tab-scoped ephemeral downloads, and isolated `PrivateTab` media buffers wiped when private browsing closes, enforcing `MediaResidencyPolicy` across active and collapsed media.
@@ -163,8 +163,20 @@ A windowed vertical sequence of cards or items that mounts only the active viewp
 _Avoid_: VirtualList, InfiniteScroller
 
 **StreamJumpList**:
-A per-tab bounded back and forward stack of prior intra-stream focus positions recorded before quote, ancestor, or cross-reference jumps inside a `VirtualStream`, distinct from route-level `RouteHistory`.
-_Avoid_: ScrollHistory, BackStack
+A per-tab bounded back and forward stack of prior intra-stream focus and scroll positions recorded before quote, ancestor, search, or cross-reference jumps inside a `VirtualStream`, distinct from route-level `RouteHistory`.
+_Avoid_: JumpList, ScrollHistory, BackStack
+
+**StreamSelection**:
+A per-tab set of user-marked root cards within a `VirtualStream` targeted for selective stream filtering or multi-card `StreamScreenshot` capture, distinct from single-card keyboard focus.
+_Avoid_: CheckedCards, MarkedItems, HighlightSet
+
+**StreamScreenshot**:
+A chrome-free offscreen-rendered image of the focused card (including any expanded inline replies and media), a `StreamSelection`, or an entire `VirtualStream` across any participating `ViewPlugin` or `UnifiedFeed`, withholding automatic disk persistence in `PrivateTab`s.
+_Avoid_: WindowCapture, ScreenGrab, ViewportDump
+
+**ScreenshotFilenameConfig**:
+The user-configurable set of token-expanded filename templates naming saved `StreamScreenshot` files across single-card, `StreamSelection`, and full-stream captures.
+_Avoid_: ScreenshotNamingRule, ImageFilenamePattern
 
 **SharedKeybind**:
 A cross-plugin keyboard shortcut owned by scry for universal stream navigation, edge alignment, inline reply nesting, media inspection, and draft initiation that applies uniformly across `UnifiedFeed` and every participating `ViewPlugin`.

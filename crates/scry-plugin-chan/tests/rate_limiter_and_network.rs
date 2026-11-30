@@ -156,8 +156,24 @@ async fn test_api_spacing_bucket_paces_json_while_media_downloads_run_concurrent
         media_elapsed
     );
 
-    // Verify RateLimitOrigin and RequestPriority are publicly usable at the seam
-    let _ = (RateLimitOrigin::ChanSite, RequestPriority::Interactive);
+    // Verify ChanRepository delegates directly to scry_runtime::EndpointRateLimiter,
+    // shares scry_runtime::RequestPriority, and deletes the legacy shadow rate_limiter.rs
+    let shared_limiter: &scry_runtime::EndpointRateLimiter = repo.rate_limiter();
+    let prio: scry_runtime::RequestPriority = RequestPriority::Interactive;
+    assert_eq!(prio, scry_runtime::RequestPriority::Interactive);
+    assert_eq!(
+        shared_limiter
+            .config()
+            .bucket_for(&RateLimitOrigin::ChanSite.bucket_key())
+            .min_interval,
+        Duration::from_millis(160)
+    );
+    assert!(
+        !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/model/api/rate_limiter.rs")
+            .exists(),
+        "ChanPlugin shadow rate_limiter.rs must be deleted outright"
+    );
 
     server_task.abort();
 }

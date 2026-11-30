@@ -8,7 +8,6 @@ pub mod index;
 pub(crate) mod lynxchan;
 pub mod post;
 pub mod posting;
-pub mod rate_limiter;
 
 pub use archive::Archive;
 pub use board::{Board, BoardCooldowns, BoardsResponse};
@@ -18,8 +17,11 @@ pub use client::{
     EphemeralMediaBytes, TransportOutcome, log_web_error, log_web_request, log_web_response,
 };
 pub use endpoint::{
-    BoardCode, BoardSpec, BoardTarget, ChanDialect, ChanSite, EIGHT_CHAN_MOE_SITE_ID,
-    FOUR_CHAN_SITE_ID, OverboardKind, SiteId, SiteParsedTarget, SiteRegistry, ThreadKey,
+    BoardCode, BoardSpec, BoardTarget, CHAN_SAME_THREAD_MIN_POLL_INTERVAL, ChanDialect, ChanSite,
+    DEFAULT_ARCHIVE_API_BURST, DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS,
+    DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT, DEFAULT_CHAN_API_MIN_INTERVAL_MS,
+    DEFAULT_CHAN_MEDIA_MAX_CONCURRENT, EIGHT_CHAN_MOE_SITE_ID, FOUR_CHAN_SITE_ID, OverboardKind,
+    RateLimitConfig, RateLimitOrigin, SiteId, SiteParsedTarget, SiteRegistry, ThreadKey,
     strip_site_title_prefix,
 };
 pub use external_archive::{
@@ -27,7 +29,7 @@ pub use external_archive::{
     default_external_archive_providers, extract_domain_from_url, format_board_csv,
     import_4chan_x_archives_json, parse_board_csv, unique_provider_id,
 };
-pub use rate_limiter::{RateLimitConfig, RateLimitOrigin, RateLimiter, RequestPriority};
+pub use scry_runtime::RequestPriority;
 pub use index::{IndexPage, PageThread, PageThreadStub, ThreadsIndexResponse, ThreadsPage};
 pub use post::{
     annotate_you_quotes, clean_html_comment, decode_html_entities, extract_html_quote_targets,

@@ -15,7 +15,7 @@ An individual uploaded media or file entry belonging to a post (zero, one, or ma
 _Avoid_: PostFile, MediaSlot, UploadItem
 
 **TabSession**:
-The per-tab imageboard browsing state holding loaded board, thread, catalog, or archive data, `PostFocus`, `PostSelection`, inline nested reply expansion paths, expanded media state, unread and `(You)` tracking, per-thread auto-refresh state, and `JumpList` history.
+The per-tab imageboard browsing state holding loaded board, thread, catalog, or archive data, `PostFocus`, `PostSelection`, inline nested reply expansion paths, expanded media state, unread and `(You)` tracking, per-thread auto-refresh state, and scry `StreamJumpList` history.
 _Avoid_: TabViewState, TabContext, ViewModel
 
 **PostStream**:
@@ -35,16 +35,12 @@ The per-tab active post or thread cursor (root post plus optional `NestedReplyPa
 _Avoid_: SelectedPost, ActiveCard, CursorIndex
 
 **PostSelection**:
-A per-tab set of user-marked root post numbers within a Thread or Merged Container stream targeted for batch actions such as multi-post screenshot capture.
+An imageboard specialization of scry's `StreamSelection` representing marked root post numbers within a Thread or Merged Container `PostStream` targeted for selective filtering or multi-post `PostScreenshot` capture.
 _Avoid_: CheckedPosts, MarkedItems, HighlightSet
 
 **NestedReplyPath**:
 An ordered chain of post references starting at a root or OP post and ending at an inline-expanded local or cross-thread quoted/replying post or Board Index preview reply, uniquely identifying a nested card at any depth.
 _Avoid_: QuoteChain, ReplyTreeKey
-
-**JumpList**:
-A per-tab bounded stack of prior `PostFocus` positions within a thread stream recorded before quote-jump navigation (`Ctrl+o` / `Ctrl+i`), distinct from scry's route-level `RouteHistory`.
-_Avoid_: ScrollHistory, BackStack
 
 ### Composition, Screenshots & Settings
 
@@ -57,15 +53,11 @@ The selected posting target for a `PostDraft` — either a new thread on a speci
 _Avoid_: ReplyTarget, TargetRoute, PostEndpoint
 
 **PostScreenshot**:
-An offscreen-rendered image of a single focused post (with its inline nested replies), a `PostSelection`, or an entire Thread or Merged Container stream without window chrome or focus borders.
+An imageboard specialization of scry's `StreamScreenshot` rendering a focused `PostCard` (with its inline nested replies), a `PostSelection`, or an entire Thread or Merged Container `PostStream` without window chrome or focus borders.
 _Avoid_: WindowCapture, ScreenGrab, Snapshot
 
-**ScreenshotFilenameConfig**:
-The user-configurable set of filename templates for `PostScreenshot` files across Thread and Container streams and single-post, selected-posts, and full-stream targets.
-_Avoid_: ScreenshotNamingRule, ImageFilenamePattern
-
 **ChanSettingsSection**:
-The imageboard configuration sections contributed by `ChanPlugin` into scry's unified Settings view, covering reading and thread-update preferences, posting defaults and authentication, local archive storage, external archives and network rate limits, screenshot routing and filename templates, and content filters.
+The imageboard configuration sections contributed by `ChanPlugin` into scry's unified Settings view, covering reading and thread-update preferences, posting defaults and authentication, local archive storage, external archives and network rate limits, and content filters.
 _Avoid_: PreferencesDialog, OptionsPopup
 
 ### Archiving, Persistence & Auth

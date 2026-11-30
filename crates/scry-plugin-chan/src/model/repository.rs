@@ -556,6 +556,10 @@ impl ChanRepository {
         self.client.set_external_archives(archives);
     }
 
+    pub fn rate_limiter(&self) -> &scry_runtime::EndpointRateLimiter {
+        self.client.rate_limiter()
+    }
+
     pub fn rate_limit_config(&self) -> RateLimitConfig {
         self.client.rate_limit_config()
     }

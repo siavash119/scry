@@ -3,8 +3,7 @@ use super::external_archive::{
     parse_foolfuuka_post_response, parse_foolfuuka_thread_response,
 };
 use super::post::{MediaRef, Post, sanitize_flag_id};
-use super::rate_limiter::{CoalesceThreadKey, InflightThreadHandle};
-pub use super::rate_limiter::{RateLimitConfig, RateLimitOrigin, RateLimiter, RequestPriority};
+pub use super::{RateLimitConfig, RateLimitOrigin, RequestPriority};
 use super::{
     parse_site_boards, parse_site_catalog, parse_site_index_page, parse_site_thread, parse_thread,
     ApiError, BoardsResponse, CatalogPage, CatalogResponse, CatalogThread, ChanDialect, ChanSite,
@@ -12,11 +11,59 @@ use super::{
 };
 use crate::model::archive_store::{ArchiveStore, VALID_1X1_JPEG, VALID_1X1_PNG};
 use scry_core::MediaKey;
+use scry_runtime::{EndpointInflightHandle, EndpointRateLimiter};
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+#[derive(Debug, Clone)]
+enum CoalescedThreadError {
+    NotFound(String),
+    InvalidFormat(String),
+    CloudflareChallenge {
+        domain: String,
+        url: String,
+        message: String,
+    },
+}
+
+impl From<ApiError> for CoalescedThreadError {
+    fn from(err: ApiError) -> Self {
+        match err {
+            ApiError::NotFound(m) => Self::NotFound(m),
+            ApiError::Json(e) => Self::InvalidFormat(e.to_string()),
+            ApiError::InvalidFormat(m) => Self::InvalidFormat(m),
+            ApiError::CloudflareChallenge {
+                domain,
+                url,
+                message,
+            } => Self::CloudflareChallenge {
+                domain,
+                url,
+                message,
+            },
+        }
+    }
+}
+
+impl From<CoalescedThreadError> for ApiError {
+    fn from(err: CoalescedThreadError) -> Self {
+        match err {
+            CoalescedThreadError::NotFound(m) => Self::NotFound(m),
+            CoalescedThreadError::InvalidFormat(m) => Self::InvalidFormat(m),
+            CoalescedThreadError::CloudflareChallenge {
+                domain,
+                url,
+                message,
+            } => Self::CloudflareChallenge {
+                domain,
+                url,
+                message,
+            },
+        }
+    }
+}
 
 fn fallback_background_runtime() -> Option<&'static tokio::runtime::Runtime> {
     static RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
@@ -95,7 +142,7 @@ pub(crate) struct ChanClient {
     tracker: Arc<DownloadTracker>,
     private_bytes: EphemeralMediaBytes,
     http_validators: SharedHttpValidators,
-    rate_limiter: Arc<RateLimiter>,
+    rate_limiter: EndpointRateLimiter,
     external_archives: Arc<RwLock<Vec<ExternalArchiveProvider>>>,
     auto_archive: Arc<AtomicBool>,
     cookie_store: scry_runtime::SharedCookieStore,
@@ -214,7 +261,7 @@ impl ChanClient {
             tracker: Arc::new(DownloadTracker::default()),
             private_bytes: Arc::new(RwLock::new(HashMap::new())),
             http_validators: Arc::new(RwLock::new(HashMap::new())),
-            rate_limiter: Arc::new(RateLimiter::new(rate_limits)),
+            rate_limiter: EndpointRateLimiter::new(rate_limits.to_endpoint_config()),
             external_archives: Arc::new(RwLock::new(default_archives)),
             auto_archive: Arc::new(AtomicBool::new(true)),
             cookie_store: scry_runtime::SharedCookieStore::in_memory_with_specs(
@@ -238,7 +285,7 @@ impl ChanClient {
             tracker: Arc::new(DownloadTracker::default()),
             private_bytes: Arc::new(RwLock::new(HashMap::new())),
             http_validators: Arc::new(RwLock::new(HashMap::new())),
-            rate_limiter: Arc::new(RateLimiter::default()),
+            rate_limiter: EndpointRateLimiter::new(RateLimitConfig::default().to_endpoint_config()),
             external_archives: Arc::new(RwLock::new(default_archives)),
             auto_archive: Arc::new(AtomicBool::new(true)),
             cookie_store: scry_runtime::SharedCookieStore::in_memory_with_specs(
@@ -670,7 +717,7 @@ impl ChanClient {
         self.tracker = Arc::clone(&other.tracker);
         self.private_bytes = Arc::clone(&other.private_bytes);
         self.http_validators = Arc::clone(&other.http_validators);
-        self.rate_limiter = Arc::clone(&other.rate_limiter);
+        self.rate_limiter = other.rate_limiter.clone();
         self.external_archives = Arc::clone(&other.external_archives);
         self.auto_archive = Arc::clone(&other.auto_archive);
         self.cookie_store = other.cookie_store.clone();
@@ -698,12 +745,16 @@ impl ChanClient {
         self.auto_archive.load(Ordering::Acquire)
     }
 
+    pub fn rate_limiter(&self) -> &EndpointRateLimiter {
+        &self.rate_limiter
+    }
+
     pub fn apply_rate_limits(&self, config: RateLimitConfig) {
-        self.rate_limiter.update_config(config);
+        self.rate_limiter.update_config(config.to_endpoint_config());
     }
 
     pub fn rate_limit_config(&self) -> RateLimitConfig {
-        self.rate_limiter.config()
+        RateLimitConfig::from_endpoint_config(&self.rate_limiter.config())
     }
 
     pub fn origin_for_url(&self, url: &str) -> RateLimitOrigin {
@@ -1347,8 +1398,9 @@ impl ChanClient {
         url: &str,
         ims: Option<String>,
         priority: RequestPriority,
-        inflight: Option<&InflightThreadHandle>,
+        inflight: Option<&EndpointInflightHandle>,
     ) -> TransportOutcome {
+        let bucket = origin.bucket_key();
         match &self.transport {
             HttpTransport::Fixture => TransportOutcome::Unavailable,
             HttpTransport::Reqwest { client, .. } => {
@@ -1357,13 +1409,13 @@ impl ChanClient {
                         && let Some(handle) = inflight
                     {
                         self.rate_limiter
-                            .acquire_api_slot_for_inflight(handle, priority)
+                            .acquire_for_inflight(handle, priority)
                             .await;
                     } else {
                         let eff_prio = inflight
                             .map(|h| h.effective_priority(priority))
                             .unwrap_or(priority);
-                        self.rate_limiter.acquire_api_slot(origin, eff_prio).await;
+                        self.rate_limiter.acquire(&bucket, eff_prio).await;
                     }
 
                     let ua = self.effective_user_agent_for_url(url);
@@ -1413,7 +1465,7 @@ impl ChanClient {
                             }
                             if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
                                 self.rate_limiter
-                                    .record_rate_limit_backoff(origin, retry_after.as_deref());
+                                    .record_backoff(&bucket, retry_after.as_deref());
                                 if attempt == 0 {
                                     continue;
                                 }
@@ -1431,8 +1483,7 @@ impl ChanClient {
                                 .get("retry-after")
                                 .and_then(|v| v.to_str().ok());
                             self.ingest_response_cookies_from_headers(url, &headers, false);
-                            self.rate_limiter
-                                .record_rate_limit_backoff(origin, retry_after);
+                            self.rate_limiter.record_backoff(&bucket, retry_after);
                             if attempt == 0 {
                                 continue;
                             }
@@ -1445,7 +1496,7 @@ impl ChanClient {
                             self.ingest_response_cookies_from_headers(url, resp.headers(), true);
                             let domain = self.cookie_domain_for_url(url);
                             self.cookie_store.clear_cf_challenged(&domain);
-                            self.rate_limiter.record_success(origin);
+                            self.rate_limiter.record_success(&bucket);
                             return TransportOutcome::NotModified;
                         }
                         Ok(resp) if resp.status().is_success() => {
@@ -1471,14 +1522,14 @@ impl ChanClient {
                             let domain = self.cookie_domain_for_url(url);
                             self.cookie_store.clear_cf_challenged(&domain);
                             self.record_last_modified_header(url, &headers);
-                            self.rate_limiter.record_success(origin);
+                            self.rate_limiter.record_success(&bucket);
                             return TransportOutcome::Ok(text);
                         }
                         Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
                             self.ingest_response_cookies_from_headers(url, resp.headers(), false);
                             let domain = self.cookie_domain_for_url(url);
                             self.cookie_store.clear_cf_challenged(&domain);
-                            self.rate_limiter.record_success(origin);
+                            self.rate_limiter.record_success(&bucket);
                             return TransportOutcome::NotFound;
                         }
                         Ok(resp) => {
@@ -1813,30 +1864,41 @@ impl ChanClient {
                 .await;
         }
 
-        let key = CoalesceThreadKey {
-            origin: self.site_rate_limit_origin(),
-            board: clean_board.clone(),
-            thread_no,
-            has_store: store.is_some(),
-            is_private: self.is_private_scope,
-        };
+        let bucket = self.site_rate_limit_origin().bucket_key();
+        let coalesce_key = format!(
+            "thread:{clean_board}:{thread_no}:store={}:priv={}",
+            store.is_some(),
+            self.is_private_scope
+        );
         let client_cloned = self.clone();
         let store_cloned = store.cloned();
         self.rate_limiter
-            .coalesce_thread_fetch(key, priority, move |handle| async move {
-                client_cloned
-                    .fetch_thread_unified(
-                        &clean_board,
-                        thread_no,
-                        store_cloned.as_ref(),
-                        existing_in_ram,
-                        priority,
-                        ThreadFetchGoal::Standard,
-                        Some(&handle),
+            .coalesce_or_else(
+                &bucket,
+                &coalesce_key,
+                priority,
+                move |handle| async move {
+                    client_cloned
+                        .fetch_thread_unified(
+                            &clean_board,
+                            thread_no,
+                            store_cloned.as_ref(),
+                            existing_in_ram,
+                            priority,
+                            ThreadFetchGoal::Standard,
+                            Some(&handle),
+                        )
+                        .await
+                        .map_err(CoalescedThreadError::from)
+                },
+                || {
+                    CoalescedThreadError::InvalidFormat(
+                        "In-flight thread request aborted".to_string(),
                     )
-                    .await
-            })
+                },
+            )
             .await
+            .map_err(ApiError::from)
     }
 
     /// Sequentially queries enabled `ExternalArchive` providers covering `board` in priority order
@@ -2117,7 +2179,7 @@ impl ChanClient {
         existing_in_ram: Option<Thread>,
         priority: RequestPriority,
         goal: ThreadFetchGoal,
-        inflight: Option<&InflightThreadHandle>,
+        inflight: Option<&EndpointInflightHandle>,
     ) -> Result<Thread, ApiError> {
         let is_fixture = matches!(self.transport, HttpTransport::Fixture);
         let raw_disk_existing = store.and_then(|s| s.load_thread(clean_board, thread_no));
@@ -2181,9 +2243,13 @@ impl ChanClient {
                 ThreadFetchGoal::CrossQuote { force_refresh, .. } if force_refresh || has_disk_json
             );
 
+        let site_origin = self.site_rate_limit_origin();
+        let site_bucket = site_origin.bucket_key();
+        let poll_resource_key = format!("thread:{clean_board}:{thread_no}");
+
         if !is_fixture && !skip_ims_and_poll_guard {
             self.rate_limiter
-                .await_same_thread_poll_guard(clean_board, thread_no, priority, inflight)
+                .await_resource_poll_guard(&site_bucket, &poll_resource_key, priority, inflight)
                 .await;
         }
         let url = self.site.thread_url(clean_board, thread_no);
@@ -2201,17 +2267,12 @@ impl ChanClient {
         let mut last_parse_err: Option<ApiError> = None;
 
         match self
-            .send_conditional_get_internal(
-                &self.site_rate_limit_origin(),
-                &url,
-                ims,
-                priority,
-                inflight,
-            )
+            .send_conditional_get_internal(&site_origin, &url, ims, priority, inflight)
             .await
         {
             TransportOutcome::NotModified => {
-                self.rate_limiter.record_thread_poll(clean_board, thread_no);
+                self.rate_limiter
+                    .record_resource_poll(&site_bucket, &poll_resource_key);
                 let mut loaded = store
                     .and_then(|s| s.load_thread(clean_board, thread_no))
                     .filter(|_| !had_poisoned_disk_thread)
@@ -2247,7 +2308,8 @@ impl ChanClient {
                 }
             }
             TransportOutcome::Ok(text) => {
-                self.rate_limiter.record_thread_poll(clean_board, thread_no);
+                self.rate_limiter
+                    .record_resource_poll(&site_bucket, &poll_resource_key);
                 match parse_site_thread(&text, &self.site, clean_board, thread_no) {
                     Ok(remote_thread) => {
                         self.flush_validator_to_store(&url, save_store.or(store));
@@ -2797,7 +2859,7 @@ impl ChanClient {
             ));
         };
 
-        let origin = self.origin_for_url(url);
+        let origin_bucket = self.origin_for_url(url).bucket_key();
         let mut attempts = 0;
         let max_attempts = retries.max(1);
         let mut rate_limit_retried = false;
@@ -2807,7 +2869,7 @@ impl ChanClient {
             attempts += 1;
             let permit = self
                 .rate_limiter
-                .acquire_media_permit(&origin, priority)
+                .acquire_media_permit(&origin_bucket, priority)
                 .await;
             let (ua, referer) = self.resolve_archive_media_headers(url, archive_source_domain);
             let mut req = client
@@ -2852,7 +2914,7 @@ impl ChanClient {
                             ApiError::InvalidFormat(format!("Failed reading response stream: {}", e))
                         })?;
                         drop(permit);
-                        self.rate_limiter.record_success(&origin);
+                        self.rate_limiter.record_success(&origin_bucket);
                         match (dest, store) {
                             (MediaKey::Disk(path), Some(s)) => {
                                 let written_path = if path.extension().is_none()
@@ -2912,7 +2974,7 @@ impl ChanClient {
                         }
                         if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
                             self.rate_limiter
-                                .record_rate_limit_backoff(&origin, retry_after.as_deref());
+                                .record_backoff(&origin_bucket, retry_after.as_deref());
                             if !rate_limit_retried {
                                 rate_limit_retried = true;
                                 continue;
@@ -2928,7 +2990,7 @@ impl ChanClient {
                         self.ingest_response_cookies_from_headers(url, &headers, false);
                         drop(permit);
                         self.rate_limiter
-                            .record_rate_limit_backoff(&origin, retry_after);
+                            .record_backoff(&origin_bucket, retry_after);
                         if !rate_limit_retried {
                             rate_limit_retried = true;
                             continue;
@@ -3457,7 +3519,10 @@ impl ChanClient {
             }
             HttpTransport::Reqwest { client, .. } => {
                 self.rate_limiter
-                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
+                    .acquire(
+                        &self.site_rate_limit_origin().bucket_key(),
+                        RequestPriority::Interactive,
+                    )
                     .await;
                 log_web_request("GET", &url);
                 let eff_ua = self.effective_user_agent_for_url(&url);
@@ -3564,7 +3629,10 @@ impl ChanClient {
                 no_redirect,
             } => {
                 self.rate_limiter
-                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
+                    .acquire(
+                        &self.site_rate_limit_origin().bucket_key(),
+                        RequestPriority::Interactive,
+                    )
                     .await;
                 log_web_request("GET", &url);
                 let eff_ua = self.effective_user_agent_for_url(&url);
@@ -3737,7 +3805,10 @@ impl ChanClient {
             }
             HttpTransport::Reqwest { client, .. } => {
                 self.rate_limiter
-                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
+                    .acquire(
+                        &self.site_rate_limit_origin().bucket_key(),
+                        RequestPriority::Interactive,
+                    )
                     .await;
                 log_web_request("POST", &url);
                 let eff_ua = self.effective_user_agent_for_url(&url);
@@ -3828,7 +3899,10 @@ impl ChanClient {
             }
             HttpTransport::Reqwest { client, .. } => {
                 self.rate_limiter
-                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
+                    .acquire(
+                        &self.site_rate_limit_origin().bucket_key(),
+                        RequestPriority::Interactive,
+                    )
                     .await;
                 log_web_request("POST", &url);
                 let eff_ua = self.effective_user_agent_for_url(&url);
@@ -3945,8 +4019,8 @@ impl ChanClient {
                 }
                 HttpTransport::Reqwest { client, .. } => {
                     self.rate_limiter
-                        .acquire_api_slot(
-                            &self.site_rate_limit_origin(),
+                        .acquire(
+                            &self.site_rate_limit_origin().bucket_key(),
                             RequestPriority::Interactive,
                         )
                         .await;
@@ -4061,7 +4135,10 @@ impl ChanClient {
             }
             HttpTransport::Reqwest { client, .. } => {
                 self.rate_limiter
-                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
+                    .acquire(
+                        &self.site_rate_limit_origin().bucket_key(),
+                        RequestPriority::Interactive,
+                    )
                     .await;
                 log_web_request("POST", &url);
                 let eff_ua = self.effective_user_agent_for_url(&url);
@@ -4177,7 +4254,10 @@ impl ChanClient {
             }
             HttpTransport::Reqwest { client, .. } => {
                 self.rate_limiter
-                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
+                    .acquire(
+                        &self.site_rate_limit_origin().bucket_key(),
+                        RequestPriority::Interactive,
+                    )
                     .await;
                 log_web_request("POST", &url);
                 let eff_ua = self.effective_user_agent_for_url(&url);
@@ -4253,8 +4333,8 @@ impl ChanClient {
                 }
                 HttpTransport::Reqwest { client, .. } => {
                     self.rate_limiter
-                        .acquire_api_slot(
-                            &self.site_rate_limit_origin(),
+                        .acquire(
+                            &self.site_rate_limit_origin().bucket_key(),
                             RequestPriority::Interactive,
                         )
                         .await;
@@ -4320,7 +4400,10 @@ impl ChanClient {
             }
             HttpTransport::Reqwest { client, .. } => {
                 self.rate_limiter
-                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
+                    .acquire(
+                        &self.site_rate_limit_origin().bucket_key(),
+                        RequestPriority::Interactive,
+                    )
                     .await;
                 log_web_request("POST", &url);
                 let eff_ua = self.effective_user_agent_for_url(&url);
