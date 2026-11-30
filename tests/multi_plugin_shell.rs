@@ -284,11 +284,11 @@ async fn test_standalone_scry_chan_browser_shell_tabs_keybinds_stash_and_setting
         "appearance",
         "keybindings",
         "privacy",
+        "screenshots",
         "backup",
         "chan:general",
         "chan:auth",
         "chan:storage",
-        "chan:screenshots",
         "chan:filters",
     ] {
         shell.settings_mut().select_window_section(section);
@@ -1666,13 +1666,13 @@ async fn test_settings_window_5_chan_sections_scrollable_responsive_top_bar_and_
             "appearance",
             "keybindings",
             "privacy",
+            "screenshots",
             "plugins",
             "backup",
             "chan:general",
             "chan:auth",
             "chan:storage",
             "chan:external_archives",
-            "chan:screenshots",
             "chan:filters",
             "notes:general",
         ]
@@ -2044,7 +2044,7 @@ async fn test_toolbar_per_plugin_reset_space_preserving_fallback_and_profile_fol
     let settings_wid = shell.settings_window_id().expect("settings window");
     shell
         .settings_mut()
-        .select_window_section("chan:screenshots");
+        .select_window_section("chan:storage");
     let tab_count_before = shell.focused_tree().expect("tree").nodes.len();
 
     // 1. Toolbar RequestResetPluginSettings opens inline confirmation banner; Escape cancels first
@@ -3412,7 +3412,7 @@ async fn test_universal_settings_path_row_text_inputs_picked_paths_and_headless_
             width: vp_w,
             height: vp_h,
         });
-        for sec in ["privacy", "backup", "chan:storage", "chan:screenshots"] {
+        for sec in ["privacy", "screenshots", "backup", "chan:storage"] {
             shell.settings_mut().select_window_section(sec);
             let mut elem = shell.view_settings_window();
             let mut tree = Tree::empty();

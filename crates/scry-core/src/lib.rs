@@ -9,6 +9,7 @@ pub mod feed;
 pub mod keybind;
 pub mod palette;
 pub mod profile;
+pub mod screenshot;
 pub mod tab;
 pub mod tab_store;
 pub mod universal_card;
@@ -42,10 +43,19 @@ pub use feed::{
     ContainerViewMode, FeedItem, FeedMediaAttachment, FeedMediaLayout, FeedQuotedCard, MediaKey,
     UNIFIED_FEED_THUMB_MAX_BOX, matching_feed_item_indices, sort_feed_items_chronologically,
 };
+pub use screenshot::{
+    DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE, DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET,
+    DEFAULT_SCREENSHOT_TARGET_FULL_STREAM, DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS,
+    DEFAULT_SCREENSHOT_TARGET_SINGLE_POST, DEFAULT_SCREENSHOT_THREAD_TEMPLATE,
+    MAX_SCREENSHOT_RENDER_WIDTH, MIN_SCREENSHOT_RENDER_WIDTH, SCREENSHOT_RENDER_WIDTH_STEP,
+    ScreenshotCaptureScope, ScreenshotFilenameConfig, ScreenshotFilenameContext,
+    ScreenshotStorageMode, format_utc_strftime, normalize_screenshot_render_width,
+    sanitize_filename_slug, sanitize_png_filename,
+};
 pub use virtual_stream::{
     CardWidthMode, DEFAULT_CARD_MAX_WIDTH, DEFAULT_GRID_OVERSCAN_PX, MAX_STREAM_JUMP_ENTRIES,
     MediaExpansionMode, ScrollUpdateOutcome, ScrollViewportMetrics, StreamItemKey,
-    StreamJumpEntry, StreamJumpList, StreamPostLayoutCheck, StreamScrollTarget,
+    StreamJumpEntry, StreamJumpList, StreamPostLayoutCheck, StreamScrollTarget, StreamSelection,
     UniformGridLayout, VIRTUAL_STREAM_CARD_SPACING, VIRTUAL_STREAM_CHUNK_SIZE,
     VIRTUAL_STREAM_SENTINEL_START, VIRTUAL_STREAM_THRESHOLD, VirtualStream, VirtualStreamPlan,
     clamp_stream_item_key, compute_uniform_grid_columns, compute_virtual_stream_plan,
@@ -60,18 +70,21 @@ pub use keybind::{
     KeySequenceScope, KeySequenceState, KeybindAction, KeybindChord, KeybindCollision,
     KeybindScope, KeybindSequence, PluginKeybindSpec, SETTINGS_CARD_HEADER_HEIGHT,
     STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP,
-    STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLOSE_NESTED,
-    STREAM_ACTION_COPY_TEXT, STREAM_ACTION_DELETE_POST, STREAM_ACTION_JUMP_BACK,
-    STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT,
-    STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_BACKGROUND, STREAM_ACTION_OPEN_COMPOSER,
-    STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_PRIVATE,
-    STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
-    STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT,
-    STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH, STREAM_ACTION_REPLY_POST,
+    STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLEAR_SELECTION,
+    STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT, STREAM_ACTION_DELETE_POST,
+    STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT,
+    STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_BACKGROUND,
+    STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
+    STREAM_ACTION_OPEN_PRIVATE, STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN,
+    STREAM_ACTION_PAGE_UP, STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_PREV,
+    STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH,
+    STREAM_ACTION_REPLY_POST, STREAM_ACTION_SCREENSHOT_SAVE_AS,
+    STREAM_ACTION_SCREENSHOT_SELECTED, STREAM_ACTION_SCREENSHOT_STREAM,
     STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP, STREAM_ACTION_SUBMIT_COMPOSER,
     STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_AUTO_REFRESH,
     STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_MEDIA_ONLY,
     STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_POST_NESTING,
+    STREAM_ACTION_TOGGLE_SELECTED_ONLY, STREAM_ACTION_TOGGLE_SELECTION,
     STREAM_ACTION_TOGGLE_SUB_NESTING, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
     SequenceMatchOutcome, ShellCommand, assign_keybind_exclusive, assign_plugin_keybind_exclusive,
     assign_shell_keybind_exclusive, compile_action_map, deduplicate_keybind_sequences,
@@ -2248,61 +2261,64 @@ mod tests {
 
     #[test]
     fn test_shared_stream_keybind_registry_scoped_compilation_dedup_categories_and_legacy_migration() {
-        // 1. All 39 canonical SharedKeybind actions with exact scopes, g/Home top, t/b align, zero conflicts
+        // 1. All 45 canonical SharedKeybind actions with exact scopes, g/Home top, t/b align, zero conflicts
         let specs = default_stream_keybind_specs();
-        assert_eq!(specs.len(), 39);
+        assert_eq!(specs.len(), 45);
 
         let expected_actions = [
-            (STREAM_ACTION_NEXT, "stream_next", KeybindScope::Tab, &["j"][..]),
-            (STREAM_ACTION_PREV, "stream_prev", KeybindScope::Tab, &["k"][..]),
-            (STREAM_ACTION_TOP, "stream_top", KeybindScope::Tab, &["g", "Home"][..]),
-            (STREAM_ACTION_BOTTOM, "stream_bottom", KeybindScope::Tab, &["G", "End"][..]),
-            (STREAM_ACTION_ALIGN_TOP, "stream_align_top", KeybindScope::Tab, &["t"][..]),
-            (STREAM_ACTION_ALIGN_BOTTOM, "stream_align_bottom", KeybindScope::Tab, &["b"][..]),
-            (STREAM_ACTION_SCROLL_UP, "stream_scroll_up", KeybindScope::Tab, &["ArrowUp"][..]),
-            (STREAM_ACTION_SCROLL_DOWN, "stream_scroll_down", KeybindScope::Tab, &["ArrowDown"][..]),
-            (STREAM_ACTION_PAGE_UP, "stream_page_up", KeybindScope::Tab, &["Ctrl+u", "PageUp"][..]),
-            (STREAM_ACTION_PAGE_DOWN, "stream_page_down", KeybindScope::Tab, &["Ctrl+d", "PageDown"][..]),
-            (STREAM_ACTION_JUMP_BACK, "stream_jump_back", KeybindScope::Tab, &["Ctrl+o"][..]),
-            (STREAM_ACTION_JUMP_FORWARD, "stream_jump_forward", KeybindScope::Tab, &["Ctrl+i"][..]),
-            (STREAM_ACTION_TOGGLE_POST_NESTING, "toggle_post_nesting", KeybindScope::Tab, &["c"][..]),
-            (STREAM_ACTION_TOGGLE_SUB_NESTING, "toggle_sub_nesting", KeybindScope::Tab, &["C"][..]),
-            (STREAM_ACTION_NEXT_NESTED, "navigate_next_nested", KeybindScope::Tab, &["J", "Shift+ArrowDown"][..]),
-            (STREAM_ACTION_PREV_NESTED, "navigate_prev_nested", KeybindScope::Tab, &["K", "Shift+ArrowUp"][..]),
-            (STREAM_ACTION_CLOSE_NESTED, "close_focused_nested_post", KeybindScope::Tab, &["d"][..]),
-            (STREAM_ACTION_ACTIVATE, "stream_activate", KeybindScope::Tab, &["Enter", "o"][..]),
-            (STREAM_ACTION_OPEN_BACKGROUND, "stream_open_background", KeybindScope::Tab, &["Alt+o"][..]),
-            (STREAM_ACTION_OPEN_PRIVATE, "stream_open_private", KeybindScope::Tab, &["Ctrl+Alt+o"][..]),
-            (STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, "stream_open_private_background", KeybindScope::Tab, &["Alt+Shift+o", "Ctrl+Alt+Shift+o"][..]),
-            (STREAM_ACTION_TOGGLE_INLINE_EXPAND, "toggle_inline_expand", KeybindScope::Tab, &["e"][..]),
-            (STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, "toggle_post_attachments_expand", KeybindScope::Tab, &["Alt+e"][..]),
-            (STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND, "toggle_all_inline_expand", KeybindScope::Tab, &["E"][..]),
-            (STREAM_ACTION_ZOOM_MEDIA, "stream_zoom_media", KeybindScope::Tab, &["z"][..]),
-            (STREAM_ACTION_PREV_ATTACHMENT, "navigate_prev_attachment", KeybindScope::Tab, &["{", "Shift+ArrowLeft"][..]),
-            (STREAM_ACTION_NEXT_ATTACHMENT, "navigate_next_attachment", KeybindScope::Tab, &["}", "Shift+ArrowRight"][..]),
-            (STREAM_ACTION_OPEN_EXTERNAL_MEDIA, "open_external_media", KeybindScope::Tab, &["O"][..]),
-            (STREAM_ACTION_OPEN_IN_BROWSER, "open_in_browser", KeybindScope::Tab, &["w"][..]),
-            (STREAM_ACTION_REFRESH, "refresh_stream", KeybindScope::Tab, &["r"][..]),
-            (STREAM_ACTION_TOGGLE_AUTO_REFRESH, "toggle_auto_refresh", KeybindScope::Tab, &["u"][..]),
-            (STREAM_ACTION_TOGGLE_MEDIA_ONLY, "toggle_media_only", KeybindScope::Tab, &["i"][..]),
-            (STREAM_ACTION_COPY_TEXT, "copy_post_text", KeybindScope::Tab, &["y"][..]),
-            (STREAM_ACTION_DELETE_POST, "delete_focused_post", KeybindScope::Tab, &["D", "Delete"][..]),
-            (STREAM_ACTION_OPEN_COMPOSER, "open_composer", KeybindScope::Tab, &["a"][..]),
-            (STREAM_ACTION_REPLY_POST, "reply_focused_post", KeybindScope::Tab, &["q"][..]),
-            (STREAM_ACTION_SUBMIT_COMPOSER, "submit_composer", KeybindScope::AnyOpenPanel, &["Ctrl+Enter", "Ctrl+s"][..]),
-            (STREAM_ACTION_PASTE_COMPOSER, "paste_composer_clipboard", KeybindScope::AnyOpenPanel, &["Alt+v"][..]),
-            (STREAM_ACTION_ATTACH_COMPOSER, "attach_composer_file", KeybindScope::AnyOpenPanel, &["Alt+a"][..]),
+            (STREAM_ACTION_NEXT, "stream_next", KeybindScope::Tab, &["j"][..], false),
+            (STREAM_ACTION_PREV, "stream_prev", KeybindScope::Tab, &["k"][..], false),
+            (STREAM_ACTION_TOP, "stream_top", KeybindScope::Tab, &["g", "Home"][..], false),
+            (STREAM_ACTION_BOTTOM, "stream_bottom", KeybindScope::Tab, &["G", "End"][..], false),
+            (STREAM_ACTION_ALIGN_TOP, "stream_align_top", KeybindScope::Tab, &["t"][..], false),
+            (STREAM_ACTION_ALIGN_BOTTOM, "stream_align_bottom", KeybindScope::Tab, &["b"][..], false),
+            (STREAM_ACTION_SCROLL_UP, "stream_scroll_up", KeybindScope::Tab, &["ArrowUp"][..], false),
+            (STREAM_ACTION_SCROLL_DOWN, "stream_scroll_down", KeybindScope::Tab, &["ArrowDown"][..], false),
+            (STREAM_ACTION_PAGE_UP, "stream_page_up", KeybindScope::Tab, &["Ctrl+u", "PageUp"][..], false),
+            (STREAM_ACTION_PAGE_DOWN, "stream_page_down", KeybindScope::Tab, &["Ctrl+d", "PageDown"][..], false),
+            (STREAM_ACTION_JUMP_BACK, "stream_jump_back", KeybindScope::Tab, &["Ctrl+o"][..], false),
+            (STREAM_ACTION_JUMP_FORWARD, "stream_jump_forward", KeybindScope::Tab, &["Ctrl+i"][..], false),
+            (STREAM_ACTION_TOGGLE_POST_NESTING, "toggle_post_nesting", KeybindScope::Tab, &["c"][..], false),
+            (STREAM_ACTION_TOGGLE_SUB_NESTING, "toggle_sub_nesting", KeybindScope::Tab, &["C"][..], false),
+            (STREAM_ACTION_NEXT_NESTED, "navigate_next_nested", KeybindScope::Tab, &["J", "Shift+ArrowDown"][..], false),
+            (STREAM_ACTION_PREV_NESTED, "navigate_prev_nested", KeybindScope::Tab, &["K", "Shift+ArrowUp"][..], false),
+            (STREAM_ACTION_CLOSE_NESTED, "close_focused_nested_post", KeybindScope::Tab, &["d"][..], false),
+            (STREAM_ACTION_ACTIVATE, "stream_activate", KeybindScope::Tab, &["Enter", "o"][..], false),
+            (STREAM_ACTION_OPEN_BACKGROUND, "stream_open_background", KeybindScope::Tab, &["Alt+o"][..], false),
+            (STREAM_ACTION_OPEN_PRIVATE, "stream_open_private", KeybindScope::Tab, &["Ctrl+Alt+o"][..], false),
+            (STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, "stream_open_private_background", KeybindScope::Tab, &["Alt+Shift+o", "Ctrl+Alt+Shift+o"][..], false),
+            (STREAM_ACTION_TOGGLE_INLINE_EXPAND, "toggle_inline_expand", KeybindScope::Tab, &["e"][..], false),
+            (STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, "toggle_post_attachments_expand", KeybindScope::Tab, &["Alt+e"][..], false),
+            (STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND, "toggle_all_inline_expand", KeybindScope::Tab, &["E"][..], false),
+            (STREAM_ACTION_ZOOM_MEDIA, "stream_zoom_media", KeybindScope::Tab, &["z"][..], false),
+            (STREAM_ACTION_PREV_ATTACHMENT, "navigate_prev_attachment", KeybindScope::Tab, &["{", "Shift+ArrowLeft"][..], false),
+            (STREAM_ACTION_NEXT_ATTACHMENT, "navigate_next_attachment", KeybindScope::Tab, &["}", "Shift+ArrowRight"][..], false),
+            (STREAM_ACTION_OPEN_EXTERNAL_MEDIA, "open_external_media", KeybindScope::Tab, &["O"][..], false),
+            (STREAM_ACTION_OPEN_IN_BROWSER, "open_in_browser", KeybindScope::Tab, &["w"][..], false),
+            (STREAM_ACTION_REFRESH, "refresh_stream", KeybindScope::Tab, &["r"][..], false),
+            (STREAM_ACTION_TOGGLE_AUTO_REFRESH, "toggle_auto_refresh", KeybindScope::Tab, &["u"][..], false),
+            (STREAM_ACTION_TOGGLE_MEDIA_ONLY, "toggle_media_only", KeybindScope::Tab, &["i"][..], false),
+            (STREAM_ACTION_COPY_TEXT, "copy_post_text", KeybindScope::Tab, &["y"][..], false),
+            (STREAM_ACTION_DELETE_POST, "delete_focused_post", KeybindScope::Tab, &["D", "Delete"][..], false),
+            (STREAM_ACTION_TOGGLE_SELECTION, "toggle_stream_selection", KeybindScope::Tab, &["Alt+s"][..], true),
+            (STREAM_ACTION_CLEAR_SELECTION, "clear_stream_selection", KeybindScope::Tab, &["Ctrl+Alt+s"][..], true),
+            (STREAM_ACTION_TOGGLE_SELECTED_ONLY, "toggle_selected_only", KeybindScope::Tab, &["Alt+Shift+v"][..], true),
+            (STREAM_ACTION_SCREENSHOT_SELECTED, "screenshot_selected", KeybindScope::Tab, &["S"][..], false),
+            (STREAM_ACTION_SCREENSHOT_STREAM, "screenshot_stream", KeybindScope::Tab, &["Ctrl+Shift+s"][..], true),
+            (STREAM_ACTION_SCREENSHOT_SAVE_AS, "screenshot_save_as", KeybindScope::Tab, &["Alt+Shift+s"][..], true),
+            (STREAM_ACTION_OPEN_COMPOSER, "open_composer", KeybindScope::Tab, &["a"][..], false),
+            (STREAM_ACTION_REPLY_POST, "reply_focused_post", KeybindScope::Tab, &["q"][..], false),
+            (STREAM_ACTION_SUBMIT_COMPOSER, "submit_composer", KeybindScope::AnyOpenPanel, &["Ctrl+Enter", "Ctrl+s"][..], true),
+            (STREAM_ACTION_PASTE_COMPOSER, "paste_composer_clipboard", KeybindScope::AnyOpenPanel, &["Alt+v"][..], true),
+            (STREAM_ACTION_ATTACH_COMPOSER, "attach_composer_file", KeybindScope::AnyOpenPanel, &["Alt+a"][..], true),
         ];
-        for (const_val, expected_id, expected_scope, expected_seqs) in expected_actions {
+        for (const_val, expected_id, expected_scope, expected_seqs, expected_allow_input) in expected_actions {
             assert_eq!(const_val, expected_id);
             let spec = specs.iter().find(|s| s.action_id == expected_id).expect(expected_id);
             assert_eq!(spec.scope, expected_scope);
             let exp_vec: Vec<String> = expected_seqs.iter().map(|s| (*s).to_string()).collect();
             assert_eq!(spec.default_sequences, exp_vec);
-            assert_eq!(
-                spec.allow_while_input_focused,
-                matches!(expected_scope, KeybindScope::AnyOpenPanel)
-            );
+            assert_eq!(spec.allow_while_input_focused, expected_allow_input);
         }
 
         // Zero intra-scope conflicts and zero ShellCommand collisions
@@ -2521,5 +2537,132 @@ mod tests {
         let help = format_shell_help("scry", "scry", false, &[]);
         assert!(help.contains("scry"));
         assert!(help.contains("scry [OPTIONS] [URL...]"));
+    }
+
+    #[test]
+    fn test_stream_selection_screenshot_filename_tokens_and_legacy_chan_migration() {
+        // 1. VirtualStream owns StreamSelection (`selected_keys` + `selected_only`)
+        let mut vs = VirtualStream::<u8>::new();
+        assert!(vs.selected_keys().is_empty());
+        assert!(!vs.is_selected_only());
+        assert_eq!(vs.expansion_state_hash(), 0);
+
+        vs.focused_idx = 1;
+        assert_eq!(vs.toggle_focused_card_selected(&[100, 200, 300]), Some((200, true)));
+        assert!(vs.is_card_selected(200));
+        assert!(!vs.is_card_selected(100));
+        assert!(vs.toggle_card_selected(300));
+        assert_eq!(vs.selected_count(), 2);
+        let sel_hash = vs.expansion_state_hash();
+        assert_ne!(sel_hash, 0);
+
+        assert!(vs.toggle_selected_only());
+        assert!(vs.is_selected_only());
+        assert_ne!(vs.expansion_state_hash(), sel_hash);
+
+        // Clearing selection resets both `selected_keys` and `selected_only`
+        assert!(vs.clear_selection());
+        assert!(vs.selected_keys().is_empty());
+        assert!(!vs.is_selected_only());
+        assert_eq!(vs.expansion_state_hash(), 0);
+
+        // 2. Generalized ScreenshotFilenameConfig expands all tokens across Chan, X, and UnifiedFeed
+        let default_cfg = ScreenshotFilenameConfig::default();
+        let fixed_unix: i64 = 1_700_000_000; // 2023-11-14 22:13:20 UTC
+
+        let chan_ctx = ScreenshotFilenameContext {
+            plugin: "chan".to_string(),
+            site: "4chan".to_string(),
+            collection: "g".to_string(),
+            stream: "100".to_string(),
+            author: "anonymous".to_string(),
+            title: "/g/ - OP".to_string(),
+            mode: "all".to_string(),
+            scope: ScreenshotCaptureScope::SelectedOrFocused,
+            item_ids: vec![101],
+            is_container: false,
+        };
+        assert_eq!(
+            default_cfg.format_filename_utc(&chan_ctx, fixed_unix),
+            "20231114221320-g-100-p101.png"
+        );
+
+        let custom_cfg = ScreenshotFilenameConfig {
+            thread_template: "{%Y-%m-%d}-{plugin}-{site}-{collection}-{stream}-{author}-{target}"
+                .to_string(),
+            container_template: "{%Y%m%d%H%M%S}-{plugin}-{title}-{target}".to_string(),
+            target_single_post: "id-{post}".to_string(),
+            target_selected_posts: "sel-{first}-{last}-{count}".to_string(),
+            target_full_stream: "full-{mode}".to_string(),
+        };
+        let x_ctx = ScreenshotFilenameContext {
+            plugin: "x".to_string(),
+            site: "x".to_string(),
+            collection: "@alice".to_string(),
+            stream: "88001".to_string(),
+            author: "alice".to_string(),
+            title: "@alice status 88001".to_string(),
+            mode: "thread".to_string(),
+            scope: ScreenshotCaptureScope::SelectedOrFocused,
+            item_ids: vec![88001, 88003],
+            is_container: false,
+        };
+        assert_eq!(
+            custom_cfg.format_filename_utc(&x_ctx, fixed_unix),
+            "2023-11-14-x-x-@alice-88001-alice-sel-88001-88003-2.png"
+        );
+
+        let uf_ctx = ScreenshotFilenameContext {
+            plugin: "scry".to_string(),
+            site: "unified-feed".to_string(),
+            collection: "unified-feed".to_string(),
+            stream: "all-streams".to_string(),
+            author: "feed".to_string(),
+            title: "All Streams".to_string(),
+            mode: "feed".to_string(),
+            scope: ScreenshotCaptureScope::FullStream,
+            item_ids: vec![10, 20, 30],
+            is_container: true,
+        };
+        assert_eq!(
+            custom_cfg.format_filename_utc(&uf_ctx, fixed_unix),
+            "20231114221320-scry-all-streams-full-feed.png"
+        );
+
+        // 3. Legacy `chan.json` screenshot settings migrate into `ShellSettings` & `SettingsBundle`
+        let legacy_bundle_json = r#"{
+            "version": 1,
+            "shell": { "theme": "nord" },
+            "plugins": {
+                "chan": {
+                    "screenshot_save_to_archive": false,
+                    "screenshot_copy_to_clipboard": true,
+                    "screenshots_directory": "/tmp/custom-chan-shots",
+                    "screenshot_storage_mode": "relative_to_data",
+                    "screenshot_filename_config": {
+                        "thread_template": "{board}_{thread}_{target}",
+                        "container_template": "mix_{title}_{target}",
+                        "target_single_post": "no{post}",
+                        "target_selected_posts": "s_{first}_{last}",
+                        "target_full_stream": "m_{mode}"
+                    }
+                }
+            }
+        }"#;
+        let bundle = SettingsBundle::from_json_str(legacy_bundle_json).expect("valid bundle");
+        assert!(!bundle.shell.screenshot_save_to_disk);
+        assert!(bundle.shell.screenshot_copy_to_clipboard);
+        assert_eq!(
+            bundle.shell.screenshots_directory_override,
+            Some(std::path::PathBuf::from("/tmp/custom-chan-shots"))
+        );
+        assert_eq!(
+            bundle.shell.screenshot_storage_mode,
+            ScreenshotStorageMode::RelativeToArchive
+        );
+        assert_eq!(
+            bundle.shell.screenshot_filename_config.thread_template,
+            "{board}_{thread}_{target}"
+        );
     }
 }

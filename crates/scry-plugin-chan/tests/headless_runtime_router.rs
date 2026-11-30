@@ -969,7 +969,6 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
             "auth",
             "storage",
             "external_archives",
-            "screenshots",
             "filters"
         ]
     );

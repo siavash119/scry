@@ -694,7 +694,6 @@ pub struct TabSession {
     you_map: YouPostMap,
     you_posts_loaded: bool,
     unread_you_count: usize,
-    selected_posts: std::collections::BTreeSet<u64>,
     screenshot_status: Option<String>,
     screenshot_status_set_at: Option<std::time::Instant>,
     latest_screenshot_seq: u64,
@@ -739,7 +738,6 @@ impl Default for TabSession {
             you_map: YouPostMap::default(),
             you_posts_loaded: false,
             unread_you_count: 0,
-            selected_posts: std::collections::BTreeSet::new(),
             screenshot_status: None,
             screenshot_status_set_at: None,
             latest_screenshot_seq: 0,
@@ -896,7 +894,7 @@ impl TabSession {
     }
 
     pub fn selected_posts(&self) -> &std::collections::BTreeSet<u64> {
-        &self.selected_posts
+        self.stream.selected_keys()
     }
 
     pub fn screenshot_status(&self) -> Option<&str> {
@@ -3062,14 +3060,7 @@ impl TabSession {
         }
 
         use std::hash::{Hash, Hasher};
-        let selected_sig = {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            self.selected_posts.len().hash(&mut h);
-            for &no in &self.selected_posts {
-                no.hash(&mut h);
-            }
-            h.finish()
-        };
+        let selected_sig = self.stream.selection.state_hash();
         let you_sig = {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             self.you_map.flat_you_posts.len().hash(&mut h);
@@ -4339,8 +4330,8 @@ impl TabSession {
             return false;
         }
         if mode == ThreadViewMode::SelectedOnly
-            && !self.selected_posts.contains(&post.stream_key())
-            && !self.selected_posts.contains(&post.no)
+            && !self.stream.is_card_selected(post.stream_key())
+            && !self.stream.is_card_selected(post.no)
         {
             return false;
         }
@@ -4362,8 +4353,8 @@ impl TabSession {
             return false;
         }
         if mode == ThreadViewMode::SelectedOnly
-            && !self.selected_posts.contains(&post.stream_key())
-            && !self.selected_posts.contains(&post.no)
+            && !self.stream.is_card_selected(post.stream_key())
+            && !self.stream.is_card_selected(post.no)
         {
             return false;
         }
@@ -4956,7 +4947,7 @@ impl TabSession {
             || self.archive_board_picker_open()
             || self.in_page_search_highlight
             || self.screenshot_status.is_some()
-            || !self.selected_posts.is_empty()
+            || self.stream.selected_count() > 0
             || !self.stream.expanded_media.is_empty()
             || !self.stream.expanded_bodies.is_empty()
             || self.view_mode != ThreadViewMode::All
@@ -4983,7 +4974,7 @@ impl TabSession {
             }
             return;
         }
-        if !self.selected_posts.is_empty() {
+        if self.stream.selected_count() > 0 {
             self.clear_post_selection();
             return;
         }
@@ -5026,29 +5017,26 @@ impl TabSession {
         }
     }
 
-    /// Returns `true` if `post_no` is currently marked in `selected_posts` (`PostSelection`).
+    /// Returns `true` if `post_no` is currently marked in `StreamSelection`.
     pub fn is_post_selected(&self, post_no: u64) -> bool {
-        self.selected_posts.contains(&post_no)
+        self.stream.is_card_selected(post_no)
     }
 
-    /// Toggles `post_no` in `selected_posts` (`PostSelection`), returning `true` if now selected.
+    /// Toggles `post_no` in `StreamSelection`, returning `true` if now selected.
     pub fn toggle_post_selection(&mut self, post_no: u64) -> bool {
-        let now_selected = if self.selected_posts.contains(&post_no) {
-            self.selected_posts.remove(&post_no);
-            false
-        } else {
-            self.selected_posts.insert(post_no);
-            true
-        };
+        let now_selected = self.stream.toggle_card_selected(post_no);
+        if self.stream.selected_count() == 0 && self.view_mode == ThreadViewMode::SelectedOnly {
+            self.view_mode = ThreadViewMode::All;
+        }
         self.bump_stream_items_epoch();
         self.invalidate_post_layout(post_no);
         now_selected
     }
 
-    /// Clears all marked posts in `selected_posts` (`PostSelection`).
+    /// Clears all marked posts in `StreamSelection`.
     pub fn clear_post_selection(&mut self) {
-        if !self.selected_posts.is_empty() || self.view_mode == ThreadViewMode::SelectedOnly {
-            self.selected_posts.clear();
+        if self.stream.selected_count() > 0 || self.view_mode == ThreadViewMode::SelectedOnly {
+            let _ = self.stream.clear_selection();
             if self.view_mode == ThreadViewMode::SelectedOnly {
                 self.view_mode = ThreadViewMode::All;
             }
@@ -5118,10 +5106,10 @@ impl TabSession {
         let captured: Vec<(u64, String, u64)> = match scope {
             ScreenshotScope::EntireThread => visible_items,
             ScreenshotScope::SelectedOrFocused => {
-                if !self.selected_posts.is_empty() {
+                if self.stream.selected_count() > 0 {
                     let selected: Vec<_> = visible_items
                         .iter()
-                        .filter(|(no, _, _)| self.selected_posts.contains(no))
+                        .filter(|(no, _, _)| self.stream.is_card_selected(*no))
                         .cloned()
                         .collect();
                     if !selected.is_empty() {
@@ -5281,7 +5269,7 @@ impl TabSession {
 
         let scope = if !posts.is_empty() {
             for &no in posts {
-                session.selected_posts.insert(no);
+                let _ = session.stream.toggle_card_selected(no);
             }
             ScreenshotScope::SelectedOrFocused
         } else {

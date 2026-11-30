@@ -5,13 +5,15 @@ use std::hash::{Hash, Hasher};
 
 use scry_core::{PluginTabStore, TabId, clamp_stream_item_key};
 use scry_iced::{
-    AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, DockablePanelContent,
-    IntoRegisteredPlugin, MediaCache, PageLayout, PluginInputRole, PluginSnapshot, PluginStateRef,
-    PluginView, PluginViewContext, PluginViewUpdateResult, RegisteredPluginBundle, Toolbar,
-    UniversalCard, ViewEvent, VirtualStreamConfig, VirtualStreamController, VirtualStreamMessage,
-    VirtualStreamOutcome, VirtualStreamUpdateParams, execute_scroll_intents_with_animation,
-    scan_url_spans, stream_media_tile_id, text_input_style, toolbar_toggle_button_style,
-    universal_card_pill,
+    AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CustomColorsExt,
+    DockablePanelContent, IntoRegisteredPlugin, MediaCache, OffscreenScreenshotRenderer,
+    PageLayout, PluginInputRole, PluginSnapshot, PluginStateRef, PluginView, PluginViewContext,
+    PluginViewUpdateResult, RegisteredPluginBundle, RenderedScreenshot, SharedPrivateBytes,
+    Toolbar, UniversalCard, ViewEvent, VirtualStreamConfig, VirtualStreamController,
+    VirtualStreamMessage, VirtualStreamOutcome, VirtualStreamUpdateParams,
+    compute_universal_card_geometry, execute_scroll_intents_with_animation,
+    render_element_to_rendered_screenshot, scan_url_spans, stream_media_tile_id, text_input_style,
+    toolbar_toggle_button_style, universal_card_pill, wrap_screenshot_card_column,
 };
 use scry_runtime::{PluginUpdateContext, ScrollIntent};
 use iced::widget::{
@@ -27,7 +29,7 @@ use crate::core::card_spec::{
 use crate::core::nested_replies::{
     ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index_filtered, project_x_nested_replies,
 };
-use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabState};
+use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XScreenshotJob, XTabState};
 use crate::model::post::{
     ConversationDisplayMode, XNestedPath, XPoll, XPost, XStreamItem, XSubKey, XTextToken,
     tokenize_x_text_spans,
@@ -138,6 +140,10 @@ impl XIcedView {
         tab.display_mode.hash(&mut h);
         tab.hide_reposts.hash(&mut h);
         tab.media_only.hash(&mut h);
+        tab.stream.is_selected_only().hash(&mut h);
+        if tab.stream.is_selected_only() {
+            tab.stream.selection.state_hash().hash(&mut h);
+        }
         tab.expanded_filter_stubs.len().hash(&mut h);
         let mut stub_xor = 0u64;
         for &sid in &tab.expanded_filter_stubs {
@@ -396,6 +402,14 @@ impl XIcedView {
                             .font_scale(scale)
                             .focused(is_focused)
                             .matched(is_matched)
+                            .modifiers(ctx.modifiers)
+                            .selectable(
+                                tab.stream.is_card_selected(post.status_id),
+                                ViewEvent::Core(XMessage::TogglePostSelection {
+                                    tab_id,
+                                    status_id: post.status_id,
+                                }),
+                            )
                             .push_header_item(
                                 text(lbl)
                                     .size((12.0 * scale).round())
@@ -452,6 +466,14 @@ impl XIcedView {
                             .font_scale(scale)
                             .focused(is_focused)
                             .matched(is_matched)
+                            .modifiers(ctx.modifiers)
+                            .selectable(
+                                tab.stream.is_card_selected(item_key),
+                                ViewEvent::Core(XMessage::TogglePostSelection {
+                                    tab_id,
+                                    status_id: item_key,
+                                }),
+                            )
                             .push_header_item(
                                 text(format!("#{}", trend.rank))
                                     .size((12.5 * scale).round())
@@ -531,6 +553,14 @@ impl XIcedView {
                             .font_scale(scale)
                             .focused(is_focused)
                             .matched(is_matched)
+                            .modifiers(ctx.modifiers)
+                            .selectable(
+                                tab.stream.is_card_selected(post.status_id),
+                                ViewEvent::Core(XMessage::TogglePostSelection {
+                                    tab_id,
+                                    status_id: post.status_id,
+                                }),
+                            )
                             .on_press(ViewEvent::View(XIcedViewMsg::Stream(
                                 tab_id,
                                 VirtualStreamMessage::FocusItem {
@@ -789,6 +819,7 @@ impl XIcedView {
         tab.auto_refresh.hash(&mut h);
         core.settings.blur_sensitive_media.hash(&mut h);
         tab.stream.expansion_state_hash().hash(&mut h);
+        tab.stream.selection.state_hash().hash(&mut h);
         tab.stream.sub_focus.hash(&mut h);
         tab.media_thumbs.len().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
@@ -1823,6 +1854,7 @@ impl PluginView<XCore> for XIcedView {
             ctrl.stream.zoomed_media = tstate.stream.zoomed_media.clone();
             ctrl.stream.expanded_bodies = tstate.stream.expanded_bodies.clone();
             ctrl.stream.revealed_sensitive_media = tstate.stream.revealed_sensitive_media.clone();
+            ctrl.stream.selection = tstate.stream.selection.clone();
         }
     }
 
@@ -2011,6 +2043,21 @@ impl PluginView<XCore> for XIcedView {
                 ViewEvent::Core(XMessage::LoadMoreFocal(tab_id)),
             );
         }
+        if let Some(tab) = tab_opt
+            && (tab.stream.selected_count() > 0 || tab.stream.is_selected_only())
+        {
+            let sel_n = tab.stream.selected_count();
+            toolbar = toolbar
+                .push_toggle_button(
+                    format!("☑ Selected ({sel_n})"),
+                    tab.stream.is_selected_only(),
+                    ViewEvent::Core(XMessage::ToggleSelectedOnly(tab_id)),
+                )
+                .push_button(
+                    "✕ Clear",
+                    ViewEvent::Core(XMessage::ClearPostSelection(tab_id)),
+                );
+        }
         toolbar = toolbar
             .push_toggle_button(
                 "🔄 Auto",
@@ -2076,6 +2123,21 @@ impl PluginView<XCore> for XIcedView {
             && let Some(ref tl) = tab.timeline
         {
             toolbar = toolbar.push_pill(format!("{} posts", tl.posts.len()));
+        }
+        if let Some(tab) = tab_opt
+            && (tab.stream.selected_count() > 0 || tab.stream.is_selected_only())
+        {
+            let sel_n = tab.stream.selected_count();
+            toolbar = toolbar
+                .push_toggle_button(
+                    format!("☑ Selected ({sel_n})"),
+                    tab.stream.is_selected_only(),
+                    ViewEvent::Core(XMessage::ToggleSelectedOnly(container_id)),
+                )
+                .push_button(
+                    "✕ Clear",
+                    ViewEvent::Core(XMessage::ClearPostSelection(container_id)),
+                );
         }
         toolbar = toolbar
             .push_toggle_button(
@@ -2313,6 +2375,7 @@ impl PluginView<XCore> for XIcedView {
             ctrl.stream.expanded_media = tab.stream.expanded_media.clone();
             ctrl.stream.zoomed_media = tab.stream.zoomed_media.clone();
             ctrl.stream.revealed_sensitive_media = tab.stream.revealed_sensitive_media.clone();
+            ctrl.stream.selection = tab.stream.selection.clone();
             ctrl.stream.suppress_next_scroll_focus_clamp = !is_scroll_by;
 
             let target_opt: Option<scry_core::StreamScrollTarget<XSubKey>> = match &intent.op {
@@ -2481,9 +2544,21 @@ impl PluginView<XCore> for XIcedView {
                 ctrl.stream.zoomed_media = tab.stream.zoomed_media.clone();
                 ctrl.stream.revealed_sensitive_media =
                     tab.stream.revealed_sensitive_media.clone();
+                ctrl.stream.selection = tab.stream.selection.clone();
             }
         }
         self.on_core_outcome(core, ctx, state, scroll_intents)
+    }
+
+    fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
+        Some(std::sync::Arc::new(
+            |payload, private_bytes, _fallback_palette| {
+                let job = payload
+                    .downcast_ref::<XScreenshotJob>()
+                    .ok_or_else(|| "Invalid XScreenshotJob payload".to_string())?;
+                render_x_screenshot_job(job, private_bytes)
+            },
+        ))
     }
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
@@ -2525,4 +2600,483 @@ impl PluginView<XCore> for XIcedView {
         self.composer_buffers.private_content = text_editor::Content::new();
         self.composer_buffers.private_synced.clear();
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_iced_nested_nodes_for_screenshot<'a>(
+    tab_id: TabId,
+    nodes: &[ProjectedXNestedNode],
+    job: &'a XScreenshotJob,
+    ctx: &PluginViewContext<'a>,
+    media_cache: &'a MediaCache,
+    avail_inner_w: f32,
+    scale: f32,
+    p: &AppPalette,
+) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
+    let tab = &job.tab_state;
+    let mut cards: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> =
+        Vec::with_capacity(nodes.len());
+
+    for node in nodes {
+        let depth = node.path.depth();
+        let bg_color = if depth.is_multiple_of(2) {
+            p.bg_input_alt
+        } else {
+            p.bg_input
+        };
+        let Some(ref post) = node.post else {
+            let lbl = format!("Post #{} unavailable", node.status_id);
+            cards.push(
+                UniversalCard::new(depth, p)
+                    .background_override(Some(bg_color))
+                    .padding(Padding::from([8.0, 12.0]))
+                    .compact(true)
+                    .font_scale(scale)
+                    .for_screenshot(true)
+                    .push_header_item(
+                        text(lbl)
+                            .size((12.0 * scale).round())
+                            .color(p.text_muted)
+                            .boxed(),
+                    )
+                    .into_element(),
+            );
+            continue;
+        };
+
+        let author_lbl = if post.author.verified {
+            format!("{} ✓", post.author.name)
+        } else if post.author.protected {
+            format!("{} 🔒", post.author.name)
+        } else {
+            post.author.name.clone()
+        };
+
+        let mut card = UniversalCard::new(depth, p)
+            .background_override(Some(bg_color))
+            .padding(Padding::from([8.0, 12.0]))
+            .font_scale(scale)
+            .for_screenshot(true)
+            .push_header_item(
+                text(author_lbl)
+                    .size((13.0 * scale).round())
+                    .color(p.text_primary)
+                    .boxed(),
+            )
+            .push_header_item(
+                text(format!("@{}", post.author.handle))
+                    .size((12.0 * scale).round())
+                    .color(p.text_secondary)
+                    .boxed(),
+            );
+
+        if !post.created_at_display.is_empty() {
+            card = card.push_header_item(
+                text(post.created_at_display.clone())
+                    .size((11.0 * scale).round())
+                    .color(p.text_muted)
+                    .boxed(),
+            );
+        }
+        if post.deleted {
+            card = card.push_header_item(universal_card_pill("👻 Deleted", p));
+        }
+
+        if let Some(ref r_handle) = post.in_reply_to_handle {
+            card = card.push_sub_header(render_iced_static_reply_to(
+                r_handle,
+                (11.0 * scale).round(),
+                p,
+            ));
+        }
+
+        if !post.text.is_empty() {
+            card = card.body(render_clickable_body(tab_id, &post.text, scale, p));
+        }
+
+        if !post.media.is_empty() {
+            let root_id = node.path.root_id();
+            let mut grid = CardMediaGrid::for_item(post.status_id)
+                .layout_bounds((avail_inner_w - 24.0).max(140.0), 480.0)
+                .after_body(true)
+                .view_context(ctx);
+            for (t_idx, att) in post.media.iter().take(4).enumerate() {
+                let tile_u8 = t_idx as u8;
+                let sub = XSubKey::NestedPost {
+                    path: node.path,
+                    media_tile: Some(tile_u8),
+                };
+                let exp = tab.stream.media_expansion_mode(root_id, Some(&sub));
+                let blurred = post.possibly_sensitive
+                    && job.settings.blur_sensitive_media
+                    && !tab.stream.is_sensitive_revealed(root_id, Some(&sub));
+                let dims = att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
+                let tk = tab.media_thumbs.get(&att.media_id).cloned();
+                let fk = tab.media_origs.get(&att.media_id).cloned();
+
+                grid = grid.push_tile(
+                    CardMediaGridTile::for_item_tile(post.status_id, t_idx)
+                        .thumbnail_maybe(tk)
+                        .full_media_maybe(fk)
+                        .thumbnail_dims(dims)
+                        .natural_dims(dims)
+                        .kind(to_core_tile_kind(att.kind))
+                        .expansion_mode(exp)
+                        .sensitive_blurred(blurred),
+                );
+            }
+            card = card.card_media_grid(grid.build(media_cache, p));
+        }
+
+        if let Some(ref poll) = post.poll {
+            card = card.push_extra_child(render_poll_element(poll, scale, p));
+        }
+        if let Some(ref qp) = post.quoted_post {
+            card = card.push_extra_child(render_quoted_post_element(
+                tab_id,
+                post.status_id,
+                qp,
+                scale,
+                p,
+            ));
+        }
+
+        let is_own = !post.author.rest_id.is_empty()
+            && job.own_author_ids.contains(post.author.rest_id.trim());
+        let is_pinned = tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
+        card = card.footer(render_iced_post_footer(
+            tab_id,
+            post,
+            is_own,
+            job.is_private,
+            is_pinned,
+            false,
+            scale,
+            p,
+        ));
+
+        if !node.children.is_empty() {
+            card = card.push_extra_child(render_iced_nested_nodes_for_screenshot(
+                tab_id,
+                &node.children,
+                job,
+                ctx,
+                media_cache,
+                (avail_inner_w - 20.0).max(140.0),
+                scale,
+                p,
+            ));
+        }
+
+        cards.push(card.into_element());
+    }
+
+    container(column(cards).spacing(6).width(Length::Fill))
+        .padding(Padding {
+            top: 4.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 12.0,
+        })
+        .width(Length::Fill)
+        .boxed()
+}
+
+/// Renders a toolkit-free [`XScreenshotJob`] to a chrome-free PNG offscreen via `tiny-skia`.
+pub fn render_x_screenshot_job(
+    job: &XScreenshotJob,
+    private_bytes: &SharedPrivateBytes,
+) -> Result<RenderedScreenshot, String> {
+    if job.captured_items.is_empty() {
+        return Err("No X stream cards to capture".to_string());
+    }
+    let palette = job.effective_theme.to_palette();
+    let media_cache =
+        MediaCache::with_shared_private_bytes(private_bytes.clone()).without_progressive_async();
+    let tab = &job.tab_state;
+    let tab_id = job.tab_id;
+    let scale = job.font_scale.clamp(0.5, 3.0);
+    let width_mode = job.settings.card_width_mode;
+    let max_card_w = job.settings.max_card_width as f32;
+    let vp_w = job.render_width.max(240.0);
+    let vp_h = job.render_height.max(240.0);
+
+    let (by_id, backlinks_map) =
+        build_tab_reply_index_filtered(tab, job.settings.hide_posts_before_op);
+
+    let ctx = PluginViewContext {
+        is_private: job.is_private,
+        search: None,
+        palette,
+        window_size: iced::Size::new(vp_w, vp_h),
+        sidebar_width: 0.0,
+        scale_factor: 1.0,
+        image_scaling_mode: scry_core::ImageScalingMode::default(),
+        scroll: scry_core::ScrollPrefs::default(),
+        smooth_wheel_scrolling: false,
+        smooth_keyboard_scrolling: false,
+        modifiers: iced::keyboard::Modifiers::empty(),
+    };
+
+    let mut cards: Vec<Element<'_, ViewEvent<XMessage, XIcedViewMsg>>> =
+        Vec::with_capacity(job.captured_items.len());
+    let mut max_outer_w = 0.0_f32;
+
+    for (idx, item) in job.captured_items.iter().enumerate() {
+        let mut spec = build_stream_item_card_spec_with_index(
+            item,
+            tab,
+            &job.settings,
+            scale,
+            false,
+            &by_id,
+            &backlinks_map,
+            &job.own_author_ids,
+            job.is_private,
+            &|mid| {
+                tab.media_origs
+                    .get(mid)
+                    .is_some_and(|fk| media_cache.store().is_media_available(fk.clone()))
+            },
+        );
+        if matches!(item, XStreamItem::Post { .. }) && !spec.header_items.is_empty() {
+            spec.header_items.remove(0);
+        }
+        let (width_len, outer_w, _) = compute_universal_card_geometry(
+            &spec,
+            width_mode,
+            max_card_w,
+            vp_w,
+            vp_h,
+            24.0,
+            true,
+        );
+        max_outer_w = max_outer_w.max(outer_w);
+
+        match item {
+            XStreamItem::Trend { trend } => {
+                let pad = card_padding_for_depth(0);
+                let mut card = UniversalCard::new(idx, &palette)
+                    .width(width_len)
+                    .padding(Padding {
+                        top: pad.top,
+                        right: pad.right,
+                        bottom: pad.bottom,
+                        left: pad.left,
+                    })
+                    .font_scale(scale)
+                    .for_screenshot(true)
+                    .push_header_item(
+                        text(format!("#{}", trend.rank))
+                            .size((12.5 * scale).round())
+                            .color(palette.text_muted)
+                            .boxed(),
+                    )
+                    .push_header_item(
+                        text(trend.name.clone())
+                            .size((14.0 * scale).round())
+                            .color(palette.accent)
+                            .boxed(),
+                    );
+                if let Some(vol) = trend.tweet_volume {
+                    card = card.push_header_item(universal_card_pill(
+                        format!("{} posts", format_compact_count(vol)),
+                        &palette,
+                    ));
+                }
+                if let Some(ref ctx_str) = trend.domain_context {
+                    card = card.push_sub_header(
+                        text(ctx_str.clone())
+                            .size((11.5 * scale).round())
+                            .color(palette.text_secondary)
+                            .boxed(),
+                    );
+                }
+                cards.push(card.into_element());
+            }
+            XStreamItem::Post {
+                post,
+                depth,
+                is_focal,
+                is_ancestor,
+            } => {
+                let pad = card_padding_for_depth(*depth);
+                let inner_w = (outer_w - pad.left - pad.right - 4.0).max(160.0);
+                let mut card = UniversalCard::new(idx, &palette)
+                    .width(width_len)
+                    .padding(Padding {
+                        top: pad.top,
+                        right: pad.right,
+                        bottom: pad.bottom,
+                        left: pad.left,
+                    })
+                    .font_scale(scale)
+                    .for_screenshot(true);
+
+                if *is_focal {
+                    card = card.semantic_border(Some((palette.accent_green, 1.5)));
+                }
+
+                let author_lbl = if post.author.verified {
+                    format!("{} ✓", post.author.name)
+                } else if post.author.protected {
+                    format!("{} 🔒", post.author.name)
+                } else {
+                    post.author.name.clone()
+                };
+                card = card
+                    .push_header_item(
+                        text(author_lbl)
+                            .size((13.5 * scale).round())
+                            .color(palette.text_primary)
+                            .boxed(),
+                    )
+                    .push_header_item(
+                        text(format!("@{}", post.author.handle))
+                            .size((12.5 * scale).round())
+                            .color(palette.text_secondary)
+                            .boxed(),
+                    );
+                if !post.created_at_display.is_empty() {
+                    card = card.push_header_item(
+                        text(post.created_at_display.clone())
+                            .size((11.5 * scale).round())
+                            .color(palette.text_muted)
+                            .boxed(),
+                    );
+                }
+                if *is_focal {
+                    card = card.push_header_item(universal_card_pill("Focal Post", &palette));
+                } else if *is_ancestor {
+                    card = card.push_header_item(universal_card_pill("Ancestor", &palette));
+                }
+                if post.is_note_tweet {
+                    card = card.push_header_item(universal_card_pill("Long-Form", &palette));
+                }
+                if post.deleted {
+                    card = card.push_header_item(universal_card_pill("👻 Deleted", &palette));
+                }
+
+                if let Some(ref reposter) = post.reposted_by {
+                    card = card.push_sub_header(
+                        text(format!(
+                            "🔁 Reposted by {} (@{})",
+                            reposter.name, reposter.handle
+                        ))
+                        .size((11.5 * scale).round())
+                        .color(palette.text_secondary)
+                        .boxed(),
+                    );
+                }
+                if let Some(ref r_handle) = post.in_reply_to_handle {
+                    card = card.push_sub_header(render_iced_static_reply_to(
+                        r_handle,
+                        (11.5 * scale).round(),
+                        &palette,
+                    ));
+                }
+
+                let root_path = XNestedPath::root(post.status_id);
+                let backlinks = backlinks_map
+                    .get(&post.status_id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let (unloaded_replies, _) = unloaded_reply_count_for_post(post, backlinks, tab);
+                if let Some(pills_el) = render_iced_reply_pills_row(
+                    tab_id,
+                    root_path,
+                    backlinks,
+                    unloaded_replies,
+                    tab,
+                    scale,
+                    &palette,
+                ) {
+                    card = card.pills_row(pills_el);
+                }
+
+                if !post.text.is_empty() {
+                    card = card.body(render_clickable_body(tab_id, &post.text, scale, &palette));
+                }
+
+                if !post.media.is_empty() {
+                    let mut grid = CardMediaGrid::for_item(post.status_id)
+                        .layout_bounds(inner_w, 560.0)
+                        .after_body(true)
+                        .view_context(&ctx);
+                    for (t_idx, att) in post.media.iter().take(4).enumerate() {
+                        let tile_u8 = t_idx as u8;
+                        let sub = XSubKey::MediaTile(tile_u8);
+                        let exp = tab.stream.media_expansion_mode(post.status_id, Some(&sub));
+                        let blurred = post.possibly_sensitive
+                            && job.settings.blur_sensitive_media
+                            && !tab.stream.is_sensitive_revealed(post.status_id, Some(&sub));
+                        let dims = att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
+                        let tk = tab.media_thumbs.get(&att.media_id).cloned();
+                        let fk = tab.media_origs.get(&att.media_id).cloned();
+
+                        grid = grid.push_tile(
+                            CardMediaGridTile::for_item_tile(post.status_id, t_idx)
+                                .thumbnail_maybe(tk)
+                                .full_media_maybe(fk)
+                                .thumbnail_dims(dims)
+                                .natural_dims(dims)
+                                .kind(to_core_tile_kind(att.kind))
+                                .expansion_mode(exp)
+                                .sensitive_blurred(blurred),
+                        );
+                    }
+                    card = card.card_media_grid(grid.build(&media_cache, &palette));
+                }
+
+                if let Some(ref poll) = post.poll {
+                    card = card.push_extra_child(render_poll_element(poll, scale, &palette));
+                }
+                if let Some(ref qp) = post.quoted_post {
+                    card = card.push_extra_child(render_quoted_post_element(
+                        tab_id,
+                        post.status_id,
+                        qp,
+                        scale,
+                        &palette,
+                    ));
+                }
+
+                let is_own = !post.author.rest_id.is_empty()
+                    && job.own_author_ids.contains(post.author.rest_id.trim());
+                let is_post_pinned =
+                    tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
+                card = card.footer(render_iced_post_footer(
+                    tab_id,
+                    post,
+                    is_own,
+                    job.is_private,
+                    is_post_pinned,
+                    false,
+                    scale,
+                    &palette,
+                ));
+
+                let nested_nodes =
+                    project_x_nested_replies(tab, post.status_id, &by_id, &backlinks_map);
+                if !nested_nodes.is_empty() {
+                    card = card.push_extra_child(render_iced_nested_nodes_for_screenshot(
+                        tab_id,
+                        &nested_nodes,
+                        job,
+                        &ctx,
+                        &media_cache,
+                        (inner_w - 16.0).max(160.0),
+                        scale,
+                        &palette,
+                    ));
+                }
+
+                cards.push(card.into_element());
+            }
+            _ => {}
+        }
+    }
+
+    let root = wrap_screenshot_card_column(cards, width_mode, max_outer_w, vp_w, &palette);
+    render_element_to_rendered_screenshot(root, vp_w, job.crop_to_content_width, &palette)
 }

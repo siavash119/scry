@@ -525,6 +525,20 @@ impl XStore {
         &self.orig_dir
     }
 
+    pub fn thread_screenshots_dir(&self, focal_status_id: u64) -> PathBuf {
+        self.root_dir
+            .join("threads")
+            .join(focal_status_id.to_string())
+            .join("screenshots")
+    }
+
+    pub fn pinned_thread_screenshots_dir(&self, focal_status_id: u64) -> Option<PathBuf> {
+        self.is_thread_pinned(focal_status_id)
+            .ok()
+            .filter(|&pinned| pinned)
+            .map(|_| self.thread_screenshots_dir(focal_status_id))
+    }
+
     fn open_rw(&self) -> Result<Connection, String> {
         if let Some(parent) = self.db_path.parent() {
             std::fs::create_dir_all(parent)

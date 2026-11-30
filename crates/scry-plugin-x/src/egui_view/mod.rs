@@ -7,14 +7,16 @@ use std::sync::Arc;
 
 use scry_core::{TabId, VIRTUAL_STREAM_CARD_SPACING};
 use scry_egui::{
-    AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CardSlotRects, EguiPanelMeta,
-    EguiViewContext, EguiVirtualStreamState, IntoRegisteredPlugin, PluginSnapshot, PluginView,
+    AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CardSlotRects,
+    CustomColorsExt, EguiPanelMeta, EguiViewContext, EguiVirtualStreamState, IntoRegisteredPlugin,
+    OffscreenRenderOptions, OffscreenScreenshotRenderer, PluginSnapshot, PluginView,
     RegisteredPluginBundle, ScrollIntent, UniversalCard, body_line_height,
     compute_egui_card_geometry, compute_egui_stream_geometry_key, mark_card_pointer_consumed,
     media_key_to_uri, note_inner_response_consumption, record_tab_private_media,
-    trilinear_mipmap_texture_options, universal_card_colored_pill,
+    render_egui_offscreen_with_options, trilinear_mipmap_texture_options,
+    universal_card_colored_pill,
 };
-use scry_runtime::{FocusTarget, MediaStore};
+use scry_runtime::{FocusTarget, MediaStore, RenderedScreenshot, SharedPrivateBytes};
 use egui::text::LayoutJob;
 use egui::{
     Align, CornerRadius, CursorIcon, FontId, Frame, Id, Image, Layout, Margin, Pos2, Rect,
@@ -28,7 +30,7 @@ use crate::core::card_spec::{
 use crate::core::nested_replies::{
     ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index_filtered, project_x_nested_replies,
 };
-use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabState};
+use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XScreenshotJob, XTabState};
 use crate::model::post::{
     ConversationDisplayMode, XNestedPath, XPoll, XPost, XStreamItem, XSubKey, XTextToken,
     tokenize_x_text_spans,
@@ -299,6 +301,10 @@ impl XEguiView {
         tab.display_mode.hash(&mut h);
         tab.hide_reposts.hash(&mut h);
         tab.media_only.hash(&mut h);
+        tab.stream.is_selected_only().hash(&mut h);
+        if tab.stream.is_selected_only() {
+            tab.stream.selection.state_hash().hash(&mut h);
+        }
         tab.expanded_filter_stubs.len().hash(&mut h);
         let mut stub_xor = 0u64;
         for &sid in &tab.expanded_filter_stubs {
@@ -524,6 +530,7 @@ impl XEguiView {
         vstate.stream.expanded_media = tab.stream.expanded_media.clone();
         vstate.stream.zoomed_media = tab.stream.zoomed_media.clone();
         vstate.stream.revealed_sensitive_media = tab.stream.revealed_sensitive_media.clone();
+        vstate.stream.selection = tab.stream.selection.clone();
         let current_scroll_y = vstate.stream.scroll_y;
         let est_content_h = vstate.stream.content_height;
 
@@ -625,6 +632,7 @@ impl XEguiView {
                             .font_scale(scale)
                             .focused(is_focused)
                             .matched(is_matched)
+                            .selectable(tab.stream.is_card_selected(post.status_id))
                             .sense_click(true)
                             .header_left(|ui| {
                                 ui.label(
@@ -634,7 +642,12 @@ impl XEguiView {
                                 );
                             })
                             .show(ui);
-                        if resp.clicked {
+                        if resp.selection_toggled {
+                            pending_emits.push(XMessage::TogglePostSelection {
+                                tab_id,
+                                status_id: post.status_id,
+                            });
+                        } else if resp.clicked {
                             pending_emits.push(XMessage::ToggleFilterStubExpanded {
                                 tab_id,
                                 status_id: post.status_id,
@@ -695,6 +708,7 @@ impl XEguiView {
                             .font_scale(scale)
                             .focused(is_focused)
                             .matched(is_matched)
+                            .selectable(tab.stream.is_card_selected(item_key))
                             .sense_click(true)
                             .header_left(|ui| {
                                 ui.label(
@@ -732,7 +746,12 @@ impl XEguiView {
                             });
                         }
                         let resp = card.show(ui);
-                        if resp.clicked {
+                        if resp.selection_toggled {
+                            pending_emits.push(XMessage::TogglePostSelection {
+                                tab_id,
+                                status_id: item_key,
+                            });
+                        } else if resp.clicked {
                             pending_emits.push(XMessage::ActivateTrend {
                                 tab_id,
                                 query: trend.query.clone(),
@@ -797,6 +816,7 @@ impl XEguiView {
                             .font_scale(scale)
                             .focused(is_focused)
                             .matched(is_matched)
+                            .selectable(tab.stream.is_card_selected(post.status_id))
                             .sense_click(true);
 
                         if *is_focal {
@@ -1174,7 +1194,12 @@ impl XEguiView {
                         let emitted = row_emits.into_inner();
                         let inner_acted = !emitted.is_empty();
                         pending_emits.extend(emitted);
-                        if !inner_acted && resp.clicked && idx != focused_idx {
+                        if resp.selection_toggled {
+                            pending_emits.push(XMessage::TogglePostSelection {
+                                tab_id,
+                                status_id: post.status_id,
+                            });
+                        } else if !inner_acted && resp.clicked && idx != focused_idx {
                             synced_click_focus = true;
                             pending_emits.push(XMessage::StreamFocusSynced {
                                 tab_id,
@@ -1252,6 +1277,7 @@ impl XEguiView {
         tab.loading_inline_threads.len().hash(&mut h);
         tab.downloading_player_posts.len().hash(&mut h);
         tab.stream.expansion_state_hash().hash(&mut h);
+        tab.stream.selection.state_hash().hash(&mut h);
         tab.stream.sub_focus.hash(&mut h);
         h.finish()
     }
@@ -2411,6 +2437,25 @@ impl PluginView<XCore> for XEguiView {
                     }
                 }
 
+                if let Some(tab) = tab_opt
+                    && (tab.stream.selected_count() > 0 || tab.stream.is_selected_only())
+                {
+                    let sel_n = tab.stream.selected_count();
+                    let r_sel = ui.selectable_label(
+                        tab.stream.is_selected_only(),
+                        format!("☑ Selected ({sel_n})"),
+                    );
+                    record_w(&r_sel);
+                    if r_sel.clicked() {
+                        emit(XMessage::ToggleSelectedOnly(tab_id));
+                    }
+                    let r_clr = ui.button("✕ Clear");
+                    record_w(&r_clr);
+                    if r_clr.clicked() {
+                        emit(XMessage::ClearPostSelection(tab_id));
+                    }
+                }
+
                 let auto_on = tab_opt.is_some_and(|t| t.auto_refresh);
                 let r_auto = ui.selectable_label(auto_on, "🔄 Auto");
                 record_w(&r_auto);
@@ -2491,6 +2536,24 @@ impl PluginView<XCore> for XEguiView {
             container_pill.as_deref(),
             &p,
             |ui, record_w| {
+                if let Some(tab) = tab_opt
+                    && (tab.stream.selected_count() > 0 || tab.stream.is_selected_only())
+                {
+                    let sel_n = tab.stream.selected_count();
+                    let r_sel = ui.selectable_label(
+                        tab.stream.is_selected_only(),
+                        format!("☑ Selected ({sel_n})"),
+                    );
+                    record_w(&r_sel);
+                    if r_sel.clicked() {
+                        emit(XMessage::ToggleSelectedOnly(container_id));
+                    }
+                    let r_clr = ui.button("✕ Clear");
+                    record_w(&r_clr);
+                    if r_clr.clicked() {
+                        emit(XMessage::ClearPostSelection(container_id));
+                    }
+                }
                 let hr = tab_opt.is_some_and(|t| t.hide_reposts);
                 let r_hr = ui.selectable_label(hr, "🔁 Hide Reposts");
                 record_w(&r_hr);
@@ -2503,6 +2566,7 @@ impl PluginView<XCore> for XEguiView {
                 if r_mo.clicked() {
                     emit(XMessage::ToggleMediaOnly(container_id));
                 }
+
                 let auto_on = tab_opt.is_some_and(|t| t.auto_refresh);
                 let r_auto = ui.selectable_label(auto_on, "🔄 Auto");
                 record_w(&r_auto);
@@ -2561,6 +2625,15 @@ impl PluginView<XCore> for XEguiView {
         ui_composer_panel(ui, core, panel_key, target_tab, snap, palette, emit)
     }
 
+    fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
+        Some(Arc::new(|payload, private_bytes| {
+            let job = payload
+                .downcast_ref::<XScreenshotJob>()
+                .ok_or_else(|| "Invalid XScreenshotJob payload".to_string())?;
+            render_x_screenshot_job(job, private_bytes)
+        }))
+    }
+
     fn on_focus_target(&mut self, target: &FocusTarget, ctx: &egui::Context) {
         apply_egui_composer_focus(target, ctx);
     }
@@ -2602,4 +2675,587 @@ impl PluginView<XCore> for XEguiView {
         self.projections.clear();
         self.stashed_streams.retain(|_, (_, is_priv)| !*is_priv);
     }
+}
+
+fn render_egui_nested_nodes_for_screenshot(
+    ui: &mut egui::Ui,
+    nodes: &[ProjectedXNestedNode],
+    job: &XScreenshotJob,
+    store: &MediaStore,
+    scale: f32,
+    p: &AppPalette,
+) {
+    let tab = &job.tab_state;
+    let tab_id = job.tab_id;
+
+    Frame::NONE
+        .inner_margin(Margin {
+            left: 12,
+            right: 0,
+            top: 4,
+            bottom: 0,
+        })
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                for node in nodes {
+                    let depth = node.path.depth();
+                    let bg_color = if depth.is_multiple_of(2) {
+                        p.bg_input_alt
+                    } else {
+                        p.bg_input
+                    };
+                    let Some(ref post) = node.post else {
+                        let lbl = format!("Post #{} unavailable", node.status_id);
+                        UniversalCard::new(depth, p)
+                            .id(Id::unique(("x_shot_nested_missing", tab_id, node.path.as_slice())))
+                            .background_override(Some(bg_color))
+                            .padding(scry_egui::CardPadding::new(8.0, 12.0, 8.0, 12.0))
+                            .compact(true)
+                            .font_scale(scale)
+                            .for_screenshot(true)
+                            .header_left(|ui| {
+                                ui.label(
+                                    RichText::new(lbl)
+                                        .size((12.0 * scale).round())
+                                        .color(p.text_muted),
+                                );
+                            })
+                            .show(ui);
+                        continue;
+                    };
+
+                    let mut card = UniversalCard::new(depth, p)
+                        .id(Id::unique(("x_shot_nested", tab_id, node.path.as_slice())))
+                        .background_override(Some(bg_color))
+                        .padding(scry_egui::CardPadding::new(8.0, 12.0, 8.0, 12.0))
+                        .font_scale(scale)
+                        .for_screenshot(true)
+                        .header_left(|ui| {
+                            let author_lbl = if post.author.verified {
+                                format!("{} ✓", post.author.name)
+                            } else if post.author.protected {
+                                format!("{} 🔒", post.author.name)
+                            } else {
+                                post.author.name.clone()
+                            };
+                            ui.label(
+                                RichText::new(author_lbl)
+                                    .size((13.0 * scale).round())
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
+                            ui.label(
+                                RichText::new(format!("@{}", post.author.handle))
+                                    .size((12.0 * scale).round())
+                                    .color(p.text_secondary),
+                            );
+                            if !post.created_at_display.is_empty() {
+                                ui.label(
+                                    RichText::new(&post.created_at_display)
+                                        .size((11.0 * scale).round())
+                                        .color(p.text_muted),
+                                );
+                            }
+                            if post.deleted {
+                                universal_card_colored_pill(
+                                    ui,
+                                    "👻 Deleted",
+                                    (10.5 * scale).round(),
+                                    Vec2::new(6.0, 2.0),
+                                    4,
+                                    p.bg_card,
+                                    Stroke::new(1.0, p.danger),
+                                    p.danger,
+                                );
+                            }
+                        });
+
+                    if let Some(ref r_handle) = post.in_reply_to_handle {
+                        let r_cl = r_handle.clone();
+                        card = card.push_sub_header(move |ui| {
+                            render_egui_static_reply_to(ui, &r_cl, (11.0 * scale).round(), p);
+                        });
+                    }
+
+                    if !post.text.is_empty() {
+                        let body_txt = post.text.clone();
+                        let post_sid = post.status_id;
+                        card = card.body(move |ui| {
+                            render_egui_rich_body(
+                                ui,
+                                ("x_shot_nested_body", tab_id, post_sid),
+                                &body_txt,
+                                (13.0 * scale).round(),
+                                p,
+                                None,
+                            );
+                        });
+                    }
+
+                    if !post.media.is_empty() {
+                        let root_id = node.path.root_id();
+                        card = card.media_after_body(move |ui| {
+                            let avail_w = ui.available_width().max(140.0);
+                            let mut grid = CardMediaGrid::for_item(post.status_id)
+                                .tab_id(Some(tab_id))
+                                .layout_bounds(avail_w, 480.0)
+                                .after_body(true);
+                            for (t_idx, att) in post.media.iter().take(4).enumerate() {
+                                let tile_u8 = t_idx as u8;
+                                let sub = XSubKey::NestedPost {
+                                    path: node.path,
+                                    media_tile: Some(tile_u8),
+                                };
+                                let exp = tab.stream.media_expansion_mode(root_id, Some(&sub));
+                                let blurred = post.possibly_sensitive
+                                    && job.settings.blur_sensitive_media
+                                    && !tab.stream.is_sensitive_revealed(root_id, Some(&sub));
+                                let dims =
+                                    att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
+                                let tk = tab.media_thumbs.get(&att.media_id).cloned();
+                                let fk = tab.media_origs.get(&att.media_id).cloned();
+                                grid = grid.push_tile(
+                                    CardMediaGridTile::new()
+                                        .thumbnail_maybe(tk)
+                                        .full_media_maybe(fk)
+                                        .thumbnail_dims(dims)
+                                        .natural_dims(dims)
+                                        .kind(to_core_tile_kind(att.kind))
+                                        .expansion_mode(exp)
+                                        .sensitive_blurred(blurred),
+                                );
+                            }
+                            let _ = grid.show(ui, store, p);
+                        });
+                    }
+
+                    if post.poll.is_some()
+                        || post.quoted_post.is_some()
+                        || !node.children.is_empty()
+                    {
+                        card = card.extra_children(|ui| {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            if let Some(ref poll) = post.poll {
+                                render_egui_poll(ui, poll, scale, p);
+                            }
+                            if let Some(ref qp) = post.quoted_post {
+                                let _ = render_egui_quoted_post(ui, qp, scale, p);
+                            }
+                            if !node.children.is_empty() {
+                                render_egui_nested_nodes_for_screenshot(
+                                    ui,
+                                    &node.children,
+                                    job,
+                                    store,
+                                    scale,
+                                    p,
+                                );
+                            }
+                        });
+                    }
+
+                    let is_own = !post.author.rest_id.is_empty()
+                        && job.own_author_ids.contains(post.author.rest_id.trim());
+                    let is_pinned = tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
+                    card = card.footer(|ui| {
+                        let mut sink = Vec::new();
+                        render_egui_post_footer(
+                            ui,
+                            tab_id,
+                            post,
+                            is_own,
+                            job.is_private,
+                            is_pinned,
+                            false,
+                            scale,
+                            p,
+                            &mut sink,
+                        );
+                    });
+
+                    let _ = card.show(ui);
+                }
+            });
+        });
+}
+
+/// Renders a toolkit-free [`XScreenshotJob`] to a chrome-free PNG offscreen via `scry-egui`'s
+/// `wgpu` offscreen rasterizer.
+pub fn render_x_screenshot_job(
+    job: &XScreenshotJob,
+    private_bytes: &SharedPrivateBytes,
+) -> Result<RenderedScreenshot, String> {
+    if job.captured_items.is_empty() {
+        return Err("No X stream cards to capture".to_string());
+    }
+    let palette = job.effective_theme.to_palette();
+    let media_store = MediaStore::with_shared_private_bytes(private_bytes.clone());
+    let tab = &job.tab_state;
+    let tab_id = job.tab_id;
+    let scale = job.font_scale.clamp(0.5, 3.0);
+    let width_mode = job.settings.card_width_mode;
+    let max_card_w = job.settings.max_card_width as f32;
+    let (by_id, backlinks_map) =
+        build_tab_reply_index_filtered(tab, job.settings.hide_posts_before_op);
+
+    let mut opts = OffscreenRenderOptions::new(
+        (job.render_width.round() as u32).clamp(240, 8192),
+        palette.bg_base,
+    );
+    opts.palette = Some(palette);
+    opts.crop_to_content_width = job.crop_to_content_width;
+
+    render_egui_offscreen_with_options(&opts, private_bytes.clone(), |ui| {
+        Frame::NONE
+            .fill(palette.bg_base)
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = VIRTUAL_STREAM_CARD_SPACING;
+                    for (idx, item) in job.captured_items.iter().enumerate() {
+                        let mut spec = build_stream_item_card_spec_with_index(
+                            item,
+                            tab,
+                            &job.settings,
+                            scale,
+                            false,
+                            &by_id,
+                            &backlinks_map,
+                            &job.own_author_ids,
+                            job.is_private,
+                            &|mid| {
+                                tab.media_origs
+                                    .get(mid)
+                                    .is_some_and(|fk| media_store.is_media_available(fk.clone()))
+                            },
+                        );
+                        if matches!(item, XStreamItem::Post { .. }) && !spec.header_items.is_empty()
+                        {
+                            spec.header_items.remove(0);
+                        }
+                        let item_key = item.stream_key();
+
+                        match item {
+                            XStreamItem::Trend { trend } => {
+                                let mut card = UniversalCard::new(idx, &palette)
+                                    .id(Id::unique(("x_shot_trend", tab_id, item_key)))
+                                    .width_mode(width_mode, max_card_w, Some(&spec))
+                                    .padding(card_padding_for_depth(0))
+                                    .font_scale(scale)
+                                    .for_screenshot(true)
+                                    .header_left(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("#{}", trend.rank))
+                                                .size((12.5 * scale).round())
+                                                .color(palette.text_muted),
+                                        );
+                                        ui.label(
+                                            RichText::new(&trend.name)
+                                                .size((14.0 * scale).round())
+                                                .strong()
+                                                .color(palette.accent),
+                                        );
+                                        if let Some(vol) = trend.tweet_volume {
+                                            universal_card_colored_pill(
+                                                ui,
+                                                &format!("{} posts", format_compact_count(vol)),
+                                                (11.0 * scale).round(),
+                                                Vec2::new(6.0, 2.0),
+                                                4,
+                                                palette.bg_input,
+                                                Stroke::new(1.0, palette.border_subtle),
+                                                palette.text_secondary,
+                                            );
+                                        }
+                                    });
+                                if let Some(ref ctx_str) = trend.domain_context {
+                                    let c_txt = ctx_str.clone();
+                                    card = card.push_sub_header(move |ui| {
+                                        ui.label(
+                                            RichText::new(c_txt)
+                                                .size((11.5 * scale).round())
+                                                .color(palette.text_secondary),
+                                        );
+                                    });
+                                }
+                                let _ = card.show(ui);
+                            }
+                            XStreamItem::Post {
+                                post,
+                                depth,
+                                is_focal,
+                                is_ancestor,
+                            } => {
+                                let pad = card_padding_for_depth(*depth);
+                                let mut card = UniversalCard::new(idx, &palette)
+                                    .id(Id::unique(("x_shot_post", tab_id, item_key)))
+                                    .width_mode(width_mode, max_card_w, Some(&spec))
+                                    .padding(pad)
+                                    .font_scale(scale)
+                                    .for_screenshot(true);
+
+                                if *is_focal {
+                                    card = card.semantic_border(Some((palette.accent_green, 1.5)));
+                                }
+
+                                card = card.header_left(|ui| {
+                                    let author_lbl = if post.author.verified {
+                                        format!("{} ✓", post.author.name)
+                                    } else if post.author.protected {
+                                        format!("{} 🔒", post.author.name)
+                                    } else {
+                                        post.author.name.clone()
+                                    };
+                                    ui.label(
+                                        RichText::new(author_lbl)
+                                            .size((13.5 * scale).round())
+                                            .strong()
+                                            .color(palette.text_primary),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("@{}", post.author.handle))
+                                            .size((12.5 * scale).round())
+                                            .color(palette.text_secondary),
+                                    );
+                                    if !post.created_at_display.is_empty() {
+                                        ui.label(
+                                            RichText::new(&post.created_at_display)
+                                                .size((11.5 * scale).round())
+                                                .color(palette.text_muted),
+                                        );
+                                    }
+                                    if *is_focal {
+                                        universal_card_colored_pill(
+                                            ui,
+                                            "Focal Post",
+                                            (11.0 * scale).round(),
+                                            Vec2::new(6.0, 2.0),
+                                            4,
+                                            palette.bg_input,
+                                            Stroke::new(1.0, palette.accent_green),
+                                            palette.accent_green,
+                                        );
+                                    } else if *is_ancestor {
+                                        universal_card_colored_pill(
+                                            ui,
+                                            "Ancestor",
+                                            (11.0 * scale).round(),
+                                            Vec2::new(6.0, 2.0),
+                                            4,
+                                            palette.bg_input,
+                                            Stroke::new(1.0, palette.border_subtle),
+                                            palette.text_secondary,
+                                        );
+                                    }
+                                    if post.is_note_tweet {
+                                        universal_card_colored_pill(
+                                            ui,
+                                            "Long-Form",
+                                            (11.0 * scale).round(),
+                                            Vec2::new(6.0, 2.0),
+                                            4,
+                                            palette.bg_input,
+                                            Stroke::new(1.0, palette.accent),
+                                            palette.accent,
+                                        );
+                                    }
+                                    if post.deleted {
+                                        universal_card_colored_pill(
+                                            ui,
+                                            "👻 Deleted",
+                                            (11.0 * scale).round(),
+                                            Vec2::new(6.0, 2.0),
+                                            4,
+                                            palette.bg_input,
+                                            Stroke::new(1.0, palette.danger),
+                                            palette.danger,
+                                        );
+                                    }
+                                });
+
+                                if let Some(ref reposter) = post.reposted_by {
+                                    let r_txt = format!(
+                                        "🔁 Reposted by {} (@{})",
+                                        reposter.name, reposter.handle
+                                    );
+                                    card = card.push_sub_header(move |ui| {
+                                        ui.label(
+                                            RichText::new(r_txt)
+                                                .size((11.5 * scale).round())
+                                                .color(palette.text_secondary),
+                                        );
+                                    });
+                                }
+                                if let Some(ref r_handle) = post.in_reply_to_handle {
+                                    let r_cl = r_handle.clone();
+                                    card = card.push_sub_header(move |ui| {
+                                        render_egui_static_reply_to(
+                                            ui,
+                                            &r_cl,
+                                            (11.5 * scale).round(),
+                                            &palette,
+                                        );
+                                    });
+                                }
+
+                                let root_path = XNestedPath::root(post.status_id);
+                                let backlinks = backlinks_map
+                                    .get(&post.status_id)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let (unloaded_replies, _) =
+                                    unloaded_reply_count_for_post(post, &backlinks, tab);
+                                if !backlinks.is_empty() || unloaded_replies > 0 {
+                                    let sink = std::cell::RefCell::new(Vec::new());
+                                    let origin_sid = post.status_id;
+                                    card = card.pills_row(move |ui| {
+                                        render_egui_reply_pills_row(
+                                            ui,
+                                            tab_id,
+                                            origin_sid,
+                                            root_path,
+                                            &backlinks,
+                                            unloaded_replies,
+                                            tab,
+                                            scale,
+                                            &palette,
+                                            &sink,
+                                        );
+                                    });
+                                }
+
+                                if !post.text.is_empty() {
+                                    let urls = scan_urls_simple(&post.text);
+                                    let body_txt = post.text.clone();
+                                    let post_sid = post.status_id;
+                                    card = card.body(move |ui| {
+                                        render_egui_rich_body(
+                                            ui,
+                                            ("x_shot_body", tab_id, post_sid),
+                                            &body_txt,
+                                            (13.5 * scale).round(),
+                                            &palette,
+                                            None,
+                                        );
+                                        if !urls.is_empty() {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                for u in &urls {
+                                                    let short_lbl = if u.chars().count() > 54 {
+                                                        let s: String = u.chars().take(52).collect();
+                                                        format!("🔗 {s}…")
+                                                    } else {
+                                                        format!("🔗 {u}")
+                                                    };
+                                                    let _ = ui.button(
+                                                        RichText::new(short_lbl)
+                                                            .size((11.5 * scale).round())
+                                                            .color(palette.accent),
+                                                    );
+                                                }
+                                            });
+                                        }
+                                    });
+                                }
+
+                                if !post.media.is_empty() {
+                                    card = card.media_after_body(|ui| {
+                                        let avail_w = ui.available_width().max(160.0);
+                                        let mut grid = CardMediaGrid::for_item(post.status_id)
+                                            .tab_id(Some(tab_id))
+                                            .layout_bounds(avail_w, 560.0)
+                                            .after_body(true);
+                                        for (t_idx, att) in post.media.iter().take(4).enumerate() {
+                                            let tile_u8 = t_idx as u8;
+                                            let sub = XSubKey::MediaTile(tile_u8);
+                                            let exp = tab
+                                                .stream
+                                                .media_expansion_mode(post.status_id, Some(&sub));
+                                            let blurred = post.possibly_sensitive
+                                                && job.settings.blur_sensitive_media
+                                                && !tab
+                                                    .stream
+                                                    .is_sensitive_revealed(post.status_id, Some(&sub));
+                                            let dims = att
+                                                .width
+                                                .zip(att.height)
+                                                .filter(|&(w, h)| w > 0 && h > 0);
+                                            let tk = tab.media_thumbs.get(&att.media_id).cloned();
+                                            let fk = tab.media_origs.get(&att.media_id).cloned();
+                                            grid = grid.push_tile(
+                                                CardMediaGridTile::new()
+                                                    .thumbnail_maybe(tk)
+                                                    .full_media_maybe(fk)
+                                                    .thumbnail_dims(dims)
+                                                    .natural_dims(dims)
+                                                    .kind(to_core_tile_kind(att.kind))
+                                                    .expansion_mode(exp)
+                                                    .sensitive_blurred(blurred),
+                                            );
+                                        }
+                                        let _ = grid.show(ui, &media_store, &palette);
+                                    });
+                                }
+
+                                let nested_nodes = project_x_nested_replies(
+                                    tab,
+                                    post.status_id,
+                                    &by_id,
+                                    &backlinks_map,
+                                );
+                                if post.poll.is_some()
+                                    || post.quoted_post.is_some()
+                                    || !nested_nodes.is_empty()
+                                {
+                                    let media_store_ref = &media_store;
+                                    card = card.extra_children(move |ui| {
+                                        ui.spacing_mut().item_spacing.y = 6.0;
+                                        if let Some(ref poll) = post.poll {
+                                            render_egui_poll(ui, poll, scale, &palette);
+                                        }
+                                        if let Some(ref qp) = post.quoted_post {
+                                            let _ = render_egui_quoted_post(ui, qp, scale, &palette);
+                                        }
+                                        if !nested_nodes.is_empty() {
+                                            render_egui_nested_nodes_for_screenshot(
+                                                ui,
+                                                &nested_nodes,
+                                                job,
+                                                media_store_ref,
+                                                scale,
+                                                &palette,
+                                            );
+                                        }
+                                    });
+                                }
+
+                                let is_own = !post.author.rest_id.is_empty()
+                                    && job.own_author_ids.contains(post.author.rest_id.trim());
+                                let is_post_pinned = tab.is_pinned
+                                    || tab.pinned_post_ids.contains(&post.status_id);
+                                card = card.footer(|ui| {
+                                    let mut sink = Vec::new();
+                                    render_egui_post_footer(
+                                        ui,
+                                        tab_id,
+                                        post,
+                                        is_own,
+                                        job.is_private,
+                                        is_post_pinned,
+                                        false,
+                                        scale,
+                                        &palette,
+                                        &mut sink,
+                                    );
+                                });
+
+                                let _ = card.show(ui);
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            });
+    })
 }

@@ -510,6 +510,11 @@ impl PluginKeybindSpec {
         }
     }
 
+    pub fn allow_in_input(mut self, allow: bool) -> Self {
+        self.allow_while_input_focused = allow;
+        self
+    }
+
     pub fn panel(
         panel_key: impl Into<String>,
         action_id: impl Into<String>,
@@ -1939,19 +1944,27 @@ pub const STREAM_ACTION_TOGGLE_MEDIA_ONLY: &str = "toggle_media_only";
 pub const STREAM_ACTION_COPY_TEXT: &str = "copy_post_text";
 pub const STREAM_ACTION_DELETE_POST: &str = "delete_focused_post";
 
+pub const STREAM_ACTION_TOGGLE_SELECTION: &str = "toggle_stream_selection";
+pub const STREAM_ACTION_CLEAR_SELECTION: &str = "clear_stream_selection";
+pub const STREAM_ACTION_TOGGLE_SELECTED_ONLY: &str = "toggle_selected_only";
+pub const STREAM_ACTION_SCREENSHOT_SELECTED: &str = "screenshot_selected";
+pub const STREAM_ACTION_SCREENSHOT_STREAM: &str = "screenshot_stream";
+pub const STREAM_ACTION_SCREENSHOT_SAVE_AS: &str = "screenshot_save_as";
+
 pub const STREAM_ACTION_OPEN_COMPOSER: &str = "open_composer";
 pub const STREAM_ACTION_REPLY_POST: &str = "reply_focused_post";
 pub const STREAM_ACTION_SUBMIT_COMPOSER: &str = "submit_composer";
 pub const STREAM_ACTION_PASTE_COMPOSER: &str = "paste_composer_clipboard";
 pub const STREAM_ACTION_ATTACH_COMPOSER: &str = "attach_composer_file";
 
-/// Canonical 39-action `SharedKeybind` registry (`ShellSettings::stream_keybinds`) governing
+/// Canonical 45-action `SharedKeybind` registry (`ShellSettings::stream_keybinds`) governing
 /// `UnifiedFeed` and opted-in stream/composer plugins (`ChanPlugin`, `XPlugin`, `NotesPlugin`)
 /// with zero [`ShellCommand`] collisions.
 pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
     const NAV: Option<&str> = Some("Stream Navigation");
     const NEST: Option<&str> = Some("Inline Reply Nesting");
     const MEDIA: Option<&str> = Some("Media & Stream Actions");
+    const SHOT: Option<&str> = Some("Screenshots & Selection");
     const COMP: Option<&str> = Some("Composer & Replies");
 
     vec![
@@ -2127,7 +2140,49 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
             ["D", "Delete"],
             MEDIA,
         ),
-        // 4. Shared Composer Actions (5)
+        // 4. Screenshots & Selection (6)
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_TOGGLE_SELECTION,
+            "Mark / Unmark Focused Card",
+            ["Alt+s"],
+            SHOT,
+        )
+        .allow_in_input(true),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_CLEAR_SELECTION,
+            "Clear Marked Cards",
+            ["Ctrl+Alt+s"],
+            SHOT,
+        )
+        .allow_in_input(true),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_TOGGLE_SELECTED_ONLY,
+            "Toggle Selected Cards Filter",
+            ["Alt+Shift+v"],
+            SHOT,
+        )
+        .allow_in_input(true),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_SCREENSHOT_SELECTED,
+            "Screenshot Focused / Selected Card(s)",
+            ["S"],
+            SHOT,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_SCREENSHOT_STREAM,
+            "Screenshot Entire Stream",
+            ["Ctrl+Shift+s"],
+            SHOT,
+        )
+        .allow_in_input(true),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_SCREENSHOT_SAVE_AS,
+            "Save Screenshot As…",
+            ["Alt+Shift+s"],
+            SHOT,
+        )
+        .allow_in_input(true),
+        // 5. Shared Composer Actions (5)
         PluginKeybindSpec::tab(
             STREAM_ACTION_OPEN_COMPOSER,
             "Open Composer / New Post",

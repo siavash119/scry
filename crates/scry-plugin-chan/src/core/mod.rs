@@ -357,8 +357,77 @@ impl ChanCore {
     pub fn default_screenshots_directory(&self) -> PathBuf {
         self.plugin_ctx
             .as_ref()
-            .map(|c| c.default_data_subdir("screenshots"))
+            .map(|c| c.screenshots_directory.clone())
             .unwrap_or_else(AppSettings::default_screenshots_dir)
+    }
+
+    pub(crate) fn apply_context_screenshot_prefs(
+        settings: &mut AppSettings,
+        ctx: &scry_runtime::PluginContext,
+    ) {
+        settings.screenshot_save_to_archive = ctx.screenshot_save_to_disk;
+        settings.screenshot_copy_to_clipboard = ctx.screenshot_copy_to_clipboard;
+        settings.screenshots_directory = ctx.screenshots_directory.clone();
+        settings.screenshot_storage_mode = match ctx.screenshot_storage_mode {
+            scry_core::ScreenshotStorageMode::HardPath => {
+                crate::model::settings::ScreenshotStorageMode::HardPath
+            }
+            scry_core::ScreenshotStorageMode::RelativeToArchive => {
+                crate::model::settings::ScreenshotStorageMode::RelativeToData
+            }
+        };
+        settings.screenshot_filename_config =
+            crate::model::screenshot_filename::ScreenshotFilenameConfig {
+                thread_template: ctx.screenshot_filename_config.thread_template.clone(),
+                container_template: ctx.screenshot_filename_config.container_template.clone(),
+                target_single_post: ctx.screenshot_filename_config.target_single_post.clone(),
+                target_selected_posts: ctx
+                    .screenshot_filename_config
+                    .target_selected_posts
+                    .clone(),
+                target_full_stream: ctx.screenshot_filename_config.target_full_stream.clone(),
+            };
+        settings.screenshot_filename_config.normalize();
+    }
+
+    pub(crate) fn sync_screenshot_prefs_from_shell(
+        &mut self,
+        shell: &scry_core::ShellSettings,
+    ) {
+        self.settings.screenshot_save_to_archive = shell.screenshot_save_to_disk;
+        self.settings.screenshot_copy_to_clipboard = shell.screenshot_copy_to_clipboard;
+        if let Some(ref custom_dir) = shell.screenshots_directory_override
+            && !custom_dir.as_os_str().is_empty()
+        {
+            self.settings.screenshots_directory = custom_dir.clone();
+            self.settings.screenshots_directory_override = Some(custom_dir.clone());
+        } else {
+            let def_dir = self.default_screenshots_directory();
+            self.settings.screenshots_directory = def_dir;
+            self.settings.screenshots_directory_override = None;
+        }
+        self.settings.screenshot_storage_mode = match shell.screenshot_storage_mode {
+            scry_core::ScreenshotStorageMode::HardPath => {
+                crate::model::settings::ScreenshotStorageMode::HardPath
+            }
+            scry_core::ScreenshotStorageMode::RelativeToArchive => {
+                crate::model::settings::ScreenshotStorageMode::RelativeToData
+            }
+        };
+        self.settings.screenshot_filename_config =
+            crate::model::screenshot_filename::ScreenshotFilenameConfig {
+                thread_template: shell.screenshot_filename_config.thread_template.clone(),
+                container_template: shell.screenshot_filename_config.container_template.clone(),
+                target_single_post: shell.screenshot_filename_config.target_single_post.clone(),
+                target_selected_posts: shell
+                    .screenshot_filename_config
+                    .target_selected_posts
+                    .clone(),
+                target_full_stream: shell.screenshot_filename_config.target_full_stream.clone(),
+            };
+        self.settings.screenshot_filename_config.normalize();
+        self.settings_state =
+            crate::model::settings::ChanSettingsState::new_with(&self.settings, &self.cookie_store);
     }
 
     pub fn effective_theme_colors(&self) -> CustomColors {

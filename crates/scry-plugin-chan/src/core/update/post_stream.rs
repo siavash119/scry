@@ -1401,7 +1401,7 @@ impl ChanCore {
 
     pub(crate) fn trigger_active_screenshot(
         &mut self,
-        tabs: &mut PluginTabStore<TabSession>,
+        _tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
         scope: ScreenshotScope,
@@ -1409,28 +1409,28 @@ impl ChanCore {
         let Some(active_id) = topo.active_tab else {
             return PluginTask::none();
         };
-        match ChanScreenshotJob::from_tab_session(self, tabs, topo, active_id, scope) {
-            Ok(job) => {
-                if let Some(state) = tabs.get_mut(job.tab_id) {
-                    state.set_screenshot_in_progress_status(
-                        "⏳ Capturing screenshot...".to_string(),
-                    );
-                }
-                self.enqueue_screenshot_job(tabs, topo, job, out);
-                PluginTask::none()
-            }
-            Err(err) => {
-                if let Some(state) = tabs.get_mut(active_id) {
-                    state.set_screenshot_status(Some(format!("⚠ {}", err)));
-                }
-                PluginTask::perform(
-                    async move {
-                        tokio::time::sleep(Duration::from_secs(3)).await;
-                        active_id
-                    },
-                    Message::ExpireScreenshotStatus,
-                )
-            }
+        let core_scope = match scope {
+            ScreenshotScope::SelectedOrFocused => scry_core::ScreenshotCaptureScope::SelectedOrFocused,
+            ScreenshotScope::EntireThread => scry_core::ScreenshotCaptureScope::FullStream,
+        };
+        out.stream_screenshot_intents
+            .push(scry_runtime::StreamScreenshotIntent::Capture {
+                tab_id: active_id,
+                scope: core_scope,
+            });
+        PluginTask::none()
+    }
+
+    pub(crate) fn trigger_active_screenshot_save_as(
+        &mut self,
+        _tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+    ) -> PluginTask<Message> {
+        if let Some(active_id) = topo.active_tab {
+            out.stream_screenshot_intents
+                .push(scry_runtime::StreamScreenshotIntent::SaveAs { tab_id: active_id });
         }
+        PluginTask::none()
     }
 }

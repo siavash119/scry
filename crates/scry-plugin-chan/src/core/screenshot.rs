@@ -208,6 +208,133 @@ impl ChanScreenshotJob {
         })
     }
 
+    /// Prepares a [`scry_runtime::PreparedStreamScreenshot`] snapshot for centralized
+    /// `ShellCore` screenshot orchestration (`S`, `Ctrl+Shift+S`, `Alt+Shift+S`, and toolbar buttons).
+    pub fn prepare_for_shell(
+        core: &mut ChanCore,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+        scope: scry_core::ScreenshotCaptureScope,
+        render_width_override: Option<u32>,
+        effective_theme: CustomColors,
+    ) -> Result<scry_runtime::PreparedStreamScreenshot, String> {
+        let chan_scope = match scope {
+            scry_core::ScreenshotCaptureScope::SelectedOrFocused => ScreenshotScope::SelectedOrFocused,
+            scry_core::ScreenshotCaptureScope::FullStream => ScreenshotScope::EntireThread,
+        };
+        let mut job = Self::from_tab_session(core, tabs, topo, tab_id, chan_scope)?;
+        if let Some(w) = render_width_override {
+            job.render_width = (w as f32).clamp(240.0, 4096.0);
+            job.session.set_viewport_size(job.render_width, job.render_height);
+        }
+        job.effective_theme = effective_theme;
+        job.save_dest = None;
+        job.copy_to_clipboard = false;
+
+        let resolved_site_id = match &job.tab_kind {
+            TabKind::View(r) => core.route_site_id(r),
+            TabKind::Container => job
+                .plan
+                .single_thread
+                .as_ref()
+                .and_then(|(b_code, t_no)| {
+                    job.session
+                        .merged_posts()
+                        .iter()
+                        .find(|i| i.thread_no == *t_no && i.board_code.eq_ignore_ascii_case(b_code))
+                        .map(|i| i.site_id.clone())
+                })
+                .unwrap_or_else(|| core.tab_site_id(topo, Some(tab_id))),
+            _ => core.tab_site_id(topo, Some(tab_id)),
+        };
+
+        let archive_screenshots_dir = if !job.is_private
+            && let Some((ref board_code, thread_no)) = job.plan.single_thread
+        {
+            let store = crate::model::archive_store::ArchiveStore::with_site(
+                &core.settings.storage_directory,
+                resolved_site_id.clone(),
+            );
+            store
+                .find_thread_dir(board_code, thread_no)
+                .map(|t_dir| t_dir.join("screenshots"))
+        } else {
+            None
+        };
+
+        let tab_title = topo.tab_title(tab_id).unwrap_or_default().to_string();
+        let (clean_board, thread_str, is_container) = match &job.plan.single_thread {
+            Some((b, t)) => (
+                crate::model::archive_store::ArchiveStore::clean_board(b),
+                t.to_string(),
+                false,
+            ),
+            None => (
+                "container".to_string(),
+                scry_core::sanitize_filename_slug(&tab_title),
+                true,
+            ),
+        };
+        let author = job
+            .session
+            .thread_data()
+            .and_then(|t| t.op().map(|p| p.clean_name()))
+            .unwrap_or_default();
+
+        let metadata = scry_core::ScreenshotFilenameContext {
+            plugin: crate::core::CHAN_PLUGIN_ID.to_string(),
+            site: resolved_site_id.as_str().to_string(),
+            collection: clean_board,
+            stream: thread_str,
+            author,
+            title: tab_title,
+            mode: job.plan.view_mode.slug().to_string(),
+            scope,
+            item_ids: job.plan.post_nos.clone(),
+            is_container,
+        };
+        let core_fn_cfg = scry_core::ScreenshotFilenameConfig {
+            thread_template: core.settings.screenshot_filename_config.thread_template.clone(),
+            container_template: core
+                .settings
+                .screenshot_filename_config
+                .container_template
+                .clone(),
+            target_single_post: core
+                .settings
+                .screenshot_filename_config
+                .target_single_post
+                .clone(),
+            target_selected_posts: core
+                .settings
+                .screenshot_filename_config
+                .target_selected_posts
+                .clone(),
+            target_full_stream: core
+                .settings
+                .screenshot_filename_config
+                .target_full_stream
+                .clone(),
+        };
+        let unix_now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let unified_filename = core_fn_cfg.format_filename_utc(&metadata, unix_now);
+        job.plan.filename = unified_filename.clone();
+
+        Ok(scry_runtime::PreparedStreamScreenshot {
+            plugin_id: crate::core::CHAN_PLUGIN_ID.to_string(),
+            tab_id,
+            is_private: job.is_private,
+            metadata,
+            preformatted_filename: Some(unified_filename),
+            archive_screenshots_dir,
+            payload: Box::new(job),
+        })
+    }
+
     /// Writes `raw.png_bytes` atomically to `self.save_dest` (when configured) and returns
     /// the completed [`RenderedScreenshot`].
     pub fn persist_rendered(

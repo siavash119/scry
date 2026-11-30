@@ -226,8 +226,11 @@ impl ScreenshotFilenameConfig {
                         }
                     } else {
                         match token {
-                            "board" => out.push_str(&clean_board),
-                            "thread" => out.push_str(&thread_str),
+                            "plugin" => out.push_str("chan"),
+                            "site" => out.push_str("4chan"),
+                            "board" | "collection" => out.push_str(&clean_board),
+                            "thread" | "stream" => out.push_str(&thread_str),
+                            "author" => out.push_str("anonymous"),
                             "title" => out.push_str(&title_slug),
                             "post" => out.push_str(&post_str),
                             "first" | "first_post" => out.push_str(&first_str),

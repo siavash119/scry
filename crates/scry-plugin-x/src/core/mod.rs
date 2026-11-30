@@ -11,33 +11,36 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use scry_core::{
-    AuthRecoveryState, CardWidthMode, CookieDomainSpec, FeedItem, MediaKey, NavAction,
-    PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, STREAM_ACTION_ACTIVATE,
+    AuthRecoveryState, CardWidthMode, CookieDomainSpec, CustomColors, FeedItem, MediaKey,
+    NavAction, PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, STREAM_ACTION_ACTIVATE,
     STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM,
-    STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT, STREAM_ACTION_JUMP_BACK,
-    STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT,
-    STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
-    STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP, STREAM_ACTION_PREV,
-    STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH,
-    STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
-    STREAM_ACTION_TOGGLE_AUTO_REFRESH, STREAM_ACTION_TOGGLE_INLINE_EXPAND,
-    STREAM_ACTION_TOGGLE_MEDIA_ONLY, STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
-    STREAM_ACTION_TOGGLE_POST_NESTING, STREAM_ACTION_TOGGLE_SUB_NESTING, STREAM_ACTION_TOP,
-    STREAM_ACTION_ZOOM_MEDIA, StreamJumpEntry, StreamJumpList, StreamScrollTarget, TabBadge, TabId,
-    VirtualStream, clamp_stream_item_key,
+    STREAM_ACTION_CLEAR_SELECTION, STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT,
+    STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT,
+    STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
+    STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
+    STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_NESTED,
+    STREAM_ACTION_REFRESH, STREAM_ACTION_SCREENSHOT_SAVE_AS, STREAM_ACTION_SCREENSHOT_SELECTED,
+    STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP,
+    STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_AUTO_REFRESH,
+    STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_MEDIA_ONLY,
+    STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_POST_NESTING,
+    STREAM_ACTION_TOGGLE_SELECTED_ONLY, STREAM_ACTION_TOGGLE_SELECTION,
+    STREAM_ACTION_TOGGLE_SUB_NESTING, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
+    ScreenshotCaptureScope, ScreenshotFilenameContext, StreamJumpEntry, StreamJumpList,
+    StreamScrollTarget, TabBadge, TabId, VirtualStream, clamp_stream_item_key,
 };
 use scry_runtime::{
     ClipboardPayload, ClipboardReadData, CrossUrlMode,
     EndpointRateLimitConfig, EndpointRateLimiter, ExternalMediaPlayer, PluginContext, PluginCore,
     PluginEvent, PluginHeaderAction, PluginHeaderContext, PluginInputEvent, PluginOutcome,
     PluginPanelAction, PluginRouteMeta, PluginSettingsSection, PluginSnapshot, PluginStateRef,
-    PluginSubscriptions, PluginTask, PluginTimerSpec, PluginUpdateContext, RequestPriority,
-    ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, SearchStatus,
-    SettingsSectionSpec, SettingsStatus, SharedCookieStore, StreamScrollerKind,
-    open_ephemeral_media_player_with,
+    PluginSubscriptions, PluginTask, PluginTimerSpec, PluginUpdateContext,
+    PreparedStreamScreenshot, RequestPriority, ScrollAlignMode, ScrollIntent, ScrollOp,
+    ScrollSlot, SearchStatus, SettingsSectionSpec, SettingsStatus, SharedCookieStore,
+    StreamScreenshotIntent, StreamScrollerKind, open_ephemeral_media_player_with,
 };
 
-use crate::cli::{X_CLI_SUBCOMMAND_SPECS, execute_x_cli_with_endpoints_and_woeid};
+use crate::cli::X_CLI_SUBCOMMAND_SPECS;
 use crate::client::conversation::{
     ConversationFetchOutcome, fetch_conversation_thread_with_priority, fetch_reply_cursor_json,
     merge_cursor_expansion_into_thread,
@@ -215,7 +218,7 @@ impl XTabState {
         Vec::new()
     }
 
-    pub fn projected_items_with_settings(&self, settings: &XSettings) -> Vec<XStreamItem> {
+    pub fn projected_items_unfiltered_by_selection(&self, settings: &XSettings) -> Vec<XStreamItem> {
         let raw_items = self.projected_items();
         let pre_op_hidden = if settings.hide_posts_before_op {
             self.thread
@@ -282,6 +285,23 @@ impl XTabState {
             }
         }
         out
+    }
+
+    pub fn projected_items_with_settings(&self, settings: &XSettings) -> Vec<XStreamItem> {
+        let base = self.projected_items_unfiltered_by_selection(settings);
+        if !self.stream.is_selected_only() {
+            return base;
+        }
+        base.into_iter()
+            .filter(|item| match item {
+                XStreamItem::Post { post, .. }
+                | XStreamItem::CollapsedFilterStub { post, .. } => {
+                    self.stream.is_card_selected(post.status_id)
+                }
+                XStreamItem::Trend { .. } => self.stream.is_card_selected(item.stream_key()),
+                XStreamItem::ShowMoreReplies { .. } | XStreamItem::LoadMoreTimeline { .. } => false,
+            })
+            .collect()
     }
 
     pub fn has_loaded_content(&self) -> bool {
@@ -366,7 +386,28 @@ impl XTabState {
         self.inline_resolved_posts.remove(&status_id);
         self.nested_expansions
             .retain(|&(p, sid)| sid != status_id && !p.contains(status_id));
+        if self.stream.selection.selected_keys.remove(&status_id)
+            && self.stream.selection.selected_keys.is_empty()
+        {
+            self.stream.selection.selected_only = false;
+        }
     }
+}
+
+/// Toolkit-free offscreen capture snapshot for an [`XCore`] stream or CLI screenshot job.
+#[derive(Debug, Clone)]
+pub struct XScreenshotJob {
+    pub tab_id: TabId,
+    pub tab_state: XTabState,
+    pub captured_items: Vec<XStreamItem>,
+    pub settings: XSettings,
+    pub own_author_ids: HashSet<String>,
+    pub is_private: bool,
+    pub render_width: f32,
+    pub render_height: f32,
+    pub font_scale: f32,
+    pub crop_to_content_width: bool,
+    pub effective_theme: CustomColors,
 }
 
 #[derive(Debug, Clone)]
@@ -705,6 +746,12 @@ pub enum XMessage {
         status_id: u64,
         parent_path: Option<XNestedPath>,
     },
+    TogglePostSelection {
+        tab_id: TabId,
+        status_id: u64,
+    },
+    ClearPostSelection(TabId),
+    ToggleSelectedOnly(TabId),
 }
 
 pub struct XCore {
@@ -4595,6 +4642,27 @@ impl PluginCore for XCore {
                 self.sync_open_merged_containers(&mut state);
                 PluginOutcome::none()
             }
+            XMessage::TogglePostSelection { tab_id, status_id } => {
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    let _ = tab.stream.toggle_card_selected(status_id);
+                    self.clamp_tab_focus_after_filter_change(tab);
+                }
+                PluginOutcome::none()
+            }
+            XMessage::ClearPostSelection(tab_id) => {
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    let _ = tab.stream.clear_selection();
+                    self.clamp_tab_focus_after_filter_change(tab);
+                }
+                PluginOutcome::none()
+            }
+            XMessage::ToggleSelectedOnly(tab_id) => {
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    let _ = tab.stream.toggle_selected_only();
+                    self.clamp_tab_focus_after_filter_change(tab);
+                }
+                PluginOutcome::none()
+            }
             other => self
                 .handle_composer_message(ctx.is_private, &mut state, other)
                 .unwrap_or_else(PluginOutcome::none),
@@ -5597,6 +5665,54 @@ impl PluginCore for XCore {
                     ACTION_TOGGLE_PIN_THREAD => {
                         self.update(ctx, state, XMessage::TogglePinThread(tab_id))
                     }
+                    STREAM_ACTION_TOGGLE_SELECTION => {
+                        let focused_key = state.tab(tab_id).and_then(|t| {
+                            let items = self.projected_items_for_tab(t);
+                            match items.get(t.stream.focused_idx)? {
+                                XStreamItem::Post { post, .. }
+                                | XStreamItem::CollapsedFilterStub { post, .. } => {
+                                    Some(post.status_id)
+                                }
+                                XStreamItem::Trend { .. } => {
+                                    items.get(t.stream.focused_idx).map(XStreamItem::stream_key)
+                                }
+                                XStreamItem::ShowMoreReplies { .. }
+                                | XStreamItem::LoadMoreTimeline { .. } => None,
+                            }
+                        });
+                        if let Some(status_id) = focused_key {
+                            return self.update(
+                                ctx,
+                                state,
+                                XMessage::TogglePostSelection { tab_id, status_id },
+                            );
+                        }
+                        PluginOutcome::none()
+                    }
+                    STREAM_ACTION_CLEAR_SELECTION => {
+                        self.update(ctx, state, XMessage::ClearPostSelection(tab_id))
+                    }
+                    STREAM_ACTION_TOGGLE_SELECTED_ONLY => {
+                        self.update(ctx, state, XMessage::ToggleSelectedOnly(tab_id))
+                    }
+                    STREAM_ACTION_SCREENSHOT_SELECTED => {
+                        PluginOutcome::none().with_stream_screenshot(
+                            StreamScreenshotIntent::Capture {
+                                tab_id,
+                                scope: ScreenshotCaptureScope::SelectedOrFocused,
+                            },
+                        )
+                    }
+                    STREAM_ACTION_SCREENSHOT_STREAM => {
+                        PluginOutcome::none().with_stream_screenshot(
+                            StreamScreenshotIntent::Capture {
+                                tab_id,
+                                scope: ScreenshotCaptureScope::FullStream,
+                            },
+                        )
+                    }
+                    STREAM_ACTION_SCREENSHOT_SAVE_AS => PluginOutcome::none()
+                        .with_stream_screenshot(StreamScreenshotIntent::SaveAs { tab_id }),
                     _ => PluginOutcome::none(),
                 }
             }
@@ -5657,6 +5773,10 @@ impl PluginCore for XCore {
                 }
                 if tab.location_picker_open {
                     tab.location_picker_open = false;
+                    return Some(PluginOutcome::none());
+                }
+                if tab.stream.clear_selection() {
+                    self.clamp_tab_focus_after_filter_change(tab);
                     return Some(PluginOutcome::none());
                 }
                 let items = tab.projected_items_with_settings(&settings_snap);
@@ -5790,6 +5910,278 @@ impl PluginCore for XCore {
         self.merged_newest_first = settings.unified_feed_newest_first;
     }
 
+    fn archive_screenshot_dir(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Option<PathBuf> {
+        if snap.is_tab_private(tab_id) {
+            return None;
+        }
+        if let XRoute::ConversationThread { status_id, .. } = route {
+            let tab_pinned = snap.tab(tab_id).is_some_and(|t| t.is_pinned);
+            if let Some(ref store) = self.store {
+                if tab_pinned {
+                    return Some(store.thread_screenshots_dir(*status_id));
+                }
+                return store.pinned_thread_screenshots_dir(*status_id);
+            }
+            if tab_pinned {
+                return self
+                    .data_dir
+                    .as_ref()
+                    .map(|d| d.join("threads").join(status_id.to_string()).join("screenshots"));
+            }
+        }
+        None
+    }
+
+    fn prepare_screenshot(
+        &mut self,
+        ctx: PluginUpdateContext,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        tab_id: TabId,
+        scope: ScreenshotCaptureScope,
+        render_width_override: Option<u32>,
+        effective_theme: CustomColors,
+    ) -> Result<PreparedStreamScreenshot, String> {
+        let Some(tab) = state.tab(tab_id) else {
+            return Err("Tab is not open or has no loaded X stream".to_string());
+        };
+        let is_private = ctx.is_private || state.is_tab_private(tab_id);
+        let route_opt = state.route(tab_id).cloned();
+
+        let base_items = tab.projected_items_unfiltered_by_selection(&self.settings);
+        let visible_items = tab.projected_items_with_settings(&self.settings);
+
+        let promote_item = |item: XStreamItem| -> Option<XStreamItem> {
+            match item {
+                p @ XStreamItem::Post { .. } | p @ XStreamItem::Trend { .. } => Some(p),
+                XStreamItem::CollapsedFilterStub { post, depth, .. } => Some(XStreamItem::Post {
+                    post,
+                    depth,
+                    is_focal: false,
+                    is_ancestor: false,
+                }),
+                XStreamItem::ShowMoreReplies { .. } | XStreamItem::LoadMoreTimeline { .. } => None,
+            }
+        };
+
+        let captured_items: Vec<XStreamItem> = match scope {
+            ScreenshotCaptureScope::SelectedOrFocused => {
+                if tab.stream.selected_count() > 0 {
+                    base_items
+                        .into_iter()
+                        .filter(|item| match item {
+                            XStreamItem::Post { post, .. }
+                            | XStreamItem::CollapsedFilterStub { post, .. } => {
+                                tab.stream.is_card_selected(post.status_id)
+                            }
+                            XStreamItem::Trend { .. } => {
+                                tab.stream.is_card_selected(item.stream_key())
+                            }
+                            XStreamItem::ShowMoreReplies { .. }
+                            | XStreamItem::LoadMoreTimeline { .. } => false,
+                        })
+                        .filter_map(promote_item)
+                        .collect()
+                } else {
+                    visible_items
+                        .get(tab.stream.focused_idx)
+                        .cloned()
+                        .and_then(promote_item)
+                        .into_iter()
+                        .collect()
+                }
+            }
+            ScreenshotCaptureScope::FullStream => visible_items
+                .into_iter()
+                .filter(|item| matches!(item, XStreamItem::Post { .. } | XStreamItem::Trend { .. }))
+                .collect(),
+        };
+
+        if captured_items.is_empty() {
+            return Err("No posts or cards available to screenshot on this tab".to_string());
+        }
+
+        let item_ids: Vec<u64> = captured_items
+            .iter()
+            .map(|item| match item {
+                XStreamItem::Post { post, .. }
+                | XStreamItem::CollapsedFilterStub { post, .. } => post.status_id,
+                XStreamItem::Trend { trend } => trend.rank as u64,
+                _ => item.stream_key(),
+            })
+            .collect();
+
+        let author = captured_items
+            .iter()
+            .find_map(|item| match item {
+                XStreamItem::Post { post, .. } => Some(post.author.handle.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+
+        let tab_title = state
+            .topology
+            .tab_title(tab_id)
+            .unwrap_or_default()
+            .to_string();
+
+        let (collection, stream_slug, is_container) = if tab.is_merged_container {
+            (
+                "container".to_string(),
+                scry_core::sanitize_filename_slug(&tab_title),
+                true,
+            )
+        } else {
+            match &route_opt {
+                Some(XRoute::ConversationThread {
+                    status_id,
+                    author_hint,
+                }) => {
+                    let handle = author_hint
+                        .clone()
+                        .or_else(|| {
+                            tab.thread
+                                .as_ref()
+                                .and_then(|t| t.focal_post.as_ref().map(|fp| fp.author.handle.clone()))
+                        })
+                        .filter(|h| !h.is_empty())
+                        .unwrap_or_else(|| "thread".to_string());
+                    (handle, status_id.to_string(), false)
+                }
+                Some(XRoute::UserProfile { handle, tab: ptab }) => {
+                    let sub = match ptab {
+                        UserProfileTab::Posts => "posts",
+                        UserProfileTab::Replies => "replies",
+                        UserProfileTab::Media => "media",
+                    };
+                    ("profile".to_string(), format!("{handle}_{sub}"), false)
+                }
+                Some(XRoute::HomeTimeline { mode }) => {
+                    let sub = match mode {
+                        HomeTimelineMode::Following => "following",
+                        HomeTimelineMode::ForYou => "for_you",
+                    };
+                    ("home".to_string(), sub.to_string(), false)
+                }
+                Some(XRoute::Search { query, .. }) => (
+                    "search".to_string(),
+                    scry_core::sanitize_filename_slug(query),
+                    false,
+                ),
+                Some(XRoute::Bookmarks) => ("bookmarks".to_string(), "saved".to_string(), false),
+                Some(XRoute::List { list_id }) => ("list".to_string(), list_id.to_string(), false),
+                Some(XRoute::Trends { woeid, explore_tab }) => (
+                    "trends".to_string(),
+                    explore_tab
+                        .map(|c| c.canonical_slug().to_string())
+                        .unwrap_or_else(|| woeid.to_string()),
+                    false,
+                ),
+                None => ("stream".to_string(), tab_id.to_string(), false),
+            }
+        };
+
+        let mode_slug = match tab.display_mode {
+            ConversationDisplayMode::ThreadedTree => "nested",
+            ConversationDisplayMode::FlatChronological => "flat",
+        };
+
+        let metadata = ScreenshotFilenameContext {
+            plugin: X_PLUGIN_ID.to_string(),
+            site: "x".to_string(),
+            collection,
+            stream: stream_slug,
+            author,
+            title: tab_title,
+            mode: mode_slug.to_string(),
+            scope,
+            item_ids,
+            is_container,
+        };
+
+        let archive_screenshots_dir = if !is_private
+            && let Some(XRoute::ConversationThread { status_id, .. }) = &route_opt
+        {
+            let tab_pinned = tab.is_pinned;
+            if let Some(ref store) = self.store {
+                if tab_pinned {
+                    Some(store.thread_screenshots_dir(*status_id))
+                } else {
+                    store.pinned_thread_screenshots_dir(*status_id)
+                }
+            } else if tab_pinned {
+                self.data_dir
+                    .as_ref()
+                    .map(|d| d.join("threads").join(status_id.to_string()).join("screenshots"))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let render_width = render_width_override
+            .map(|w| (w as f32).clamp(240.0, 4096.0))
+            .unwrap_or_else(|| {
+                if tab.stream.viewport_width >= 240.0 {
+                    tab.stream.viewport_width.clamp(240.0, 4096.0)
+                } else {
+                    960.0
+                }
+            });
+        let render_height = if tab.stream.viewport_height >= 240.0 {
+            tab.stream.viewport_height.clamp(240.0, 4096.0)
+        } else {
+            720.0
+        };
+
+        let mut own_author_ids = HashSet::new();
+        if let Some(twid) = self.cookie_store.logged_in_twid(is_private) {
+            own_author_ids.insert(twid);
+        }
+
+        let mut tab_state = tab.clone();
+        tab_state.stream.sub_focus = None;
+        tab_state.pending_repost_confirm = None;
+        tab_state.pending_delete_confirm = None;
+        tab_state.stream.viewport_width = render_width;
+        tab_state.stream.viewport_height = render_height;
+
+        let crop_to_content_width = self.settings.card_width_mode != CardWidthMode::Expand;
+
+        let job = XScreenshotJob {
+            tab_id,
+            tab_state,
+            captured_items,
+            settings: self.settings.clone(),
+            own_author_ids,
+            is_private,
+            render_width,
+            render_height,
+            font_scale: 1.0,
+            crop_to_content_width,
+            effective_theme,
+        };
+
+        Ok(PreparedStreamScreenshot {
+            plugin_id: X_PLUGIN_ID.to_string(),
+            tab_id,
+            is_private,
+            metadata,
+            preformatted_filename: None,
+            archive_screenshots_dir,
+            payload: Box::new(job),
+        })
+    }
+
+    fn claims_cli_url(&self, url: &str) -> bool {
+        XRoute::parse_claimed_url(url).is_some()
+    }
+
     fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
         X_CLI_SUBCOMMAND_SPECS
     }
@@ -5800,7 +6192,7 @@ impl PluginCore for XCore {
         subcommand: &str,
         args: &[String],
     ) -> Result<(), i32> {
-        execute_x_cli_with_endpoints_and_woeid(
+        crate::execute_x_cli_with_context(
             ctx,
             &self.endpoints,
             self.settings.default_trend_woeid,

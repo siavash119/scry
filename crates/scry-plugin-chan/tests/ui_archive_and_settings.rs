@@ -1259,11 +1259,11 @@ fn test_settings_filter_tab_and_category_dropdown_navigation() {
         "appearance",
         "keybindings",
         "privacy",
+        "screenshots",
         "backup",
         "chan:general",
         "chan:auth",
         "chan:storage",
-        "chan:screenshots",
         "chan:filters",
     ] {
         app.settings_mut().select_window_section(section);
@@ -4296,11 +4296,11 @@ async fn test_chan_declarative_settings_sections_text_area_and_sandboxed_browse_
     let _ = app.open_settings(Some("chan:filters"));
     let settings_wid = app.settings_window_id().expect("settings window id");
     for sec in [
+        "screenshots",
         "chan:general",
         "chan:auth",
         "chan:storage",
         "chan:external_archives",
-        "chan:screenshots",
         "chan:filters",
     ] {
         app.settings_mut().select_window_section(sec);

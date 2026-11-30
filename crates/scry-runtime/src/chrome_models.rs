@@ -592,6 +592,8 @@ pub struct ContainerSurfaceViewModel {
     pub feed_items: Vec<FeedItem>,
     pub newest_first: bool,
     pub media_only: bool,
+    pub selected_count: usize,
+    pub selected_only: bool,
     pub card_width_mode: scry_core::CardWidthMode,
     pub max_card_width: f32,
     pub child_tab_count: usize,

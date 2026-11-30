@@ -207,6 +207,49 @@ pub fn universal_card_action_button<'a, Message: Clone + 'a>(
     btn.boxed()
 }
 
+/// Renders a compact root-card selection checkbox (`☐` / `✓`) inside a [`UniversalCard`] header.
+pub fn universal_card_selection_checkbox<'a, Message: Clone + 'a>(
+    is_selected: bool,
+    font_scale: f32,
+    on_toggle: Message,
+    palette: &AppPalette,
+) -> Element<'a, Message> {
+    let p = *palette;
+    let scale = font_scale.clamp(0.5, 3.0);
+    button(
+        text(if is_selected { "✓" } else { "☐" })
+            .size((11.0 * scale).round())
+            .wrapping(iced::widget::text::Wrapping::None)
+            .color(if is_selected { p.text_primary } else { p.text_muted }),
+    )
+    .padding([1.0, (4.0 * scale).round()])
+    .style(move |_theme, status| {
+        let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
+        iced::widget::button::Style {
+            background: if is_selected {
+                Some(p.accent.into())
+            } else if is_hovered {
+                Some(p.bg_card_hover.into())
+            } else {
+                Some(p.bg_input.into())
+            },
+            text_color: if is_selected { p.text_primary } else { p.text_muted },
+            border: iced::Border {
+                color: if is_selected || is_hovered {
+                    p.accent
+                } else {
+                    p.border_subtle
+                },
+                width: 1.0,
+                radius: 3.0.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .on_press(on_toggle)
+    .boxed()
+}
+
 /// Descriptor for a single media attachment slot inside an Iced [`UniversalCard`].
 pub struct IcedMediaItem<'a, Message> {
     pub element: Element<'a, Message>,
@@ -232,8 +275,11 @@ pub struct UniversalCard<'a, Message> {
     for_screenshot: bool,
     semantic_border: Option<(Color, f32)>,
     background_override: Option<Color>,
+    selectable: Option<(bool, Message)>,
     on_press: Option<Message>,
+    on_alt_press: Option<Message>,
     on_middle_press: Option<Message>,
+    modifiers: iced::keyboard::Modifiers,
     header_items: Vec<Element<'a, Message>>,
     right_header_items: Vec<Element<'a, Message>>,
     sub_headers: Vec<Element<'a, Message>>,
@@ -267,8 +313,11 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
             for_screenshot: false,
             semantic_border: None,
             background_override: None,
+            selectable: None,
             on_press: None,
+            on_alt_press: None,
             on_middle_press: None,
+            modifiers: iced::keyboard::Modifiers::empty(),
             header_items: Vec::new(),
             right_header_items: Vec::new(),
             sub_headers: Vec::new(),
@@ -362,6 +411,39 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
 
     pub fn on_middle_press_maybe(mut self, msg: Option<Message>) -> Self {
         self.on_middle_press = msg;
+        self
+    }
+
+    pub fn selectable(mut self, is_selected: bool, on_toggle: Message) -> Self {
+        if self.on_alt_press.is_none() {
+            self.on_alt_press = Some(on_toggle.clone());
+        }
+        self.selectable = Some((is_selected, on_toggle));
+        self
+    }
+
+    pub fn selectable_maybe(mut self, state: Option<(bool, Message)>) -> Self {
+        if let Some((_, ref on_toggle)) = state
+            && self.on_alt_press.is_none()
+        {
+            self.on_alt_press = Some(on_toggle.clone());
+        }
+        self.selectable = state;
+        self
+    }
+
+    pub fn on_alt_press(mut self, msg: Message) -> Self {
+        self.on_alt_press = Some(msg);
+        self
+    }
+
+    pub fn on_alt_press_maybe(mut self, msg: Option<Message>) -> Self {
+        self.on_alt_press = msg;
+        self
+    }
+
+    pub fn modifiers(mut self, modifiers: iced::keyboard::Modifiers) -> Self {
+        self.modifiers = modifiers;
         self
     }
 
@@ -569,7 +651,16 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
         let col_gap = if is_compact { 10.0 } else { 12.0 };
         let right_spacing = if is_compact { 4.0 } else { 6.0 };
 
-        if self.is_matched {
+        let is_selected_card = !self.for_screenshot
+            && self.selectable.as_ref().is_some_and(|(sel, _)| *sel);
+        if !self.for_screenshot
+            && let Some((is_sel, toggle_msg)) = self.selectable.take()
+        {
+            let chk = universal_card_selection_checkbox(is_sel, scale, toggle_msg, &p);
+            self.header_items.insert(0, chk);
+        }
+
+        if self.is_matched && !self.for_screenshot {
             let match_fg = contrast_text_on_highlight(&p);
             let match_pill = container(
                 text("MATCH")
@@ -685,7 +776,9 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
                         UniversalCardMouseArea {
                             child: framed,
                             on_press: item.on_select,
+                            on_alt_press: None,
                             on_middle_press: None,
+                            alt_held: false,
                             pointer_interaction: false,
                         }
                         .boxed()
@@ -793,6 +886,8 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
             (p.match_highlight, 2.0)
         } else if let Some((sem_col, sem_w)) = self.semantic_border {
             (sem_col, sem_w)
+        } else if is_selected_card {
+            (p.accent, 1.5)
         } else {
             (p.border_color, 1.0)
         };
@@ -815,12 +910,18 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
             outer = outer.id(id);
         }
 
-        if self.on_press.is_some() || self.on_middle_press.is_some() {
-            if self.on_middle_press.is_some() {
+        if !self.for_screenshot
+            && (self.on_press.is_some()
+                || self.on_alt_press.is_some()
+                || self.on_middle_press.is_some())
+        {
+            if self.on_middle_press.is_some() || self.on_alt_press.is_some() {
                 UniversalCardMouseArea {
                     child: outer.boxed(),
                     on_press: self.on_press,
+                    on_alt_press: self.on_alt_press,
                     on_middle_press: self.on_middle_press,
+                    alt_held: self.modifiers.alt(),
                     pointer_interaction: is_compact,
                 }
                 .boxed()
@@ -843,7 +944,9 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
 struct UniversalCardMouseArea<'a, Message> {
     child: Element<'a, Message>,
     on_press: Option<Message>,
+    on_alt_press: Option<Message>,
     on_middle_press: Option<Message>,
+    alt_held: bool,
     pointer_interaction: bool,
 }
 
@@ -852,6 +955,14 @@ impl<'a, Message> iced::advanced::widget::Meta for UniversalCardMouseArea<'a, Me
 impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
     for UniversalCardMouseArea<'a, Message>
 {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<iced::keyboard::Modifiers>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(iced::keyboard::Modifiers::empty())
+    }
+
     fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
         tree.diff_children(std::slice::from_mut(&mut self.child));
     }
@@ -892,6 +1003,9 @@ impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Rend
         shell: &mut iced::advanced::Shell<'_, Message>,
         viewport: &iced::Rectangle,
     ) {
+        if let iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(mods)) = event {
+            *tree.state.downcast_mut::<iced::keyboard::Modifiers>() = *mods;
+        }
         self.child.update(
             &mut tree.children[0],
             event,
@@ -909,7 +1023,15 @@ impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Rend
             | iced::Event::Touch(iced::touch::Event::FingerPressed { .. })
                 if cursor.is_over(layout.bounds()) =>
             {
-                if let Some(ref msg) = self.on_press {
+                let alt_active = self.alt_held
+                    || tree
+                        .state
+                        .downcast_ref::<iced::keyboard::Modifiers>()
+                        .alt();
+                if alt_active && let Some(ref alt_msg) = self.on_alt_press {
+                    shell.publish(alt_msg.clone());
+                    shell.capture_event();
+                } else if let Some(ref msg) = self.on_press {
                     shell.publish(msg.clone());
                     shell.capture_event();
                 }

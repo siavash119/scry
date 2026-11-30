@@ -58,15 +58,17 @@ pub use plugin::{
     LivePluginTab, OpenPanelInfo, PluginBoxFuture, PluginCore, PluginEvent, PluginHeaderContext,
     PluginInputEvent, PluginInputRole, PluginOutcome, PluginPanelAction, PluginScreenshotRequest,
     PluginSnapshot, PluginStateRef, PluginSubscriptions, PluginTask, PluginTimerSpec,
-    PluginTopology, PluginUpdateContext, PluginWakeupSpec, RegisteredPluginTypes,
-    RenderedScreenshot, RouteInPlaceUpdate, ScreenshotCancelToken, ScreenshotJobTicket,
-    ScreenshotWorkerPool, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, SearchMatchStatus,
-    SearchStatus, StreamScrollerKind, TabSearchState, default_io_worker_threads,
-    screenshot_worker_concurrency,
+    PluginTopology, PluginUpdateContext, PluginWakeupSpec, PreparedStreamScreenshot,
+    RegisteredPluginTypes, RenderedScreenshot, RouteInPlaceUpdate, ScreenshotCancelToken,
+    ScreenshotJobTicket, ScreenshotWorkerPool, ScrollAlignMode, ScrollIntent, ScrollOp,
+    ScrollSlot, SearchMatchStatus, SearchStatus, StreamScreenshotIntent, StreamScrollerKind,
+    TabSearchState, UNIFIED_FEED_SCREENSHOT_PLUGIN_ID, UnifiedFeedScreenshotJob,
+    default_io_worker_threads, screenshot_worker_concurrency,
 };
 pub use profile::{
-    DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, launch_external_url, open_local_folder,
-    persist_file_nonblocking, user_home_dir,
+    DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, copy_png_to_system_clipboard,
+    launch_external_url, open_local_folder, persist_file_nonblocking, user_home_dir,
+    write_atomic_bytes,
 };
 pub use scry_core::TestSandbox;
 pub use rate_limiter::{
@@ -89,7 +91,7 @@ pub use settings_controller::{
     PluginSettingsSummary, ProfilePathKind, RecordingTarget, SettingsAsyncFuture,
     SettingsBackupStatus, SettingsController, SettingsEvent, SettingsOutcome, SettingsPickerKind,
     SettingsPluginHost, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
-    ordered_settings_sections,
+    normalize_settings_section_id, ordered_settings_sections,
 };
 pub use settings_spec::{
     FileDialogKind, FileDialogRequest, FileDialogSpec, SettingsBadgeSpec, SettingsButtonKind,
@@ -4677,6 +4679,516 @@ mod tests {
         // Verify `launch_standalone!` macro compiles cleanly in headless context without executing process::exit
         if false {
             crate::launch_standalone!(profile, || StandaloneDemoPlugin);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_shell_core_unified_screenshot_orchestration_archive_routing_private_safety_and_chan_migration() {
+        use scry_core::{
+            ContainerViewMode, CustomColors, DomainKeyCode, FeedItem, KeyPressInput, NavAction,
+            ScreenshotCaptureScope, ScreenshotFilenameContext, ScreenshotStorageMode, ShellCommand,
+            ShellTabKind, TabId, TabModifyOp, TestSandbox,
+        };
+        use std::sync::Arc;
+
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        enum ShotPluginRoute {
+            ArchivedThread(u64),
+            UnarchivedTimeline,
+        }
+
+        #[derive(Debug, Clone)]
+        struct ShotPluginMsg;
+
+        #[derive(Default)]
+        struct ShotPlugin {
+            archive_root: std::path::PathBuf,
+        }
+
+        impl PluginCore for ShotPlugin {
+            type Route = ShotPluginRoute;
+            type Settings = ();
+            type Message = ShotPluginMsg;
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                "shotdemo"
+            }
+            fn name(&self) -> &'static str {
+                "Shot Demo"
+            }
+            fn supports_shared_stream_keybinds(&self) -> bool {
+                true
+            }
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                match route {
+                    ShotPluginRoute::ArchivedThread(no) => PluginRouteMeta {
+                        canonical_uri: Some(format!("shot://thread/{no}")),
+                        default_title: format!("Thread #{no}"),
+                        icon: String::new(),
+                        display_type: String::new(),
+                    },
+                    ShotPluginRoute::UnarchivedTimeline => PluginRouteMeta {
+                        canonical_uri: Some("shot://timeline".to_string()),
+                        default_title: "Timeline".to_string(),
+                        icon: String::new(),
+                        display_type: String::new(),
+                    },
+                }
+            }
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                if let Some(rest) = input.strip_prefix("shot://thread/")
+                    && let Ok(no) = rest.parse::<u64>()
+                {
+                    return Some((
+                        NavAction::OpenNew {
+                            route: ShotPluginRoute::ArchivedThread(no),
+                            title: format!("Thread #{no}"),
+                        },
+                        PluginTask::none(),
+                    ));
+                }
+                if input == "shot://timeline" {
+                    return Some((
+                        NavAction::OpenNew {
+                            route: ShotPluginRoute::UnarchivedTimeline,
+                            title: "Timeline".to_string(),
+                        },
+                        PluginTask::none(),
+                    ));
+                }
+                None
+            }
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                PluginOutcome::none()
+            }
+            fn feed_items(
+                &self,
+                tab_id: TabId,
+                route: &Self::Route,
+                _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            ) -> Vec<FeedItem> {
+                match route {
+                    ShotPluginRoute::ArchivedThread(no) => vec![
+                        FeedItem {
+                            plugin_id: "shotdemo".to_string(),
+                            plugin_badge: "SD".to_string(),
+                            source_tab_id: tab_id,
+                            source_label: format!("#{no}"),
+                            id: format!("{no}_1"),
+                            author: Some("alice".to_string()),
+                            title: Some("First item".to_string()),
+                            body_summary: "Hello from item 1".to_string(),
+                            timestamp_unix: 1_750_000_100,
+                            timestamp_display: "now".to_string(),
+                            target_url: format!("shot://thread/{no}"),
+                            ..FeedItem::default()
+                        },
+                        FeedItem {
+                            plugin_id: "shotdemo".to_string(),
+                            plugin_badge: "SD".to_string(),
+                            source_tab_id: tab_id,
+                            source_label: format!("#{no}"),
+                            id: format!("{no}_2"),
+                            author: Some("bob".to_string()),
+                            title: Some("Second item".to_string()),
+                            body_summary: "Hello from item 2".to_string(),
+                            timestamp_unix: 1_750_000_200,
+                            timestamp_display: "now".to_string(),
+                            target_url: format!("shot://thread/{no}"),
+                            ..FeedItem::default()
+                        },
+                    ],
+                    ShotPluginRoute::UnarchivedTimeline => Vec::new(),
+                }
+            }
+            fn archive_screenshot_dir(
+                &self,
+                _tab_id: TabId,
+                route: &Self::Route,
+                snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            ) -> Option<std::path::PathBuf> {
+                if snap.topology.active_tab.is_some_and(|tid| snap.is_tab_private(tid)) {
+                    return None;
+                }
+                match route {
+                    ShotPluginRoute::ArchivedThread(no) => Some(
+                        self.archive_root
+                            .join(format!("thread_{no}"))
+                            .join("screenshots"),
+                    ),
+                    ShotPluginRoute::UnarchivedTimeline => None,
+                }
+            }
+            fn prepare_screenshot(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                tab_id: TabId,
+                scope: ScreenshotCaptureScope,
+                _render_width_override: Option<u32>,
+                _effective_theme: CustomColors,
+            ) -> Result<PreparedStreamScreenshot, String> {
+                let is_private = state.is_tab_private(tab_id);
+                let route = state
+                    .topology
+                    .route(tab_id)
+                    .cloned()
+                    .ok_or_else(|| "Route missing".to_string())?;
+                let archive_dir = if is_private {
+                    None
+                } else {
+                    self.archive_screenshot_dir(tab_id, &route, state.as_snapshot())
+                };
+                let (stream_str, ids) = match route {
+                    ShotPluginRoute::ArchivedThread(no) => (no.to_string(), vec![no]),
+                    ShotPluginRoute::UnarchivedTimeline => ("timeline".to_string(), vec![9001]),
+                };
+                Ok(PreparedStreamScreenshot {
+                    plugin_id: "shotdemo".to_string(),
+                    tab_id,
+                    is_private,
+                    metadata: ScreenshotFilenameContext {
+                        plugin: "shotdemo".to_string(),
+                        site: "demo".to_string(),
+                        collection: "tech".to_string(),
+                        stream: stream_str,
+                        author: "alice".to_string(),
+                        title: "Demo Stream".to_string(),
+                        mode: "all".to_string(),
+                        scope,
+                        item_ids: ids,
+                        is_container: false,
+                    },
+                    preformatted_filename: None,
+                    archive_screenshots_dir: archive_dir,
+                    payload: Box::new(42u32),
+                })
+            }
+        }
+
+        // 1. Automatic one-time migration from legacy `plugins/chan.json` on `SettingsController::load`
+        let sandbox = TestSandbox::new("runtime_unified_screenshot_seam");
+        let plugins_cfg_dir = sandbox.root().join("config").join("plugins");
+        std::fs::create_dir_all(&plugins_cfg_dir).expect("create plugins cfg dir");
+        let fallback_shots_dir = sandbox.root().join("global_screenshots");
+        let archive_root = sandbox.root().join("plugin_archives");
+        let legacy_chan_json = serde_json::json!({
+            "screenshot_save_to_archive": true,
+            "screenshot_copy_to_clipboard": true,
+            "screenshots_directory": fallback_shots_dir.to_string_lossy(),
+            "screenshot_storage_mode": "relative_to_data",
+            "screenshot_filename_config": {
+                "thread_template": "{plugin}-{collection}-{stream}-{target}",
+                "container_template": "{plugin}-uf-{title}-{target}",
+                "target_single_post": "p{post}",
+                "target_selected_posts": "sel-{first}-{last}-{count}",
+                "target_full_stream": "mode-{mode}"
+            }
+        });
+        std::fs::write(
+            plugins_cfg_dir.join("chan.json"),
+            serde_json::to_string_pretty(&legacy_chan_json).expect("json"),
+        )
+        .expect("write legacy chan.json");
+
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
+        let router = RuntimeRouter::new().with_plugin(ShotPlugin {
+            archive_root: archive_root.clone(),
+        });
+        let (mut core, _) = ShellCore::boot(
+            ShellBoot::new(profile, router).with_capabilities(HostCapabilities::desktop()),
+        );
+
+        assert_eq!(
+            core.settings().shell_settings().screenshot_storage_mode,
+            ScreenshotStorageMode::RelativeToArchive
+        );
+        assert_eq!(
+            core.settings().effective_screenshots_directory(),
+            fallback_shots_dir
+        );
+        // Global "screenshots" section and legacy "chan:screenshots" redirect both build cleanly
+        let shots_spec = core.settings().global_section_spec("screenshots", core.router());
+        assert!(!shots_spec.cards.is_empty());
+        core.settings_mut().select_window_section("chan:screenshots");
+        assert_eq!(core.settings().window_section(), "screenshots");
+
+        // Helper simulating a frontend offscreen PNG renderer (`1x1` valid PNG)
+        let fake_png_render = || -> RenderedScreenshot {
+            let rgba = vec![12u8, 34, 56, 255];
+            let img = image::RgbaImage::from_raw(1, 1, rgba.clone()).expect("1x1");
+            let mut png_bytes = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+                .expect("encode png");
+            RenderedScreenshot {
+                width: 1,
+                height: 1,
+                rgba: Arc::new(rgba),
+                png_bytes,
+            }
+        };
+
+        let wid = core.workspace().focused_id().expect("wid");
+
+        // 2. Archived plugin tab in RelativeToArchive saves into plugin's archive_screenshot_dir!
+        let _ = core.dispatch(ShellAction::SubmitUrl {
+            window_id: Some(wid),
+            url: Some("shot://thread/555".to_string()),
+        });
+        let archived_tid = core
+            .workspace()
+            .window(wid)
+            .and_then(|w| w.active_tab_id())
+            .expect("archived tab");
+        let fx_arch = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            core.tab_screenshot_status(archived_tid),
+            Some("⏳ Capturing screenshot...")
+        );
+        assert_eq!(fx_arch.screenshot_requests.len(), 1);
+        for (_pid, req) in fx_arch.screenshot_requests {
+            let rmsg = (req.on_complete)(Ok(fake_png_render()));
+            let _ = core.dispatch(ShellAction::PluginMessage(rmsg));
+        }
+        let expected_arch_png = archive_root
+            .join("thread_555")
+            .join("screenshots")
+            .join("shotdemo-tech-555-p555.png");
+        assert!(
+            expected_arch_png.is_file(),
+            "Archived thread under RelativeToArchive must save inside plugin archive folder: {}",
+            expected_arch_png.display()
+        );
+        assert!(
+            core.tab_screenshot_status(archived_tid)
+                .unwrap_or_default()
+                .contains("Saved & Copied")
+        );
+
+        // 3. Unarchived timeline tab in RelativeToArchive falls back cleanly to global screenshots_directory!
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(wid),
+            command: ShellCommand::NewTab,
+        });
+        let _ = core.dispatch(ShellAction::SubmitUrl {
+            window_id: Some(wid),
+            url: Some("shot://timeline".to_string()),
+        });
+        let _unarchived_tid = core
+            .workspace()
+            .window(wid)
+            .and_then(|w| w.active_tab_id())
+            .expect("unarchived tab");
+        let fx_unarch = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+            is_input_focused: false,
+        });
+        assert_eq!(fx_unarch.screenshot_requests.len(), 1);
+        for (_pid, req) in fx_unarch.screenshot_requests {
+            let rmsg = (req.on_complete)(Ok(fake_png_render()));
+            let _ = core.dispatch(ShellAction::PluginMessage(rmsg));
+        }
+        let expected_fallback_png = fallback_shots_dir.join("shotdemo-tech-timeline-p9001.png");
+        assert!(
+            expected_fallback_png.is_file(),
+            "Unarchived stream under RelativeToArchive must fall back to global screenshots_directory: {}",
+            expected_fallback_png.display()
+        );
+
+        // 4. UnifiedFeed selection (`Alt+s`, `Alt+Shift+v`, `Ctrl+Alt+s`) & screenshot fallback to global dir
+        let _ = core.dispatch(ShellAction::ModifyTab {
+            window_id: wid,
+            op: TabModifyOp::AddContainer {
+                parent_id: None,
+                title: "My Feed".to_string(),
+                select: true,
+            },
+        });
+        let uf_cid = core
+            .workspace()
+            .window(wid)
+            .and_then(|w| w.active_tab_id())
+            .expect("uf container");
+        let _ = core.dispatch(ShellAction::SetContainerViewMode {
+            container_id: uf_cid,
+            mode: ContainerViewMode::UnifiedFeed,
+        });
+        let shell_cfg = core.settings().shell_settings().clone();
+        let (nav, _) = core
+            .router_mut()
+            .parse_url("shot://thread/777", None, false, &shell_cfg, false)
+            .expect("parse");
+        let NavAction::OpenNew { route: child_route, .. } = nav else {
+            panic!("expected OpenNew");
+        };
+        let _ = core.dispatch(ShellAction::ModifyTab {
+            window_id: wid,
+            op: TabModifyOp::AddTab {
+                parent_id: Some(uf_cid),
+                title: "Child #777".to_string(),
+                kind: ShellTabKind::View(child_route),
+                force_private: false,
+                select: false,
+            },
+        });
+        // Mark item 0 with Alt+s, toggle SelectedOnly with Alt+Shift+v, screenshot with S
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("s", DomainKeyCode::KeyS).with_alt(),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            core.unified_feed_stream(uf_cid).map(|s| s.selected_count()),
+            Some(1)
+        );
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("v", DomainKeyCode::KeyV)
+                .with_alt()
+                .with_shift(),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            core.unified_feed_stream(uf_cid).map(|s| s.is_selected_only()),
+            Some(true)
+        );
+        let fx_uf = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+            is_input_focused: false,
+        });
+        assert_eq!(fx_uf.screenshot_requests.len(), 1);
+        assert_eq!(fx_uf.screenshot_requests[0].0, UNIFIED_FEED_SCREENSHOT_PLUGIN_ID);
+        for (_pid, req) in fx_uf.screenshot_requests {
+            let rmsg = (req.on_complete)(Ok(fake_png_render()));
+            let _ = core.dispatch(ShellAction::PluginMessage(rmsg));
+        }
+        // Clear selection with Ctrl+Alt+s -> resets selected_keys and selected_only!
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("s", DomainKeyCode::KeyS)
+                .with_ctrl()
+                .with_alt(),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            core.unified_feed_stream(uf_cid).map(|s| s.selected_count()),
+            Some(0)
+        );
+        assert_eq!(
+            core.unified_feed_stream(uf_cid).map(|s| s.is_selected_only()),
+            Some(false)
+        );
+
+        // 5. PrivateTab safety:
+        //    - `S` / `Ctrl+Shift+s` NEVER auto-write to disk (clipboard-only while open)
+        //    - `Alt+Shift+s` (Save Screenshot As...) writes ONLY to explicit user-chosen path
+        //    - `AllPrivateClosed` cancels in-flight private captures AND wipes private clipboard!
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(wid),
+            command: ShellCommand::NewPrivateTab,
+        });
+        let _ = core.dispatch(ShellAction::SubmitUrl {
+            window_id: Some(wid),
+            url: Some("shot://thread/999".to_string()),
+        });
+        let priv_tid = core
+            .workspace()
+            .window(wid)
+            .and_then(|w| w.active_tab_id())
+            .expect("private tab");
+        assert!(core.workspace().is_tab_private(priv_tid));
+
+        let fx_priv_auto = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+            is_input_focused: false,
+        });
+        assert_eq!(fx_priv_auto.screenshot_requests.len(), 1);
+        for (_pid, req) in fx_priv_auto.screenshot_requests {
+            let rmsg = (req.on_complete)(Ok(fake_png_render()));
+            let fx_done = core.dispatch(ShellAction::PluginMessage(rmsg));
+            assert!(
+                matches!(
+                    fx_done.clipboard_writes.first(),
+                    Some(ClipboardPayload::RgbaImage { .. })
+                ),
+                "PrivateTab screenshot must still copy to clipboard while session is open"
+            );
+        }
+        assert!(
+            !archive_root.join("thread_999").exists()
+                && !fallback_shots_dir
+                    .join("shotdemo-tech-999-p999.png")
+                    .exists(),
+            "PrivateTab auto-screenshot must NEVER write files to disk"
+        );
+        assert_eq!(
+            core.tab_screenshot_status(priv_tid),
+            Some("📸 Copied to clipboard")
+        );
+
+        // Explicit Save Screenshot As (`Alt+Shift+s`) in PrivateTab saves ONLY to staged path
+        let explicit_priv_dest = sandbox.root().join("user_chosen_private_save.png");
+        core.stage_next_save_screenshot_path(Some(explicit_priv_dest.clone()));
+        let fx_priv_save_as = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("s", DomainKeyCode::KeyS)
+                .with_alt()
+                .with_shift(),
+            is_input_focused: false,
+        });
+        assert_eq!(fx_priv_save_as.screenshot_requests.len(), 1);
+        for (_pid, req) in fx_priv_save_as.screenshot_requests {
+            let rmsg = (req.on_complete)(Ok(fake_png_render()));
+            let _ = core.dispatch(ShellAction::PluginMessage(rmsg));
+        }
+        assert!(
+            explicit_priv_dest.is_file(),
+            "Explicit Save Screenshot As in PrivateTab must write to the user-chosen path"
+        );
+
+        // Start another PrivateTab screenshot, then close the last PrivateTab (`AllPrivateClosed`) BEFORE it finishes!
+        let fx_priv_inflight = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("s", DomainKeyCode::KeyS)
+                .with_ctrl()
+                .with_shift(),
+            is_input_focused: false,
+        });
+        assert_eq!(fx_priv_inflight.screenshot_requests.len(), 1);
+        let fx_close_priv = core.dispatch(ShellAction::Command {
+            window_id: Some(wid),
+            command: ShellCommand::CloseActiveTab,
+        });
+        assert!(
+            fx_close_priv.clear_private_clipboard,
+            "AllPrivateClosed must signal hosts to clear private screenshot clipboard bytes"
+        );
+        for (_pid, req) in fx_priv_inflight.screenshot_requests {
+            let rmsg = (req.on_complete)(Ok(fake_png_render()));
+            let fx_late = core.dispatch(ShellAction::PluginMessage(rmsg));
+            assert!(
+                fx_late.clipboard_writes.is_empty(),
+                "Late in-flight private screenshot after AllPrivateClosed must be cancelled by epoch"
+            );
         }
     }
 }

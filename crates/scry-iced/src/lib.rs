@@ -10,6 +10,7 @@ pub mod page_layout;
 pub mod plugin;
 pub mod profile;
 pub mod router;
+pub mod screenshot;
 pub mod scroll_ops;
 pub mod search_bar;
 pub mod selectable_text;
@@ -111,6 +112,10 @@ pub use router::{
     RouterHeaderAction, RouterMessage, ViewPlugin, ViewRouter, ViewRouterMut, ViewRouterRef,
     collect_view_descendants,
 };
+pub use screenshot::{
+    render_element_to_png, render_element_to_png_with_mode, render_element_to_rendered_screenshot,
+    render_unified_feed_screenshot, wrap_screenshot_card_column,
+};
 pub use scroll_ops::{
     DEFAULT_SCROLL_INSET, ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement,
     compute_collapse_scroll_delta, compute_expanded_media_scroll_delta,
@@ -183,7 +188,7 @@ pub use universal_card::{
     UniversalCard, UniversalCardSpec, WrappedPillsSpec, card_padding_from_iced,
     card_padding_to_iced, compute_universal_card_geometry, compute_universal_card_width,
     measure_exact_text_height, measure_exact_text_size, universal_card_action_button,
-    universal_card_clickable_pill, universal_card_pill,
+    universal_card_clickable_pill, universal_card_pill, universal_card_selection_checkbox,
 };
 pub use virtual_stream::{
     BOTTOM_SPACER_KEY, KeyedVirtualColumn, MIDDLE_SPACER_KEY, MeasuredLayoutCache, PLACEHOLDER_KEY,
