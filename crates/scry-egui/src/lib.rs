@@ -114,14 +114,15 @@ pub use theme::{
 pub use universal_card::{
     CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, CollapsibleBodyResponse,
     DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL, HeaderItemSpec,
-    MULTI_MEDIA_ITEM_GAP, UniversalCard, UniversalCardResponse, UniversalCardSpec,
-    WrappedPillsSpec, card_padding_to_margin, card_rect_by_id, compute_egui_card_geometry, compute_egui_card_width,
+    MULTI_MEDIA_ITEM_GAP, NESTED_CARD_RAIL_INDENT, NESTED_CARD_RAIL_WIDTH, NestedCardRailResponse,
+    UniversalCard, UniversalCardResponse, UniversalCardSpec, WrappedPillsSpec,
+    card_padding_to_margin, card_rect_by_id, compute_egui_card_geometry, compute_egui_card_width,
     mark_card_pointer_consumed, mark_middle_press_consumed, mark_middle_reserved_for_autoscroll,
-    note_inner_response_consumption, reset_card_interaction_flags, resolve_card_outer_width,
-    show_collapsible_body,
-    universal_card_action_button, universal_card_clickable_pill, universal_card_colored_pill,
-    universal_card_pill, universal_card_select_checkbox_toggled, was_card_pointer_consumed,
-    was_middle_press_consumed, was_middle_reserved_for_autoscroll,
+    nested_card_rail_color, note_inner_response_consumption, reset_card_interaction_flags,
+    resolve_card_outer_width, show_collapsible_body, show_nested_card_rail,
+    show_nested_card_rail_with_indent, universal_card_action_button, universal_card_clickable_pill,
+    universal_card_colored_pill, universal_card_pill, universal_card_select_checkbox_toggled,
+    was_card_pointer_consumed, was_middle_press_consumed, was_middle_reserved_for_autoscroll,
 };
 pub use virtual_stream::{
     CardSlotRects, EguiVirtualStreamState, MiddleClickAutoScroll, compute_egui_stream_geometry_key,

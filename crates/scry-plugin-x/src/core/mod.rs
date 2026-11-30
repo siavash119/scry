@@ -26,8 +26,8 @@ use scry_core::{
     STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_POST_NESTING,
     STREAM_ACTION_TOGGLE_SELECTED_ONLY, STREAM_ACTION_TOGGLE_SELECTION,
     STREAM_ACTION_TOGGLE_SUB_NESTING, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
-    ScreenshotCaptureScope, ScreenshotFilenameContext, StreamJumpEntry, StreamJumpList,
-    StreamScrollTarget, TabBadge, TabId, VirtualStream, clamp_stream_item_key,
+    ScreenshotCaptureScope, ScreenshotFilenameContext, StreamJumpEntry, StreamScrollTarget, TabBadge,
+    TabId, VirtualStream, clamp_stream_item_key,
 };
 use scry_runtime::{
     AuthRecoveryRequest, ClipboardPayload, ClipboardReadData, CrossUrlMode,
@@ -60,8 +60,8 @@ use crate::client::{XClient, XClientError, XEndpoints};
 use crate::model::cookie_store::{XCookieStore, x_cookie_domain_specs};
 use crate::model::filter::{XFilterAction, XFilterKind, XFilterRule, evaluate_filter_rules};
 use crate::model::post::{
-    ConversationDisplayMode, ConversationThreadData, XMediaAttachment, XMediaKind, XNestedPath,
-    XPost, XStreamItem, XSubKey,
+    ConversationDisplayMode, ConversationThreadData, MAX_X_NESTED_DEPTH, XMediaAttachment,
+    XMediaKind, XNestedPath, XPost, XStreamItem, XSubKey,
 };
 use crate::model::route::{ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute};
 use crate::model::settings::{
@@ -102,7 +102,7 @@ pub const ACTION_LOAD_MORE_FOCAL: &str = "load_more_focal";
 pub const ACTION_LOAD_MORE_SELECTED: &str = "load_more_selected";
 pub const ACTION_TOGGLE_HIDE_BEFORE_OP: &str = "toggle_hide_before_op";
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct XTabState {
     pub display_mode: ConversationDisplayMode,
     pub thread: Option<ConversationThreadData>,
@@ -119,7 +119,6 @@ pub struct XTabState {
     pub error_message: Option<String>,
     pub auth_recovery: Option<AuthRecoveryState>,
     pub stream: VirtualStream<XSubKey>,
-    pub jump_list: StreamJumpList<XSubKey>,
     pub media_thumbs: HashMap<String, MediaKey>,
     pub media_origs: HashMap<String, MediaKey>,
     pub focal_focused_once: bool,
@@ -129,9 +128,6 @@ pub struct XTabState {
     pub hide_reposts: bool,
     pub media_only: bool,
     pub expanded_filter_stubs: HashSet<u64>,
-    pub nested_expansions: Vec<(XNestedPath, u64)>,
-    pub auto_seeded_nested: HashSet<(XNestedPath, u64)>,
-    pub user_collapsed_nested: HashSet<(XNestedPath, u64)>,
     pub inline_resolved_posts: HashMap<u64, XPost>,
     pub loading_inline_threads: HashSet<u64>,
     pub downloading_player_posts: HashSet<u64>,
@@ -145,7 +141,83 @@ pub struct XTabState {
     pub pending_background_poll: bool,
 }
 
+impl Default for XTabState {
+    fn default() -> Self {
+        let mut stream = VirtualStream::new();
+        stream.reply_tree =
+            scry_core::InlineReplyTree::with_config(MAX_X_NESTED_DEPTH - 1, false, true);
+        Self {
+            display_mode: ConversationDisplayMode::default(),
+            thread: None,
+            timeline: None,
+            user_profile: None,
+            trend_locations: Vec::new(),
+            location_picker_open: false,
+            location_filter_query: String::new(),
+            is_pinned: false,
+            pinned_post_ids: HashSet::new(),
+            loading: false,
+            loading_more: false,
+            expanding_cursors: HashSet::new(),
+            error_message: None,
+            auth_recovery: None,
+            stream,
+            media_thumbs: HashMap::new(),
+            media_origs: HashMap::new(),
+            focal_focused_once: false,
+            search_cursor: 0,
+            pending_repost_confirm: None,
+            pending_delete_confirm: None,
+            hide_reposts: false,
+            media_only: false,
+            expanded_filter_stubs: HashSet::new(),
+            inline_resolved_posts: HashMap::new(),
+            loading_inline_threads: HashSet::new(),
+            downloading_player_posts: HashSet::new(),
+            is_merged_container: false,
+            container_descendants: Vec::new(),
+            auto_refresh: false,
+            initial_seen_seeded: false,
+            seen_status_ids: HashSet::new(),
+            unread_status_ids: HashSet::new(),
+            highlighted_status_ids: HashSet::new(),
+            pending_background_poll: false,
+        }
+    }
+}
+
 impl XTabState {
+    pub fn is_nested_open(&self, parent_path: XNestedPath, target_sid: u64) -> bool {
+        self.stream
+            .reply_tree
+            .contains_edge(parent_path.as_slice(), target_sid)
+    }
+
+    pub fn active_tile_for_nested_path(
+        &self,
+        path: XNestedPath,
+        media_tile: Option<u8>,
+        media_count: usize,
+    ) -> u8 {
+        let cap = media_count.min(4);
+        if cap == 0 {
+            return 0;
+        }
+        media_tile
+            .filter(|&i| usize::from(i) < cap)
+            .unwrap_or_else(|| self.stream.active_attachment_at_path(path.as_slice(), cap) as u8)
+    }
+
+    pub fn active_tile_for_root_post(&self, status_id: u64, media_count: usize) -> u8 {
+        let cap = media_count.min(4);
+        if cap == 0 {
+            return 0;
+        }
+        match self.stream.sub_focus {
+            Some(XSubKey::MediaTile(i)) if usize::from(i) < cap => i,
+            _ => self.stream.active_attachment_at_path(&[status_id], cap) as u8,
+        }
+    }
     pub fn collect_all_posts(&self) -> Vec<XPost> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
@@ -383,8 +455,9 @@ impl XTabState {
             tl.posts.retain(|p| p.status_id != status_id);
         }
         self.inline_resolved_posts.remove(&status_id);
-        self.nested_expansions
-            .retain(|&(p, sid)| sid != status_id && !p.contains(status_id));
+        self.stream
+            .reply_tree
+            .retain_edges(|p, sid| sid != status_id && !p.contains(&status_id));
         if self.stream.selection.selected_keys.remove(&status_id)
             && self.stream.selection.selected_keys.is_empty()
         {
@@ -1475,6 +1548,9 @@ impl XCore {
                 let pinned = tab.is_pinned;
                 let persist = pinned || self.settings.retention_policy.persists_unpinned();
                 let sub = XSubKey::MediaTile(tile_idx);
+                let _ = tab
+                    .stream
+                    .set_active_attachment_at_path(vec![status_id], usize::from(tile_idx));
                 let _ = tab.stream.set_focus(post_idx, Some(sub));
                 let is_expanded = tab
                     .stream
@@ -1539,6 +1615,9 @@ impl XCore {
             return PluginOutcome::none();
         }
         let sub = XSubKey::MediaTile(tile_idx);
+        let _ = tab
+            .stream
+            .set_active_attachment_at_path(vec![status_id], usize::from(tile_idx));
         let mode = tab
             .stream
             .toggle_media_zoom(clamp_stream_item_key(status_id), Some(sub));
@@ -1939,6 +2018,10 @@ impl XCore {
             XMediaKind::Image => {
                 let pinned = tab.is_pinned;
                 let persist = pinned || self.settings.retention_policy.persists_unpinned();
+                let _ = tab.stream.set_active_attachment_at_path(
+                    path.as_slice().to_vec(),
+                    usize::from(tile_idx),
+                );
                 tab.stream.sub_focus = Some(sub_key);
                 let is_expanded = tab
                     .stream
@@ -2008,6 +2091,11 @@ impl XCore {
             path,
             media_tile: Some(tile_idx),
         };
+        let _ = tab.stream.set_active_attachment_at_path(
+            path.as_slice().to_vec(),
+            usize::from(tile_idx),
+        );
+        tab.stream.sub_focus = Some(sub_key);
         let mode = tab
             .stream
             .toggle_media_zoom(clamp_stream_item_key(root_sid), Some(sub_key));
@@ -2086,9 +2174,11 @@ impl XCore {
             } else {
                 scry_core::MediaExpansionMode::Fit
             };
-            let target_tile = media_tile
-                .filter(|ti| img_tiles.iter().any(|(idx, _)| idx == ti))
-                .unwrap_or(img_tiles[0].0);
+            let active_tile = tab.active_tile_for_nested_path(path, media_tile, post.media.len());
+            let target_tile = img_tiles
+                .iter()
+                .find(|(idx, _)| *idx == active_tile)
+                .map_or(img_tiles[0].0, |(idx, _)| *idx);
             let mut tasks = Vec::new();
             for (idx, att) in &img_tiles {
                 let sub = XSubKey::NestedPost {
@@ -2341,19 +2431,17 @@ impl XCore {
             if count == 0 {
                 return PluginOutcome::none();
             }
-            let cur_tile = media_tile
-                .map(usize::from)
-                .filter(|&i| i < count)
+            let cur_tile = usize::from(tab.active_tile_for_nested_path(path, media_tile, count));
+            let _ = tab
+                .stream
+                .set_active_attachment_at_path(path.as_slice().to_vec(), cur_tile);
+            let next_tile = tab
+                .stream
+                .cycle_attachment_at_path(path.as_slice().to_vec(), count, forward)
                 .unwrap_or(0);
-            let next_tile = if forward {
-                (cur_tile + 1) % count
-            } else if cur_tile == 0 {
-                count - 1
-            } else {
-                cur_tile - 1
-            };
             let next_u8 = next_tile as u8;
             let root_id = path.root_id();
+            let leaf_sid = path.leaf_id();
             let any_was_expanded = (0..count).any(|i| {
                 tab.stream
                     .media_expansion_mode(
@@ -2370,15 +2458,17 @@ impl XCore {
                 media_tile: Some(next_u8),
             });
             let mut need_orig_att: Option<(u64, XMediaAttachment)> = None;
+            let mut now_expanded = false;
             if any_was_expanded {
                 for i in 0..count {
                     let m = if i == next_tile && matches!(post.media[i].kind, XMediaKind::Image) {
+                        now_expanded = true;
                         scry_core::MediaExpansionMode::Fit
                     } else {
                         scry_core::MediaExpansionMode::Thumbnail
                     };
                     tab.stream.set_media_expansion_mode(
-                        root_id,
+                        clamp_stream_item_key(root_id),
                         Some(XSubKey::NestedPost {
                             path,
                             media_tile: Some(i as u8),
@@ -2389,10 +2479,26 @@ impl XCore {
                 if matches!(post.media[next_tile].kind, XMediaKind::Image)
                     && !tab.media_origs.contains_key(&post.media[next_tile].media_id)
                 {
-                    need_orig_att = Some((post.status_id, post.media[next_tile].clone()));
+                    need_orig_att = Some((leaf_sid, post.media[next_tile].clone()));
                 }
             }
-            let mut out = PluginOutcome::none();
+            let mut out = PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                tab_id,
+                scroller: StreamScrollerKind::Primary,
+                op: ScrollOp::AlignItem {
+                    item_key: clamp_stream_item_key(root_id),
+                    sub_path: Some(path.as_slice().to_vec()),
+                    slot: ScrollSlot::for_media_attachment(next_tile),
+                    mode: if now_expanded {
+                        ScrollAlignMode::ExpandedMedia {
+                            is_expanded: true,
+                            is_selected: true,
+                        }
+                    } else {
+                        ScrollAlignMode::FocusStep { is_down: forward }
+                    },
+                },
+            });
             if let Some((owner_sid, att)) = need_orig_att {
                 out = out.with_task(self.spawn_orig_download(
                     tab_id, owner_sid, &att, persist, pinned, is_priv,
@@ -2409,17 +2515,14 @@ impl XCore {
         if count == 0 {
             return PluginOutcome::none();
         }
-        let cur_tile = match tab.stream.sub_focus {
-            Some(XSubKey::MediaTile(i)) if usize::from(i) < count => usize::from(i),
-            _ => 0,
-        };
-        let next_tile = if forward {
-            (cur_tile + 1) % count
-        } else if cur_tile == 0 {
-            count - 1
-        } else {
-            cur_tile - 1
-        };
+        let cur_tile = usize::from(tab.active_tile_for_root_post(post.status_id, count));
+        let _ = tab
+            .stream
+            .set_active_attachment_at_path(vec![post.status_id], cur_tile);
+        let next_tile = tab
+            .stream
+            .cycle_attachment_at_path(vec![post.status_id], count, forward)
+            .unwrap_or(0);
         let next_u8 = next_tile as u8;
         let next_sub = XSubKey::MediaTile(next_u8);
 
@@ -2430,15 +2533,20 @@ impl XCore {
         });
         tab.stream.sub_focus = Some(next_sub);
         let mut need_orig_att: Option<(u64, XMediaAttachment)> = None;
+        let mut now_expanded = false;
         if any_was_expanded {
             for i in 0..count {
                 let m = if i == next_tile && matches!(post.media[i].kind, XMediaKind::Image) {
+                    now_expanded = true;
                     scry_core::MediaExpansionMode::Fit
                 } else {
                     scry_core::MediaExpansionMode::Thumbnail
                 };
-                tab.stream
-                    .set_media_expansion_mode(post.status_id, Some(XSubKey::MediaTile(i as u8)), m);
+                tab.stream.set_media_expansion_mode(
+                    clamp_stream_item_key(post.status_id),
+                    Some(XSubKey::MediaTile(i as u8)),
+                    m,
+                );
             }
             if matches!(post.media[next_tile].kind, XMediaKind::Image)
                 && !tab.media_origs.contains_key(&post.media[next_tile].media_id)
@@ -2447,7 +2555,23 @@ impl XCore {
             }
         }
 
-        let mut out = PluginOutcome::none();
+        let mut out = PluginOutcome::none().with_scroll_intent(ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::AlignItem {
+                item_key: clamp_stream_item_key(post.status_id),
+                sub_path: Some(vec![u64::from(next_u8)]),
+                slot: ScrollSlot::for_media_attachment(next_tile),
+                mode: if now_expanded {
+                    ScrollAlignMode::ExpandedMedia {
+                        is_expanded: true,
+                        is_selected: true,
+                    }
+                } else {
+                    ScrollAlignMode::FocusStep { is_down: forward }
+                },
+            },
+        });
         if let Some((owner_sid, att)) = need_orig_att {
             out = out.with_task(self.spawn_orig_download(
                 tab_id, owner_sid, &att, persist, pinned, is_priv,
@@ -3839,7 +3963,7 @@ impl PluginCore for XCore {
                     }) {
                         let origin_sub = tab.stream.sub_focus;
                         let origin_scroll = tab.stream.scroll_y;
-                        tab.jump_list.record_jump(StreamJumpEntry::new(
+                        tab.stream.jump_list.record_jump(StreamJumpEntry::new(
                             origin_status_id,
                             origin_sub,
                             origin_scroll,
@@ -4429,13 +4553,23 @@ impl PluginCore for XCore {
             XMessage::OpenPostInPlayer { tab_id, status_id } => {
                 let target_opt = state.tab(tab_id).and_then(|tab| {
                     let post = tab.find_post(status_id)?.clone();
-                    let tile = match tab.stream.sub_focus {
-                        Some(XSubKey::MediaTile(i))
-                        | Some(XSubKey::NestedPost {
-                            media_tile: Some(i),
-                            ..
-                        }) => Some(usize::from(i)),
-                        _ => None,
+                    let tile = if post.media.is_empty() {
+                        None
+                    } else {
+                        match tab.stream.sub_focus {
+                            Some(XSubKey::NestedPost { path, media_tile })
+                                if path.leaf_id() == status_id =>
+                            {
+                                Some(usize::from(tab.active_tile_for_nested_path(
+                                    path,
+                                    media_tile,
+                                    post.media.len(),
+                                )))
+                            }
+                            _ => Some(usize::from(
+                                tab.active_tile_for_root_post(status_id, post.media.len()),
+                            )),
+                        }
                     };
                     Some((post, tile))
                 });
@@ -4615,16 +4749,10 @@ impl PluginCore for XCore {
                                     &p_path,
                                     &backlinks_map,
                                 );
-                                for t_sid in targets {
-                                    if !tab
-                                        .nested_expansions
-                                        .iter()
-                                        .any(|&(pp, s)| pp == p_path && s == t_sid)
-                                        && p_path.push(t_sid).is_some()
-                                    {
-                                        tab.nested_expansions.push((p_path, t_sid));
-                                    }
-                                }
+                                let _ = tab
+                                    .stream
+                                    .reply_tree
+                                    .expand_targets(p_path.as_slice().to_vec(), targets);
                             }
                         }
                         let existing_thumbs = tab.media_thumbs.clone();
@@ -4880,7 +5008,7 @@ impl PluginCore for XCore {
                         if tab.stream.focused_idx > 0
                             && let Some(cur_item) = items.get(tab.stream.focused_idx)
                         {
-                            tab.jump_list.record_jump(StreamJumpEntry::new(
+                            tab.stream.jump_list.record_jump(StreamJumpEntry::new(
                                 cur_item.stream_key(),
                                 tab.stream.sub_focus,
                                 tab.stream.scroll_y,
@@ -4902,7 +5030,7 @@ impl PluginCore for XCore {
                         if tab.stream.focused_idx + 1 < items.len()
                             && let Some(cur_item) = items.get(tab.stream.focused_idx)
                         {
-                            tab.jump_list.record_jump(StreamJumpEntry::new(
+                            tab.stream.jump_list.record_jump(StreamJumpEntry::new(
                                 cur_item.stream_key(),
                                 tab.stream.sub_focus,
                                 tab.stream.scroll_y,
@@ -4971,7 +5099,7 @@ impl PluginCore for XCore {
                         tab.stream.suppress_next_scroll_focus_clamp = false;
                         let vp_w = tab.stream.viewport_width.max(320.0);
                         let vp_h = tab.stream.viewport_height.max(240.0);
-                        let (by_id, backlinks_map) = if !tab.nested_expansions.is_empty()
+                        let (by_id, backlinks_map) = if !tab.stream.reply_tree.is_empty()
                             || tab.thread.is_some()
                             || tab.timeline.is_some()
                         {
@@ -5160,7 +5288,9 @@ impl PluginCore for XCore {
                             else {
                                 return None;
                             };
-                            Some((path, media_tile.unwrap_or(0)))
+                            let count = t.find_post(path.leaf_id()).map_or(1, |p| p.media.len());
+                            let ti = t.active_tile_for_nested_path(path, media_tile, count);
+                            Some((path, ti))
                         }) {
                             return self.handle_nested_media_zoom_toggle(
                                 tab_id,
@@ -5175,14 +5305,8 @@ impl PluginCore for XCore {
                             else {
                                 return None;
                             };
-                            let tile_idx = match t.stream.sub_focus {
-                                Some(XSubKey::MediaTile(i))
-                                    if usize::from(i) < post.media.len() =>
-                                {
-                                    i
-                                }
-                                _ => 0,
-                            };
+                            let tile_idx =
+                                t.active_tile_for_root_post(post.status_id, post.media.len());
                             Some((post.status_id, tile_idx))
                         });
                         if let Some((status_id, tile_idx)) = target_opt {
@@ -5209,7 +5333,7 @@ impl PluginCore for XCore {
                             tab.stream.sub_focus,
                             tab.stream.scroll_y,
                         );
-                        if let Some(prev_entry) = tab.jump_list.jump_backward(cur_entry)
+                        if let Some(prev_entry) = tab.stream.jump_list.jump_backward(cur_entry)
                             && let Some(idx) = items
                                 .iter()
                                 .position(|it| it.stream_key() == prev_entry.item_key)
@@ -5230,7 +5354,7 @@ impl PluginCore for XCore {
                             return PluginOutcome::none();
                         };
                         let items = tab.projected_items_with_settings(&settings_snap);
-                        if let Some(next_entry) = tab.jump_list.jump_forward()
+                        if let Some(next_entry) = tab.stream.jump_list.jump_forward()
                             && let Some(idx) = items
                                 .iter()
                                 .position(|it| it.stream_key() == next_entry.item_key)
@@ -5325,7 +5449,8 @@ impl PluginCore for XCore {
                                 return None;
                             };
                             let post = t.find_post(path.leaf_id())?;
-                            (!post.media.is_empty()).then_some((path, media_tile.unwrap_or(0)))
+                            let ti = t.active_tile_for_nested_path(path, media_tile, post.media.len());
+                            (!post.media.is_empty()).then_some((path, ti))
                         }) {
                             return self.handle_nested_media_tile_activation(
                                 tab_id,
@@ -5337,11 +5462,9 @@ impl PluginCore for XCore {
                         let item_opt = state.tab(tab_id).and_then(|t| {
                             let items = self.projected_items_for_tab(t);
                             let it = items.get(t.stream.focused_idx)?.clone();
-                            let tile_idx = match (&it, t.stream.sub_focus) {
-                                (XStreamItem::Post { post, .. }, Some(XSubKey::MediaTile(i)))
-                                    if usize::from(i) < post.media.len() =>
-                                {
-                                    i
+                            let tile_idx = match &it {
+                                XStreamItem::Post { post, .. } => {
+                                    t.active_tile_for_root_post(post.status_id, post.media.len())
                                 }
                                 _ => 0,
                             };
@@ -5436,22 +5559,21 @@ impl PluginCore for XCore {
                                     return None;
                                 };
                                 let root_sid = post.status_id;
-                                let dfs = nested_replies::collect_dfs_nested_paths(tab, root_sid);
-                                if dfs.is_empty() {
+                                let cur_slice = match tab.stream.sub_focus {
+                                    Some(XSubKey::NestedPost { ref path, .. }) => {
+                                        Some(path.as_slice())
+                                    }
+                                    _ => None,
+                                };
+                                let Some(next_vec_opt) =
+                                    tab.stream.reply_tree.step_dfs(root_sid, cur_slice, true)
+                                else {
                                     return post.quoted_post.as_ref().map(|qp| {
                                         Err((root_sid, qp.status_id, qp.author.handle.clone()))
                                     });
-                                }
-                                let next_path_opt = match tab.stream.sub_focus {
-                                    Some(XSubKey::NestedPost { path, .. }) => {
-                                        if let Some(pos) = dfs.iter().position(|p| *p == path) {
-                                            dfs.get(pos + 1).copied()
-                                        } else {
-                                            Some(dfs[0])
-                                        }
-                                    }
-                                    _ => Some(dfs[0]),
                                 };
+                                let next_path_opt =
+                                    next_vec_opt.as_deref().and_then(XNestedPath::from_slice);
                                 tab.stream.sub_focus =
                                     next_path_opt.map(|path| XSubKey::NestedPost {
                                         path,
@@ -5497,42 +5619,26 @@ impl PluginCore for XCore {
                                     return None;
                                 };
                                 let root_sid = post.status_id;
-                                let dfs = nested_replies::collect_dfs_nested_paths(tab, root_sid);
-                                if dfs.is_empty() {
+                                let cur_slice = match tab.stream.sub_focus {
+                                    Some(XSubKey::NestedPost { ref path, .. }) => {
+                                        Some(path.as_slice())
+                                    }
+                                    _ => None,
+                                };
+                                let Some(prev_vec_opt) =
+                                    tab.stream.reply_tree.step_dfs(root_sid, cur_slice, false)
+                                else {
                                     tab.stream.sub_focus = None;
                                     return None;
                                 };
-                                match tab.stream.sub_focus {
-                                    Some(XSubKey::NestedPost { path, .. }) => {
-                                        if let Some(pos) = dfs.iter().position(|p| *p == path) {
-                                            if pos == 0 {
-                                                tab.stream.sub_focus = None;
-                                                Some((root_sid, None))
-                                            } else {
-                                                let prev_p = dfs[pos - 1];
-                                                tab.stream.sub_focus = Some(XSubKey::NestedPost {
-                                                    path: prev_p,
-                                                    media_tile: None,
-                                                });
-                                                Some((root_sid, Some(prev_p)))
-                                            }
-                                        } else {
-                                            tab.stream.sub_focus = None;
-                                            Some((root_sid, None))
-                                        }
-                                    }
-                                    _ => {
-                                        if let Some(&last_p) = dfs.last() {
-                                            tab.stream.sub_focus = Some(XSubKey::NestedPost {
-                                                path: last_p,
-                                                media_tile: None,
-                                            });
-                                            Some((root_sid, Some(last_p)))
-                                        } else {
-                                            None
-                                        }
-                                    }
-                                }
+                                let prev_path_opt =
+                                    prev_vec_opt.as_deref().and_then(XNestedPath::from_slice);
+                                tab.stream.sub_focus =
+                                    prev_path_opt.map(|path| XSubKey::NestedPost {
+                                        path,
+                                        media_tile: None,
+                                    });
+                                Some((root_sid, prev_path_opt))
                             })
                         };
                         if let Some((root_sid, prev_path_opt)) = step_res {

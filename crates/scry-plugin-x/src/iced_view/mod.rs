@@ -13,7 +13,8 @@ use scry_iced::{
     VirtualStreamMessage, VirtualStreamOutcome, VirtualStreamUpdateParams,
     compute_universal_card_geometry, execute_scroll_intents_with_animation,
     render_element_to_rendered_screenshot, scan_url_spans, stream_media_tile_id, text_input_style,
-    toolbar_toggle_button_style, universal_card_pill, wrap_screenshot_card_column,
+    toolbar_toggle_button_style, universal_card_nested_rail, universal_card_pill,
+    wrap_screenshot_card_column,
 };
 use scry_runtime::{PluginUpdateContext, ScrollIntent};
 use iced::widget::{
@@ -90,6 +91,39 @@ fn x_nested_body_id(tab_id: TabId, path_slice: &[u64]) -> Id {
         s.push('_');
         s.push_str(&id.to_string());
     }
+    Id::from(s)
+}
+
+pub fn x_nested_media_tile_id(tab_id: TabId, path_slice: &[u64], tile_idx: usize) -> Id {
+    let mut s = format!("x_nested_media_{tab_id}");
+    for &id in path_slice {
+        s.push('_');
+        s.push_str(&id.to_string());
+    }
+    s.push('_');
+    s.push_str(&tile_idx.to_string());
+    Id::from(s)
+}
+
+fn x_nested_media_tile_zoom_id(tab_id: TabId, path_slice: &[u64], tile_idx: usize) -> Id {
+    let mut s = format!("x_nested_media_zoom_{tab_id}");
+    for &id in path_slice {
+        s.push('_');
+        s.push_str(&id.to_string());
+    }
+    s.push('_');
+    s.push_str(&tile_idx.to_string());
+    Id::from(s)
+}
+
+fn x_nested_media_tile_hscroll_id(tab_id: TabId, path_slice: &[u64], tile_idx: usize) -> Id {
+    let mut s = format!("x_nested_media_hscroll_{tab_id}");
+    for &id in path_slice {
+        s.push('_');
+        s.push_str(&id.to_string());
+    }
+    s.push('_');
+    s.push_str(&tile_idx.to_string());
     Id::from(s)
 }
 
@@ -637,10 +671,7 @@ impl XIcedView {
                         if let Some(ref r_handle) = post.in_reply_to_handle {
                             let root_path = XNestedPath::root(post.status_id);
                             if let Some(parent_sid) = post.in_reply_to_status_id {
-                                let is_parent_open = tab
-                                    .nested_expansions
-                                    .iter()
-                                    .any(|&(pp, s)| pp == root_path && s == parent_sid);
+                                let is_parent_open = tab.is_nested_open(root_path, parent_sid);
                                 card = card.push_sub_header(render_iced_reply_to_chip(
                                     tab_id,
                                     root_path,
@@ -683,6 +714,9 @@ impl XIcedView {
                         }
 
                         if !post.media.is_empty() {
+                            let media_count = post.media.len().min(4);
+                            let active_tile =
+                                tab.active_tile_for_root_post(post.status_id, media_count);
                             let mut grid = CardMediaGrid::for_item(post.status_id)
                                 .layout_bounds(inner_w, 560.0)
                                 .after_body(true)
@@ -698,8 +732,9 @@ impl XIcedView {
                                     && !tab
                                         .stream
                                         .is_sensitive_revealed(post.status_id, Some(&sub));
-                                let is_sub =
-                                    is_focused && tab.stream.sub_focus == Some(sub);
+                                let is_sub = is_focused
+                                    && (tab.stream.sub_focus == Some(sub)
+                                        || (media_count >= 2 && usize::from(active_tile) == t_idx));
                                 let dims =
                                     att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
                                 let tk = tab.media_thumbs.get(&att.media_id).cloned();
@@ -836,7 +871,6 @@ impl XIcedView {
         tab.trend_locations.len().hash(&mut h);
         tab.pending_repost_confirm.hash(&mut h);
         tab.pending_delete_confirm.hash(&mut h);
-        tab.nested_expansions.hash(&mut h);
         tab.loading_inline_threads.len().hash(&mut h);
         tab.downloading_player_posts.len().hash(&mut h);
         active_highlight_query.hash(&mut h);
@@ -1149,10 +1183,7 @@ fn render_iced_reply_pills_row<'a>(
             .boxed(),
     );
     for bl in backlinks {
-        let is_open = tab
-            .nested_expansions
-            .iter()
-            .any(|&(pp, s)| pp == parent_path && s == bl.status_id);
+        let is_open = tab.is_nested_open(parent_path, bl.status_id);
         let icon = if bl.is_quote { "❝" } else { "↪" };
         let lbl = format!("{icon} @{}", bl.author_handle);
         let target_sid = bl.status_id;
@@ -1320,7 +1351,7 @@ fn render_iced_nested_nodes<'a>(
             } else {
                 format!("Post #{} unavailable", node.status_id)
             };
-            cards.push(
+            cards.push(universal_card_nested_rail(
                 UniversalCard::new(depth, p)
                     .id(x_nested_card_id(tab_id, node.path.as_slice()))
                     .body_id(x_nested_body_id(tab_id, node.path.as_slice()))
@@ -1337,7 +1368,11 @@ fn render_iced_nested_nodes<'a>(
                     )
                     .push_right_header_item(unnest_btn)
                     .into_element(),
-            );
+                Length::Fill,
+                is_sub_focused,
+                false,
+                p,
+            ));
             continue;
         };
 
@@ -1395,10 +1430,7 @@ fn render_iced_nested_nodes<'a>(
             if let Some(parent_sid) = post.in_reply_to_status_id
                 && !node.path.contains(parent_sid)
             {
-                let is_open = tab
-                    .nested_expansions
-                    .iter()
-                    .any(|&(pp, s)| pp == node.path && s == parent_sid);
+                let is_open = tab.is_nested_open(node.path, parent_sid);
                 card = card.push_sub_header(render_iced_reply_to_chip(
                     tab_id,
                     node.path,
@@ -1436,6 +1468,13 @@ fn render_iced_nested_nodes<'a>(
 
         if !post.media.is_empty() {
             let root_id = node.path.root_id();
+            let media_count = post.media.len().min(4);
+            let focused_media_tile = match tab.stream.sub_focus {
+                Some(XSubKey::NestedPost { path, media_tile }) if path == node.path => media_tile,
+                _ => None,
+            };
+            let active_tile =
+                tab.active_tile_for_nested_path(node.path, focused_media_tile, media_count);
             let mut grid = CardMediaGrid::for_item(post.status_id)
                 .layout_bounds((avail_inner_w - 24.0).max(140.0), 480.0)
                 .after_body(true)
@@ -1450,12 +1489,25 @@ fn render_iced_nested_nodes<'a>(
                 let blurred = post.possibly_sensitive
                     && core.settings.blur_sensitive_media
                     && !tab.stream.is_sensitive_revealed(root_id, Some(&sub));
-                let is_tile_focused = tab.stream.sub_focus == Some(sub);
+                let is_tile_focused = is_sub_focused
+                    && (focused_media_tile == Some(tile_u8)
+                        || (media_count >= 2 && usize::from(active_tile) == t_idx));
                 let dims = att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
                 let tk = tab.media_thumbs.get(&att.media_id).cloned();
                 let fk = tab.media_origs.get(&att.media_id).cloned();
 
-                let tile = CardMediaGridTile::for_item_tile(post.status_id, t_idx)
+                let tile = CardMediaGridTile::new()
+                    .id(x_nested_media_tile_id(tab_id, node.path.as_slice(), t_idx))
+                    .zoom_button_id(x_nested_media_tile_zoom_id(
+                        tab_id,
+                        node.path.as_slice(),
+                        t_idx,
+                    ))
+                    .hscroll_id(x_nested_media_tile_hscroll_id(
+                        tab_id,
+                        node.path.as_slice(),
+                        t_idx,
+                    ))
                     .thumbnail_maybe(tk)
                     .full_media_maybe(fk)
                     .thumbnail_dims(dims)
@@ -1528,7 +1580,13 @@ fn render_iced_nested_nodes<'a>(
             ));
         }
 
-        cards.push(card.into_element());
+        cards.push(universal_card_nested_rail(
+            card.into_element(),
+            Length::Fill,
+            is_sub_focused,
+            false,
+            p,
+        ));
     }
 
     container(column(cards).spacing(6).width(Length::Fill))
@@ -1536,7 +1594,7 @@ fn render_iced_nested_nodes<'a>(
             top: 4.0,
             right: 0.0,
             bottom: 0.0,
-            left: 12.0,
+            left: 0.0,
         })
         .width(Length::Fill)
         .boxed()
@@ -2305,12 +2363,16 @@ impl PluginView<XCore> for XIcedView {
                     let k = items.get(idx).map_or(0, XStreamItem::stream_key);
                     x_card_body_id(tab_id, k)
                 };
-                let resolve_media = |_idx: usize, item_key: u64, sub: Option<&XSubKey>| {
-                    let tile = match sub {
-                        Some(XSubKey::MediaTile(i)) => usize::from(*i),
-                        _ => 0,
-                    };
-                    stream_media_tile_id(item_key, tile)
+                let resolve_media = |_idx: usize, item_key: u64, sub: Option<&XSubKey>| match sub {
+                    Some(XSubKey::NestedPost { path, media_tile }) if path.len >= 2 => {
+                        x_nested_media_tile_id(
+                            tab_id,
+                            path.as_slice(),
+                            usize::from(media_tile.unwrap_or(0)),
+                        )
+                    }
+                    Some(XSubKey::MediaTile(i)) => stream_media_tile_id(item_key, usize::from(*i)),
+                    _ => stream_media_tile_id(item_key, 0),
                 };
                 let params = VirtualStreamUpdateParams::new(
                     scroller_id,
@@ -2384,6 +2446,8 @@ impl PluginView<XCore> for XIcedView {
             ctrl.stream.expanded_media = tab.stream.expanded_media.clone();
             ctrl.stream.zoomed_media = tab.stream.zoomed_media.clone();
             ctrl.stream.revealed_sensitive_media = tab.stream.revealed_sensitive_media.clone();
+            ctrl.stream.reply_tree = tab.stream.reply_tree.clone();
+            ctrl.stream.active_attachments = tab.stream.active_attachments.clone();
             ctrl.stream.selection = tab.stream.selection.clone();
             ctrl.stream.suppress_next_scroll_focus_clamp = !is_scroll_by;
 
@@ -2507,11 +2571,11 @@ impl PluginView<XCore> for XIcedView {
                                 .and_then(|p| p.first().copied())
                                 .unwrap_or(0) as usize
                         };
-                        let target_post_id = sub_path
-                            .filter(|p| p.len() >= 2)
-                            .and_then(|p| p.last().copied())
-                            .unwrap_or(item_key);
-                        stream_media_tile_id(target_post_id, tile)
+                        if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
+                            x_nested_media_tile_id(tid, p, tile)
+                        } else {
+                            stream_media_tile_id(item_key, tile)
+                        }
                     }
                     scry_runtime::ScrollSlot::Body => {
                         if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
@@ -2553,6 +2617,8 @@ impl PluginView<XCore> for XIcedView {
                 ctrl.stream.zoomed_media = tab.stream.zoomed_media.clone();
                 ctrl.stream.revealed_sensitive_media =
                     tab.stream.revealed_sensitive_media.clone();
+                ctrl.stream.reply_tree = tab.stream.reply_tree.clone();
+                ctrl.stream.active_attachments = tab.stream.active_attachments.clone();
                 ctrl.stream.selection = tab.stream.selection.clone();
             }
         }
@@ -2635,7 +2701,7 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
         };
         let Some(ref post) = node.post else {
             let lbl = format!("Post #{} unavailable", node.status_id);
-            cards.push(
+            cards.push(universal_card_nested_rail(
                 UniversalCard::new(depth, p)
                     .background_override(Some(bg_color))
                     .padding(Padding::from([8.0, 12.0]))
@@ -2649,7 +2715,11 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
                             .boxed(),
                     )
                     .into_element(),
-            );
+                Length::Fill,
+                false,
+                true,
+                p,
+            ));
             continue;
         };
 
@@ -2777,7 +2847,13 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
             ));
         }
 
-        cards.push(card.into_element());
+        cards.push(universal_card_nested_rail(
+            card.into_element(),
+            Length::Fill,
+            false,
+            true,
+            p,
+        ));
     }
 
     container(column(cards).spacing(6).width(Length::Fill))
@@ -2785,7 +2861,7 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
             top: 4.0,
             right: 0.0,
             bottom: 0.0,
-            left: 12.0,
+            left: 0.0,
         })
         .width(Length::Fill)
         .boxed()

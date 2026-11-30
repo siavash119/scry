@@ -31,7 +31,8 @@ pub use universal_card::{
     CollapsibleMetrics, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL,
     DEFAULT_COLLAPSIBLE_EXPAND_LABEL, EXPANDED_GRID_SIBLING_THUMB_BOX,
     HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, HeaderItemSpec, MAX_CARD_MEDIA_GRID_TILES,
-    MIN_SIDE_BY_SIDE_TEXT_WIDTH, MULTI_MEDIA_ITEM_GAP, Size2D, TextMeasurer, UniversalCardSpec,
+    MIN_SIDE_BY_SIDE_TEXT_WIDTH, MULTI_MEDIA_ITEM_GAP, NESTED_CARD_RAIL_INDENT,
+    NESTED_CARD_RAIL_WIDTH, Size2D, TextMeasurer, UniversalCardSpec,
     WrappedPillsSpec, compute_aspect_fitted_size_2d, compute_card_media_grid_layout,
     compute_collapsible_metrics, compute_cover_uv_bounds, compute_fitted_expanded_image_dims,
     compute_thumbnail_pixel_dims, compute_universal_card_geometry, compute_universal_card_width,
@@ -54,14 +55,15 @@ pub use screenshot::{
     sanitize_filename_slug, sanitize_png_filename,
 };
 pub use virtual_stream::{
-    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, DEFAULT_GRID_OVERSCAN_PX, MAX_STREAM_JUMP_ENTRIES,
-    MediaExpansionMode, ScrollUpdateOutcome, ScrollViewportMetrics, StreamItemKey,
-    StreamJumpEntry, StreamJumpList, StreamPostLayoutCheck, StreamScrollTarget, StreamSelection,
-    UniformGridLayout, VIRTUAL_STREAM_CARD_SPACING, VIRTUAL_STREAM_CHUNK_SIZE,
-    VIRTUAL_STREAM_SENTINEL_START, VIRTUAL_STREAM_THRESHOLD, VirtualStream, VirtualStreamPlan,
-    clamp_stream_item_key, compute_uniform_grid_columns, compute_virtual_stream_plan,
-    compute_virtual_stream_plan_with_spacing, is_within_geometry_lookahead,
-    stream_page_scroll_delta,
+    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, DEFAULT_GRID_OVERSCAN_PX,
+    DEFAULT_MAX_INLINE_REPLY_DEPTH, InlineBatchOutcome, InlineReplyTree, InlineToggleOutcome,
+    MAX_STREAM_JUMP_ENTRIES, MediaExpansionMode, NestedPath, ScrollUpdateOutcome,
+    ScrollViewportMetrics, StreamItemKey, StreamJumpEntry, StreamJumpList, StreamPostLayoutCheck,
+    StreamScrollTarget, StreamSelection, UniformGridLayout, VIRTUAL_STREAM_CARD_SPACING,
+    VIRTUAL_STREAM_CHUNK_SIZE, VIRTUAL_STREAM_SENTINEL_START, VIRTUAL_STREAM_THRESHOLD,
+    VirtualStream, VirtualStreamPlan, clamp_stream_item_key, compute_uniform_grid_columns,
+    compute_virtual_stream_plan, compute_virtual_stream_plan_with_spacing,
+    is_within_geometry_lookahead, stream_page_scroll_delta,
 };
 pub use keybind::{
     CompiledKeybinds, CompiledPluginKeybinds, CompiledScopedKeybinds, CompiledSequenceMap,
@@ -2691,5 +2693,90 @@ mod tests {
             bundle.shell.screenshot_filename_config.thread_template,
             "{board}_{thread}_{target}"
         );
+    }
+
+    #[test]
+    fn test_virtual_stream_inline_reply_tree_dfs_dismiss_and_per_path_attachments() {
+        let mut vs = VirtualStream::<NestedPath>::new();
+        vs.reply_tree = InlineReplyTree::with_config(3, true, false);
+
+        // 1. `c` (`toggle_root_targets`) expands direct replies (sorted, deduplicated, self-cycle skipped)
+        let r_out = vs.reply_tree.toggle_root_targets(100, [110, 100, 105, 110]);
+        assert!(r_out.expanded);
+        assert_eq!(
+            vs.reply_tree.edges(),
+            &[(vec![100], 105), (vec![100], 110)]
+        );
+
+        // 2. `C` (`toggle_subtree_targets`) under [100, 105] skips ancestor cycle 100 & self 105, expands 108
+        let sub_out = vs
+            .reply_tree
+            .toggle_subtree_targets(vec![100, 105], [100, 105, 108]);
+        assert!(sub_out.expanded);
+        assert_eq!(
+            vs.reply_tree.dfs_paths(100),
+            vec![vec![100, 105], vec![100, 105, 108], vec![100, 110]]
+        );
+
+        // Depth cap (max_depth = 3 -> max path len = 4) allows [100, 105, 108, 109] and rejects depth 4
+        assert!(
+            vs.reply_tree
+                .toggle_subtree_targets(vec![100, 105, 108], [109])
+                .expanded
+        );
+        assert!(
+            !vs.reply_tree
+                .toggle_subtree_targets(vec![100, 105, 108, 109], [112])
+                .expanded
+        );
+
+        // 3. `J` / `K` pre-order DFS cursor stepping with wrap-around back to root (`None`)
+        assert_eq!(vs.step_inline_reply_dfs(100, true), Some(Some(vec![100, 105])));
+        assert_eq!(
+            vs.step_inline_reply_dfs(100, true),
+            Some(Some(vec![100, 105, 108]))
+        );
+        assert_eq!(
+            vs.step_inline_reply_dfs(100, true),
+            Some(Some(vec![100, 105, 108, 109]))
+        );
+        assert_eq!(vs.step_inline_reply_dfs(100, true), Some(Some(vec![100, 110])));
+        assert_eq!(vs.step_inline_reply_dfs(100, true), Some(None));
+        assert_eq!(vs.step_inline_reply_dfs(100, false), Some(Some(vec![100, 110])));
+
+        // 4. Per-path active media attachment cycling (`{` / `}`) & pruning when ancestor branch un-nests
+        assert_eq!(vs.active_attachment_at_path(&[100, 105], 3), 0);
+        assert_eq!(vs.cycle_attachment_at_path(vec![100, 105], 3, true), Some(1));
+        assert_eq!(vs.cycle_attachment_at_path(vec![100, 105], 3, true), Some(2));
+        assert_eq!(vs.cycle_attachment_at_path(vec![100, 105], 3, true), Some(0));
+        assert_eq!(vs.cycle_attachment_at_path(vec![100, 105], 3, false), Some(2));
+        assert_eq!(
+            vs.cycle_attachment_at_path(vec![100, 105, 108], 4, true),
+            Some(1)
+        );
+        vs.set_attachment_expanded(100, Some(vec![100, 105, 108]), 1, true);
+
+        // 5. `d` (`dismiss_focused_inline_reply`) on [100, 105] prunes [100, 105] + descendants,
+        //    marks (vec![100], 105) user-collapsed (blocking auto-seed!), cleans media/attachment state,
+        //    and advances `sub_focus` to next sibling `[100, 110]`!
+        vs.sub_focus = Some(vec![100, 105]);
+        let next_focus = vs.dismiss_focused_inline_reply();
+        assert_eq!(next_focus, Some(Some(vec![100, 110])));
+        assert_eq!(vs.sub_focus, Some(vec![100, 110]));
+        assert_eq!(vs.active_attachment_at_path(&[100, 105, 108], 4), 0);
+        assert!(
+            !vs.is_attachment_expanded(100, Some(&vec![100, 105, 108]), 1),
+            "Collapsing ancestor branch must prune descendant expanded media"
+        );
+        assert!(vs.reply_tree.is_user_collapsed(&[100], 105));
+        assert!(
+            !vs.reply_tree.seed_auto_edge(vec![100], 105),
+            "User-collapsed edge must never be re-expanded by auto-seeding"
+        );
+
+        // Dismissing last remaining nested card [100, 110] returns focus to root (`None`)
+        assert_eq!(vs.dismiss_focused_inline_reply(), Some(None));
+        assert_eq!(vs.sub_focus, None);
+        assert!(vs.reply_tree.is_empty());
     }
 }

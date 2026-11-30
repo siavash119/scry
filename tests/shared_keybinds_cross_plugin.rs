@@ -757,7 +757,7 @@ async fn test_single_rebind_propagates_across_unified_feed_chan_x_and_notes_via_
             "Rebound Alt+z must expand X focal post media tile 0"
         );
         assert!(
-            !x_state.nested_expansions.is_empty(),
+            !x_state.stream.reply_tree.is_empty(),
             "Rebound Alt+y must expand inline nested replies under X focal post #88001"
         );
     }

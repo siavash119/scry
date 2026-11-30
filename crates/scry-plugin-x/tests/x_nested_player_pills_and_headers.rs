@@ -481,10 +481,9 @@ printf '\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isomMOCKVIDEO' > "$DEST"
             .expect("tab");
         let root_200 = XNestedPath::root(200);
         assert!(
-            tstate.nested_expansions.contains(&(root_200, 300))
-                && tstate.nested_expansions.contains(&(root_200, 100)),
+            tstate.is_nested_open(root_200, 300) && tstate.is_nested_open(root_200, 100),
             "c must expand direct reply 300 and parent 100 under root 200, got {:?}",
-            tstate.nested_expansions
+            tstate.stream.reply_tree
         );
     }
 
@@ -585,12 +584,10 @@ printf '\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isomMOCKVIDEO' > "$DEST"
             .expect("home tab");
         assert!(
             tstate.inline_resolved_posts.contains_key(&501)
-                && tstate
-                    .nested_expansions
-                    .contains(&(XNestedPath::root(500), 501)),
+                && tstate.is_nested_open(XNestedPath::root(500), 501),
             "Pressing `c` on timeline card 500 must fetch reply 501 and expand it inline, got resolved={:?} expansions={:?}",
             tstate.inline_resolved_posts.keys().collect::<Vec<_>>(),
-            tstate.nested_expansions
+            tstate.stream.reply_tree
         );
     }
 }
@@ -1180,8 +1177,7 @@ async fn unindented_nested_vs_flat_load_more_keybinds_pre_op_ad_filter_and_iced_
             "In Nested mode, sub-reply 400 must be nested inside 300 rather than repeated at root: {root_ids:?}"
         );
         assert!(
-            tab.nested_expansions
-                .contains(&(XNestedPath::root(300), 400)),
+            tab.is_nested_open(XNestedPath::root(300), 400),
             "Sub-reply 400 must be auto-expanded inside reply 300 in Nested mode"
         );
         assert!(
@@ -1334,7 +1330,7 @@ async fn unindented_nested_vs_flat_load_more_keybinds_pre_op_ad_filter_and_iced_
             .expect("tab");
         assert!(
             tab.inline_resolved_posts.contains_key(&450)
-                && tab.nested_expansions.contains(&(XNestedPath::root(300), 450)),
+                && tab.is_nested_open(XNestedPath::root(300), 450),
             "Pressing `M` (`load_more_selected`) on reply 300 must fetch & expand sub-reply 450 inline"
         );
     }
@@ -1937,3 +1933,545 @@ async fn x_jk_nested_post_navigation_brings_selected_nested_post_into_view_in_ic
         "egui `K` nested post navigation MUST scroll viewport back up to bring [300, 401] into view: y_at_nested_408={y_at_nested_408}, y_back_at_401={y_back_at_401}"
     );
 }
+
+#[tokio::test]
+async fn dual_frontend_nested_x_card_attachment_cycling_expand_zoom_alt_e_and_scroll_alignment() {
+    use iced::advanced::layout;
+    use iced::advanced::renderer::{self, Headless};
+    use iced::advanced::widget::{Operation as _, Tree};
+    use iced::advanced::{Layout, Widget as _};
+    use scry_core::MediaExpansionMode;
+    use scry_plugin_x::XIcedViewMsg;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let mut key_bytes = [0x11u8; 48];
+    key_bytes[2] = 0;
+    key_bytes[3] = 8;
+    key_bytes[4] = 8;
+    key_bytes[5] = 1;
+    key_bytes[6] = 10;
+    let key_b64 = base64::engine::general_purpose::STANDARD.encode(key_bytes);
+    let signing_html = Arc::new(format!(
+        r#"<html><head><meta name="twitter-site-verification" content="{key_b64}">
+           <script>"ondemand.s":"abcdef0123456789"</script></head><body>
+           <svg id="loading-x-anim-0"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-1"><path d="M0 0"/><path d="M 10 20 C 0 100 200 100 200 100 141 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-2"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-3"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           </body></html>"#
+    ));
+    let ondemand_js = Arc::new(
+        r#"function f(x){return [parseInt(x[2], 16), parseInt(x[3], 16), parseInt(x[4], 16), parseInt(x[6], 16)];}"#
+            .to_string(),
+    );
+    let png_bytes = Arc::new({
+        let img = image::RgbaImage::from_pixel(120, 100, image::Rgba([60, 140, 220, 255]));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png)
+            .expect("encode png");
+        buf.into_inner()
+    });
+
+    tokio::spawn(async move {
+        let base = format!("http://{addr}");
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let html = Arc::clone(&signing_html);
+            let js = Arc::clone(&ondemand_js);
+            let png = Arc::clone(&png_bytes);
+            let b_url = base.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 16384];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let raw_path = first_line.split_whitespace().nth(1).unwrap_or("/");
+                let path = raw_path.split('?').next().unwrap_or("/");
+
+                let make_media = |prefix: &str, count: usize| {
+                    (0..count)
+                        .map(|i| {
+                            serde_json::json!({
+                                "id_str": format!("{prefix}_{i}"),
+                                "type": "photo",
+                                "media_url_https": format!("{b_url}/media/{prefix}_{i}.png"),
+                                "original_info": { "width": 800, "height": 700 }
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                };
+
+                let (status, ct, body): (u16, &str, Vec<u8>) = match path {
+                    "/" | "/i/embed" => (200, "text/html", html.as_bytes().to_vec()),
+                    p if p.contains("ondemand.s.") => (200, "application/javascript", js.as_bytes().to_vec()),
+                    p if p.starts_with("/media/") => (200, "image/png", (*png).clone()),
+                    p if p.ends_with("/TweetDetail") => {
+                        let m200 = make_media("m200", 3);
+                        let m401 = make_media("m401", 3);
+                        let j = serde_json::json!({
+                            "data": {
+                                "threaded_conversation_with_injections_v2": {
+                                    "instructions": [{
+                                        "type": "TimelineAddEntries",
+                                        "entries": [
+                                            {
+                                                "entryId": "tweet-200",
+                                                "content": {
+                                                    "entryType": "TimelineTimelineItem",
+                                                    "itemContent": {
+                                                        "itemType": "TimelineTweet",
+                                                        "tweet_results": {
+                                                            "result": {
+                                                                "__typename": "Tweet",
+                                                                "rest_id": "200",
+                                                                "core": {"user_results": {"result": {"rest_id": "u2", "legacy": {"name": "Focal 200", "screen_name": "focal_200"}}}},
+                                                                "legacy": {
+                                                                    "id_str": "200",
+                                                                    "full_text": "Root OP 200 with 3 images\nLine 2\nLine 3\nLine 4",
+                                                                    "created_at": "Sat Nov 28 05:00:00 +0000 2026",
+                                                                    "extended_entities": { "media": m200 }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "entryId": "conversationthread-300",
+                                                "content": {
+                                                    "entryType": "TimelineTimelineModule",
+                                                    "items": [
+                                                        {
+                                                            "entryId": "conversationthread-300-tweet-300",
+                                                            "item": {
+                                                                "itemContent": {
+                                                                    "itemType": "TimelineTweet",
+                                                                    "tweet_results": {
+                                                                        "result": {
+                                                                            "__typename": "Tweet",
+                                                                            "rest_id": "300",
+                                                                            "core": {"user_results": {"result": {"rest_id": "u3", "legacy": {"name": "Reply 300", "screen_name": "reply_300"}}}},
+                                                                            "legacy": {
+                                                                                "id_str": "300",
+                                                                                "full_text": "Reply 300 parent of 401\nLine 2\nLine 3",
+                                                                                "created_at": "Sat Nov 28 05:05:00 +0000 2026",
+                                                                                "in_reply_to_status_id_str": "200",
+                                                                                "in_reply_to_screen_name": "focal_200"
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                        {
+                                                            "entryId": "conversationthread-300-tweet-401",
+                                                            "item": {
+                                                                "itemContent": {
+                                                                    "itemType": "TimelineTweet",
+                                                                    "tweet_results": {
+                                                                        "result": {
+                                                                            "__typename": "Tweet",
+                                                                            "rest_id": "401",
+                                                                            "core": {"user_results": {"result": {"rest_id": "u4", "legacy": {"name": "Nested 401", "screen_name": "nested_401"}}}},
+                                                                            "legacy": {
+                                                                                "id_str": "401",
+                                                                                "full_text": "Nested 401 with 3 media tiles",
+                                                                                "created_at": "Sat Nov 28 05:06:00 +0000 2026",
+                                                                                "in_reply_to_status_id_str": "300",
+                                                                                "in_reply_to_screen_name": "reply_300",
+                                                                                "extended_entities": { "media": m401 }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    ]
+                                                }
+                                            }
+                                        ]
+                                    }]
+                                }
+                            }
+                        });
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ => (404, "text/plain", b"not found".to_vec()),
+                };
+                let hdr = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(hdr.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+
+    let origin = format!("http://{addr}");
+
+    // =========================================================================
+    // 1. Headless egui BrowserShell: `{`/`}`, persistence across `K`/`J`, `e`, `z`, `Alt+e`
+    // =========================================================================
+    {
+        let egui_sandbox = TestSandbox::new("x_egui_nested_att_cycle");
+        let egui_profile =
+            scry_egui::ShellProfile::sandboxed("scry", "scry", false, egui_sandbox.path())
+                .with_toolkit_id("egui");
+        let egui_router = scry_egui::ViewRouter::new()
+            .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)));
+        let mut egui_shell = scry_egui::BrowserShell::new(egui_profile, egui_router);
+        if let Some(core) = egui_shell.plugin_mut::<XPlugin>(X_PLUGIN_ID) {
+            core.cookie_store
+                .import_from_raw_str("auth_token=tok_att; ct0=csrf_att; twid=u%3D999", false);
+        }
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(860.0, 320.0));
+        egui_shell.submit_url("https://x.com/focal_200/status/200");
+        let mut sim_time = 1.0_f64;
+        for _ in 0..25 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            sim_time += 0.05;
+            egui_shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(sim_time),
+                    ..Default::default()
+                },
+            );
+        }
+        let tid = egui_shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("egui tid");
+
+        let sim_time_cell = std::cell::Cell::new(sim_time);
+        let send_egui = |egui_shell: &mut scry_egui::BrowserShell, key: egui::Key, mods: egui::Modifiers| {
+            let t0 = sim_time_cell.get() + 0.05;
+            sim_time_cell.set(t0);
+            egui_shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(t0),
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: mods,
+                    }],
+                    ..Default::default()
+                },
+            );
+            for _ in 0..4 {
+                let tn = sim_time_cell.get() + 0.05;
+                sim_time_cell.set(tn);
+                egui_shell.run_headless_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(tn),
+                        ..Default::default()
+                    },
+                );
+            }
+        };
+
+        // Focus reply 300 (`j`), then step `J` into auto-nested `[300, 401]`
+        send_egui(&mut egui_shell, egui::Key::J, egui::Modifiers::NONE);
+        send_egui(
+            &mut egui_shell,
+            egui::Key::J,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+
+        let path_300_401 = XNestedPath::from_slice(&[300, 401]).expect("path");
+        assert_eq!(
+            egui_shell
+                .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+                .and_then(|t| t.get(tid))
+                .map(|s| s.stream.active_attachment_at_path(&[300, 401], 3)),
+            Some(0)
+        );
+
+        // Press `}` (`Shift+]`) -> active attachment at `[300, 401]` becomes `1`
+        send_egui(
+            &mut egui_shell,
+            egui::Key::CloseBracket,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            egui_shell
+                .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+                .and_then(|t| t.get(tid))
+                .map(|s| s.stream.active_attachment_at_path(&[300, 401], 3)),
+            Some(1),
+            "Pressing `}}` inside nested XCard [300, 401] must advance VirtualStream::active_attachments to 1"
+        );
+
+        // Step `K` out to root 300 and `J` back into `[300, 401]`, then press `e` -> MUST expand tile 1 (remembered at path!), NOT tile 0!
+        send_egui(
+            &mut egui_shell,
+            egui::Key::K,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        send_egui(
+            &mut egui_shell,
+            egui::Key::J,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        send_egui(&mut egui_shell, egui::Key::E, egui::Modifiers::NONE);
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let tn = sim_time_cell.get() + 0.05;
+            sim_time_cell.set(tn);
+            egui_shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(tn),
+                    ..Default::default()
+                },
+            );
+        }
+        {
+            let tab = egui_shell
+                .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+                .and_then(|t| t.get(tid))
+                .expect("tab");
+            assert_eq!(
+                tab.stream.media_expansion_mode(
+                    300,
+                    Some(&XSubKey::NestedPost {
+                        path: path_300_401,
+                        media_tile: Some(1),
+                    }),
+                ),
+                MediaExpansionMode::Fit,
+                "`e` after returning to nested [300, 401] must expand remembered active tile 1"
+            );
+            assert_eq!(
+                tab.stream.media_expansion_mode(
+                    300,
+                    Some(&XSubKey::NestedPost {
+                        path: path_300_401,
+                        media_tile: Some(0),
+                    }),
+                ),
+                MediaExpansionMode::Thumbnail
+            );
+        }
+
+        // Press `}` while tile 1 is expanded -> cycles to tile 2 (Fit), collapses tile 1, and scrolls tile 2 into view!
+        send_egui(
+            &mut egui_shell,
+            egui::Key::CloseBracket,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let tn = sim_time_cell.get() + 0.05;
+            sim_time_cell.set(tn);
+            egui_shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(tn),
+                    ..Default::default()
+                },
+            );
+        }
+        // Press `{` (`Shift+[`) -> cycles back to tile 1, then `z` -> FullResolution (`1:1`), then `Alt+e` -> expands all 3 tiles!
+        send_egui(
+            &mut egui_shell,
+            egui::Key::OpenBracket,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        send_egui(&mut egui_shell, egui::Key::Z, egui::Modifiers::NONE);
+        {
+            let tab = egui_shell
+                .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+                .and_then(|t| t.get(tid))
+                .expect("tab");
+            assert_eq!(
+                tab.stream.media_expansion_mode(
+                    300,
+                    Some(&XSubKey::NestedPost {
+                        path: path_300_401,
+                        media_tile: Some(1),
+                    }),
+                ),
+                MediaExpansionMode::FullResolution,
+                "`z` must toggle FullResolution (`1:1`) on active nested tile 1"
+            );
+        }
+        send_egui(
+            &mut egui_shell,
+            egui::Key::E,
+            egui::Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        {
+            let tab = egui_shell
+                .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+                .and_then(|t| t.get(tid))
+                .expect("tab");
+            for ti in 0..3u8 {
+                assert!(
+                    tab.stream
+                        .media_expansion_mode(
+                            300,
+                            Some(&XSubKey::NestedPost {
+                                path: path_300_401,
+                                media_tile: Some(ti),
+                            }),
+                        )
+                        .is_expanded(),
+                    "`Alt+e` on nested [300, 401] must expand tile {ti}"
+                );
+            }
+        }
+    }
+
+    // =========================================================================
+    // 2. Headless Iced BrowserShell: `{`/`}` emits non-empty scroll Task & unique nested tile IDs
+    // =========================================================================
+    {
+        let iced_sandbox = TestSandbox::new("x_iced_nested_att_cycle");
+        let iced_profile =
+            scry_iced::ShellProfile::sandboxed("scry", "scry", false, iced_sandbox.path())
+                .with_toolkit_id("iced");
+        let iced_router = scry_iced::ViewRouter::new().with_plugin(scry_iced::ViewPlugin::new(
+            XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)),
+            scry_plugin_x::XIcedView::new(),
+        ));
+        let (mut shell, _) = scry_iced::BrowserShell::new(iced_profile, iced_router);
+        shell.enable_headless_task_capture();
+        if let Some(core) = shell.plugin_mut::<XPlugin>(X_PLUGIN_ID) {
+            core.cookie_store
+                .import_from_raw_str("auth_token=tok_att; ct0=csrf_att; twid=u%3D999", false);
+        }
+        let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+            scry_iced::SidebarMessage::UrlInputChanged(
+                "https://x.com/focal_200/status/200".to_string(),
+            ),
+        ));
+        let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+            scry_iced::SidebarMessage::UrlSubmitted,
+        ));
+        shell.settle_plugin_tasks_async().await;
+        let tid = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("iced tid");
+
+        let press_input = |shell: &mut scry_iced::BrowserShell, input: KeyPressInput| {
+            shell.update(scry_iced::ShellMessage::KeyPressed {
+                window_id: None,
+                input,
+                is_input_focused: false,
+            })
+        };
+
+        // Focus reply 300 (`j`); `[300, 401]` is auto-open, so first `c` collapses `[300]` and
+        // second `c` expands all direct targets (`[300, 200]` AND `[300, 401]`)!
+        // Note: post `200` is now rendered BOTH at root AND nested at `[300, 200]`!
+        let _ = press_input(&mut shell, KeyPressInput::char("j", DomainKeyCode::KeyJ));
+        let _ = press_input(&mut shell, KeyPressInput::char("c", DomainKeyCode::KeyC));
+        let _ = press_input(&mut shell, KeyPressInput::char("c", DomainKeyCode::KeyC));
+        let _ = press_input(
+            &mut shell,
+            KeyPressInput::char("J", DomainKeyCode::KeyJ).with_shift(),
+        );
+        // Step `J` into `[300, 200]` (first child is `in_reply_to` 200!) and press `}` -> MUST emit non-empty scroll Task!
+        let next_att_task = press_input(
+            &mut shell,
+            KeyPressInput::char("}", DomainKeyCode::BracketRight).with_shift(),
+        );
+        assert!(
+            next_att_task.units() > 0,
+            "Iced `}}` inside nested XCard [300, 200] must emit a non-empty scroll Task aligning tile 1"
+        );
+        let expand_task = press_input(&mut shell, KeyPressInput::char("e", DomainKeyCode::KeyE));
+        assert!(expand_task.units() > 0);
+        shell.settle_plugin_tasks_async().await;
+
+        // Lay out Iced widget tree and verify nested `[300, 200]` tile 1 has its own distinct Y below root `200`'s tile 1!
+        let renderer = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("tiny-skia");
+        let win_size = iced::Size::new(900.0, 2000.0);
+        let limits = layout::Limits::new(iced::Size::ZERO, win_size);
+        let vp = iced::Rectangle::with_size(win_size);
+        let mut ui_tree = Tree::empty();
+        let mut elem = shell.view();
+        ui_tree.diff(&mut elem);
+        elem.layout(&mut ui_tree, &renderer, &limits);
+        let sz = ui_tree.size;
+
+        let root_tile_id = scry_iced::stream_media_tile_id(200, 1);
+        let nested_tile_id = scry_plugin_x::x_nested_media_tile_id(tid, &[300, 200], 1);
+        let mut op_root = scry_iced::find_bounds(root_tile_id);
+        elem.operate(
+            &mut ui_tree,
+            Layout::new(sz),
+            &vp,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op_root),
+        );
+        let mut op_nested = scry_iced::find_bounds(nested_tile_id);
+        elem.operate(
+            &mut ui_tree,
+            Layout::new(sz),
+            &vp,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op_nested),
+        );
+        let root_pl = match op_root.finish() {
+            iced::advanced::widget::operation::Outcome::Some(r) => r,
+            _ => None,
+        }
+        .expect("root 200 tile 1 placement");
+        let nested_pl = match op_nested.finish() {
+            iced::advanced::widget::operation::Outcome::Some(r) => r,
+            _ => None,
+        }
+        .expect("nested [300, 200] tile 1 placement");
+        assert!(
+            nested_pl.card_screen_bounds.y > root_pl.card_screen_bounds.y + 150.0,
+            "Nested [300, 200] media tile 1 must have a unique Iced widget ID below root 200 (root_y={}, nested_y={})",
+            root_pl.card_screen_bounds.y,
+            nested_pl.card_screen_bounds.y
+        );
+        let _ = XIcedViewMsg::Stream;
+    }
+}
+

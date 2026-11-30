@@ -8,8 +8,9 @@ use egui::{
 
 pub use scry_core::{
     CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL,
-    DEFAULT_COLLAPSIBLE_EXPAND_LABEL, HeaderItemSpec, MULTI_MEDIA_ITEM_GAP, TextMeasurer,
-    UniversalCardSpec, WrappedPillsSpec,
+    DEFAULT_COLLAPSIBLE_EXPAND_LABEL, HeaderItemSpec, MULTI_MEDIA_ITEM_GAP,
+    NESTED_CARD_RAIL_INDENT, NESTED_CARD_RAIL_WIDTH, TextMeasurer, UniversalCardSpec,
+    WrappedPillsSpec,
 };
 
 use crate::theme::{AppPalette, EguiTextMeasurer, contrast_text_on_highlight};
@@ -1335,4 +1336,170 @@ impl<'a> UniversalCard<'a> {
 /// Looks up the most recently laid-out screen-space `Rect` of a `UniversalCard` tagged with `card_id`.
 pub fn card_rect_by_id(ctx: &egui::Context, card_id: Id) -> Option<Rect> {
     ctx.data(|d| d.get_temp::<Rect>(card_id))
+}
+
+/// Output returned by [`show_nested_card_rail`] and [`show_nested_card_rail_with_indent`].
+#[derive(Debug, Clone)]
+pub struct NestedCardRailResponse<R> {
+    pub inner: R,
+    pub rail_rect: Rect,
+    pub rail_color: Color32,
+}
+
+/// Resolves the vertical connector rail color for an inline nested reply card, suppressing active
+/// focus highlight chrome when `for_screenshot == true`.
+pub fn nested_card_rail_color(
+    is_focused: bool,
+    for_screenshot: bool,
+    palette: &AppPalette,
+) -> Color32 {
+    if is_focused && !for_screenshot {
+        palette.accent
+    } else {
+        palette.border_subtle
+    }
+}
+
+/// Renders an inline nested reply card indented by [`NESTED_CARD_RAIL_INDENT`] with a vertical
+/// connector rail (`palette.accent` when `is_focused && !for_screenshot`, `palette.border_subtle`
+/// otherwise).
+pub fn show_nested_card_rail<R>(
+    ui: &mut Ui,
+    is_focused: bool,
+    for_screenshot: bool,
+    palette: &AppPalette,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> NestedCardRailResponse<R> {
+    show_nested_card_rail_with_indent(
+        ui,
+        NESTED_CARD_RAIL_INDENT,
+        is_focused,
+        for_screenshot,
+        palette,
+        add_contents,
+    )
+}
+
+/// Renders an inline nested reply card indented by `indent_width` with a vertical connector rail.
+pub fn show_nested_card_rail_with_indent<R>(
+    ui: &mut Ui,
+    indent_width: f32,
+    is_focused: bool,
+    for_screenshot: bool,
+    palette: &AppPalette,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> NestedCardRailResponse<R> {
+    let indent = indent_width.max(4.0);
+    let rail_w = NESTED_CARD_RAIL_WIDTH;
+    let rail_color = nested_card_rail_color(is_focused, for_screenshot, palette);
+    let mut rail_origin = Pos2::ZERO;
+    let mut child_min_y = 0.0_f32;
+    let mut child_max_y = 0.0_f32;
+    let inner = ui
+        .horizontal_top(|ui| {
+            rail_origin = ui.cursor().min;
+            ui.add_space(indent);
+            let top_y = ui.cursor().min.y;
+            let res = add_contents(ui);
+            let bot_y = ui.min_rect().max.y.max(top_y + 2.0);
+            child_min_y = top_y;
+            child_max_y = bot_y;
+            res
+        })
+        .inner;
+    let rail_x = rail_origin.x + ((indent - rail_w) * 0.5).max(2.0).round();
+    let rail_top = (child_min_y + 2.0).min(child_max_y);
+    let rail_bot = (child_max_y - 2.0).max(rail_top + 1.0);
+    let rail_rect = Rect::from_min_max(
+        Pos2::new(rail_x, rail_top),
+        Pos2::new(rail_x + rail_w, rail_bot),
+    );
+    ui.painter()
+        .rect_filled(rail_rect, CornerRadius::same(1), rail_color);
+    NestedCardRailResponse {
+        inner,
+        rail_rect,
+        rail_color,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_egui_show_nested_card_rail_indents_child_and_honors_focus_and_screenshot() {
+        let palette = crate::DARK_PALETTE;
+        let ctx = egui::Context::default();
+        let mut focused_rail_opt: Option<NestedCardRailResponse<UniversalCardResponse>> = None;
+        let mut screenshot_rail_opt: Option<NestedCardRailResponse<UniversalCardResponse>> = None;
+        let mut parent_rect = Rect::NOTHING;
+
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let resp = UniversalCard::new(0, &palette)
+                        .padding(12)
+                        .body(|ui| {
+                            ui.label("Root post");
+                        })
+                        .extra_children(|ui| {
+                            focused_rail_opt = Some(show_nested_card_rail(
+                                ui,
+                                true,
+                                false,
+                                &palette,
+                                |ui| {
+                                    UniversalCard::new(1, &palette)
+                                        .padding(8)
+                                        .focused(true)
+                                        .body(|ui| {
+                                            ui.label("Focused nested reply");
+                                        })
+                                        .show(ui)
+                                },
+                            ));
+                            screenshot_rail_opt = Some(show_nested_card_rail(
+                                ui,
+                                true,
+                                true,
+                                &palette,
+                                |ui| {
+                                    UniversalCard::new(2, &palette)
+                                        .padding(8)
+                                        .focused(true)
+                                        .for_screenshot(true)
+                                        .body(|ui| {
+                                            ui.label("Screenshot nested reply");
+                                        })
+                                        .show(ui)
+                                },
+                            ));
+                        })
+                        .show(ui);
+                    parent_rect = resp.card_rect;
+                });
+            },
+        );
+        out.textures_delta.clear();
+
+        let focused_rail = focused_rail_opt.expect("focused rail");
+        let screenshot_rail = screenshot_rail_opt.expect("screenshot rail");
+        assert_eq!(focused_rail.rail_color, palette.accent);
+        assert_eq!(screenshot_rail.rail_color, palette.border_subtle);
+        assert!(
+            (focused_rail.rail_rect.width() - scry_core::NESTED_CARD_RAIL_WIDTH).abs() < 0.01
+        );
+        let expected_nested_x = parent_rect.min.x + 12.0 + scry_core::NESTED_CARD_RAIL_INDENT;
+        assert!(
+            (focused_rail.inner.card_rect.min.x - expected_nested_x).abs() <= 2.0,
+            "egui nested child card min.x ({}) must be indented by padding + NESTED_CARD_RAIL_INDENT ({})",
+            focused_rail.inner.card_rect.min.x,
+            expected_nested_x
+        );
+    }
 }

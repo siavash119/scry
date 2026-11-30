@@ -188,10 +188,13 @@ pub use toolbar::{
 };
 pub use universal_card::{
     CardMediaSpec, HeaderItemSpec, IcedMediaItem, IcedTextMeasurer, MULTI_MEDIA_ITEM_GAP,
-    UniversalCard, UniversalCardSpec, WrappedPillsSpec, card_padding_from_iced,
-    card_padding_to_iced, compute_universal_card_geometry, compute_universal_card_width,
-    measure_exact_text_height, measure_exact_text_size, universal_card_action_button,
-    universal_card_clickable_pill, universal_card_pill, universal_card_selection_checkbox,
+    NESTED_CARD_RAIL_INDENT, NESTED_CARD_RAIL_WIDTH, UniversalCard, UniversalCardSpec,
+    WrappedPillsSpec, card_padding_from_iced, card_padding_to_iced,
+    compute_universal_card_geometry, compute_universal_card_width, measure_exact_text_height,
+    measure_exact_text_size, nested_card_rail_color, universal_card_action_button,
+    universal_card_clickable_pill, universal_card_nested_rail,
+    universal_card_nested_rail_with_indent, universal_card_pill,
+    universal_card_selection_checkbox,
 };
 pub use virtual_stream::{
     BOTTOM_SPACER_KEY, KeyedVirtualColumn, MIDDLE_SPACER_KEY, MeasuredLayoutCache, PLACEHOLDER_KEY,

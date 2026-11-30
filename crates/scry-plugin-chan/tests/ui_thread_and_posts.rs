@@ -1459,25 +1459,21 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
 
 #[test]
 fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
-    use scry_plugin_chan::gui::app::state::{JumpList, JumpPosition};
+    use scry_core::{StreamJumpEntry, StreamJumpList};
     use scry_plugin_chan::model::api::post::{Post, QuoteTarget};
     use scry_plugin_chan::model::command::AppCommand;
 
-    // 1. Test JumpList unit semantics (cap at 100 entries, backward and forward traversal)
-    let mut jl = JumpList::default();
-    for i in 1..=150 {
-        jl.record_jump(JumpPosition {
-            post_no: i,
-            nested_path: None,
-        });
+    // 1. Test StreamJumpList unit semantics (cap at 100 entries, scroll_y preservation, backward and forward traversal)
+    let mut jl = StreamJumpList::<Vec<u64>>::new();
+    for i in 1..=150u64 {
+        jl.record_jump(StreamJumpEntry::new(i, None, (i * 12) as f32));
     }
-    // Capped at 100 entries
-    assert_eq!(jl.history.len(), 100);
-    // Oldest entry (1..50 dropped, starts at 51)
-    assert_eq!(jl.history.first().unwrap().post_no, 51);
-    assert_eq!(jl.history.last().unwrap().post_no, 150);
+    assert_eq!(jl.len(), 100);
+    assert_eq!(jl.entries().first().unwrap().item_key, 51);
+    assert_eq!(jl.entries().first().unwrap().scroll_y, 612.0);
+    assert_eq!(jl.entries().last().unwrap().item_key, 150);
 
-    // 2. In-App Jump List navigation flow
+    // 2. In-App StreamJumpList navigation flow (preserving both nested_path and exact scroll_y!)
     let mut app = create_test_app();
     let t_id = app.add_tab(
         None,
@@ -1496,6 +1492,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     let _ = app.send_thread_loaded(t_id, Ok(thread));
 
     app.tab_mut(t_id).focus_item(0);
+    app.tab_mut(t_id).set_scroll_y(175.0);
 
     // Nest 105 under 100
     let _ = app.cmd(AppCommand::TogglePostNesting);
@@ -1507,58 +1504,65 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     assert_eq!(app.tab(t_id).focused_idx(), 1); // Post 105
     assert_eq!(app.tab(t_id).focused_nested_path(), None);
 
-    // Jump list now contains the original position at post 100 with nested path [100, 105]
+    // StreamJumpList now contains the original position at post 100 with nested path [100, 105] and scroll_y 175.0
     assert_eq!(
-        app.tab(t_id).jump_list().history.first(),
-        Some(&JumpPosition {
-            post_no: 100,
-            nested_path: Some(vec![100, 105]),
-        })
+        app.tab(t_id).jump_list().entries().first(),
+        Some(&StreamJumpEntry::new(100, Some(vec![100, 105]), 175.0))
     );
 
-    // Step B: Right-click quote >>120 to jump to post 120 (index 3)
+    // Step B: Right-click quote >>120 at scroll_y = 420.0 to jump to post 120 (index 3, scroll_y = 890.0)
+    app.tab_mut(t_id).set_scroll_y(420.0);
     use scry_plugin_chan::gui::components::PostStreamMessage;
     let _ = app.send(Message::PostStream(PostStreamMessage::QuoteRightClicked {
         target: QuoteTarget::Local(120),
     }));
+    app.tab_mut(t_id).set_scroll_y(890.0);
     assert_eq!(app.tab(t_id).focused_idx(), 3); // Post 120
 
-    // Step C: Press Ctrl+o (JumpBackward) -> should jump back to post 105 (index 1)
+    // Step C: Press Ctrl+o (JumpBackward) -> jumps back to post 105 (index 1) AND restores scroll_y 420.0!
     let _ = app.cmd(AppCommand::JumpBackward);
-    assert_eq!(app.tab(t_id).focused_idx(), 1); // Back at post 105!
+    assert_eq!(app.tab(t_id).focused_idx(), 1);
     assert_eq!(app.tab(t_id).focused_nested_path(), None);
+    assert_eq!(app.tab(t_id).scroll_y(), 420.0);
 
-    // Step D: Press Ctrl+o again -> should jump back to post 100 with nested path [100, 105]
+    // Step D: Press Ctrl+o again -> jumps back to post 100 with nested path [100, 105] AND scroll_y 175.0!
     let _ = app.cmd(AppCommand::JumpBackward);
-    assert_eq!(app.tab(t_id).focused_idx(), 0); // Back at post 100!
+    assert_eq!(app.tab(t_id).focused_idx(), 0);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
+    assert_eq!(app.tab(t_id).scroll_y(), 175.0);
 
-    // Step E: Press Ctrl+i (JumpForward) -> jumps forward to post 105
+    // Step E: Press Ctrl+i (JumpForward) -> jumps forward to post 105 (scroll_y 420.0)
     let _ = app.cmd(AppCommand::JumpForward);
     assert_eq!(app.tab(t_id).focused_idx(), 1);
+    assert_eq!(app.tab(t_id).scroll_y(), 420.0);
 
-    // Step F: Press Ctrl+i again -> jumps forward to post 120
+    // Step F: Press Ctrl+i again -> jumps forward to post 120 (scroll_y 890.0)
     let _ = app.cmd(AppCommand::JumpForward);
     assert_eq!(app.tab(t_id).focused_idx(), 3);
+    assert_eq!(app.tab(t_id).scroll_y(), 890.0);
 
-    // Step G: Test Mouse Back button navigates through the jump list
-    let _ = app.cmd(AppCommand::JumpBackward);
-    assert_eq!(app.tab(t_id).focused_idx(), 1); // Back at post 105!
+    // Step G: Real BrowserShell MouseBack (`ShellMessage::MouseBack(None)`) steps StreamJumpList backward!
+    let _ = app.update(scry_iced::ShellMessage::MouseBack(None));
+    assert_eq!(app.tab(t_id).focused_idx(), 1);
+    assert_eq!(app.tab(t_id).scroll_y(), 420.0);
 
-    // Step H: Test Mouse Forward button navigates forward in the jump list
-    let _ = app.cmd(AppCommand::JumpForward);
-    assert_eq!(app.tab(t_id).focused_idx(), 3); // Forward at post 120!
+    // Step H: Real BrowserShell MouseForward (`ShellMessage::MouseForward(None)`) steps StreamJumpList forward!
+    let _ = app.update(scry_iced::ShellMessage::MouseForward(None));
+    assert_eq!(app.tab(t_id).focused_idx(), 3);
+    assert_eq!(app.tab(t_id).scroll_y(), 890.0);
 
     // Step I: Right-clicking a nested quoted reply jumps to that post
     app.tab_mut(t_id).focus_item(0); // Focus post 100
+    app.tab_mut(t_id).set_scroll_y(64.0);
     let _ = app.send(Message::PostStream(PostStreamMessage::QuoteRightClicked {
         target: QuoteTarget::Local(110),
     }));
     assert_eq!(app.tab(t_id).focused_idx(), 2, "Right clicking quoted reply >>110 must jump to post 110 (index 2)");
 
-    // Mouse Back button returns to post 100
-    let _ = app.cmd(AppCommand::JumpBackward);
+    // Mouse Back button returns to post 100 and restores scroll_y = 64.0
+    let _ = app.update(scry_iced::ShellMessage::MouseBack(None));
     assert_eq!(app.tab(t_id).focused_idx(), 0, "Mouse Back button must return to post 100");
+    assert_eq!(app.tab(t_id).scroll_y(), 64.0);
 
     // 3. Keybinding chord parsing checks
     use scry_iced::key_press_input_from_iced;
@@ -1703,9 +1707,9 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
         "CommentRightClicked on >>100 must jump focus to post 100 (index 0)"
     );
     assert_eq!(
-        app.tab(t_id).jump_list().history.last().map(|j| j.post_no),
+        app.tab(t_id).jump_list().entries().last().map(|j| j.item_key),
         Some(105),
-        "JumpList must record origin post 105"
+        "StreamJumpList must record origin post 105"
     );
 
     // Double-click word selection on >>100 in post 105 selects the word without triggering QuoteLeftClicked

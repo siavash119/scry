@@ -139,74 +139,6 @@ impl CrossQuoteState {
     }
 }
 
-/// A saved cursor position in a tab's `JumpList`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JumpPosition {
-    pub post_no: u64,
-    pub nested_path: Option<NestedReplyPath>,
-}
-
-/// Bounded per-tab cursor history supporting `Ctrl+o` (`jump_backward`) and `Ctrl+i` (`jump_forward`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct JumpList {
-    pub history: Vec<JumpPosition>,
-    pub index: usize,
-}
-
-impl JumpList {
-    pub const MAX_ENTRIES: usize = 100;
-
-    pub fn record_jump(&mut self, pos: JumpPosition) {
-        if self.index < self.history.len() {
-            self.history.truncate(self.index);
-        }
-
-        if self.history.last() == Some(&pos) {
-            return;
-        }
-
-        self.history.push(pos);
-        if self.history.len() > Self::MAX_ENTRIES {
-            self.history.remove(0);
-        }
-        self.index = self.history.len();
-    }
-
-    pub fn jump_backward(&mut self, current_pos: JumpPosition) -> Option<JumpPosition> {
-        if self.history.is_empty() {
-            return None;
-        }
-
-        if self.index == self.history.len() {
-            if self.history.last() != Some(&current_pos) {
-                self.history.push(current_pos);
-                if self.history.len() > Self::MAX_ENTRIES {
-                    self.history.remove(0);
-                }
-                self.index = self.history.len().saturating_sub(1);
-            } else {
-                self.index = self.history.len().saturating_sub(1);
-            }
-        }
-
-        if self.index > 0 {
-            self.index -= 1;
-            self.history.get(self.index).cloned()
-        } else {
-            None
-        }
-    }
-
-    pub fn jump_forward(&mut self) -> Option<JumpPosition> {
-        if self.index + 1 < self.history.len() {
-            self.index += 1;
-            self.history.get(self.index).cloned()
-        } else {
-            None
-        }
-    }
-}
-
 /// Outcome of toggling media expansion on a root or nested post.
 #[derive(Debug, Clone)]
 pub enum MediaToggleOutcome {
@@ -533,43 +465,6 @@ impl<'a> PostStream<'a> {
     }
 }
 
-/// Recursively collects all active nested post paths under `root_post_no` in visual pre-order depth-first traversal.
-pub fn collect_nested_paths_in_order(
-    root_post_no: u64,
-    nested_quotes: &[(NestedReplyPath, u64)],
-) -> Vec<NestedReplyPath> {
-    let mut result = Vec::new();
-
-    fn dfs(
-        current_path: NestedReplyPath,
-        nested_quotes: &[(NestedReplyPath, u64)],
-        result: &mut Vec<NestedReplyPath>,
-    ) {
-        let mut children = Vec::new();
-        for (parent_path, quoted_no) in nested_quotes {
-            if parent_path == &current_path {
-                if current_path.len() > 12 || current_path.last() == Some(quoted_no) {
-                    continue;
-                }
-                if !children.contains(quoted_no) {
-                    children.push(*quoted_no);
-                }
-            }
-        }
-        children.sort_unstable();
-
-        for child_no in children {
-            let mut next_path = current_path.clone();
-            next_path.push(child_no);
-            result.push(next_path.clone());
-            dfs(next_path, nested_quotes, result);
-        }
-    }
-
-    dfs(vec![root_post_no], nested_quotes, &mut result);
-    result
-}
-
 /// Precomputed O(1) lookup index and parsed comment metadata for a `TabSession` post stream.
 #[derive(Debug, Clone, Default)]
 pub struct StreamIndexData {
@@ -681,8 +576,9 @@ pub enum RouteSession {
 }
 
 /// Toolkit-free per-tab domain session owning a route-typed [`RouteSession`], sibling [`PostDraft`],
-/// embedded [`scry_core::VirtualStream`], recursive quote nesting, [`JumpList`], and monotonic
-/// [`SessionRevisions`] for pull-based view reconciliation.
+/// embedded [`scry_core::VirtualStream`] (including [`scry_core::InlineReplyTree`], per-path
+/// `active_attachments`, and [`scry_core::StreamJumpList`]), and monotonic [`SessionRevisions`]
+/// for pull-based view reconciliation.
 #[derive(Debug, Clone)]
 pub struct TabSession {
     route: RouteSession,
@@ -691,8 +587,6 @@ pub struct TabSession {
     delete_confirm: Option<DeleteConfirmationState>,
     search_filter: String,
     view_mode: ThreadViewMode,
-    nested_quotes: Vec<(NestedReplyPath, u64)>,
-    active_attachments: HashMap<NestedReplyPath, usize>,
     last_interactively_expanded_media: Option<(NestedReplyPath, usize)>,
     unread_count: usize,
     in_page_search_query: String,
@@ -701,7 +595,6 @@ pub struct TabSession {
     pending_scroll_target_seq: u64,
     followed_bottom_on_refresh: bool,
     pending_snap_bottom_on_activate: bool,
-    jump_list: JumpList,
     you_map: YouPostMap,
     you_posts_loaded: bool,
     unread_you_count: usize,
@@ -735,8 +628,6 @@ impl Default for TabSession {
             delete_confirm: None,
             search_filter: String::new(),
             view_mode: ThreadViewMode::All,
-            nested_quotes: Vec::new(),
-            active_attachments: HashMap::new(),
             last_interactively_expanded_media: None,
             unread_count: 0,
             in_page_search_query: String::new(),
@@ -745,7 +636,6 @@ impl Default for TabSession {
             pending_scroll_target_seq: 0,
             followed_bottom_on_refresh: false,
             pending_snap_bottom_on_activate: false,
-            jump_list: JumpList::default(),
             you_map: YouPostMap::default(),
             you_posts_loaded: false,
             unread_you_count: 0,
@@ -845,7 +735,7 @@ impl TabSession {
     }
 
     pub fn nested_quotes(&self) -> &[(NestedReplyPath, u64)] {
-        &self.nested_quotes
+        self.stream.reply_tree.edges()
     }
 
     pub fn unread_count(&self) -> usize {
@@ -872,8 +762,8 @@ impl TabSession {
         self.pending_scroll_target_seq
     }
 
-    pub fn jump_list(&self) -> &JumpList {
-        &self.jump_list
+    pub fn jump_list(&self) -> &scry_core::StreamJumpList<NestedReplyPath> {
+        &self.stream.jump_list
     }
 
     pub fn active_site_id(&self) -> &crate::model::api::SiteId {
@@ -1091,7 +981,7 @@ impl TabSession {
         self.stream.scroll_y = 0.0;
         self.stream.focused_idx = 0;
         self.stream.sub_focus = None;
-        self.active_attachments.clear();
+        self.stream.active_attachments.clear();
         self.bump_focus_epoch();
     }
 
@@ -1619,7 +1509,7 @@ impl TabSession {
                     }
                 }
             }
-            for (parent_path, q) in &self.nested_quotes {
+            for (parent_path, q) in self.stream.reply_tree.edges() {
                 if (affected.contains(q) || parent_path.iter().any(|p| affected.contains(p)))
                     && let Some(&root) = parent_path.first()
                     && !affected.contains(&root)
@@ -1816,14 +1706,8 @@ impl TabSession {
 
     /// Returns the active attachment index (`0..attachment_count`) at `path`, defaulting to `0`.
     pub fn active_attachment_at_path(&self, path: &[u64], attachment_count: usize) -> usize {
-        if attachment_count <= 1 {
-            return 0;
-        }
-        self.active_attachments
-            .get(path)
-            .copied()
-            .unwrap_or(0)
-            .min(attachment_count - 1)
+        self.stream
+            .active_attachment_at_path(path, attachment_count)
     }
 
     /// Sets the active attachment index at `path`, bumping `focus_epoch` and invalidating `root_no` layout.
@@ -1832,15 +1716,12 @@ impl TabSession {
         path: NestedReplyPath,
         attachment_idx: usize,
     ) -> bool {
-        let prev = self.active_attachments.get(&path).copied().unwrap_or(0);
-        if prev == attachment_idx {
-            return false;
-        }
         let root_no = path.first().copied();
-        if attachment_idx == 0 {
-            self.active_attachments.remove(&path);
-        } else {
-            self.active_attachments.insert(path, attachment_idx);
+        if !self
+            .stream
+            .set_active_attachment_at_path(path, attachment_idx)
+        {
+            return false;
         }
         self.bump_focus_epoch();
         if let Some(r_no) = root_no {
@@ -1973,7 +1854,7 @@ impl TabSession {
         self.stream
             .zoomed_media
             .retain(|k| pred(&Self::stream_key_to_path(k)));
-        self.active_attachments.retain(|path, _| pred(path));
+        self.stream.retain_active_attachments(&mut pred);
         if self
             .last_interactively_expanded_media
             .as_ref()
@@ -1996,7 +1877,12 @@ impl TabSession {
     }
 
     pub fn set_pending_media_check(&mut self, path: NestedReplyPath) {
-        let attachment_idx = self.active_attachments.get(&path).copied().unwrap_or(0);
+        let attachment_idx = self
+            .stream
+            .active_attachments
+            .get(&path)
+            .copied()
+            .unwrap_or(0);
         self.set_pending_attachment_media_check(path, attachment_idx);
     }
 
@@ -2075,7 +1961,7 @@ impl TabSession {
     pub fn set_cross_quote_state(&mut self, child_key: u64, state: CrossQuoteState) {
         self.cross_quote_states.insert(child_key, state);
         let mut roots = Vec::new();
-        for (parent_path, q) in &self.nested_quotes {
+        for (parent_path, q) in self.stream.reply_tree.edges() {
             if (*q == child_key || parent_path.contains(&child_key))
                 && let Some(&root) = parent_path.first()
                 && !roots.contains(&root)
@@ -4520,7 +4406,12 @@ impl TabSession {
             return false;
         };
         let sub_key = (path.len() > 1).then(|| path.to_vec());
-        let active_idx = self.active_attachments.get(path).copied().unwrap_or(0);
+        let active_idx = self
+            .stream
+            .active_attachments
+            .get(path)
+            .copied()
+            .unwrap_or(0);
         self.stream
             .is_attachment_expanded(root_no, sub_key.as_ref(), active_idx)
     }
@@ -5574,30 +5465,28 @@ impl TabSession {
         }
     }
 
-    /// Toggles a local quote `(path, quoted_no)` in `nested_quotes`.
-    /// When unnesting, prunes all descendant `nested_quotes` and `stream.expanded_media`
+    /// Toggles a local quote `(path, quoted_no)` in `stream.reply_tree`.
+    /// When unnesting, prunes all descendant edges and `stream.expanded_media`
     /// rooted at `[path.., quoted_no]`. Returns `true` if newly nested, `false` if unnested.
     pub fn toggle_quote_at_path(&mut self, path: NestedReplyPath, quoted_no: u64) -> bool {
         let root_no_opt = path.first().copied();
-        let pair = (path.clone(), quoted_no);
-        let added = if self.nested_quotes.contains(&pair) {
-            let mut prefix = path.clone();
-            prefix.push(quoted_no);
-            self.nested_quotes
-                .retain(|(p, q)| !p.starts_with(&prefix) && !(p == &pair.0 && q == &pair.1));
-            self.retain_media_paths(|p| !p.starts_with(&prefix));
-            if self
-                .focused_nested_path()
-                .is_some_and(|fp| fp.starts_with(&prefix))
-            {
-                self.set_focused_nested_path((path.len() > 1).then(|| path.clone()));
+        let added = match self.stream.reply_tree.toggle_single(path.clone(), quoted_no) {
+            scry_core::InlineToggleOutcome::Collapsed { pruned_prefix } => {
+                self.retain_media_paths(|p| !p.starts_with(&pruned_prefix));
+                if self
+                    .focused_nested_path()
+                    .is_some_and(|fp| fp.starts_with(&pruned_prefix))
+                {
+                    self.set_focused_nested_path((path.len() > 1).then(|| path.clone()));
+                }
+                self.set_pending_collapse_check(path);
+                false
             }
-            self.set_pending_collapse_check(path);
-            false
-        } else {
-            self.nested_quotes.push(pair);
-            self.set_pending_expand_check(path);
-            true
+            scry_core::InlineToggleOutcome::Expanded(_) => {
+                self.set_pending_expand_check(path);
+                true
+            }
+            scry_core::InlineToggleOutcome::Rejected => return false,
         };
         if let Some(root_no) = root_no_opt {
             self.bump_comments_for_posts(&[root_no]);
@@ -5619,36 +5508,11 @@ impl TabSession {
         let root_no = *focused_path.first()?;
         let quoted_no = *focused_path.last()?;
         let parent_path = focused_path[..focused_path.len() - 1].to_vec();
-        if !self.nested_quotes.contains(&(parent_path.clone(), quoted_no)) {
-            return None;
-        }
 
-        let mut siblings: Vec<u64> = self
-            .nested_quotes
-            .iter()
-            .filter_map(|(p, q)| (p == &parent_path).then_some(*q))
-            .collect();
-        siblings.sort_unstable();
-        siblings.dedup();
-        let sib_pos = siblings.iter().position(|&q| q == quoted_no).unwrap_or(0);
-
-        self.toggle_quote_at_path(parent_path.clone(), quoted_no);
-
-        let next_focus = if let Some(&next_sib) = siblings.get(sib_pos + 1) {
-            let mut next = parent_path;
-            next.push(next_sib);
-            Some(next)
-        } else if let Some(prev_idx) = sib_pos.checked_sub(1)
-            && let Some(&prev_sib) = siblings.get(prev_idx)
-        {
-            let mut prev = parent_path;
-            prev.push(prev_sib);
-            Some(prev)
-        } else if parent_path.len() > 1 {
-            Some(parent_path)
-        } else {
-            None
-        };
+        let next_focus = self.stream.reply_tree.dismiss_at_path(&focused_path)?;
+        self.retain_media_paths(|p| !p.starts_with(&focused_path));
+        self.set_pending_collapse_check(parent_path);
+        self.bump_comments_for_posts(&[root_no]);
 
         let is_down = next_focus
             .as_ref()
@@ -6195,7 +6059,8 @@ impl TabSession {
         self.bump_stream_items_epoch();
     }
 
-    /// Records the current cursor position into `jump_list` and focuses `target_post_no` if found in the active stream.
+    /// Records the current cursor position and `scroll_y` into `stream.jump_list` and focuses
+    /// `target_post_no` if found in the active stream.
     pub fn jump_to_local_post(&mut self, target_post_no: u64) -> Option<usize> {
         let (idx, cur_no) = self.post_stream_with_board("").and_then(|stream| {
             let idx = stream.position_by_no(target_post_no)?;
@@ -6205,10 +6070,13 @@ impl TabSession {
             Some((idx, cur_no))
         })?;
         if let Some(post_no) = cur_no {
-            self.jump_list.record_jump(JumpPosition {
-                post_no,
-                nested_path: self.stream.sub_focus.clone(),
-            });
+            self.stream
+                .jump_list
+                .record_jump(scry_core::StreamJumpEntry::new(
+                    post_no,
+                    self.stream.sub_focus.clone(),
+                    self.stream.scroll_y,
+                ));
         }
         self.stream.focused_idx = idx;
         self.set_focused_nested_path(None);
@@ -6720,8 +6588,13 @@ impl TabSession {
         self.apply_scroll_target_transition(tab_kind, scry_core::StreamScrollTarget::SnapStart)
     }
 
-    /// Jumps focus to the first visible item and snaps to the top of the view (`g`).
+    /// Jumps focus to the first visible item and snaps to the top of the view (`g`), recording
+    /// the prior focus and `scroll_y` in `stream.jump_list`.
     pub fn navigate_top(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> SessionTransition {
+        let prev_idx = self.stream.focused_idx;
+        let prev_scroll_y = self.stream.scroll_y;
+        let prev_sub = self.stream.sub_focus.clone();
+        let prev_item_id = self.stream_item_id_at(prev_idx, tab_kind, filters);
         self.stream.scroll_y = 0.0;
         if !matches!(
             tab_kind,
@@ -6737,6 +6610,23 @@ impl TabSession {
             self.set_focused_nested_path(None);
         }
         if let Some(first_idx) = self.first_visible_stream_idx(tab_kind, filters) {
+            if matches!(
+                tab_kind,
+                TabKind::View(ChanRoute::Thread { .. })
+                    | TabKind::Container
+                    | TabKind::View(ChanRoute::Board { .. })
+                    | TabKind::View(ChanRoute::Archive { .. })
+            ) && (prev_idx != first_idx || prev_sub.is_some())
+                && let Some(orig_id) = prev_item_id
+            {
+                self.stream
+                    .jump_list
+                    .record_jump(scry_core::StreamJumpEntry::new(
+                        orig_id,
+                        prev_sub,
+                        prev_scroll_y,
+                    ));
+            }
             self.stream.focused_idx = first_idx;
             if self.view_mode == ThreadViewMode::Gallery
                 && let Some(pk) = self
@@ -6757,18 +6647,37 @@ impl TabSession {
         self.apply_scroll_target_transition(tab_kind, scry_core::StreamScrollTarget::SnapStart)
     }
 
-    /// Jumps focus to the last visible item and snaps to the bottom of the view (`G`).
+    /// Jumps focus to the last visible item and snaps to the bottom of the view (`G`), recording
+    /// the prior focus and `scroll_y` in `stream.jump_list`.
     pub fn navigate_bottom(
         &mut self,
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> SessionTransition {
+        let prev_idx = self.stream.focused_idx;
+        let prev_scroll_y = self.stream.scroll_y;
+        let prev_sub = self.stream.sub_focus.clone();
+        let prev_item_id = self.stream_item_id_at(prev_idx, tab_kind, filters);
+        let record_if_moved = |this: &mut Self, target_idx: usize| {
+            if (prev_idx != target_idx || prev_sub.is_some())
+                && let Some(orig_id) = prev_item_id
+            {
+                this.stream
+                    .jump_list
+                    .record_jump(scry_core::StreamJumpEntry::new(
+                        orig_id,
+                        prev_sub.clone(),
+                        prev_scroll_y,
+                    ));
+            }
+        };
         match tab_kind {
             TabKind::View(ChanRoute::Thread { .. }) => {
                 if self.post_stream(tab_kind).is_none() {
                     return SessionTransition::default();
                 }
                 if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
+                    record_if_moved(self, idx);
                     self.stream.focused_idx = idx;
                     if self.view_mode == ThreadViewMode::Gallery
                         && let Some((pk, count)) = self
@@ -6788,6 +6697,7 @@ impl TabSession {
             }
             TabKind::Container => {
                 if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
+                    record_if_moved(self, idx);
                     self.stream.focused_idx = idx;
                     if self.view_mode == ThreadViewMode::Gallery
                         && let Some((pk, count)) = self
@@ -6798,7 +6708,9 @@ impl TabSession {
                         self.set_active_attachment_at_path(vec![pk], count.saturating_sub(1));
                     }
                 } else if !self.merged_posts().is_empty() {
-                    self.stream.focused_idx = self.merged_posts().len() - 1;
+                    let idx = self.merged_posts().len() - 1;
+                    record_if_moved(self, idx);
+                    self.stream.focused_idx = idx;
                 }
                 self.apply_scroll_target_transition(
                     tab_kind,
@@ -6811,6 +6723,7 @@ impl TabSession {
                     return SessionTransition::default();
                 }
                 if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
+                    record_if_moved(self, idx);
                     self.stream.focused_idx = idx;
                 }
                 self.apply_scroll_target_transition(
@@ -6833,9 +6746,11 @@ impl TabSession {
                     .filter(|t| !t.is_empty())
                     .map(|t| t.len())
                 {
-                    self.stream.focused_idx = self
+                    let idx = self
                         .last_visible_stream_idx(tab_kind, filters)
                         .unwrap_or(len - 1);
+                    record_if_moved(self, idx);
+                    self.stream.focused_idx = idx;
                 }
                 self.apply_scroll_target_transition(
                     tab_kind,
@@ -6953,28 +6868,19 @@ impl TabSession {
             return false;
         };
 
-        let has_nested = self
-            .nested_quotes
-            .iter()
-            .any(|(p, _)| p.first() == Some(&post_no));
-
-        if has_nested {
-            self.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
+        let batch = self.stream.reply_tree.toggle_root_targets(post_no, targets);
+        if batch.collapsed {
             self.retain_media_paths(|p| p == [post_no] || p.first() != Some(&post_no));
             self.set_focused_nested_path(None);
             self.set_pending_collapse_check(vec![post_no]);
             self.bump_comments_for_posts(&[post_no]);
             false
         } else {
-            let added = !targets.is_empty();
-            for target_no in targets {
-                self.nested_quotes.push((vec![post_no], target_no));
-            }
-            if added {
+            if batch.expanded {
                 self.set_pending_expand_check(vec![post_no]);
                 self.bump_comments_for_posts(&[post_no]);
             }
-            added
+            batch.expanded
         }
     }
 
@@ -6998,11 +6904,7 @@ impl TabSession {
         };
 
         let root_no_opt = target_path.first().copied();
-        let has_sub = self.nested_quotes.iter().any(|(p, _)| p == &target_path);
-
-        if has_sub {
-            self.nested_quotes
-                .retain(|(p, _)| !p.starts_with(&target_path));
+        if self.stream.reply_tree.collapse_subtree(&target_path) {
             self.retain_media_paths(|p| !p.starts_with(&target_path) || p == target_path.as_slice());
             if self
                 .focused_nested_path()
@@ -7016,10 +6918,10 @@ impl TabSession {
             }
             false
         } else if let Some(targets) = targets {
-            let added = !targets.is_empty();
-            for target_item in targets {
-                self.nested_quotes.push((target_path.clone(), target_item));
-            }
+            let added = self
+                .stream
+                .reply_tree
+                .expand_targets(target_path.clone(), targets);
             if added {
                 self.set_pending_expand_check(target_path);
                 if let Some(root_no) = root_no_opt {
@@ -7120,14 +7022,7 @@ impl TabSession {
                 return Vec::new();
             };
 
-            let has_nested = self
-                .nested_quotes
-                .iter()
-                .any(|(p, _)| p.first() == Some(&root_key));
-
-            if has_nested {
-                self.nested_quotes
-                    .retain(|(p, _)| p.first() != Some(&root_key));
+            if self.stream.reply_tree.collapse_root(root_key) {
                 self.retain_media_paths(|p| p == [root_key] || p.first() != Some(&root_key));
                 self.set_focused_nested_path(None);
                 self.set_pending_collapse_check(vec![root_key]);
@@ -7136,15 +7031,18 @@ impl TabSession {
             }
 
             local_targets.sort_unstable();
-            let added = !local_targets.is_empty() || !cross_items.is_empty();
-            for t_no in local_targets {
-                self.nested_quotes.push((vec![root_key], t_no));
-            }
-            let mut reqs = Vec::with_capacity(cross_items.len());
-            for (ck, b, t_opt, pk) in cross_items {
-                self.nested_quotes.push((vec![root_key], ck));
-                reqs.push((b, t_opt, pk));
-            }
+            let all_targets = local_targets
+                .into_iter()
+                .chain(cross_items.iter().map(|(ck, ..)| *ck));
+            let added = self
+                .stream
+                .reply_tree
+                .expand_targets(vec![root_key], all_targets);
+            let reqs: Vec<(String, Option<u64>, u64)> = cross_items
+                .into_iter()
+                .filter(|(ck, ..)| self.stream.reply_tree.contains_edge(&[root_key], *ck))
+                .map(|(_, b, t_opt, pk)| (b, t_opt, pk))
+                .collect();
             if added {
                 self.set_pending_expand_check(vec![root_key]);
                 self.bump_comments_for_posts(&[root_key]);
@@ -7164,10 +7062,7 @@ impl TabSession {
                 .clone()
                 .unwrap_or_else(|| vec![root_key]);
 
-            let has_sub = self.nested_quotes.iter().any(|(p, _)| p == &target_path);
-            if has_sub {
-                self.nested_quotes
-                    .retain(|(p, _)| !p.starts_with(&target_path));
+            if self.stream.reply_tree.collapse_subtree(&target_path) {
                 self.retain_media_paths(|p| {
                     !p.starts_with(&target_path) || p == target_path.as_slice()
                 });
@@ -7297,15 +7192,18 @@ impl TabSession {
                 return Vec::new();
             };
             local_targets.sort_unstable();
-            let added = !local_targets.is_empty() || !cross_items.is_empty();
-            for t_no in local_targets {
-                self.nested_quotes.push((target_path.clone(), t_no));
-            }
-            let mut reqs = Vec::with_capacity(cross_items.len());
-            for (ck, b, t_opt, pk) in cross_items {
-                self.nested_quotes.push((target_path.clone(), ck));
-                reqs.push((b, t_opt, pk));
-            }
+            let all_targets = local_targets
+                .into_iter()
+                .chain(cross_items.iter().map(|(ck, ..)| *ck));
+            let added = self
+                .stream
+                .reply_tree
+                .expand_targets(target_path.clone(), all_targets);
+            let reqs: Vec<(String, Option<u64>, u64)> = cross_items
+                .into_iter()
+                .filter(|(ck, ..)| self.stream.reply_tree.contains_edge(&target_path, *ck))
+                .map(|(_, b, t_opt, pk)| (b, t_opt, pk))
+                .collect();
             if added {
                 self.set_pending_expand_check(target_path);
                 self.bump_comments_for_posts(&[root_key]);
@@ -7317,17 +7215,18 @@ impl TabSession {
     /// Steps focus forward (`J`) or backward (`K`) through the inline `NestedReplyPath` tree
     /// (in `Thread` and `Container` views) or board preview replies (in `Board` view) under the current root post.
     pub fn navigate_nested(&mut self, tab_kind: &TabKind, is_forward: bool) -> SessionTransition {
-        let (root_post_no, nested_paths) = if let Some(stream) = self.post_stream(tab_kind) {
+        let (root_post_no, target_path) = if let Some(stream) = self.post_stream(tab_kind) {
             let Some(root_no) = stream
                 .get(self.stream.focused_idx)
                 .map(|item| item.post.stream_key())
             else {
                 return SessionTransition::default();
             };
-            (
-                root_no,
-                collect_nested_paths_in_order(root_no, &self.nested_quotes),
-            )
+            let Some(next_path) = self.stream.step_inline_reply_dfs(root_no, is_forward) else {
+                return SessionTransition::default();
+            };
+            self.bump_focus_epoch();
+            (root_no, next_path)
         } else if let TabKind::View(ChanRoute::Board { .. }) = tab_kind {
             let Some(thread) = self
                 .board_data()
@@ -7338,24 +7237,24 @@ impl TabSession {
             let Some(root_no) = thread.op().map(|op| op.no) else {
                 return SessionTransition::default();
             };
-            let paths = thread
+            let paths: Vec<NestedReplyPath> = thread
                 .replies()
                 .iter()
                 .map(|r| vec![root_no, r.no])
                 .collect();
-            (root_no, paths)
+            if self
+                .stream
+                .navigate_sub_focus(&paths, is_forward)
+                .is_none()
+            {
+                return SessionTransition::default();
+            }
+            self.bump_focus_epoch();
+            (root_no, self.stream.sub_focus.clone())
         } else {
             return SessionTransition::default();
         };
 
-        if self
-            .stream
-            .navigate_sub_focus(&nested_paths, is_forward)
-            .is_none()
-        {
-            return SessionTransition::default();
-        }
-        let target_path = self.stream.sub_focus.clone();
         self.apply_scroll_target_transition(
             tab_kind,
             scry_core::StreamScrollTarget::FocusBody {
@@ -7398,6 +7297,18 @@ impl TabSession {
                 .rfind(|&i| i < curr_focused)
                 .unwrap_or(matches[matches.len() - 1])
         };
+
+        if curr_focused != target_idx
+            && let Some(orig_id) = self.stream_item_id_at(curr_focused, tab_kind, filters)
+        {
+            self.stream
+                .jump_list
+                .record_jump(scry_core::StreamJumpEntry::new(
+                    orig_id,
+                    self.stream.sub_focus.clone(),
+                    self.stream.scroll_y,
+                ));
+        }
 
         self.stream.focused_idx = target_idx;
 
@@ -7457,7 +7368,7 @@ impl TabSession {
     }
 
     /// Jumps to the next (`forward == true`) or previous (`forward == false`) visible `(You)` post or reply quoting `(You)`,
-    /// recording the origin position in `self.jump_list` (`Ctrl+o` / `Ctrl+i`) and returning the `SessionTransition`.
+    /// recording the origin position and `scroll_y` in `stream.jump_list` (`Ctrl+o` / `Ctrl+i`) and returning the `SessionTransition`.
     pub fn jump_to_you_reply(
         &mut self,
         tab_kind: &TabKind,
@@ -7500,10 +7411,13 @@ impl TabSession {
         if let Some(orig) = origin_no
             && orig != item_no
         {
-            self.jump_list.record_jump(JumpPosition {
-                post_no: orig,
-                nested_path: self.stream.sub_focus.clone(),
-            });
+            self.stream
+                .jump_list
+                .record_jump(scry_core::StreamJumpEntry::new(
+                    orig,
+                    self.stream.sub_focus.clone(),
+                    self.stream.scroll_y,
+                ));
         }
         self.stream.focused_idx = target_idx;
         self.set_focused_nested_path(None);
@@ -7518,8 +7432,8 @@ impl TabSession {
     }
 
     /// Jumps focus to the first unread post in the active thread (`total_posts - unread_count`),
-    /// recording the origin position in `self.jump_list` (`Ctrl+o` / `Ctrl+i`), updating
-    /// `self.unread_count` for the newly reached position, and returning the `SessionTransition`.
+    /// recording the origin position and `scroll_y` in `stream.jump_list` (`Ctrl+o` / `Ctrl+i`),
+    /// updating `self.unread_count` for the newly reached position, and returning the `SessionTransition`.
     pub fn jump_to_new_posts(
         &mut self,
         tab_kind: &TabKind,
@@ -7551,10 +7465,13 @@ impl TabSession {
                 return SessionTransition::default();
             };
             if let Some(orig) = orig_no {
-                self.jump_list.record_jump(JumpPosition {
-                    post_no: orig,
-                    nested_path: self.stream.sub_focus.clone(),
-                });
+                self.stream
+                    .jump_list
+                    .record_jump(scry_core::StreamJumpEntry::new(
+                        orig,
+                        self.stream.sub_focus.clone(),
+                        self.stream.scroll_y,
+                    ));
             }
             self.stream.focused_idx = idx;
             self.set_focused_nested_path(None);
@@ -7575,50 +7492,64 @@ impl TabSession {
         SessionTransition::default()
     }
 
-    /// Steps backward in `jump_list` (`Ctrl+o`) and applies the target position to the active stream.
+    fn position_by_stream_item_id(&self, tab_kind: &TabKind, item_key: u64) -> Option<usize> {
+        if let Some(stream) = self.post_stream(tab_kind) {
+            return stream.position_by_no(item_key);
+        }
+        let len = self.stream_item_len(tab_kind, &[]);
+        (0..len).find(|&i| self.stream_item_id_at(i, tab_kind, &[]) == Some(item_key))
+    }
+
+    /// Steps backward in `stream.jump_list` (`Ctrl+o` or Mouse Back) and restores both the prior
+    /// focused post/nested-reply path and exact vertical `scroll_y` offset.
     pub fn jump_backward_in_tab(&mut self, tab_kind: &TabKind) -> SessionTransition {
-        let cur_pos = self
-            .post_stream(tab_kind)
-            .and_then(|stream| stream.get(self.stream.focused_idx))
-            .map(|item| JumpPosition {
-                post_no: item.post.stream_key(),
-                nested_path: self.stream.sub_focus.clone(),
-            });
-
-        if let Some(cur) = cur_pos
-            && let Some(target) = self.jump_list.jump_backward(cur)
-        {
-            return self.apply_jump_position(tab_kind, target);
+        let Some(cur_id) = self.stream_item_id_at(self.stream.focused_idx, tab_kind, &[]) else {
+            return SessionTransition::default();
+        };
+        let cur_entry = scry_core::StreamJumpEntry::new(
+            cur_id,
+            self.stream.sub_focus.clone(),
+            self.stream.scroll_y,
+        );
+        let mut stepped = self.stream.jump_list.jump_backward(cur_entry);
+        while let Some(entry) = stepped {
+            if let Some(tr) = self.apply_jump_entry(tab_kind, entry) {
+                return tr;
+            }
+            stepped = self.stream.jump_list.step_backward_from_cursor();
         }
         SessionTransition::default()
     }
 
-    /// Steps forward in `jump_list` (`Ctrl+i`) and applies the target position to the active stream.
+    /// Steps forward in `stream.jump_list` (`Ctrl+i` or Mouse Forward) and restores both the target
+    /// focused post/nested-reply path and exact vertical `scroll_y` offset.
     pub fn jump_forward_in_tab(&mut self, tab_kind: &TabKind) -> SessionTransition {
-        if let Some(target) = self.jump_list.jump_forward() {
-            return self.apply_jump_position(tab_kind, target);
+        while let Some(entry) = self.stream.jump_list.jump_forward() {
+            if let Some(tr) = self.apply_jump_entry(tab_kind, entry) {
+                return tr;
+            }
         }
         SessionTransition::default()
     }
 
-    /// Applies a `JumpPosition` to `focused_idx` and `stream.sub_focus`, returning the `SessionTransition` to align.
-    pub fn apply_jump_position(&mut self, tab_kind: &TabKind, pos: JumpPosition) -> SessionTransition {
-        if let Some(idx) = self
-            .post_stream(tab_kind)
-            .and_then(|stream| stream.position_by_no(pos.post_no))
-        {
-            self.stream.focused_idx = idx;
-            self.set_focused_nested_path(pos.nested_path.clone());
-            return self.apply_scroll_target_transition(
-                tab_kind,
-                scry_core::StreamScrollTarget::AlignEdge {
-                    index: pos.post_no as usize,
-                    sub_key: pos.nested_path,
-                    align_top: true,
-                },
-            );
-        }
-        SessionTransition::default()
+    /// Applies a [`scry_core::StreamJumpEntry`] to `focused_idx`, `stream.sub_focus`, and
+    /// `stream.scroll_y`, returning a `ScrollOp::ScrollToY` transition.
+    pub fn apply_jump_entry(
+        &mut self,
+        tab_kind: &TabKind,
+        entry: scry_core::StreamJumpEntry<NestedReplyPath>,
+    ) -> Option<SessionTransition> {
+        let idx = self.position_by_stream_item_id(tab_kind, entry.item_key)?;
+        self.stream.focused_idx = idx;
+        self.set_focused_nested_path(entry.sub_key);
+        self.stream.scroll_y = entry.scroll_y;
+        self.stream.pending_scroll_realign = None;
+        self.stream.suppress_next_scroll_focus_clamp = true;
+        self.bump_focus_epoch();
+        Some(SessionTransition {
+            scroll: Some(scry_runtime::ScrollOp::ScrollToY(entry.scroll_y)),
+            ..Default::default()
+        })
     }
 
     /// Applies a fetched/updated `Thread` to `TabSession` using default scroll-follow preferences
@@ -8472,11 +8403,11 @@ mod tests {
 
         assert!(session.toggle_quote_at_path(vec![100], 101));
         assert!(session.toggle_quote_at_path(vec![100, 101], 102));
-        assert_eq!(session.nested_quotes.len(), 2);
+        assert_eq!(session.nested_quotes().len(), 2);
 
         // Unnesting [100] -> 101 must prune descendant nested_quotes and expanded_media
         assert!(!session.toggle_quote_at_path(vec![100], 101));
-        assert!(session.nested_quotes.is_empty());
+        assert!(session.nested_quotes().is_empty());
         assert!(session.is_media_expansion_empty());
     }
 
@@ -8568,10 +8499,12 @@ mod tests {
         assert_eq!(session.pending_scroll_target(), Some(102));
 
         // Jump to OP post 100 records jump history from post 102
+        session.set_scroll_y(285.0);
         assert_eq!(session.jump_to_local_post(100), Some(0));
         assert_eq!(session.focused_idx(), 0);
-        assert_eq!(session.jump_list().history.len(), 1);
-        assert_eq!(session.jump_list().history[0].post_no, 102);
+        assert_eq!(session.jump_list().len(), 1);
+        assert_eq!(session.jump_list().entries()[0].item_key, 102);
+        assert_eq!(session.jump_list().entries()[0].scroll_y, 285.0);
     }
 
     #[test]

@@ -2280,12 +2280,18 @@ impl BrowserShell {
                     match button {
                         egui::PointerButton::Extra1 => {
                             if let ViewportTarget::BrowserWindow(wid) = vp_target {
-                                self.navigate_back_in_window(Some(wid));
+                                let _ = self.dispatch_shell(ShellAction::MouseNav {
+                                    window_id: Some(wid),
+                                    forward: false,
+                                });
                             }
                         }
                         egui::PointerButton::Extra2 => {
                             if let ViewportTarget::BrowserWindow(wid) = vp_target {
-                                self.navigate_forward_in_window(Some(wid));
+                                let _ = self.dispatch_shell(ShellAction::MouseNav {
+                                    window_id: Some(wid),
+                                    forward: true,
+                                });
                             }
                         }
                         _ => {

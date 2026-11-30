@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, container, mouse_area, row, text};
 use iced::{Element, Length, Widget};
+use scry_iced::universal_card_nested_rail_with_indent;
 
 use crate::core::geometry::{
     LocalNestedPost, NestedStatusKind, ProjectedNestedKind, ProjectedNestedReply,
@@ -17,8 +18,6 @@ use crate::gui::components::{PostStreamMessage, ViewContext};
 use crate::gui::iced_view::{ChanIcedEvent, post_stream_event};
 use crate::model::api::post::QuoteTarget;
 use crate::model::settings::PostCardWidthMode;
-
-pub use crate::model::session::collect_nested_paths_in_order;
 
 pub type NestedPostInfo<'a> = LocalNestedPost<'a>;
 
@@ -154,11 +153,14 @@ fn render_projected_nested_nodes<'a>(
                 let col = iced::widget::column![hdr_row, body_el]
                     .spacing(6)
                     .width(Length::Fixed(stream_avail_nested_w.min(760.0)));
-                elements.push(
-                    row![Space::new().width(Length::Fixed(20.0)), col]
-                        .spacing(4)
-                        .boxed(),
-                );
+                elements.push(universal_card_nested_rail_with_indent(
+                    col.boxed(),
+                    24.0,
+                    Length::Fixed(stream_avail_nested_w.min(760.0) + 24.0),
+                    is_nested_focused,
+                    for_screenshot,
+                    palette,
+                ));
             }
             ProjectedNestedKind::Status {
                 kind, status_label, ..
@@ -246,12 +248,14 @@ fn render_projected_nested_nodes<'a>(
                 } else {
                     Length::Fill
                 };
-                elements.push(
-                    row![Space::new().width(Length::Fixed(20.0)), card_el]
-                        .spacing(4)
-                        .width(row_len)
-                        .boxed(),
-                );
+                elements.push(universal_card_nested_rail_with_indent(
+                    card_el,
+                    24.0,
+                    row_len,
+                    is_nested_focused,
+                    for_screenshot,
+                    palette,
+                ));
             }
             ProjectedNestedKind::Post(info) => {
                 let quoted_post = info.post;
@@ -475,11 +479,14 @@ fn render_projected_nested_nodes<'a>(
                 } else {
                     Length::Fill
                 };
-                let indented_nested = row![Space::new().width(Length::Fixed(20.0)), card.view()]
-                    .spacing(4)
-                    .width(row_len);
-
-                elements.push(indented_nested.boxed());
+                elements.push(universal_card_nested_rail_with_indent(
+                    card.view(),
+                    24.0,
+                    row_len,
+                    is_nested_focused,
+                    for_screenshot,
+                    palette,
+                ));
             }
         }
     }
