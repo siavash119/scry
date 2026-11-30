@@ -1257,9 +1257,10 @@ fn test_settings_filter_tab_and_category_dropdown_navigation() {
     // 3. Verify SettingsWindow and inline `scry://settings` render without panic across all sections
     for section in [
         "appearance",
+        "media",
+        "screenshots",
         "keybindings",
         "privacy",
-        "screenshots",
         "backup",
         "chan:general",
         "chan:auth",
@@ -2834,15 +2835,15 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
     });
     assert_eq!(app.tree().nodes.len(), tab_count_before);
 
-    // Ctrl+Tab inside SettingsWindow cycles sections forward ("appearance" -> "keybindings")
+    // Ctrl+Tab inside SettingsWindow cycles sections forward ("appearance" -> "media")
     let _ = app.update(ShellMessage::KeyPressed {
         window_id: Some(settings_win_id),
         input: KeyPressInput::named(DomainNamedKey::Tab, DomainKeyCode::Tab).with_ctrl(),
         is_input_focused: false,
     });
-    assert_eq!(app.settings_window_section(), "keybindings");
+    assert_eq!(app.settings_window_section(), "media");
 
-    // Ctrl+Shift+Tab cycles sections backward ("keybindings" -> "appearance")
+    // Ctrl+Shift+Tab cycles sections backward ("media" -> "appearance")
     let _ = app.update(ShellMessage::KeyPressed {
         window_id: Some(settings_win_id),
         input: KeyPressInput::named(DomainNamedKey::Tab, DomainKeyCode::Tab)
@@ -4406,11 +4407,19 @@ async fn test_iced_external_archives_and_network_settings_section_renders_and_mu
     let mut app = create_test_app();
 
     let sections = app.chan().settings_sections();
-    assert!(
+    assert_eq!(
         sections
             .iter()
-            .any(|s| s.id == "external_archives" && s.label == "External Archives & Network"),
-        "ChanPlugin must register External Archives & Network section ('external_archives')"
+            .map(|s| (s.id.as_str(), s.label.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("general", "Reading"),
+            ("auth", "Session & Auth"),
+            ("storage", "Archiving & Storage"),
+            ("external_archives", "External Archives"),
+            ("filters", "Filters"),
+        ],
+        "ChanPlugin must register aligned section labels while preserving stable section IDs"
     );
 
     let _ = app.open_settings(Some("chan:external_archives"));

@@ -206,6 +206,16 @@ pub fn ui_settings_reset_chip(
     ui.add(btn)
 }
 
+/// Renders a disabled non-interactive chip matching [`ui_settings_reset_chip`] geometry.
+pub fn ui_settings_disabled_chip(ui: &mut egui::Ui, label: &str, palette: &AppPalette) {
+    let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let btn = egui::Button::new(RichText::new(label).size(small_pt).color(palette.text_muted))
+        .fill(palette.bg_surface)
+        .stroke(Stroke::new(1.0, palette.border_subtle))
+        .corner_radius(CornerRadius::same(4));
+    ui.add_enabled(false, btn);
+}
+
 /// Renders a disabled non-interactive button.
 pub fn ui_settings_disabled_button(ui: &mut egui::Ui, label: &str, palette: &AppPalette) {
     let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
@@ -286,24 +296,44 @@ pub fn ui_settings_row<R>(
     palette: &AppPalette,
     add_control: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    ui_settings_row_inner(ui, label, description, detail_width, false, palette, add_control)
+}
+
+fn ui_settings_row_inner<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    description: Option<&str>,
+    detail_width: f32,
+    force_stack: bool,
+    palette: &AppPalette,
+    add_control: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     let p = *palette;
     let (body_pt, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
-    if detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
+    if force_stack || detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
         ui.vertical(|ui| {
+            ui.set_min_width(ui.available_width());
             ui.label(RichText::new(label).size(body_pt).color(p.text_primary));
             if let Some(desc) = description
                 && !desc.is_empty()
             {
                 ui.label(RichText::new(desc).size(small_pt).color(p.text_muted));
             }
-            ui.add_space(4.0);
-            add_control(ui)
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                add_control(ui)
+            })
+            .inner
         })
         .inner
     } else {
         ui.horizontal(|ui| {
-            let max_left = (ui.available_width() - 180.0).max(140.0);
+            let avail = ui.available_width();
+            let min_left = (avail * 0.45).max(140.0);
+            let max_left = (avail - 220.0).max(min_left);
             ui.vertical(|ui| {
+                ui.set_min_width(min_left);
                 ui.set_max_width(max_left);
                 ui.label(RichText::new(label).size(body_pt).color(p.text_primary));
                 if let Some(desc) = description
@@ -313,7 +343,11 @@ pub fn ui_settings_row<R>(
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.horizontal_wrapped(|ui| add_control(ui)).inner
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    add_control(ui)
+                })
+                .inner
             })
             .inner
         })
@@ -835,7 +869,11 @@ pub fn ui_settings_button_spec<M: Clone>(
 ) {
     use scry_runtime::SettingsButtonKind;
     let Some(ref msg) = btn.on_press else {
-        ui_settings_disabled_button(ui, &btn.label, palette);
+        if btn.kind == SettingsButtonKind::Chip {
+            ui_settings_disabled_chip(ui, &btn.label, palette);
+        } else {
+            ui_settings_disabled_button(ui, &btn.label, palette);
+        }
         return;
     };
     let clicked = match btn.kind {
@@ -888,7 +926,9 @@ pub fn render_settings_section_spec<M: Clone>(
                         );
                         let cur_is_kb =
                             matches!(ctrl, SettingsControlSpec::KeybindCaptureRow { .. });
-                        ui.add_space(if prev_is_kb && cur_is_kb { 6.0 } else { 12.0 });
+                        if !(prev_is_kb && cur_is_kb) {
+                            ui.add_space(12.0);
+                        }
                     }
                     let ctrl_id_salt = (card_idx, c_idx, card.title.as_str());
                     match ctrl {
@@ -984,8 +1024,11 @@ pub fn render_settings_section_spec<M: Clone>(
                                 });
                             } else {
                                 ui.horizontal(|ui| {
-                                    let max_left = (ui.available_width() - 260.0).max(120.0);
+                                    let avail = ui.available_width();
+                                    let min_left = (avail * 0.45).max(120.0);
+                                    let max_left = (avail - 280.0).max(min_left);
                                     ui.vertical(|ui| {
+                                        ui.set_min_width(min_left);
                                         ui.set_max_width(max_left);
                                         ui.label(
                                             RichText::new(label).size(13.0).color(p.text_primary),
@@ -1215,6 +1258,20 @@ pub fn render_settings_section_spec<M: Clone>(
                             trailing_badges,
                             reset,
                         } => {
+                            let item_count = options.len() + trailing_badges.len();
+                            let total_label_chars: usize = options
+                                .iter()
+                                .map(|o| o.display_label().chars().count())
+                                .sum::<usize>()
+                                + trailing_badges
+                                    .iter()
+                                    .map(|b| b.label.chars().count())
+                                    .sum::<usize>();
+                            let force_stack = scry_runtime::should_stack_choice_or_button_row(
+                                item_count,
+                                total_label_chars,
+                                detail_width,
+                            );
                             let render_choices = |ui: &mut egui::Ui, out_msgs: &mut Vec<M>| {
                                 for opt in options {
                                     let disp = opt.display_label();
@@ -1233,14 +1290,14 @@ pub fn render_settings_section_spec<M: Clone>(
                             };
 
                             if let Some(lbl) = label {
-                                ui_settings_row(
+                                ui_settings_row_inner(
                                     ui,
                                     lbl,
                                     description.as_deref(),
                                     detail_width,
+                                    force_stack,
                                     p,
                                     |ui| {
-                                        ui.spacing_mut().item_spacing.y = 6.0;
                                         render_choices(ui, out_msgs);
                                     },
                                 );
@@ -1438,12 +1495,21 @@ pub fn render_settings_section_spec<M: Clone>(
                             description,
                             buttons,
                         } => {
+                            let item_count = buttons.len();
+                            let total_label_chars: usize =
+                                buttons.iter().map(|b| b.label.chars().count()).sum();
+                            let force_stack = scry_runtime::should_stack_choice_or_button_row(
+                                item_count,
+                                total_label_chars,
+                                detail_width,
+                            );
                             if let Some(lbl) = label {
-                                ui_settings_row(
+                                ui_settings_row_inner(
                                     ui,
                                     lbl,
                                     description.as_deref(),
                                     detail_width,
+                                    force_stack,
                                     p,
                                     |ui| {
                                         for b in buttons {
@@ -1453,6 +1519,7 @@ pub fn render_settings_section_spec<M: Clone>(
                                 );
                             } else {
                                 ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 6.0;
                                     for b in buttons {
                                         ui_settings_button_spec(ui, b, p, out_msgs);
                                     }
@@ -1958,11 +2025,13 @@ fn resolve_effective_section(
 }
 
 fn active_section_title(active_section: &str, plugins: &[PluginSettingsSummary]) -> String {
-    match active_section {
+    let norm = scry_runtime::normalize_settings_section_id(active_section);
+    match norm.as_str() {
         "appearance" => "Appearance".to_string(),
+        "media" => "Media & Playback".to_string(),
+        "screenshots" => "Screenshots".to_string(),
         "keybindings" => "Keybindings".to_string(),
         "privacy" => "Session & Privacy".to_string(),
-        "screenshots" => "Screenshots".to_string(),
         "plugins" => "Plugins".to_string(),
         "backup" => "Backup & Reset".to_string(),
         other => {
@@ -2025,14 +2094,15 @@ fn ui_left_rail_nav(
     p: &AppPalette,
     shell_msgs: &mut Vec<ShellSettingsMessage>,
 ) {
-    ui.label(RichText::new("Browser Shell").size(11.0).color(p.text_muted));
+    ui.label(RichText::new("Shell").size(11.0).color(p.text_muted));
     ui.add_space(4.0);
 
     let shell_items: &[(&str, &str, bool)] = &[
         ("appearance", "Appearance", true),
+        ("media", "Media & Playback", true),
+        ("screenshots", "Screenshots", true),
         ("keybindings", "Keybindings", true),
         ("privacy", "Session & Privacy", true),
-        ("screenshots", "Screenshots", true),
         ("plugins", "Plugins", !is_standalone),
         ("backup", "Backup & Reset", true),
     ];
@@ -2074,9 +2144,10 @@ fn ui_top_nav_bar(
     ui.horizontal_wrapped(|ui| {
         let shell_items: &[(&str, &str, bool)] = &[
             ("appearance", "Appearance", true),
+            ("media", "Media & Playback", true),
+            ("screenshots", "Screenshots", true),
             ("keybindings", "Keybindings", true),
             ("privacy", "Privacy", true),
-            ("screenshots", "Screenshots", true),
             ("plugins", "Plugins", !is_standalone),
             ("backup", "Backup & Reset", true),
         ];
@@ -2205,12 +2276,19 @@ mod tests {
         assert_eq!(base_rows.len(), 38);
         let base_shell_card = base_cards
             .iter()
-            .find(|(t, _)| t == "Browser Shell")
-            .expect("Browser Shell card")
+            .find(|(t, _)| t == "Shell")
+            .expect("Shell card")
             .1;
 
         let ref_row = &base_rows[0];
+        assert_eq!(KEYBIND_ROW_HEIGHT, 30.0);
+        assert_eq!(KEYBIND_CONTROL_HEIGHT, 26.0);
         assert!((ref_row.row_rect.height() - KEYBIND_ROW_HEIGHT).abs() <= 0.5);
+        let egui_kb_gap = base_rows[1].row_rect.min.y - ref_row.row_rect.max.y;
+        assert!(
+            (0.0..=4.0).contains(&egui_kb_gap),
+            "Consecutive KeybindCaptureRows in egui must use compact ~3.0px vertical gap, got {egui_kb_gap}"
+        );
         assert!((ref_row.track2_rect.width() - KEYBIND_TRACK2_WIDTH).abs() <= 0.5);
         assert!((ref_row.slot_a_rect.width() - KEYBIND_TRACK3_RECORD_WIDTH).abs() <= 0.5);
         assert!((ref_row.slot_b_rect.width() - KEYBIND_TRACK3_RESET_WIDTH).abs() <= 0.5);
@@ -2304,8 +2382,8 @@ mod tests {
         ] {
             let cur_shell_card = cards
                 .iter()
-                .find(|(t, _)| t == "Browser Shell")
-                .expect("Browser Shell card")
+                .find(|(t, _)| t == "Shell")
+                .expect("Shell card")
                 .1;
             assert!(
                 (cur_shell_card.height() - base_shell_card.height()).abs() <= 0.01
@@ -2515,5 +2593,237 @@ mod tests {
                 d.row_rect.min.y
             );
         }
+    }
+
+    #[test]
+    fn test_egui_segmented_choices_and_button_row_stack_without_squashing_descriptions() {
+        use scry_runtime::{
+            SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec,
+            SettingsSectionSpec,
+        };
+
+        let ctx = egui::Context::default();
+        let spec = SettingsSectionSpec::new(vec![SettingsCardSpec::new(
+            "Responsive Wrapping Controls",
+            vec![
+                SettingsControlSpec::SegmentedChoices {
+                    label: Some("Prioritized Providers".to_string()),
+                    description: Some(
+                        "Click a provider pill to inspect or reorder third-party archives queried automatically on 404."
+                            .to_string(),
+                    ),
+                    options: [
+                        "arch.b4k.dev",
+                        "desuarchive.org",
+                        "warosu.org",
+                        "archived.moe",
+                        "thebarchive.com",
+                        "4plebs.org",
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| SettingsChoiceOption::new(format!("p_{i}"), name, i == 0, i))
+                    .collect(),
+                    trailing_badges: Vec::new(),
+                    reset: None,
+                },
+                SettingsControlSpec::ButtonRow {
+                    label: Some("Cloudflare Clearance".to_string()),
+                    description: Some(
+                        "Import browser clearance cookies or launch your external browser to refresh expired tokens."
+                            .to_string(),
+                    ),
+                    buttons: vec![
+                        SettingsButtonSpec::primary("Import from Browser", 10usize),
+                        SettingsButtonSpec::secondary("Paste Clipboard", 11usize),
+                        SettingsButtonSpec::secondary("Open in Browser", 12usize),
+                    ],
+                },
+                SettingsControlSpec::SegmentedChoices {
+                    label: Some("Card Width Mode".to_string()),
+                    description: Some("Choose Tight, Fixed, or Expand.".to_string()),
+                    options: ["Tight", "Fixed", "Expand"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, name)| SettingsChoiceOption::new(format!("c_{i}"), name, i == 0, 20 + i))
+                        .collect(),
+                    trailing_badges: Vec::new(),
+                    reset: None,
+                },
+            ],
+        )]);
+
+        let mut msgs = Vec::new();
+        let mut dialogs = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(820.0, 1200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    render_settings_section_spec(
+                        ui,
+                        &spec,
+                        760.0,
+                        &DARK_PALETTE,
+                        &mut msgs,
+                        &mut dialogs,
+                    );
+                });
+            },
+        );
+        out.textures_delta.clear();
+        let mut galleys = Vec::new();
+        collect_galley_positions(&out.shapes, &mut galleys);
+
+        let prov_desc_y = galleys
+            .iter()
+            .find(|(_, t)| t.starts_with("Click a provider pill"))
+            .expect("provider description")
+            .0
+            .y;
+        let prov_pill_y = galleys
+            .iter()
+            .find(|(_, t)| t == "arch.b4k.dev")
+            .expect("first provider pill")
+            .0
+            .y;
+        assert!(
+            prov_pill_y > prov_desc_y + 10.0,
+            "6-pill SegmentedChoices must stack pills below description in egui: desc_y={prov_desc_y}, pill_y={prov_pill_y}"
+        );
+
+        let cf_desc_y = galleys
+            .iter()
+            .find(|(_, t)| t.starts_with("Import browser clearance"))
+            .expect("cloudflare description")
+            .0
+            .y;
+        let cf_btn_y = galleys
+            .iter()
+            .find(|(_, t)| t == "Import from Browser")
+            .expect("first cloudflare button")
+            .0
+            .y;
+        assert!(
+            cf_btn_y > cf_desc_y + 10.0,
+            "Long ButtonRow must stack buttons below description in egui: desc_y={cf_desc_y}, btn_y={cf_btn_y}"
+        );
+
+        let cw_lbl_pos = galleys
+            .iter()
+            .find(|(_, t)| t == "Card Width Mode")
+            .expect("Card Width Mode label")
+            .0;
+        let cw_pill_pos = galleys
+            .iter()
+            .find(|(_, t)| t == "Tight")
+            .expect("Tight pill")
+            .0;
+        assert!(
+            cw_pill_pos.x > cw_lbl_pos.x + 200.0 && (cw_pill_pos.y - cw_lbl_pos.y).abs() < 28.0,
+            "Compact 3-pill SegmentedChoices must remain side-by-side at 760px: lbl={cw_lbl_pos:?}, pill={cw_pill_pos:?}"
+        );
+    }
+
+    #[test]
+    fn test_egui_stepper_always_renders_reset_chip_with_zero_shift_between_default_and_modified() {
+        use scry_runtime::{SettingsCardSpec, SettingsControlSpec, SettingsSectionSpec};
+
+        let ctx = egui::Context::default();
+        let run_stepper = |is_modified: bool, events: Vec<egui::Event>| -> (Vec<(egui::Pos2, String)>, Vec<usize>) {
+            let val_lbl = if is_modified { "14pt" } else { "13pt" };
+            let spec = SettingsSectionSpec::new(vec![SettingsCardSpec::new(
+                "Typography",
+                vec![SettingsControlSpec::simple_stepper(
+                    "Post Font Size",
+                    Some("Base point size for post cards.".to_string()),
+                    val_lbl,
+                    Some(10usize),
+                    Some(20usize),
+                    is_modified.then_some(99usize),
+                )],
+            )]);
+            let mut msgs = Vec::new();
+            let mut dialogs = Vec::new();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(820.0, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        render_settings_section_spec(
+                            ui,
+                            &spec,
+                            760.0,
+                            &DARK_PALETTE,
+                            &mut msgs,
+                            &mut dialogs,
+                        );
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            let mut galleys = Vec::new();
+            collect_galley_positions(&out.shapes, &mut galleys);
+            (galleys, msgs)
+        };
+
+        let (def_galleys, _) = run_stepper(false, Vec::new());
+        let (mod_galleys, _) = run_stepper(true, Vec::new());
+
+        let def_reset_pos = def_galleys
+            .iter()
+            .find(|(_, t)| t == "Reset")
+            .expect("Unmodified Stepper must ALWAYS render disabled 'Reset' chip in egui")
+            .0;
+        let mod_reset_pos = mod_galleys
+            .iter()
+            .find(|(_, t)| t == "Reset")
+            .expect("Modified Stepper must render enabled 'Reset' chip in egui")
+            .0;
+        assert!(
+            (def_reset_pos.x - mod_reset_pos.x).abs() <= 1.0
+                && (def_reset_pos.y - mod_reset_pos.y).abs() <= 0.5,
+            "Disabled vs enabled Reset chip shifted from {def_reset_pos:?} to {mod_reset_pos:?}"
+        );
+
+        // Clicking disabled Reset emits 0 messages; clicking enabled Reset emits [99]!
+        let click_pt = egui::pos2(def_reset_pos.x + 8.0, def_reset_pos.y + 4.0);
+        let down_ev = vec![
+            egui::Event::PointerMoved(click_pt),
+            egui::Event::PointerButton {
+                pos: click_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let up_ev = vec![
+            egui::Event::PointerMoved(click_pt),
+            egui::Event::PointerButton {
+                pos: click_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = run_stepper(false, Vec::new());
+        let _ = run_stepper(false, down_ev.clone());
+        let (_, def_msgs) = run_stepper(false, up_ev.clone());
+        assert!(def_msgs.is_empty(), "Disabled Reset chip must not emit messages");
+        let _ = run_stepper(true, Vec::new());
+        let _ = run_stepper(true, down_ev);
+        let (_, mod_msgs) = run_stepper(true, up_ev);
+        assert_eq!(mod_msgs, vec![99usize]);
     }
 }

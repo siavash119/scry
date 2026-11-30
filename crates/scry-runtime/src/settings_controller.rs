@@ -37,7 +37,8 @@ use crate::profile::{
 use crate::route::SettingsStatus;
 use crate::settings_spec::{
     SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
-    SettingsControlSpec, SettingsPathRowData, SettingsSectionSpec, SettingsTone, parse_hex_rgba,
+    SettingsControlSpec, SettingsInlineInput, SettingsPathRowData, SettingsSectionSpec,
+    SettingsTone, parse_hex_rgba,
 };
 
 pub const UNIFIED_FEED_KEYBIND_SCOPE: &str = "__unified_feed__";
@@ -252,11 +253,15 @@ impl DisplayTypographyViewModel {
 }
 
 /// Normalizes legacy plugin screenshot section identifiers (`"chan:screenshots"`) to the unified
-/// global `"screenshots"` section.
+/// global `"screenshots"` section and aliases (`"media_playback"`, `"media-playback"`) to `"media"`.
 pub fn normalize_settings_section_id(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("chan:screenshots") {
         "screenshots".to_string()
+    } else if trimmed.eq_ignore_ascii_case("media_playback")
+        || trimmed.eq_ignore_ascii_case("media-playback")
+    {
+        "media".to_string()
     } else {
         trimmed.to_string()
     }
@@ -269,9 +274,10 @@ pub fn ordered_settings_sections(
 ) -> Vec<String> {
     let mut out = vec![
         "appearance".to_string(),
+        "media".to_string(),
+        "screenshots".to_string(),
         "keybindings".to_string(),
         "privacy".to_string(),
-        "screenshots".to_string(),
     ];
     if !is_standalone {
         out.push("plugins".to_string());
@@ -316,10 +322,14 @@ pub enum ShellSettingsMessage {
     SetMediaResidencyPolicy(scry_core::MediaResidencyPolicy),
     SetMediaPinScope(scry_core::MediaPinScope),
     StepMediaWarmBudgetMib(i32),
+    SetMediaWarmBudgetInput(String),
+    CommitMediaWarmBudgetInput,
     ResetMediaResidency,
     PurgeMediaCaches,
     SetUnifiedFeedCardWidthMode(Option<scry_core::CardWidthMode>),
     StepUnifiedFeedMaxCardWidth(i32),
+    SetUnifiedFeedMaxCardWidthInput(String),
+    CommitUnifiedFeedMaxCardWidthInput,
     ResetUnifiedFeedCardWidth,
     ToggleUnifiedFeedMediaOnly,
     SetUnifiedFeedFilterDraftAction(scry_core::FeedFilterAction),
@@ -481,6 +491,8 @@ pub enum ShellSettingsMessage {
     ResetScreenshotsDir,
     ToggleScreenshotCustomRenderWidth(bool),
     StepScreenshotRenderWidth(i32),
+    SetScreenshotRenderWidthInput(String),
+    CommitScreenshotRenderWidthInput,
     ResetScreenshotRenderWidth,
     ScreenshotFilenameTemplateChanged {
         field: String,
@@ -1243,6 +1255,9 @@ pub struct SettingsController {
     fallback_browser_draft: String,
     external_player_draft: String,
     yt_dlp_draft: String,
+    media_warm_budget_draft: String,
+    unified_feed_max_card_width_draft: String,
+    screenshot_render_width_draft: String,
     default_user_agent_draft: String,
     cookie_import_scope: String,
     custom_browser_profile_dir_draft: String,
@@ -1385,6 +1400,14 @@ impl SettingsController {
             .unwrap_or_default();
         let external_player_draft = settings.external_player_command.clone();
         let yt_dlp_draft = settings.yt_dlp_command.clone();
+        let media_warm_budget_draft =
+            scry_core::normalize_media_warm_budget_mib(settings.media_warm_budget_mib).to_string();
+        let unified_feed_max_card_width_draft =
+            settings.unified_feed_max_card_width.clamp(320, 2400).to_string();
+        let screenshot_render_width_draft =
+            scry_core::normalize_screenshot_render_width(settings.screenshot_render_width)
+                .unwrap_or(scry_core::DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET)
+                .to_string();
         let default_user_agent_draft = settings.default_user_agent.clone();
         let screenshots_dir_draft = profile
             .effective_screenshots_dir(&settings)
@@ -1422,6 +1445,9 @@ impl SettingsController {
             fallback_browser_draft,
             external_player_draft,
             yt_dlp_draft,
+            media_warm_budget_draft,
+            unified_feed_max_card_width_draft,
+            screenshot_render_width_draft,
             default_user_agent_draft,
             cookie_import_scope: ALL_PLUGINS_COOKIE_SCOPE.to_string(),
             custom_browser_profile_dir_draft,
@@ -1559,6 +1585,19 @@ impl SettingsController {
             .unwrap_or_default();
         self.external_player_draft = self.settings.external_player_command.clone();
         self.yt_dlp_draft = self.settings.yt_dlp_command.clone();
+        self.media_warm_budget_draft = scry_core::normalize_media_warm_budget_mib(
+            self.settings.media_warm_budget_mib,
+        )
+        .to_string();
+        self.unified_feed_max_card_width_draft = self
+            .settings
+            .unified_feed_max_card_width
+            .clamp(320, 2400)
+            .to_string();
+        self.screenshot_render_width_draft =
+            scry_core::normalize_screenshot_render_width(self.settings.screenshot_render_width)
+                .unwrap_or(scry_core::DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET)
+                .to_string();
         self.default_user_agent_draft = self.settings.default_user_agent.clone();
         self.screenshot_filename_drafts = self.settings.screenshot_filename_config.clone();
         self.custom_browser_profile_dir_draft = match &self.settings.cookie_import_source {
@@ -2084,13 +2123,40 @@ impl SettingsController {
         let cur = self.settings.unified_feed_max_card_width.clamp(320, 2400) as i32;
         let next = (cur + delta).clamp(320, 2400) as u32;
         self.settings.unified_feed_max_card_width = next;
+        self.unified_feed_max_card_width_draft = next.to_string();
         self.persist_shell_settings();
         next
+    }
+
+    pub fn set_unified_feed_max_card_width_input(&mut self, raw: String) {
+        if let Ok(parsed) = raw.trim().parse::<u32>()
+            && (320..=2400).contains(&parsed)
+        {
+            self.settings.unified_feed_max_card_width = parsed;
+            self.persist_shell_settings();
+        }
+        self.unified_feed_max_card_width_draft = raw;
+    }
+
+    pub fn commit_unified_feed_max_card_width_input(&mut self) {
+        if let Ok(parsed) = self.unified_feed_max_card_width_draft.trim().parse::<i64>() {
+            let clamped = parsed.clamp(320, 2400) as u32;
+            self.settings.unified_feed_max_card_width = clamped;
+            self.unified_feed_max_card_width_draft = clamped.to_string();
+            self.persist_shell_settings();
+        } else {
+            self.unified_feed_max_card_width_draft = self
+                .settings
+                .unified_feed_max_card_width
+                .clamp(320, 2400)
+                .to_string();
+        }
     }
 
     pub fn reset_unified_feed_card_width(&mut self) {
         self.settings.unified_feed_card_width_mode = None;
         self.settings.unified_feed_max_card_width = 860;
+        self.unified_feed_max_card_width_draft = "860".to_string();
         self.persist_shell_settings();
     }
 
@@ -2304,12 +2370,43 @@ impl SettingsController {
     }
 
     pub fn step_media_warm_budget_mib(&mut self, delta_mib: i32) {
-        self.settings.step_media_warm_budget_mib(delta_mib);
+        let next = self.settings.step_media_warm_budget_mib(delta_mib);
+        self.media_warm_budget_draft = next.to_string();
         self.persist_shell_settings();
+    }
+
+    pub fn set_media_warm_budget_input(&mut self, raw: String) {
+        if let Ok(parsed) = raw.trim().parse::<u32>()
+            && (scry_core::MIN_MEDIA_WARM_BUDGET_MIB..=scry_core::MAX_MEDIA_WARM_BUDGET_MIB)
+                .contains(&parsed)
+        {
+            self.settings.media_warm_budget_mib = parsed;
+            self.persist_shell_settings();
+        }
+        self.media_warm_budget_draft = raw;
+    }
+
+    pub fn commit_media_warm_budget_input(&mut self) {
+        if let Ok(parsed) = self.media_warm_budget_draft.trim().parse::<i64>() {
+            let raw_u32 = parsed.clamp(0, i64::from(u32::MAX)) as u32;
+            let clamped = scry_core::normalize_media_warm_budget_mib(raw_u32);
+            self.settings.media_warm_budget_mib = clamped;
+            self.media_warm_budget_draft = clamped.to_string();
+            self.persist_shell_settings();
+        } else {
+            self.media_warm_budget_draft = scry_core::normalize_media_warm_budget_mib(
+                self.settings.media_warm_budget_mib,
+            )
+            .to_string();
+        }
     }
 
     pub fn reset_media_residency(&mut self) {
         self.settings.reset_media_residency();
+        self.media_warm_budget_draft = scry_core::normalize_media_warm_budget_mib(
+            self.settings.media_warm_budget_mib,
+        )
+        .to_string();
         self.persist_shell_settings();
     }
 
@@ -3459,6 +3556,14 @@ impl SettingsController {
                 self.step_media_warm_budget_mib(delta);
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::SetMediaWarmBudgetInput(raw) => {
+                self.set_media_warm_budget_input(raw);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::CommitMediaWarmBudgetInput => {
+                self.commit_media_warm_budget_input();
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::ResetMediaResidency => {
                 self.reset_media_residency();
                 SettingsOutcome::none()
@@ -3474,6 +3579,14 @@ impl SettingsController {
             }
             ShellSettingsMessage::StepUnifiedFeedMaxCardWidth(delta) => {
                 self.step_unified_feed_max_card_width(delta);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetUnifiedFeedMaxCardWidthInput(raw) => {
+                self.set_unified_feed_max_card_width_input(raw);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::CommitUnifiedFeedMaxCardWidthInput => {
+                self.commit_unified_feed_max_card_width_input();
                 SettingsOutcome::none()
             }
             ShellSettingsMessage::ResetUnifiedFeedCardWidth => {
@@ -3979,12 +4092,12 @@ impl SettingsController {
             ShellSettingsMessage::ResetScreenshotsDir => self.relocate_screenshots_dir(None, host),
             ShellSettingsMessage::ToggleScreenshotCustomRenderWidth(custom) => {
                 self.settings.screenshot_render_width = if custom {
-                    Some(
-                        scry_core::normalize_screenshot_render_width(
-                            self.settings.screenshot_render_width,
-                        )
-                        .unwrap_or(scry_core::DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET),
+                    let w = scry_core::normalize_screenshot_render_width(
+                        self.settings.screenshot_render_width,
                     )
+                    .unwrap_or(scry_core::DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET);
+                    self.screenshot_render_width_draft = w.to_string();
+                    Some(w)
                 } else {
                     None
                 };
@@ -3999,14 +4112,50 @@ impl SettingsController {
                 .unwrap_or(scry_core::DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET);
                 let next_raw =
                     (cur as i32 + delta).max(scry_core::MIN_SCREENSHOT_RENDER_WIDTH as i32) as u32;
-                self.settings.screenshot_render_width =
-                    scry_core::normalize_screenshot_render_width(Some(next_raw));
+                let norm = scry_core::normalize_screenshot_render_width(Some(next_raw));
+                if let Some(w) = norm {
+                    self.screenshot_render_width_draft = w.to_string();
+                }
+                self.settings.screenshot_render_width = norm;
                 host.sync_shell_settings(&self.settings);
                 self.persist_shell_settings();
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::SetScreenshotRenderWidthInput(raw) => {
+                if let Ok(parsed) = raw.trim().parse::<u32>()
+                    && (scry_core::MIN_SCREENSHOT_RENDER_WIDTH
+                        ..=scry_core::MAX_SCREENSHOT_RENDER_WIDTH)
+                        .contains(&parsed)
+                {
+                    self.settings.screenshot_render_width = Some(parsed);
+                    host.sync_shell_settings(&self.settings);
+                    self.persist_shell_settings();
+                }
+                self.screenshot_render_width_draft = raw;
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::CommitScreenshotRenderWidthInput => {
+                if let Ok(parsed) = self.screenshot_render_width_draft.trim().parse::<i64>() {
+                    let raw_u32 = parsed.clamp(0, i64::from(u32::MAX)) as u32;
+                    if let Some(clamped) =
+                        scry_core::normalize_screenshot_render_width(Some(raw_u32))
+                    {
+                        self.settings.screenshot_render_width = Some(clamped);
+                        self.screenshot_render_width_draft = clamped.to_string();
+                        host.sync_shell_settings(&self.settings);
+                        self.persist_shell_settings();
+                    }
+                } else if let Some(cur) =
+                    scry_core::normalize_screenshot_render_width(self.settings.screenshot_render_width)
+                {
+                    self.screenshot_render_width_draft = cur.to_string();
+                }
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::ResetScreenshotRenderWidth => {
                 self.settings.screenshot_render_width = None;
+                self.screenshot_render_width_draft =
+                    scry_core::DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET.to_string();
                 host.sync_shell_settings(&self.settings);
                 self.persist_shell_settings();
                 SettingsOutcome::none()
@@ -4064,6 +4213,8 @@ impl SettingsController {
                     .effective_screenshots_directory()
                     .to_string_lossy()
                     .into_owned();
+                self.screenshot_render_width_draft =
+                    scry_core::DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET.to_string();
                 self.screenshot_filename_drafts = self.settings.screenshot_filename_config.clone();
                 host.sync_shell_settings(&self.settings);
                 self.persist_shell_settings();
@@ -5289,7 +5440,7 @@ impl SettingsController {
     // --- Declarative Global Shell SettingsSectionSpec Projection ---
 
     /// Emits a complete, toolkit-free [`SettingsSectionSpec<ShellSettingsMessage>`] for any of the
-    /// 6 built-in global shell sections (`"appearance"`, `"privacy"`, `"screenshots"`, `"keybindings"`, `"plugins"`, `"backup"`).
+    /// 7 built-in global shell sections (`"appearance"`, `"media"`, `"screenshots"`, `"keybindings"`, `"privacy"`, `"plugins"`, `"backup"`).
     pub fn global_section_spec<H: SettingsPluginHost + ?Sized>(
         &self,
         section_id: &str,
@@ -5297,6 +5448,7 @@ impl SettingsController {
     ) -> SettingsSectionSpec<ShellSettingsMessage> {
         let summaries = host.settings_summaries(&self.settings, self.profile.is_standalone);
         match normalize_settings_section_id(section_id).as_str() {
+            "media" => self.build_media_spec(),
             "keybindings" => self.build_keybindings_spec(&summaries),
             "privacy" => self.build_privacy_spec(host),
             "screenshots" => self.build_screenshots_spec(),
@@ -5427,7 +5579,13 @@ impl SettingsController {
                         .to_string(),
                 ),
                 value_display: format!("{clamped}px"),
-                inline_input: None,
+                inline_input: Some(SettingsInlineInput {
+                    value: self.screenshot_render_width_draft.clone(),
+                    placeholder: scry_core::DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET.to_string(),
+                    width_px: 56.0,
+                    on_input: Arc::new(ShellSettingsMessage::SetScreenshotRenderWidthInput),
+                    on_submit: Some(ShellSettingsMessage::CommitScreenshotRenderWidthInput),
+                }),
                 decrement_label: "−80px".to_string(),
                 on_decrement: (clamped > scry_core::MIN_SCREENSHOT_RENDER_WIDTH).then_some(
                     ShellSettingsMessage::StepScreenshotRenderWidth(
@@ -5658,9 +5816,10 @@ impl SettingsController {
                         .can_inc_scale
                         .then_some(ShellSettingsMessage::IncreaseUiScale),
                     extra_chips: Vec::new(),
-                    reset: vm.is_scale_modified.then(|| {
-                        SettingsButtonSpec::chip("Reset", ShellSettingsMessage::ResetUiScale)
-                    }),
+                    reset: Some(SettingsButtonSpec::reset_chip_if(
+                        vm.is_scale_modified,
+                        ShellSettingsMessage::ResetUiScale,
+                    )),
                 },
                 SettingsControlSpec::Stepper {
                     label: UI_FONT_ROW_LABEL.to_string(),
@@ -5676,9 +5835,10 @@ impl SettingsController {
                         .can_inc_ui_pt
                         .then_some(ShellSettingsMessage::IncreaseUiFontSize),
                     extra_chips: Vec::new(),
-                    reset: vm.is_ui_pt_modified.then(|| {
-                        SettingsButtonSpec::chip("Reset", ShellSettingsMessage::ResetUiFontSize)
-                    }),
+                    reset: Some(SettingsButtonSpec::reset_chip_if(
+                        vm.is_ui_pt_modified,
+                        ShellSettingsMessage::ResetUiFontSize,
+                    )),
                 },
                 SettingsControlSpec::Stepper {
                     label: TAB_FONT_ROW_LABEL.to_string(),
@@ -5694,9 +5854,10 @@ impl SettingsController {
                         .can_inc_tab_pt
                         .then_some(ShellSettingsMessage::IncreaseTabFontSize),
                     extra_chips: Vec::new(),
-                    reset: vm.is_tab_pt_modified.then(|| {
-                        SettingsButtonSpec::chip("Reset", ShellSettingsMessage::ResetTabFontSize)
-                    }),
+                    reset: Some(SettingsButtonSpec::reset_chip_if(
+                        vm.is_tab_pt_modified,
+                        ShellSettingsMessage::ResetTabFontSize,
+                    )),
                 },
             ],
         )
@@ -5741,381 +5902,6 @@ impl SettingsController {
             );
         }
         cards.push(sidebar_tabs_card);
-
-        // 4. Expanded Image Scaling
-        let scaling_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> = ImageScalingMode::ALL
-            .iter()
-            .map(|&mode| {
-                SettingsChoiceOption::new(
-                    format!("scry_settings_image_scaling_{}", mode.id()),
-                    mode.label(),
-                    self.settings.image_scaling_mode == mode,
-                    ShellSettingsMessage::SetImageScalingMode(mode),
-                )
-            })
-            .collect();
-        let mut scaling_card = SettingsCardSpec::new(
-            "Expanded Image Scaling",
-            vec![SettingsControlSpec::SegmentedChoices {
-                label: Some("Scaling Backend".to_string()),
-                description: Some(
-                    "Switch live to compare sharpness and scrolling performance.".to_string(),
-                ),
-                options: scaling_opts,
-                trailing_badges: Vec::new(),
-                reset: None,
-            }],
-        )
-        .with_subtitle(
-            "Tiled CPU resamples static expanded images with Catmull-Rom bicubic filtering to exact window physical pixels across seamless synchronous tiles; Direct GPU uploads uncapped full-resolution textures directly.",
-        );
-        if self.settings.image_scaling_mode != ImageScalingMode::default() {
-            scaling_card = scaling_card.with_reset(
-                "Reset",
-                ShellSettingsMessage::SetImageScalingMode(ImageScalingMode::default()),
-            );
-        }
-        cards.push(scaling_card);
-
-        // 4b. Media Memory & Residency
-        let cur_res_policy = self.settings.media_residency_policy;
-        let cur_pin_scope = self.settings.media_pin_scope;
-        let warm_mib =
-            scry_core::normalize_media_warm_budget_mib(self.settings.media_warm_budget_mib);
-        let res_policy_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> =
-            scry_core::MediaResidencyPolicy::ALL
-                .iter()
-                .map(|&pol| {
-                    SettingsChoiceOption::new(
-                        format!("scry_settings_media_residency_{}", pol.id()),
-                        pol.label(),
-                        cur_res_policy == pol,
-                        ShellSettingsMessage::SetMediaResidencyPolicy(pol),
-                    )
-                })
-                .collect();
-        let pin_scope_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> =
-            scry_core::MediaPinScope::ALL
-                .iter()
-                .map(|&scope| {
-                    SettingsChoiceOption::new(
-                        format!("scry_settings_media_pin_scope_{}", scope.id()),
-                        scope.label(),
-                        cur_pin_scope == scope,
-                        ShellSettingsMessage::SetMediaPinScope(scope),
-                    )
-                })
-                .collect();
-        let mut residency_controls = vec![
-            SettingsControlSpec::SegmentedChoices {
-                label: Some("Collapse & Retention Policy".to_string()),
-                description: Some(
-                    "Warm LRU Budget keeps collapsed full-resolution media warm up to a byte ceiling for instant re-expansion; Evict on Collapse drops full-resolution assets immediately when unpinned."
-                        .to_string(),
-                ),
-                options: res_policy_opts,
-                trailing_badges: Vec::new(),
-                reset: None,
-            },
-            SettingsControlSpec::SegmentedChoices {
-                label: Some("Active Pinning Scope".to_string()),
-                description: Some(
-                    "Visible Viewport Only pins expanded media mounted in an active viewport so Expand All stays bounded; All Active-Tab Expanded keeps off-screen expanded items on active tabs pinned."
-                        .to_string(),
-                ),
-                options: pin_scope_opts,
-                trailing_badges: Vec::new(),
-                reset: None,
-            },
-        ];
-        if cur_res_policy == scry_core::MediaResidencyPolicy::WarmLru {
-            residency_controls.push(SettingsControlSpec::Stepper {
-                label: "Warm Media Budget".to_string(),
-                description: Some(
-                    "Maximum warm memory ceiling for collapsed or off-screen full-resolution media (32 MiB – 2048 MiB, default 256 MiB; thumbnails use an isolated 64 MiB floor)."
-                        .to_string(),
-                ),
-                value_display: format!("{warm_mib} MiB"),
-                inline_input: None,
-                decrement_label: format!("−{} MiB", scry_core::MEDIA_WARM_BUDGET_STEP_MIB),
-                on_decrement: (warm_mib > scry_core::MIN_MEDIA_WARM_BUDGET_MIB).then_some(
-                    ShellSettingsMessage::StepMediaWarmBudgetMib(
-                        -scry_core::MEDIA_WARM_BUDGET_STEP_MIB,
-                    ),
-                ),
-                increment_label: format!("+{} MiB", scry_core::MEDIA_WARM_BUDGET_STEP_MIB),
-                on_increment: (warm_mib < scry_core::MAX_MEDIA_WARM_BUDGET_MIB).then_some(
-                    ShellSettingsMessage::StepMediaWarmBudgetMib(
-                        scry_core::MEDIA_WARM_BUDGET_STEP_MIB,
-                    ),
-                ),
-                extra_chips: Vec::new(),
-                reset: (warm_mib != scry_core::DEFAULT_MEDIA_WARM_BUDGET_MIB).then(|| {
-                    SettingsButtonSpec::chip(
-                        "Reset",
-                        ShellSettingsMessage::StepMediaWarmBudgetMib(
-                            scry_core::DEFAULT_MEDIA_WARM_BUDGET_MIB as i32 - warm_mib as i32,
-                        ),
-                    )
-                }),
-            });
-        }
-        residency_controls.push(SettingsControlSpec::ButtonRow {
-            label: Some("Immediate Reclamation".to_string()),
-            description: Some(
-                "Drop all cached decoded previews, resampled tiles, streamed GIF frames, and GPU textures while preserving private-tab source bytes and disk archives."
-                    .to_string(),
-            ),
-            buttons: vec![
-                SettingsButtonSpec::secondary(
-                    "Purge Cached Media Now",
-                    ShellSettingsMessage::PurgeMediaCaches,
-                )
-                .with_id("scry_settings_purge_media_caches"),
-            ],
-        });
-        let mut residency_card = SettingsCardSpec::new(
-            "Media Memory & Residency",
-            residency_controls,
-        )
-        .with_subtitle(
-            "Bounds resident memory across expanded images, physical tiles, streamed GIF rings, GPU textures, and unpinned original downloads.",
-        );
-        if cur_res_policy != scry_core::MediaResidencyPolicy::default()
-            || cur_pin_scope != scry_core::MediaPinScope::default()
-            || warm_mib != scry_core::DEFAULT_MEDIA_WARM_BUDGET_MIB
-        {
-            residency_card =
-                residency_card.with_reset("Reset", ShellSettingsMessage::ResetMediaResidency);
-        }
-        cards.push(residency_card);
-
-        // 4c. External Media Playback
-        let is_player_modified =
-            self.settings.external_player_command != scry_core::DEFAULT_EXTERNAL_PLAYER_COMMAND;
-        let is_ytdlp_modified = self.settings.yt_dlp_command != scry_core::DEFAULT_YT_DLP_COMMAND;
-        let mut playback_card = SettingsCardSpec::new(
-            "External Media Playback",
-            vec![
-                SettingsControlSpec::TextInput {
-                    label: "External Media Player Command".to_string(),
-                    description: Some(
-                        "Leave empty to use your OS default media player, or set a custom player command (e.g. mpv --keep-open=yes or vlc)."
-                            .to_string(),
-                    ),
-                    value: self.external_player_draft.clone(),
-                    placeholder: "OS Default Media Player (e.g. mpv --keep-open=yes)".to_string(),
-                    is_password: false,
-                    input_width: Some(300.0),
-                    on_input: Arc::new(ShellSettingsMessage::SetExternalPlayerCommand),
-                    on_submit: None,
-                    trailing_button: None,
-                    reset: is_player_modified.then(|| {
-                        SettingsButtonSpec::secondary(
-                            "Reset",
-                            ShellSettingsMessage::ResetExternalPlayerCommand,
-                        )
-                    }),
-                },
-                SettingsControlSpec::TextInput {
-                    label: "yt-dlp Command".to_string(),
-                    description: Some(
-                        "Executable invoked when staging streaming video+audio into verified local media before external playback."
-                            .to_string(),
-                    ),
-                    value: self.yt_dlp_draft.clone(),
-                    placeholder: scry_core::DEFAULT_YT_DLP_COMMAND.to_string(),
-                    is_password: false,
-                    input_width: Some(300.0),
-                    on_input: Arc::new(ShellSettingsMessage::SetYtDlpCommand),
-                    on_submit: None,
-                    trailing_button: None,
-                    reset: is_ytdlp_modified.then(|| {
-                        SettingsButtonSpec::secondary(
-                            "Reset",
-                            ShellSettingsMessage::ResetYtDlpCommand,
-                        )
-                    }),
-                },
-            ],
-        )
-        .with_subtitle(
-            "Shared across all plugins and Unified Feed containers when opening videos, animations, or media in an external player.",
-        );
-        if is_player_modified || is_ytdlp_modified {
-            playback_card = playback_card.with_reset(
-                "Reset",
-                ShellSettingsMessage::ResetExternalPlaybackCommands,
-            );
-        }
-        cards.push(playback_card);
-
-        // 5. Unified Feed Cards
-        let uf_mode = self.settings.unified_feed_card_width_mode;
-        let uf_max_w = self.settings.unified_feed_max_card_width.clamp(320, 2400);
-        let uf_opts = vec![
-            SettingsChoiceOption::new(
-                "scry_settings_uf_width_auto",
-                "Auto (Match Plugins)",
-                uf_mode.is_none(),
-                ShellSettingsMessage::SetUnifiedFeedCardWidthMode(None),
-            ),
-            SettingsChoiceOption::new(
-                "scry_settings_uf_width_tight",
-                "Tight",
-                uf_mode == Some(scry_core::CardWidthMode::Tight),
-                ShellSettingsMessage::SetUnifiedFeedCardWidthMode(Some(
-                    scry_core::CardWidthMode::Tight,
-                )),
-            ),
-            SettingsChoiceOption::new(
-                "scry_settings_uf_width_fixed",
-                "Fixed",
-                uf_mode == Some(scry_core::CardWidthMode::Fixed),
-                ShellSettingsMessage::SetUnifiedFeedCardWidthMode(Some(
-                    scry_core::CardWidthMode::Fixed,
-                )),
-            ),
-            SettingsChoiceOption::new(
-                "scry_settings_uf_width_expand",
-                "Expand",
-                uf_mode == Some(scry_core::CardWidthMode::Expand),
-                ShellSettingsMessage::SetUnifiedFeedCardWidthMode(Some(
-                    scry_core::CardWidthMode::Expand,
-                )),
-            ),
-        ];
-        let mut uf_controls = vec![SettingsControlSpec::SegmentedChoices {
-            label: Some("Card Width Mode".to_string()),
-            description: Some(
-                "Auto inherits participating plugins' Tight/Fixed/Expand preference; or override explicitly."
-                    .to_string(),
-            ),
-            options: uf_opts,
-            trailing_badges: Vec::new(),
-            reset: None,
-        }];
-        if matches!(
-            uf_mode,
-            Some(scry_core::CardWidthMode::Tight | scry_core::CardWidthMode::Fixed)
-        ) {
-            uf_controls.push(SettingsControlSpec::Stepper {
-                label: "Max Card Width".to_string(),
-                description: Some(
-                    "Maximum width cap in logical pixels (320px – 2400px, default 860px)."
-                        .to_string(),
-                ),
-                value_display: format!("{uf_max_w}px"),
-                inline_input: None,
-                decrement_label: "−40px".to_string(),
-                on_decrement: (uf_max_w > 320)
-                    .then_some(ShellSettingsMessage::StepUnifiedFeedMaxCardWidth(-40)),
-                increment_label: "+40px".to_string(),
-                on_increment: (uf_max_w < 2400)
-                    .then_some(ShellSettingsMessage::StepUnifiedFeedMaxCardWidth(40)),
-                extra_chips: Vec::new(),
-                reset: (uf_max_w != 860).then(|| {
-                    SettingsButtonSpec::chip(
-                        "Reset",
-                        ShellSettingsMessage::StepUnifiedFeedMaxCardWidth(860 - uf_max_w as i32),
-                    )
-                }),
-            });
-        }
-        let mut uf_card = SettingsCardSpec::new("Unified Feed Cards", uf_controls).with_subtitle(
-            "Controls card width behavior across cross-plugin Container Unified Feeds.",
-        );
-        if uf_mode.is_some() || uf_max_w != 860 {
-            uf_card =
-                uf_card.with_reset("Reset", ShellSettingsMessage::ResetUnifiedFeedCardWidth);
-        }
-        cards.push(uf_card);
-
-        // 5b. Unified Feed Content Filters
-        let uf_filter_action_opts = vec![
-            SettingsChoiceOption::new(
-                "scry_settings_uf_filter_hide",
-                "Hide",
-                self.uf_filter_draft_action == scry_core::FeedFilterAction::Hide,
-                ShellSettingsMessage::SetUnifiedFeedFilterDraftAction(
-                    scry_core::FeedFilterAction::Hide,
-                ),
-            ),
-            SettingsChoiceOption::new(
-                "scry_settings_uf_filter_stub",
-                "Collapse Stub",
-                self.uf_filter_draft_action == scry_core::FeedFilterAction::CollapseStub,
-                ShellSettingsMessage::SetUnifiedFeedFilterDraftAction(
-                    scry_core::FeedFilterAction::CollapseStub,
-                ),
-            ),
-        ];
-        let mut uf_filter_controls = vec![
-            SettingsControlSpec::SegmentedChoices {
-                label: Some("Rule Action".to_string()),
-                description: Some(
-                    "Hide removes matching items; Collapse Stub keeps a compact expandable stub."
-                        .to_string(),
-                ),
-                options: uf_filter_action_opts,
-                trailing_badges: vec![SettingsBadgeSpec::muted(format!(
-                    "{} active",
-                    self.settings
-                        .unified_feed_filter_rules
-                        .iter()
-                        .filter(|r| r.enabled)
-                        .count()
-                ))],
-                reset: (!self.settings.unified_feed_filter_rules.is_empty()).then(|| {
-                    SettingsButtonSpec::chip(
-                        "Clear All",
-                        ShellSettingsMessage::ClearUnifiedFeedFilterRules,
-                    )
-                }),
-            },
-            SettingsControlSpec::InputRow {
-                fields: vec![
-                    crate::SettingsInputField::new(
-                        &self.uf_filter_draft_pattern,
-                        "keyword, #hashtag, @handle, or /regex/i",
-                        ShellSettingsMessage::SetUnifiedFeedFilterDraftPattern,
-                    )
-                    .with_portion(1)
-                    .with_submit(ShellSettingsMessage::AddUnifiedFeedFilterRule),
-                ],
-                trailing_buttons: vec![SettingsButtonSpec::primary(
-                    "+ Add Rule",
-                    ShellSettingsMessage::AddUnifiedFeedFilterRule,
-                )],
-            },
-        ];
-        for (idx, rule) in self.settings.unified_feed_filter_rules.iter().enumerate() {
-            let act_lbl = match rule.action {
-                scry_core::FeedFilterAction::Hide => "Hide",
-                scry_core::FeedFilterAction::CollapseStub => "Collapse Stub",
-            };
-            uf_filter_controls.push(SettingsControlSpec::SegmentedChoices {
-                label: Some(format!("{}  [{}]", rule.pattern, act_lbl)),
-                description: None,
-                options: vec![SettingsChoiceOption::new(
-                    format!("scry_settings_uf_rule_{idx}"),
-                    if rule.enabled { "Enabled" } else { "Paused" },
-                    rule.enabled,
-                    ShellSettingsMessage::ToggleUnifiedFeedFilterRule(idx),
-                )],
-                trailing_badges: Vec::new(),
-                reset: Some(SettingsButtonSpec::chip(
-                    "✕ Remove",
-                    ShellSettingsMessage::RemoveUnifiedFeedFilterRule(idx),
-                )),
-            });
-        }
-        cards.push(
-            SettingsCardSpec::new("Unified Feed Content Filters", uf_filter_controls)
-                .with_subtitle(
-                    "Filter cross-plugin Unified Feed items using keywords, #hashtags, @handles, or /regex/i.",
-                ),
-        );
 
         // 4. Smooth Scrolling
         let mut smooth_card = SettingsCardSpec::new(
@@ -6238,6 +6024,391 @@ impl SettingsController {
                 }
             }
         }
+
+        // 6. Unified Feed Cards
+        let uf_mode = self.settings.unified_feed_card_width_mode;
+        let uf_max_w = self.settings.unified_feed_max_card_width.clamp(320, 2400);
+        let uf_opts = vec![
+            SettingsChoiceOption::new(
+                "scry_settings_uf_width_auto",
+                "Auto (Match Plugins)",
+                uf_mode.is_none(),
+                ShellSettingsMessage::SetUnifiedFeedCardWidthMode(None),
+            ),
+            SettingsChoiceOption::new(
+                "scry_settings_uf_width_tight",
+                "Tight",
+                uf_mode == Some(scry_core::CardWidthMode::Tight),
+                ShellSettingsMessage::SetUnifiedFeedCardWidthMode(Some(
+                    scry_core::CardWidthMode::Tight,
+                )),
+            ),
+            SettingsChoiceOption::new(
+                "scry_settings_uf_width_fixed",
+                "Fixed",
+                uf_mode == Some(scry_core::CardWidthMode::Fixed),
+                ShellSettingsMessage::SetUnifiedFeedCardWidthMode(Some(
+                    scry_core::CardWidthMode::Fixed,
+                )),
+            ),
+            SettingsChoiceOption::new(
+                "scry_settings_uf_width_expand",
+                "Expand",
+                uf_mode == Some(scry_core::CardWidthMode::Expand),
+                ShellSettingsMessage::SetUnifiedFeedCardWidthMode(Some(
+                    scry_core::CardWidthMode::Expand,
+                )),
+            ),
+        ];
+        let mut uf_controls = vec![SettingsControlSpec::SegmentedChoices {
+            label: Some("Card Width Mode".to_string()),
+            description: Some(
+                "Auto inherits participating plugins' Tight/Fixed/Expand preference; or override explicitly."
+                    .to_string(),
+            ),
+            options: uf_opts,
+            trailing_badges: Vec::new(),
+            reset: None,
+        }];
+        if matches!(
+            uf_mode,
+            Some(scry_core::CardWidthMode::Tight | scry_core::CardWidthMode::Fixed)
+        ) {
+            uf_controls.push(SettingsControlSpec::Stepper {
+                label: "Max Card Width".to_string(),
+                description: Some(
+                    "Maximum width cap in logical pixels (320px – 2400px, default 860px)."
+                        .to_string(),
+                ),
+                value_display: format!("{uf_max_w}px"),
+                inline_input: Some(SettingsInlineInput {
+                    value: self.unified_feed_max_card_width_draft.clone(),
+                    placeholder: "860".to_string(),
+                    width_px: 56.0,
+                    on_input: Arc::new(ShellSettingsMessage::SetUnifiedFeedMaxCardWidthInput),
+                    on_submit: Some(ShellSettingsMessage::CommitUnifiedFeedMaxCardWidthInput),
+                }),
+                decrement_label: "−40px".to_string(),
+                on_decrement: (uf_max_w > 320)
+                    .then_some(ShellSettingsMessage::StepUnifiedFeedMaxCardWidth(-40)),
+                increment_label: "+40px".to_string(),
+                on_increment: (uf_max_w < 2400)
+                    .then_some(ShellSettingsMessage::StepUnifiedFeedMaxCardWidth(40)),
+                extra_chips: Vec::new(),
+                reset: Some(SettingsButtonSpec::reset_chip_if(
+                    uf_max_w != 860,
+                    ShellSettingsMessage::StepUnifiedFeedMaxCardWidth(860 - uf_max_w as i32),
+                )),
+            });
+        }
+        let mut uf_card = SettingsCardSpec::new("Unified Feed Cards", uf_controls).with_subtitle(
+            "Controls card width behavior across cross-plugin Container Unified Feeds.",
+        );
+        if uf_mode.is_some() || uf_max_w != 860 {
+            uf_card =
+                uf_card.with_reset("Reset", ShellSettingsMessage::ResetUnifiedFeedCardWidth);
+        }
+        cards.push(uf_card);
+
+        // 7. Unified Feed Content Filters
+        let uf_filter_action_opts = vec![
+            SettingsChoiceOption::new(
+                "scry_settings_uf_filter_hide",
+                "Hide",
+                self.uf_filter_draft_action == scry_core::FeedFilterAction::Hide,
+                ShellSettingsMessage::SetUnifiedFeedFilterDraftAction(
+                    scry_core::FeedFilterAction::Hide,
+                ),
+            ),
+            SettingsChoiceOption::new(
+                "scry_settings_uf_filter_stub",
+                "Collapse Stub",
+                self.uf_filter_draft_action == scry_core::FeedFilterAction::CollapseStub,
+                ShellSettingsMessage::SetUnifiedFeedFilterDraftAction(
+                    scry_core::FeedFilterAction::CollapseStub,
+                ),
+            ),
+        ];
+        let mut uf_filter_controls = vec![
+            SettingsControlSpec::SegmentedChoices {
+                label: Some("Rule Action".to_string()),
+                description: Some(
+                    "Hide removes matching items; Collapse Stub keeps a compact expandable stub."
+                        .to_string(),
+                ),
+                options: uf_filter_action_opts,
+                trailing_badges: vec![SettingsBadgeSpec::muted(format!(
+                    "{} active",
+                    self.settings
+                        .unified_feed_filter_rules
+                        .iter()
+                        .filter(|r| r.enabled)
+                        .count()
+                ))],
+                reset: (!self.settings.unified_feed_filter_rules.is_empty()).then(|| {
+                    SettingsButtonSpec::chip(
+                        "Clear All",
+                        ShellSettingsMessage::ClearUnifiedFeedFilterRules,
+                    )
+                }),
+            },
+            SettingsControlSpec::InputRow {
+                fields: vec![
+                    crate::SettingsInputField::new(
+                        &self.uf_filter_draft_pattern,
+                        "keyword, #hashtag, @handle, or /regex/i",
+                        ShellSettingsMessage::SetUnifiedFeedFilterDraftPattern,
+                    )
+                    .with_portion(1)
+                    .with_submit(ShellSettingsMessage::AddUnifiedFeedFilterRule),
+                ],
+                trailing_buttons: vec![SettingsButtonSpec::primary(
+                    "+ Add Rule",
+                    ShellSettingsMessage::AddUnifiedFeedFilterRule,
+                )],
+            },
+        ];
+        for (idx, rule) in self.settings.unified_feed_filter_rules.iter().enumerate() {
+            let act_lbl = match rule.action {
+                scry_core::FeedFilterAction::Hide => "Hide",
+                scry_core::FeedFilterAction::CollapseStub => "Collapse Stub",
+            };
+            uf_filter_controls.push(SettingsControlSpec::SegmentedChoices {
+                label: Some(format!("{}  [{}]", rule.pattern, act_lbl)),
+                description: None,
+                options: vec![SettingsChoiceOption::new(
+                    format!("scry_settings_uf_rule_{idx}"),
+                    if rule.enabled { "Enabled" } else { "Paused" },
+                    rule.enabled,
+                    ShellSettingsMessage::ToggleUnifiedFeedFilterRule(idx),
+                )],
+                trailing_badges: Vec::new(),
+                reset: Some(SettingsButtonSpec::chip(
+                    "✕ Remove",
+                    ShellSettingsMessage::RemoveUnifiedFeedFilterRule(idx),
+                )),
+            });
+        }
+        cards.push(
+            SettingsCardSpec::new("Unified Feed Content Filters", uf_filter_controls)
+                .with_subtitle(
+                    "Filter cross-plugin Unified Feed items using keywords, #hashtags, @handles, or /regex/i.",
+                ),
+        );
+
+        SettingsSectionSpec::new(cards)
+    }
+
+    fn build_media_spec(&self) -> SettingsSectionSpec<ShellSettingsMessage> {
+        let mut cards = Vec::with_capacity(3);
+
+        // 1. Expanded Image Scaling
+        let scaling_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> = ImageScalingMode::ALL
+            .iter()
+            .map(|&mode| {
+                SettingsChoiceOption::new(
+                    format!("scry_settings_image_scaling_{}", mode.id()),
+                    mode.label(),
+                    self.settings.image_scaling_mode == mode,
+                    ShellSettingsMessage::SetImageScalingMode(mode),
+                )
+            })
+            .collect();
+        let mut scaling_card = SettingsCardSpec::new(
+            "Expanded Image Scaling",
+            vec![SettingsControlSpec::SegmentedChoices {
+                label: Some("Scaling Backend".to_string()),
+                description: Some(
+                    "Switch live to compare sharpness and scrolling performance.".to_string(),
+                ),
+                options: scaling_opts,
+                trailing_badges: Vec::new(),
+                reset: None,
+            }],
+        )
+        .with_subtitle(
+            "Tiled CPU resamples static expanded images with Catmull-Rom bicubic filtering to exact window physical pixels across seamless synchronous tiles; Direct GPU uploads uncapped full-resolution textures directly.",
+        );
+        if self.settings.image_scaling_mode != ImageScalingMode::default() {
+            scaling_card = scaling_card.with_reset(
+                "Reset",
+                ShellSettingsMessage::SetImageScalingMode(ImageScalingMode::default()),
+            );
+        }
+        cards.push(scaling_card);
+
+        // 2. Media Memory & Residency
+        let cur_res_policy = self.settings.media_residency_policy;
+        let cur_pin_scope = self.settings.media_pin_scope;
+        let warm_mib =
+            scry_core::normalize_media_warm_budget_mib(self.settings.media_warm_budget_mib);
+        let res_policy_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> =
+            scry_core::MediaResidencyPolicy::ALL
+                .iter()
+                .map(|&pol| {
+                    SettingsChoiceOption::new(
+                        format!("scry_settings_media_residency_{}", pol.id()),
+                        pol.label(),
+                        cur_res_policy == pol,
+                        ShellSettingsMessage::SetMediaResidencyPolicy(pol),
+                    )
+                })
+                .collect();
+        let pin_scope_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> =
+            scry_core::MediaPinScope::ALL
+                .iter()
+                .map(|&scope| {
+                    SettingsChoiceOption::new(
+                        format!("scry_settings_media_pin_scope_{}", scope.id()),
+                        scope.label(),
+                        cur_pin_scope == scope,
+                        ShellSettingsMessage::SetMediaPinScope(scope),
+                    )
+                })
+                .collect();
+        let mut residency_controls = vec![
+            SettingsControlSpec::SegmentedChoices {
+                label: Some("Collapse & Retention Policy".to_string()),
+                description: Some(
+                    "Warm LRU Budget keeps collapsed full-resolution media warm up to a byte ceiling for instant re-expansion; Evict on Collapse drops full-resolution assets immediately when unpinned."
+                        .to_string(),
+                ),
+                options: res_policy_opts,
+                trailing_badges: Vec::new(),
+                reset: None,
+            },
+            SettingsControlSpec::SegmentedChoices {
+                label: Some("Active Pinning Scope".to_string()),
+                description: Some(
+                    "Visible Viewport Only pins expanded media mounted in an active viewport so Expand All stays bounded; All Active-Tab Expanded keeps off-screen expanded items on active tabs pinned."
+                        .to_string(),
+                ),
+                options: pin_scope_opts,
+                trailing_badges: Vec::new(),
+                reset: None,
+            },
+        ];
+        if cur_res_policy == scry_core::MediaResidencyPolicy::WarmLru {
+            residency_controls.push(SettingsControlSpec::Stepper {
+                label: "Warm Media Budget".to_string(),
+                description: Some(
+                    "Maximum warm memory ceiling for collapsed or off-screen full-resolution media (32 MiB – 2048 MiB, default 256 MiB; thumbnails use an isolated 64 MiB floor)."
+                        .to_string(),
+                ),
+                value_display: format!("{warm_mib} MiB"),
+                inline_input: Some(SettingsInlineInput {
+                    value: self.media_warm_budget_draft.clone(),
+                    placeholder: "256".to_string(),
+                    width_px: 56.0,
+                    on_input: Arc::new(ShellSettingsMessage::SetMediaWarmBudgetInput),
+                    on_submit: Some(ShellSettingsMessage::CommitMediaWarmBudgetInput),
+                }),
+                decrement_label: format!("−{} MiB", scry_core::MEDIA_WARM_BUDGET_STEP_MIB),
+                on_decrement: (warm_mib > scry_core::MIN_MEDIA_WARM_BUDGET_MIB).then_some(
+                    ShellSettingsMessage::StepMediaWarmBudgetMib(
+                        -scry_core::MEDIA_WARM_BUDGET_STEP_MIB,
+                    ),
+                ),
+                increment_label: format!("+{} MiB", scry_core::MEDIA_WARM_BUDGET_STEP_MIB),
+                on_increment: (warm_mib < scry_core::MAX_MEDIA_WARM_BUDGET_MIB).then_some(
+                    ShellSettingsMessage::StepMediaWarmBudgetMib(
+                        scry_core::MEDIA_WARM_BUDGET_STEP_MIB,
+                    ),
+                ),
+                extra_chips: Vec::new(),
+                reset: Some(SettingsButtonSpec::reset_chip_if(
+                    warm_mib != scry_core::DEFAULT_MEDIA_WARM_BUDGET_MIB,
+                    ShellSettingsMessage::StepMediaWarmBudgetMib(
+                        scry_core::DEFAULT_MEDIA_WARM_BUDGET_MIB as i32 - warm_mib as i32,
+                    ),
+                )),
+            });
+        }
+        residency_controls.push(SettingsControlSpec::ButtonRow {
+            label: Some("Immediate Reclamation".to_string()),
+            description: Some(
+                "Drop all cached decoded previews, resampled tiles, streamed GIF frames, and GPU textures while preserving private-tab source bytes and disk archives."
+                    .to_string(),
+            ),
+            buttons: vec![
+                SettingsButtonSpec::secondary(
+                    "Purge Cached Media Now",
+                    ShellSettingsMessage::PurgeMediaCaches,
+                )
+                .with_id("scry_settings_purge_media_caches"),
+            ],
+        });
+        let mut residency_card = SettingsCardSpec::new(
+            "Media Memory & Residency",
+            residency_controls,
+        )
+        .with_subtitle(
+            "Bounds resident memory across expanded images, physical tiles, streamed GIF rings, GPU textures, and unpinned original downloads.",
+        );
+        if cur_res_policy != scry_core::MediaResidencyPolicy::default()
+            || cur_pin_scope != scry_core::MediaPinScope::default()
+            || warm_mib != scry_core::DEFAULT_MEDIA_WARM_BUDGET_MIB
+        {
+            residency_card =
+                residency_card.with_reset("Reset", ShellSettingsMessage::ResetMediaResidency);
+        }
+        cards.push(residency_card);
+
+        // 3. External Media Playback
+        let is_player_modified =
+            self.settings.external_player_command != scry_core::DEFAULT_EXTERNAL_PLAYER_COMMAND;
+        let is_ytdlp_modified = self.settings.yt_dlp_command != scry_core::DEFAULT_YT_DLP_COMMAND;
+        let mut playback_card = SettingsCardSpec::new(
+            "External Media Playback",
+            vec![
+                SettingsControlSpec::TextInput {
+                    label: "External Media Player Command".to_string(),
+                    description: Some(
+                        "Leave empty to use your OS default media player, or set a custom player command (e.g. mpv --keep-open=yes or vlc)."
+                            .to_string(),
+                    ),
+                    value: self.external_player_draft.clone(),
+                    placeholder: "OS Default Media Player (e.g. mpv --keep-open=yes)".to_string(),
+                    is_password: false,
+                    input_width: Some(300.0),
+                    on_input: Arc::new(ShellSettingsMessage::SetExternalPlayerCommand),
+                    on_submit: None,
+                    trailing_button: None,
+                    reset: Some(SettingsButtonSpec::reset_chip_if(
+                        is_player_modified,
+                        ShellSettingsMessage::ResetExternalPlayerCommand,
+                    )),
+                },
+                SettingsControlSpec::TextInput {
+                    label: "yt-dlp Command".to_string(),
+                    description: Some(
+                        "Executable invoked when staging streaming video+audio into verified local media before external playback."
+                            .to_string(),
+                    ),
+                    value: self.yt_dlp_draft.clone(),
+                    placeholder: scry_core::DEFAULT_YT_DLP_COMMAND.to_string(),
+                    is_password: false,
+                    input_width: Some(300.0),
+                    on_input: Arc::new(ShellSettingsMessage::SetYtDlpCommand),
+                    on_submit: None,
+                    trailing_button: None,
+                    reset: Some(SettingsButtonSpec::reset_chip_if(
+                        is_ytdlp_modified,
+                        ShellSettingsMessage::ResetYtDlpCommand,
+                    )),
+                },
+            ],
+        )
+        .with_subtitle(
+            "Shared across all plugins and Unified Feed containers when opening videos, animations, or media in an external player.",
+        );
+        if is_player_modified || is_ytdlp_modified {
+            playback_card = playback_card.with_reset(
+                "Reset",
+                ShellSettingsMessage::ResetExternalPlaybackCommands,
+            );
+        }
+        cards.push(playback_card);
 
         SettingsSectionSpec::new(cards)
     }
@@ -6408,7 +6579,7 @@ impl SettingsController {
                     group: ScopeGroup::Shell,
                     scope: scry_core::KeybindScope::Tab,
                     short_scope: "Shell".to_string(),
-                    full_scope: "Browser Shell".to_string(),
+                    full_scope: "Shell".to_string(),
                     action_label: cmd.description().to_string(),
                     sequences: seqs,
                 });
@@ -6689,7 +6860,7 @@ impl SettingsController {
             ),
             SettingsChoiceOption::new(
                 "kb_scope_shell",
-                "Browser Shell",
+                "Shell",
                 eff_scope == KeybindScopeFilter::Shell,
                 ShellSettingsMessage::SelectKeybindScopeFilter(KeybindScopeFilter::Shell),
             ),
@@ -6839,7 +7010,7 @@ impl SettingsController {
             }
         }
 
-        // 2. Browser Shell Card (38 ShellCommands grouped into 4 Title-Case categories)
+        // 2. Shell Card (38 ShellCommands grouped into 4 Title-Case categories)
         if matches!(eff_scope, KeybindScopeFilter::All | KeybindScopeFilter::Shell) {
             let has_shell_overrides = !self.settings.shell_keybinds.is_empty();
             const SHELL_CATEGORIES: &[&str] = &[
@@ -6871,7 +7042,7 @@ impl SettingsController {
                         act_name,
                         desc,
                         cat,
-                        "Browser Shell",
+                        "Shell",
                         &default_vec,
                         &effective_vec,
                     ) {
@@ -6895,7 +7066,7 @@ impl SettingsController {
             }
 
             if !shell_controls.is_empty() || !is_filtering {
-                let mut shell_card = SettingsCardSpec::new("Browser Shell", shell_controls)
+                let mut shell_card = SettingsCardSpec::new("Shell", shell_controls)
                     .with_subtitle("Global window, tab tree, history, and search shortcuts");
                 if has_shell_overrides {
                     shell_card = shell_card.with_reset(
@@ -7024,11 +7195,10 @@ impl SettingsController {
         let mut cards = Vec::with_capacity(5);
 
         // 1. Privacy & HTTP User-Agent Policy Card
-        let ua_reset = if vm.is_default_user_agent_modified {
-            SettingsButtonSpec::chip("Reset", ShellSettingsMessage::ResetDefaultUserAgent)
-        } else {
-            SettingsButtonSpec::disabled("Reset")
-        };
+        let ua_reset = SettingsButtonSpec::reset_chip_if(
+            vm.is_default_user_agent_modified,
+            ShellSettingsMessage::ResetDefaultUserAgent,
+        );
         cards.push(
             SettingsCardSpec::new(
                 "Privacy & HTTP User-Agent Policy",
@@ -8570,5 +8740,169 @@ mod tests {
                 if buttons.iter().any(|b| b.label == "Confirm Reset All")
             )
         }));
+    }
+
+    #[test]
+    fn test_media_and_playback_section_split_shell_headers_and_typable_numeric_steppers() {
+        let (_sandbox, mut core) = crate::ShellCore::sandboxed(
+            "media_section_and_typable_steppers",
+            RuntimeRouter::new(),
+        );
+
+        // 1. Ordered global Shell sections: appearance, media, screenshots, keybindings, privacy, plugins, backup
+        assert_eq!(
+            ordered_settings_sections(false, &[]),
+            vec![
+                "appearance",
+                "media",
+                "screenshots",
+                "keybindings",
+                "privacy",
+                "plugins",
+                "backup",
+            ]
+        );
+        assert_eq!(
+            ordered_settings_sections(true, &[]),
+            vec![
+                "appearance",
+                "media",
+                "screenshots",
+                "keybindings",
+                "privacy",
+                "backup",
+            ]
+        );
+
+        // 2. "media" section owns the 3 media/playback cards; "appearance" does not duplicate them
+        let media_spec = core
+            .settings()
+            .global_section_spec("media", core.router());
+        let media_titles: Vec<&str> = media_spec.cards.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(
+            media_titles,
+            vec![
+                "Expanded Image Scaling",
+                "Media Memory & Residency",
+                "External Media Playback",
+            ]
+        );
+        let app_spec = core
+            .settings()
+            .global_section_spec("appearance", core.router());
+        for moved in [
+            "Expanded Image Scaling",
+            "Media Memory & Residency",
+            "External Media Playback",
+        ] {
+            assert!(
+                !app_spec.cards.iter().any(|c| c.title == moved),
+                "Card '{moved}' must live in 'media', not 'appearance'"
+            );
+        }
+
+        // 3. Keybindings section uses "Shell" (not "Browser Shell") for scope pill and card title
+        let kb_spec = core
+            .settings()
+            .global_section_spec("keybindings", core.router());
+        assert!(
+            kb_spec.cards.iter().any(|c| c.title == "Shell"),
+            "Keybindings card must be titled 'Shell'"
+        );
+        assert!(
+            !kb_spec.cards.iter().any(|c| c.title == "Browser Shell"),
+            "Legacy 'Browser Shell' card title must be replaced by 'Shell'"
+        );
+
+        // 4. "Warm Media Budget" exposes inline_input and updates MediaStore live + clamps on commit!
+        let warm_has_inline = media_spec.iter_controls().any(|c| {
+            matches!(
+                c,
+                SettingsControlSpec::Stepper {
+                    label,
+                    inline_input: Some(inp),
+                    reset: Some(_),
+                    ..
+                } if label == "Warm Media Budget" && inp.value == "256" && inp.placeholder == "256"
+            )
+        });
+        assert!(
+            warm_has_inline,
+            "Warm Media Budget stepper must expose inline_input initialized to '256'"
+        );
+
+        let _ = core.dispatch(crate::ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::SetMediaWarmBudgetInput("512".to_string()),
+            false,
+        )));
+        let _ = core.dispatch(crate::ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::CommitMediaWarmBudgetInput,
+            false,
+        )));
+        assert_eq!(core.settings().shell_settings().media_warm_budget_mib, 512);
+        assert_eq!(
+            core.media_store().residency_config().warm_budget_bytes,
+            512 * 1024 * 1024
+        );
+
+        // Out-of-range low ("8") clamps to 32 MiB on commit; high ("9999") clamps to 2048 MiB on commit
+        let _ = core.dispatch(crate::ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::SetMediaWarmBudgetInput("8".to_string()),
+            false,
+        )));
+        let _ = core.dispatch(crate::ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::CommitMediaWarmBudgetInput,
+            false,
+        )));
+        assert_eq!(core.settings().shell_settings().media_warm_budget_mib, 32);
+
+        let _ = core.dispatch(crate::ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::SetMediaWarmBudgetInput("9999".to_string()),
+            false,
+        )));
+        let _ = core.dispatch(crate::ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::CommitMediaWarmBudgetInput,
+            false,
+        )));
+        assert_eq!(core.settings().shell_settings().media_warm_budget_mib, 2048);
+
+        // ResetMediaResidency restores 256 MiB and syncs draft back to "256"
+        let _ = core.dispatch(crate::ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::ResetMediaResidency,
+            false,
+        )));
+        assert_eq!(core.settings().shell_settings().media_warm_budget_mib, 256);
+
+        // 5. Unified Feed "Max Card Width" exposes inline_input and commits typed pixel widths!
+        let _ = core.dispatch(crate::ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::SetUnifiedFeedCardWidthMode(Some(scry_core::CardWidthMode::Fixed)),
+            false,
+        )));
+        let app_fixed = core
+            .settings()
+            .global_section_spec("appearance", core.router());
+        assert!(app_fixed.iter_controls().any(|c| {
+            matches!(
+                c,
+                SettingsControlSpec::Stepper {
+                    label,
+                    inline_input: Some(inp),
+                    reset: Some(_),
+                    ..
+                } if label == "Max Card Width" && inp.value == "860"
+            )
+        }));
+        let _ = core.dispatch(crate::ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::SetUnifiedFeedMaxCardWidthInput("1040".to_string()),
+            false,
+        )));
+        let _ = core.dispatch(crate::ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::CommitUnifiedFeedMaxCardWidthInput,
+            false,
+        )));
+        assert_eq!(
+            core.settings().shell_settings().unified_feed_max_card_width,
+            1040
+        );
     }
 }

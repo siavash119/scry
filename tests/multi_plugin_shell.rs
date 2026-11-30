@@ -1664,9 +1664,10 @@ async fn test_settings_window_5_chan_sections_scrollable_responsive_top_bar_and_
         ordered,
         vec![
             "appearance",
+            "media",
+            "screenshots",
             "keybindings",
             "privacy",
-            "screenshots",
             "plugins",
             "backup",
             "chan:general",
@@ -2052,13 +2053,13 @@ async fn test_toolbar_per_plugin_reset_space_preserving_fallback_and_profile_fol
         .settings_mut()
         .request_reset(PendingSettingsReset::PluginSettings {
             plugin_id: CHAN_PLUGIN_ID.to_string(),
-            plugin_name: "4chan & Archives".to_string(),
+            plugin_name: "Chan".to_string(),
         });
     assert_eq!(
         shell.pending_settings_reset(),
         Some(&PendingSettingsReset::PluginSettings {
             plugin_id: CHAN_PLUGIN_ID.to_string(),
-            plugin_name: "4chan & Archives".to_string(),
+            plugin_name: "Chan".to_string(),
         })
     );
     assert_settings_window_renders_headlessly(&shell).await;
@@ -2077,7 +2078,7 @@ async fn test_toolbar_per_plugin_reset_space_preserving_fallback_and_profile_fol
         .settings_mut()
         .request_reset(PendingSettingsReset::PluginSettings {
             plugin_id: CHAN_PLUGIN_ID.to_string(),
-            plugin_name: "4chan & Archives".to_string(),
+            plugin_name: "Chan".to_string(),
         });
     let _ = shell.apply_settings(|ctrl, router| ctrl.confirm_pending_reset(router));
     assert!(shell.pending_settings_reset().is_none());

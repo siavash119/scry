@@ -862,7 +862,7 @@ impl PluginCore for NotesCore {
     fn settings_sections(&self) -> Vec<PluginSettingsSection> {
         vec![PluginSettingsSection {
             id: "general".to_string(),
-            label: "Defaults".to_string(),
+            label: "Reading".to_string(),
         }]
     }
 

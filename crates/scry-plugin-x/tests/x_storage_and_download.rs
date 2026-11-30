@@ -545,13 +545,20 @@ fn core_exposes_declarative_storage_settings_and_enforces_auto_pin_and_pinned_on
     let mut tabs = PluginTabStore::new();
     let _ = core.init(&pctx, Default::default(), &mut tabs);
 
-    // Verify declarative `Storage & Archiving` section is registered and non-empty
+    // Verify declarative `Archiving & Storage` and aligned XPlugin section labels are registered
     let sections = core.settings_sections();
-    assert!(
+    assert_eq!(
         sections
             .iter()
-            .any(|s| s.id == "storage" && s.label == "Storage & Archiving"),
-        "XPlugin must contribute 'Storage & Archiving' settings section, got: {sections:?}"
+            .map(|s| (s.id.as_str(), s.label.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("reading", "Reading"),
+            ("session", "Session & Auth"),
+            ("storage", "Archiving & Storage"),
+            ("filters", "Filters"),
+        ],
+        "XPlugin must contribute aligned settings section labels, got: {sections:?}"
     );
     let spec = core.settings_section_spec("storage");
     assert!(!spec.cards.is_empty());

@@ -692,7 +692,7 @@ fn test_egui_external_archives_and_network_settings_section_mutates_rate_limiter
 
     let rendered = collect_texts(&out.shapes);
     for expected in [
-        "External Archives & Network",
+        "External Archives",
         "Enforce Request Rate Limits",
         "ChanSite API Min Interval",
         "ChanSite Media Max Concurrent",
@@ -703,7 +703,7 @@ fn test_egui_external_archives_and_network_settings_section_mutates_rate_limiter
     ] {
         assert!(
             rendered.iter().any(|t| t.contains(expected)),
-            "Expected '{expected}' in rendered egui External Archives & Network section; got: {rendered:?}"
+            "Expected '{expected}' in rendered egui External Archives section; got: {rendered:?}"
         );
     }
 
@@ -857,9 +857,11 @@ fn test_egui_all_5_declarative_global_shell_sections_color_hex_row_and_keybind_c
     );
     assert!(!shell.settings().is_recording_keybind());
 
-    // 3. Render all 5 global sections ("appearance", "privacy", "keybindings", "plugins", "backup") at both wide & narrow widths!
+    // 3. Render all global sections ("appearance", "media", "screenshots", "keybindings", "privacy", "plugins", "backup") at both wide & narrow widths!
     for (sec_id, expected_heading) in [
         ("appearance", "Global Shell Theme"),
+        ("media", "Expanded Image Scaling"),
+        ("screenshots", "Outputs & Destination"),
         ("privacy", "Privacy & HTTP User-Agent Policy"),
         ("keybindings", "Keyboard Shortcuts"),
         ("plugins", "Installed Plugins & URL Routing Priority"),

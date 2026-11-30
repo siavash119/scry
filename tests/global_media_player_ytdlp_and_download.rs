@@ -638,13 +638,13 @@ async fn test_global_player_and_ytdlp_migration_from_x_json_and_custom_player_in
     // Verify global SettingsController exposes External Media Playback controls while XPlugin settings UI
     // keeps External Video & Media Playback policy without duplicate binary text inputs!
     let empty_router = RuntimeRouter::new();
-    let appearance_spec = ctrl.global_section_spec("appearance", &empty_router);
+    let media_spec = ctrl.global_section_spec("media", &empty_router);
     assert!(
-        appearance_spec
+        media_spec
             .cards
             .iter()
             .any(|c| c.title.contains("External Media")),
-        "Global Appearance & Media settings must expose External Media Playback card"
+        "Global Media & Playback settings must expose External Media Playback card"
     );
     let x_probe = XPlugin::new();
     let x_general_spec = scry_runtime::PluginCore::settings_section_spec(&x_probe, "general");

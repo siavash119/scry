@@ -364,7 +364,7 @@ impl PluginCore for ChanCore {
     }
 
     fn name(&self) -> &'static str {
-        "4chan & Archives"
+        "Chan"
     }
 
     fn short_display_name(&self) -> &str {
@@ -1672,23 +1672,23 @@ impl PluginCore for ChanCore {
         vec![
             PluginSettingsSection {
                 id: "general".to_string(),
-                label: "General & Reading".to_string(),
+                label: "Reading".to_string(),
             },
             PluginSettingsSection {
                 id: "auth".to_string(),
-                label: "Auth & Posting".to_string(),
+                label: "Session & Auth".to_string(),
             },
             PluginSettingsSection {
                 id: "storage".to_string(),
-                label: "Archives & Storage".to_string(),
+                label: "Archiving & Storage".to_string(),
             },
             PluginSettingsSection {
                 id: "external_archives".to_string(),
-                label: "External Archives & Network".to_string(),
+                label: "External Archives".to_string(),
             },
             PluginSettingsSection {
                 id: "filters".to_string(),
-                label: "4chan X Filters".to_string(),
+                label: "Filters".to_string(),
             },
         ]
     }
