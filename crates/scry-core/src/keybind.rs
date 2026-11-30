@@ -2,11 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hash::Hash;
 
-/// Fixed height of every non-stacked 3-track keybind capture row (`36.0`px).
-pub const KEYBIND_ROW_HEIGHT: f32 = 36.0;
+/// Fixed height of every non-stacked 3-track keybind capture row (`30.0`px).
+pub const KEYBIND_ROW_HEIGHT: f32 = 30.0;
 
-/// Fixed inner control height (`28.0`px) inside a `36.0`px keybind capture row.
-pub const KEYBIND_CONTROL_HEIGHT: f32 = 28.0;
+/// Fixed inner control height (`26.0`px) inside a `30.0`px keybind capture row.
+pub const KEYBIND_CONTROL_HEIGHT: f32 = 26.0;
 
 /// Fixed horizontal width (`220.0`px) of Track 2 (direct-type chord input / live capture readout).
 pub const KEYBIND_TRACK2_WIDTH: f32 = 220.0;

@@ -144,12 +144,24 @@ pub fn settings_card<'a, M: Clone + 'a>(
 
 /// Renders a responsive label + control row using [`SETTINGS_ROW_STACK_BREAKPOINT`]:
 /// stacks `label` + `description` vertically above `control` when `detail_width < 500.0`,
-/// otherwise aligns `label` + `description` (`Length::Fill`) on the left and `control` (`Length::Shrink`) on the right.
+/// otherwise aligns `label` + `description` (`Length::Fill`) on the left and `control` (`Length::Shrink`,
+/// capped so the label column always retains `>= 48%` width) on the right.
 pub fn settings_row<'a, M: Clone + 'a>(
     label: impl Into<String>,
     description: Option<&str>,
     control: Element<'a, M>,
     detail_width: f32,
+    palette: &AppPalette,
+) -> Element<'a, M> {
+    settings_row_inner(label, description, control, detail_width, false, palette)
+}
+
+fn settings_row_inner<'a, M: Clone + 'a>(
+    label: impl Into<String>,
+    description: Option<&str>,
+    control: Element<'a, M>,
+    detail_width: f32,
+    force_stack: bool,
     palette: &AppPalette,
 ) -> Element<'a, M> {
     let p = *palette;
@@ -160,20 +172,139 @@ pub fn settings_row<'a, M: Clone + 'a>(
         label_col = label_col.push(text(desc.to_string()).size(11).color(p.text_muted).boxed());
     }
 
-    if detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
+    if force_stack || detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
         column![label_col.width(Length::Fill), control]
             .spacing(6)
             .width(Length::Fill)
             .boxed()
     } else {
+        let eff_row_w = (detail_width - 72.0).max(360.0);
+        let max_ctrl_w = (eff_row_w * 0.52).max(180.0);
         row![
             label_col.width(Length::Fill),
-            container(control).width(Length::Shrink),
+            CappedShrinkBox {
+                content: container(control).width(Length::Shrink).boxed(),
+                max_width: max_ctrl_w,
+            }
+            .boxed(),
         ]
         .spacing(12)
         .align_y(Alignment::Center)
         .width(Length::Fill)
         .boxed()
+    }
+}
+
+/// Shrink-to-fit wrapper that caps the maximum horizontal width offered to a right-hand
+/// settings control so `label_col` (`Length::Fill`) always retains `>= 48%` of the row width.
+struct CappedShrinkBox<'a, Message> {
+    content: Element<'a, Message>,
+    max_width: f32,
+}
+
+impl<Message> iced::advanced::widget::Meta for CappedShrinkBox<'_, Message> {}
+
+impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for CappedShrinkBox<'_, Message>
+{
+    fn size(&self) -> iced::Size<Length> {
+        iced::Size::new(Length::Shrink, Length::Shrink)
+    }
+
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        self.content.tag()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        self.content.state()
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        self.content.diff(tree);
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        let max_w = if limits.infinite.width {
+            self.max_width
+        } else {
+            self.max_width.min(limits.max.width)
+        }
+        .max(limits.min.width);
+        let capped = iced::advanced::layout::Limits::new(
+            limits.min,
+            iced::Size::new(max_w, limits.max.height),
+        );
+        self.content.layout(tree, renderer, &capped);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content
+            .operate(tree, layout, viewport, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content
+            .update(tree, event, layout, cursor, renderer, shell, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.content
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: iced::Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content
+            .overlay(tree, layout, renderer, viewport, translation, window)
     }
 }
 
@@ -331,9 +462,11 @@ pub fn settings_stepper<'a, M: Clone + 'a>(
         .spacing(6)
         .align_y(Alignment::Center);
 
+    r = r.push(Space::new().width(Length::Fixed(2.0)).boxed());
     if let Some(rst) = on_reset {
-        r = r.push(Space::new().width(Length::Fixed(2.0)).boxed());
         r = r.push(settings_reset_chip("Reset", &p, rst));
+    } else {
+        r = r.push(settings_disabled_reset_chip("Reset", &p));
     }
 
     r.wrap().boxed()
@@ -428,6 +561,18 @@ pub fn settings_reset_chip<'a, M: Clone + 'a>(
         .boxed()
 }
 
+/// Renders a disabled reset chip matching the exact `11px` font size and `[4, 8]` padding of [`settings_reset_chip`].
+pub fn settings_disabled_reset_chip<'a, M: Clone + 'a>(
+    label: impl Into<String>,
+    palette: &AppPalette,
+) -> Element<'a, M> {
+    let p = *palette;
+    button(text(label.into()).size(11).wrapping(Wrapping::None))
+        .padding([4, 8])
+        .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+        .boxed()
+}
+
 /// Internal UI event produced when rendering a [`scry_runtime::SettingsSectionSpec<M>`] in Iced.
 #[derive(Clone)]
 pub enum DeclarativeSettingsEvent<M> {
@@ -463,6 +608,7 @@ fn render_settings_button_spec<'a, M: Clone + 'static, E: Clone + 'static>(
     let palette = *p;
     let btn_id = btn.id;
     let el: Element<'a, E> = match (btn.kind, btn.on_press) {
+        (SettingsButtonKind::Chip, None) => settings_disabled_reset_chip(btn.label, p),
         (_, None) => button(text(btn.label).size(12).wrapping(Wrapping::None))
             .padding([4, 8])
             .style(move |_theme, _status| toolbar_disabled_button_style(&palette))
@@ -912,9 +1058,22 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
 
     for card in spec.cards {
         let mut body_col: iced::widget::Column<Element<'a, E>> =
-            column![].spacing(12).width(Length::Fill);
+            column![].spacing(0).width(Length::Fill);
+        let mut prev_is_kb_or_hdr = false;
 
-        for ctrl in card.controls {
+        for (c_idx, ctrl) in card.controls.into_iter().enumerate() {
+            let cur_is_kb = matches!(ctrl, SettingsControlSpec::KeybindCaptureRow { .. });
+            let cur_is_kb_or_hdr = cur_is_kb
+                || matches!(ctrl, SettingsControlSpec::SectionHeader { .. });
+            if c_idx > 0 {
+                let gap = if prev_is_kb_or_hdr && cur_is_kb {
+                    3.0
+                } else {
+                    12.0
+                };
+                body_col = body_col.push(Space::new().height(Length::Fixed(gap)).boxed());
+            }
+            prev_is_kb_or_hdr = cur_is_kb_or_hdr;
             let elem: Element<'a, E> = match ctrl {
                 SettingsControlSpec::Toggle {
                     id,
@@ -1093,6 +1252,20 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     trailing_badges,
                     reset,
                 } => {
+                    let item_count = options.len() + trailing_badges.len();
+                    let total_label_chars: usize = options
+                        .iter()
+                        .map(|o| o.display_label().chars().count())
+                        .sum::<usize>()
+                        + trailing_badges
+                            .iter()
+                            .map(|b| b.label.chars().count())
+                            .sum::<usize>();
+                    let force_stack = scry_runtime::should_stack_choice_or_button_row(
+                        item_count,
+                        total_label_chars,
+                        detail_width,
+                    );
                     let mut r: iced::widget::Row<Element<'a, E>> =
                         row![].spacing(6).align_y(Alignment::Center);
                     for opt in options {
@@ -1115,9 +1288,16 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     for b in &trailing_badges {
                         r = r.push(render_settings_badge_spec(b, &p));
                     }
-                    let ctrl_el = r.wrap().boxed();
+                    let ctrl_el = r.wrap().vertical_spacing(6).boxed();
                     if let Some(lbl) = label {
-                        settings_row(lbl, description.as_deref(), ctrl_el, detail_width, &p)
+                        settings_row_inner(
+                            lbl,
+                            description.as_deref(),
+                            ctrl_el,
+                            detail_width,
+                            force_stack,
+                            &p,
+                        )
                     } else {
                         ctrl_el
                     }
@@ -1293,13 +1473,28 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     description,
                     buttons,
                 } => {
+                    let item_count = buttons.len();
+                    let total_label_chars: usize =
+                        buttons.iter().map(|b| b.label.chars().count()).sum();
+                    let force_stack = scry_runtime::should_stack_choice_or_button_row(
+                        item_count,
+                        total_label_chars,
+                        detail_width,
+                    );
                     let mut r = row![].spacing(6).align_y(Alignment::Center);
                     for b in buttons {
                         r = r.push(render_settings_button_spec(b, wrap_plugin, &p));
                     }
-                    let btns_el = r.wrap().boxed();
+                    let btns_el = r.wrap().vertical_spacing(6).boxed();
                     if let Some(lbl) = label {
-                        settings_row(lbl, description.as_deref(), btns_el, detail_width, &p)
+                        settings_row_inner(
+                            lbl,
+                            description.as_deref(),
+                            btns_el,
+                            detail_width,
+                            force_stack,
+                            &p,
+                        )
                     } else {
                         btns_el
                     }
@@ -1473,7 +1668,7 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     } else {
                         let mut ti = text_input("Unbound", csv_value)
                             .size(12)
-                            .padding([5, 8])
+                            .padding([4, 8])
                             .width(Length::Fill)
                             .style(move |_theme, status| {
                                 validated_text_input_style(&p, status, is_invalid)
@@ -1936,7 +2131,16 @@ mod tests {
         assert_eq!(baseline_rows.len(), 38);
 
         let ref_row = baseline_rows[0];
+        assert_eq!(KEYBIND_ROW_HEIGHT, 30.0);
+        assert_eq!(KEYBIND_CONTROL_HEIGHT, 26.0);
         assert!((ref_row.row_rect.height - KEYBIND_ROW_HEIGHT).abs() <= 0.5);
+        assert!(
+            (baseline_rows[1].row_rect.y - (ref_row.row_rect.y + ref_row.row_rect.height) - 3.0)
+                .abs()
+                <= 0.5,
+            "Consecutive KeybindCaptureRows in Iced must use compact 3.0px vertical gap, got {}",
+            baseline_rows[1].row_rect.y - (ref_row.row_rect.y + ref_row.row_rect.height)
+        );
         assert!((ref_row.track2_rect.width - KEYBIND_TRACK2_WIDTH).abs() <= 0.5);
         assert!((ref_row.slot_a_rect.width - KEYBIND_TRACK3_RECORD_WIDTH).abs() <= 0.5);
         assert!((ref_row.slot_b_rect.width - KEYBIND_TRACK3_RESET_WIDTH).abs() <= 0.5);
@@ -2256,6 +2460,219 @@ mod tests {
                 "RequestResetAllKeybindings shifted keybind row {idx} Y from {} to {}",
                 b.row_rect.y,
                 d.row_rect.y
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_segmented_choices_and_button_row_stack_above_multi_item_pills_without_squashing_descriptions()
+    {
+        use scry_runtime::{
+            SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec,
+            SettingsSectionSpec,
+        };
+
+        let Some(renderer) =
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+                .await
+        else {
+            panic!("headless renderer unavailable");
+        };
+
+        let spec = SettingsSectionSpec::new(vec![SettingsCardSpec::new(
+            "Responsive Wrapping Controls",
+            vec![
+                SettingsControlSpec::SegmentedChoices {
+                    label: Some("Prioritized Providers (queried in order on 404)".to_string()),
+                    description: Some(
+                        "Click a provider pill to inspect or reorder third-party archives queried automatically on 404."
+                            .to_string(),
+                    ),
+                    options: [
+                        "arch.b4k.dev",
+                        "desuarchive.org",
+                        "warosu.org",
+                        "archived.moe",
+                        "thebarchive.com",
+                        "4plebs.org",
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        SettingsChoiceOption::new(format!("prov_{i}"), name, i == 0, TestFormMsg::Toggle(true))
+                    })
+                    .collect(),
+                    trailing_badges: Vec::new(),
+                    reset: None,
+                },
+                SettingsControlSpec::ButtonRow {
+                    label: Some("Cloudflare Clearance & Origin Cookies".to_string()),
+                    description: Some(
+                        "Import browser clearance cookies or launch your external browser to refresh expired tokens."
+                            .to_string(),
+                    ),
+                    buttons: vec![
+                        SettingsButtonSpec::primary("Import from Browser", TestFormMsg::Save),
+                        SettingsButtonSpec::secondary("Paste Clipboard", TestFormMsg::Browse),
+                        SettingsButtonSpec::secondary("Open in Browser", TestFormMsg::OpenFolder),
+                    ],
+                },
+                SettingsControlSpec::SegmentedChoices {
+                    label: Some("Card Width Mode".to_string()),
+                    description: Some(
+                        "Choose Tight content hugging, Fixed width, or full-stream Expand."
+                            .to_string(),
+                    ),
+                    options: ["Tight", "Fixed", "Expand"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, name)| {
+                            SettingsChoiceOption::new(
+                                format!("cw_{i}"),
+                                name,
+                                i == 0,
+                                TestFormMsg::Toggle(false),
+                            )
+                        })
+                        .collect(),
+                    trailing_badges: Vec::new(),
+                    reset: None,
+                },
+            ],
+        )]);
+
+        let width = 760.0_f32;
+        let mut el = render_stateless_settings_section_spec(
+            spec,
+            Size::new(width, 900.0),
+            &DARK_PALETTE,
+        );
+        let mut tree = Tree::empty();
+        tree.diff(&mut el);
+        el.layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(width, 2000.0)),
+        );
+
+        let card_col = &tree.children[0].children[0];
+        let body_col = &card_col.children[1];
+        // body_col children with 0-spacing + Space separators: [ctrl0, space, ctrl1, space, ctrl2]
+        let ctrl0 = &body_col.children[0];
+        let ctrl1 = &body_col.children[2];
+        let ctrl2 = &body_col.children[4];
+
+        // 1. Multi-pill SegmentedChoices (> 3 options) MUST stack label+description full-width above pills!
+        assert!(
+            ctrl0.children[0].size.width >= 680.0,
+            "6-pill SegmentedChoices label+description must span full card width (>=680px), got {}",
+            ctrl0.children[0].size.width
+        );
+        assert!(
+            ctrl0.children[1].translation.y >= ctrl0.children[0].size.height,
+            "6-pill SegmentedChoices pills must sit vertically below label+description"
+        );
+
+        // 2. Long-label ButtonRow (> 34 total label chars) MUST stack label+description full-width above buttons!
+        assert!(
+            ctrl1.children[0].size.width >= 680.0,
+            "Long ButtonRow label+description must span full card width (>=680px), got {}",
+            ctrl1.children[0].size.width
+        );
+        assert!(
+            ctrl1.children[1].translation.y >= ctrl1.children[0].size.height,
+            "Long ButtonRow buttons must sit vertically below label+description"
+        );
+
+        // 3. Compact 3-pill SegmentedChoices (<= 3 items && <= 34 chars) stays side-by-side AND retains >= 45% label width!
+        assert!(
+            ctrl2.children[1].translation.x > ctrl2.children[0].translation.x + 200.0,
+            "Compact 3-pill SegmentedChoices must stay side-by-side at 760px width"
+        );
+        assert!(
+            ctrl2.children[0].size.width >= (width - 32.0) * 0.45,
+            "Side-by-side settings_row label column must retain >= 45% width, got {}",
+            ctrl2.children[0].size.width
+        );
+    }
+
+    #[tokio::test]
+    async fn test_stepper_always_renders_reset_chip_with_zero_horizontal_shift_between_default_and_modified()
+    {
+        use scry_runtime::{SettingsCardSpec, SettingsControlSpec, SettingsSectionSpec};
+
+        let Some(renderer) =
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+                .await
+        else {
+            panic!("headless renderer unavailable");
+        };
+
+        let measure_stepper = |is_modified: bool| -> Vec<iced::Rectangle> {
+            let val_lbl = if is_modified { "14pt" } else { "13pt" };
+            let spec = SettingsSectionSpec::new(vec![SettingsCardSpec::new(
+                "Typography",
+                vec![SettingsControlSpec::simple_stepper(
+                    "Post Font Size",
+                    Some("Base point size for post cards.".to_string()),
+                    val_lbl,
+                    Some(TestFormMsg::StepDec),
+                    Some(TestFormMsg::StepInc),
+                    is_modified.then_some(TestFormMsg::Reset),
+                )],
+            )]);
+            let mut el = render_stateless_settings_section_spec(
+                spec,
+                Size::new(760.0, 400.0),
+                &DARK_PALETTE,
+            );
+            let mut tree = Tree::empty();
+            tree.diff(&mut el);
+            el.layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(760.0, 800.0)),
+            );
+            let body_col = &tree.children[0].children[0].children[1];
+            let row_node = &body_col.children[0];
+            // row_node = [label_col, CappedShrinkBox(container([Wrapping(row![pill, dec, inc, reset])]))]
+            let ctrl_row = &row_node.children[1].children[0];
+            ctrl_row
+                .children
+                .iter()
+                .map(|c| iced::Rectangle {
+                    x: c.translation.x,
+                    y: c.translation.y,
+                    width: c.size.width,
+                    height: c.size.height,
+                })
+                .collect()
+        };
+
+        let default_items = measure_stepper(false);
+        let modified_items = measure_stepper(true);
+        assert_eq!(
+            default_items.len(),
+            4,
+            "Unmodified Stepper must ALWAYS render [pill, dec, inc, disabled Reset] (4 children), got {}",
+            default_items.len()
+        );
+        assert_eq!(modified_items.len(), 4);
+
+        // Disabled Reset chip and enabled Reset chip must have identical width & height (11px font, [4, 8] padding)
+        let def_reset = default_items[3];
+        let mod_reset = modified_items[3];
+        assert!(
+            (def_reset.width - mod_reset.width).abs() <= 0.1
+                && (def_reset.height - mod_reset.height).abs() <= 0.1,
+            "Disabled vs enabled Reset chip size diverged: {def_reset:?} vs {mod_reset:?}"
+        );
+        for idx in 1..4 {
+            assert!(
+                (default_items[idx].x - modified_items[idx].x).abs() <= 1.0,
+                "Stepper child {idx} shifted horizontally from {} to {}",
+                default_items[idx].x,
+                modified_items[idx].x
             );
         }
     }

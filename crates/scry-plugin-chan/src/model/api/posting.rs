@@ -427,7 +427,7 @@ pub fn format_captcha_task_title(raw_title: &str) -> (String, Vec<Vec<u8>>) {
 pub fn extract_captcha_json_from_response(raw_body: &str) -> Result<String, String> {
     if raw_body.contains("https://mcl.spur.us") {
         return Err(
-            "4chan SpurUs anti-bot check detected (mcl.spur.us) — load a captcha once in your browser and re-import cookies in Settings → Auth & Posting."
+            "4chan SpurUs anti-bot check detected (mcl.spur.us) — load a captcha once in your browser and re-import cookies in Settings → Session & Auth."
                 .to_string(),
         );
     }
@@ -439,7 +439,7 @@ pub fn extract_captcha_json_from_response(raw_body: &str) -> Result<String, Stri
         || raw_body.contains("__cf_chl_");
     if is_cloudflare_html {
         return Err(
-            "Blocked by Cloudflare challenge — copy your browser's requestHeaders / cf_clearance and matching User-Agent into Settings → Auth & Posting."
+            "Blocked by Cloudflare challenge — copy your browser's requestHeaders / cf_clearance and matching User-Agent into Settings → Session & Auth."
                 .to_string(),
         );
     }

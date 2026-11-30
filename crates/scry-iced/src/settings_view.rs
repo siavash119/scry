@@ -377,7 +377,7 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
     p: AppPalette,
 ) -> Element<'a, M> {
     let mut nav_col: iced::widget::Column<Element<'a, M>> = column![].spacing(4).padding(12);
-    nav_col = nav_col.push(text("Browser Shell").size(11).color(p.text_muted).boxed());
+    nav_col = nav_col.push(text("Shell").size(11).color(p.text_muted).boxed());
     nav_col = nav_col.push(section_nav_btn(
         "Appearance",
         active_section == "appearance",
@@ -385,6 +385,22 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
         p,
         map_shell_msg(ShellSettingsMessage::SelectSection(
             "appearance".to_string(),
+        )),
+    ));
+    nav_col = nav_col.push(section_nav_btn(
+        "Media & Playback",
+        active_section == "media",
+        ui_pt,
+        p,
+        map_shell_msg(ShellSettingsMessage::SelectSection("media".to_string())),
+    ));
+    nav_col = nav_col.push(section_nav_btn(
+        "Screenshots",
+        active_section == "screenshots",
+        ui_pt,
+        p,
+        map_shell_msg(ShellSettingsMessage::SelectSection(
+            "screenshots".to_string(),
         )),
     ));
     nav_col = nav_col.push(section_nav_btn(
@@ -402,15 +418,6 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
         ui_pt,
         p,
         map_shell_msg(ShellSettingsMessage::SelectSection("privacy".to_string())),
-    ));
-    nav_col = nav_col.push(section_nav_btn(
-        "Screenshots",
-        active_section == "screenshots",
-        ui_pt,
-        p,
-        map_shell_msg(ShellSettingsMessage::SelectSection(
-            "screenshots".to_string(),
-        )),
     ));
     if !is_standalone {
         nav_col = nav_col.push(section_nav_btn(
@@ -487,9 +494,10 @@ fn build_top_nav_bar<'a, M: Clone + 'static>(
 
     let shell_items: &[(&str, &str, bool)] = &[
         ("appearance", "Appearance", true),
+        ("media", "Media & Playback", true),
+        ("screenshots", "Screenshots", true),
         ("keybindings", "Keybindings", true),
         ("privacy", "Privacy", true),
-        ("screenshots", "Screenshots", true),
         ("plugins", "Plugins", !is_standalone),
         ("backup", "Backup & Reset", true),
     ];
@@ -543,11 +551,13 @@ fn build_top_nav_bar<'a, M: Clone + 'static>(
 }
 
 fn active_section_title(active_section: &str, plugins: &[PluginSettingsSummary]) -> String {
-    match active_section {
+    let norm = scry_runtime::normalize_settings_section_id(active_section);
+    match norm.as_str() {
         "appearance" => "Appearance".to_string(),
+        "media" => "Media & Playback".to_string(),
+        "screenshots" => "Screenshots".to_string(),
         "keybindings" => "Keybindings".to_string(),
         "privacy" => "Session & Privacy".to_string(),
-        "screenshots" => "Screenshots".to_string(),
         "plugins" => "Plugins".to_string(),
         "backup" => "Backup & Reset".to_string(),
         other => {

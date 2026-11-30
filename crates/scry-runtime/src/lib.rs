@@ -104,10 +104,11 @@ pub use settings_controller::{
     normalize_settings_section_id, ordered_settings_sections,
 };
 pub use settings_spec::{
-    FileDialogKind, FileDialogRequest, FileDialogSpec, SettingsBadgeSpec, SettingsButtonKind,
-    SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec,
-    SettingsInlineInput, SettingsInputField, SettingsPathRowData, SettingsSectionSpec,
-    SettingsTone, parse_hex_rgba,
+    FileDialogKind, FileDialogRequest, FileDialogSpec, SETTINGS_ROW_STACK_BREAKPOINT,
+    SettingsBadgeSpec, SettingsButtonKind, SettingsButtonSpec, SettingsCardSpec,
+    SettingsChoiceOption, SettingsControlSpec, SettingsInlineInput, SettingsInputField,
+    SettingsPathRowData, SettingsSectionSpec, SettingsTone, parse_hex_rgba,
+    should_stack_choice_or_button_row,
 };
 pub use shell_core::{
     ActiveSurface, HostCapabilities, HostEffects, LogicalPanelId, LogicalPanelState,

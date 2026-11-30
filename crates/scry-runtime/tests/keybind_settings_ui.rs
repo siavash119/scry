@@ -79,7 +79,7 @@ fn build_test_router() -> RuntimeRouter {
     RuntimeRouter::new()
         .with_plugin(MockPlugin {
             id: "chan",
-            name: "4chan & Archives",
+            name: "Chan",
             short_name: Some("4chan"),
             specs: vec![
                 PluginKeybindSpec::tab(
@@ -118,7 +118,7 @@ fn test_shared_stream_and_composer_card_always_shown_including_standalone_scry_c
     let ctrl = SettingsController::load(standalone_profile);
     let router = RuntimeRouter::new().with_plugin(MockPlugin {
         id: "chan",
-        name: "4chan & Archives",
+        name: "Chan",
         short_name: Some("4chan"),
         specs: vec![PluginKeybindSpec::tab(
             "toggle_gallery",
@@ -154,12 +154,12 @@ fn test_search_modified_only_scope_pills_and_title_case_section_headers() {
 
     let full_spec = ctrl.global_section_spec("keybindings", &router);
 
-    // 1. Browser Shell groups 38 ShellCommands under 4 Title-Case SectionHeaders
+    // 1. Shell groups 38 ShellCommands under 4 Title-Case SectionHeaders
     let shell_card = full_spec
         .cards
         .iter()
-        .find(|c| c.title == "Browser Shell")
-        .expect("Browser Shell card");
+        .find(|c| c.title == "Shell")
+        .expect("Shell card");
     let shell_headers: Vec<&str> = shell_card
         .controls
         .iter()
@@ -188,8 +188,8 @@ fn test_search_modified_only_scope_pills_and_title_case_section_headers() {
     let chan_card = full_spec
         .cards
         .iter()
-        .find(|c| c.title == "4chan & Archives")
-        .expect("4chan & Archives card");
+        .find(|c| c.title == "Chan")
+        .expect("Chan card");
     let chan_headers: Vec<&str> = chan_card
         .controls
         .iter()
@@ -207,7 +207,7 @@ fn test_search_modified_only_scope_pills_and_title_case_section_headers() {
         "Plugin categories must use SectionHeader, not InfoCallout"
     );
 
-    // 3. Scope filter pills in Card #0: All, Shared Stream & Composer, Browser Shell, 4chan & Archives, X
+    // 3. Scope filter pills in Card #0: All, Shared Stream & Composer, Shell, Chan, X
     let scope_labels: Vec<String> = full_spec.cards[0]
         .controls
         .iter()
@@ -223,8 +223,8 @@ fn test_search_modified_only_scope_pills_and_title_case_section_headers() {
         vec![
             "All",
             "Shared Stream & Composer",
-            "Browser Shell",
-            "4chan & Archives",
+            "Shell",
+            "Chan",
             "X",
         ]
     );
@@ -536,7 +536,7 @@ fn test_cross_scope_overlap_badges_have_compact_labels_tooltips_and_zero_top_war
         chan_badge
             .tooltip
             .as_deref()
-            .is_some_and(|t| t.contains("Browser Shell") && t.contains("New Tab")),
+            .is_some_and(|t| t.contains("Shell") && t.contains("New Tab")),
         "Tooltip must explain full overlap detail: {:?}",
         chan_badge.tooltip
     );
@@ -547,7 +547,7 @@ fn test_cross_scope_overlap_badges_have_compact_labels_tooltips_and_zero_top_war
         shell_badge
             .tooltip
             .as_deref()
-            .is_some_and(|t| t.contains("4chan & Archives") && t.contains("Toggle Gallery Mode"))
+            .is_some_and(|t| t.contains("Chan") && t.contains("Toggle Gallery Mode"))
     );
 
     let x_badge = find_badge("Toggle Thread Mode").expect("x overlap badge");
@@ -609,7 +609,7 @@ fn test_cross_plugin_panel_keybind_overlap_badges_emitted_while_tab_only_pairs_s
     assert_eq!(notes_badge.label, "⚠ 4chan");
     assert!(
         notes_badge.tooltip.as_deref().is_some_and(|t| {
-            t.contains("4chan & Archives")
+            t.contains("Chan")
                 && (t.contains("Toggle Gallery Mode") || t.contains("Toggle Sage"))
         }),
         "Unexpected notes overlap tooltip: {:?}",

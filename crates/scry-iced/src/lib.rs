@@ -3001,9 +3001,9 @@ mod tests {
             (1.5, ImageScalingMode::TiledCpu)
         );
 
-        // 3. Interactive selector in SettingsTab (`scry://settings/appearance`) switches to DirectGpu & persists
+        // 3. Interactive selector in SettingsTab (`scry://settings/media`) switches to DirectGpu & persists
         let _ = shell.update(ShellMessage::WindowFocused(win_id));
-        let _ = shell.open_settings_tab(Some("appearance"));
+        let _ = shell.open_settings_tab(Some("media"));
         let click_widget_in_window =
             |shell: &mut BrowserShell, tree: &mut Tree, target_win: iced::window::Id, btn_id: iced::widget::Id| {
                 let pt = {
@@ -3084,8 +3084,8 @@ mod tests {
             (1.5, ImageScalingMode::DirectGpu)
         );
 
-        // 4. Interactive selector in standalone SettingsWindow Appearance switches back to TiledCpu live!
-        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::OpenSettings));
+        // 4. Interactive selector in standalone SettingsWindow Media & Playback switches back to TiledCpu live!
+        let _ = shell.open_settings(Some("media"));
         let settings_wid = shell.settings_window_id().expect("settings window id");
         let mut settings_tree = Tree::empty();
         click_widget_in_window(

@@ -2682,9 +2682,10 @@ fn numeric_stepper_control(
             .can_increment
             .then_some(SettingsMessage::StepNumeric { field, steps: 1 }),
         extra_chips: spec.extra_chips,
-        reset: spec
-            .show_reset
-            .then(|| SettingsButtonSpec::chip("Reset", SettingsMessage::ResetNumeric(field))),
+        reset: Some(SettingsButtonSpec::reset_chip_if(
+            spec.show_reset,
+            SettingsMessage::ResetNumeric(field),
+        )),
     }
 }
 
@@ -3324,7 +3325,10 @@ fn build_general_section_spec(
                         "0 (No Cap)",
                         SettingsMessage::SetNumericZero(SettingsNumericField::PostCardMaxWidthPx),
                     )],
-                    show_reset: true,
+                    show_reset: (settings.effective_post_card_max_width()
+                        - DEFAULT_POST_CARD_MAX_WIDTH)
+                        .abs()
+                        > f32::EPSILON,
                 },
             ),
             SettingsControlSpec::SegmentedChoices {
@@ -3347,12 +3351,10 @@ fn build_general_section_spec(
                     ),
                 ],
                 trailing_badges: Vec::new(),
-                reset: (settings.gallery_layout_mode != GalleryLayoutMode::Tight).then(|| {
-                    SettingsButtonSpec::chip(
-                        "Reset",
-                        SettingsMessage::GalleryLayoutModeSelected(GalleryLayoutMode::Tight),
-                    )
-                }),
+                reset: Some(SettingsButtonSpec::reset_chip_if(
+                    settings.gallery_layout_mode != GalleryLayoutMode::Tight,
+                    SettingsMessage::GalleryLayoutModeSelected(GalleryLayoutMode::Tight),
+                )),
             },
             numeric_stepper_control(
                 state,
@@ -3368,7 +3370,10 @@ fn build_general_section_spec(
                     increment_label: "+20px",
                     can_increment: true,
                     extra_chips: Vec::new(),
-                    show_reset: true,
+                    show_reset: (settings.effective_op_comment_max_height()
+                        - DEFAULT_OP_COMMENT_MAX_HEIGHT)
+                        .abs()
+                        > f32::EPSILON,
                 },
             ),
         ],
@@ -3398,7 +3403,8 @@ fn build_general_section_spec(
                     increment_label: "+5s",
                     can_increment: true,
                     extra_chips: Vec::new(),
-                    show_reset: true,
+                    show_reset: settings.effective_auto_update_interval_secs()
+                        != DEFAULT_AUTO_UPDATE_INTERVAL_SECS,
                 },
             ),
             SettingsControlSpec::toggle_with_id(

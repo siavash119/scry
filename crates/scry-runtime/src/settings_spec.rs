@@ -55,6 +55,20 @@ pub fn parse_hex_rgba(raw: &str) -> Option<[u8; 4]> {
     }
 }
 
+/// Detail-pane width threshold (`500.0`px) below which label + control settings rows stack vertically.
+pub const SETTINGS_ROW_STACK_BREAKPOINT: f32 = 500.0;
+
+/// Returns `true` when a `SegmentedChoices` or `ButtonRow` control should stack its `label` +
+/// `description` full-width above the wrapping pills/buttons so multi-button rows never squash
+/// description text horizontally.
+pub fn should_stack_choice_or_button_row(
+    item_count: usize,
+    total_label_chars: usize,
+    detail_width: f32,
+) -> bool {
+    detail_width < SETTINGS_ROW_STACK_BREAKPOINT || item_count > 3 || total_label_chars > 34
+}
+
 /// Declarative action button specification parameterized over plugin message `M`.
 pub struct SettingsButtonSpec<M> {
     pub id: Option<String>,
@@ -139,6 +153,28 @@ impl<M> SettingsButtonSpec<M> {
             on_press: Some(on_press),
             is_active: false,
         }
+    }
+
+    pub fn disabled_chip(label: impl Into<String>) -> Self {
+        Self {
+            id: None,
+            label: label.into(),
+            kind: SettingsButtonKind::Chip,
+            on_press: None,
+            is_active: false,
+        }
+    }
+
+    pub fn chip_if(label: impl Into<String>, is_enabled: bool, on_press: M) -> Self {
+        if is_enabled {
+            Self::chip(label, on_press)
+        } else {
+            Self::disabled_chip(label)
+        }
+    }
+
+    pub fn reset_chip_if(is_modified: bool, on_press: M) -> Self {
+        Self::chip_if("Reset", is_modified, on_press)
     }
 
     pub fn disabled(label: impl Into<String>) -> Self {
@@ -989,7 +1025,10 @@ impl<M: 'static> SettingsControlSpec<M> {
             increment_label: "+".to_string(),
             on_increment,
             extra_chips: Vec::new(),
-            reset: on_reset.map(|m| SettingsButtonSpec::chip("Reset", m)),
+            reset: Some(match on_reset {
+                Some(m) => SettingsButtonSpec::chip("Reset", m),
+                None => SettingsButtonSpec::disabled_chip("Reset"),
+            }),
         }
     }
 

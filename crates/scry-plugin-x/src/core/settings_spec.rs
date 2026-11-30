@@ -18,7 +18,7 @@ impl XCore {
         vec![
             PluginSettingsSection {
                 id: "reading".to_string(),
-                label: "Reading & Streams".to_string(),
+                label: "Reading".to_string(),
             },
             PluginSettingsSection {
                 id: "session".to_string(),
@@ -26,7 +26,7 @@ impl XCore {
             },
             PluginSettingsSection {
                 id: "storage".to_string(),
-                label: "Storage & Archiving".to_string(),
+                label: "Archiving & Storage".to_string(),
             },
             PluginSettingsSection {
                 id: "filters".to_string(),
