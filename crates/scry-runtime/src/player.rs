@@ -6,12 +6,32 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
+use crate::cookies::SharedCookieStore;
+use crate::verified_io::{verify_media_payload, write_atomic_0600};
+
 static EPHEMERAL_PLAYER_SEQ: AtomicU64 = AtomicU64::new(1);
+static YTDLP_STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
+static PRIVATE_MEDIA_STAGE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
 static STAGED_EPHEMERAL_PLAYER_FILES: LazyLock<Mutex<Vec<(PathBuf, PathBuf)>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
+static ACTIVE_PRIVATE_YTDLP_DIRS: LazyLock<Mutex<Vec<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+fn allow_sandboxed_executable(program: &str, is_sandboxed: bool) -> bool {
+    if !is_sandboxed {
+        return true;
+    }
+    let p = Path::new(program);
+    if !p.is_absolute() || !p.is_file() {
+        return false;
+    }
+    p.starts_with(std::env::temp_dir()) || p.starts_with(scry_core::test_temp_root())
+}
 
 /// Launcher for opening video, audio, or external media targets in the user's native OS player,
-/// honoring sandboxed test isolation (`is_sandboxed == true`).
+/// honoring sandboxed test isolation (`is_sandboxed == true` only executes explicit mock scripts
+/// staged inside the test temporary directory).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExternalMediaPlayer {
     custom_command: Option<String>,
@@ -31,18 +51,47 @@ impl ExternalMediaPlayer {
         }
     }
 
+    pub fn from_settings(settings: &scry_core::ShellSettings) -> Self {
+        Self::with_command(&settings.external_player_command)
+    }
+
+    pub fn command(&self) -> Option<&str> {
+        self.custom_command.as_deref()
+    }
+
+    fn has_sandboxed_mock_executable(&self) -> bool {
+        self.custom_command
+            .as_deref()
+            .and_then(|c| c.split_whitespace().next())
+            .is_some_and(|prog| allow_sandboxed_executable(prog, true))
+    }
+
     pub fn play(&self, path_or_url: &str, is_sandboxed: bool) -> Result<(), String> {
         let target = path_or_url.trim();
         if target.is_empty() {
             return Err("Media path or URL must not be empty".to_string());
         }
-        if is_sandboxed {
-            return Ok(());
-        }
         if let Some(ref custom) = self.custom_command {
             let mut parts = custom.split_whitespace();
             if let Some(program) = parts.next() {
+                if !allow_sandboxed_executable(program, is_sandboxed) {
+                    return Ok(());
+                }
                 let extra_args: Vec<&str> = parts.collect();
+                if is_sandboxed {
+                    let status = Command::new(program)
+                        .args(&extra_args)
+                        .arg(target)
+                        .status()
+                        .map_err(|e| format!("Failed to launch media player '{program}': {e}"))?;
+                    return if status.success() {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "Media player '{program}' exited with status {status}"
+                        ))
+                    };
+                }
                 return Command::new(program)
                     .args(&extra_args)
                     .arg(target)
@@ -50,6 +99,9 @@ impl ExternalMediaPlayer {
                     .map(|_| ())
                     .map_err(|e| format!("Failed to launch media player '{program}': {e}"));
             }
+        }
+        if is_sandboxed {
+            return Ok(());
         }
         open_native_media_player(target, false)
     }
@@ -62,11 +114,11 @@ impl ExternalMediaPlayer {
         if target.is_empty() {
             return Err("Media URL must not be empty".to_string());
         }
+        if self.custom_command.is_some() {
+            return self.play(target, is_sandboxed);
+        }
         if is_sandboxed {
             return Ok(());
-        }
-        if self.custom_command.is_some() {
-            return self.play(target, false);
         }
         open_url_in_native_media_player(target, false)
     }
@@ -263,49 +315,29 @@ fn resolve_ephemeral_runtime_base_dir() -> PathBuf {
     std::env::temp_dir()
 }
 
-fn create_private_ephemeral_dir(base: &Path) -> Result<PathBuf, String> {
-    let dir = base.join(format!("scry-ephemeral-media-{}", std::process::id()));
+fn create_restricted_dir_0700(dir: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true).mode(0o700);
         builder
-            .create(&dir)
-            .map_err(|e| format!("Failed to create ephemeral media directory: {e}"))?;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            .create(dir)
+            .map_err(|e| format!("Failed to create restricted directory {}: {e}", dir.display()))?;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
     #[cfg(not(unix))]
     {
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("Failed to create ephemeral media directory: {e}"))?;
-    }
-    Ok(dir)
-}
-
-fn write_private_ephemeral_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(|e| format!("Failed to stage ephemeral media file: {e}"))?;
-        file.write_all(bytes)
-            .map_err(|e| format!("Failed to write ephemeral media bytes: {e}"))?;
-        file.flush()
-            .map_err(|e| format!("Failed to flush ephemeral media bytes: {e}"))?;
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(path, bytes)
-            .map_err(|e| format!("Failed to stage ephemeral media file: {e}"))?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Failed to create directory {}: {e}", dir.display()))?;
     }
     Ok(())
+}
+
+fn create_private_ephemeral_dir(base: &Path) -> Result<PathBuf, String> {
+    let dir = base.join(format!("scry-ephemeral-media-{}", std::process::id()));
+    create_restricted_dir_0700(&dir)?;
+    Ok(dir)
 }
 
 /// Stages in-memory `PrivateTab` media bytes under an owner-only (`0700`/`0600`) runtime `tmpfs`
@@ -340,15 +372,20 @@ pub fn open_ephemeral_media_player_with(
     bytes.len().hash(&mut hasher);
     let opaque_name = format!("media_{:016x}.{ext}", hasher.finish());
 
-    if is_sandboxed {
+    if is_sandboxed && !player.has_sandboxed_mock_executable() {
         return Ok(PathBuf::from(format!("<sandboxed>/{opaque_name}")));
     }
 
-    let dir = create_private_ephemeral_dir(&resolve_ephemeral_runtime_base_dir())?;
+    let base = if is_sandboxed {
+        scry_core::test_temp_root()
+    } else {
+        resolve_ephemeral_runtime_base_dir()
+    };
+    let dir = create_private_ephemeral_dir(&base)?;
     let file_path = dir.join(opaque_name);
-    write_private_ephemeral_file(&file_path, bytes)?;
+    write_atomic_0600(&file_path, bytes)?;
 
-    if let Err(err) = player.play(&file_path.to_string_lossy(), false) {
+    if let Err(err) = player.play(&file_path.to_string_lossy(), is_sandboxed) {
         let _ = std::fs::remove_file(&file_path);
         return Err(err);
     }
@@ -359,8 +396,247 @@ pub fn open_ephemeral_media_player_with(
     Ok(file_path)
 }
 
-/// Immediately deletes all staged ephemeral media playback files and removes empty staging directories.
+/// Verified media payload staged and downloaded via `yt-dlp`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YtDlpDownloadedMedia {
+    pub bytes: Vec<u8>,
+    pub filename_suffix: String,
+    pub extension: String,
+}
+
+struct TempYtDlpStageDir {
+    path: PathBuf,
+    is_private: bool,
+}
+
+impl TempYtDlpStageDir {
+    fn create(base_dir: &Path, is_private: bool) -> Result<Self, String> {
+        let seq = YTDLP_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = base_dir.join(format!("scry_ytdlp_{}_{}", std::process::id(), seq));
+        create_restricted_dir_0700(&dir)?;
+        if is_private
+            && let Ok(mut guard) = ACTIVE_PRIVATE_YTDLP_DIRS.lock()
+        {
+            guard.push(dir.clone());
+        }
+        Ok(Self {
+            path: dir,
+            is_private,
+        })
+    }
+}
+
+impl Drop for TempYtDlpStageDir {
+    fn drop(&mut self) {
+        if self.is_private
+            && let Ok(mut guard) = ACTIVE_PRIVATE_YTDLP_DIRS.lock()
+        {
+            guard.retain(|p| p != &self.path);
+        }
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Domain-agnostic `yt-dlp` staging runner resolving Netscape `cookies.txt` and `User-Agent`
+/// automatically from `cookie_store` when cookies exist for `target_url`.
+pub fn download_with_yt_dlp_and_cookie_store_blocking(
+    yt_dlp_command: &str,
+    target_url: &str,
+    playlist_item_idx: Option<usize>,
+    cookie_store: Option<&SharedCookieStore>,
+    data_dir: Option<&Path>,
+    is_private: bool,
+    is_sandboxed: bool,
+) -> Option<YtDlpDownloadedMedia> {
+    let cookies = cookie_store.and_then(|cs| cs.netscape_cookies_for_url(target_url, is_private));
+    let ua = cookie_store.map(|cs| cs.effective_user_agent_for_url(target_url, is_private));
+    download_with_yt_dlp_blocking(
+        yt_dlp_command,
+        target_url,
+        playlist_item_idx,
+        cookies.as_deref(),
+        ua.as_deref(),
+        data_dir,
+        is_private,
+        is_sandboxed,
+    )
+}
+
+/// Domain-agnostic `yt-dlp` temporary staging runner:
+/// - Creates a `0700` temporary stage directory (`ephemeral_runtime_base_dir()` `tmpfs` for
+///   `PrivateTab`s or `<data_dir>/tmp` for regular tabs) cleaned up on completion/drop.
+/// - Injects `0600` Netscape `cookies.txt` when supplied and deletes `cookies.txt` immediately
+///   after `yt-dlp` exits.
+/// - Enforces `TestSandbox` isolation (`is_sandboxed == true` blocks non-sandbox executables).
+/// - Verifies the staged media output via [`verify_media_payload`] before returning bytes.
+#[allow(clippy::too_many_arguments)]
+pub fn download_with_yt_dlp_blocking(
+    yt_dlp_command: &str,
+    target_url: &str,
+    playlist_item_idx: Option<usize>,
+    netscape_cookies: Option<&str>,
+    user_agent: Option<&str>,
+    data_dir: Option<&Path>,
+    is_private: bool,
+    is_sandboxed: bool,
+) -> Option<YtDlpDownloadedMedia> {
+    let trimmed_cmd = yt_dlp_command.trim();
+    let trimmed_url = target_url.trim();
+    if trimmed_cmd.is_empty() || trimmed_url.is_empty() {
+        return None;
+    }
+    let mut cmd_parts = trimmed_cmd.split_whitespace();
+    let program = cmd_parts.next()?;
+    let extra_args: Vec<&str> = cmd_parts.collect();
+
+    if !allow_sandboxed_executable(program, is_sandboxed) {
+        return None;
+    }
+
+    let pre_epoch = PRIVATE_MEDIA_STAGE_EPOCH.load(Ordering::Acquire);
+    let base_dir = if is_private {
+        resolve_ephemeral_runtime_base_dir()
+    } else if let Some(dd) = data_dir {
+        dd.join("tmp")
+    } else {
+        resolve_ephemeral_runtime_base_dir()
+    };
+    let stage = TempYtDlpStageDir::create(&base_dir, is_private).ok()?;
+    let out_template = stage.path.join("out.%(ext)s");
+
+    let mut cmd = Command::new(program);
+    cmd.args(&extra_args)
+        .arg("--no-part")
+        .arg("--no-mtime")
+        .arg("--no-progress")
+        .arg("--no-warnings")
+        .args(["-S", "res,ext:mp4:m4a,vcodec:h264"])
+        .args(["--merge-output-format", "mp4"]);
+
+    if let Some(idx) = playlist_item_idx {
+        cmd.args(["-I", &(idx.saturating_add(1)).to_string()]);
+    } else {
+        cmd.args(["-I", "1"]);
+    }
+
+    if let Some(ua) = user_agent.filter(|s| !s.trim().is_empty()) {
+        cmd.args(["--user-agent", ua.trim()]);
+    }
+
+    let staged_cookies_path = if let Some(cookies_txt) = netscape_cookies.filter(|s| !s.trim().is_empty()) {
+        let cookies_path = stage.path.join("cookies.txt");
+        if write_atomic_0600(&cookies_path, cookies_txt.as_bytes()).is_ok() {
+            cmd.arg("--cookies").arg(&cookies_path);
+            Some(cookies_path)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    cmd.arg("-o")
+        .arg(&out_template)
+        .arg("--")
+        .arg(trimmed_url);
+
+    let output_res = cmd.output();
+    if let Some(ref cpath) = staged_cookies_path {
+        let _ = std::fs::remove_file(cpath);
+    }
+
+    let output = match output_res {
+        Ok(out) => out,
+        Err(err) => {
+            tracing::debug!(error = %err, program, "yt-dlp invocation unavailable; falling back");
+            return None;
+        }
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        tracing::warn!(
+            status = ?output.status.code(),
+            url = trimmed_url,
+            stderr = %stderr.trim(),
+            "yt-dlp exited with non-zero status"
+        );
+        return None;
+    }
+
+    if is_private && PRIVATE_MEDIA_STAGE_EPOCH.load(Ordering::Acquire) != pre_epoch {
+        return None;
+    }
+
+    let entries = std::fs::read_dir(&stage.path).ok()?;
+    let mut best_file: Option<(PathBuf, u64)> = None;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !fname.starts_with("out.")
+            || fname.ends_with(".part")
+            || fname.ends_with(".ytdl")
+            || fname == "cookies.txt"
+        {
+            continue;
+        }
+        let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if len > 0 && best_file.as_ref().is_none_or(|(_, prev_len)| len > *prev_len) {
+            best_file = Some((p, len));
+        }
+    }
+
+    let (chosen_path, _) = best_file?;
+    let bytes = std::fs::read(&chosen_path).ok()?;
+    let sniffed_fmt = verify_media_payload(&bytes, None).ok()?;
+
+    let raw_ext = chosen_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_else(|| sniffed_fmt.bare_extension());
+    let clean_ext: String = raw_ext
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let extension = if clean_ext.is_empty() {
+        sniffed_fmt.bare_extension().to_string()
+    } else {
+        clean_ext
+    };
+    let filename_suffix = format!("ytdlp.{extension}");
+
+    tracing::info!(
+        url = trimmed_url,
+        bytes = bytes.len(),
+        extension = %extension,
+        "yt-dlp staged verified media successfully"
+    );
+    Some(YtDlpDownloadedMedia {
+        bytes,
+        filename_suffix,
+        extension,
+    })
+}
+
+/// Immediately deletes all staged ephemeral media playback files and active `PrivateTab` `yt-dlp`
+/// staging directories (`AllPrivateClosed` / exit).
 pub fn purge_ephemeral_player_files() {
+    PRIVATE_MEDIA_STAGE_EPOCH.fetch_add(1, Ordering::AcqRel);
+
+    let active_ytdlp_dirs: Vec<PathBuf> = ACTIVE_PRIVATE_YTDLP_DIRS
+        .lock()
+        .map(|mut g| std::mem::take(&mut *g))
+        .unwrap_or_default();
+    for dir in active_ytdlp_dirs {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     let entries: Vec<(PathBuf, PathBuf)> = STAGED_EPHEMERAL_PLAYER_FILES
         .lock()
         .map(|mut g| std::mem::take(&mut *g))

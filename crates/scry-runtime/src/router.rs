@@ -588,6 +588,7 @@ trait ErasedPluginCore: Send + 'static {
 
     fn cli_subcommands(&self) -> &'static [PluginCliSubcommand];
     fn claims_cli_url(&self, url: &str) -> bool;
+    fn claims_cli_download_url(&self, ctx: &PluginContext, url: &str) -> bool;
     fn execute_cli(
         &self,
         ctx: &PluginContext,
@@ -1200,6 +1201,10 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.core.claims_cli_url(url)
     }
 
+    fn claims_cli_download_url(&self, ctx: &PluginContext, url: &str) -> bool {
+        self.core.claims_cli_download_url(ctx, url)
+    }
+
     fn execute_cli(
         &self,
         ctx: &PluginContext,
@@ -1680,6 +1685,9 @@ impl RuntimeRouter {
         subcommand: &str,
         args: &[String],
     ) -> Result<(), i32> {
+        if subcommand == "download" {
+            return self.execute_shell_download_cli(profile, shell_settings, args);
+        }
         if subcommand != "import-cookies" {
             eprintln!("Unknown shell subcommand: {subcommand}");
             return Err(1);
@@ -1765,6 +1773,88 @@ impl RuntimeRouter {
             summary.updated_files.len()
         );
         Ok(())
+    }
+
+    fn execute_shell_download_cli(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        args: &[String],
+    ) -> Result<(), i32> {
+        let mut target_url: Option<&str> = None;
+        let mut explicit_config: Option<std::path::PathBuf> = None;
+        let mut idx = 0usize;
+        while idx < args.len() {
+            match args[idx].as_str() {
+                "-h" | "--help" | "help" => {
+                    println!("Usage: {} download <URL> [ARGS...]", profile.app_id);
+                    return Ok(());
+                }
+                "-c" | "--config" => {
+                    if let Some(cfg) = args.get(idx + 1) {
+                        explicit_config = Some(std::path::PathBuf::from(cfg));
+                        idx += 1;
+                    }
+                }
+                "-d" | "--directory" | "--dir" | "-o" | "--output" => {
+                    if args.get(idx + 1).is_some() {
+                        idx += 1;
+                    }
+                }
+                "--" => {
+                    if target_url.is_none()
+                        && let Some(pos) = args.get(idx + 1)
+                    {
+                        target_url = Some(pos.as_str());
+                    }
+                    break;
+                }
+                flag if flag.starts_with('-') => {}
+                positional => {
+                    if target_url.is_none() {
+                        target_url = Some(positional);
+                    }
+                }
+            }
+            idx += 1;
+        }
+
+        let Some(url) = target_url else {
+            eprintln!(
+                "Error: Missing <URL> argument. Usage: {} download <URL> [ARGS...]",
+                profile.app_id
+            );
+            return Err(1);
+        };
+
+        let reg_ids = self.registered_ids();
+        let ordered = shell_settings.effective_plugin_order(&reg_ids);
+        for pid in ordered {
+            if !self.is_plugin_enabled(&pid, shell_settings, profile.is_standalone) {
+                continue;
+            }
+            let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
+                continue;
+            };
+            if !entry
+                .plugin
+                .cli_subcommands()
+                .iter()
+                .any(|s| s.name == "download")
+            {
+                continue;
+            }
+            let mut probe_ctx = profile.plugin_context_for(&pid, shell_settings);
+            if let Some(ref cfg) = explicit_config {
+                probe_ctx.config_file = cfg.clone();
+            }
+            if entry.plugin.claims_cli_download_url(&probe_ctx, url) {
+                return self.execute_plugin_cli(profile, shell_settings, &pid, "download", args);
+            }
+        }
+
+        eprintln!("Error: No enabled plugin claimed download URL '{url}'");
+        Err(1)
     }
 
     pub fn execute_plugin_cli(

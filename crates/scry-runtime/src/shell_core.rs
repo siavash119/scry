@@ -1161,6 +1161,28 @@ where
         &self.recorded_external_media
     }
 
+    pub fn external_media_player(&self) -> crate::player::ExternalMediaPlayer {
+        crate::player::ExternalMediaPlayer::from_settings(self.settings.shell_settings())
+    }
+
+    pub fn play_unified_feed_external_media(&mut self, target: &str, is_file: bool) -> bool {
+        let trimmed = target.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let is_sandboxed = self.settings.profile().is_sandboxed;
+        let player = self.external_media_player();
+        let ok = if is_file {
+            player.play(trimmed, is_sandboxed).is_ok()
+        } else {
+            player.play_url(trimmed, is_sandboxed).is_ok()
+        };
+        if ok {
+            self.recorded_external_media.push(trimmed.to_string());
+        }
+        ok
+    }
+
     /// Reloads `shell.json` from the active profile I/O store and applies all registered plugins'
     /// legacy shared keybind migrations onto the refreshed settings.
     pub fn reload_settings_from_io(&mut self) {
@@ -5861,38 +5883,39 @@ where
                     .filter(|&i| i < media_list.len())
                     .unwrap_or(0);
                 let chosen = media_list.get(active_idx);
-                let disk_candidate = chosen
+                let key_candidate = chosen
                     .and_then(|m| m.full_media.as_ref().or(m.thumbnail.as_ref()))
-                    .or(item.thumbnail_path.as_ref())
+                    .or(item.thumbnail_path.as_ref());
+                let disk_candidate = key_candidate
                     .and_then(MediaKey::as_disk_path)
-                    .filter(|p| p.is_file());
+                    .filter(|p| p.is_file())
+                    .map(|p| p.to_string_lossy().into_owned());
+                let ephem_candidate = key_candidate
+                    .filter(|k| k.is_ephemeral())
+                    .and_then(|k| self.media.get_private_bytes(k).map(|b| (b, k.extension())));
                 let ext_url_candidate = chosen
                     .and_then(|m| m.external_url.as_deref())
                     .map(str::trim)
-                    .filter(|u| !u.is_empty());
-                if let Some(disk_path) = disk_candidate {
-                    let path_str = disk_path.to_string_lossy().into_owned();
-                    if crate::player::ExternalMediaPlayer::new()
-                        .play(&path_str, is_sandboxed)
-                        .is_ok()
-                    {
-                        self.recorded_external_media.push(path_str);
+                    .filter(|u| !u.is_empty())
+                    .map(str::to_string);
+                if let Some(path_str) = disk_candidate {
+                    let _ = self.play_unified_feed_external_media(&path_str, true);
+                } else if let Some((bytes, ext)) = ephem_candidate {
+                    let player = self.external_media_player();
+                    if let Ok(staged) = crate::player::open_ephemeral_media_player_with(
+                        &player,
+                        &bytes,
+                        ext,
+                        is_sandboxed,
+                    ) {
+                        self.recorded_external_media
+                            .push(staged.to_string_lossy().into_owned());
                     }
                 } else if let Some(ext_url) = ext_url_candidate {
-                    if crate::player::ExternalMediaPlayer::new()
-                        .play_url(ext_url, is_sandboxed)
-                        .is_ok()
-                    {
-                        self.recorded_external_media.push(ext_url.to_string());
-                    }
+                    let _ = self.play_unified_feed_external_media(&ext_url, false);
                 } else if !item.target_url.trim().is_empty() {
                     let target = item.target_url.trim().to_string();
-                    if crate::player::ExternalMediaPlayer::new()
-                        .play_url(&target, is_sandboxed)
-                        .is_ok()
-                    {
-                        self.recorded_external_media.push(target);
-                    }
+                    let _ = self.play_unified_feed_external_media(&target, false);
                 }
             }
             return fx;
@@ -5950,7 +5973,6 @@ where
         }
 
         if action_id == STREAM_ACTION_TOGGLE_INLINE_EXPAND {
-            let is_sandboxed = self.settings.profile().is_sandboxed;
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
             if let Some(item) = feed_items.get(uf.focused_idx).filter(|it| it.has_media()) {
@@ -5982,18 +6004,7 @@ where
                                     .map(|u| (false, u.to_string()))
                             });
                         if let Some((is_file, target_str)) = target_opt {
-                            let ok = if is_file {
-                                crate::player::ExternalMediaPlayer::new()
-                                    .play(&target_str, is_sandboxed)
-                                    .is_ok()
-                            } else {
-                                crate::player::ExternalMediaPlayer::new()
-                                    .play_url(&target_str, is_sandboxed)
-                                    .is_ok()
-                            };
-                            if ok {
-                                self.recorded_external_media.push(target_str);
-                            }
+                            let _ = self.play_unified_feed_external_media(&target_str, is_file);
                             return fx;
                         }
                     }

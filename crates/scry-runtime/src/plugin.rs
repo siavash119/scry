@@ -2170,6 +2170,10 @@ pub trait PluginCore: Any + Send + 'static {
         false
     }
 
+    fn claims_cli_download_url(&self, _ctx: &PluginContext, _url: &str) -> bool {
+        false
+    }
+
     fn execute_cli(
         &self,
         _ctx: &PluginContext,
