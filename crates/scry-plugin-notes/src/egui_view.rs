@@ -150,27 +150,22 @@ impl PluginView<NotesCore> for NotesEguiView {
                             for (idx, para) in d.paragraphs.iter().enumerate() {
                                 let is_curr = highlight_on && current_match == Some(idx);
                                 let is_hit = highlight_on && matches.contains(&idx);
-                                let fill = if is_curr {
-                                    p.match_highlight
-                                } else if is_hit {
-                                    p.bg_card_hover
+                                let fill = if is_hit { p.bg_card_hover } else { p.bg_card };
+                                let border_stroke = if is_curr {
+                                    Stroke::new(2.0, p.match_highlight)
                                 } else {
-                                    p.bg_card
+                                    Stroke::new(1.0, p.border_color)
                                 };
-                                let fg = if is_curr {
-                                    contrast_text_on_highlight(&p)
-                                } else {
-                                    p.text_primary
-                                };
+                                let fg = p.text_primary;
 
                                 let resp = Frame::NONE
                                     .fill(fill)
-                                    .stroke(Stroke::new(1.0, p.border_color))
+                                    .stroke(border_stroke)
                                     .corner_radius(CornerRadius::same(6))
                                     .inner_margin(Margin::symmetric(14, 10))
                                     .show(ui, |ui| {
                                         ui.set_min_width((ui.available_width() - 2.0).max(80.0));
-                                        let ranges = if is_hit && !is_curr {
+                                        let ranges = if is_hit {
                                             search_matcher.find_ranges(para)
                                         } else {
                                             Vec::new()

@@ -36,7 +36,8 @@ pub use cookies::{
     discover_local_browser_roots, execute_import_cookies_cli_on_targets,
     format_chromium_user_agent_for_os, format_gecko_user_agent_for_os,
     import_cookies_from_browser_dirs, import_cookies_from_browser_dirs_with_secret_provider,
-    import_cookies_from_source, import_cookies_from_sqlite_file, import_from_local_browsers,
+    import_cookies_from_source, import_cookies_from_source_with_secret_provider,
+    import_cookies_from_sqlite_file, import_from_local_browsers,
     is_sqlite_cookie_file, parse_import_cookies_cli_args, seed_sandbox_chromium_profile,
     seed_sandbox_chromium_profile_with_timestamps, seed_sandbox_gecko_profile,
     seed_sandbox_gecko_profile_with_timestamps,
@@ -76,8 +77,8 @@ pub use plugin::{
 pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, copy_png_to_system_clipboard,
     launch_external_url, open_local_folder, persist_file_nonblocking,
-    resolve_browser_binary_in_dirs, resolve_browser_binary_on_path, user_home_dir,
-    write_atomic_bytes,
+    resolve_browser_binary_in_dirs, resolve_browser_binary_on_path, take_sandboxed_clipboard_png,
+    user_home_dir,
 };
 pub use scry_core::TestSandbox;
 pub use rate_limiter::{

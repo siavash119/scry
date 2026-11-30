@@ -6457,16 +6457,31 @@ impl PluginCore for XCore {
         })
     }
 
-    fn claims_cli_url(&self, url: &str) -> bool {
-        XRoute::parse_claimed_url(url).is_some()
-    }
-
     fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
         X_CLI_SUBCOMMAND_SPECS
     }
 
-    fn claims_cli_download_url(&self, _ctx: &PluginContext, url: &str) -> bool {
-        XRoute::parse_claimed_url_with_web_origin(url, &self.endpoints.web_origin).is_some()
+    fn claims_cli_url(&self, ctx: &PluginContext, url: &str) -> bool {
+        if XRoute::parse_claimed_url_with_web_origin(url, &self.endpoints.web_origin).is_some() {
+            return true;
+        }
+        if ctx.config_file.exists()
+            && let Ok(raw) = std::fs::read_to_string(&ctx.config_file)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+        {
+            let cfg_origin = val
+                .get("web_origin")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| {
+                    val.get("endpoints")
+                        .and_then(|e| e.get("web_origin"))
+                        .and_then(serde_json::Value::as_str)
+                });
+            if let Some(origin) = cfg_origin.map(str::trim).filter(|s| !s.is_empty()) {
+                return XRoute::parse_claimed_url_with_web_origin(url, origin).is_some();
+            }
+        }
+        false
     }
 
     fn execute_cli(

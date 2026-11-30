@@ -1,7 +1,5 @@
 use std::collections::HashSet;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
 
 use scry_core::{
     CardWidthMode, MediaExpansionMode, MediaKey, PluginCliSubcommand, ScreenshotCaptureScope,
@@ -37,7 +35,7 @@ use crate::model::settings::XSettings;
 use crate::model::store::{
     XStore, archive_thread_and_all_media, fetch_verified_image_bytes, now_unix_secs,
 };
-use crate::model::timeline::TimelineData;
+use crate::model::timeline::{TimelineData, TimelinePage, XUserProfile};
 
 pub const X_CLI_SUBCOMMAND_SPECS: &[PluginCliSubcommand] = &[
     PluginCliSubcommand {
@@ -651,74 +649,46 @@ fn parse_cli_screenshot_route(raw: &str, default_woeid: u32) -> Result<XRoute, S
     ))
 }
 
-pub fn persist_screenshot_png_atomic(dest: &Path, png_bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = dest.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
-    }
-    let tmp_name = format!(
-        ".{}.part.{}",
-        dest.file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("screenshot.png"),
-        std::process::id()
-    );
-    let tmp_path = dest.parent().unwrap_or_else(|| Path::new(".")).join(tmp_name);
-    {
-        #[cfg(unix)]
-        let mut f = {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .mode(0o600)
-                .open(&tmp_path)
-                .map_err(|e| format!("Failed to open {}: {e}", tmp_path.display()))?
-        };
-        #[cfg(not(unix))]
-        let mut f = std::fs::File::create(&tmp_path)
-            .map_err(|e| format!("Failed to create {}: {e}", tmp_path.display()))?;
-        f.write_all(png_bytes)
-            .map_err(|e| format!("Failed to write {}: {e}", tmp_path.display()))?;
-        f.sync_all()
-            .map_err(|e| format!("Failed to sync {}: {e}", tmp_path.display()))?;
-    }
-    std::fs::rename(&tmp_path, dest).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp_path);
-        format!("Failed to commit screenshot {}: {e}", dest.display())
-    })
-}
-
-pub fn copy_png_to_system_clipboard(png_bytes: &[u8], is_sandboxed: bool) -> Result<(), String> {
-    if is_sandboxed {
-        return Ok(());
-    }
-    let candidates: &[(&str, &[&str])] = &[
-        ("wl-copy", &["--type", "image/png"]),
-        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-i"]),
-    ];
-    for (bin, bin_args) in candidates {
-        if let Ok(mut child) = Command::new(bin)
-            .args(*bin_args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(png_bytes);
-            }
-            if let Ok(status) = child.wait()
-                && status.success()
+fn apply_cli_feed_result<E: std::fmt::Debug>(
+    store: &XStore,
+    tab_state: &mut XTabState,
+    cached: Option<crate::model::store::CachedFeedRecord>,
+    fetched: Result<(TimelinePage, Option<XUserProfile>), E>,
+    collect_media: bool,
+    err_label: &str,
+) -> Result<(), String> {
+    match fetched {
+        Ok((page, profile_opt)) => {
+            if collect_media
+                && let Ok((ct, co, pins)) = store.collect_media_and_pins_for_posts(&page.posts, None)
             {
-                return Ok(());
+                tab_state.media_thumbs.extend(ct);
+                tab_state.media_origs.extend(co);
+                tab_state.pinned_post_ids.extend(pins);
+            }
+            if let Some(prof) = profile_opt {
+                tab_state.user_profile = Some(prof);
+            }
+            tab_state.timeline = Some(TimelineData::from_page(page));
+            Ok(())
+        }
+        Err(err) => {
+            if let Some(rec) = cached {
+                if rec.profile.is_some() {
+                    tab_state.user_profile = rec.profile;
+                }
+                if collect_media {
+                    tab_state.media_thumbs.extend(rec.media_thumbs);
+                    tab_state.media_origs.extend(rec.media_origs);
+                    tab_state.pinned_post_ids.extend(rec.pinned_post_ids);
+                }
+                tab_state.timeline = Some(TimelineData::from_page(rec.page));
+                Ok(())
+            } else {
+                Err(format!("Failed to load {err_label}: {err:?}"))
             }
         }
     }
-    Err("No compatible clipboard utility (wl-copy or xclip) succeeded".to_string())
 }
 
 pub fn prepare_x_cli_screenshot(
@@ -824,9 +794,8 @@ pub fn prepare_x_cli_screenshot(
                         }
                     }
                     XRoute::HomeTimeline { mode } => {
-                        let feed_key = route_cloned.canonical_url();
-                        let cached = store.load_feed_view(&feed_key).ok().flatten();
-                        match fetch_home_timeline_with_priority(
+                        let cached = store.load_feed_view(&route_cloned.canonical_url()).ok().flatten();
+                        let res = fetch_home_timeline_with_priority(
                             &client,
                             *mode,
                             None,
@@ -835,33 +804,19 @@ pub fn prepare_x_cli_screenshot(
                             is_sandboxed,
                         )
                         .await
-                        {
-                            Ok(page) => {
-                                if let Ok((ct, co, pins)) =
-                                    store.collect_media_and_pins_for_posts(&page.posts, None)
-                                {
-                                    tab_state.media_thumbs.extend(ct);
-                                    tab_state.media_origs.extend(co);
-                                    tab_state.pinned_post_ids.extend(pins);
-                                }
-                                tab_state.timeline = Some(TimelineData::from_page(page));
-                            }
-                            Err(err) => {
-                                if let Some(rec) = cached {
-                                    tab_state.media_thumbs.extend(rec.media_thumbs);
-                                    tab_state.media_origs.extend(rec.media_origs);
-                                    tab_state.pinned_post_ids.extend(rec.pinned_post_ids);
-                                    tab_state.timeline = Some(TimelineData::from_page(rec.page));
-                                } else {
-                                    return Err(format!("Failed to load X home timeline: {err:?}"));
-                                }
-                            }
-                        }
+                        .map(|page| (page, None));
+                        apply_cli_feed_result(
+                            &store,
+                            &mut tab_state,
+                            cached,
+                            res,
+                            true,
+                            "X home timeline",
+                        )?;
                     }
                     XRoute::UserProfile { handle, tab: ptab } => {
-                        let feed_key = route_cloned.canonical_url();
-                        let cached = store.load_feed_view(&feed_key).ok().flatten();
-                        match fetch_user_profile_and_timeline_with_priority(
+                        let cached = store.load_feed_view(&route_cloned.canonical_url()).ok().flatten();
+                        let res = fetch_user_profile_and_timeline_with_priority(
                             &client,
                             handle,
                             *ptab,
@@ -872,37 +827,19 @@ pub fn prepare_x_cli_screenshot(
                             is_sandboxed,
                         )
                         .await
-                        {
-                            Ok(outcome) => {
-                                if let Ok((ct, co, pins)) =
-                                    store.collect_media_and_pins_for_posts(&outcome.page.posts, None)
-                                {
-                                    tab_state.media_thumbs.extend(ct);
-                                    tab_state.media_origs.extend(co);
-                                    tab_state.pinned_post_ids.extend(pins);
-                                }
-                                tab_state.user_profile = Some(outcome.profile);
-                                tab_state.timeline = Some(TimelineData::from_page(outcome.page));
-                            }
-                            Err(err) => {
-                                if let Some(rec) = cached {
-                                    tab_state.user_profile = rec.profile;
-                                    tab_state.media_thumbs.extend(rec.media_thumbs);
-                                    tab_state.media_origs.extend(rec.media_origs);
-                                    tab_state.pinned_post_ids.extend(rec.pinned_post_ids);
-                                    tab_state.timeline = Some(TimelineData::from_page(rec.page));
-                                } else {
-                                    return Err(format!(
-                                        "Failed to load X profile @{handle}: {err:?}"
-                                    ));
-                                }
-                            }
-                        }
+                        .map(|out| (out.page, Some(out.profile)));
+                        apply_cli_feed_result(
+                            &store,
+                            &mut tab_state,
+                            cached,
+                            res,
+                            true,
+                            &format!("X profile @{handle}"),
+                        )?;
                     }
                     XRoute::Search { query, tab: stab } => {
-                        let feed_key = route_cloned.canonical_url();
-                        let cached = store.load_feed_view(&feed_key).ok().flatten();
-                        match fetch_search_timeline_with_priority(
+                        let cached = store.load_feed_view(&route_cloned.canonical_url()).ok().flatten();
+                        let res = fetch_search_timeline_with_priority(
                             &client,
                             query,
                             *stab,
@@ -912,33 +849,19 @@ pub fn prepare_x_cli_screenshot(
                             is_sandboxed,
                         )
                         .await
-                        {
-                            Ok(page) => {
-                                if let Ok((ct, co, pins)) =
-                                    store.collect_media_and_pins_for_posts(&page.posts, None)
-                                {
-                                    tab_state.media_thumbs.extend(ct);
-                                    tab_state.media_origs.extend(co);
-                                    tab_state.pinned_post_ids.extend(pins);
-                                }
-                                tab_state.timeline = Some(TimelineData::from_page(page));
-                            }
-                            Err(err) => {
-                                if let Some(rec) = cached {
-                                    tab_state.media_thumbs.extend(rec.media_thumbs);
-                                    tab_state.media_origs.extend(rec.media_origs);
-                                    tab_state.pinned_post_ids.extend(rec.pinned_post_ids);
-                                    tab_state.timeline = Some(TimelineData::from_page(rec.page));
-                                } else {
-                                    return Err(format!("Failed to load X search '{query}': {err:?}"));
-                                }
-                            }
-                        }
+                        .map(|page| (page, None));
+                        apply_cli_feed_result(
+                            &store,
+                            &mut tab_state,
+                            cached,
+                            res,
+                            true,
+                            &format!("X search '{query}'"),
+                        )?;
                     }
                     XRoute::Bookmarks => {
-                        let feed_key = route_cloned.canonical_url();
-                        let cached = store.load_feed_view(&feed_key).ok().flatten();
-                        match fetch_bookmarks_timeline_with_priority(
+                        let cached = store.load_feed_view(&route_cloned.canonical_url()).ok().flatten();
+                        let res = fetch_bookmarks_timeline_with_priority(
                             &client,
                             None,
                             RequestPriority::Interactive,
@@ -946,33 +869,19 @@ pub fn prepare_x_cli_screenshot(
                             is_sandboxed,
                         )
                         .await
-                        {
-                            Ok(page) => {
-                                if let Ok((ct, co, pins)) =
-                                    store.collect_media_and_pins_for_posts(&page.posts, None)
-                                {
-                                    tab_state.media_thumbs.extend(ct);
-                                    tab_state.media_origs.extend(co);
-                                    tab_state.pinned_post_ids.extend(pins);
-                                }
-                                tab_state.timeline = Some(TimelineData::from_page(page));
-                            }
-                            Err(err) => {
-                                if let Some(rec) = cached {
-                                    tab_state.media_thumbs.extend(rec.media_thumbs);
-                                    tab_state.media_origs.extend(rec.media_origs);
-                                    tab_state.pinned_post_ids.extend(rec.pinned_post_ids);
-                                    tab_state.timeline = Some(TimelineData::from_page(rec.page));
-                                } else {
-                                    return Err(format!("Failed to load X bookmarks: {err:?}"));
-                                }
-                            }
-                        }
+                        .map(|page| (page, None));
+                        apply_cli_feed_result(
+                            &store,
+                            &mut tab_state,
+                            cached,
+                            res,
+                            true,
+                            "X bookmarks",
+                        )?;
                     }
                     XRoute::List { list_id } => {
-                        let feed_key = route_cloned.canonical_url();
-                        let cached = store.load_feed_view(&feed_key).ok().flatten();
-                        match fetch_list_timeline_with_priority(
+                        let cached = store.load_feed_view(&route_cloned.canonical_url()).ok().flatten();
+                        let res = fetch_list_timeline_with_priority(
                             &client,
                             *list_id,
                             None,
@@ -981,34 +890,21 @@ pub fn prepare_x_cli_screenshot(
                             is_sandboxed,
                         )
                         .await
-                        {
-                            Ok(page) => {
-                                if let Ok((ct, co, pins)) =
-                                    store.collect_media_and_pins_for_posts(&page.posts, None)
-                                {
-                                    tab_state.media_thumbs.extend(ct);
-                                    tab_state.media_origs.extend(co);
-                                    tab_state.pinned_post_ids.extend(pins);
-                                }
-                                tab_state.timeline = Some(TimelineData::from_page(page));
-                            }
-                            Err(err) => {
-                                if let Some(rec) = cached {
-                                    tab_state.media_thumbs.extend(rec.media_thumbs);
-                                    tab_state.media_origs.extend(rec.media_origs);
-                                    tab_state.pinned_post_ids.extend(rec.pinned_post_ids);
-                                    tab_state.timeline = Some(TimelineData::from_page(rec.page));
-                                } else {
-                                    return Err(format!("Failed to load X list #{list_id}: {err:?}"));
-                                }
-                            }
-                        }
+                        .map(|page| (page, None));
+                        apply_cli_feed_result(
+                            &store,
+                            &mut tab_state,
+                            cached,
+                            res,
+                            true,
+                            &format!("X list #{list_id}"),
+                        )?;
                     }
                     XRoute::Trends { woeid, explore_tab } => {
                         if let Some(cat) = explore_tab {
-                            let feed_key = route_cloned.canonical_url();
-                            let cached = store.load_feed_view(&feed_key).ok().flatten();
-                            match fetch_explore_category_timeline_with_priority(
+                            let cached =
+                                store.load_feed_view(&route_cloned.canonical_url()).ok().flatten();
+                            let res = fetch_explore_category_timeline_with_priority(
                                 &client,
                                 *cat,
                                 None,
@@ -1017,21 +913,15 @@ pub fn prepare_x_cli_screenshot(
                                 is_sandboxed,
                             )
                             .await
-                            {
-                                Ok(page) => {
-                                    tab_state.timeline = Some(TimelineData::from_page(page));
-                                }
-                                Err(err) => {
-                                    if let Some(rec) = cached {
-                                        tab_state.timeline = Some(TimelineData::from_page(rec.page));
-                                    } else {
-                                        return Err(format!(
-                                            "Failed to load X explore {}: {err:?}",
-                                            cat.label()
-                                        ));
-                                    }
-                                }
-                            }
+                            .map(|page| (page, None));
+                            apply_cli_feed_result(
+                                &store,
+                                &mut tab_state,
+                                cached,
+                                res,
+                                false,
+                                &format!("X explore {}", cat.label()),
+                            )?;
                         } else {
                             let outcome = fetch_regional_trends_with_locations_with_priority(
                                 &client,

@@ -401,38 +401,6 @@ impl ChanScreenshotJob {
     }
 }
 
-/// Copies encoded PNG bytes to the OS clipboard from headless CLI using standard system utilities
-/// (`wl-copy` on Wayland, `xclip` on X11).
-pub fn copy_png_to_system_clipboard(png_bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let candidates: &[(&str, &[&str])] = &[
-        ("wl-copy", &["--type", "image/png"]),
-        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-i"]),
-    ];
-
-    for (bin, args) in candidates {
-        if let Ok(mut child) = Command::new(bin)
-            .args(*args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(png_bytes);
-            }
-            if let Ok(status) = child.wait()
-                && status.success()
-            {
-                return Ok(());
-            }
-        }
-    }
-    Err("No compatible clipboard utility (wl-copy or xclip) succeeded".to_string())
-}
-
 /// Shared toolkit-free CLI `screenshot` pipeline preparing `ArchiveStore` thread/media inputs,
 /// delegating rasterization + atomic persistence to `render_fn`, and copying PNG bytes to the
 /// system clipboard when requested.
@@ -477,8 +445,11 @@ pub async fn execute_cli_screenshot_with_renderer_and_options(
         .saved_path
         .ok_or_else(|| "Screenshot destination path missing".to_string())?;
 
-    if prep.clipboard && !skip_system_clipboard {
-        copy_png_to_system_clipboard(&rendered.png_bytes)?;
+    if prep.clipboard {
+        scry_runtime::copy_png_to_system_clipboard(
+            &rendered.png_bytes,
+            cli_opts.is_sandboxed || skip_system_clipboard,
+        )?;
     }
 
     Ok(crate::cli::ScreenshotSummary {

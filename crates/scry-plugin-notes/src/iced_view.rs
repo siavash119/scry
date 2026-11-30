@@ -78,7 +78,7 @@ impl PluginView<NotesCore> for NotesIcedView {
             for (idx, para) in d.paragraphs.iter().enumerate() {
                 let is_curr = highlight_on && current_match == Some(idx);
                 let is_hit = highlight_on && matches.contains(&idx);
-                let ranges = if is_hit && !is_curr {
+                let ranges = if is_hit {
                     search_matcher.find_ranges(para)
                 } else {
                     Vec::new()
@@ -108,14 +108,7 @@ impl PluginView<NotesCore> for NotesIcedView {
                     }
                     iced::widget::rich_text(spans).size(14).boxed()
                 } else {
-                    text(para.clone())
-                        .size(14)
-                        .color(if is_curr {
-                            scry_iced::contrast_text_on_highlight(&p)
-                        } else {
-                            p.text_primary
-                        })
-                        .boxed()
+                    text(para.clone()).size(14).color(p.text_primary).boxed()
                 };
                 col = col.push(
                     container(para_el)
@@ -123,19 +116,14 @@ impl PluginView<NotesCore> for NotesIcedView {
                     .width(Length::Fill)
                     .padding([10, 14])
                     .style(move |_theme| iced::widget::container::Style {
-                        background: Some(
-                            if is_curr {
-                                p.match_highlight
-                            } else if is_hit {
-                                p.bg_card_hover
-                            } else {
-                                p.bg_card
-                            }
-                            .into(),
-                        ),
+                        background: Some((if is_hit { p.bg_card_hover } else { p.bg_card }).into()),
                         border: iced::Border {
-                            color: p.border_color,
-                            width: 1.0,
+                            color: if is_curr {
+                                p.match_highlight
+                            } else {
+                                p.border_color
+                            },
+                            width: if is_curr { 2.0 } else { 1.0 },
                             radius: 6.0.into(),
                         },
                         ..Default::default()

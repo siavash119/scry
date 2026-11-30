@@ -189,21 +189,18 @@ impl<'a> AuthRecoveryBanner<'a> {
                                         ));
                                     }
                                 }
-                                if !matches!(active_src, CookieImportSource::CustomDir(_)) {
-                                    let custom_chip = egui::Button::new(
-                                        RichText::new("Custom Dir…")
-                                            .size(s_chip)
-                                            .color(p.text_secondary),
-                                    )
-                                    .fill(p.bg_input)
-                                    .stroke(Stroke::new(1.0, p.border_subtle))
-                                    .corner_radius(CornerRadius::same(4));
-                                    let custom_resp = ui.add(custom_chip);
-                                    note_inner_response_consumption(ui.ctx(), &custom_resp);
-                                    if custom_resp.clicked() {
-                                        out.action =
-                                            Some(AuthRecoveryAction::BrowseCustomSourceDir);
-                                    }
+                                let custom_chip = egui::Button::new(
+                                    RichText::new("Custom Dir…")
+                                        .size(s_chip)
+                                        .color(p.text_secondary),
+                                )
+                                .fill(p.bg_input)
+                                .stroke(Stroke::new(1.0, p.border_subtle))
+                                .corner_radius(CornerRadius::same(4));
+                                let custom_resp = ui.add(custom_chip);
+                                note_inner_response_consumption(ui.ctx(), &custom_resp);
+                                if custom_resp.clicked() {
+                                    out.action = Some(AuthRecoveryAction::BrowseCustomSourceDir);
                                 }
                             });
                         }
@@ -260,5 +257,60 @@ impl<'a> AuthRecoveryBanner<'a> {
         });
         out.rect = frame_out.inner;
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::DARK_PALETTE;
+    use scry_core::AuthRecoveryKind;
+    use std::path::PathBuf;
+
+    fn collect_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::epaint::Shape::Text(ts) => out.push(ts.galley.text().to_string()),
+            egui::epaint::Shape::Vec(v) => {
+                for s in v {
+                    collect_texts(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn custom_dir_button_remains_visible_when_custom_dir_source_is_selected() {
+        let state = AuthRecoveryState::new(
+            AuthRecoveryKind::CloudflareChallenge,
+            "example.org",
+            "https://example.org/g/",
+        );
+        let active = CookieImportSource::CustomDir(PathBuf::from("/tmp/custom-prof"));
+        let opts = vec![
+            CookieImportSourceOption {
+                source: CookieImportSource::Auto,
+                label: "Auto".to_string(),
+            },
+            CookieImportSourceOption {
+                source: active.clone(),
+                label: active.display_label(),
+            },
+        ];
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = AuthRecoveryBanner::new(&state, &DARK_PALETTE)
+                .import_source(&active, &opts)
+                .show(ui);
+        });
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        for c in &out.shapes {
+            collect_texts(&c.shape, &mut texts);
+        }
+        assert!(
+            texts.iter().any(|t| t.contains("Custom Dir…")),
+            "AuthRecoveryBanner must keep 'Custom Dir…' visible even when CustomDir is selected, got: {texts:?}"
+        );
     }
 }

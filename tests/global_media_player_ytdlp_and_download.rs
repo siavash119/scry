@@ -522,14 +522,41 @@ esac
     assert!(lines[0].contains("ua=scry-test-ua/1.0"), "Expected --user-agent: {}", lines[0]);
     assert!(lines[0].contains("session_id\tsec_tok_42"), "Expected injected cookie: {}", lines[0]);
 
-    let ephem_base = ephemeral_runtime_base_dir();
+    let test_root = scry_core::test_temp_root();
     assert!(
-        lines[1].contains(&format!("dir={}/", ephem_base.display())),
-        "PrivateTab yt-dlp must stage under ephemeral_runtime_base_dir ({}), got: {}",
-        ephem_base.display(),
+        lines[0].contains(&format!("dir={}/", data_dir.join("tmp").display())),
+        "Sandboxed public yt-dlp must stage under sandbox data_dir/tmp ({}), got: {}",
+        data_dir.join("tmp").display(),
+        lines[0]
+    );
+    assert!(
+        lines[1].contains(&format!("dir={}/", test_root.display())),
+        "Sandboxed PrivateTab yt-dlp must stage under scry_core::test_temp_root() ({}) rather than live ephemeral runtime dir ({}), got: {}",
+        test_root.display(),
+        ephemeral_runtime_base_dir().display(),
         lines[1]
     );
     assert!(lines[1].contains("cookie_mode=none"));
+
+    // Sandboxed run without data_dir (or with non-sandbox data_dir) must also stage inside test_temp_root()
+    let dl_no_dd = download_with_yt_dlp_blocking(
+        &cmd_str,
+        "https://example.org/watch/no_dd",
+        None,
+        None,
+        None,
+        None,
+        false,
+        true,
+    )
+    .expect("sandboxed mock yt-dlp without data_dir must succeed");
+    assert_eq!(dl_no_dd.extension, "mp4");
+    let log_text_after = std::fs::read_to_string(&inspect_log).expect("read inspect log after");
+    let last_line = log_text_after.lines().last().expect("last line");
+    assert!(
+        last_line.contains(&format!("dir={}/", test_root.display())),
+        "Sandboxed yt-dlp with data_dir=None must stage inside scry_core::test_temp_root(), got: {last_line}"
+    );
 
     // Verify all temporary stage directories (and cookies.txt) were removed immediately on completion
     if data_dir.join("tmp").exists() {

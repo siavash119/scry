@@ -74,7 +74,7 @@ pub fn build_iced_rich_text_spans<'a, Link: Clone>(
                 (default_text_color, Some(palette.bg_input), false)
             }
             RichTextStyle::InlineCode | RichTextStyle::BlockCode => {
-                (code_col, Some(palette.bg_surface), true)
+                (code_col, Some(palette.bg_input), true)
             }
         };
 
@@ -366,6 +366,24 @@ mod tests {
             false,
         );
         assert!(non_interactive.iter().all(|sp| sp.link.is_none()));
+
+        let code_built = build_iced_rich_text_spans::<TestLink>(
+            &[
+                RichTextSpan::styled("let x = 1;", RichTextStyle::InlineCode),
+                RichTextSpan::styled("fn main() {}", RichTextStyle::BlockCode),
+            ],
+            DARK_PALETTE.text_primary,
+            &DARK_PALETTE,
+            false,
+        );
+        assert_eq!(code_built.len(), 2);
+        for sp in &code_built {
+            assert_eq!(
+                sp.highlight.as_ref().map(|h| h.background),
+                Some(DARK_PALETTE.bg_input.into()),
+                "InlineCode and BlockCode must use palette.bg_input matching egui"
+            );
+        }
 
         let renderer = <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),

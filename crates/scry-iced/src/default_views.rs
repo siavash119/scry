@@ -936,6 +936,9 @@ pub fn view_container_unified_feed<'a>(
             .search
             .filter(|s| s.highlight_enabled && !s.query.trim().is_empty())
             .map(|s| s.query.trim());
+        let highlight_matcher = highlight_query
+            .map(scry_runtime::CompiledTextMatcher::compile_search)
+            .unwrap_or_default();
         let mut matched_flags = vec![false; items.len()];
         if let Some(q) = highlight_query {
             for m_idx in matching_feed_item_indices(items, q) {
@@ -1103,17 +1106,57 @@ pub fn view_container_unified_feed<'a>(
                     if let Some(ref t) = item.title
                         && !t.is_empty()
                     {
-                        card = card.push_header_item(
-                            text(t.clone()).size(13.5).color(p.accent).boxed(),
-                        );
+                        let title_ranges = if is_matched {
+                            highlight_matcher.find_ranges(t)
+                        } else {
+                            Vec::new()
+                        };
+                        if !title_ranges.is_empty() {
+                            let spans = scry_core::split_spans_with_match_ranges(
+                                vec![scry_core::RichTextSpan::<()>::plain(t.clone())],
+                                &title_ranges,
+                            );
+                            let built = crate::rich_text::build_iced_rich_text_spans(
+                                &spans, p.accent, &p, false,
+                            );
+                            card = card.push_header_item(
+                                iced::widget::rich_text(built)
+                                    .size(13.5)
+                                    .color(p.accent)
+                                    .boxed(),
+                            );
+                        } else {
+                            card = card.push_header_item(
+                                text(t.clone()).size(13.5).color(p.accent).boxed(),
+                            );
+                        }
                     }
                 } else {
-                    card = card.push_header_item(
-                        text(unified_feed_header_text(item))
-                            .size(13.5)
-                            .color(p.accent)
-                            .boxed(),
-                    );
+                    let hdr_txt = unified_feed_header_text(item);
+                    let hdr_ranges = if is_matched {
+                        highlight_matcher.find_ranges(&hdr_txt)
+                    } else {
+                        Vec::new()
+                    };
+                    if !hdr_ranges.is_empty() {
+                        let spans = scry_core::split_spans_with_match_ranges(
+                            vec![scry_core::RichTextSpan::<()>::plain(hdr_txt)],
+                            &hdr_ranges,
+                        );
+                        let built = crate::rich_text::build_iced_rich_text_spans(
+                            &spans, p.accent, &p, false,
+                        );
+                        card = card.push_header_item(
+                            iced::widget::rich_text(built)
+                                .size(13.5)
+                                .color(p.accent)
+                                .boxed(),
+                        );
+                    } else {
+                        card = card.push_header_item(
+                            text(hdr_txt).size(13.5).color(p.accent).boxed(),
+                        );
+                    }
                 }
 
                 if !time_str.is_empty() {
@@ -1140,17 +1183,42 @@ pub fn view_container_unified_feed<'a>(
                 }
 
                 if !item.body_summary.is_empty() {
-                    let body_el = stream_ctrl.selectable_body(
-                        idx,
-                        item_key,
-                        None,
-                        &item.body_summary,
-                        SelectableBodyStyle::new(&p, 1.0, 13.0),
-                        move |message| DefaultViewMessage::UnifiedFeedStream {
-                            container_id,
-                            message,
-                        },
-                    );
+                    let body_ranges = if is_matched {
+                        highlight_matcher.find_ranges(&item.body_summary)
+                    } else {
+                        Vec::new()
+                    };
+                    let body_el = if !body_ranges.is_empty() {
+                        let spans = scry_core::split_spans_with_match_ranges(
+                            vec![scry_core::RichTextSpan::<()>::plain(item.body_summary.clone())],
+                            &body_ranges,
+                        );
+                        let built = crate::rich_text::build_iced_rich_text_spans(
+                            &spans,
+                            p.text_primary,
+                            &p,
+                            false,
+                        );
+                        iced::widget::rich_text(built)
+                            .size(13.0)
+                            .color(p.text_primary)
+                            .width(Length::Fill)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                            .selectable(true)
+                            .boxed()
+                    } else {
+                        stream_ctrl.selectable_body(
+                            idx,
+                            item_key,
+                            None,
+                            &item.body_summary,
+                            SelectableBodyStyle::new(&p, 1.0, 13.0),
+                            move |message| DefaultViewMessage::UnifiedFeedStream {
+                                container_id,
+                                message,
+                            },
+                        )
+                    };
                     card = card.body(body_el);
                 }
 
@@ -1432,9 +1500,13 @@ pub fn build_unified_feed_screenshot_cards<'a>(
 
     for (idx, item) in job.items.iter().enumerate() {
         let item_key = item.stable_u64_key();
+        let stub_reason = job
+            .collapsed_stub_reasons
+            .get(&item_key)
+            .filter(|_| !temp_ctrl.stream.is_filter_stub_expanded(item_key));
         let mut spec = unified_feed_card_spec(
             item,
-            None,
+            stub_reason.map(String::as_str),
             false,
             &temp_ctrl,
             Some(media_cache),
@@ -1455,6 +1527,22 @@ pub fn build_unified_feed_screenshot_cards<'a>(
             true,
         );
         max_outer_w = max_outer_w.max(outer_w);
+
+        if let Some(reason) = stub_reason {
+            let stub_spec = CollapsedCardStubSpec::new(
+                unified_feed_stub_subject(item),
+                Some(Cow::Borrowed(reason.as_str())),
+            );
+            cards.push(
+                UniversalCard::<()>::new(idx, &p)
+                    .width(width_len)
+                    .font_scale(font_scale)
+                    .for_screenshot(true)
+                    .collapsed_stub(stub_spec, ())
+                    .into_element(),
+            );
+            continue;
+        }
 
         let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
         let semantic_border = if item.is_highlighted {

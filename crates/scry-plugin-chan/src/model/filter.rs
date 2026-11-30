@@ -17,8 +17,6 @@ pub enum FilterAction {
 }
 
 impl FilterAction {
-    pub const UI_CHOICES: [Self; 3] = [Self::Hide, Self::CollapseStub, Self::Highlight];
-
     pub fn as_key(&self) -> &'static str {
         match self {
             Self::Hide => "hide",
@@ -34,15 +32,6 @@ impl FilterAction {
             Self::CollapseStub => "Collapse Stub",
             Self::Highlight => "Highlight",
             Self::Notify => "Notify",
-        }
-    }
-
-    pub fn option_suffix(&self) -> &'static str {
-        match self {
-            Self::Hide => "",
-            Self::CollapseStub => " stub;",
-            Self::Highlight => " highlight;",
-            Self::Notify => " notify;",
         }
     }
 }
@@ -612,52 +601,6 @@ fn split_slash_regex_and_options(trimmed: &str) -> Option<(&str, &str, &str)> {
     let flags = &after_slash[..flags_len];
     let opts = &after_slash[flags_len..];
     Some((pattern, flags, opts))
-}
-
-fn escape_literal_for_slash_regex(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 4);
-    for ch in raw.chars() {
-        if matches!(
-            ch,
-            '\\' | '/' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
-        ) {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out
-}
-
-/// Formats a quick-add draft filter input into a canonical 4chan X rule line for `category` and `action`.
-pub fn format_draft_filter_rule_line(
-    category: FilterField,
-    raw_pattern: &str,
-    action: FilterAction,
-) -> Option<String> {
-    let trimmed = raw_pattern.trim().trim_end_matches(';').trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let is_string_field = matches!(
-        category,
-        FilterField::UniqueID | FilterField::MD5 | FilterField::PostID
-    );
-    let base = if trimmed.starts_with('/') {
-        let (pat, flags, opts) = split_slash_regex_and_options(trimmed)?;
-        CompiledTextMatcher::try_compile_slash_regex(pat, flags, false).ok()?;
-        let clean_opts = opts.trim().trim_matches(';').trim();
-        if clean_opts.is_empty() {
-            format!("/{pat}/{flags};")
-        } else {
-            format!("/{pat}/{flags}; {clean_opts};")
-        }
-    } else if is_string_field {
-        format!("{trimmed};")
-    } else {
-        let escaped = escape_literal_for_slash_regex(trimmed);
-        format!("/{escaped}/i;")
-    };
-    Some(format!("{base}{}", action.option_suffix()))
 }
 
 pub fn parse_filter_line(line: &str, default_field: FilterField) -> Option<FilterRule> {

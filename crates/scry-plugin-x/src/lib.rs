@@ -109,7 +109,8 @@ pub fn execute_x_cli_screenshot_only(
             }
         };
 
-        if let Err(err) = cli::persist_screenshot_png_atomic(&prepared.output_path, &rendered.png_bytes)
+        if let Err(err) =
+            scry_runtime::write_atomic_0600(&prepared.output_path, &rendered.png_bytes)
         {
             tracing::error!(error = %err, "x screenshot save failed");
             eprintln!("Error: {err}");
@@ -117,7 +118,8 @@ pub fn execute_x_cli_screenshot_only(
         }
 
         if prepared.copy_to_clipboard
-            && let Err(err) = cli::copy_png_to_system_clipboard(&rendered.png_bytes, ctx.is_sandboxed)
+            && let Err(err) =
+                scry_runtime::copy_png_to_system_clipboard(&rendered.png_bytes, ctx.is_sandboxed)
         {
             tracing::error!(error = %err, "x screenshot clipboard copy failed");
             eprintln!("Error: {err}");

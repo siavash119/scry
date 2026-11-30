@@ -427,6 +427,53 @@ async fn unified_feed_filter_stubs_and_cross_plugin_unicode_regex_search_with_ju
         "UnifiedFeed CollapseStub rule must render compact stub, got:\n{joined_uf}"
     );
 
+    // Offscreen UnifiedFeed screenshot preparation & rendering must preserve unexpanded CollapseStub reasons!
+    {
+        let prep_shot = egui_shell
+            .shell_core_mut()
+            .prepare_tab_screenshot_snapshot(
+                container_id,
+                scry_core::ScreenshotCaptureScope::FullStream,
+                None,
+            )
+            .expect("prepare unified feed screenshot with collapsed stub");
+        let uf_job = prep_shot
+            .payload
+            .downcast_ref::<scry_runtime::UnifiedFeedScreenshotJob>()
+            .expect("downcast UnifiedFeedScreenshotJob");
+        let stub_item_key = uf_job
+            .items
+            .iter()
+            .find(|it| it.body_summary.contains("MAJOR SPOILER ALERT"))
+            .expect("stub item present")
+            .stable_u64_key();
+        assert_eq!(
+            uf_job.collapsed_stub_reasons.get(&stub_item_key).map(String::as_str),
+            Some("/spoiler alert/i"),
+            "UnifiedFeedScreenshotJob must populate collapsed_stub_reasons for unexpanded CollapseStub items"
+        );
+        let shot_ctx = egui::Context::default();
+        let mut shot_out = shot_ctx.run_ui(raw_frame(), |ui| {
+            scry_egui::default_views::render_unified_feed_screenshot_cards(
+                ui,
+                uf_job,
+                egui_shell.shell_core().media_store(),
+                &scry_egui::DARK_PALETTE,
+            );
+        });
+        shot_out.textures_delta.clear();
+        let mut shot_texts = Vec::new();
+        for c in &shot_out.shapes {
+            collect_egui_texts(&c.shape, &mut shot_texts);
+        }
+        let joined_shot = shot_texts.join("\n");
+        assert!(
+            joined_shot.contains("Filtered")
+                && !joined_shot.contains("MAJOR SPOILER ALERT ENDING DETAILS"),
+            "Offscreen UnifiedFeed screenshot cards must render unexpanded CollapseStub as stub, got:\n{joined_shot}"
+        );
+    }
+
     // Focus stub item (index 1: 400 is 0, 402 is 1, feed-note is 2) and expand via STREAM_ACTION_TOGGLE_INLINE_EXPAND ('e')!
     let _ = egui_shell.dispatch_shell(ShellAction::UnifiedFeedStreamAction {
         container_id,

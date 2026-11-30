@@ -1193,8 +1193,6 @@ impl SettingsApplyOutcome {
 #[derive(Debug, Clone)]
 pub struct ChanSettingsState {
     pub active_filter_category: String,
-    pub filter_draft_action: crate::model::filter::FilterAction,
-    pub filter_draft_pattern: String,
     pub storage_input: String,
     pub screenshots_input: String,
     pub selected_site_id: SiteId,
@@ -1259,8 +1257,6 @@ impl ChanSettingsState {
 
         let mut state = Self {
             active_filter_category: "comment".to_string(),
-            filter_draft_action: crate::model::filter::FilterAction::default(),
-            filter_draft_pattern: String::new(),
             storage_input: settings.storage_directory.to_string_lossy().to_string(),
             screenshots_input: settings.screenshots_directory.to_string_lossy().to_string(),
             selected_site_id: selected_site.id.clone(),
@@ -1959,46 +1955,6 @@ impl ChanSettingsState {
                 self.active_filter_category = category;
                 SettingsApplyOutcome::none()
             }
-            SettingsMessage::SetFilterDraftAction(action) => {
-                self.filter_draft_action = action;
-                SettingsApplyOutcome::none()
-            }
-            SettingsMessage::SetFilterDraftPattern(pattern) => {
-                self.filter_draft_pattern = pattern;
-                SettingsApplyOutcome::none()
-            }
-            SettingsMessage::AddDraftFilterRule => {
-                let category_field =
-                    crate::model::filter::FilterField::from_key(&self.active_filter_category);
-                let category_key = category_field.as_key().to_string();
-                let Some(rule_line) = crate::model::filter::format_draft_filter_rule_line(
-                    category_field,
-                    &self.filter_draft_pattern,
-                    self.filter_draft_action,
-                ) else {
-                    return SettingsApplyOutcome::err(
-                        "Invalid filter pattern or regular expression syntax.",
-                    );
-                };
-                let mut current = self
-                    .filter_inputs
-                    .get(&category_key)
-                    .or_else(|| settings.post_filters.get(&category_key))
-                    .cloned()
-                    .unwrap_or_default();
-                if !current.is_empty() && !current.ends_with('\n') {
-                    current.push('\n');
-                }
-                current.push_str(&rule_line);
-                current.push('\n');
-                self.filter_draft_pattern.clear();
-                self.update_post_filter(settings, category_key.clone(), current);
-                SettingsApplyOutcome::force_save_ok(format!(
-                    "Added {} rule to '{}'.",
-                    self.filter_draft_action.label(),
-                    category_key
-                ))
-            }
             SettingsMessage::UpdatePostFilter {
                 category,
                 filter_text,
@@ -2573,9 +2529,6 @@ pub enum SettingsMessage {
     PostCardWidthModeSelected(PostCardWidthMode),
     GalleryLayoutModeSelected(GalleryLayoutMode),
     FilterCategorySelected(String),
-    SetFilterDraftAction(crate::model::filter::FilterAction),
-    SetFilterDraftPattern(String),
-    AddDraftFilterRule,
     UpdatePostFilter {
         category: String,
         filter_text: String,
@@ -4223,9 +4176,9 @@ fn build_filters_section_spec(
 ) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
     use scry_runtime::{
         SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
-        SettingsControlSpec, SettingsInputField, SettingsSectionSpec,
+        SettingsControlSpec, SettingsSectionSpec,
     };
-    use crate::model::filter::{FilterAction, FilterField, count_active_filter_rules};
+    use crate::model::filter::{FilterField, count_active_filter_rules};
 
     let selected_cat = FilterField::from_key(&state.active_filter_category);
     let selected_key = selected_cat.as_key();
@@ -4263,18 +4216,6 @@ fn build_filters_section_spec(
         options.push(opt);
     }
 
-    let action_options: Vec<SettingsChoiceOption<SettingsMessage>> = FilterAction::UI_CHOICES
-        .into_iter()
-        .map(|act| {
-            SettingsChoiceOption::new(
-                act.as_key(),
-                act.label(),
-                state.filter_draft_action == act,
-                SettingsMessage::SetFilterDraftAction(act),
-            )
-        })
-        .collect();
-
     let active_value = state
         .filter_inputs
         .get(selected_key)
@@ -4298,30 +4239,6 @@ fn build_filters_section_spec(
                     SettingsMessage::ClearFilterCategory(selected_key.to_string()),
                 )),
             },
-            SettingsControlSpec::SegmentedChoices {
-                label: Some("Quick Add Action".to_string()),
-                description: Some(
-                    "Choose whether new rules hide posts completely, collapse them into an expandable stub, or highlight them.".to_string(),
-                ),
-                options: action_options,
-                trailing_badges: Vec::new(),
-                reset: None,
-            },
-            SettingsControlSpec::InputRow {
-                fields: vec![
-                    SettingsInputField::new(
-                        &state.filter_draft_pattern,
-                        "/pattern/i or keyword",
-                        SettingsMessage::SetFilterDraftPattern,
-                    )
-                    .with_portion(1)
-                    .with_submit(SettingsMessage::AddDraftFilterRule),
-                ],
-                trailing_buttons: vec![SettingsButtonSpec::primary(
-                    "+ Add Rule",
-                    SettingsMessage::AddDraftFilterRule,
-                )],
-            },
             SettingsControlSpec::TextArea {
                 id: format!("chan_filter_{selected_key}"),
                 label: Some(selected_cat.label().to_string()),
@@ -4338,7 +4255,7 @@ fn build_filters_section_spec(
                 }),
                 header_reset: None,
                 footer_caption: Some(
-                    "Lines starting with # are comments. Append `stub;` to collapse matches into stubs or `highlight;` to highlight them.".to_string(),
+                    "Lines starting with # are comments. Append `stub;` (or `collapse_stub;`) to collapse matches into expandable stubs, or `highlight;` to highlight them.".to_string(),
                 ),
             },
         ],

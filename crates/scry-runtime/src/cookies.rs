@@ -1045,6 +1045,22 @@ pub fn build_cookie_import_source_options(
     out
 }
 
+fn select_candidate_profile_dirs(
+    is_sandboxed: bool,
+    sandbox_dirs: Option<&[PathBuf]>,
+    predicate: impl Fn(&DetectedBrowserProfile) -> bool,
+) -> Vec<PathBuf> {
+    let candidate_profiles = match sandbox_dirs {
+        Some(dirs) if !dirs.is_empty() => discover_browser_profiles_in_dirs(dirs),
+        _ => discover_local_browser_profiles(is_sandboxed),
+    };
+    candidate_profiles
+        .into_iter()
+        .filter(predicate)
+        .map(|p| p.profile_dir)
+        .collect()
+}
+
 /// Imports cookies matching `domain_specs` from `source` (`Auto`, a specific `Browser`,
 /// `BrowserProfile`, or `CustomDir`), honoring `sandbox_dirs` when staged in tests.
 pub fn import_cookies_from_source(
@@ -1053,10 +1069,68 @@ pub fn import_cookies_from_source(
     is_sandboxed: bool,
     sandbox_dirs: Option<&[PathBuf]>,
 ) -> BrowserCookieImportReport {
+    let suppress_host_secrets = is_sandboxed || scry_core::is_test_env();
+    import_cookies_from_source_with_secret_provider(
+        source,
+        domain_specs,
+        is_sandboxed,
+        sandbox_dirs,
+        move |kind| {
+            if suppress_host_secrets {
+                Ok(None)
+            } else {
+                lookup_linux_secret_tool_password(kind)
+            }
+        },
+    )
+}
+
+/// Imports cookies matching `domain_specs` from `source` using a customizable Chromium `v11`
+/// keyring password lookup callback (invoked for `Auto`, `Browser`, `BrowserProfile`, and `CustomDir`).
+pub fn import_cookies_from_source_with_secret_provider<F>(
+    source: &CookieImportSource,
+    domain_specs: &[CookieDomainSpec],
+    is_sandboxed: bool,
+    sandbox_dirs: Option<&[PathBuf]>,
+    secret_provider: F,
+) -> BrowserCookieImportReport
+where
+    F: FnMut(BrowserKind) -> Result<Option<String>, String>,
+{
     match source {
         CookieImportSource::Auto => match sandbox_dirs {
-            Some(dirs) if !dirs.is_empty() => import_cookies_from_browser_dirs(dirs, domain_specs),
-            _ => import_from_local_browsers(domain_specs, is_sandboxed),
+            Some(dirs) if !dirs.is_empty() => {
+                import_cookies_from_browser_dirs_with_secret_provider(
+                    dirs,
+                    domain_specs,
+                    secret_provider,
+                )
+            }
+            _ => {
+                if is_sandboxed || scry_core::is_test_env() {
+                    let mut rep = BrowserCookieImportReport::default();
+                    rep.diagnostics.push(
+                        "Automatic local browser discovery is disabled in sandboxed profiles."
+                            .to_string(),
+                    );
+                    return rep;
+                }
+                let roots = discover_local_browser_roots(false);
+                if roots.is_empty() {
+                    let mut rep = BrowserCookieImportReport::default();
+                    rep.diagnostics.push(
+                        "No supported local Firefox/LibreWolf/Zen or Chrome/Brave/Chromium profiles found."
+                            .to_string(),
+                    );
+                    return rep;
+                }
+                let dirs: Vec<PathBuf> = roots.into_iter().map(|(_, p)| p).collect();
+                import_cookies_from_browser_dirs_with_secret_provider(
+                    &dirs,
+                    domain_specs,
+                    secret_provider,
+                )
+            }
         },
         CookieImportSource::CustomDir(dir) => {
             if !dir.exists() {
@@ -1067,18 +1141,15 @@ pub fn import_cookies_from_source(
                 ));
                 return rep;
             }
-            import_cookies_from_browser_dirs(std::slice::from_ref(dir), domain_specs)
+            import_cookies_from_browser_dirs_with_secret_provider(
+                std::slice::from_ref(dir),
+                domain_specs,
+                secret_provider,
+            )
         }
         CookieImportSource::Browser(target_kind) => {
-            let candidate_profiles = match sandbox_dirs {
-                Some(dirs) if !dirs.is_empty() => discover_browser_profiles_in_dirs(dirs),
-                _ => discover_local_browser_profiles(is_sandboxed),
-            };
-            let matched_dirs: Vec<PathBuf> = candidate_profiles
-                .into_iter()
-                .filter(|p| p.kind == *target_kind)
-                .map(|p| p.profile_dir)
-                .collect();
+            let matched_dirs =
+                select_candidate_profile_dirs(is_sandboxed, sandbox_dirs, |p| p.kind == *target_kind);
             if matched_dirs.is_empty() {
                 let mut rep = BrowserCookieImportReport::default();
                 rep.diagnostics.push(format!(
@@ -1087,26 +1158,16 @@ pub fn import_cookies_from_source(
                 ));
                 return rep;
             }
-            if is_sandboxed || scry_core::is_test_env() {
-                import_cookies_from_browser_dirs(&matched_dirs, domain_specs)
-            } else {
-                import_cookies_from_browser_dirs_with_secret_provider(
-                    &matched_dirs,
-                    domain_specs,
-                    lookup_linux_secret_tool_password,
-                )
-            }
+            import_cookies_from_browser_dirs_with_secret_provider(
+                &matched_dirs,
+                domain_specs,
+                secret_provider,
+            )
         }
         CookieImportSource::BrowserProfile { kind, profile } => {
-            let candidate_profiles = match sandbox_dirs {
-                Some(dirs) if !dirs.is_empty() => discover_browser_profiles_in_dirs(dirs),
-                _ => discover_local_browser_profiles(is_sandboxed),
-            };
-            let matched_dirs: Vec<PathBuf> = candidate_profiles
-                .into_iter()
-                .filter(|p| p.kind == *kind && p.matches_profile_query(profile))
-                .map(|p| p.profile_dir)
-                .collect();
+            let matched_dirs = select_candidate_profile_dirs(is_sandboxed, sandbox_dirs, |p| {
+                p.kind == *kind && p.matches_profile_query(profile)
+            });
             if matched_dirs.is_empty() {
                 let mut rep = BrowserCookieImportReport::default();
                 rep.diagnostics.push(format!(
@@ -1116,15 +1177,11 @@ pub fn import_cookies_from_source(
                 ));
                 return rep;
             }
-            if is_sandboxed || scry_core::is_test_env() {
-                import_cookies_from_browser_dirs(&matched_dirs, domain_specs)
-            } else {
-                import_cookies_from_browser_dirs_with_secret_provider(
-                    &matched_dirs,
-                    domain_specs,
-                    lookup_linux_secret_tool_password,
-                )
-            }
+            import_cookies_from_browser_dirs_with_secret_provider(
+                &matched_dirs,
+                domain_specs,
+                secret_provider,
+            )
         }
     }
 }
@@ -2595,6 +2652,9 @@ pub struct UnifiedImportCookiesArgs {
     /// `None` when `--from-browser` was not passed; `Some(None)` for bare `--from-browser`;
     /// `Some(Some(spec))` for `--from-browser <BROWSER[:PROFILE]|DIR>`.
     pub from_browser: Option<Option<String>>,
+    /// `true` when `from_browser` was populated implicitly because no `--from-browser`, `--file`,
+    /// or `--raw` flags were supplied (so `default_source` applies instead of explicit bare `Auto`).
+    pub implicit_browser_fallback: bool,
     pub file: Option<PathBuf>,
     pub raw_input: Option<String>,
     pub domain: Option<String>,
@@ -2716,6 +2776,7 @@ pub fn parse_import_cookies_cli_args(
         && default_to_browser_when_empty
     {
         parsed.from_browser = Some(None);
+        parsed.implicit_browser_fallback = true;
     }
 
     Ok(parsed)
@@ -2728,20 +2789,11 @@ fn effective_cli_specs_for_target(
     let Some(dom) = domain_override.map(normalize_cookie_domain).filter(|d| !d.is_empty()) else {
         return declared.to_vec();
     };
-    let matching: Vec<CookieDomainSpec> = declared
+    declared
         .iter()
         .filter(|s| s.matches_host(&dom))
         .cloned()
-        .collect();
-    if !matching.is_empty() {
-        matching
-    } else if declared.is_empty() {
-        vec![CookieDomainSpec::new(dom)]
-    } else {
-        let mut out = declared.to_vec();
-        out.push(CookieDomainSpec::new(dom));
-        out
-    }
+        .collect()
 }
 
 fn parse_cli_raw_batch(
@@ -2793,12 +2845,21 @@ pub fn execute_import_cookies_cli_on_targets(
         return Err("No enabled plugins declare cookie domains.".to_string());
     }
 
+    let has_domain_override = parsed
+        .domain
+        .as_deref()
+        .map(normalize_cookie_domain)
+        .is_some_and(|d| !d.is_empty());
+
     let resolved_targets: Vec<(&CookieCliTarget, Vec<CookieDomainSpec>)> = targets
         .iter()
-        .map(|t| {
+        .filter_map(|t| {
+            t.store.set_domain_specs(t.domain_specs.clone());
             let specs = effective_cli_specs_for_target(&t.domain_specs, parsed.domain.as_deref());
-            t.store.set_domain_specs(specs.clone());
-            (t, specs)
+            if has_domain_override && specs.is_empty() {
+                return None;
+            }
+            Some((t, specs))
         })
         .collect();
 
@@ -2812,17 +2873,24 @@ pub fn execute_import_cookies_cli_on_targets(
     }
 
     let mut summary = CookieCliImportSummary::default();
+    if resolved_targets.is_empty() {
+        if let Some(ref dom) = parsed.domain {
+            summary
+                .diagnostics
+                .push(format!("No target plugin claims cookie domain '{}'.", dom.trim()));
+        }
+        return Ok(summary);
+    }
     let mut touched_indices: HashSet<usize> = HashSet::new();
 
     // 1. `--from-browser [<BROWSER[:PROFILE]|DIR>]`
     if let Some(ref browser_opt) = parsed.from_browser {
         let source = match browser_opt {
             Some(spec) => CookieImportSource::parse_spec(spec),
-            None => default_source.clone(),
+            None if parsed.implicit_browser_fallback => default_source.clone(),
+            None => CookieImportSource::Auto,
         };
-        let effective_sandboxed =
-            is_sandboxed && !matches!(source, CookieImportSource::CustomDir(_));
-        let report = import_cookies_from_source(&source, &combined_specs, effective_sandboxed, None);
+        let report = import_cookies_from_source(&source, &combined_specs, is_sandboxed, None);
         for diag in report.diagnostics {
             if !summary.diagnostics.contains(&diag) {
                 summary.diagnostics.push(diag);
@@ -3236,7 +3304,24 @@ mod tests {
         assert_eq!(board_pass.value, "v11_board_pass_val");
         assert_eq!(board_pass.class, CookieClass::Account);
 
-        // 3b. When v11 secret is unavailable -> v10 + plaintext still succeed AND report includes helpful fallback hint!
+        // 3b. `CookieImportSource::CustomDir` must also forward `secret_provider` so encrypted Chromium v11 cookies decrypt!
+        let custom_dir_report = import_cookies_from_source_with_secret_provider(
+            &CookieImportSource::CustomDir(chrome_root.clone()),
+            &specs,
+            false,
+            None,
+            |kind| {
+                assert_eq!(kind, BrowserKind::Chrome);
+                Ok(Some("my_gnome_keyring_secret".to_string()))
+            },
+        );
+        assert_eq!(
+            custom_dir_report.batch.entries.len(),
+            3,
+            "CustomDir must pass secret_provider to decrypt v11 Chromium cookies"
+        );
+
+        // 3c. When v11 secret is unavailable -> v10 + plaintext still succeed AND report includes helpful fallback hint!
         let cr_no_secret = import_cookies_from_browser_dirs_with_secret_provider(
             std::slice::from_ref(&chrome_root),
             &specs,
@@ -3667,6 +3752,149 @@ mod tests {
         assert_eq!(
             CookieClass::classify_default("powblock", "8chan.moe", &[]),
             CookieClass::Access
+        );
+    }
+
+    #[test]
+    fn test_cli_domain_isolation_and_bare_from_browser_auto() {
+        let sandbox = scry_core::TestSandbox::new("cookie_cli_domain_and_bare_auto");
+        let chan_specs = vec![
+            CookieDomainSpec::new("4chan.org")
+                .with_aliases(["4cdn.org"])
+                .with_access_cookies(["cf_clearance"]),
+        ];
+        let x_specs = vec![
+            CookieDomainSpec::new("x.com")
+                .with_aliases(["twitter.com"])
+                .with_allowed_cookies(["auth_token", "ct0"])
+                .with_consolidate_to_primary_domain(true),
+        ];
+
+        let chan_store = SharedCookieStore::load_from_path(
+            sandbox.join("chan_cookies.json"),
+            "4chan.org",
+            &chan_specs,
+        );
+        let x_store = SharedCookieStore::load_from_path(
+            sandbox.join("x_cookies.json"),
+            "x.com",
+            &x_specs,
+        );
+        let targets = vec![
+            CookieCliTarget {
+                plugin_id: "chan".to_string(),
+                store: chan_store.clone(),
+                domain_specs: chan_specs.clone(),
+            },
+            CookieCliTarget {
+                plugin_id: "x".to_string(),
+                store: x_store.clone(),
+                domain_specs: x_specs.clone(),
+            },
+        ];
+
+        // 1. `--domain twitter.com --raw ...` must ONLY target XPlugin, retain XPlugin's allowlist + consolidation,
+        //    and NEVER leak `twitter.com` / `cf_clearance` / `guest_id` into ChanPlugin!
+        let parsed_dom_x = parse_import_cookies_cli_args(
+            &[
+                "--domain".to_string(),
+                "twitter.com".to_string(),
+                "--raw".to_string(),
+                "Cookie: auth_token=x_secret; cf_clearance=drop_cf; guest_id=drop_guest".to_string(),
+            ],
+            true,
+        )
+        .expect("parse --domain twitter.com");
+        let sum_x = execute_import_cookies_cli_on_targets(
+            &parsed_dom_x,
+            &CookieImportSource::Auto,
+            true,
+            false,
+            &targets,
+        )
+        .expect("execute --domain twitter.com");
+        assert_eq!(sum_x.imported_count, 1);
+        assert!(
+            chan_store.snapshot().origins.is_empty(),
+            "ChanPlugin must NOT receive twitter.com/x.com cookies on --domain twitter.com, got: {:?}",
+            chan_store.snapshot().origins
+        );
+        let x_snap = x_store.snapshot();
+        assert_eq!(x_snap.origins["x.com"].cookies["auth_token"].value, "x_secret");
+        assert!(!x_snap.origins["x.com"].cookies.contains_key("cf_clearance"));
+        assert!(!x_snap.origins["x.com"].cookies.contains_key("guest_id"));
+
+        // 2. `--domain 4chan.org --raw ...` must ONLY target ChanPlugin and NEVER leak `4chan.org` into XPlugin!
+        let parsed_dom_chan = parse_import_cookies_cli_args(
+            &[
+                "--domain".to_string(),
+                "4chan.org".to_string(),
+                "--raw".to_string(),
+                "Cookie: 4chan_pass=chan_secret".to_string(),
+            ],
+            true,
+        )
+        .expect("parse --domain 4chan.org");
+        let sum_chan = execute_import_cookies_cli_on_targets(
+            &parsed_dom_chan,
+            &CookieImportSource::Auto,
+            true,
+            false,
+            &targets,
+        )
+        .expect("execute --domain 4chan.org");
+        assert_eq!(sum_chan.imported_count, 1);
+        assert!(
+            !x_store.snapshot().origins.contains_key("4chan.org"),
+            "XPlugin must NOT receive 4chan.org cookies on --domain 4chan.org"
+        );
+        assert_eq!(
+            chan_store.snapshot().origins["4chan.org"].cookies["4chan_pass"].value,
+            "chan_secret"
+        );
+
+        // 3. Explicit bare `--from-browser` resolves to `CookieImportSource::Auto` even when `default_source`
+        //    is configured to `CustomDir(specific_dir)`, whereas empty args uses `default_source`!
+        let custom_gecko = sandbox.join("custom_gecko");
+        seed_sandbox_gecko_profile(
+            &custom_gecko,
+            "139.0",
+            &[("ct0", "from_default_custom_dir", ".x.com", "/", 2_100_000_000, true)],
+        )
+        .expect("seed custom_gecko");
+        let default_src = CookieImportSource::CustomDir(custom_gecko);
+
+        let parsed_bare_flag =
+            parse_import_cookies_cli_args(&["--from-browser".to_string()], true).expect("bare --from-browser");
+        let sum_bare = execute_import_cookies_cli_on_targets(
+            &parsed_bare_flag,
+            &default_src,
+            true,
+            false,
+            std::slice::from_ref(&targets[1]),
+        )
+        .expect("execute bare --from-browser");
+        assert_eq!(
+            sum_bare.imported_count, 0,
+            "Explicit bare --from-browser must resolve to Auto (sandboxed=0) rather than CustomDir default_source!"
+        );
+
+        let parsed_empty = parse_import_cookies_cli_args(&[], true).expect("empty args");
+        let sum_empty = execute_import_cookies_cli_on_targets(
+            &parsed_empty,
+            &default_src,
+            true,
+            false,
+            std::slice::from_ref(&targets[1]),
+        )
+        .expect("execute empty args with default_source");
+        assert_eq!(
+            sum_empty.imported_count, 1,
+            "Empty import-cookies args must fall back to configured default_source"
+        );
+        assert_eq!(
+            x_store.snapshot().origins["x.com"].cookies["ct0"].value,
+            "from_default_custom_dir"
         );
     }
 }

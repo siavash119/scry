@@ -1505,9 +1505,13 @@ pub fn render_unified_feed_screenshot_cards(
             ui.spacing_mut().item_spacing.y = VIRTUAL_STREAM_CARD_SPACING;
             for (idx, item) in job.items.iter().enumerate() {
                 let item_key = item.stable_u64_key();
+                let stub_reason = job
+                    .collapsed_stub_reasons
+                    .get(&item_key)
+                    .filter(|_| !job.stream.is_filter_stub_expanded(item_key));
                 let mut spec = build_feed_item_card_spec(
                     item,
-                    None,
+                    stub_reason.map(String::as_str),
                     false,
                     &job.stream,
                     media_store,
@@ -1517,6 +1521,20 @@ pub fn render_unified_feed_screenshot_cards(
                 spec.right_header_items.clear();
                 if !spec.header_items.is_empty() {
                     spec.header_items.remove(0);
+                }
+
+                if let Some(reason) = stub_reason {
+                    let stub_spec = CollapsedCardStubSpec::new(
+                        unified_feed_stub_subject(item),
+                        Some(Cow::Borrowed(reason.as_str())),
+                    );
+                    UniversalCard::new(idx, &p)
+                        .width_mode(job.card_width_mode, job.max_card_width, Some(&spec))
+                        .font_scale(font_scale)
+                        .for_screenshot(true)
+                        .collapsed_stub(stub_spec)
+                        .show(ui);
+                    continue;
                 }
 
                 let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
