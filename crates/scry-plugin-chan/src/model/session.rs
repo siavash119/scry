@@ -257,7 +257,10 @@ pub struct ScrolledViewportInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingFrameRequest {
     ScrollToPost(u64),
-    CheckExpandedMedia(NestedReplyPath),
+    CheckExpandedMedia {
+        path: NestedReplyPath,
+        attachment_idx: usize,
+    },
     CheckExpandedCard(NestedReplyPath),
     CheckCollapsedCard(NestedReplyPath),
 }
@@ -679,6 +682,7 @@ pub struct TabSession {
     view_mode: ThreadViewMode,
     nested_quotes: Vec<(NestedReplyPath, u64)>,
     active_attachments: HashMap<NestedReplyPath, usize>,
+    last_interactively_expanded_media: Option<(NestedReplyPath, usize)>,
     unread_count: usize,
     in_page_search_query: String,
     in_page_search_highlight: bool,
@@ -723,6 +727,7 @@ impl Default for TabSession {
             view_mode: ThreadViewMode::All,
             nested_quotes: Vec::new(),
             active_attachments: HashMap::new(),
+            last_interactively_expanded_media: None,
             unread_count: 0,
             in_page_search_query: String::new(),
             in_page_search_highlight: false,
@@ -1541,6 +1546,7 @@ impl TabSession {
 
     pub fn clear_expanded_media(&mut self) {
         self.invalidate_expanded_media_layouts();
+        self.last_interactively_expanded_media = None;
         self.stream.clear_expanded_media();
     }
 
@@ -1954,6 +1960,19 @@ impl TabSession {
             .zoomed_media
             .retain(|k| pred(&Self::stream_key_to_path(k)));
         self.active_attachments.retain(|path, _| pred(path));
+        if self
+            .last_interactively_expanded_media
+            .as_ref()
+            .is_some_and(|(path, _)| !pred(path))
+        {
+            self.last_interactively_expanded_media = None;
+        }
+    }
+
+    pub fn last_interactively_expanded_media(&self) -> Option<(&[u64], usize)> {
+        self.last_interactively_expanded_media
+            .as_ref()
+            .map(|(p, idx)| (p.as_slice(), *idx))
     }
 
     pub fn set_pending_scroll_target(&mut self, post_no: u64) {
@@ -1963,8 +1982,19 @@ impl TabSession {
     }
 
     pub fn set_pending_media_check(&mut self, path: NestedReplyPath) {
+        let attachment_idx = self.active_attachments.get(&path).copied().unwrap_or(0);
+        self.set_pending_attachment_media_check(path, attachment_idx);
+    }
+
+    pub fn set_pending_attachment_media_check(
+        &mut self,
+        path: NestedReplyPath,
+        attachment_idx: usize,
+    ) {
         let item_key = path.first().copied().unwrap_or(0);
-        let is_expanded = self.is_media_path_expanded(&path);
+        let is_expanded = self
+            .attachment_expansion_mode_at_path(&path, attachment_idx)
+            .is_expanded();
         let sub_key = (path.len() > 1).then_some(path);
         self.stream.suppress_next_scroll_focus_clamp = true;
         self.stream
@@ -1972,6 +2002,7 @@ impl TabSession {
                 index: self.stream.focused_idx,
                 item_key,
                 sub_key,
+                attachment_idx,
                 is_expanded,
             });
     }
@@ -4535,10 +4566,14 @@ impl TabSession {
         }
         match self.stream.pending_post_layout_check.take()? {
             scry_core::StreamPostLayoutCheck::ExpandedMedia {
-                item_key, sub_key, ..
-            } => Some(PendingFrameRequest::CheckExpandedMedia(
-                sub_key.unwrap_or_else(|| vec![item_key]),
-            )),
+                item_key,
+                sub_key,
+                attachment_idx,
+                ..
+            } => Some(PendingFrameRequest::CheckExpandedMedia {
+                path: sub_key.unwrap_or_else(|| vec![item_key]),
+                attachment_idx,
+            }),
             scry_core::StreamPostLayoutCheck::ExpandedCard {
                 item_key, sub_key, ..
             } => Some(PendingFrameRequest::CheckExpandedCard(
@@ -5712,8 +5747,17 @@ impl TabSession {
         let is_now_expanded = self
             .stream
             .toggle_attachment_expanded(root_no, sub_key, clamped_idx);
+        if is_now_expanded {
+            self.last_interactively_expanded_media = Some((path.clone(), clamped_idx));
+        } else if self
+            .last_interactively_expanded_media
+            .as_ref()
+            .is_some_and(|(p, idx)| p == &path && *idx == clamped_idx)
+        {
+            self.last_interactively_expanded_media = None;
+        }
         self.invalidate_post_layout(root_no);
-        self.set_pending_media_check(path);
+        self.set_pending_attachment_media_check(path, clamped_idx);
         if is_now_expanded {
             MediaToggleOutcome::ExpandedImage {
                 post: att_post,
@@ -5834,8 +5878,11 @@ impl TabSession {
         let mode = self
             .stream
             .toggle_attachment_zoom(root_no, sub_key, clamped_idx);
+        if mode.is_expanded() {
+            self.last_interactively_expanded_media = Some((path.clone(), clamped_idx));
+        }
         self.invalidate_post_layout(root_no);
-        self.set_pending_media_check(path);
+        self.set_pending_attachment_media_check(path, clamped_idx);
         match mode {
             scry_core::MediaExpansionMode::FullResolution => MediaToggleOutcome::ExpandedImage {
                 post: att_post,
@@ -5944,8 +5991,20 @@ impl TabSession {
                 }
             }
         }
+        let target_att_idx = self.active_attachment_at_path(&path, count);
+        if all_expanded {
+            if self
+                .last_interactively_expanded_media
+                .as_ref()
+                .is_some_and(|(p, _)| p == &path)
+            {
+                self.last_interactively_expanded_media = None;
+            }
+        } else {
+            self.last_interactively_expanded_media = Some((path.clone(), target_att_idx));
+        }
         self.invalidate_post_layout(root_no);
-        self.set_pending_media_check(path);
+        self.set_pending_attachment_media_check(path, target_att_idx);
         downloads
     }
 
@@ -8668,7 +8727,10 @@ mod tests {
         );
         assert_eq!(
             session.take_pending_frame_request(),
-            Some(PendingFrameRequest::CheckExpandedMedia(vec![102]))
+            Some(PendingFrameRequest::CheckExpandedMedia {
+                path: vec![102],
+                attachment_idx: 0,
+            })
         );
         session.set_pending_collapse_check(vec![101]);
         assert_eq!(

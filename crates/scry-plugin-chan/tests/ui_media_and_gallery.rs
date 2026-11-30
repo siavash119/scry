@@ -2063,3 +2063,235 @@ fn test_animated_gif_playback_across_virtual_stream_warm_downloaded_and_private_
         .set_media_expanded_at_path(&[901], true);
     assert!(app.tab(archive_tab).has_expanded_gif());
 }
+
+#[test]
+fn test_multi_attachment_expand_scrolls_selected_attachment_not_first() {
+    use iced::advanced::Widget;
+    use iced::advanced::widget::Operation;
+    use scry_iced::scroll_ops::find_expanded_media_bounds;
+    use scry_plugin_chan::core::PostStreamMessage;
+    use scry_plugin_chan::gui::components::post_card::post_attachment_media_id;
+    use scry_plugin_chan::gui::components::thread_view::{
+        THREAD_SCROLLABLE_ID, post_body_card_id,
+    };
+    use scry_plugin_chan::model::api::post::{Post, PostAttachment};
+    use scry_plugin_chan::model::api::{LynxChanAttachmentSpec, SiteId, Thread};
+    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::session::PendingFrameRequest;
+    use scry_core::MediaKey;
+
+    let mut app = create_test_app();
+    let _ = app.set_focused_sidebar_visible(false);
+    app.resize_focused_window(1000.0, 620.0);
+
+    let site_id = SiteId::eight_chan_moe();
+    let mk_att = |idx: usize, ch: char, name: &str| {
+        let sha: String = std::iter::repeat_n(ch, 64).collect();
+        PostAttachment::from_lynxchan_sha256(LynxChanAttachmentSpec {
+            site_id: &site_id,
+            board: "tech",
+            thread_no: 700,
+            post_time: 1_725_500_000,
+            index: idx,
+            sha256: &sha,
+            filename: name,
+            ext: ".png",
+            mime: Some("image/png".to_string()),
+            fsize: 64_000,
+            w: Some(800),
+            h: Some(460),
+            tn_w: Some(180),
+            tn_h: Some(104),
+            spoiler: false,
+            remote_url: format!("/.media/{sha}.png"),
+            remote_thumb_url: format!("/.media/t_{sha}"),
+        })
+    };
+
+    let mut multi_post = Post {
+        no: 701,
+        resto: 700,
+        time: 1_725_500_001,
+        name: "Anonymous".to_string(),
+        com: Some("Multi-image reply with 3 tall diagrams".to_string()),
+        attachments: vec![
+            mk_att(0, 'a', "first_diagram"),
+            mk_att(1, 'b', "second_diagram"),
+            mk_att(2, 'c', "third_diagram"),
+        ],
+        site_id: Some(site_id.clone()),
+        origin_board: Some("tech".to_string()),
+        ..Default::default()
+    };
+    multi_post.sync_legacy_fields_from_primary_attachment();
+
+    let spacer_body = (0..35)
+        .map(|i| format!("Trailing spacer line {i}"))
+        .collect::<Vec<_>>()
+        .join("<br>");
+    let thread = Thread::new(vec![
+        Post {
+            no: 700,
+            resto: 0,
+            time: 1_725_500_000,
+            sub: Some("Multi-image scroll test".to_string()),
+            com: Some("OP header post".to_string()),
+            site_id: Some(site_id.clone()),
+            origin_board: Some("tech".to_string()),
+            ..Default::default()
+        },
+        multi_post,
+        Post {
+            no: 702,
+            resto: 700,
+            time: 1_725_500_002,
+            com: Some(spacer_body),
+            site_id: Some(site_id),
+            origin_board: Some("tech".to_string()),
+            ..Default::default()
+        },
+    ]);
+
+    let tab_id = app.add_tab(
+        None,
+        "8chan.moe/tech/ - #700",
+        TabKind::thread("tech", 700, "Multi-image scroll test", "8chan.moe"),
+    );
+    let _ = app.send_thread_loaded(tab_id, Ok(thread));
+
+    let renderer = iced::futures::executor::block_on(
+        <iced::Renderer as iced::advanced::renderer::Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        ),
+    )
+    .expect("tiny-skia renderer");
+    let limits = iced::advanced::layout::Limits::new(
+        iced::Size::new(1000.0, 620.0),
+        iced::Size::new(1000.0, 620.0),
+    );
+    let resolve_att_bounds =
+        |app: &TestApp, post_no: u64, att_idx: usize| -> scry_iced::scroll_ops::ExpandedMediaPlacement {
+            let mut elem = app.view();
+            let mut tree = iced::advanced::widget::Tree::empty();
+            tree.diff(&mut elem);
+            elem.layout(&mut tree, &renderer, &limits);
+            let root_layout = iced::advanced::Layout::new(tree.size);
+            let vp_rect = root_layout.bounds();
+            let mut op = find_expanded_media_bounds(
+                post_attachment_media_id(&[post_no], att_idx),
+                Some(post_body_card_id(post_no)),
+            );
+            elem.operate(
+                &mut tree,
+                root_layout,
+                &vp_rect,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            match op.finish() {
+                iced::advanced::widget::operation::Outcome::Some(Some(p)) => p,
+                _ => panic!("expected ExpandedMediaPlacement for post #{post_no} att #{att_idx}"),
+            }
+        };
+
+    // 1. Focus #701 (`idx = 1`), expand attachment 0 first so the stack exceeds viewport height
+    let _ = app.send(Message::PostStream(PostStreamMessage::PostFocused(1)));
+    {
+        let state = app.tab_mut(tab_id);
+        state.set_viewport_size(1000.0, 620.0);
+        state.set_scroll_y(0.0);
+    }
+    let _ = app.cmd(AppCommand::ToggleInlineExpand);
+    assert!(
+        app.tab(tab_id)
+            .attachment_expansion_mode_at_path(&[701], 0)
+            .is_expanded()
+    );
+
+    // 2. Cycle `}` twice to attachment 2 (`third_diagram`) and expand it via `e`
+    let _ = app.cmd(AppCommand::NavigateNextAttachment);
+    let _ = app.cmd(AppCommand::NavigateNextAttachment);
+    assert_eq!(app.tab(tab_id).active_attachment_at_path(&[701], 3), 2);
+
+    // Verify `TabSession::set_pending_attachment_media_check` preserves `attachment_idx: 2`
+    {
+        let mut session_clone = app.tab(tab_id).clone();
+        let kind = TabKind::thread("tech", 700, "Multi-image scroll test", "8chan.moe");
+        let _ = session_clone.toggle_media_at_path(&kind, vec![701], &[], false);
+        assert_eq!(
+            session_clone.take_pending_frame_request(),
+            Some(PendingFrameRequest::CheckExpandedMedia {
+                path: vec![701],
+                attachment_idx: 2,
+            }),
+            "Expanding selected attachment 2 must queue CheckExpandedMedia with attachment_idx = 2"
+        );
+    }
+
+    let _ = app.cmd(AppCommand::ToggleInlineExpand);
+    assert!(
+        app.tab(tab_id)
+            .attachment_expansion_mode_at_path(&[701], 2)
+            .is_expanded()
+    );
+
+    let att0_bounds = resolve_att_bounds(&app, 701, 0);
+    let att2_bounds = resolve_att_bounds(&app, 701, 2);
+    let win_top = att2_bounds.viewport_screen_bounds.y + 12.0;
+    let win_bottom =
+        att2_bounds.viewport_screen_bounds.y + att2_bounds.viewport_screen_bounds.height - 12.0;
+    assert!(
+        att2_bounds.media_screen_bounds.y > att0_bounds.media_screen_bounds.y + 450.0,
+        "Attachment 2 ({:?}) must sit well below expanded attachment 0 ({:?})",
+        att2_bounds.media_screen_bounds,
+        att0_bounds.media_screen_bounds
+    );
+    assert!(
+        att2_bounds.media_screen_bounds.y + att2_bounds.media_screen_bounds.height > win_bottom,
+        "Precondition: before scroll alignment, expanded attachment 2 extends below viewport ({} > {})",
+        att2_bounds.media_screen_bounds.y + att2_bounds.media_screen_bounds.height,
+        win_bottom
+    );
+
+    // Feed attachment 2's placement into ExpandedMediaPlacementResolved (what ChanIcedView's
+    // `check_expanded_media_bounds_task(..., attachment_idx = 2)` resolves!) and verify attachment 2
+    // — NOT attachment 0 — is scrolled fully inside `[win_top, win_bottom]`!
+    let _ = app.send(Message::ExpandedMediaPlacementResolved {
+        placement: Some(att2_bounds),
+        is_expanded: true,
+        is_selected_post: true,
+        scroller_id: iced::widget::Id::new(THREAD_SCROLLABLE_ID),
+    });
+
+    let scroll_y = app.tab(tab_id).scroll_y();
+    let att2_scrolled_top = att2_bounds.media_screen_bounds.y - scroll_y;
+    let att2_scrolled_bottom = att2_scrolled_top + att2_bounds.media_screen_bounds.height;
+    assert!(
+        scroll_y > 300.0 && att2_scrolled_top >= win_top - 1.0 && att2_scrolled_bottom <= win_bottom + 1.0,
+        "Expanding attachment 2 must scroll attachment 2 into [{win_top:.1}, {win_bottom:.1}], got scroll_y={scroll_y:.1} -> [{att2_scrolled_top:.1}, {att2_scrolled_bottom:.1}]"
+    );
+
+    // 3. Also verify clicking attachment 2 on an UNFOCUSED post + async OriginalMediaDownloaded
+    // preserves `attachment_idx == 2` instead of reverting to attachment 0 or dropping the check!
+    let _ = app.send(Message::PostStream(PostStreamMessage::PostFocused(0)));
+    app.tab_mut(tab_id).clear_expanded_media();
+    let _ = app.send(Message::PostStream(
+        PostStreamMessage::ToggleExpandAttachment {
+            path: vec![701],
+            attachment_idx: 2,
+        },
+    ));
+    assert_eq!(app.tab(tab_id).focused_idx(), 0);
+    let dl_sha: String = std::iter::repeat_n('c', 64).collect();
+    let _ = app.send(Message::OriginalMediaDownloaded {
+        tab_id,
+        post_no: 701,
+        result: Ok(MediaKey::ephemeral(format!("tech/700/{dl_sha}.png"))),
+    });
+    assert_eq!(
+        app.tab(tab_id).last_interactively_expanded_media(),
+        Some(([701_u64].as_slice(), 2)),
+        "Unfocused click on attachment 2 must record (path=[701], attachment_idx=2) for async download re-alignment"
+    );
+}

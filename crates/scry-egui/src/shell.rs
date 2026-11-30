@@ -1197,7 +1197,7 @@ impl BrowserShell {
                     || matches!(
                         op,
                         scry_runtime::ScrollOp::AlignItem {
-                            slot: ScrollSlot::Media,
+                            slot: ScrollSlot::Media | ScrollSlot::MediaAttachment(_),
                             ..
                         }
                     )

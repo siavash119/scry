@@ -395,13 +395,17 @@ impl ChanCore {
                 slot: ScrollSlot::Card,
                 mode: ScrollAlignMode::AlignEdge { align_top: true },
             },
-            PendingFrameRequest::CheckExpandedMedia(path) => {
+            PendingFrameRequest::CheckExpandedMedia {
+                path,
+                attachment_idx,
+            } => {
                 let item_key = *path.first()?;
                 let (is_expanded, is_selected) = tabs
                     .get(tab_id)
                     .map(|s| {
                         (
-                            s.is_media_path_expanded(&path),
+                            s.attachment_expansion_mode_at_path(&path, attachment_idx)
+                                .is_expanded(),
                             s.is_focused_media_path(tab_kind, &path, &self.compiled_filters),
                         )
                     })
@@ -410,7 +414,7 @@ impl ChanCore {
                 ScrollOp::AlignItem {
                     item_key,
                     sub_path,
-                    slot: ScrollSlot::Media,
+                    slot: ScrollSlot::for_media_attachment(attachment_idx),
                     mode: ScrollAlignMode::ExpandedMedia {
                         is_expanded,
                         is_selected,

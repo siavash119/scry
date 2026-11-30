@@ -662,6 +662,33 @@ pub enum ScrollSlot {
     Card,
     Body,
     Media,
+    /// Specific attachment/tile (`1..N`) on a multi-attachment item; index `0` normalizes to
+    /// [`Self::Media`] via [`Self::for_media_attachment`].
+    MediaAttachment(usize),
+}
+
+impl ScrollSlot {
+    /// Returns [`Self::Media`] for attachment `0` and [`Self::MediaAttachment`] for `attachment_idx >= 1`.
+    pub const fn for_media_attachment(attachment_idx: usize) -> Self {
+        if attachment_idx == 0 {
+            Self::Media
+        } else {
+            Self::MediaAttachment(attachment_idx)
+        }
+    }
+
+    /// Returns `true` when this slot targets inline media (`Media` or `MediaAttachment`).
+    pub const fn is_media(self) -> bool {
+        matches!(self, Self::Media | Self::MediaAttachment(_))
+    }
+
+    /// Returns the targeted 0-based media attachment/tile index (`0` for non-indexed slots).
+    pub const fn media_attachment_index(self) -> usize {
+        match self {
+            Self::MediaAttachment(idx) => idx,
+            Self::Card | Self::Body | Self::Media => 0,
+        }
+    }
 }
 
 /// Semantic viewport alignment rule for [`ScrollOp::AlignItem`].

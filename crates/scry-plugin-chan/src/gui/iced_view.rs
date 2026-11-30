@@ -421,7 +421,12 @@ impl ChanIcedView {
                             .clone()
                             .unwrap_or_else(|| vec![*item_key]);
                         tasks.push(self.check_expanded_media_bounds_task(
-                            core, tabs, tab_id, &tab_kind, path,
+                            core,
+                            tabs,
+                            tab_id,
+                            &tab_kind,
+                            path,
+                            slot.media_attachment_index(),
                         ));
                     }
                     ScrollAlignMode::FocusStep { is_down } => {
@@ -541,12 +546,15 @@ impl ChanIcedView {
         tab_id: TabId,
         tab_kind: &TabKind,
         path: Vec<u64>,
+        attachment_idx: usize,
     ) -> Task<ChanIcedEvent> {
         let scroller_id =
             Self::scroller_id_for_kind(tab_kind).unwrap_or_else(|| Id::new(THREAD_SCROLLABLE_ID));
         let (is_expanded, is_selected_post, post_target) = if let Some(state) = tabs.get(tab_id) {
             let vm = state.view_mode();
-            let expanded = state.is_media_path_expanded(&path);
+            let expanded = state
+                .attachment_expansion_mode_at_path(&path, attachment_idx)
+                .is_expanded();
             let selected = state.is_focused_media_path(tab_kind, &path, &core.compiled_filters);
             let p_target = if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
                 if let Some(nested) = state.focused_nested_path()
@@ -569,7 +577,8 @@ impl ChanIcedView {
             });
             (false, false, p_target)
         };
-        let media_target = crate::gui::components::post_card::post_media_id(&path);
+        let media_target =
+            crate::gui::components::post_card::post_attachment_media_id(&path, attachment_idx);
         iced::advanced::widget::operate(find_expanded_media_bounds(media_target, post_target)).map(
             move |placement| {
                 ViewEvent::View(ChanViewMessage::ExpandedMediaPlacementResolved {
@@ -703,8 +712,18 @@ impl ChanIcedView {
                     );
                 }
             }
-            PendingFrameRequest::CheckExpandedMedia(path) => {
-                return self.check_expanded_media_bounds_task(core, tabs, id, &tab_kind, path);
+            PendingFrameRequest::CheckExpandedMedia {
+                path,
+                attachment_idx,
+            } => {
+                return self.check_expanded_media_bounds_task(
+                    core,
+                    tabs,
+                    id,
+                    &tab_kind,
+                    path,
+                    attachment_idx,
+                );
             }
             PendingFrameRequest::CheckExpandedCard(path) => {
                 if let Some(&item_no) = path.first()
@@ -1048,8 +1067,20 @@ impl PluginView<ChanCore> for ChanIcedView {
             }
             ChanViewMessage::CheckMediaExpandedBounds(path) => {
                 if let Some((id, tab_kind)) = ChanCore::active_tab_kind(topo) {
-                    let task =
-                        self.check_expanded_media_bounds_task(core, state.tabs, id, &tab_kind, path);
+                    let att_idx = state
+                        .tabs
+                        .get(id)
+                        .map(|s| {
+                            let cnt = path
+                                .last()
+                                .and_then(|&pno| s.post_with_context_by_no(&tab_kind, pno))
+                                .map_or(1, |(p, _, _)| p.attachment_count().max(1));
+                            s.active_attachment_at_path(&path, cnt)
+                        })
+                        .unwrap_or(0);
+                    let task = self.check_expanded_media_bounds_task(
+                        core, state.tabs, id, &tab_kind, path, att_idx,
+                    );
                     return (None, task);
                 }
                 let target_id = crate::gui::components::post_card::post_media_id(&path);

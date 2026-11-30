@@ -251,6 +251,7 @@ impl ChanEguiTabCache {
                     StreamPostLayoutCheck::ExpandedMedia {
                         item_key,
                         sub_key,
+                        attachment_idx,
                         is_expanded,
                         ..
                     } => {
@@ -262,7 +263,7 @@ impl ChanEguiTabCache {
                         ScrollOp::AlignItem {
                             item_key: *item_key,
                             sub_path: sub_key.clone(),
-                            slot: ScrollSlot::Media,
+                            slot: ScrollSlot::for_media_attachment(*attachment_idx),
                             mode: ScrollAlignMode::ExpandedMedia {
                                 is_expanded: *is_expanded,
                                 is_selected,

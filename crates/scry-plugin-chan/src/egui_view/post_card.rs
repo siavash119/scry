@@ -41,7 +41,7 @@ use crate::model::draft::DeleteConfirmationState;
 use crate::model::repository::ChanRepository;
 use crate::model::session::{PostStream, StreamIndexData, TabSession};
 
-pub type NestedSlotEntry = (u64, Option<Vec<u64>>, CardSlotRects);
+pub type NestedSlotEntry = (u64, Option<Vec<u64>>, CardSlotRects, Vec<egui::Rect>);
 
 /// Renders wrapped `Replies: >>12345 ...` backlink pills with `(You)` orange highlighting,
 /// left-click inline reply nesting, and right-click `JumpList` jump-to-post.
@@ -604,6 +604,10 @@ pub fn render_stream_post_card(
 
         card.show(ui)
     };
+    let mut resp = resp;
+    if let Some(&active_rect) = resp.media_slot_rects.get(active_att_idx) {
+        resp.media_rect = Some(active_rect);
+    }
 
     nested_slot_sink.extend(slot_cell.into_inner());
     out_messages.extend(msg_cell.into_inner());
@@ -834,6 +838,7 @@ fn render_projected_nested_replies(
                             body_rect: card_rect,
                             media_rect: None,
                         },
+                        Vec::new(),
                     ));
                 });
             }
@@ -918,6 +923,7 @@ fn render_projected_nested_replies(
                             body_rect: resp.body_rect,
                             media_rect: resp.media_rect,
                         },
+                        Vec::new(),
                     ));
                     if !for_screenshot {
                         if let Some(att_idx) = resp.attachment_clicked {
@@ -1275,14 +1281,20 @@ fn render_projected_nested_replies(
 
                     nested_slot_sink.extend(slot_cell.into_inner());
                     out_messages.extend(msg_cell.into_inner());
+                    let active_nested_media_rect = resp
+                        .media_slot_rects
+                        .get(info.active_attachment_idx)
+                        .copied()
+                        .or(resp.media_rect);
                     nested_slot_sink.push((
                         root_no,
                         Some(child_path.clone()),
                         CardSlotRects {
                             card_rect: resp.card_rect,
                             body_rect: resp.body_rect,
-                            media_rect: resp.media_rect,
+                            media_rect: active_nested_media_rect,
                         },
+                        resp.media_slot_rects.clone(),
                     ));
                     if !for_screenshot {
                         if let Some(att_idx) = resp.attachment_clicked {

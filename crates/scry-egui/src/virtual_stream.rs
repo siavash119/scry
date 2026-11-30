@@ -448,6 +448,7 @@ pub struct EguiVirtualStreamState<SubKey = ()> {
     pub measured_heights: HashMap<u64, f32>,
     pub estimated_heights: HashMap<u64, f32>,
     pub slot_rects: HashMap<(u64, Option<Vec<u64>>), CardSlotRects>,
+    pub media_attachment_rects: HashMap<(u64, Option<Vec<u64>>, usize), Rect>,
     pub last_mounted_range: Range<usize>,
     pub last_rendered_range: Range<usize>,
     pub geometry_key: u64,
@@ -461,6 +462,7 @@ pub struct EguiVirtualStreamState<SubKey = ()> {
     catching_up_rows: bool,
     pending_above_height_comp: f32,
     last_clamp_shift_y: f32,
+    above_row_shifts: HashMap<u64, f32>,
     last_total_list_h: f32,
     cached_item_keys: Vec<u64>,
     cached_row_y: Vec<f32>,
@@ -495,6 +497,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
             measured_heights: HashMap::new(),
             estimated_heights: HashMap::new(),
             slot_rects: HashMap::new(),
+            media_attachment_rects: HashMap::new(),
             last_mounted_range: 0..0,
             last_rendered_range: 0..0,
             geometry_key: 0,
@@ -508,6 +511,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
             catching_up_rows: false,
             pending_above_height_comp: 0.0,
             last_clamp_shift_y: 0.0,
+            above_row_shifts: HashMap::new(),
             last_total_list_h: f32::NAN,
             cached_item_keys: Vec::new(),
             cached_row_y: Vec::new(),
@@ -686,6 +690,8 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         self.measured_heights.clear();
         self.estimated_heights.clear();
         self.slot_rects.clear();
+        self.media_attachment_rects.clear();
+        self.above_row_shifts.clear();
         self.last_mounted_range = 0..0;
         self.last_rendered_range = 0..0;
         self.pending_above_height_comp = 0.0;
@@ -702,6 +708,8 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
     pub fn reset_list_preserving_heights(&mut self) {
         self.virtual_list.reset();
         self.slot_rects.clear();
+        self.media_attachment_rects.clear();
+        self.above_row_shifts.clear();
         self.last_mounted_range = 0..0;
         self.last_rendered_range = 0..0;
         self.pending_above_height_comp = 0.0;
@@ -875,8 +883,14 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         mut rects: CardSlotRects,
     ) {
         let safe_key = clamp_stream_item_key(item_key);
-        if self.last_clamp_shift_y.abs() > 0.5 {
-            let shift = Vec2::new(0.0, self.last_clamp_shift_y);
+        let row_shift_y = if sub_path.is_some() {
+            self.above_row_shifts.get(&safe_key).copied().unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let total_shift_y = self.last_clamp_shift_y + row_shift_y;
+        if total_shift_y.abs() > 0.5 {
+            let shift = Vec2::new(0.0, total_shift_y);
             rects.card_rect = rects.card_rect.translate(shift);
             rects.body_rect = rects.body_rect.translate(shift);
             rects.media_rect = rects.media_rect.map(|r| r.translate(shift));
@@ -895,6 +909,67 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         self.slot_rects.insert((safe_key, sub_path), rects);
     }
 
+    /// Records individual 0-based attachment/tile screen-space rectangles for a mounted card or
+    /// nested reply so [`ScrollSlot::Media`] / [`ScrollSlot::MediaAttachment`] aligns the exact
+    /// expanded attachment rather than the bounding box of the entire multi-attachment stack.
+    pub fn record_media_attachment_rects(
+        &mut self,
+        item_key: u64,
+        sub_path: Option<Vec<u64>>,
+        rects: &[Rect],
+    ) {
+        if rects.is_empty() {
+            return;
+        }
+        let safe_key = clamp_stream_item_key(item_key);
+        let row_shift_y = self.above_row_shifts.get(&safe_key).copied().unwrap_or(0.0);
+        let total_shift_y = self.last_clamp_shift_y + row_shift_y;
+        let shift = if total_shift_y.abs() > 0.5 {
+            Some(Vec2::new(0.0, total_shift_y))
+        } else {
+            None
+        };
+        for (att_idx, &rect) in rects.iter().enumerate() {
+            let r = match shift {
+                Some(s) => rect.translate(s),
+                None => rect,
+            };
+            self.media_attachment_rects
+                .insert((safe_key, sub_path.clone(), att_idx), r);
+        }
+    }
+
+    fn resolve_media_slot_bounds(
+        &self,
+        safe_key: u64,
+        sub_path: &Option<Vec<u64>>,
+        slot: ScrollSlot,
+        slots: &CardSlotRects,
+    ) -> Rect {
+        let att_idx = slot.media_attachment_index();
+        self.media_attachment_rects
+            .get(&(safe_key, sub_path.clone(), att_idx))
+            .copied()
+            .or_else(|| {
+                sub_path.as_ref().and_then(|sp| {
+                    // `UnifiedFeed` and `XCore` root multi-media encode `[tile_idx]` in `sub_path`
+                    // while recording per-tile rects at `(safe_key, None, tile_idx)`.
+                    let idx_from_sub = if att_idx > 0 {
+                        att_idx
+                    } else if sp.len() == 1 {
+                        sp[0] as usize
+                    } else {
+                        att_idx
+                    };
+                    self.media_attachment_rects
+                        .get(&(safe_key, None, idx_from_sub))
+                        .copied()
+                })
+            })
+            .or(slots.media_rect)
+            .unwrap_or(slots.card_rect)
+    }
+
     fn resolve_align_delta_from_rects(
         &self,
         align: &PendingAlignOp,
@@ -911,7 +986,12 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                 is_expanded,
                 is_selected,
             } => {
-                let media_bounds = slots.media_rect.unwrap_or(slots.card_rect);
+                let media_bounds = self.resolve_media_slot_bounds(
+                    safe_key,
+                    &align.sub_path,
+                    align.slot,
+                    slots,
+                );
                 compute_expanded_media_scroll_delta(
                     &ExpandedMediaPlacement {
                         media_screen_bounds: media_bounds,
@@ -927,7 +1007,8 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                 let target_bounds = match align.slot {
                     ScrollSlot::Card => slots.card_rect,
                     ScrollSlot::Body => slots.body_rect,
-                    ScrollSlot::Media => slots.media_rect.unwrap_or(slots.card_rect),
+                    ScrollSlot::Media | ScrollSlot::MediaAttachment(_) => self
+                        .resolve_media_slot_bounds(safe_key, &align.sub_path, align.slot, slots),
                 };
                 compute_placement_scroll_delta(
                     &WidgetPlacement {
@@ -1497,6 +1578,8 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         }
 
         self.slot_rects.clear();
+        self.media_attachment_rects.clear();
+        self.above_row_shifts.clear();
 
         if override_scroll_y.is_some() && !physical_wheel_scrolled {
             ui.ctx().input_mut(|i| i.smooth_scroll_delta.y = 0.0);
@@ -1514,6 +1597,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         let v_margin = vertical_padding.round().clamp(0.0, 127.0) as i8;
         let v_pad = vertical_padding.max(0.0);
         let mut mounted_slots: Vec<(u64, CardSlotRects)> = Vec::with_capacity(24);
+        let above_row_shifts = &mut self.above_row_shifts;
         let row_y = &self.cached_row_y;
         let row_h = &self.cached_row_h;
         let measured_heights = &mut self.measured_heights;
@@ -1655,6 +1739,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                             let dh = actual_h - assumed_h;
                             if dh.abs() > 0.5 {
                                 above_height_comp += dh;
+                                above_row_shifts.insert(safe_k, -dh);
                                 // Shift recorded slot_rect so its bottom sits flush at `cur_above_bottom`
                                 let shift_up = Vec2::new(0.0, -dh);
                                 slots.card_rect = slots.card_rect.translate(shift_up);

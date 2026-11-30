@@ -5673,7 +5673,7 @@ where
                     ScrollOp::AlignItem {
                         item_key,
                         sub_path: (tile_idx > 0).then(|| vec![u64::from(tile_idx)]),
-                        slot: ScrollSlot::Media,
+                        slot: ScrollSlot::for_media_attachment(usize::from(tile_idx)),
                         mode: ScrollAlignMode::ExpandedMedia {
                             is_expanded,
                             is_selected: true,
@@ -5708,13 +5708,18 @@ where
                         }
                         uf.set_media_expanded(item_key, uf_tile_sub(ti), target);
                     }
+                    let target_tile = uf
+                        .sub_focus
+                        .filter(|ti| expandable.contains(ti))
+                        .or_else(|| expandable.first().copied())
+                        .unwrap_or(0);
                     self.sync_unified_feed_media_residency(container_id, &feed_items);
                     fx.unified_feed_scroll_ops.push((
                         container_id,
                         ScrollOp::AlignItem {
                             item_key,
-                            sub_path: None,
-                            slot: ScrollSlot::Media,
+                            sub_path: (target_tile > 0).then(|| vec![u64::from(target_tile)]),
+                            slot: ScrollSlot::for_media_attachment(usize::from(target_tile)),
                             mode: ScrollAlignMode::ExpandedMedia {
                                 is_expanded: target,
                                 is_selected: true,
@@ -5793,7 +5798,7 @@ where
                     ScrollOp::AlignItem {
                         item_key,
                         sub_path: (tile_idx > 0).then(|| vec![u64::from(tile_idx)]),
-                        slot: ScrollSlot::Media,
+                        slot: ScrollSlot::for_media_attachment(usize::from(tile_idx)),
                         mode: ScrollAlignMode::ExpandedMedia {
                             is_expanded: mode.is_expanded(),
                             is_selected: true,

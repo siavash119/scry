@@ -2424,11 +2424,22 @@ impl PluginView<XCore> for XIcedView {
                 self.smooth_keyboard_scrolling,
                 |tid, _| x_scroller_id(tid),
                 |tid, item_key, sub_path, slot| match slot {
-                    scry_runtime::ScrollSlot::Media => {
-                        let tile = sub_path
-                            .and_then(|p| p.first().copied())
-                            .unwrap_or(0) as usize;
-                        stream_media_tile_id(item_key, tile)
+                    slot @ (scry_runtime::ScrollSlot::Media
+                    | scry_runtime::ScrollSlot::MediaAttachment(_)) => {
+                        let slot_idx = slot.media_attachment_index();
+                        let tile = if slot_idx > 0 {
+                            slot_idx
+                        } else {
+                            sub_path
+                                .filter(|p| p.len() == 1)
+                                .and_then(|p| p.first().copied())
+                                .unwrap_or(0) as usize
+                        };
+                        let target_post_id = sub_path
+                            .filter(|p| p.len() >= 2)
+                            .and_then(|p| p.last().copied())
+                            .unwrap_or(item_key);
+                        stream_media_tile_id(target_post_id, tile)
                     }
                     scry_runtime::ScrollSlot::Body => {
                         if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
