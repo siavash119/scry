@@ -9,7 +9,7 @@ pub mod model;
 #[cfg(feature = "iced")]
 pub mod iced_view;
 #[cfg(feature = "iced")]
-pub use self::iced_view::XIcedView;
+pub use self::iced_view::{XIcedView, XIcedViewMsg, x_nested_media_tile_id};
 
 #[cfg(feature = "egui")]
 pub mod egui_view;

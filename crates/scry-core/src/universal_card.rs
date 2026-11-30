@@ -36,6 +36,13 @@ pub const EXPANDED_GRID_SIBLING_THUMB_BOX: f32 = 120.0;
 /// Vertical spacing (`8.0`px) between stacked media slots when a `UniversalCard` has `>= 2` attachments.
 pub const MULTI_MEDIA_ITEM_GAP: f32 = 8.0;
 
+/// Horizontal indentation (`20.0`px) reserved to the left of an inline nested reply card for its
+/// vertical connector rail.
+pub const NESTED_CARD_RAIL_INDENT: f32 = 20.0;
+
+/// Stroke thickness (`2.0`px) of the vertical connector rail drawn beside an inline nested reply card.
+pub const NESTED_CARD_RAIL_WIDTH: f32 = 2.0;
+
 /// Toolkit-free 2D floating-point size (`width × height`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size2D {

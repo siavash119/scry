@@ -14,7 +14,7 @@ use scry_core::{
 use scry_egui::{
     AppPalette, CardSlotRects, UniversalCard, UniversalCardResponse, compute_egui_card_width,
     contrast_text_on_color, mark_card_pointer_consumed, mark_middle_press_consumed,
-    note_inner_response_consumption, universal_card_colored_pill,
+    note_inner_response_consumption, show_nested_card_rail, universal_card_colored_pill,
 };
 use scry_runtime::MediaStore;
 use egui::{CornerRadius, CursorIcon, PointerButton, RichText, Stroke, Ui};
@@ -44,7 +44,7 @@ use crate::model::session::{PostStream, StreamIndexData, TabSession};
 pub type NestedSlotEntry = (u64, Option<Vec<u64>>, CardSlotRects, Vec<egui::Rect>);
 
 /// Renders wrapped `Replies: >>12345 ...` backlink pills with `(You)` orange highlighting,
-/// left-click inline reply nesting, and right-click `JumpList` jump-to-post.
+/// left-click inline reply nesting, and right-click `StreamJumpList` jump-to-post.
 #[allow(clippy::too_many_arguments)]
 pub fn render_reply_backlink_pills(
     ui: &mut Ui,
@@ -763,8 +763,7 @@ fn render_projected_nested_replies(
                 quote_header,
                 ..
             } => {
-                ui.horizontal_top(|ui| {
-                    ui.add_space(20.0);
+                let _ = show_nested_card_rail(ui, is_nested_focused, for_screenshot, &p, |ui| {
                     let card_rect = ui
                         .vertical(|ui| {
                             ui.horizontal(|ui| {
@@ -847,8 +846,7 @@ fn render_projected_nested_replies(
             } => {
                 let is_not_found = *kind == NestedStatusKind::NotFound;
                 let status_text = status_label.clone();
-                ui.horizontal_top(|ui| {
-                    ui.add_space(20.0);
+                let _ = show_nested_card_rail(ui, is_nested_focused, for_screenshot, &p, |ui| {
                     let nested_avail_w = ui.available_width().max(160.0);
                     let max_nested_outer_w = env.effective_max_outer_width(nested_avail_w);
                     let nested_bg = if child_idx.is_multiple_of(2) {
@@ -953,8 +951,7 @@ fn render_projected_nested_replies(
                 let quotes_you = info.quotes_you;
                 let child_you_map = info.you_posts.unwrap_or(&empty_you_map);
 
-                ui.horizontal_top(|ui| {
-                    ui.add_space(20.0);
+                let _ = show_nested_card_rail(ui, is_nested_focused, for_screenshot, &p, |ui| {
                     let nested_avail_w = ui.available_width().max(160.0);
                     let max_nested_outer_w = env.effective_max_outer_width(nested_avail_w);
                     let max_nested_inner_w = (max_nested_outer_w - 24.0).max(140.0);

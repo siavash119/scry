@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
@@ -546,15 +546,486 @@ impl StreamSelection {
     }
 }
 
+/// Ordered sequence of item keys from a root stream card (`len == 1`) down through inline-expanded
+/// replies or quotes (`len >= 2`), uniquely identifying a card at any nesting depth.
+pub type NestedPath = Vec<u64>;
+
+/// Default maximum inline reply nesting depth (`12` levels beneath root, `path.len() <= 13`).
+pub const DEFAULT_MAX_INLINE_REPLY_DEPTH: usize = 12;
+
+/// Outcome of toggling a single `(parent_path, target_id)` edge inside an [`InlineReplyTree`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InlineToggleOutcome {
+    Expanded(NestedPath),
+    Collapsed { pruned_prefix: NestedPath },
+    Rejected,
+}
+
+impl InlineToggleOutcome {
+    pub fn is_expanded(&self) -> bool {
+        matches!(self, Self::Expanded(_))
+    }
+}
+
+/// Outcome of expanding or collapsing a batch of inline reply targets at a root or nested path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineBatchOutcome {
+    pub expanded: bool,
+    pub collapsed: bool,
+    pub pruned_prefix: Option<NestedPath>,
+}
+
+/// Shared cycle-free, depth-capped inline reply expansion tree inside [`VirtualStream`], owning
+/// ordered `(parent_path, target_id)` edges, `user_collapsed` suppression of automatic seeding,
+/// `auto_seeded` tracking, and pre-order depth-first cursor transitions (`c`, `C`, `J`, `K`, `d`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InlineReplyTree {
+    expanded_edges: Vec<(NestedPath, u64)>,
+    user_collapsed: HashSet<(NestedPath, u64)>,
+    auto_seeded: HashSet<(NestedPath, u64)>,
+    max_depth: usize,
+    sort_children: bool,
+    prevent_ancestor_cycles_on_single: bool,
+}
+
+impl Default for InlineReplyTree {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl InlineReplyTree {
+    pub fn new() -> Self {
+        Self::with_config(DEFAULT_MAX_INLINE_REPLY_DEPTH, true, false)
+    }
+
+    pub fn with_config(
+        max_depth: usize,
+        sort_children: bool,
+        prevent_ancestor_cycles_on_single: bool,
+    ) -> Self {
+        Self {
+            expanded_edges: Vec::new(),
+            user_collapsed: HashSet::new(),
+            auto_seeded: HashSet::new(),
+            max_depth: max_depth.max(1),
+            sort_children,
+            prevent_ancestor_cycles_on_single,
+        }
+    }
+
+    pub fn max_depth(&self) -> usize {
+        self.max_depth
+    }
+
+    pub fn max_path_len(&self) -> usize {
+        self.max_depth.saturating_add(1)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.expanded_edges.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.expanded_edges.len()
+    }
+
+    pub fn edges(&self) -> &[(NestedPath, u64)] {
+        &self.expanded_edges
+    }
+
+    pub fn clear(&mut self) {
+        self.expanded_edges.clear();
+        self.user_collapsed.clear();
+        self.auto_seeded.clear();
+    }
+
+    pub fn clear_edges_only(&mut self) {
+        self.expanded_edges.clear();
+        self.auto_seeded.clear();
+    }
+
+    pub fn contains_edge(&self, parent_path: &[u64], target_id: u64) -> bool {
+        self.expanded_edges
+            .iter()
+            .any(|(p, t)| p.as_slice() == parent_path && *t == target_id)
+    }
+
+    pub fn is_user_collapsed(&self, parent_path: &[u64], target_id: u64) -> bool {
+        self.user_collapsed
+            .iter()
+            .any(|(p, t)| p.as_slice() == parent_path && *t == target_id)
+    }
+
+    pub fn clear_user_collapsed(&mut self) {
+        self.user_collapsed.clear();
+    }
+
+    pub fn has_children_at(&self, parent_path: &[u64]) -> bool {
+        self.expanded_edges
+            .iter()
+            .any(|(p, _)| p.as_slice() == parent_path)
+    }
+
+    pub fn has_any_under_root(&self, root_id: u64) -> bool {
+        self.expanded_edges
+            .iter()
+            .any(|(p, _)| p.first().copied() == Some(root_id))
+    }
+
+    pub fn can_push_child(
+        &self,
+        parent_path: &[u64],
+        target_id: u64,
+        prevent_ancestor_cycle: bool,
+    ) -> bool {
+        if parent_path.is_empty() || parent_path.len() >= self.max_path_len() {
+            return false;
+        }
+        if parent_path.last().copied() == Some(target_id) {
+            return false;
+        }
+        if prevent_ancestor_cycle && parent_path.contains(&target_id) {
+            return false;
+        }
+        true
+    }
+
+    pub fn retain_edges(&mut self, mut keep: impl FnMut(&[u64], u64) -> bool) {
+        self.expanded_edges
+            .retain(|(p, t)| keep(p.as_slice(), *t));
+        self.auto_seeded.retain(|(p, t)| keep(p.as_slice(), *t));
+    }
+
+    /// Returns the ordered, deduplicated child IDs expanded directly beneath `parent_path`.
+    pub fn children_at(&self, parent_path: &[u64]) -> Vec<u64> {
+        if parent_path.is_empty() || parent_path.len() >= self.max_path_len() {
+            return Vec::new();
+        }
+        let mut children = Vec::new();
+        for (p, target_id) in &self.expanded_edges {
+            if p.as_slice() == parent_path
+                && self.can_push_child(
+                    parent_path,
+                    *target_id,
+                    self.prevent_ancestor_cycles_on_single,
+                )
+                && !children.contains(target_id)
+            {
+                children.push(*target_id);
+            }
+        }
+        if self.sort_children {
+            children.sort_unstable();
+        }
+        children
+    }
+
+    /// Collects all expanded [`NestedPath`]s (`len >= 2`) beneath `root_id` in pre-order DFS order.
+    pub fn dfs_paths(&self, root_id: u64) -> Vec<NestedPath> {
+        fn walk(tree: &InlineReplyTree, current: NestedPath, out: &mut Vec<NestedPath>) {
+            for child_id in tree.children_at(&current) {
+                let mut next = Vec::with_capacity(current.len() + 1);
+                next.extend_from_slice(&current);
+                next.push(child_id);
+                out.push(next.clone());
+                walk(tree, next, out);
+            }
+        }
+
+        let mut out = Vec::new();
+        if !self.expanded_edges.is_empty() {
+            walk(self, vec![root_id], &mut out);
+        }
+        out
+    }
+
+    /// Toggles a single `(parent_path, target_id)` edge, pruning deeper descendants on collapse and
+    /// tracking `user_collapsed`.
+    pub fn toggle_single(&mut self, parent_path: NestedPath, target_id: u64) -> InlineToggleOutcome {
+        if self.contains_edge(&parent_path, target_id) {
+            let mut prefix = parent_path.clone();
+            prefix.push(target_id);
+            self.user_collapsed.insert((parent_path.clone(), target_id));
+            self.auto_seeded.remove(&(parent_path.clone(), target_id));
+            self.expanded_edges
+                .retain(|(p, t)| !p.starts_with(&prefix) && !(p == &parent_path && *t == target_id));
+            self.auto_seeded.retain(|(p, _)| !p.starts_with(&prefix));
+            return InlineToggleOutcome::Collapsed {
+                pruned_prefix: prefix,
+            };
+        }
+        if !self.can_push_child(
+            &parent_path,
+            target_id,
+            self.prevent_ancestor_cycles_on_single,
+        ) {
+            return InlineToggleOutcome::Rejected;
+        }
+        let mut child_path = parent_path.clone();
+        child_path.push(target_id);
+        self.user_collapsed.remove(&(parent_path.clone(), target_id));
+        self.expanded_edges.push((parent_path, target_id));
+        InlineToggleOutcome::Expanded(child_path)
+    }
+
+    /// Collapses all expanded edges rooted at `root_id`, recording direct children in `user_collapsed`.
+    pub fn collapse_root(&mut self, root_id: u64) -> bool {
+        let root_path = vec![root_id];
+        let mut had_any = false;
+        for (p, t) in &self.expanded_edges {
+            if p.first().copied() == Some(root_id) {
+                had_any = true;
+                if p.as_slice() == root_path.as_slice() {
+                    self.user_collapsed.insert((root_path.clone(), *t));
+                }
+            }
+        }
+        if had_any {
+            self.expanded_edges
+                .retain(|(p, _)| p.first().copied() != Some(root_id));
+            self.auto_seeded
+                .retain(|(p, _)| p.first().copied() != Some(root_id));
+        }
+        had_any
+    }
+
+    /// Collapses all expanded edges beneath `target_path`, recording direct children in `user_collapsed`.
+    pub fn collapse_subtree(&mut self, target_path: &[u64]) -> bool {
+        if target_path.is_empty() {
+            return false;
+        }
+        let mut had_any = false;
+        for (p, t) in &self.expanded_edges {
+            if p.starts_with(target_path) {
+                had_any = true;
+                if p.as_slice() == target_path {
+                    self.user_collapsed.insert((target_path.to_vec(), *t));
+                }
+            }
+        }
+        if had_any {
+            self.expanded_edges
+                .retain(|(p, _)| !p.starts_with(target_path));
+            self.auto_seeded
+                .retain(|(p, _)| !p.starts_with(target_path));
+        }
+        had_any
+    }
+
+    /// Appends cycle-free (`!parent_path.contains(&target)`), depth-valid `targets` beneath
+    /// `parent_path`, clearing `user_collapsed` for any newly added edge.
+    pub fn expand_targets(
+        &mut self,
+        parent_path: NestedPath,
+        targets: impl IntoIterator<Item = u64>,
+    ) -> bool {
+        if parent_path.is_empty() || parent_path.len() >= self.max_path_len() {
+            return false;
+        }
+        let mut deduped = Vec::new();
+        for target_id in targets {
+            if self.can_push_child(&parent_path, target_id, true)
+                && !self.contains_edge(&parent_path, target_id)
+                && !deduped.contains(&target_id)
+            {
+                deduped.push(target_id);
+            }
+        }
+        if self.sort_children {
+            deduped.sort_unstable();
+        }
+        let added = !deduped.is_empty();
+        for target_id in deduped {
+            self.user_collapsed
+                .remove(&(parent_path.clone(), target_id));
+            self.expanded_edges.push((parent_path.clone(), target_id));
+        }
+        added
+    }
+
+    /// Toggles all direct inline replies under `root_id` (`c` on root card): collapses the entire
+    /// tree under `root_id` if any edge is currently open, otherwise expands `targets` at depth 1.
+    pub fn toggle_root_targets(
+        &mut self,
+        root_id: u64,
+        targets: impl IntoIterator<Item = u64>,
+    ) -> InlineBatchOutcome {
+        if self.collapse_root(root_id) {
+            return InlineBatchOutcome {
+                expanded: false,
+                collapsed: true,
+                pruned_prefix: Some(vec![root_id]),
+            };
+        }
+        let added = self.expand_targets(vec![root_id], targets);
+        InlineBatchOutcome {
+            expanded: added,
+            collapsed: false,
+            pruned_prefix: None,
+        }
+    }
+
+    /// Toggles direct inline sub-replies beneath `target_path` (`C` on focused root or nested card):
+    /// collapses all descendants under `target_path` if any child edge is open, otherwise expands
+    /// cycle-free `targets`.
+    pub fn toggle_subtree_targets(
+        &mut self,
+        target_path: NestedPath,
+        targets: impl IntoIterator<Item = u64>,
+    ) -> InlineBatchOutcome {
+        if self.collapse_subtree(&target_path) {
+            return InlineBatchOutcome {
+                expanded: false,
+                collapsed: true,
+                pruned_prefix: Some(target_path),
+            };
+        }
+        let added = self.expand_targets(target_path, targets);
+        InlineBatchOutcome {
+            expanded: added,
+            collapsed: false,
+            pruned_prefix: None,
+        }
+    }
+
+    /// Seeds an automatic inline reply edge `(parent_path, target_id)` unless `user_collapsed`
+    /// contains it or the edge would violate depth/cycle constraints.
+    pub fn seed_auto_edge(&mut self, parent_path: NestedPath, target_id: u64) -> bool {
+        if self.is_user_collapsed(&parent_path, target_id) {
+            return false;
+        }
+        if !self.can_push_child(&parent_path, target_id, true) {
+            return false;
+        }
+        if self.contains_edge(&parent_path, target_id) {
+            return false;
+        }
+        self.expanded_edges
+            .push((parent_path.clone(), target_id));
+        self.auto_seeded.insert((parent_path, target_id));
+        true
+    }
+
+    /// Removes all automatically seeded edges (e.g. when switching a thread from nested to flat
+    /// display mode), returning `true` if any edges were removed.
+    pub fn clear_auto_seeded(&mut self) -> bool {
+        if self.auto_seeded.is_empty() {
+            return false;
+        }
+        let auto_set = std::mem::take(&mut self.auto_seeded);
+        let before = self.expanded_edges.len();
+        self.expanded_edges.retain(|edge| !auto_set.contains(edge));
+        self.expanded_edges.len() != before
+    }
+
+    /// Computes the next (`forward == true`, `J`) or previous (`forward == false`, `K`) nested path
+    /// in pre-order DFS under `root_id`, wrapping cleanly through `None` (the root card).
+    /// Returns `None` if no nested replies are open beneath `root_id`.
+    pub fn step_dfs(
+        &self,
+        root_id: u64,
+        current_path: Option<&[u64]>,
+        forward: bool,
+    ) -> Option<Option<NestedPath>> {
+        let dfs = self.dfs_paths(root_id);
+        if dfs.is_empty() {
+            return None;
+        }
+        let next = if forward {
+            match current_path {
+                None => dfs.first().cloned(),
+                Some(cur) => {
+                    if let Some(pos) = dfs.iter().position(|p| p.as_slice() == cur) {
+                        dfs.get(pos + 1).cloned()
+                    } else {
+                        dfs.first().cloned()
+                    }
+                }
+            }
+        } else {
+            match current_path {
+                None => dfs.last().cloned(),
+                Some(cur) => {
+                    if let Some(pos) = dfs.iter().position(|p| p.as_slice() == cur) {
+                        if pos > 0 {
+                            dfs.get(pos - 1).cloned()
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+        Some(next)
+    }
+
+    /// Dismisses/collapses `focused_path` (`len >= 2`) and all deeper descendants (`d`), marking
+    /// `(parent_path, leaf_id)` in `user_collapsed` and returning the replacement focus path:
+    /// next sibling -> previous sibling -> parent nested path (`len >= 2`) -> `None` (root card).
+    pub fn dismiss_at_path(&mut self, focused_path: &[u64]) -> Option<Option<NestedPath>> {
+        if focused_path.len() < 2 {
+            return None;
+        }
+        let leaf_id = *focused_path.last()?;
+        let parent_path = focused_path[..focused_path.len() - 1].to_vec();
+        if !self.contains_edge(&parent_path, leaf_id) {
+            return None;
+        }
+        let siblings = self.children_at(&parent_path);
+        let sib_pos = siblings.iter().position(|&id| id == leaf_id)?;
+
+        let _ = self.toggle_single(parent_path.clone(), leaf_id);
+
+        let next_focus = if let Some(&next_sib) = siblings.get(sib_pos + 1) {
+            let mut next = parent_path;
+            next.push(next_sib);
+            Some(next)
+        } else if let Some(prev_idx) = sib_pos.checked_sub(1)
+            && let Some(&prev_sib) = siblings.get(prev_idx)
+        {
+            let mut prev = parent_path;
+            prev.push(prev_sib);
+            Some(prev)
+        } else if parent_path.len() > 1 {
+            Some(parent_path)
+        } else {
+            None
+        };
+
+        Some(next_focus)
+    }
+
+    /// Deterministic `u64` fingerprint of active `expanded_edges` (`0` when empty).
+    pub fn state_hash(&self) -> u64 {
+        if self.expanded_edges.is_empty() {
+            return 0;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        6u8.hash(&mut h);
+        self.expanded_edges.len().hash(&mut h);
+        for (p, t) in &self.expanded_edges {
+            p.hash(&mut h);
+            t.hash(&mut h);
+        }
+        h.finish()
+    }
+}
+
 /// Toolkit-free state for a windowed vertical sequence of cards or items, tracking root and
-/// optional intra-card `SubKey` focus, root-card `StreamSelection`, scroll metrics with sub-pixel
-/// deadband filtering, symmetrical viewport focus clamping, and pending two-phase scroll
-/// stabilization targets.
+/// optional intra-card `SubKey` focus, root-card `StreamSelection`, `InlineReplyTree`, per-path
+/// `active_attachments`, `StreamJumpList`, scroll metrics with sub-pixel deadband filtering,
+/// symmetrical viewport focus clamping, and pending two-phase scroll stabilization targets.
 #[derive(Debug, Clone)]
 pub struct VirtualStream<SubKey = ()> {
     pub focused_idx: usize,
     pub sub_focus: Option<SubKey>,
     pub selection: StreamSelection,
+    pub reply_tree: InlineReplyTree,
+    pub active_attachments: HashMap<NestedPath, usize>,
+    pub jump_list: StreamJumpList<SubKey>,
     pub scroll_y: f32,
     pub viewport_y: f32,
     pub viewport_width: f32,
@@ -575,6 +1046,9 @@ impl<SubKey: Eq + Hash> PartialEq for VirtualStream<SubKey> {
         self.focused_idx == other.focused_idx
             && self.sub_focus == other.sub_focus
             && self.selection == other.selection
+            && self.reply_tree == other.reply_tree
+            && self.active_attachments == other.active_attachments
+            && self.jump_list == other.jump_list
             && self.scroll_y == other.scroll_y
             && self.viewport_y == other.viewport_y
             && self.viewport_width == other.viewport_width
@@ -602,6 +1076,9 @@ impl<SubKey> VirtualStream<SubKey> {
             focused_idx: 0,
             sub_focus: None,
             selection: StreamSelection::default(),
+            reply_tree: InlineReplyTree::default(),
+            active_attachments: HashMap::new(),
+            jump_list: StreamJumpList::new(),
             scroll_y: 0.0,
             viewport_y: 48.0,
             viewport_width: 900.0,
@@ -617,6 +1094,76 @@ impl<SubKey> VirtualStream<SubKey> {
             revealed_sensitive_media: HashSet::new(),
         }
     }
+
+    /// Returns the active attachment index (`0..attachment_count`) at `path`, defaulting to `0`.
+    pub fn active_attachment_at_path(&self, path: &[u64], attachment_count: usize) -> usize {
+        if attachment_count <= 1 {
+            return 0;
+        }
+        self.active_attachments
+            .get(path)
+            .copied()
+            .unwrap_or(0)
+            .min(attachment_count - 1)
+    }
+
+    /// Returns the active attachment index (`0..attachment_count`) on root card `root_key`.
+    pub fn active_root_attachment(&self, root_key: u64, attachment_count: usize) -> usize {
+        self.active_attachment_at_path(&[root_key], attachment_count)
+    }
+
+    /// Sets the active attachment index at `path`, removing the map entry when `attachment_idx == 0`
+    /// and returning `true` if the active index changed.
+    pub fn set_active_attachment_at_path(
+        &mut self,
+        path: NestedPath,
+        attachment_idx: usize,
+    ) -> bool {
+        if path.is_empty() {
+            return false;
+        }
+        let prev = self.active_attachments.get(&path).copied().unwrap_or(0);
+        if prev == attachment_idx {
+            return false;
+        }
+        if attachment_idx == 0 {
+            self.active_attachments.remove(&path);
+        } else {
+            self.active_attachments.insert(path, attachment_idx);
+        }
+        true
+    }
+
+    /// Cycles the active attachment index (`0..attachment_count`) at `path` forward (`}`) or
+    /// backward (`{`) with wrap-around, returning the newly active index when `attachment_count >= 1`.
+    pub fn cycle_attachment_at_path(
+        &mut self,
+        path: NestedPath,
+        attachment_count: usize,
+        forward: bool,
+    ) -> Option<usize> {
+        if path.is_empty() || attachment_count == 0 {
+            return None;
+        }
+        if attachment_count == 1 {
+            let _ = self.set_active_attachment_at_path(path, 0);
+            return Some(0);
+        }
+        let cur = self.active_attachment_at_path(&path, attachment_count);
+        let next = if forward {
+            (cur + 1) % attachment_count
+        } else {
+            cur.checked_sub(1).unwrap_or(attachment_count - 1)
+        };
+        let _ = self.set_active_attachment_at_path(path, next);
+        Some(next)
+    }
+
+    /// Retains only `active_attachments` entries whose path satisfies `keep`.
+    pub fn retain_active_attachments(&mut self, mut keep: impl FnMut(&[u64]) -> bool) {
+        self.active_attachments.retain(|p, _| keep(p.as_slice()));
+    }
+
 
     pub fn set_post_layout_check(&mut self, check: StreamPostLayoutCheck<SubKey>) {
         self.pending_layout_check_seq = self.pending_layout_check_seq.wrapping_add(1);
@@ -1026,16 +1573,43 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         self.revealed_sensitive_media.clear();
     }
 
+    /// Prunes `active_attachments`, `expanded_media`, `zoomed_media`, `expanded_bodies`, and
+    /// `revealed_sensitive_media` for any nested path starting with `prefix` (where `map_sub_path`
+    /// extracts the nested path from `SubKey`).
+    pub fn prune_nested_prefix_state(
+        &mut self,
+        prefix: &[u64],
+        map_sub_path: impl Fn(&SubKey) -> Option<&[u64]>,
+    ) {
+        if prefix.is_empty() {
+            return;
+        }
+        self.active_attachments
+            .retain(|p, _| !p.starts_with(prefix));
+        let keep_key = |k: &StreamItemKey<SubKey>| match &k.sub_key {
+            Some(sub) => map_sub_path(sub).is_none_or(|p| !p.starts_with(prefix)),
+            None => true,
+        };
+        self.expanded_media.retain(&keep_key);
+        self.zoomed_media.retain(&keep_key);
+        self.expanded_bodies.retain(&keep_key);
+        self.revealed_sensitive_media.retain(&keep_key);
+    }
+
     /// Computes a deterministic, order-independent `u64` fingerprint of `expanded_media`,
-    /// `zoomed_media`, `expanded_bodies`, `revealed_sensitive_media`, and `selection` suitable
-    /// for geometry and virtual-row cache invalidation (`0` when all are empty/default).
+    /// `zoomed_media`, `expanded_bodies`, `revealed_sensitive_media`, `selection`, and `reply_tree`
+    /// suitable for geometry and virtual-row cache invalidation (`0` when all are empty/default).
     pub fn expansion_state_hash(&self) -> u64 {
         let sel_h = self.selection.state_hash();
+        let tree_h = self.reply_tree.state_hash();
+        let att_empty = self.active_attachments.is_empty();
         if self.expanded_media.is_empty()
             && self.zoomed_media.is_empty()
             && self.expanded_bodies.is_empty()
             && self.revealed_sensitive_media.is_empty()
             && sel_h == 0
+            && tree_h == 0
+            && att_empty
         {
             return 0;
         }
@@ -1058,6 +1632,18 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
             out.finish()
         }
 
+        let mut att_xor = 0u64;
+        let mut att_sum = 0u64;
+        for (p, idx) in &self.active_attachments {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            7u8.hash(&mut h);
+            p.hash(&mut h);
+            idx.hash(&mut h);
+            let v = h.finish();
+            att_xor ^= v;
+            att_sum = att_sum.wrapping_add(v);
+        }
+
         let media_h = hash_set_order_independent(1, &self.expanded_media);
         let body_h = hash_set_order_independent(2, &self.expanded_bodies);
         let zoom_h = hash_set_order_independent(3, &self.zoomed_media);
@@ -1068,7 +1654,38 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         zoom_h.hash(&mut combined);
         sens_h.hash(&mut combined);
         sel_h.hash(&mut combined);
+        tree_h.hash(&mut combined);
+        self.active_attachments.len().hash(&mut combined);
+        att_xor.hash(&mut combined);
+        att_sum.hash(&mut combined);
         combined.finish()
+    }
+}
+
+impl VirtualStream<NestedPath> {
+    /// Steps `self.sub_focus` forward (`J`) or backward (`K`) across open inline replies under
+    /// `root_id` in pre-order DFS, returning `None` when no nested replies are open.
+    pub fn step_inline_reply_dfs(
+        &mut self,
+        root_id: u64,
+        forward: bool,
+    ) -> Option<Option<NestedPath>> {
+        let next = self
+            .reply_tree
+            .step_dfs(root_id, self.sub_focus.as_deref(), forward)?;
+        self.sub_focus = next.clone();
+        Some(next)
+    }
+
+    /// Dismisses the currently focused inline nested reply (`d`), pruning its subtree and media /
+    /// attachment state and advancing `self.sub_focus` to the next sibling, previous sibling,
+    /// parent nested card, or `None` (root card).
+    pub fn dismiss_focused_inline_reply(&mut self) -> Option<Option<NestedPath>> {
+        let cur = self.sub_focus.clone()?;
+        let next_focus = self.reply_tree.dismiss_at_path(&cur)?;
+        self.prune_nested_prefix_state(&cur, |s| Some(s.as_slice()));
+        self.sub_focus = next_focus.clone();
+        Some(next_focus)
     }
 }
 

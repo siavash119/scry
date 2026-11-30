@@ -497,7 +497,7 @@ fn estimate_nested_nodes_metrics(
             None,
         );
         total_h += child_outer_h;
-        max_w = max_w.max(child_outer_w + 16.0);
+        max_w = max_w.max(child_outer_w + scry_core::NESTED_CARD_RAIL_INDENT);
     }
     (total_h, max_w)
 }
@@ -510,7 +510,7 @@ pub fn build_stream_item_card_spec(
     is_matched: bool,
     is_full_available: impl Fn(&str) -> bool,
 ) -> UniversalCardSpec<'static> {
-    let (by_id, backlinks_map) = if !tab.nested_expansions.is_empty()
+    let (by_id, backlinks_map) = if !tab.stream.reply_tree.is_empty()
         || tab.thread.is_some()
         || tab.timeline.is_some()
     {

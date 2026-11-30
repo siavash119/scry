@@ -222,12 +222,9 @@ fn project_children_for_path(
     if usize::from(parent_path.len) >= MAX_X_NESTED_DEPTH {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    let mut seen_at_level = HashSet::new();
-    for &(ref p_path, target_sid) in &tab.nested_expansions {
-        if *p_path != parent_path || !seen_at_level.insert(target_sid) {
-            continue;
-        }
+    let child_ids = tab.stream.reply_tree.children_at(parent_path.as_slice());
+    let mut out = Vec::with_capacity(child_ids.len());
+    for target_sid in child_ids {
         let Some(child_path) = parent_path.push(target_sid) else {
             continue;
         };
@@ -251,133 +248,110 @@ fn project_children_for_path(
 }
 
 /// Collects all expanded [`XNestedPath`]s under `root_status_id` in pre-order depth-first traversal
-/// order for `J` / `K` keyboard stepping.
+/// order via [`scry_core::InlineReplyTree::dfs_paths`].
 pub fn collect_dfs_nested_paths(tab: &XTabState, root_status_id: u64) -> Vec<XNestedPath> {
-    fn walk(
-        parent_path: XNestedPath,
-        expansions: &[(XNestedPath, u64)],
-        out: &mut Vec<XNestedPath>,
-    ) {
-        if usize::from(parent_path.len) >= MAX_X_NESTED_DEPTH {
-            return;
-        }
-        let mut seen = HashSet::new();
-        for &(ref p, target_sid) in expansions {
-            if *p == parent_path
-                && seen.insert(target_sid)
-                && let Some(child_path) = parent_path.push(target_sid)
-            {
-                out.push(child_path);
-                walk(child_path, expansions, out);
-            }
-        }
-    }
-
-    let mut out = Vec::new();
-    walk(
-        XNestedPath::root(root_status_id),
-        &tab.nested_expansions,
-        &mut out,
-    );
-    out
+    tab.stream
+        .reply_tree
+        .dfs_paths(root_status_id)
+        .into_iter()
+        .filter_map(|p| XNestedPath::from_slice(&p))
+        .collect()
 }
 
-/// Toggles a single `(parent_path, target_status_id)` inline nested post. Returns `true` if newly
-/// expanded, or `false` if collapsed (removing any deeper descendants under `child_path`).
+fn prune_x_nested_prefix(tab: &mut XTabState, prefix: &[u64]) {
+    tab.stream.prune_nested_prefix_state(prefix, |sub| match sub {
+        XSubKey::NestedPost { path, .. } => Some(path.as_slice()),
+        _ => None,
+    });
+}
+
+/// Toggles a single `(parent_path, target_status_id)` inline nested post via
+/// [`scry_core::InlineReplyTree::toggle_single`].
 pub fn toggle_single_nested_target(
     tab: &mut XTabState,
     parent_path: XNestedPath,
     target_status_id: u64,
 ) -> bool {
-    let Some(child_path) = parent_path.push(target_status_id) else {
-        return false;
-    };
-    let exists = tab
-        .nested_expansions
-        .iter()
-        .any(|&(p, sid)| p == parent_path && sid == target_status_id);
-    if exists {
-        tab.user_collapsed_nested
-            .insert((parent_path, target_status_id));
-        tab.nested_expansions.retain(|&(p, sid)| {
-            !((p == parent_path && sid == target_status_id) || p.starts_with(&child_path))
-        });
-        if let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus
-            && path.starts_with(&child_path)
-        {
-            tab.stream.sub_focus = if parent_path.len > 1 {
-                Some(XSubKey::NestedPost {
+    match tab
+        .stream
+        .reply_tree
+        .toggle_single(parent_path.as_slice().to_vec(), target_status_id)
+    {
+        scry_core::InlineToggleOutcome::Expanded(_) => true,
+        scry_core::InlineToggleOutcome::Collapsed { pruned_prefix } => {
+            prune_x_nested_prefix(tab, &pruned_prefix);
+            if let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus
+                && path.as_slice().starts_with(&pruned_prefix)
+            {
+                tab.stream.sub_focus = (parent_path.len > 1).then_some(XSubKey::NestedPost {
                     path: parent_path,
                     media_tile: None,
-                })
-            } else {
-                None
-            };
+                });
+            }
+            false
         }
-        false
-    } else {
-        tab.user_collapsed_nested
-            .remove(&(parent_path, target_status_id));
-        tab.nested_expansions.push((parent_path, target_status_id));
-        true
+        scry_core::InlineToggleOutcome::Rejected => false,
     }
 }
 
 /// Toggles all direct nestable targets (`in_reply_to`, `quoted_post`, and incoming `Replies:`)
-/// beneath `target_path`. Returns `(expanded_any, needs_remote_fetch_for_status_id)`.
+/// beneath `target_path` via [`scry_core::InlineReplyTree`].
 pub fn toggle_all_nested_under_path(
     tab: &mut XTabState,
     target_path: XNestedPath,
 ) -> (bool, Option<u64>) {
-    let (by_id, backlinks_map) = build_tab_reply_index(tab);
-    let leaf_sid = target_path.leaf_id();
-    let existing_children: Vec<u64> = tab
-        .nested_expansions
-        .iter()
-        .filter(|&&(p, _)| p == target_path)
-        .map(|&(_, sid)| sid)
-        .collect();
-
-    if !existing_children.is_empty() {
-        for &sid in &existing_children {
-            tab.user_collapsed_nested.insert((target_path, sid));
+    let target_slice = target_path.as_slice();
+    if tab.stream.reply_tree.collapse_subtree(target_slice) {
+        let mut to_prune = Vec::new();
+        for k in tab.stream.active_attachments.keys() {
+            if k.starts_with(target_slice) && k.as_slice() != target_slice {
+                to_prune.push(k.clone());
+            }
         }
-        tab.nested_expansions
-            .retain(|&(p, _)| !p.starts_with(&target_path));
+        for p in to_prune {
+            prune_x_nested_prefix(tab, &p);
+        }
+        tab.stream.expanded_media.retain(|k| match k.sub_key {
+            Some(XSubKey::NestedPost { path, .. }) => {
+                !path.starts_with(&target_path) || path == target_path
+            }
+            _ => true,
+        });
+        tab.stream.zoomed_media.retain(|k| match k.sub_key {
+            Some(XSubKey::NestedPost { path, .. }) => {
+                !path.starts_with(&target_path) || path == target_path
+            }
+            _ => true,
+        });
         if let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus
             && path != target_path
             && path.starts_with(&target_path)
         {
-            tab.stream.sub_focus = if target_path.len > 1 {
-                Some(XSubKey::NestedPost {
-                    path: target_path,
-                    media_tile: None,
-                })
-            } else {
-                None
-            };
+            tab.stream.sub_focus = (target_path.len > 1).then_some(XSubKey::NestedPost {
+                path: target_path,
+                media_tile: None,
+            });
         }
         return (false, None);
     }
 
+    let (by_id, backlinks_map) = build_tab_reply_index(tab);
+    let leaf_sid = target_path.leaf_id();
     let Some(post) = by_id.get(&leaf_sid) else {
         return (false, Some(leaf_sid));
     };
 
     let targets = direct_nestable_targets_for_post(post, &target_path, &backlinks_map);
-    let mut added_any = false;
     let mut missing_fetch_sid: Option<u64> = None;
-
     for t_sid in &targets {
-        if target_path.push(*t_sid).is_some() {
-            tab.user_collapsed_nested.remove(&(target_path, *t_sid));
-            tab.nested_expansions.push((target_path, *t_sid));
-            added_any = true;
-            if !by_id.contains_key(t_sid) && missing_fetch_sid.is_none() {
-                missing_fetch_sid = Some(*t_sid);
-            }
+        if !by_id.contains_key(t_sid) && missing_fetch_sid.is_none() {
+            missing_fetch_sid = Some(*t_sid);
         }
     }
+    let added_any = tab
+        .stream
+        .reply_tree
+        .expand_targets(target_slice.to_vec(), targets);
 
     if post.reply_count > 0 && !backlinks_map.contains_key(&leaf_sid) {
         missing_fetch_sid = Some(leaf_sid);
@@ -386,84 +360,47 @@ pub fn toggle_all_nested_under_path(
     (added_any, missing_fetch_sid)
 }
 
-/// Closes `target_path` (where `target_path.len >= 2`) and advances `tab.stream.sub_focus` to the
-/// next sibling, previous sibling, parent nested card, or `None` (`ChanPlugin` `d` behavior).
+/// Closes `target_path` (`target_path.len >= 2`) via [`scry_core::InlineReplyTree::dismiss_at_path`]
+/// and advances `tab.stream.sub_focus` to the next sibling, previous sibling, parent nested card,
+/// or `None` (`d` behavior).
 pub fn unnest_at_path_and_advance_focus(tab: &mut XTabState, target_path: XNestedPath) -> bool {
-    let Some(parent_path) = target_path.parent() else {
+    let target_slice = target_path.as_slice();
+    let Some(next_opt) = tab.stream.reply_tree.dismiss_at_path(target_slice) else {
         return false;
     };
-    let leaf_sid = target_path.leaf_id();
-    let siblings: Vec<u64> = tab
-        .nested_expansions
-        .iter()
-        .filter(|&&(p, _)| p == parent_path)
-        .map(|&(_, sid)| sid)
-        .collect();
-    let Some(sib_pos) = siblings.iter().position(|&sid| sid == leaf_sid) else {
-        return false;
-    };
-
-    tab.user_collapsed_nested.insert((parent_path, leaf_sid));
-    tab.nested_expansions.retain(|&(p, sid)| {
-        !((p == parent_path && sid == leaf_sid) || p.starts_with(&target_path))
-    });
-
-    let next_focus = if sib_pos + 1 < siblings.len() {
-        parent_path
-            .push(siblings[sib_pos + 1])
-            .map(|path| XSubKey::NestedPost {
-                path,
-                media_tile: None,
-            })
-    } else if sib_pos > 0 {
-        parent_path
-            .push(siblings[sib_pos - 1])
-            .map(|path| XSubKey::NestedPost {
-                path,
-                media_tile: None,
-            })
-    } else if parent_path.len > 1 {
-        Some(XSubKey::NestedPost {
-            path: parent_path,
-            media_tile: None,
-        })
-    } else {
-        None
-    };
+    prune_x_nested_prefix(tab, target_slice);
 
     if let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus
         && path.starts_with(&target_path)
     {
-        tab.stream.sub_focus = next_focus;
+        tab.stream.sub_focus = next_opt
+            .and_then(|p| XNestedPath::from_slice(&p))
+            .map(|path| XSubKey::NestedPost {
+                path,
+                media_tile: None,
+            });
     }
     true
 }
 
 /// Synchronizes automatic nested sub-reply expansions when a `ConversationThread` is displayed in
-/// `ConversationDisplayMode::ThreadedTree` ("Nested") vs `FlatChronological` ("Flat"):
-/// - In `ThreadedTree`, sub-replies (`depth >= 2` whose parent is another reply in `thread.replies`)
-///   are omitted from the root stream and automatically nested inside their parent reply card
-///   (unless manually collapsed by the user).
-/// - In `FlatChronological`, auto-seeded expansions are cleared so all posts appear flat at root.
+/// `ConversationDisplayMode::ThreadedTree` ("Nested") vs `FlatChronological` ("Flat") using
+/// [`scry_core::InlineReplyTree`].
 pub fn sync_threaded_auto_nested_replies(tab: &mut XTabState, hide_posts_before_op: bool) {
     let Some(ref th) = tab.thread else {
         return;
     };
     if tab.display_mode == ConversationDisplayMode::FlatChronological {
-        if !tab.auto_seeded_nested.is_empty() {
-            let auto_set = tab.auto_seeded_nested.clone();
-            tab.nested_expansions
-                .retain(|pair| !auto_set.contains(pair));
-            tab.auto_seeded_nested.clear();
-            if let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus {
-                let still_open = path.parent().is_some_and(|pp| {
-                    tab.nested_expansions
-                        .iter()
-                        .any(|&(p, sid)| p == pp && sid == path.leaf_id())
-                });
-                if !still_open {
-                    tab.stream.sub_focus = None;
-                }
+        if tab.stream.reply_tree.clear_auto_seeded()
+            && let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus
+        {
+            let still_open = path.parent().is_some_and(|pp| {
+                tab.stream
+                    .reply_tree
+                    .contains_edge(pp.as_slice(), path.leaf_id())
+            });
+            if !still_open {
+                tab.stream.sub_focus = None;
             }
         }
         return;
@@ -495,7 +432,6 @@ pub fn sync_threaded_auto_nested_replies(tab: &mut XTabState, hide_posts_before_
         }
     }
 
-    // Multi-pass resolution for deeper chains (`root_reply -> depth2 -> depth3 -> ...`)
     let mut to_seed: Vec<(XNestedPath, u64)> = Vec::new();
     for _pass in 0..MAX_X_NESTED_DEPTH {
         let mut progressed = false;
@@ -519,16 +455,9 @@ pub fn sync_threaded_auto_nested_replies(tab: &mut XTabState, hide_posts_before_
     }
 
     for (p_path, child_sid) in to_seed {
-        if tab.user_collapsed_nested.contains(&(p_path, child_sid)) {
-            continue;
-        }
-        if !tab
-            .nested_expansions
-            .iter()
-            .any(|&(p, s)| p == p_path && s == child_sid)
-        {
-            tab.nested_expansions.push((p_path, child_sid));
-            tab.auto_seeded_nested.insert((p_path, child_sid));
-        }
+        let _ = tab
+            .stream
+            .reply_tree
+            .seed_auto_edge(p_path.as_slice().to_vec(), child_sid);
     }
 }

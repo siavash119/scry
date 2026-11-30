@@ -13,7 +13,7 @@ use scry_egui::{
     RegisteredPluginBundle, ScrollIntent, UniversalCard, body_line_height,
     compute_egui_card_geometry, compute_egui_stream_geometry_key, mark_card_pointer_consumed,
     media_key_to_uri, note_inner_response_consumption, record_tab_private_media,
-    render_egui_offscreen_with_options, trilinear_mipmap_texture_options,
+    render_egui_offscreen_with_options, show_nested_card_rail, trilinear_mipmap_texture_options,
     universal_card_colored_pill,
 };
 use scry_runtime::{FocusTarget, MediaStore, RenderedScreenshot, SharedPrivateBytes};
@@ -920,10 +920,7 @@ impl XEguiView {
                             let r_handle_cl = r_handle.clone();
                             let root_path = XNestedPath::root(post.status_id);
                             if let Some(parent_sid) = post.in_reply_to_status_id {
-                                let is_open = tab
-                                    .nested_expansions
-                                    .iter()
-                                    .any(|&(pp, s)| pp == root_path && s == parent_sid);
+                                let is_open = tab.is_nested_open(root_path, parent_sid);
                                 let row_emits_ref = &row_emits;
                                 card = card.push_sub_header(move |ui| {
                                     let lbl = if is_open {
@@ -1043,6 +1040,9 @@ impl XEguiView {
                             let tile_rects_ref = &root_tile_rects_cell;
                             card = card.media_after_body(move |ui| {
                                 let avail_w = ui.available_width().max(160.0);
+                                let media_count = post.media.len().min(4);
+                                let active_tile =
+                                    tab.active_tile_for_root_post(post.status_id, media_count);
                                 let mut grid = CardMediaGrid::for_item(post.status_id)
                                     .tab_id(Some(tab_id))
                                     .layout_bounds(avail_w, 560.0)
@@ -1058,8 +1058,10 @@ impl XEguiView {
                                         && !tab
                                             .stream
                                             .is_sensitive_revealed(post.status_id, Some(&sub));
-                                    let is_sub =
-                                        is_focused && tab.stream.sub_focus == Some(sub);
+                                    let is_sub = is_focused
+                                        && (tab.stream.sub_focus == Some(sub)
+                                            || (media_count >= 2
+                                                && usize::from(active_tile) == t_idx));
                                     let dims = att
                                         .width
                                         .zip(att.height)
@@ -1278,7 +1280,6 @@ impl XEguiView {
         tab.trend_locations.len().hash(&mut h);
         tab.pending_repost_confirm.hash(&mut h);
         tab.pending_delete_confirm.hash(&mut h);
-        tab.nested_expansions.hash(&mut h);
         tab.loading_inline_threads.len().hash(&mut h);
         tab.downloading_player_posts.len().hash(&mut h);
         tab.stream.expansion_state_hash().hash(&mut h);
@@ -1339,10 +1340,7 @@ fn render_egui_reply_pills_row(
                 .color(p.text_muted),
         );
         for bl in backlinks {
-            let is_open = tab
-                .nested_expansions
-                .iter()
-                .any(|&(pp, s)| pp == parent_path && s == bl.status_id);
+            let is_open = tab.is_nested_open(parent_path, bl.status_id);
             let icon = if bl.is_quote { "❝" } else { "↪" };
             let lbl = format!("{icon} @{}", bl.author_handle);
             let fg = if is_open { p.accent_hover } else { p.accent };
@@ -1406,7 +1404,7 @@ fn render_egui_nested_nodes(
 ) {
     Frame::NONE
         .inner_margin(Margin {
-            left: 12,
+            left: 0,
             right: 0,
             top: 4,
             bottom: 0,
@@ -1433,31 +1431,35 @@ fn render_egui_nested_nodes(
                         } else {
                             format!("Post #{} unavailable", node.status_id)
                         };
-                        let resp = UniversalCard::new(depth, p)
-                            .id(Id::unique(("x_egui_nested_placeholder", tab_id, path_copy)))
-                            .background_override(Some(bg_color))
-                            .padding([8.0, 12.0])
-                            .compact(true)
-                            .font_scale(scale)
-                            .focused(is_sub_focused)
-                            .header_left(|ui| {
-                                ui.label(
-                                    RichText::new(lbl)
-                                        .size((12.0 * scale).round())
-                                        .color(p.text_muted),
-                                );
-                            })
-                            .header_right(|ui| {
-                                let x_btn = ui.small_button(RichText::new("✕").color(p.text_muted));
-                                note_inner_response_consumption(ui.ctx(), &x_btn);
-                                if x_btn.clicked() {
-                                    row_emits_ref.borrow_mut().push(XMessage::UnnestPath {
-                                        tab_id,
-                                        path: path_copy,
-                                    });
-                                }
-                            })
-                            .show(ui);
+                        let resp = show_nested_card_rail(ui, is_sub_focused, false, p, |ui| {
+                            UniversalCard::new(depth, p)
+                                .id(Id::unique(("x_egui_nested_placeholder", tab_id, path_copy)))
+                                .background_override(Some(bg_color))
+                                .padding([8.0, 12.0])
+                                .compact(true)
+                                .font_scale(scale)
+                                .focused(is_sub_focused)
+                                .header_left(|ui| {
+                                    ui.label(
+                                        RichText::new(lbl)
+                                            .size((12.0 * scale).round())
+                                            .color(p.text_muted),
+                                    );
+                                })
+                                .header_right(|ui| {
+                                    let x_btn =
+                                        ui.small_button(RichText::new("✕").color(p.text_muted));
+                                    note_inner_response_consumption(ui.ctx(), &x_btn);
+                                    if x_btn.clicked() {
+                                        row_emits_ref.borrow_mut().push(XMessage::UnnestPath {
+                                            tab_id,
+                                            path: path_copy,
+                                        });
+                                    }
+                                })
+                                .show(ui)
+                        })
+                        .inner;
                         nested_slots_ref.borrow_mut().push((
                             path_copy.root_id(),
                             Some(path_copy.as_slice().to_vec()),
@@ -1535,10 +1537,7 @@ fn render_egui_nested_nodes(
                         if let Some(parent_sid) = post.in_reply_to_status_id
                             && !path_copy.contains(parent_sid)
                         {
-                            let is_open = tab
-                                .nested_expansions
-                                .iter()
-                                .any(|&(pp, s)| pp == path_copy && s == parent_sid);
+                            let is_open = tab.is_nested_open(path_copy, parent_sid);
                             let inner_ref = &inner_emits;
                             card = card.push_sub_header(move |ui| {
                                 let lbl = if is_open {
@@ -1643,6 +1642,20 @@ fn render_egui_nested_nodes(
                         let root_id = path_copy.root_id();
                         card = card.media_after_body(move |ui| {
                             let avail_w = ui.available_width().max(140.0);
+                            let media_count = post.media.len().min(4);
+                            let focused_media_tile = match tab.stream.sub_focus {
+                                Some(XSubKey::NestedPost { path, media_tile })
+                                    if path == path_copy =>
+                                {
+                                    media_tile
+                                }
+                                _ => None,
+                            };
+                            let active_tile = tab.active_tile_for_nested_path(
+                                path_copy,
+                                focused_media_tile,
+                                media_count,
+                            );
                             let mut grid = CardMediaGrid::for_item(post.status_id)
                                 .tab_id(Some(tab_id))
                                 .layout_bounds(avail_w, 480.0)
@@ -1657,7 +1670,10 @@ fn render_egui_nested_nodes(
                                 let blurred = post.possibly_sensitive
                                     && core.settings.blur_sensitive_media
                                     && !tab.stream.is_sensitive_revealed(root_id, Some(&sub));
-                                let is_tile_focused = tab.stream.sub_focus == Some(sub);
+                                let is_tile_focused = is_sub_focused
+                                    && (focused_media_tile == Some(tile_u8)
+                                        || (media_count >= 2
+                                            && usize::from(active_tile) == t_idx));
                                 let dims =
                                     att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
                                 let tk = tab.media_thumbs.get(&att.media_id).cloned();
@@ -1785,7 +1801,9 @@ fn render_egui_nested_nodes(
                         inner_ref.borrow_mut().extend(footer_msgs);
                     });
 
-                    let resp = card.show(ui);
+                    let resp =
+                        show_nested_card_rail(ui, is_sub_focused, false, p, |ui| card.show(ui))
+                            .inner;
                     let nested_tile_rects = nested_tile_rects_cell.into_inner();
                     nested_slots_ref.borrow_mut().push((
                         path_copy.root_id(),
@@ -2695,7 +2713,7 @@ fn render_egui_nested_nodes_for_screenshot(
 
     Frame::NONE
         .inner_margin(Margin {
-            left: 12,
+            left: 0,
             right: 0,
             top: 4,
             bottom: 0,
@@ -2712,21 +2730,27 @@ fn render_egui_nested_nodes_for_screenshot(
                     };
                     let Some(ref post) = node.post else {
                         let lbl = format!("Post #{} unavailable", node.status_id);
-                        UniversalCard::new(depth, p)
-                            .id(Id::unique(("x_shot_nested_missing", tab_id, node.path.as_slice())))
-                            .background_override(Some(bg_color))
-                            .padding(scry_egui::CardPadding::new(8.0, 12.0, 8.0, 12.0))
-                            .compact(true)
-                            .font_scale(scale)
-                            .for_screenshot(true)
-                            .header_left(|ui| {
-                                ui.label(
-                                    RichText::new(lbl)
-                                        .size((12.0 * scale).round())
-                                        .color(p.text_muted),
-                                );
-                            })
-                            .show(ui);
+                        let _ = show_nested_card_rail(ui, false, true, p, |ui| {
+                            UniversalCard::new(depth, p)
+                                .id(Id::unique((
+                                    "x_shot_nested_missing",
+                                    tab_id,
+                                    node.path.as_slice(),
+                                )))
+                                .background_override(Some(bg_color))
+                                .padding(scry_egui::CardPadding::new(8.0, 12.0, 8.0, 12.0))
+                                .compact(true)
+                                .font_scale(scale)
+                                .for_screenshot(true)
+                                .header_left(|ui| {
+                                    ui.label(
+                                        RichText::new(lbl)
+                                            .size((12.0 * scale).round())
+                                            .color(p.text_muted),
+                                    );
+                                })
+                                .show(ui)
+                        });
                         continue;
                     };
 
@@ -2879,7 +2903,7 @@ fn render_egui_nested_nodes_for_screenshot(
                         );
                     });
 
-                    let _ = card.show(ui);
+                    let _ = show_nested_card_rail(ui, false, true, p, |ui| card.show(ui));
                 }
             });
         });

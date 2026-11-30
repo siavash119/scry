@@ -835,24 +835,10 @@ pub fn project_nested_replies<'a>(
     for_screenshot: bool,
     find_local_post: &impl Fn(u64) -> Option<LocalNestedPost<'a>>,
 ) -> Vec<ProjectedNestedReply<'a>> {
-    let nested_quotes = session.nested_quotes();
-    if nested_quotes.is_empty() || parent_path.len() > 12 {
-        return Vec::new();
-    }
-
-    let mut child_posts: Vec<u64> = Vec::new();
-    for (p_path, quoted_no) in nested_quotes {
-        if p_path.as_slice() == parent_path
-            && parent_path.last() != Some(quoted_no)
-            && !child_posts.contains(quoted_no)
-        {
-            child_posts.push(*quoted_no);
-        }
-    }
+    let child_posts = session.stream().reply_tree.children_at(parent_path);
     if child_posts.is_empty() {
         return Vec::new();
     }
-    child_posts.sort_unstable();
 
     let mut out = Vec::with_capacity(child_posts.len());
     for (child_idx, quoted_no) in child_posts.into_iter().enumerate() {

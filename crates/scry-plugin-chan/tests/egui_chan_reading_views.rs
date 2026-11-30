@@ -9784,6 +9784,242 @@ fn test_egui_multi_attachment_expand_scrolls_selected_image_focused_and_unfocuse
     );
 }
 
+#[test]
+fn test_chan_egui_stream_jump_list_restores_scroll_y_and_nested_path_on_ctrl_o_ctrl_i_and_mouse_nav() {
+    use scry_plugin_chan::core::PostStreamMessage;
+    use scry_plugin_chan::model::api::post::QuoteTarget;
+
+    let (_sb, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("chan_egui_stream_jump_list_scroll_y");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 420.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+    let press_key_mods = |shell: &mut BrowserShell, key: egui::Key, mods: egui::Modifiers| {
+        let _ = shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: mods,
+                }],
+                ..Default::default()
+            },
+        );
+    };
+
+    shell.submit_url("https://boards.4chan.org/g/thread/810000");
+    let tab_id = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("active thread tab");
+
+    let mut posts = Vec::with_capacity(30);
+    posts.push(Post {
+        no: 810_000,
+        resto: 0,
+        com: Some("OP post 810000\nLine 2\nLine 3\nLine 4".to_string()),
+        ..Default::default()
+    });
+    for i in 1..30u64 {
+        let no = 810_000 + i;
+        let com = if i == 15 {
+            ">>810000 Mid-thread reply 810015\nExtra line A\nExtra line B\nExtra line C".to_string()
+        } else if i == 16 {
+            ">>810015 Nested child reply 810016".to_string()
+        } else {
+            format!("Filler reply #{no}\nLine 2\nLine 3\nLine 4")
+        };
+        posts.push(Post {
+            no,
+            resto: 810_000,
+            com: Some(com),
+            ..Default::default()
+        });
+    }
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(posts)));
+    for _ in 0..4 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+
+    // Step down to post #810015 (idx 15) so viewport scrolls to a real non-zero `scroll_y`
+    for _ in 0..15 {
+        press_key_mods(&mut shell, egui::Key::J, egui::Modifiers::NONE);
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    // Expand inline replies (`c`) and focus nested reply `[810015, 810016]` (`J` x 2: past quoted 810000 to reply 810016)
+    press_key_mods(&mut shell, egui::Key::C, egui::Modifiers::NONE);
+    let _ = shell.run_headless_frame(&ctx, raw());
+    for _ in 0..2 {
+        press_key_mods(
+            &mut shell,
+            egui::Key::J,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+    }
+    for _ in 0..3 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+
+    let (origin_idx, origin_nested, origin_scroll_y) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| {
+            (
+                s.focused_idx(),
+                s.focused_nested_path().map(|p| p.to_vec()),
+                s.scroll_y(),
+            )
+        })
+        .expect("origin state at #810015");
+    assert_eq!(origin_idx, 15);
+    assert_eq!(origin_nested, Some(vec![810_015, 810_016]));
+    assert!(
+        origin_scroll_y > 300.0,
+        "Precondition: mid-thread post #810015 must have scrolled > 300px, got {origin_scroll_y}"
+    );
+
+    // Jump to OP #810000 via right-click quote jump (`QuoteRightClicked`) -> scrolls back near top (`0.0`)
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::QuoteRightClicked {
+            target: QuoteTarget::Local(810_000),
+        }),
+    );
+    for _ in 0..4 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    let op_scroll_y = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.scroll_y())
+        .unwrap_or(999.0);
+    assert!(op_scroll_y < 50.0, "Jumping to OP must scroll near 0, got {op_scroll_y}");
+
+    // 1. `Ctrl+o` restores BOTH focused nested path `[810015, 810016]` AND exact `origin_scroll_y`!
+    press_key_mods(
+        &mut shell,
+        egui::Key::O,
+        egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    );
+    for _ in 0..3 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    let (back_idx, back_nested, back_scroll_y) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| {
+            (
+                s.focused_idx(),
+                s.focused_nested_path().map(|p| p.to_vec()),
+                s.scroll_y(),
+            )
+        })
+        .expect("after Ctrl+o");
+    assert_eq!(back_idx, 15);
+    assert_eq!(back_nested, Some(vec![810_015, 810_016]));
+    assert!(
+        (back_scroll_y - origin_scroll_y).abs() < 2.0,
+        "Ctrl+o must restore exact vertical scroll_y ({origin_scroll_y:.1}), got {back_scroll_y:.1}"
+    );
+
+    // 2. `Ctrl+i` steps forward back to OP #810000 and restores `op_scroll_y`!
+    press_key_mods(
+        &mut shell,
+        egui::Key::I,
+        egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    );
+    for _ in 0..3 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.focused_idx()),
+        Some(0)
+    );
+
+    // 3. Mouse Back (`PointerButton::Extra1`) and Mouse Forward (`PointerButton::Extra2`) step `StreamJumpList` identically!
+    let _ = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::PointerButton {
+                pos: egui::pos2(500.0, 220.0),
+                button: egui::PointerButton::Extra1,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    for _ in 0..3 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    let (mback_idx, mback_nested, mback_scroll_y) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| {
+            (
+                s.focused_idx(),
+                s.focused_nested_path().map(|p| p.to_vec()),
+                s.scroll_y(),
+            )
+        })
+        .expect("after Mouse Back");
+    assert_eq!(mback_idx, 15);
+    assert_eq!(mback_nested, Some(vec![810_015, 810_016]));
+    assert!(
+        (mback_scroll_y - origin_scroll_y).abs() < 2.0,
+        "Mouse Back (Extra1) must restore exact scroll_y ({origin_scroll_y:.1}), got {mback_scroll_y:.1}"
+    );
+
+    let _ = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::PointerButton {
+                pos: egui::pos2(500.0, 220.0),
+                button: egui::PointerButton::Extra2,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    for _ in 0..3 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.focused_idx()),
+        Some(0),
+        "Mouse Forward (Extra2) must step StreamJumpList forward to OP"
+    );
+}
+
+
 
 
 

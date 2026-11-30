@@ -18,7 +18,7 @@ use crate::model::api::post::QuoteTarget;
 use crate::model::filter::FilterRule;
 pub use crate::model::session::{
     ArchiveSession, BoardSession, CatalogSession, CatalogSort,
-    ContainerMergedSession, DirtyPosts, ExternalAction, JumpList, JumpPosition, MediaToggleOutcome,
+    ContainerMergedSession, DirtyPosts, ExternalAction, MediaToggleOutcome,
     MergedPostItem, NestedReplyPath, PendingFrameRequest, PostStream, RouteSession, ScreenshotPlan,
     ScreenshotScope, SelectionAction, SessionRevisions, SessionTransition, StreamIndexData,
     StreamPostRef, TabSession, ThreadSession, ThreadViewMode, is_catalog_thread_visible,
@@ -838,7 +838,9 @@ impl ChanTabViewCache {
     ) {
         self.reconcile(session);
         match op {
-            scry_runtime::ScrollOp::SnapTop | scry_runtime::ScrollOp::SnapBottom => {
+            scry_runtime::ScrollOp::SnapTop
+            | scry_runtime::ScrollOp::SnapBottom
+            | scry_runtime::ScrollOp::ScrollToY(_) => {
                 let _ = self.sync_body_pool(session);
             }
             scry_runtime::ScrollOp::AlignItem {
@@ -854,7 +856,7 @@ impl ChanTabViewCache {
                     self.ensure_comment_for_nested_path(session, path, target_no);
                 }
             }
-            scry_runtime::ScrollOp::ScrollBy(_) | scry_runtime::ScrollOp::ScrollToY(_) => {}
+            scry_runtime::ScrollOp::ScrollBy(_) => {}
         }
     }
 

@@ -1317,7 +1317,7 @@ async fn shared_stream_parity_g_top_t_b_align_scroll_page_alt_e_all_media_copy_t
         // Nested card sub_focus `[902, 903]` -> `t` aligns sub_path `[902, 903]` and `y` copies post 903 text!
         let nested_path = XNestedPath::from_slice(&[902, 903]).expect("path");
         if let Some(tab) = tabs.get_mut(tid) {
-            tab.nested_expansions.push((XNestedPath::root(902), 903));
+            tab.stream.reply_tree.expand_targets(vec![902], [903]);
             tab.stream.sub_focus = Some(XSubKey::NestedPost {
                 path: nested_path,
                 media_tile: None,

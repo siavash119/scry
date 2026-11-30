@@ -6,8 +6,8 @@ use iced::widget::{button, column, container, mouse_area, row, text};
 use iced::{Alignment, Color, Element, Length, Padding, Size, Widget};
 
 pub use scry_core::{
-    CardMediaSpec, CardPadding, HeaderItemSpec, MULTI_MEDIA_ITEM_GAP, TextMeasurer,
-    UniversalCardSpec, WrappedPillsSpec,
+    CardMediaSpec, CardPadding, HeaderItemSpec, MULTI_MEDIA_ITEM_GAP, NESTED_CARD_RAIL_INDENT,
+    NESTED_CARD_RAIL_WIDTH, TextMeasurer, UniversalCardSpec, WrappedPillsSpec,
 };
 
 use crate::collapsible::{
@@ -642,6 +642,24 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
         self
     }
 
+    /// Appends an inline nested child card wrapped in a depth-indented vertical connector rail,
+    /// highlighting the rail in `palette.accent` when `is_focused && !self.for_screenshot`.
+    pub fn push_nested_child(
+        self,
+        child: impl Into<Element<'a, Message>>,
+        row_width: Length,
+        is_focused: bool,
+    ) -> Self {
+        let rail = universal_card_nested_rail(
+            child,
+            row_width,
+            is_focused,
+            self.for_screenshot,
+            &self.palette,
+        );
+        self.push_extra_child(rail)
+    }
+
     pub fn into_element(mut self) -> Element<'a, Message> {
         let p = self.palette;
         let is_compact = self.is_compact;
@@ -1112,5 +1130,346 @@ impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Rend
             translation,
             window,
         )
+    }
+}
+
+/// Resolves the vertical connector rail color for an inline nested reply card, suppressing active
+/// focus highlight chrome when `for_screenshot == true`.
+pub fn nested_card_rail_color(
+    is_focused: bool,
+    for_screenshot: bool,
+    palette: &AppPalette,
+) -> Color {
+    if is_focused && !for_screenshot {
+        palette.accent
+    } else {
+        palette.border_subtle
+    }
+}
+
+/// Wraps an inline nested reply card in a depth-indented (`NESTED_CARD_RAIL_INDENT`) vertical
+/// connector rail that shrinks cleanly inside unbounded vertical `Scrollable` limits.
+pub fn universal_card_nested_rail<'a, Message: 'a>(
+    child: impl Into<Element<'a, Message>>,
+    row_width: Length,
+    is_focused: bool,
+    for_screenshot: bool,
+    palette: &AppPalette,
+) -> Element<'a, Message> {
+    universal_card_nested_rail_with_indent(
+        child,
+        NESTED_CARD_RAIL_INDENT,
+        row_width,
+        is_focused,
+        for_screenshot,
+        palette,
+    )
+}
+
+/// Wraps an inline nested reply card in a custom-width (`indent_width`) vertical connector rail.
+pub fn universal_card_nested_rail_with_indent<'a, Message: 'a>(
+    child: impl Into<Element<'a, Message>>,
+    indent_width: f32,
+    row_width: Length,
+    is_focused: bool,
+    for_screenshot: bool,
+    palette: &AppPalette,
+) -> Element<'a, Message> {
+    NestedCardRail {
+        child: child.into(),
+        indent_width: indent_width.max(4.0),
+        row_width,
+        rail_color: nested_card_rail_color(is_focused, for_screenshot, palette),
+        rail_width: NESTED_CARD_RAIL_WIDTH,
+    }
+    .boxed()
+}
+
+struct NestedCardRailTag;
+
+struct NestedCardRail<'a, Message> {
+    child: Element<'a, Message>,
+    indent_width: f32,
+    row_width: Length,
+    rail_color: Color,
+    rail_width: f32,
+}
+
+impl<Message> iced::advanced::widget::Meta for NestedCardRail<'_, Message> {}
+
+impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for NestedCardRail<'_, Message>
+{
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<NestedCardRailTag>()
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(self.row_width, Length::Shrink)
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.child));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        let indent = self.indent_width.max(4.0);
+        let row_limits = limits.width(self.row_width).height(Length::Shrink);
+        let child_limits = row_limits.shrink(Size::new(indent, 0.0));
+        self.child
+            .layout(&mut tree.children[0], renderer, &child_limits);
+        let child_size = tree.children[0].size;
+        tree.children[0].translation = iced::Vector::new(indent, 0.0);
+
+        tree.size = row_limits.resolve(
+            self.row_width,
+            Length::Shrink,
+            Size::new(indent + child_size.width, child_size.height),
+        );
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        operation.traverse(&mut |operation| {
+            let mut iter = layout.iter_mut(&mut tree.children);
+            if let Some((child_layout, child_tree)) = iter.next() {
+                self.child
+                    .operate(child_tree, child_layout, viewport, renderer, operation);
+            }
+        });
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        let mut iter = layout.iter_mut(&mut tree.children);
+        if let Some((child_layout, child_tree)) = iter.next() {
+            self.child.update(
+                child_tree,
+                event,
+                child_layout,
+                cursor,
+                renderer,
+                shell,
+                viewport,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        let mut iter = layout.iter(&tree.children);
+        if let Some((child_layout, child_tree)) = iter.next() {
+            self.child.mouse_interaction(
+                child_tree,
+                child_layout,
+                cursor,
+                viewport,
+                renderer,
+            )
+        } else {
+            iced::advanced::mouse::Interaction::None
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        if !bounds.intersects(viewport) {
+            return;
+        }
+        if bounds.height > 2.0 {
+            use iced::advanced::Renderer as _;
+            let rail_x = bounds.x + ((self.indent_width - self.rail_width) * 0.5).max(2.0).round();
+            let rail_y = bounds.y + 2.0;
+            let rail_h = (bounds.height - 4.0).max(1.0);
+            renderer.fill_quad(
+                iced::advanced::renderer::Quad {
+                    bounds: iced::Rectangle {
+                        x: rail_x,
+                        y: rail_y,
+                        width: self.rail_width,
+                        height: rail_h,
+                    },
+                    border: iced::Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: (self.rail_width * 0.5).into(),
+                    },
+                    shadow: iced::Shadow::default(),
+                    snap: true,
+                },
+                self.rail_color,
+            );
+        }
+        let mut iter = layout.iter(&tree.children);
+        if let Some((child_layout, child_tree)) = iter.next() {
+            self.child.draw(
+                child_tree,
+                renderer,
+                theme,
+                style,
+                child_layout,
+                cursor,
+                viewport,
+            );
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        let mut iter = layout.iter_mut(&mut tree.children);
+        if let Some((child_layout, child_tree)) = iter.next() {
+            self.child.overlay(
+                child_tree,
+                child_layout,
+                renderer,
+                viewport,
+                translation,
+                window,
+            )
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::advanced::widget::{Operation as _, Tree};
+    use iced::advanced::{Layout, Widget as _, layout, renderer, renderer::Headless};
+
+    #[tokio::test]
+    async fn test_universal_card_nested_rail_indents_child_and_honors_focus_and_screenshot() {
+        let palette = crate::DARK_PALETTE;
+        assert_eq!(
+            nested_card_rail_color(true, false, &palette),
+            palette.accent,
+            "Focused nested path rail must highlight in palette.accent"
+        );
+        assert_eq!(
+            nested_card_rail_color(false, false, &palette),
+            palette.border_subtle,
+            "Unfocused nested path rail must render in palette.border_subtle"
+        );
+        assert_eq!(
+            nested_card_rail_color(true, true, &palette),
+            palette.border_subtle,
+            "Screenshot mode must suppress accent focus chrome on nested rail"
+        );
+
+        let renderer = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("tiny-skia");
+
+        let parent_id = iced::widget::Id::from("test_parent_uc");
+        let nested_id = iced::widget::Id::from("test_nested_uc");
+        let nested_el: Element<'_, ()> = UniversalCard::new(1, &palette)
+            .id(nested_id.clone())
+            .padding(8)
+            .body(text("Nested reply body").size(13).boxed())
+            .focused(true)
+            .into_element();
+        let card_el: Element<'_, ()> = UniversalCard::new(0, &palette)
+            .id(parent_id.clone())
+            .padding(12)
+            .body(text("Root post body").size(14).boxed())
+            .push_nested_child(nested_el, Length::Fill, true)
+            .into_element();
+        let mut elem: Element<'_, ()> = iced::widget::scrollable(card_el)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed();
+
+        let limits = layout::Limits::new(Size::ZERO, Size::new(640.0, 480.0));
+        let mut tree = Tree::empty();
+        tree.diff(&mut elem);
+        elem.layout(&mut tree, &renderer, &limits);
+        let sz = tree.size;
+        assert!(
+            sz.height.is_finite() && sz.height > 40.0,
+            "NestedCardRail inside unbounded vertical Scrollable limits must resolve finite Shrink height, got {:?}",
+            sz
+        );
+
+        let vp = iced::Rectangle::with_size(Size::new(640.0, 800.0));
+        let mut op_parent = crate::find_bounds(parent_id);
+        elem.operate(
+            &mut tree,
+            Layout::new(sz),
+            &vp,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op_parent),
+        );
+        let mut op_nested = crate::find_bounds(nested_id);
+        elem.operate(
+            &mut tree,
+            Layout::new(sz),
+            &vp,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op_nested),
+        );
+        let parent_pl = match op_parent.finish() {
+            iced::advanced::widget::operation::Outcome::Some(r) => r,
+            _ => None,
+        }
+        .expect("parent placement");
+        let nested_pl = match op_nested.finish() {
+            iced::advanced::widget::operation::Outcome::Some(r) => r,
+            _ => None,
+        }
+        .expect("nested placement");
+
+        let expected_x =
+            parent_pl.card_screen_bounds.x + 12.0 + scry_core::NESTED_CARD_RAIL_INDENT;
+        assert!(
+            (nested_pl.card_screen_bounds.x - expected_x).abs() <= 1.0,
+            "Nested child card X ({}) must be indented by padding + NESTED_CARD_RAIL_INDENT ({})",
+            nested_pl.card_screen_bounds.x,
+            expected_x
+        );
     }
 }
