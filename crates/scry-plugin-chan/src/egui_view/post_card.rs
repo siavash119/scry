@@ -31,7 +31,7 @@ use crate::egui_view::media::{
     render_post_flag_badge, show_egui_post_media,
 };
 use crate::egui_view::rich_comment::{CommentSpanInteraction, render_selectable_rich_comment};
-use crate::egui_view::state::{CachedRichComment, RichCommentCacheKey};
+use crate::egui_view::state::RichCommentCache;
 use crate::egui_view::{
     egui_nested_post_card_id, egui_post_backlink_id, egui_post_card_id, egui_post_comment_id,
     egui_post_number_id,
@@ -207,7 +207,7 @@ pub fn render_stream_post_card(
     board_code: &str,
     thread_no: u64,
     is_matched: bool,
-    comment_cache: Option<&RefCell<HashMap<RichCommentCacheKey, CachedRichComment>>>,
+    comment_cache: Option<&RichCommentCache>,
     nested_slot_sink: &mut Vec<NestedSlotEntry>,
     out_messages: &mut Vec<Message>,
 ) -> UniversalCardResponse {
@@ -606,6 +606,11 @@ pub fn render_stream_post_card(
             let com_id = env
                 .tab_id
                 .map(|tid| egui_post_comment_id(tid, &path_for_com));
+            let search_hl = if for_screenshot {
+                None
+            } else {
+                env.session.active_highlight_matcher()
+            };
             card = card.body(move |ui| {
                 if let Some(act) = render_selectable_rich_comment(
                     ui,
@@ -615,6 +620,7 @@ pub fn render_stream_post_card(
                     is_clean,
                     env.session.you_posts(),
                     env.session.dirty_all_epoch(),
+                    search_hl,
                     &path_for_com,
                     13.0,
                     scale,
@@ -790,7 +796,7 @@ fn render_projected_nested_replies(
     root_no: u64,
     parent_path: &[u64],
     nodes: &[ProjectedNestedReply<'_>],
-    comment_cache: Option<&RefCell<HashMap<RichCommentCacheKey, CachedRichComment>>>,
+    comment_cache: Option<&RichCommentCache>,
     nested_slot_sink: &mut Vec<NestedSlotEntry>,
     out_messages: &mut Vec<Message>,
 ) {
@@ -1281,6 +1287,11 @@ fn render_projected_nested_replies(
                             let com_id = env
                                 .tab_id
                                 .map(|tid| egui_post_comment_id(tid, &path_for_com));
+                            let search_hl = if for_screenshot {
+                                None
+                            } else {
+                                env.session.active_highlight_matcher()
+                            };
                             card = card.body(move |ui| {
                                 if let Some(act) = render_selectable_rich_comment(
                                     ui,
@@ -1290,6 +1301,7 @@ fn render_projected_nested_replies(
                                     is_clean,
                                     child_you_map,
                                     env.session.dirty_all_epoch(),
+                                    search_hl,
                                     &path_for_com,
                                     11.0,
                                     scale,

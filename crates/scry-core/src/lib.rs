@@ -9,6 +9,7 @@ pub mod feed;
 pub mod keybind;
 pub mod palette;
 pub mod profile;
+pub mod rich_text;
 pub mod screenshot;
 pub mod tab;
 pub mod tab_store;
@@ -100,6 +101,11 @@ pub use keybind::{
 };
 pub use palette::{
     CustomColors, PluginThemeOverride, ThemePreset, parse_hex_rgba, resolve_theme_colors,
+};
+pub use rich_text::{
+    EntityTokenizeOptions, RawEntitySpan, RawEntityToken, RichTextSpan, RichTextStyle,
+    normalize_match_ranges, scan_url_ranges, split_spans_with_match_ranges, tokenize_entities,
+    tokenize_entity_spans, trim_url_candidate,
 };
 pub use profile::{
     DEFAULT_EXTERNAL_PLAYER_COMMAND, DEFAULT_MEDIA_WARM_BUDGET_MIB,

@@ -72,66 +72,10 @@ pub enum BodyClickedToken<T = String> {
 /// Scans `line` for `http://` and `https://` URLs without regular expressions, trimming trailing
 /// sentence punctuation while preserving balanced parentheses inside URLs.
 pub fn scan_url_spans(line: &str) -> Vec<(Range<usize>, String)> {
-    let mut spans = Vec::new();
-    let mut offset = 0usize;
-
-    while offset < line.len() {
-        let rem = &line[offset..];
-        let http_pos = rem.find("http://");
-        let https_pos = rem.find("https://");
-        let next = match (http_pos, https_pos) {
-            (Some(a), Some(b)) => {
-                if a <= b {
-                    Some((a, "http://"))
-                } else {
-                    Some((b, "https://"))
-                }
-            }
-            (Some(a), None) => Some((a, "http://")),
-            (None, Some(b)) => Some((b, "https://")),
-            (None, None) => None,
-        };
-        let Some((rel, scheme)) = next else {
-            break;
-        };
-        let start = offset + rel;
-        let match_str = &line[start..];
-        let raw_len: usize = match_str
-            .chars()
-            .take_while(|c| {
-                !c.is_whitespace() && *c != '"' && *c != '\'' && *c != '<' && *c != '>'
-            })
-            .map(char::len_utf8)
-            .sum();
-
-        let mut clean = &match_str[..raw_len];
-        loop {
-            if let Some(stripped) = clean.strip_suffix(['.', ',', ';', ':', '!', '?', ']', '"', '\''])
-            {
-                clean = stripped;
-                continue;
-            }
-            if let Some(stripped) = clean.strip_suffix(')') {
-                let opens = stripped.chars().filter(|&c| c == '(').count();
-                let closes = stripped.chars().filter(|&c| c == ')').count();
-                if closes >= opens {
-                    clean = stripped;
-                    continue;
-                }
-            }
-            break;
-        }
-
-        if clean.len() > scheme.len() {
-            let end = start + clean.len();
-            spans.push((start..end, clean.to_string()));
-            offset = end;
-        } else {
-            offset = start + scheme.len();
-        }
-    }
-
-    spans
+    scry_core::scan_url_ranges(line)
+        .into_iter()
+        .map(|(r, u)| (r, u.to_string()))
+        .collect()
 }
 
 /// Resolves an `http://` or `https://` URL at character column `char_col` in `line`, if any.

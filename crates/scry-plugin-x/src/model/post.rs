@@ -595,8 +595,17 @@ pub fn unwrap_tco_urls(raw: &str, entities: &[XEntityUrl]) -> String {
     text
 }
 
-/// Semantic span produced by [`tokenize_x_text_spans`] for syntax-coloring `@mentions` and URLs
-/// across toolkit views (`XIcedView` and `XEguiView`) without regular expressions.
+/// Typed interactive link target inside an X post, quoted post, or profile bio body.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum XRichLink {
+    Mention(String),
+    Hashtag(String),
+    Url(String),
+}
+
+/// Semantic span produced by [`tokenize_x_text_spans`] for syntax-coloring `@mentions`,
+/// `#hashtags`, and URLs across toolkit views (`XIcedView` and `XEguiView`) without regular expressions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum XTextToken<'a> {
     Text(&'a str),
@@ -605,6 +614,11 @@ pub enum XTextToken<'a> {
         text: &'a str,
         handle: &'a str,
     },
+    /// `#hashtag` token (`text` includes leading `#`, `tag` is bare tag without `#`).
+    Hashtag {
+        text: &'a str,
+        tag: &'a str,
+    },
     /// `http://` or `https://` URL.
     Url {
         text: &'a str,
@@ -612,106 +626,59 @@ pub enum XTextToken<'a> {
     },
 }
 
-/// Tokenizes `input` into normal text, `@handle` mentions, and `http(s)://` URLs in a single
-/// zero-panic UTF-8-safe pass, ignoring email-like `user@domain` or URL-embedded `@` characters.
+/// Tokenizes `input` into normal text, `@handle` mentions, `#hashtags`, and `http(s)://` URLs
+/// via [`scry_core::tokenize_entities`], ignoring email-like `user@domain`, URL-embedded
+/// fragments, and pure-numeric `#123` post numbers.
 pub fn tokenize_x_text_spans(input: &str) -> Vec<XTextToken<'_>> {
-    if input.is_empty() {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    let mut text_start = 0usize;
-    let mut idx = 0usize;
-    let mut prev_ch: Option<char> = None;
-
-    while idx < input.len() {
-        let rem = &input[idx..];
-        let url_scheme_len = if rem.starts_with("https://") {
-            Some(8usize)
-        } else if rem.starts_with("http://") {
-            Some(7usize)
-        } else {
-            None
-        };
-
-        if let Some(scheme_len) = url_scheme_len {
-            let raw_len: usize = rem
-                .chars()
-                .take_while(|c| {
-                    !c.is_whitespace() && !matches!(*c, '"' | '\'' | '<' | '>')
-                })
-                .map(char::len_utf8)
-                .sum();
-            let mut clean = &rem[..raw_len];
-            loop {
-                if let Some(stripped) =
-                    clean.strip_suffix(['.', ',', ';', ':', '!', '?', ']', '"', '\''])
-                {
-                    clean = stripped;
-                    continue;
-                }
-                if let Some(stripped) = clean.strip_suffix(')') {
-                    let opens = stripped.chars().filter(|&c| c == '(').count();
-                    let closes = stripped.chars().filter(|&c| c == ')').count();
-                    if closes >= opens {
-                        clean = stripped;
-                        continue;
-                    }
-                }
-                break;
+    scry_core::tokenize_entities(input, scry_core::EntityTokenizeOptions::default())
+        .into_iter()
+        .map(|tok| match tok {
+            scry_core::RawEntityToken::Text(t) => XTextToken::Text(t),
+            scry_core::RawEntityToken::Mention { text, handle } => {
+                XTextToken::Mention { text, handle }
             }
-            if clean.len() > scheme_len {
-                if text_start < idx {
-                    out.push(XTextToken::Text(&input[text_start..idx]));
+            scry_core::RawEntityToken::Hashtag { text, tag } => XTextToken::Hashtag { text, tag },
+            scry_core::RawEntityToken::Url { text, url } => XTextToken::Url { text, url },
+        })
+        .collect()
+}
+
+/// Builds domain-neutral [`scry_core::RichTextSpan<XRichLink>`]s for `raw_text` and overlays
+/// optional UTF-8 byte `match_ranges` for inline search-match highlighting.
+pub fn build_x_rich_spans(
+    raw_text: &str,
+    match_ranges: &[std::ops::Range<usize>],
+) -> Vec<scry_core::RichTextSpan<XRichLink>> {
+    let mut spans = Vec::new();
+    for tok in tokenize_x_text_spans(raw_text) {
+        match tok {
+            XTextToken::Text(t) => {
+                if !t.is_empty() {
+                    spans.push(scry_core::RichTextSpan::plain(t));
                 }
-                out.push(XTextToken::Url {
-                    text: clean,
-                    url: clean,
-                });
-                idx += clean.len();
-                text_start = idx;
-                prev_ch = clean.chars().next_back();
-                continue;
+            }
+            XTextToken::Mention { text, handle } => {
+                spans.push(scry_core::RichTextSpan::link(
+                    text,
+                    XRichLink::Mention(handle.to_string()),
+                ));
+            }
+            XTextToken::Hashtag { text, tag } => {
+                spans.push(scry_core::RichTextSpan::link(
+                    text,
+                    XRichLink::Hashtag(tag.to_string()),
+                ));
+            }
+            XTextToken::Url { text, url } => {
+                spans.push(
+                    scry_core::RichTextSpan::link(text, XRichLink::Url(url.to_string()))
+                        .with_underline(true),
+                );
             }
         }
-
-        let Some(ch) = rem.chars().next() else {
-            break;
-        };
-        if ch == '@' {
-            let valid_prev = !prev_ch.is_some_and(|p| {
-                p.is_ascii_alphanumeric() || matches!(p, '_' | '@' | '/')
-            });
-            if valid_prev {
-                let after_at = &rem[1..];
-                let handle_bytes: usize = after_at
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                    .map(char::len_utf8)
-                    .sum();
-                let next_after = after_at[handle_bytes..].chars().next();
-                if (1..=20).contains(&handle_bytes) && next_after != Some('@') {
-                    if text_start < idx {
-                        out.push(XTextToken::Text(&input[text_start..idx]));
-                    }
-                    let end = idx + 1 + handle_bytes;
-                    out.push(XTextToken::Mention {
-                        text: &input[idx..end],
-                        handle: &input[(idx + 1)..end],
-                    });
-                    idx = end;
-                    text_start = end;
-                    prev_ch = input[..end].chars().next_back();
-                    continue;
-                }
-            }
-        }
-
-        idx += ch.len_utf8();
-        prev_ch = Some(ch);
     }
-
-    if text_start < input.len() {
-        out.push(XTextToken::Text(&input[text_start..]));
+    if spans.is_empty() && !raw_text.is_empty() {
+        spans.push(scry_core::RichTextSpan::plain(raw_text));
     }
-    out
+    scry_core::split_spans_with_match_ranges(spans, match_ranges)
 }

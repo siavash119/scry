@@ -404,6 +404,21 @@ pub fn decode_plugin_event<C: PluginCore>(
                 is_private,
             })
         }
+        PluginEvent::ContainerInputsChanged {
+            container_id,
+            descendants,
+            is_private,
+        } => {
+            let decoded = descendants
+                .into_iter()
+                .filter_map(|(tid, r)| Some((tid, r.decode_payload::<C::Route>()?)))
+                .collect();
+            Some(PluginEvent::ContainerInputsChanged {
+                container_id,
+                descendants: decoded,
+                is_private,
+            })
+        }
         PluginEvent::HeaderAction(act) => Some(PluginEvent::HeaderAction(act)),
         PluginEvent::KeybindAction(act) => Some(PluginEvent::KeybindAction(act)),
         PluginEvent::WindowResized {
@@ -472,7 +487,9 @@ trait ErasedPluginCore: Send + 'static {
     fn core_and_tabs_any(&self) -> (&dyn Any, &dyn Any);
     fn core_and_tabs_any_mut(&mut self) -> (&mut dyn Any, &mut dyn Any);
     fn is_tab_private(&self, tab_id: TabId) -> bool;
+    fn has_live_tab(&self, tab_id: TabId) -> bool;
     fn live_tab_ids(&self) -> Vec<TabId>;
+    fn take_mutated_tabs(&mut self) -> HashSet<TabId>;
 
     fn init_from_disk(&mut self, ctx: &PluginContext) -> PluginTask<RouterMessage>;
     fn serialize_exported_settings(&self) -> Option<String>;
@@ -823,8 +840,16 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.tabs.is_tab_private(tab_id)
     }
 
+    fn has_live_tab(&self, tab_id: TabId) -> bool {
+        self.tabs.contains_live(tab_id)
+    }
+
     fn live_tab_ids(&self) -> Vec<TabId> {
         self.tabs.iter_live().map(|(id, _)| id).collect()
+    }
+
+    fn take_mutated_tabs(&mut self) -> HashSet<TabId> {
+        self.tabs.take_mutated_tabs()
     }
 
     fn init_from_disk(&mut self, ctx: &PluginContext) -> PluginTask<RouterMessage> {
@@ -1490,6 +1515,21 @@ impl RuntimeRouter {
             .iter()
             .find(|e| e.plugin.id() == plugin_id)
             .map(|e| e.plugin.live_tab_ids())
+            .unwrap_or_default()
+    }
+
+    pub fn plugin_has_live_tab(&self, plugin_id: &str, tab_id: TabId) -> bool {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .is_some_and(|e| e.plugin.has_live_tab(tab_id))
+    }
+
+    pub fn take_plugin_mutated_tabs(&mut self, plugin_id: &str) -> HashSet<TabId> {
+        self.entries
+            .iter_mut()
+            .find(|e| e.plugin.id() == plugin_id)
+            .map(|e| e.plugin.take_mutated_tabs())
             .unwrap_or_default()
     }
 

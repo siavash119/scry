@@ -415,7 +415,6 @@ impl XCore {
                 };
             }
         }
-        self.sync_open_merged_containers(state);
 
         let client = self.client.clone();
         let sandboxed = self.is_sandboxed;
@@ -471,7 +470,6 @@ impl XCore {
                 };
             }
         }
-        self.sync_open_merged_containers(state);
 
         let client = self.client.clone();
         let sandboxed = self.is_sandboxed;
@@ -838,7 +836,6 @@ impl XCore {
                         };
                     }
                 }
-                self.sync_open_merged_containers(state);
 
                 let client = self.client.clone();
                 let sandboxed = self.is_sandboxed;
@@ -943,7 +940,6 @@ impl XCore {
                                 ctab.remove_post(status_id);
                             }
                         }
-                        self.sync_open_merged_containers(state);
                     }
                     Err(err) => {
                         if let Some(tab) = state.tab_mut(tab_id) {

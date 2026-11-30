@@ -867,6 +867,8 @@ pub struct ShellCore<R = RuntimeRouter> {
     unified_feeds: PluginTabStore<VirtualStream<u8>>,
     unified_feed_filters: PluginTabStore<(String, crate::text_matcher::CompiledTextMatcher)>,
     folder_overview_scrolls: PluginTabStore<f32>,
+    plugin_merged_containers: HashMap<TabId, (String, Vec<(TabId, PluginRoute)>)>,
+    syncing_container_inputs: bool,
     next_screenshot_seq: u64,
     latest_clipboard_screenshot_seq: u64,
     latest_toast_screenshot_seq: HashMap<TabId, u64>,
@@ -969,6 +971,8 @@ where
             unified_feeds: PluginTabStore::new(),
             unified_feed_filters: PluginTabStore::new(),
             folder_overview_scrolls: PluginTabStore::new(),
+            plugin_merged_containers: HashMap::new(),
+            syncing_container_inputs: false,
             next_screenshot_seq: 1,
             latest_clipboard_screenshot_seq: 0,
             latest_toast_screenshot_seq: HashMap::new(),
@@ -2175,6 +2179,12 @@ where
         ctx: PluginUpdateContext,
         event: PluginEvent<PluginRoute>,
     ) -> HostEffects {
+        let skip_cid = match &event {
+            PluginEvent::ContainerActivated { container_id, .. }
+            | PluginEvent::ContainerChildrenChanged { container_id, .. }
+            | PluginEvent::ContainerInputsChanged { container_id, .. } => Some(*container_id),
+            _ => None,
+        };
         let (pout, tab_reset) = self.router.as_mut().dispatch_event_with_meta(
             &self.workspace,
             plugin_id,
@@ -2190,7 +2200,7 @@ where
             tab_reset,
             scroll_intents: pout.scroll_intents.clone(),
         });
-        fx.merge(self.apply_plugin_outcome_internal(Some(plugin_id), pout));
+        fx.merge(self.apply_plugin_outcome_with_skip(Some(plugin_id), pout, skip_cid));
         fx
     }
 
@@ -4811,7 +4821,19 @@ where
                 is_standalone,
                 |pid| custom.as_ref().is_none_or(|s| s.contains(pid)),
             );
+        let mut notified_containers = HashSet::new();
         for step in steps {
+            let skip_cid = match &step.event {
+                Some(
+                    PluginEvent::ContainerActivated { container_id, .. }
+                    | PluginEvent::ContainerChildrenChanged { container_id, .. }
+                    | PluginEvent::ContainerInputsChanged { container_id, .. },
+                ) => {
+                    notified_containers.insert(*container_id);
+                    Some(*container_id)
+                }
+                _ => None,
+            };
             if let Some(ev) = step.event {
                 fx.view_events.push(ViewLifecycleStep::PluginEvent {
                     plugin_id: step.plugin_id.clone(),
@@ -4821,8 +4843,19 @@ where
                     scroll_intents: step.outcome.scroll_intents.clone(),
                 });
             }
-            fx.merge(self.apply_plugin_outcome_internal(Some(&step.plugin_id), step.outcome));
+            fx.merge(self.apply_plugin_outcome_with_skip(
+                Some(&step.plugin_id),
+                step.outcome,
+                skip_cid,
+            ));
         }
+
+        let (sync_fx, _) = self.refresh_and_sync_plugin_merged_containers(
+            None,
+            &HashSet::new(),
+            &notified_containers,
+        );
+        fx.merge(sync_fx);
 
         fx.merge(self.close_inactive_tab_scoped_panels());
 
@@ -4835,11 +4868,133 @@ where
         fx
     }
 
+    fn refresh_and_sync_plugin_merged_containers(
+        &mut self,
+        mutated_plugin_id: Option<&str>,
+        mutated_tabs: &HashSet<TabId>,
+        skip_containers: &HashSet<TabId>,
+    ) -> (HostEffects, HashSet<TabId>) {
+        if self.syncing_container_inputs {
+            return (HostEffects::none(), HashSet::new());
+        }
+
+        struct OpenMergedContainerDesc {
+            window_id: RuntimeWindowId,
+            container_id: TabId,
+            is_private: bool,
+            plugin_id: String,
+            descendants: Vec<(TabId, PluginRoute)>,
+        }
+
+        let mut current_open: Vec<OpenMergedContainerDesc> = Vec::new();
+        for &wid in self.workspace.window_ids() {
+            let Some(win) = self.workspace.window(wid) else {
+                continue;
+            };
+            let tree = win.tab_tree();
+            for (&cid, node) in &tree.nodes {
+                if !node.is_container()
+                    || !matches!(
+                        node.container_view_mode,
+                        ContainerViewMode::Auto | ContainerViewMode::PluginMerged
+                    )
+                {
+                    continue;
+                }
+                let Some((pid, desc_refs)) = self.homogeneous_container_plugin(tree, cid) else {
+                    continue;
+                };
+                if !self.router.as_ref().plugin_has_live_tab(pid, cid) {
+                    continue;
+                }
+                let is_priv = tree.is_private_window || node.is_private;
+                let desc_owned: Vec<(TabId, PluginRoute)> = desc_refs
+                    .into_iter()
+                    .map(|(tid, r)| (tid, r.clone()))
+                    .collect();
+                current_open.push(OpenMergedContainerDesc {
+                    window_id: wid,
+                    container_id: cid,
+                    is_private: is_priv,
+                    plugin_id: pid.to_string(),
+                    descendants: desc_owned,
+                });
+            }
+        }
+
+        let live_cids: HashSet<TabId> = current_open.iter().map(|c| c.container_id).collect();
+        self.plugin_merged_containers
+            .retain(|cid, _| live_cids.contains(cid));
+
+        let mut to_notify = Vec::new();
+        for OpenMergedContainerDesc {
+            window_id: wid,
+            container_id: cid,
+            is_private: is_priv,
+            plugin_id: pid,
+            descendants: desc_owned,
+        } in current_open
+        {
+            let desc_changed = self
+                .plugin_merged_containers
+                .get(&cid)
+                .is_some_and(|(prev_pid, prev_desc)| prev_pid != &pid || prev_desc != &desc_owned);
+            let child_state_mutated = mutated_plugin_id == Some(pid.as_str())
+                && desc_owned
+                    .iter()
+                    .any(|(tid, _)| mutated_tabs.contains(tid));
+            self.plugin_merged_containers
+                .insert(cid, (pid.clone(), desc_owned.clone()));
+            if !skip_containers.contains(&cid) && (desc_changed || child_state_mutated) {
+                to_notify.push((wid, cid, is_priv, pid, desc_owned));
+            }
+        }
+
+        let mut fx = HostEffects::none();
+        let mut notified = HashSet::new();
+        if !to_notify.is_empty() {
+            self.syncing_container_inputs = true;
+            for (wid, cid, is_priv, pid, desc_owned) in to_notify {
+                notified.insert(cid);
+                let mut ctx = self.make_plugin_update_ctx(Some(wid));
+                ctx.is_private = is_priv;
+                fx.merge(self.dispatch_plugin_event_and_record(
+                    &pid,
+                    ctx,
+                    PluginEvent::ContainerInputsChanged {
+                        container_id: cid,
+                        descendants: desc_owned,
+                        is_private: is_priv,
+                    },
+                ));
+                let _ = self.router.as_mut().take_plugin_mutated_tabs(&pid);
+            }
+            self.syncing_container_inputs = false;
+        }
+        (fx, notified)
+    }
+
     fn apply_plugin_outcome_internal(
         &mut self,
         source_plugin_id: Option<&str>,
         outcome: PluginOutcome<PluginRoute, RouterMessage>,
     ) -> HostEffects {
+        self.apply_plugin_outcome_with_skip(source_plugin_id, outcome, None)
+    }
+
+    fn apply_plugin_outcome_with_skip(
+        &mut self,
+        source_plugin_id: Option<&str>,
+        outcome: PluginOutcome<PluginRoute, RouterMessage>,
+        skip_container: Option<TabId>,
+    ) -> HostEffects {
+        let mutated_tabs = if !self.syncing_container_inputs {
+            source_plugin_id
+                .map(|pid| self.router.as_mut().take_plugin_mutated_tabs(pid))
+                .unwrap_or_default()
+        } else {
+            HashSet::new()
+        };
         let mut fx = HostEffects::none();
         fx.plugin_tasks.extend(outcome.tasks);
 
@@ -5064,6 +5219,19 @@ where
                     fx.merge(self.start_save_screenshot_as_internal(tab_id, source_plugin_id));
                 }
             }
+        }
+        if !self.syncing_container_inputs && (!mutated_tabs.is_empty() || skip_container.is_some())
+        {
+            let mut skip_set = HashSet::new();
+            if let Some(cid) = skip_container {
+                skip_set.insert(cid);
+            }
+            let (sync_fx, _) = self.refresh_and_sync_plugin_merged_containers(
+                source_plugin_id,
+                &mutated_tabs,
+                &skip_set,
+            );
+            fx.merge(sync_fx);
         }
         fx
     }

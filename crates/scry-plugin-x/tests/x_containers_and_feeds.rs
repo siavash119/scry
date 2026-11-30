@@ -1290,3 +1290,316 @@ async fn unified_feed_honors_card_width_modes_and_merged_stream_thumbnail_sizing
         "egui UnifiedFeed must follow Tight ({egui_tight_w:.1}px) < Fixed ({egui_fixed_w:.1}px) < Expand ({egui_expand_w:.1}px)"
     );
 }
+
+#[tokio::test]
+async fn plugin_merged_container_automatically_syncs_child_timeline_media_sensitive_reveal_and_route_mutations_across_iced_and_egui() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let origin = format!("http://{addr}");
+
+    let mut png_bytes = Vec::new();
+    {
+        let img = image::RgbaImage::from_pixel(24, 24, image::Rgba([40, 180, 220, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("encode png");
+    }
+    let png_arc = Arc::new(png_bytes);
+
+    let mut key_bytes = [0x11u8; 48];
+    key_bytes[2] = 0;
+    key_bytes[3] = 8;
+    key_bytes[4] = 8;
+    key_bytes[5] = 1;
+    key_bytes[6] = 10;
+    let key_b64 = base64::engine::general_purpose::STANDARD.encode(key_bytes);
+    let signing_html = Arc::new(format!(
+        r#"<html><head><meta name="twitter-site-verification" content="{key_b64}">
+           <script>"ondemand.s":"abcdef0123456789"</script></head><body>
+           <svg id="loading-x-anim-0"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-1"><path d="M0 0"/><path d="M 10 20 C 0 100 200 100 200 100 141 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-2"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-3"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           </body></html>"#
+    ));
+    let origin_for_srv = origin.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let html = Arc::clone(&signing_html);
+            let png = Arc::clone(&png_arc);
+            let srv_origin = origin_for_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 32_768];
+                let mut total = 0usize;
+                loop {
+                    let Ok(n) = stream.read(&mut buf[total..]).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    total += n;
+                    if buf[..total].windows(4).any(|w| w == b"\r\n\r\n") || total == buf.len() {
+                        break;
+                    }
+                }
+                let raw = String::from_utf8_lossy(&buf[..total]);
+                let req_line = raw.split("\r\n").next().unwrap_or("");
+                let mut parts = req_line.split_whitespace();
+                let method = parts.next().unwrap_or("GET");
+                let path = parts.next().unwrap_or("/");
+                let p = path.split('?').next().unwrap_or(path);
+
+                let (status, ct, body): (u16, &str, Vec<u8>) = match (method, p) {
+                    ("GET", "/" | "/i/embed") => (200, "text/html", html.as_bytes().to_vec()),
+                    ("GET", "/responsive-web/client-web/ondemand.s.abcdef0123456789a.js") => (
+                        200,
+                        "application/javascript",
+                        br#"function f(x){return [parseInt(x[2], 16), parseInt(x[3], 16), parseInt(x[4], 16), parseInt(x[6], 16)];}"#.to_vec(),
+                    ),
+                    ("GET", "/media/sens_9101" | "/media/sens_9101.png") => {
+                        (200, "image/png", (*png).clone())
+                    }
+                    ("GET", _) if p.ends_with("/HomeLatestTimeline") => {
+                        let mut tweet = make_tweet_json(
+                            9101,
+                            "sens_author",
+                            "Sensitive media child post 9101",
+                            "Sat Nov 28 08:05:00 +0000 2026",
+                        );
+                        tweet["legacy"]["possibly_sensitive"] = serde_json::json!(true);
+                        tweet["legacy"]["extended_entities"] = serde_json::json!({
+                            "media": [{
+                                "id_str": "m_9101",
+                                "type": "photo",
+                                "media_url_https": format!("{srv_origin}/media/sens_9101.png"),
+                                "original_info": { "width": 240, "height": 240 }
+                            }]
+                        });
+                        let j = serde_json::json!({
+                            "data": { "home": { "home_timeline_urt": { "instructions": [{ "type": "TimelineAddEntries", "entries": [{
+                                "entryId": "tweet-9101",
+                                "content": { "entryType": "TimelineTimelineItem", "itemContent": { "itemType": "TimelineTweet", "tweet_results": { "result": tweet } } }
+                            }] }] } } }
+                        });
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    ("GET", _) if p.ends_with("/HomeTimeline") => {
+                        let entries = vec![serde_json::json!({
+                            "entryId": "tweet-9102",
+                            "content": {"entryType": "TimelineTimelineItem", "itemContent": {"itemType": "TimelineTweet", "tweet_results": {"result": make_tweet_json(9102, "route_mut", "Route mutated post 9102", "Sat Nov 28 08:06:00 +0000 2026")}}}
+                        })];
+                        let j = serde_json::json!({
+                            "data": { "home": { "home_timeline_urt": { "instructions": [{ "type": "TimelineAddEntries", "entries": entries }] } } }
+                        });
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ => (200, "application/json", br#"{"data":{}}"#.to_vec()),
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+
+    // 1. Iced BrowserShell
+    let iced_sandbox = TestSandbox::new("iced_auto_merged_sync");
+    let iced_profile =
+        scry_iced::ShellProfile::sandboxed("scry", "scry", false, iced_sandbox.path());
+    let mut x_iced = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin));
+    x_iced.settings.enforce_rate_limits = false;
+    let iced_router = scry_iced::ViewRouter::new().with_plugin(x_iced);
+    let (mut iced_shell, _) = scry_iced::BrowserShell::new(iced_profile, iced_router);
+    iced_shell.enable_headless_task_capture();
+    if let Some(core) = iced_shell.plugin_mut::<XPlugin>(X_PLUGIN_ID) {
+        core.cookie_store
+            .import_from_raw_str("auth_token=tok_s; ct0=csrf_s; twid=u%3D91", false);
+    }
+
+    let _ = iced_shell.update(scry_iced::ShellMessage::ShellCmd(
+        scry_core::ShellCommand::NewContainer,
+    ));
+    let _ = iced_shell.update(scry_iced::ShellMessage::ShellCmd(
+        scry_core::ShellCommand::CloseOverlay,
+    ));
+    let cid = iced_shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("container_id");
+
+    // Open child 1 (/home) and child 2 (/explore) WITHOUT settling first, then switch immediately to `cid`!
+    let _ = iced_shell.update(scry_iced::ShellMessage::Sidebar(
+        scry_iced::SidebarMessage::UrlInputChanged("https://x.com/home".to_string()),
+    ));
+    let _ = iced_shell.update(scry_iced::ShellMessage::Sidebar(
+        scry_iced::SidebarMessage::UrlSubmitted,
+    ));
+    let child_home = iced_shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("child_home");
+
+    let _ = iced_shell.update(scry_iced::ShellMessage::ShellCmd(
+        scry_core::ShellCommand::SwitchParentTab,
+    ));
+    let _ = iced_shell.update(scry_iced::ShellMessage::Sidebar(
+        scry_iced::SidebarMessage::UrlInputChanged("https://x.com/explore".to_string()),
+    ));
+    let _ = iced_shell.update(scry_iced::ShellMessage::Sidebar(
+        scry_iced::SidebarMessage::UrlSubmitted,
+    ));
+    let child_second = iced_shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("child_second");
+
+    // Activate container BEFORE async loads complete!
+    let _ = iced_shell.update(scry_iced::ShellMessage::ShellCmd(
+        scry_core::ShellCommand::SwitchParentTab,
+    ));
+    assert_eq!(
+        iced_shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(cid)
+    );
+    iced_shell.settle_plugin_tasks_async().await;
+
+    // Container must automatically sync child_home's loaded post 9101 AND its downloaded thumbnail!
+    {
+        let tabs = iced_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs");
+        let ctab = tabs.get(cid).expect("container tab");
+        assert!(
+            ctab.find_post(9101).is_some(),
+            "PluginMerged container must automatically sync child timeline load"
+        );
+        assert!(
+            ctab.media_thumbs.contains_key("m_9101"),
+            "PluginMerged container must automatically sync child media thumbnail completion"
+        );
+        assert!(
+            !ctab
+                .stream
+                .is_sensitive_revealed(9101, Some(&scry_plugin_x::XSubKey::MediaTile(0))),
+            "Sensitive media starts blurred in PluginMerged container"
+        );
+    }
+
+    // Reveal sensitive blur on child_home -> container must automatically reflect the reveal!
+    let _ = iced_shell.update(scry_iced::ShellMessage::Plugin(
+        scry_runtime::RouterMessage::new(
+            X_PLUGIN_ID,
+            scry_plugin_x::XMessage::RevealSensitiveTile {
+                tab_id: child_home,
+                status_id: 9101,
+                tile_idx: 0,
+            },
+        ),
+    ));
+    {
+        let tabs = iced_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs");
+        let ctab = tabs.get(cid).expect("container tab");
+        assert!(
+            ctab.stream
+                .is_sensitive_revealed(9101, Some(&scry_plugin_x::XSubKey::MediaTile(0))),
+            "PluginMerged container must automatically sync child sensitive-blur reveal"
+        );
+    }
+
+    // Switch to child_home (keeping cid in background) and mutate its route in-place -> background container must sync!
+    let _ = iced_shell.update(scry_iced::ShellMessage::Sidebar(
+        scry_iced::SidebarMessage::TabSelected(child_second),
+    ));
+    let _ = iced_shell.update(scry_iced::ShellMessage::Plugin(
+        scry_runtime::RouterMessage::new(
+            X_PLUGIN_ID,
+            scry_plugin_x::XMessage::SwitchHomeMode {
+                tab_id: child_home,
+                mode: scry_plugin_x::HomeTimelineMode::ForYou,
+            },
+        ),
+    ));
+    iced_shell.settle_plugin_tasks_async().await;
+    {
+        let tabs = iced_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs");
+        let ctab = tabs.get(cid).expect("container tab");
+        assert!(
+            ctab.find_post(9102).is_some(),
+            "Background PluginMerged container must automatically sync child route mutation and loaded posts"
+        );
+    }
+
+    // 2. egui BrowserShell: verify identical automatic child media + sensitive reveal sync
+    let egui_sandbox = TestSandbox::new("egui_auto_merged_sync");
+    let egui_profile =
+        scry_egui::ShellProfile::sandboxed("scry", "scry", false, egui_sandbox.path())
+            .with_toolkit_id("egui");
+    let mut x_egui = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin));
+    x_egui.settings.enforce_rate_limits = false;
+    let egui_router = scry_egui::ViewRouter::new().with_plugin(x_egui);
+    let mut egui_shell = scry_egui::BrowserShell::new(egui_profile, egui_router);
+    if let Some(core) = egui_shell.plugin_mut::<XPlugin>(X_PLUGIN_ID) {
+        core.cookie_store
+            .import_from_raw_str("auth_token=tok_e; ct0=csrf_e; twid=u%3D92", false);
+    }
+    let ctx = egui::Context::default();
+    scry_egui::install_scry_image_loaders(&ctx, Default::default());
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+    let raw_frame = || egui::RawInput {
+        screen_rect: Some(screen),
+        ..Default::default()
+    };
+    let ewid = egui_shell.workspace().focused_id().expect("ewid");
+    egui_shell.execute_shell_command(Some(ewid), scry_core::ShellCommand::NewContainer);
+    egui_shell.execute_shell_command(Some(ewid), scry_core::ShellCommand::CloseOverlay);
+    let ecid = egui_shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("ecid");
+    egui_shell.submit_url("https://x.com/home");
+    let echild = egui_shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("echild");
+    egui_shell.execute_shell_command(Some(ewid), scry_core::ShellCommand::SwitchParentTab);
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        egui_shell.run_headless_frame(&ctx, raw_frame());
+    }
+    {
+        let tabs = egui_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs");
+        let ctab = tabs.get(ecid).expect("ecid tab");
+        assert!(ctab.media_thumbs.contains_key("m_9101"));
+        assert!(
+            !ctab
+                .stream
+                .is_sensitive_revealed(9101, Some(&scry_plugin_x::XSubKey::MediaTile(0)))
+        );
+    }
+    let _ = egui_shell.dispatch_shell(scry_runtime::ShellAction::PluginMessage(
+        scry_runtime::RouterMessage::new(
+            X_PLUGIN_ID,
+            scry_plugin_x::XMessage::RevealSensitiveTile {
+                tab_id: echild,
+                status_id: 9101,
+                tile_idx: 0,
+            },
+        ),
+    ));
+    {
+        let tabs = egui_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs");
+        let ctab = tabs.get(ecid).expect("ecid tab");
+        assert!(
+            ctab.stream
+                .is_sensitive_revealed(9101, Some(&scry_plugin_x::XSubKey::MediaTile(0))),
+            "egui BrowserShell PluginMerged container must automatically sync child sensitive reveal"
+        );
+    }
+}

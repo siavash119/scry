@@ -11,12 +11,13 @@ use scry_iced::{
     PluginViewUpdateResult, RegisteredPluginBundle, RenderedScreenshot, SharedPrivateBytes,
     Toolbar, UniversalCard, ViewEvent, VirtualStreamConfig, VirtualStreamController,
     VirtualStreamMessage, VirtualStreamOutcome, VirtualStreamUpdateParams,
-    compute_universal_card_geometry, execute_scroll_intents_with_animation,
-    render_element_to_rendered_screenshot, scan_url_spans, stream_media_tile_id, text_input_style,
-    toolbar_toggle_button_style, universal_card_nested_rail, universal_card_pill,
+    build_iced_rich_text_spans, compute_universal_card_geometry,
+    execute_scroll_intents_with_animation, link_yielding_click_area,
+    render_element_to_rendered_screenshot, render_rich_text_spans, stream_media_tile_id,
+    text_input_style, toolbar_toggle_button_style, universal_card_nested_rail, universal_card_pill,
     wrap_screenshot_card_column,
 };
-use scry_runtime::{PluginUpdateContext, ScrollIntent};
+use scry_runtime::{CompiledTextMatcher, PluginUpdateContext, ScrollIntent};
 use iced::widget::{
     Id, Space, button, column, container, image, rich_text, row, span, text, text_editor,
     text_input,
@@ -32,8 +33,8 @@ use crate::core::nested_replies::{
 };
 use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XScreenshotJob, XTabState};
 use crate::model::post::{
-    ConversationDisplayMode, XNestedPath, XPoll, XPost, XStreamItem, XSubKey, XTextToken,
-    tokenize_x_text_spans,
+    ConversationDisplayMode, XNestedPath, XPoll, XPost, XRichLink, XStreamItem, XSubKey,
+    build_x_rich_spans,
 };
 use crate::model::route::{
     ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,
@@ -60,7 +61,7 @@ fn x_scroller_id(tab_id: TabId) -> Id {
     Id::from(format!("x_stream_scroller_{tab_id}"))
 }
 
-fn x_card_id(tab_id: TabId, item_key: u64) -> Id {
+pub fn x_card_id(tab_id: TabId, item_key: u64) -> Id {
     Id::from(format!(
         "x_card_{}_{}",
         tab_id,
@@ -68,7 +69,7 @@ fn x_card_id(tab_id: TabId, item_key: u64) -> Id {
     ))
 }
 
-fn x_card_body_id(tab_id: TabId, item_key: u64) -> Id {
+pub fn x_card_body_id(tab_id: TabId, item_key: u64) -> Id {
     Id::from(format!(
         "x_card_body_{}_{}",
         tab_id,
@@ -92,6 +93,10 @@ fn x_nested_body_id(tab_id: TabId, path_slice: &[u64]) -> Id {
         s.push_str(&id.to_string());
     }
     Id::from(s)
+}
+
+pub fn x_quoted_card_id(tab_id: TabId, origin_status_id: u64, quoted_id: u64) -> Id {
+    Id::from(format!("x_quoted_card_{tab_id}_{origin_status_id}_{quoted_id}"))
 }
 
 pub fn x_nested_media_tile_id(tab_id: TabId, path_slice: &[u64], tile_idx: usize) -> Id {
@@ -354,11 +359,15 @@ impl XIcedView {
             );
         }
 
-        let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
-        let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
-        let active_highlight_q = (highlight_on && !query.trim().is_empty()).then_some(query.trim());
-        let match_set: HashSet<usize> = if active_highlight_q.is_some() {
-            core.matching_indices_for_tab(tab, query).into_iter().collect()
+        let active_highlight_q = if let Some(s) = ctx.search {
+            (s.highlight_enabled && !s.query.trim().is_empty()).then_some(s.query.trim())
+        } else {
+            (tab.search_highlight_enabled && !tab.search_query.trim().is_empty())
+                .then_some(tab.search_query.trim())
+        };
+        let search_matcher = active_highlight_q.map(CompiledTextMatcher::compile_search);
+        let match_set: HashSet<usize> = if let Some(hl_q) = active_highlight_q {
+            core.matching_indices_for_tab(tab, hl_q).into_iter().collect()
         } else {
             HashSet::new()
         };
@@ -711,7 +720,14 @@ impl XIcedView {
                         }
 
                         if !post.text.is_empty() {
-                            card = card.body(render_clickable_body(tab_id, &post.text, scale, &p));
+                            card = card.body(render_clickable_body(
+                                tab_id,
+                                &post.text,
+                                search_matcher.as_ref(),
+                                scale,
+                                &p,
+                                false,
+                            ));
                         }
 
                         if !post.media.is_empty() {
@@ -780,8 +796,10 @@ impl XIcedView {
                                 tab_id,
                                 post.status_id,
                                 qp,
+                                search_matcher.as_ref(),
                                 scale,
                                 &p,
+                                false,
                             ));
                         }
                         if let Some(confirm_bar) =
@@ -819,6 +837,7 @@ impl XIcedView {
                                 tab,
                                 &ctx,
                                 media_cache,
+                                search_matcher.as_ref(),
                                 (inner_w - 16.0).max(160.0),
                                 scale,
                                 &p,
@@ -885,48 +904,29 @@ impl IntoRegisteredPlugin for XCore {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum XRichBodyLink {
-    Mention(String),
-    Url(String),
-}
+pub type XRichBodyLink = XRichLink;
 
 /// Builds syntax-highlighted [`iced::widget::text::Span`] fragments for an X post body, coloring
-/// `@handle` mentions and inline `http(s)://` URLs in `palette.accent` (matching Chan `>>quote`
-/// links) while keeping surrounding prose in `palette.text_primary`.
+/// `@handle` mentions, `#hashtags`, and inline `http(s)://` URLs in `palette.accent` while keeping
+/// surrounding prose in `palette.text_primary`.
 pub fn build_x_highlighted_spans<'a>(
     raw_text: &str,
     p: &AppPalette,
     interactive_links: bool,
 ) -> Vec<iced::widget::text::Span<'a, XRichBodyLink>> {
-    let mut spans = Vec::new();
-    for tok in tokenize_x_text_spans(raw_text) {
-        match tok {
-            XTextToken::Text(t) => {
-                if !t.is_empty() {
-                    spans.push(span(t.to_string()).color(p.text_primary));
-                }
-            }
-            XTextToken::Mention { text: mt, handle } => {
-                let mut sp = span(mt.to_string()).color(p.accent);
-                if interactive_links {
-                    sp = sp.link(XRichBodyLink::Mention(handle.to_string()));
-                }
-                spans.push(sp);
-            }
-            XTextToken::Url { text: ut, url } => {
-                let mut sp = span(ut.to_string()).color(p.accent).underline(true);
-                if interactive_links {
-                    sp = sp.link(XRichBodyLink::Url(url.to_string()));
-                }
-                spans.push(sp);
-            }
-        }
+    let spans = build_x_rich_spans(raw_text, &[]);
+    build_iced_rich_text_spans(&spans, p.text_primary, p, interactive_links)
+}
+
+fn dispatch_iced_x_link(
+    tab_id: TabId,
+    lnk: XRichLink,
+) -> ViewEvent<XMessage, XIcedViewMsg> {
+    match lnk {
+        XRichLink::Mention(handle) => ViewEvent::Core(XMessage::ActivateMention { tab_id, handle }),
+        XRichLink::Hashtag(tag) => ViewEvent::Core(XMessage::ActivateHashtag { tab_id, tag }),
+        XRichLink::Url(url) => ViewEvent::Core(XMessage::OpenOutboundUrl { tab_id, url }),
     }
-    if spans.is_empty() && !raw_text.is_empty() {
-        spans.push(span(raw_text.to_string()).color(p.text_primary));
-    }
-    spans
 }
 
 fn render_iced_static_reply_to<'a>(
@@ -947,80 +947,25 @@ fn render_iced_static_reply_to<'a>(
 fn render_clickable_body<'a>(
     tab_id: TabId,
     raw_text: &str,
+    search_matcher: Option<&CompiledTextMatcher>,
     scale: f32,
     p: &AppPalette,
+    for_screenshot: bool,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
     let font_sz = (13.5 * scale).round();
-    let urls = scan_url_spans(raw_text);
-    let spans = build_x_highlighted_spans(raw_text, p, true);
-    let body_el = rich_text(spans)
-        .on_link_click(move |lnk| match lnk {
-            XRichBodyLink::Mention(handle) => {
-                ViewEvent::Core(XMessage::ActivateMention { tab_id, handle })
-            }
-            XRichBodyLink::Url(url) => {
-                ViewEvent::Core(XMessage::OpenOutboundUrl { tab_id, url })
-            }
-        })
-        .size(font_sz)
-        .color(p.text_primary)
-        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-        .selectable(true)
-        .boxed();
-    if urls.is_empty() {
-        return body_el;
-    }
-
-    let mut link_chips: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = Vec::new();
-    let mut seen = HashSet::new();
-    for (_, u) in urls {
-        if !seen.insert(u.clone()) {
-            continue;
-        }
-        let p_copy = *p;
-        let label = if u.chars().count() > 56 {
-            let truncated: String = u.chars().take(54).collect();
-            format!("🔗 {truncated}…")
-        } else {
-            format!("🔗 {u}")
-        };
-        let chip = button(text(label).size((11.5 * scale).round()))
-            .padding([3, 7])
-            .style(move |_theme, status| {
-                let hov = matches!(status, iced::widget::button::Status::Hovered);
-                iced::widget::button::Style {
-                    background: Some(
-                        if hov {
-                            p_copy.bg_card_hover
-                        } else {
-                            p_copy.bg_input
-                        }
-                        .into(),
-                    ),
-                    text_color: p_copy.accent,
-                    border: iced::Border {
-                        color: if hov {
-                            p_copy.accent
-                        } else {
-                            p_copy.border_subtle
-                        },
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                }
-            })
-            .on_press(ViewEvent::Core(XMessage::OpenOutboundUrl {
-                tab_id,
-                url: u,
-            }))
-            .boxed();
-        link_chips.push(chip);
-    }
-
-    column![body_el, row(link_chips).spacing(6).wrap().boxed()]
-        .spacing(6)
-        .boxed()
+    let match_ranges = search_matcher
+        .map(|m| m.find_ranges(raw_text))
+        .unwrap_or_default();
+    let spans = build_x_rich_spans(raw_text, &match_ranges);
+    render_rich_text_spans(
+        &spans,
+        font_sz,
+        p.text_primary,
+        p,
+        true,
+        for_screenshot,
+        move |lnk| dispatch_iced_x_link(tab_id, lnk),
+    )
 }
 
 fn render_poll_element<'a>(
@@ -1295,6 +1240,7 @@ fn render_iced_nested_nodes<'a>(
     tab: &'a XTabState,
     ctx: &PluginViewContext<'a>,
     media_cache: &'a MediaCache,
+    search_matcher: Option<&CompiledTextMatcher>,
     avail_inner_w: f32,
     scale: f32,
     p: &AppPalette,
@@ -1464,7 +1410,14 @@ fn render_iced_nested_nodes<'a>(
         }
 
         if !post.text.is_empty() {
-            card = card.body(render_clickable_body(tab_id, &post.text, scale, p));
+            card = card.body(render_clickable_body(
+                tab_id,
+                &post.text,
+                search_matcher,
+                scale,
+                p,
+                false,
+            ));
         }
 
         if !post.media.is_empty() {
@@ -1545,8 +1498,10 @@ fn render_iced_nested_nodes<'a>(
                 tab_id,
                 post.status_id,
                 qp,
+                search_matcher,
                 scale,
                 p,
+                false,
             ));
         }
         if let Some(confirm_bar) = render_iced_inline_confirmations(tab_id, post, tab, p) {
@@ -1575,6 +1530,7 @@ fn render_iced_nested_nodes<'a>(
                 tab,
                 ctx,
                 media_cache,
+                search_matcher,
                 (avail_inner_w - 20.0).max(140.0),
                 scale,
                 p,
@@ -1605,10 +1561,25 @@ fn render_quoted_post_element<'a>(
     tab_id: TabId,
     origin_status_id: u64,
     qp: &XPost,
+    search_matcher: Option<&CompiledTextMatcher>,
     scale: f32,
     p: &AppPalette,
+    for_screenshot: bool,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
     let p_copy = *p;
+    let match_ranges = search_matcher
+        .map(|m| m.find_ranges(&qp.text))
+        .unwrap_or_default();
+    let qp_spans = build_x_rich_spans(&qp.text, &match_ranges);
+    let qp_body = render_rich_text_spans(
+        &qp_spans,
+        (12.5 * scale).round(),
+        p.text_primary,
+        p,
+        true,
+        for_screenshot,
+        move |lnk| dispatch_iced_x_link(tab_id, lnk),
+    );
     let inner = column![
         row![
             text(qp.author.name.clone())
@@ -1624,50 +1595,41 @@ fn render_quoted_post_element<'a>(
         .align_y(Alignment::Center)
         .wrap()
         .boxed(),
-        rich_text(build_x_highlighted_spans(&qp.text, p, false))
-            .on_link_click(|_| ViewEvent::Core(XMessage::Noop))
-            .size((12.5 * scale).round())
-            .color(p.text_primary)
-            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-            .boxed(),
+        qp_body,
     ]
     .spacing(4)
     .width(Length::Fill);
 
-    button(inner)
+    let mut box_el = container(inner)
         .padding([8, 10])
-        .width(Length::Fill)
-        .style(move |_theme, status| {
-            let hov = matches!(status, iced::widget::button::Status::Hovered);
-            iced::widget::button::Style {
-                background: Some(
-                    if hov {
-                        p_copy.bg_card_hover
-                    } else {
-                        p_copy.bg_surface
-                    }
-                    .into(),
-                ),
-                text_color: p_copy.text_primary,
-                border: iced::Border {
-                    color: if hov {
-                        p_copy.accent
-                    } else {
-                        p_copy.border_color
-                    },
-                    width: 1.0,
-                    radius: 6.0.into(),
-                },
-                ..Default::default()
-            }
+        .width(Length::Fill);
+    if !for_screenshot {
+        box_el = box_el.id(x_quoted_card_id(tab_id, origin_status_id, qp.status_id));
+    }
+    let box_el = box_el
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(p_copy.bg_surface.into()),
+            text_color: Some(p_copy.text_primary),
+            border: iced::Border {
+                color: p_copy.border_color,
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
         })
-        .on_press(ViewEvent::Core(XMessage::ActivateQuotedPost {
-            tab_id,
-            origin_status_id,
-            quoted_status_id: qp.status_id,
-            quoted_author_handle: qp.author.handle.clone(),
-        }))
-        .boxed()
+        .boxed();
+
+    link_yielding_click_area(
+        box_el,
+        (!for_screenshot).then(|| {
+            ViewEvent::Core(XMessage::ActivateQuotedPost {
+                tab_id,
+                origin_status_id,
+                quoted_status_id: qp.status_id,
+                quoted_author_handle: qp.author.handle.clone(),
+            })
+        }),
+    )
 }
 
 fn render_user_profile_header<'a>(
@@ -1752,7 +1714,14 @@ fn render_user_profile_header<'a>(
     ];
 
     if !prof.bio.is_empty() {
-        info_col.push(render_clickable_body(tab_id, &prof.bio, scale, p));
+        info_col.push(render_clickable_body(
+            tab_id,
+            &prof.bio,
+            None,
+            scale,
+            p,
+            false,
+        ));
     }
     if let Some(ref site) = prof.website_url {
         let site_url = site.clone();
@@ -2771,7 +2740,14 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
         }
 
         if !post.text.is_empty() {
-            card = card.body(render_clickable_body(tab_id, &post.text, scale, p));
+            card = card.body(render_clickable_body(
+                tab_id,
+                &post.text,
+                None,
+                scale,
+                p,
+                true,
+            ));
         }
 
         if !post.media.is_empty() {
@@ -2816,8 +2792,10 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
                 tab_id,
                 post.status_id,
                 qp,
+                None,
                 scale,
                 p,
+                true,
             ));
         }
 
@@ -3081,7 +3059,14 @@ pub fn render_x_screenshot_job(
                 }
 
                 if !post.text.is_empty() {
-                    card = card.body(render_clickable_body(tab_id, &post.text, scale, &palette));
+                    card = card.body(render_clickable_body(
+                        tab_id,
+                        &post.text,
+                        None,
+                        scale,
+                        &palette,
+                        true,
+                    ));
                 }
 
                 if !post.media.is_empty() {
@@ -3122,8 +3107,10 @@ pub fn render_x_screenshot_job(
                         tab_id,
                         post.status_id,
                         qp,
+                        None,
                         scale,
                         &palette,
+                        true,
                     ));
                 }
 

@@ -521,12 +521,7 @@ fn render_archive_record_card(
     session: &TabSession,
     is_private: bool,
     media_store: &MediaStore,
-    comment_cache: &RefCell<
-        std::collections::HashMap<
-            crate::egui_view::state::RichCommentCacheKey,
-            crate::egui_view::state::CachedRichComment,
-        >,
-    >,
+    comment_cache: &crate::egui_view::state::RichCommentCache,
     ctx: &EguiViewContext<'_>,
     out_messages: &mut Vec<Message>,
 ) -> scry_egui::UniversalCardResponse {
@@ -903,6 +898,7 @@ fn render_archive_record_card(
                         false,
                         session.you_posts(),
                         session.dirty_all_epoch(),
+                        session.active_highlight_matcher(),
                         &path_for_com,
                         13.0,
                         scale,

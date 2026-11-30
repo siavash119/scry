@@ -243,36 +243,6 @@ impl ChanCore {
                 }
                 self.settings_state.sync_cookies(&self.cookie_store);
 
-                let mut affected_containers = Vec::new();
-                for (cid, state) in tabs.iter_live_mut() {
-                    if state.merged_container_thread_ids().contains(&tab_id) {
-                        state.clear_merged_container_thread_ids();
-                        affected_containers.push(cid);
-                    }
-                }
-                if let Some(active_cid) = topo
-                    .active_tab
-                    .filter(|cid| affected_containers.contains(cid))
-                    && !self.rebuild_container_merged_posts(tabs, topo, out, active_cid)
-                {
-                    let c_priv = self.is_tab_private(tabs, topo, active_cid);
-                    let children = Self::collect_child_threads(topo, active_cid);
-                    let mut in_ram = std::collections::HashMap::new();
-                    for child in &children {
-                        if let Some(t) =
-                            tabs.get(child.tab_id).and_then(|s| s.thread_data().cloned())
-                        {
-                            in_ram.insert(child.tab_id, t);
-                        }
-                    }
-                    out.push_task(crate::core::tasks::load_container_initial(
-                        self.repo.scoped(c_priv),
-                        active_cid,
-                        children,
-                        in_ram,
-                    ));
-                }
-
                 if let Some(badge) = tr.badge {
                     out.badge_updates.push((tab_id, badge));
                 } else {

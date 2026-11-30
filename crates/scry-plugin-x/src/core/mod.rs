@@ -125,6 +125,8 @@ pub struct XTabState {
     pub media_origs: HashMap<String, MediaKey>,
     pub focal_focused_once: bool,
     pub search_cursor: usize,
+    pub search_query: String,
+    pub search_highlight_enabled: bool,
     pub pending_repost_confirm: Option<u64>,
     pub pending_delete_confirm: Option<u64>,
     pub hide_reposts: bool,
@@ -167,6 +169,8 @@ impl Default for XTabState {
             media_origs: HashMap::new(),
             focal_focused_once: false,
             search_cursor: 0,
+            search_query: String::new(),
+            search_highlight_enabled: false,
             pending_repost_confirm: None,
             pending_delete_confirm: None,
             hide_reposts: false,
@@ -582,9 +586,25 @@ pub enum XMessage {
         tab_id: TabId,
         url: String,
     },
+    OpenOutboundUrlBackground {
+        tab_id: TabId,
+        url: String,
+    },
     ActivateMention {
         tab_id: TabId,
         handle: String,
+    },
+    ActivateMentionBackground {
+        tab_id: TabId,
+        handle: String,
+    },
+    ActivateHashtag {
+        tab_id: TabId,
+        tag: String,
+    },
+    ActivateHashtagBackground {
+        tab_id: TabId,
+        tag: String,
     },
     OpenAuthRecoveryBrowser(TabId),
     ImportCookiesFromBrowser(TabId),
@@ -2222,7 +2242,6 @@ impl XCore {
                     },
                 },
             };
-            self.sync_open_merged_containers(state);
             return PluginOutcome::from_task(PluginTask::batch(tasks)).with_scroll_intent(scroll);
         }
 
@@ -2295,7 +2314,6 @@ impl XCore {
                 },
             },
         };
-        self.sync_open_merged_containers(state);
         PluginOutcome::from_task(PluginTask::batch(tasks)).with_scroll_intent(scroll)
     }
 
@@ -2410,7 +2428,6 @@ impl XCore {
                 mode: ScrollAlignMode::AlignEdge { align_top: true },
             },
         };
-        self.sync_open_merged_containers(state);
         PluginOutcome::from_task(PluginTask::batch(tasks)).with_scroll_intent(scroll)
     }
 
@@ -3234,7 +3251,6 @@ impl PluginCore for XCore {
                         } else if let Some(t) = new_title {
                             out = out.with_title(tab_id, t);
                         }
-                        self.sync_open_merged_containers(&mut state);
                         out
                     }
                     Err(err) => {
@@ -3257,7 +3273,6 @@ impl PluginCore for XCore {
                             tab.media_thumbs.extend(preserved.media_thumbs);
                             tab.media_origs.extend(preserved.media_origs);
                             tab.thread = Some(preserved.thread);
-                            self.sync_open_merged_containers(&mut state);
                             return PluginOutcome::none();
                         }
                         let tab = state.tab_or_default(tab_id, is_priv);
@@ -3268,7 +3283,6 @@ impl PluginCore for XCore {
                         if tab.thread.is_none() {
                             tab.error_message = Some(format!("{err:?}"));
                         }
-                        self.sync_open_merged_containers(&mut state);
                         PluginOutcome::none()
                     }
                 }
@@ -3368,7 +3382,6 @@ impl PluginCore for XCore {
                         let is_active = ctx.active_tab == Some(tab_id);
                         let badge_opt =
                             self.reconcile_loaded_posts_and_badge(is_active, is_priv, tab);
-                        self.sync_open_merged_containers(&mut state);
                         let mut out = PluginOutcome::from_task(thumb_task);
                         if let Some(badge) = badge_opt {
                             out = out.with_badge(tab_id, badge);
@@ -3388,7 +3401,6 @@ impl PluginCore for XCore {
                         if !was_bg || !tab.has_loaded_content() {
                             tab.error_message = Some(format!("{err:?}"));
                         }
-                        self.sync_open_merged_containers(&mut state);
                         PluginOutcome::none()
                     }
                 }
@@ -3552,7 +3564,6 @@ impl PluginCore for XCore {
                         let is_active = ctx.active_tab == Some(tab_id);
                         let badge_opt =
                             self.reconcile_loaded_posts_and_badge(is_active, is_priv, tab);
-                        self.sync_open_merged_containers(&mut state);
                         let mut out = PluginOutcome::from_task(thumb_task);
                         if let Some(badge) = badge_opt {
                             out = out.with_badge(tab_id, badge);
@@ -3874,7 +3885,6 @@ impl PluginCore for XCore {
                         }
                     }
                 }
-                self.sync_open_merged_containers(&mut state);
                 PluginOutcome::from_task(thumb_task)
             }
             XMessage::ActivateMediaTile {
@@ -3896,12 +3906,6 @@ impl PluginCore for XCore {
                     tab.stream
                         .reveal_sensitive_media(status_id, Some(XSubKey::MediaTile(tile_idx)));
                 }
-                self.propagate_sensitive_reveal_to_merged_containers(
-                    tab_id,
-                    status_id,
-                    tile_idx,
-                    &mut state,
-                );
                 PluginOutcome::none()
             }
             XMessage::MediaFetched {
@@ -3942,18 +3946,11 @@ impl PluginCore for XCore {
                 };
                 if let Some(tab) = state.tab_mut(tab_id) {
                     if is_orig {
-                        tab.media_origs.insert(media_id.clone(), key.clone());
+                        tab.media_origs.insert(media_id, key);
                     } else {
-                        tab.media_thumbs.insert(media_id.clone(), key.clone());
+                        tab.media_thumbs.insert(media_id, key);
                     }
                 }
-                self.propagate_media_key_to_merged_containers(
-                    tab_id,
-                    &media_id,
-                    &key,
-                    is_orig,
-                    &mut state,
-                );
                 PluginOutcome::none()
             }
             XMessage::ActivateQuotedPost {
@@ -4001,6 +3998,8 @@ impl PluginCore for XCore {
             XMessage::OpenOutboundUrl { tab_id, url } => {
                 PluginOutcome::none().with_cross_url(Some(tab_id), url, CrossUrlMode::OpenChild)
             }
+            XMessage::OpenOutboundUrlBackground { tab_id, url } => PluginOutcome::none()
+                .with_cross_url(Some(tab_id), url, CrossUrlMode::OpenChildBackground),
             XMessage::ActivateMention { tab_id, handle } => {
                 let clean = handle.trim().trim_start_matches('@').to_string();
                 if clean.is_empty() {
@@ -4012,6 +4011,44 @@ impl PluginCore for XCore {
                 };
                 let title = route.default_title();
                 PluginOutcome::none().with_nav(Some(tab_id), NavAction::OpenNew { title, route })
+            }
+            XMessage::ActivateMentionBackground { tab_id, handle } => {
+                let clean = handle.trim().trim_start_matches('@').to_string();
+                if clean.is_empty() {
+                    return PluginOutcome::none();
+                }
+                let route = XRoute::UserProfile {
+                    handle: clean,
+                    tab: UserProfileTab::Posts,
+                };
+                let title = route.default_title();
+                PluginOutcome::none()
+                    .with_nav(Some(tab_id), NavAction::OpenBackground { title, route })
+            }
+            XMessage::ActivateHashtag { tab_id, tag } => {
+                let clean = tag.trim().trim_start_matches('#');
+                if clean.is_empty() {
+                    return PluginOutcome::none();
+                }
+                let route = XRoute::Search {
+                    query: format!("#{clean}"),
+                    tab: SearchTab::Top,
+                };
+                let title = route.default_title();
+                PluginOutcome::none().with_nav(Some(tab_id), NavAction::OpenNew { title, route })
+            }
+            XMessage::ActivateHashtagBackground { tab_id, tag } => {
+                let clean = tag.trim().trim_start_matches('#');
+                if clean.is_empty() {
+                    return PluginOutcome::none();
+                }
+                let route = XRoute::Search {
+                    query: format!("#{clean}"),
+                    tab: SearchTab::Top,
+                };
+                let title = route.default_title();
+                PluginOutcome::none()
+                    .with_nav(Some(tab_id), NavAction::OpenBackground { title, route })
             }
             XMessage::OpenAuthRecoveryBrowser(tab_id) => {
                 let is_priv = state.is_tab_private(tab_id);
@@ -4159,7 +4196,6 @@ impl PluginCore for XCore {
                         tab.pinned_post_ids.clear();
                     }
                 }
-                self.sync_open_merged_containers(&mut state);
                 if new_pin {
                     let dl_task = self.spawn_pin_archive_media_downloads(
                         tab_id,
@@ -4203,7 +4239,6 @@ impl PluginCore for XCore {
                         tab.pinned_post_ids.remove(&status_id);
                     }
                 }
-                self.sync_open_merged_containers(&mut state);
                 if effective_pinned {
                     return PluginOutcome::from_task(self.spawn_pin_post_media_downloads(
                         tab_id,
@@ -4474,7 +4509,6 @@ impl PluginCore for XCore {
                         self.clamp_tab_focus_after_filter_change(t);
                     }
                 }
-                self.sync_open_merged_containers(&mut state);
                 PluginOutcome::none().with_save_settings()
             }
             XMessage::LoadMoreFocal(tab_id) => {
@@ -4606,7 +4640,6 @@ impl PluginCore for XCore {
                     if let Some(tab) = state.tab_mut(tab_id) {
                         tab.media_origs.insert(media_id, key);
                     }
-                    self.sync_open_merged_containers(&mut state);
                     self.last_external_media_played = Some(target.clone());
                     let _ = player.play(&target, self.is_sandboxed);
                     return PluginOutcome::none();
@@ -4670,7 +4703,6 @@ impl PluginCore for XCore {
                         need_fetch = true;
                     }
                 }
-                self.sync_open_merged_containers(&mut state);
                 if need_fetch {
                     return PluginOutcome::from_task(self.spawn_inline_thread_fetch(
                         tab_id,
@@ -4693,7 +4725,6 @@ impl PluginCore for XCore {
                         nested_replies::toggle_all_nested_under_path(tab, parent_path);
                     missing
                 });
-                self.sync_open_merged_containers(&mut state);
                 if let Some(sid) = fetch_sid {
                     return PluginOutcome::from_task(self.spawn_inline_thread_fetch(
                         tab_id,
@@ -4710,7 +4741,6 @@ impl PluginCore for XCore {
                 if let Some(tab) = state.tab_mut(tab_id) {
                     let _ = nested_replies::unnest_at_path_and_advance_focus(tab, path);
                 }
-                self.sync_open_merged_containers(&mut state);
                 PluginOutcome::none()
             }
             XMessage::InlineThreadFetched {
@@ -4772,7 +4802,6 @@ impl PluginCore for XCore {
                         );
                     }
                 }
-                self.sync_open_merged_containers(&mut state);
                 PluginOutcome::from_task(thumb_task)
             }
             XMessage::ActivateNestedMediaTile {
@@ -4799,7 +4828,6 @@ impl PluginCore for XCore {
                         }),
                     );
                 }
-                self.sync_open_merged_containers(&mut state);
                 PluginOutcome::none()
             }
             XMessage::TogglePostSelection { tab_id, status_id } => {
@@ -4930,6 +4958,11 @@ impl PluginCore for XCore {
                 is_private,
             }
             | PluginEvent::ContainerChildrenChanged {
+                container_id,
+                descendants,
+                is_private,
+            }
+            | PluginEvent::ContainerInputsChanged {
                 container_id,
                 descendants,
                 is_private,
@@ -5870,10 +5903,23 @@ impl PluginCore for XCore {
                     _ => PluginOutcome::none(),
                 }
             }
-            PluginEvent::SearchQueryChanged { tab_id, .. }
-            | PluginEvent::SearchClosed { tab_id } => {
+            PluginEvent::SearchQueryChanged { tab_id, query } => {
                 if let Some(tab) = state.tab_mut(tab_id) {
                     tab.search_cursor = 0;
+                    tab.search_query = query;
+                }
+                PluginOutcome::none()
+            }
+            PluginEvent::SearchToggleHighlight { tab_id, enabled } => {
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    tab.search_highlight_enabled = enabled;
+                }
+                PluginOutcome::none()
+            }
+            PluginEvent::SearchClosed { tab_id } => {
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    tab.search_cursor = 0;
+                    tab.search_highlight_enabled = false;
                 }
                 PluginOutcome::none()
             }
@@ -5882,6 +5928,9 @@ impl PluginCore for XCore {
                 forward,
                 query,
             } => {
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    tab.search_query = query.clone();
+                }
                 let matches = state
                     .tab(tab_id)
                     .map(|t| self.matching_indices_for_tab(t, &query))

@@ -501,6 +501,11 @@ pub enum PluginEvent<R> {
         descendants: Vec<(TabId, R)>,
         is_private: bool,
     },
+    ContainerInputsChanged {
+        container_id: TabId,
+        descendants: Vec<(TabId, R)>,
+        is_private: bool,
+    },
     HeaderAction(String),
     KeybindAction(String),
     WindowResized {

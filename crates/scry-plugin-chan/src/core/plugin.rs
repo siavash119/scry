@@ -1117,6 +1117,36 @@ impl PluginCore for ChanCore {
                 }
                 self.handle_container_activated(tabs, topo, container_id, is_private)
             }
+            PluginEvent::ContainerInputsChanged {
+                container_id,
+                is_private,
+                ..
+            } => {
+                let mut out = ChanOutcome::none();
+                if let Some(s) = tabs.get_mut(container_id) {
+                    s.clear_merged_container_thread_ids();
+                }
+                if !self.rebuild_container_merged_posts(tabs, topo, &mut out, container_id)
+                    && topo.active_tab == Some(container_id)
+                {
+                    let c_priv = is_private || self.is_tab_private(tabs, topo, container_id);
+                    let children = Self::collect_child_threads(topo, container_id);
+                    let mut in_ram = std::collections::HashMap::new();
+                    for child in &children {
+                        if let Some(t) = tabs.get(child.tab_id).and_then(|s| s.thread_data().cloned())
+                        {
+                            in_ram.insert(child.tab_id, t);
+                        }
+                    }
+                    out.push_task(crate::core::tasks::load_container_initial(
+                        self.repo.scoped(c_priv),
+                        container_id,
+                        children,
+                        in_ram,
+                    ));
+                }
+                out
+            }
             PluginEvent::HeaderAction(action_id) => {
                 if action_id == "open_archives" {
                     let mut out = ChanOutcome::none();

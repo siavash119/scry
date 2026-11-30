@@ -4,12 +4,23 @@ use crate::tab::TabId;
 
 /// Per-plugin tab session state container managing live tab states, closed-tab undo stashes,
 /// and private-browsing tab isolation invariants.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct PluginTabStore<S> {
     live: HashMap<TabId, S>,
     stashed: HashMap<TabId, S>,
     private_tabs: HashSet<TabId>,
+    mutated_tabs: HashSet<TabId>,
 }
+
+impl<S: PartialEq> PartialEq for PluginTabStore<S> {
+    fn eq(&self, other: &Self) -> bool {
+        self.live == other.live
+            && self.stashed == other.stashed
+            && self.private_tabs == other.private_tabs
+    }
+}
+
+impl<S: Eq> Eq for PluginTabStore<S> {}
 
 impl<S> Default for PluginTabStore<S> {
     fn default() -> Self {
@@ -23,7 +34,14 @@ impl<S> PluginTabStore<S> {
             live: HashMap::new(),
             stashed: HashMap::new(),
             private_tabs: HashSet::new(),
+            mutated_tabs: HashSet::new(),
         }
+    }
+
+    /// Drains and returns the set of tab IDs whose state was mutably accessed or modified since
+    /// the previous drain.
+    pub fn take_mutated_tabs(&mut self) -> HashSet<TabId> {
+        std::mem::take(&mut self.mutated_tabs)
     }
 
     fn set_privacy(&mut self, tab_id: TabId, is_private: bool) {
@@ -39,19 +57,27 @@ impl<S> PluginTabStore<S> {
     }
 
     pub fn get_mut(&mut self, tab_id: TabId) -> Option<&mut S> {
+        if self.live.contains_key(&tab_id) {
+            self.mutated_tabs.insert(tab_id);
+        }
         self.live.get_mut(&tab_id)
     }
 
     pub fn insert(&mut self, tab_id: TabId, state: S, is_private: bool) {
         self.stashed.remove(&tab_id);
         self.set_privacy(tab_id, is_private);
+        self.mutated_tabs.insert(tab_id);
         self.live.insert(tab_id, state);
     }
 
     pub fn remove(&mut self, tab_id: TabId) -> Option<S> {
         self.private_tabs.remove(&tab_id);
         let stashed = self.stashed.remove(&tab_id);
-        self.live.remove(&tab_id).or(stashed)
+        let removed = self.live.remove(&tab_id).or(stashed);
+        if removed.is_some() {
+            self.mutated_tabs.insert(tab_id);
+        }
+        removed
     }
 
     pub fn contains_live(&self, tab_id: TabId) -> bool {
@@ -79,6 +105,7 @@ impl<S> PluginTabStore<S> {
     }
 
     pub fn iter_live_mut(&mut self) -> impl Iterator<Item = (TabId, &mut S)> {
+        self.mutated_tabs.extend(self.live.keys().copied());
         self.live.iter_mut().map(|(&id, state)| (id, state))
     }
 
@@ -92,6 +119,7 @@ impl<S> PluginTabStore<S> {
         if let Some(state) = self.live.remove(&tab_id) {
             self.stashed.insert(tab_id, state);
             self.set_privacy(tab_id, is_private);
+            self.mutated_tabs.insert(tab_id);
         } else if self.stashed.contains_key(&tab_id) {
             self.set_privacy(tab_id, is_private);
         }
@@ -117,7 +145,9 @@ impl<S> PluginTabStore<S> {
     /// Purges all private tab states from both `live` and `stashed`, then clears `private_tabs`.
     pub fn purge_all_private(&mut self) {
         for id in self.private_tabs.drain() {
-            self.live.remove(&id);
+            if self.live.remove(&id).is_some() {
+                self.mutated_tabs.insert(id);
+            }
             self.stashed.remove(&id);
         }
     }
@@ -126,6 +156,7 @@ impl<S> PluginTabStore<S> {
 impl<S: Default> PluginTabStore<S> {
     pub fn entry_or_default(&mut self, tab_id: TabId, is_private: bool) -> &mut S {
         self.set_privacy(tab_id, is_private);
+        self.mutated_tabs.insert(tab_id);
         self.live.entry(tab_id).or_default()
     }
 
@@ -140,6 +171,7 @@ impl<S: Default> PluginTabStore<S> {
     ) -> &mut S {
         let stashed = self.stashed.remove(&tab_id);
         self.set_privacy(tab_id, is_private);
+        self.mutated_tabs.insert(tab_id);
         if reset_for_route_change {
             self.live.insert(tab_id, S::default());
         } else if let Some(restored) = stashed {
@@ -152,6 +184,7 @@ impl<S: Default> PluginTabStore<S> {
     /// and updates `private_tabs`.
     pub fn restore_tab(&mut self, tab_id: TabId, is_private: bool) -> &mut S {
         self.set_privacy(tab_id, is_private);
+        self.mutated_tabs.insert(tab_id);
         if let Some(restored) = self.stashed.remove(&tab_id) {
             self.live.insert(tab_id, restored);
         }
