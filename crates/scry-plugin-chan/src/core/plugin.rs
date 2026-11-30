@@ -1760,9 +1760,10 @@ impl PluginCore for ChanCore {
         } = route
         {
             let site_id = self.route_site_id(route);
-            let store = crate::model::archive_store::ArchiveStore::with_site(
+            let store = crate::model::archive_store::ArchiveStore::with_site_and_naming(
                 &self.settings.storage_directory,
                 site_id,
+                self.settings.archive_naming_config.clone(),
             );
             return store
                 .find_thread_dir(board_code, *thread_no)

@@ -16,7 +16,10 @@ use crate::model::api::endpoint::{
     DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS, DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT,
     DEFAULT_CHAN_API_MIN_INTERVAL_MS, DEFAULT_CHAN_MEDIA_MAX_CONCURRENT, RateLimitConfig,
 };
-use crate::model::archive_store::ArchiveStore;
+pub use crate::model::archive_store::{
+    ArchiveNamingConfig, ArchiveStore, DEFAULT_ARCHIVE_MEDIA_FILENAME_TEMPLATE,
+    DEFAULT_ARCHIVE_THREAD_FOLDER_TEMPLATE,
+};
 use crate::model::cookie_store::ChanCookieStore;
 pub use crate::model::screenshot_filename::{
     DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE, DEFAULT_SCREENSHOT_TARGET_FULL_STREAM,
@@ -57,6 +60,7 @@ pub enum GalleryLayoutMode {
 pub struct AppSettings {
     pub storage_directory: PathBuf,
     pub storage_directory_override: Option<PathBuf>,
+    pub archive_naming_config: ArchiveNamingConfig,
     pub site_registry: SiteRegistry,
     pub auto_archive: bool,
     pub auto_update_threads: bool,
@@ -90,6 +94,8 @@ pub struct AppSettings {
 struct AppSettingsWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     storage_directory: Option<PathBuf>,
+    #[serde(default)]
+    archive_naming_config: ArchiveNamingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     site_registry: Option<SiteRegistry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -153,6 +159,7 @@ struct AppSettingsWire {
 impl From<AppSettings> for AppSettingsWire {
     fn from(mut s: AppSettings) -> Self {
         s.site_registry.normalize();
+        s.archive_naming_config.normalize();
         let os_storage = dirs_storage_dir();
         let storage_directory = s.storage_directory_override.or_else(|| {
             (!s.storage_directory.as_os_str().is_empty() && s.storage_directory != os_storage)
@@ -168,6 +175,7 @@ impl From<AppSettings> for AppSettingsWire {
 
         Self {
             storage_directory,
+            archive_naming_config: s.archive_naming_config,
             site_registry: Some(s.site_registry),
             site: None,
             api_base_url: None,
@@ -268,6 +276,7 @@ impl From<AppSettingsWire> for AppSettings {
         if w.deletion_password.trim().is_empty() {
             w.deletion_password = generate_default_password();
         }
+        w.archive_naming_config.normalize();
         w.screenshot_filename_config.normalize();
 
         let post_font_size = match w.post_font_size {
@@ -282,6 +291,7 @@ impl From<AppSettingsWire> for AppSettings {
         Self {
             storage_directory,
             storage_directory_override,
+            archive_naming_config: w.archive_naming_config,
             site_registry,
             auto_archive: w.auto_archive,
             auto_update_threads: w.auto_update_threads,
@@ -413,6 +423,7 @@ impl Default for AppSettings {
         Self {
             storage_directory: dirs_storage_dir(),
             storage_directory_override: None,
+            archive_naming_config: ArchiveNamingConfig::default(),
             site_registry: SiteRegistry::default(),
             auto_archive: true,
             auto_update_threads: true,
@@ -749,6 +760,7 @@ impl AppSettings {
         if settings.screenshots_directory.as_os_str().is_empty() {
             settings.screenshots_directory = Self::default_screenshots_dir();
         }
+        settings.archive_naming_config.normalize();
         settings.screenshot_filename_config.normalize();
         Some(settings)
     }
@@ -789,7 +801,11 @@ impl AppSettings {
         match self.screenshot_storage_mode {
             ScreenshotStorageMode::HardPath => self.screenshots_directory.join(&plan.filename),
             ScreenshotStorageMode::RelativeToData => {
-                let store = ArchiveStore::with_site(&self.storage_directory, site_id.clone());
+                let store = ArchiveStore::with_site_and_naming(
+                    &self.storage_directory,
+                    site_id.clone(),
+                    self.archive_naming_config.clone(),
+                );
                 if let Some((ref board_code, thread_no)) = plan.single_thread {
                     store
                         .resolve_thread_screenshots_dir(board_code, fallback_op_time, thread_no)
@@ -825,6 +841,7 @@ impl AppSettings {
 pub struct SettingsReconciliation {
     pub settings_changed: bool,
     pub storage_dir_changed: bool,
+    pub archive_naming_changed: bool,
     pub screenshots_dir_changed: bool,
     pub sites_changed: bool,
     pub rate_limits_changed: bool,
@@ -849,6 +866,7 @@ pub fn reconcile_settings_change(
     SettingsReconciliation {
         settings_changed: prev != next,
         storage_dir_changed: prev.storage_directory != next.storage_directory,
+        archive_naming_changed: prev.archive_naming_config != next.archive_naming_config,
         screenshots_dir_changed: prev.screenshots_directory != next.screenshots_directory,
         sites_changed: prev.site_registry != next.site_registry,
         rate_limits_changed,
@@ -1193,6 +1211,10 @@ impl SettingsApplyOutcome {
 #[derive(Debug, Clone)]
 pub struct ChanSettingsState {
     pub active_filter_category: String,
+    pub filter_draft_action: crate::model::filter::FilterAction,
+    pub filter_draft_pattern: String,
+    pub filter_draft_boards: String,
+    pub filter_draft_error: Option<String>,
     pub storage_input: String,
     pub screenshots_input: String,
     pub selected_site_id: SiteId,
@@ -1216,6 +1238,8 @@ pub struct ChanSettingsState {
     pub raw_cookie_input: String,
     pub default_name_input: String,
     pub deletion_password_input: String,
+    pub archive_thread_folder_template_input: String,
+    pub archive_media_filename_template_input: String,
     pub screenshot_thread_template_input: String,
     pub screenshot_container_template_input: String,
     pub screenshot_target_single_input: String,
@@ -1257,6 +1281,10 @@ impl ChanSettingsState {
 
         let mut state = Self {
             active_filter_category: "comment".to_string(),
+            filter_draft_action: crate::model::filter::FilterAction::Hide,
+            filter_draft_pattern: String::new(),
+            filter_draft_boards: String::new(),
+            filter_draft_error: None,
             storage_input: settings.storage_directory.to_string_lossy().to_string(),
             screenshots_input: settings.screenshots_directory.to_string_lossy().to_string(),
             selected_site_id: selected_site.id.clone(),
@@ -1280,6 +1308,8 @@ impl ChanSettingsState {
             raw_cookie_input: String::new(),
             default_name_input: settings.default_post_name.clone(),
             deletion_password_input: settings.deletion_password.clone(),
+            archive_thread_folder_template_input: String::new(),
+            archive_media_filename_template_input: String::new(),
             screenshot_thread_template_input: String::new(),
             screenshot_container_template_input: String::new(),
             screenshot_target_single_input: String::new(),
@@ -1309,6 +1339,7 @@ impl ChanSettingsState {
             domain_cookie_status: HashMap::new(),
         };
         state.sync_external_archive_inputs(settings);
+        state.sync_archive_naming_inputs(settings);
         state.sync_screenshot_filename_inputs(settings);
         state
     }
@@ -1342,8 +1373,10 @@ impl ChanSettingsState {
         self.deletion_password_input = settings.deletion_password.clone();
         self.sync_numeric_inputs(settings);
         self.sync_external_archive_inputs(settings);
+        self.sync_archive_naming_inputs(settings);
         self.sync_screenshot_filename_inputs(settings);
         self.filter_inputs = settings.post_filters.clone();
+        self.filter_draft_error = None;
     }
 
     pub fn step_numeric(
@@ -1641,11 +1674,53 @@ impl ChanSettingsState {
         cfg
     }
 
+    pub fn sync_archive_naming_inputs(&mut self, settings: &AppSettings) {
+        self.archive_thread_folder_template_input = settings
+            .archive_naming_config
+            .effective_thread_folder_template()
+            .to_string();
+        self.archive_media_filename_template_input = settings
+            .archive_naming_config
+            .effective_media_filename_template()
+            .to_string();
+    }
+
+    pub fn staged_archive_naming_config(&self) -> ArchiveNamingConfig {
+        let mut cfg = ArchiveNamingConfig {
+            thread_folder_template: self.archive_thread_folder_template_input.clone(),
+            media_filename_template: self.archive_media_filename_template_input.clone(),
+        };
+        cfg.normalize();
+        cfg
+    }
+
+    pub fn is_archive_naming_config_dirty(&self, settings: &AppSettings) -> bool {
+        let active = &settings.archive_naming_config;
+        self.archive_thread_folder_template_input.trim() != active.effective_thread_folder_template()
+            || self.archive_media_filename_template_input.trim()
+                != active.effective_media_filename_template()
+    }
+
+    pub fn apply_archive_naming_config(&mut self, settings: &mut AppSettings) -> ArchiveNamingConfig {
+        let cfg = self.staged_archive_naming_config();
+        settings.archive_naming_config = cfg.clone();
+        self.sync_archive_naming_inputs(settings);
+        cfg
+    }
+
+    pub fn reset_archive_naming_config(&mut self, settings: &mut AppSettings) -> ArchiveNamingConfig {
+        let cfg = ArchiveNamingConfig::default();
+        settings.archive_naming_config = cfg.clone();
+        self.sync_archive_naming_inputs(settings);
+        cfg
+    }
+
     /// Commits all staged path, site, and posting-default inputs into `settings`.
     pub fn save_all_staged(&mut self, settings: &mut AppSettings) {
         let _ = self.apply_storage_path(settings);
         let _ = self.apply_screenshots_path(settings);
         let _ = self.apply_site_config(settings);
+        let _ = self.apply_archive_naming_config(settings);
         let _ = self.apply_screenshot_filename_config(settings);
         self.save_posting_defaults(settings);
     }
@@ -1829,6 +1904,24 @@ impl ChanSettingsState {
                 settings.auto_archive = !settings.auto_archive;
                 SettingsApplyOutcome::none()
             }
+            SettingsMessage::ArchiveThreadFolderTemplateChanged(val) => {
+                self.archive_thread_folder_template_input = val;
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::ArchiveMediaFilenameTemplateChanged(val) => {
+                self.archive_media_filename_template_input = val;
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::SaveArchiveNamingConfig => {
+                self.apply_archive_naming_config(settings);
+                SettingsApplyOutcome::force_save_ok("Saved archive naming templates.")
+            }
+            SettingsMessage::ResetArchiveNamingConfig => {
+                self.reset_archive_naming_config(settings);
+                SettingsApplyOutcome::force_save_ok(
+                    "Reset archive naming templates to defaults.",
+                )
+            }
             SettingsMessage::ToggleAutoUpdate => {
                 settings.auto_update_threads = !settings.auto_update_threads;
                 SettingsApplyOutcome::none()
@@ -1953,13 +2046,108 @@ impl ChanSettingsState {
             }
             SettingsMessage::FilterCategorySelected(category) => {
                 self.active_filter_category = category;
+                self.filter_draft_error = None;
                 SettingsApplyOutcome::none()
+            }
+            SettingsMessage::FilterDraftActionSelected(action) => {
+                self.filter_draft_action = action;
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::FilterDraftPatternChanged(pattern) => {
+                self.filter_draft_pattern = pattern;
+                self.filter_draft_error = None;
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::FilterDraftBoardsChanged(boards) => {
+                self.filter_draft_boards = boards;
+                self.filter_draft_error = None;
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::AddDraftFilterRule => {
+                let selected_cat =
+                    crate::model::filter::FilterField::from_key(&self.active_filter_category);
+                let selected_key = selected_cat.as_key().to_string();
+                match crate::model::filter::format_4chan_x_rule_line(
+                    selected_cat,
+                    &self.filter_draft_pattern,
+                    &self.filter_draft_boards,
+                    self.filter_draft_action,
+                ) {
+                    Ok(rule_line) => {
+                        let existing = self
+                            .filter_inputs
+                            .get(&selected_key)
+                            .or_else(|| settings.post_filters.get(&selected_key))
+                            .cloned()
+                            .unwrap_or_default();
+                        let updated = if existing.trim().is_empty() {
+                            rule_line
+                        } else if existing.ends_with('\n') {
+                            format!("{existing}{rule_line}")
+                        } else {
+                            format!("{existing}\n{rule_line}")
+                        };
+                        self.update_post_filter(settings, selected_key, updated);
+                        self.filter_draft_pattern.clear();
+                        self.filter_draft_boards.clear();
+                        self.filter_draft_error = None;
+                        SettingsApplyOutcome::force_save_ok(format!(
+                            "Added {} filter rule.",
+                            selected_cat.label()
+                        ))
+                    }
+                    Err(err) => {
+                        self.filter_draft_error = Some(err.clone());
+                        SettingsApplyOutcome::err(err)
+                    }
+                }
+            }
+            SettingsMessage::ToggleFilterLine {
+                category,
+                line_index,
+                enabled,
+            } => {
+                let existing = self
+                    .filter_inputs
+                    .get(&category)
+                    .or_else(|| settings.post_filters.get(&category))
+                    .cloned()
+                    .unwrap_or_default();
+                let updated = crate::model::filter::toggle_filter_line_in_text(
+                    &existing, line_index, enabled,
+                );
+                self.update_post_filter(settings, category, updated);
+                SettingsApplyOutcome::force_save_ok(if enabled {
+                    "Enabled filter rule."
+                } else {
+                    "Paused filter rule."
+                })
+            }
+            SettingsMessage::RemoveFilterLine {
+                category,
+                line_index,
+            } => {
+                let existing = self
+                    .filter_inputs
+                    .get(&category)
+                    .or_else(|| settings.post_filters.get(&category))
+                    .cloned()
+                    .unwrap_or_default();
+                let updated =
+                    crate::model::filter::remove_filter_line_in_text(&existing, line_index);
+                if updated.is_empty() {
+                    self.clear_filter_category(settings, &category);
+                } else {
+                    self.update_post_filter(settings, category, updated);
+                }
+                SettingsApplyOutcome::force_save_ok("Removed filter rule.")
             }
             SettingsMessage::UpdatePostFilter {
                 category,
                 filter_text,
             } => {
                 self.update_post_filter(settings, category, filter_text);
+                self.filter_draft_error = None;
                 SettingsApplyOutcome::none()
             }
             SettingsMessage::ClearFilterCategory(category) => {
@@ -2497,6 +2685,10 @@ pub enum SettingsMessage {
     ResetStorageDirectoryToDefault,
     OpenStorageDirectoryInFileManager,
     ToggleAutoArchive,
+    ArchiveThreadFolderTemplateChanged(String),
+    ArchiveMediaFilenameTemplateChanged(String),
+    SaveArchiveNamingConfig,
+    ResetArchiveNamingConfig,
     ToggleAutoUpdate,
     ToggleAutoScrollAtBottom,
     ToggleAutoScrollBackgroundAtBottom,
@@ -2529,6 +2721,19 @@ pub enum SettingsMessage {
     PostCardWidthModeSelected(PostCardWidthMode),
     GalleryLayoutModeSelected(GalleryLayoutMode),
     FilterCategorySelected(String),
+    FilterDraftActionSelected(crate::model::filter::FilterAction),
+    FilterDraftPatternChanged(String),
+    FilterDraftBoardsChanged(String),
+    AddDraftFilterRule,
+    ToggleFilterLine {
+        category: String,
+        line_index: usize,
+        enabled: bool,
+    },
+    RemoveFilterLine {
+        category: String,
+        line_index: usize,
+    },
     UpdatePostFilter {
         category: String,
         filter_text: String,
@@ -3737,8 +3942,8 @@ fn build_storage_section_spec(
     default_storage_dir: &Path,
 ) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
     use scry_runtime::{
-        FileDialogRequest, SettingsCardSpec, SettingsControlSpec, SettingsPathRowData,
-        SettingsSectionSpec,
+        FileDialogRequest, SettingsButtonSpec, SettingsCardSpec, SettingsControlSpec,
+        SettingsPathRowData, SettingsSectionSpec, SettingsTone,
     };
 
     let auto_archive_card = SettingsCardSpec::new(
@@ -3780,7 +3985,60 @@ fn build_storage_section_spec(
     )
     .with_subtitle("SQLite index (archive.db) and per-board archived thread folders.");
 
-    SettingsSectionSpec::new(vec![auto_archive_card, archive_dir_card])
+    let staged_naming = state.staged_archive_naming_config();
+    let naming_dirty = state.is_archive_naming_config_dirty(settings);
+    let preview_str = staged_naming.format_preview(settings.site_registry.default_site.as_str());
+    let save_naming_btn = if naming_dirty {
+        SettingsButtonSpec::primary("Save Templates", SettingsMessage::SaveArchiveNamingConfig)
+    } else {
+        SettingsButtonSpec::disabled("Save Templates")
+    };
+
+    let naming_templates_card = SettingsCardSpec::new(
+        "Archive Naming Templates",
+        vec![
+            SettingsControlSpec::TextInput {
+                label: "Thread Folder Template".to_string(),
+                description: Some(
+                    "Relative directory layout for newly archived threads ({site}, {board}, {YYYY-MM}, {YYYY}, {MM}, {DD}, {thread}, {title})."
+                        .to_string(),
+                ),
+                value: state.archive_thread_folder_template_input.clone(),
+                placeholder: DEFAULT_ARCHIVE_THREAD_FOLDER_TEMPLATE.to_string(),
+                is_password: false,
+                input_width: Some(240.0),
+                on_input: std::sync::Arc::new(SettingsMessage::ArchiveThreadFolderTemplateChanged),
+                on_submit: Some(SettingsMessage::SaveArchiveNamingConfig),
+                trailing_button: None,
+                reset: None,
+            },
+            SettingsControlSpec::TextInput {
+                label: "Media Filename Template".to_string(),
+                description: Some(
+                    "Base stem for downloaded original media and thumbnails ({tim}, {orig}, {post}, {index}, {md5})."
+                        .to_string(),
+                ),
+                value: state.archive_media_filename_template_input.clone(),
+                placeholder: DEFAULT_ARCHIVE_MEDIA_FILENAME_TEMPLATE.to_string(),
+                is_password: false,
+                input_width: Some(240.0),
+                on_input: std::sync::Arc::new(SettingsMessage::ArchiveMediaFilenameTemplateChanged),
+                on_submit: Some(SettingsMessage::SaveArchiveNamingConfig),
+                trailing_button: None,
+                reset: None,
+            },
+            SettingsControlSpec::InfoCallout {
+                id: Some("chan_archive_naming_preview".to_string()),
+                text: format!("Preview: {preview_str}"),
+                tone: SettingsTone::Muted,
+                trailing_button: Some(save_naming_btn),
+            },
+        ],
+    )
+    .with_subtitle("Customizable folder & media naming for new archives (existing archived threads and {tim}.{ext} files remain accessible).")
+    .with_reset("Reset Templates", SettingsMessage::ResetArchiveNamingConfig);
+
+    SettingsSectionSpec::new(vec![auto_archive_card, archive_dir_card, naming_templates_card])
 }
 
 fn build_screenshots_section_spec(
@@ -4182,9 +4440,11 @@ fn build_filters_section_spec(
 ) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
     use scry_runtime::{
         SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
-        SettingsControlSpec, SettingsSectionSpec,
+        SettingsControlSpec, SettingsInputField, SettingsSectionSpec, SettingsTone,
     };
-    use crate::model::filter::{FilterField, count_active_filter_rules};
+    use crate::model::filter::{
+        FilterAction, FilterField, count_active_filter_rules, parse_interactive_filter_lines,
+    };
 
     let selected_cat = FilterField::from_key(&state.active_filter_category);
     let selected_key = selected_cat.as_key();
@@ -4222,6 +4482,87 @@ fn build_filters_section_spec(
         options.push(opt);
     }
 
+    let action_options = [
+        FilterAction::Hide,
+        FilterAction::CollapseStub,
+        FilterAction::Highlight,
+    ]
+    .into_iter()
+    .map(|act| {
+        SettingsChoiceOption::new(
+            format!("chan_filter_action_{}", act.as_key()),
+            act.label(),
+            state.filter_draft_action == act,
+            SettingsMessage::FilterDraftActionSelected(act),
+        )
+    })
+    .collect();
+
+    let mut add_controls = vec![
+        SettingsControlSpec::SegmentedChoices {
+            label: Some("Filter Field".to_string()),
+            description: Some(selected_spec.description.to_string()),
+            options,
+            trailing_badges: Vec::new(),
+            reset: None,
+        },
+        SettingsControlSpec::StatusBadges {
+            badges: vec![
+                SettingsBadgeSpec::muted(format!("{total_rules} total active rules")),
+                SettingsBadgeSpec::new(
+                    format!("Field: {}", selected_cat.label()),
+                    SettingsTone::Info,
+                ),
+            ],
+        },
+        SettingsControlSpec::SegmentedChoices {
+            label: Some("Match Action".to_string()),
+            description: Some(
+                "Hide removes matching posts/threads; Collapse Stub keeps a 1-line expandable stub; Highlight accents matches."
+                    .to_string(),
+            ),
+            options: action_options,
+            trailing_badges: Vec::new(),
+            reset: None,
+        },
+        SettingsControlSpec::InputRow {
+            fields: vec![
+                SettingsInputField::new(
+                    &state.filter_draft_pattern,
+                    "e.g. /spoiler/i or keyword",
+                    SettingsMessage::FilterDraftPatternChanged,
+                )
+                .with_label("Pattern")
+                .with_portion(2)
+                .with_submit(SettingsMessage::AddDraftFilterRule),
+                SettingsInputField::new(
+                    &state.filter_draft_boards,
+                    "e.g. g, v",
+                    SettingsMessage::FilterDraftBoardsChanged,
+                )
+                .with_label("Boards (optional)")
+                .with_portion(1)
+                .with_submit(SettingsMessage::AddDraftFilterRule),
+            ],
+            trailing_buttons: vec![SettingsButtonSpec::primary(
+                "Add Rule",
+                SettingsMessage::AddDraftFilterRule,
+            )],
+        },
+    ];
+    if let Some(ref err_txt) = state.filter_draft_error {
+        add_controls.push(SettingsControlSpec::InfoCallout {
+            id: Some("chan_filter_draft_error".to_string()),
+            text: err_txt.clone(),
+            tone: SettingsTone::Danger,
+            trailing_button: None,
+        });
+    }
+
+    let add_card = SettingsCardSpec::new("Add Filter Rule", add_controls).with_subtitle(
+        "Quickly append a literal keyword or /regex/flags rule into the selected 4chan X filter category.",
+    );
+
     let active_value = state
         .filter_inputs
         .get(selected_key)
@@ -4229,48 +4570,89 @@ fn build_filters_section_spec(
         .cloned()
         .unwrap_or_default();
 
-    let category_owned = selected_key.to_string();
-    let filters_card = SettingsCardSpec::new(
-        "4chan X Filter Rules",
-        vec![
-            SettingsControlSpec::SegmentedChoices {
+    let interactive_rules = parse_interactive_filter_lines(&active_value, selected_cat);
+    let mut rules_controls: Vec<SettingsControlSpec<SettingsMessage>> = Vec::new();
+    if interactive_rules.is_empty() {
+        rules_controls.push(SettingsControlSpec::InfoCallout {
+            id: None,
+            text: format!(
+                "No {} filter rules configured yet.",
+                selected_cat.label()
+            ),
+            tone: SettingsTone::Muted,
+            trailing_button: None,
+        });
+    } else {
+        for item in &interactive_rules {
+            let line_index = item.line_index;
+            let cat_toggle = selected_key.to_string();
+            let cat_remove = selected_key.to_string();
+            rules_controls.push(SettingsControlSpec::toggle_with_id(
+                format!("chan_filter_rule_toggle_{selected_key}_{line_index}"),
+                item.summary.clone(),
+                None,
+                item.enabled,
+                move |enabled| SettingsMessage::ToggleFilterLine {
+                    category: cat_toggle.clone(),
+                    line_index,
+                    enabled,
+                },
+            ));
+            rules_controls.push(SettingsControlSpec::ButtonRow {
                 label: None,
                 description: None,
-                options,
-                trailing_badges: vec![SettingsBadgeSpec::muted(format!(
-                    "{total_rules} total active rules"
-                ))],
-                reset: Some(SettingsButtonSpec::chip(
-                    "↺ Clear Category",
-                    SettingsMessage::ClearFilterCategory(selected_key.to_string()),
-                )),
-            },
-            SettingsControlSpec::TextArea {
-                id: format!("chan_filter_{selected_key}"),
-                label: Some(selected_cat.label().to_string()),
-                description: Some(selected_spec.description.to_string()),
-                summary_badge: None,
-                value: active_value,
-                placeholder: selected_spec.placeholder.to_string(),
-                min_height: 220.0,
-                on_change: std::sync::Arc::new(move |filter_text| {
-                    SettingsMessage::UpdatePostFilter {
-                        category: category_owned.clone(),
-                        filter_text,
-                    }
-                }),
-                header_reset: None,
-                footer_caption: Some(
-                    "Lines starting with # are comments. Append `stub;` (or `collapse_stub;`) to collapse matches into expandable stubs, or `highlight;` to highlight them.".to_string(),
-                ),
-            },
-        ],
-    )
-    .with_subtitle(
-        "Enter one rule per line: /regex/flags; [boards:g,v;] [op:only|no;] [file:only|no;] [stub | highlight]",
-    );
+                buttons: vec![
+                    SettingsButtonSpec::chip(
+                        "✕ Remove",
+                        SettingsMessage::RemoveFilterLine {
+                            category: cat_remove,
+                            line_index,
+                        },
+                    )
+                    .with_id(format!("chan_filter_rule_remove_{selected_key}_{line_index}")),
+                ],
+            });
+        }
+    }
 
-    SettingsSectionSpec::new(vec![filters_card])
+    let category_owned = selected_key.to_string();
+    rules_controls.push(SettingsControlSpec::section_header(
+        "Rule Syntax (4chan X Compatible)",
+    ));
+    rules_controls.push(SettingsControlSpec::TextArea {
+        id: format!("chan_filter_{selected_key}"),
+        label: Some(selected_cat.label().to_string()),
+        description: Some(
+            "One rule per line: /regex/flags; [boards:g,v;] [op:only|no;] [file:only|no;] [stub; | highlight;]"
+                .to_string(),
+        ),
+        summary_badge: None,
+        value: active_value.clone(),
+        placeholder: selected_spec.placeholder.to_string(),
+        min_height: 180.0,
+        on_change: std::sync::Arc::new(move |filter_text| SettingsMessage::UpdatePostFilter {
+            category: category_owned.clone(),
+            filter_text,
+        }),
+        header_reset: None,
+        footer_caption: Some(
+            "Lines starting with # are comments. Append `stub;` (or `collapse_stub;`) to collapse matches into expandable stubs, or `highlight;` to highlight them.".to_string(),
+        ),
+    });
+
+    let mut rules_card = SettingsCardSpec::new(
+        format!("Filter Rules ({})", interactive_rules.len()),
+        rules_controls,
+    )
+    .with_subtitle("Toggle or remove individual rules, or edit full 4chan X syntax directly below.");
+    if !active_value.trim().is_empty() {
+        rules_card = rules_card.with_reset(
+            "Clear Category",
+            SettingsMessage::ClearFilterCategory(selected_key.to_string()),
+        );
+    }
+
+    SettingsSectionSpec::new(vec![add_card, rules_card])
 }
 
 fn dirs_storage_dir() -> PathBuf {
@@ -4790,7 +5172,7 @@ mod tests {
             SettingsMessage::SiteApiBaseChanged(_)
         ));
 
-        // 2. Storage section: Auto-Archive toggle + PathRow with BrowseDialog & Reset
+        // 2. Storage section: Auto-Archive toggle + PathRow + Archive Naming Templates (Card 3)
         let storage = chan_settings_section_spec(
             "storage",
             &state,
@@ -4798,7 +5180,7 @@ mod tests {
             &default_storage,
             &default_shots,
         );
-        assert_eq!(storage.cards.len(), 2);
+        assert_eq!(storage.cards.len(), 3);
         let path_row = storage.cards[1]
             .controls
             .iter()
@@ -4813,6 +5195,15 @@ mod tests {
             path_row.on_reset,
             Some(SettingsMessage::ResetStorageDirectoryToDefault)
         ));
+        assert_eq!(storage.cards[2].title, "Archive Naming Templates");
+        assert!(storage.cards[2].controls.iter().any(|c| {
+            matches!(
+                c,
+                SettingsControlSpec::InfoCallout { text, .. }
+                    if text.starts_with("Preview: 4chan/g/")
+                        && text.contains("(thumb:")
+            )
+        }));
 
         // 3. Screenshots section: HardPath PathRow vs RelativeToData InfoCallout + 5 template inputs
         let shots_hard = chan_settings_section_spec(
@@ -4865,7 +5256,7 @@ mod tests {
         });
         assert!(has_secure_pin, "Pass PIN field must be marked is_password");
 
-        // 5. Filters section: 4chan X category pills with active rule badges + TextArea
+        // 5. Filters section: 2-card Hybrid Filter Editor (Add Filter Rule + Filter Rules with synced 4chan X TextArea)
         let filters = chan_settings_section_spec(
             "filters",
             &state,
@@ -4873,25 +5264,33 @@ mod tests {
             &default_storage,
             &default_shots,
         );
-        assert_eq!(filters.cards.len(), 1);
-        let (subj_badge, total_badge_txt) = filters.cards[0]
+        assert_eq!(filters.cards.len(), 2);
+        assert_eq!(filters.cards[0].title, "Add Filter Rule");
+        assert_eq!(filters.cards[1].title, "Filter Rules (2)");
+        let subj_badge = filters.cards[0]
             .controls
             .iter()
             .find_map(|c| match c {
                 SettingsControlSpec::SegmentedChoices {
+                    label: Some(lbl),
                     options,
-                    trailing_badges,
                     ..
-                } => {
+                } if lbl == "Filter Field" => {
                     let subj = options.iter().find(|o| o.id == "subject")?;
-                    Some((
-                        subj.badge.clone(),
-                        trailing_badges.first().map(|b| b.label.clone()),
-                    ))
+                    Some(subj.badge.clone())
                 }
                 _ => None,
             })
             .expect("filter category pills");
+        let total_badge_txt = filters.cards[0]
+            .controls
+            .iter()
+            .find_map(|c| match c {
+                SettingsControlSpec::StatusBadges { badges } => {
+                    badges.first().map(|b| b.label.clone())
+                }
+                _ => None,
+            });
         assert_eq!(subj_badge.as_deref(), Some("2"));
         assert_eq!(total_badge_txt.as_deref(), Some("2 total active rules"));
 
@@ -4914,5 +5313,163 @@ mod tests {
         } else {
             panic!("expected TextArea");
         }
+    }
+
+    #[test]
+    fn test_hybrid_filter_quick_add_toggle_remove_and_4chan_x_sync() {
+        use crate::model::api::post::Post;
+        use crate::model::filter::{FilterAction, FilterField, parse_interactive_filter_lines};
+        use scry_runtime::{SettingsControlSpec, SettingsTone};
+
+        let sandbox = TestSandbox::new("hybrid_filter_editor");
+        let def_storage = sandbox.join("storage");
+        let def_shots = sandbox.join("shots");
+        let mut settings = AppSettings::default();
+        settings
+            .post_filters
+            .insert("comment".to_string(), "# keep prose comment\n".to_string());
+        let mut cookies = ChanCookieStore::in_memory();
+        let mut state = ChanSettingsState::new_with(&settings, &cookies);
+
+        // 1. Invalid regex in Quick-Add sets Danger callout without mutating post_filters
+        for msg in [
+            SettingsMessage::FilterDraftPatternChanged("/[unclosed/i".to_string()),
+            SettingsMessage::AddDraftFilterRule,
+        ] {
+            let _ = state.apply_message(&mut settings, &mut cookies, &def_storage, &def_shots, msg);
+        }
+        assert!(state.filter_draft_error.is_some());
+        assert_eq!(
+            settings.post_filters.get("comment").map(String::as_str),
+            Some("# keep prose comment\n")
+        );
+        let err_spec = chan_settings_section_spec(
+            "filters",
+            &state,
+            &settings,
+            &def_storage,
+            &def_shots,
+        );
+        assert!(err_spec.cards[0].controls.iter().any(|c| {
+            matches!(
+                c,
+                SettingsControlSpec::InfoCallout {
+                    tone: SettingsTone::Danger,
+                    ..
+                }
+            )
+        }));
+
+        // 2. Literal keyword with special chars + `/` auto-escapes into 4chan X rule with boards & CollapseStub
+        for msg in [
+            SettingsMessage::FilterDraftActionSelected(FilterAction::CollapseStub),
+            SettingsMessage::FilterDraftPatternChanged("c++ [v1/v2]".to_string()),
+            SettingsMessage::FilterDraftBoardsChanged("/g/, v".to_string()),
+            SettingsMessage::AddDraftFilterRule,
+        ] {
+            let _ = state.apply_message(&mut settings, &mut cookies, &def_storage, &def_shots, msg);
+        }
+        assert!(state.filter_draft_error.is_none());
+        assert!(state.filter_draft_pattern.is_empty());
+        assert!(state.filter_draft_boards.is_empty());
+
+        let compiled = settings.compile_filters();
+        assert_eq!(compiled.len(), 1);
+        assert_eq!(compiled[0].action, FilterAction::CollapseStub);
+        let matching_post = Post {
+            no: 42,
+            resto: 1,
+            com: Some("Testing C++ [V1/V2] build".to_string()),
+            ..Default::default()
+        };
+        assert!(compiled[0].matches(&matching_post, "g"));
+        assert!(!compiled[0].matches(&matching_post, "a"));
+
+        // 3. Add a second rule (/spoiler/i + Highlight), then toggle first rule off & back on
+        for msg in [
+            SettingsMessage::FilterDraftActionSelected(FilterAction::Highlight),
+            SettingsMessage::FilterDraftPatternChanged("/spoiler/i".to_string()),
+            SettingsMessage::AddDraftFilterRule,
+        ] {
+            let _ = state.apply_message(&mut settings, &mut cookies, &def_storage, &def_shots, msg);
+        }
+        let raw_after_add = settings.post_filters.get("comment").unwrap().clone();
+        let parsed_lines = parse_interactive_filter_lines(&raw_after_add, FilterField::Comment);
+        assert_eq!(parsed_lines.len(), 2, "Prose comment must be excluded from interactive rule list");
+        assert!(parsed_lines[0].enabled && parsed_lines[0].summary.contains("Collapse Stub"));
+        assert!(parsed_lines[1].enabled && parsed_lines[1].summary.contains("Highlight"));
+
+        // Toggle rule 0 (line_index = parsed_lines[0].line_index) off -> comments line in 4chan X text
+        let line0 = parsed_lines[0].line_index;
+        let _ = state.apply_message(
+            &mut settings,
+            &mut cookies,
+            &def_storage,
+            &def_shots,
+            SettingsMessage::ToggleFilterLine {
+                category: "comment".to_string(),
+                line_index: line0,
+                enabled: false,
+            },
+        );
+        assert_eq!(settings.compile_filters().len(), 1);
+        let parsed_after_disable = parse_interactive_filter_lines(
+            settings.post_filters.get("comment").unwrap(),
+            FilterField::Comment,
+        );
+        assert_eq!(parsed_after_disable.len(), 2);
+        assert!(!parsed_after_disable[0].enabled);
+        assert!(settings
+            .post_filters
+            .get("comment")
+            .unwrap()
+            .contains("# keep prose comment"));
+
+        // Re-enable rule 0 -> active again
+        let _ = state.apply_message(
+            &mut settings,
+            &mut cookies,
+            &def_storage,
+            &def_shots,
+            SettingsMessage::ToggleFilterLine {
+                category: "comment".to_string(),
+                line_index: line0,
+                enabled: true,
+            },
+        );
+        assert_eq!(settings.compile_filters().len(), 2);
+
+        // Remove rule 0 -> leaves prose comment + second rule
+        let _ = state.apply_message(
+            &mut settings,
+            &mut cookies,
+            &def_storage,
+            &def_shots,
+            SettingsMessage::RemoveFilterLine {
+                category: "comment".to_string(),
+                line_index: line0,
+            },
+        );
+        let remaining_txt = settings.post_filters.get("comment").unwrap();
+        assert!(remaining_txt.contains("# keep prose comment"));
+        assert!(remaining_txt.contains("/spoiler/i; highlight;"));
+        assert_eq!(settings.compile_filters().len(), 1);
+
+        // Verify Card 2 exposes SectionHeader("Rule Syntax (4chan X Compatible)") + synced TextArea
+        let synced_spec = chan_settings_section_spec(
+            "filters",
+            &state,
+            &settings,
+            &def_storage,
+            &def_shots,
+        );
+        assert_eq!(synced_spec.cards[1].title, "Filter Rules (1)");
+        assert!(synced_spec.cards[1].controls.iter().any(|c| {
+            matches!(
+                c,
+                SettingsControlSpec::SectionHeader { title }
+                    if title == "Rule Syntax (4chan X Compatible)"
+            )
+        }));
     }
 }

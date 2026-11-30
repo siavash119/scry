@@ -375,7 +375,11 @@ impl ChanRepository {
         };
         client.set_cookie_store(cookie_store);
         settings.apply_to_client(&client);
-        let archive = ArchiveStore::with_site(&settings.storage_directory, sid);
+        let archive = ArchiveStore::with_site_and_naming(
+            &settings.storage_directory,
+            sid,
+            settings.archive_naming_config.clone(),
+        );
         Self::new_with_registry(client, archive, settings.site_registry.clone())
     }
 
@@ -606,8 +610,21 @@ impl ChanRepository {
     pub fn rebind_storage_directory(&mut self, storage_dir: impl Into<PathBuf>) {
         let dir = storage_dir.into();
         if self.archive.storage_dir() != dir {
-            self.archive = ArchiveStore::with_site(dir, self.client.site.id.clone());
+            let naming = self.archive.naming_config();
+            self.archive =
+                ArchiveStore::with_site_and_naming(dir, self.client.site.id.clone(), naming);
         }
+    }
+
+    pub fn archive_naming_config(&self) -> crate::model::archive_store::ArchiveNamingConfig {
+        self.archive.naming_config()
+    }
+
+    pub fn set_archive_naming_config(
+        &self,
+        naming: crate::model::archive_store::ArchiveNamingConfig,
+    ) {
+        self.archive.set_naming_config(naming);
     }
 
     pub fn rebuild_transport(
@@ -2978,10 +2995,12 @@ impl MaintenanceRepo {
             .map_err(|e| format!("Failed to fetch thread /{}/{}: {}", clean_board, thread_no, e))?;
 
         let op_time = thread.op().map(|op| op.time).unwrap_or(0);
-        let thread_dir = store.thread_dir(&clean_board, op_time, thread_no);
-        let thumb_dir = store.thread_thumbnails_dir(&clean_board, op_time, thread_no);
-        let _ = std::fs::create_dir_all(&thread_dir);
-        let _ = std::fs::create_dir_all(&thumb_dir);
+        let op_title = thread
+            .op()
+            .and_then(|op| op.clean_sub().or_else(|| op.clean_com()));
+        let thread_dir = store
+            .ensure_thread_dir(&clean_board, op_time, thread_no, op_title.as_deref())
+            .unwrap_or_else(|_| store.thread_dir(&clean_board, op_time, thread_no));
 
         let from_ext_archive = thread.external_archive_source.is_some();
         let media_post_indices: Vec<usize> = thread
@@ -3009,15 +3028,16 @@ impl MaintenanceRepo {
                         .await
                 } else {
                     let t_url = att.resolved_thumb_url(&client.site, &eff_b, post.custom_spoiler);
-                    let stem = att.thumb_stem();
+                    let canonical_stem = att.thumb_stem();
+                    let stem = store.format_attachment_thumb_stem(post.no, att);
                     let ext_opt = [".jpg", ".webp", ".png", ".gif", ".bmp"]
                         .into_iter()
                         .find(|ext| t_url.to_ascii_lowercase().ends_with(ext));
                     let fname = match ext_opt {
                         Some(ext) => format!("{stem}{ext}"),
-                        None => stem,
+                        None => stem.clone(),
                     };
-                    client
+                    let dl_res = client
                         .download_and_save_thumbnail(
                             &eff_b,
                             thread_no,
@@ -3026,7 +3046,13 @@ impl MaintenanceRepo {
                             &fname,
                             Some(store),
                         )
-                        .await
+                        .await;
+                    if let Ok(MediaKey::Disk(ref written)) = dl_res
+                        && stem != canonical_stem
+                    {
+                        store.record_media_alias(&thread_dir, &canonical_stem, written);
+                    }
+                    dl_res
                 };
                 match res {
                     Ok(_) => thumbnails_downloaded += 1,
@@ -3053,12 +3079,17 @@ impl MaintenanceRepo {
             let post = thread.posts[idx].clone();
             let eff_b = ArchiveStore::clean_board(post.effective_board(&clean_board));
             for att in post.effective_attachments().iter() {
-                let filename = att.original_filename();
-                let dest = thread_dir.join(&filename);
-                if store.is_valid_media(&dest) {
+                if store
+                    .get_existing_attachment_media_for_post(
+                        &eff_b, thread_no, post.time, post.no, att,
+                    )
+                    .is_some()
+                {
                     originals_downloaded += 1;
                     continue;
                 }
+                let canonical_fname = att.original_filename();
+                let filename = store.format_attachment_filename(post.no, att);
                 let res = if att.index == 0 {
                     client
                         .download_thread_post_original_with_fallback(
@@ -3074,7 +3105,7 @@ impl MaintenanceRepo {
                     let orig_url = att.resolved_original_url(&client.site, &eff_b);
                     let expected_dig =
                         crate::model::api::ChanClient::expected_original_digest_for_attachment(att);
-                    client
+                    let dl_res = client
                         .download_and_save_original_with_digest(
                             &eff_b,
                             thread_no,
@@ -3084,7 +3115,13 @@ impl MaintenanceRepo {
                             Some(store),
                             expected_dig.as_ref(),
                         )
-                        .await
+                        .await;
+                    if let Ok(MediaKey::Disk(ref written)) = dl_res
+                        && filename != canonical_fname
+                    {
+                        store.record_media_alias(&thread_dir, &canonical_fname, written);
+                    }
+                    dl_res
                 };
                 match res {
                     Ok(_) => {
@@ -3148,7 +3185,6 @@ impl MaintenanceRepo {
             .map_err(|e| format!("Failed to fetch thread /{}/{}: {}", clean_board, thread_no, e))?;
 
         let op_time = thread.op().map(|op| op.time).unwrap_or(0);
-        let thread_dir = store.resolve_thread_dir(clean_board, op_time, thread_no);
         let from_ext_archive = thread.external_archive_source.is_some();
         let mut marked_unavailable = false;
 
@@ -3164,8 +3200,10 @@ impl MaintenanceRepo {
         )?;
 
         for post in session.required_media_posts(&tab_kind, &plan) {
-            let thumb_dest = store.thread_thumbnail_save_path(clean_board, thread_no, &post);
-            if !store.is_valid_media(&thumb_dest) {
+            if store
+                .resolve_thread_thumbnail(clean_board, thread_no, &post)
+                .is_none()
+            {
                 let _ = client
                     .download_thread_post_thumbnail(
                         clean_board,
@@ -3178,30 +3216,30 @@ impl MaintenanceRepo {
                     .await;
             }
 
-            if expand_images && !post.is_video() {
-                let filename = ArchiveStore::post_original_filename(&post);
-                let orig_dest = thread_dir.join(&filename);
-                if !store.is_valid_media(&orig_dest)
-                    && client
-                        .download_thread_post_original_with_fallback(
-                            clean_board,
-                            thread_no,
-                            op_time,
-                            &post,
-                            from_ext_archive,
-                            Some(store),
-                        )
-                        .await
-                        .is_err()
-                    && from_ext_archive
-                    && let Some(tp) = thread
-                        .posts
-                        .iter_mut()
-                        .find(|p| p.stream_key() == post.stream_key())
-                {
-                    tp.archive_media_unavailable = true;
-                    marked_unavailable = true;
-                }
+            if expand_images
+                && !post.is_video()
+                && store
+                    .get_existing_thread_media(clean_board, thread_no, &post)
+                    .is_none()
+                && client
+                    .download_thread_post_original_with_fallback(
+                        clean_board,
+                        thread_no,
+                        op_time,
+                        &post,
+                        from_ext_archive,
+                        Some(store),
+                    )
+                    .await
+                    .is_err()
+                && from_ext_archive
+                && let Some(tp) = thread
+                    .posts
+                    .iter_mut()
+                    .find(|p| p.stream_key() == post.stream_key())
+            {
+                tp.archive_media_unavailable = true;
+                marked_unavailable = true;
             }
         }
 

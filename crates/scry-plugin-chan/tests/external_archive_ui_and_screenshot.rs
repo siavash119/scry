@@ -536,37 +536,45 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
         .enable_all()
         .build()
         .expect("tokio runtime for CLI screenshot");
-    let summary = rt
-        .block_on(
-            scry_plugin_chan::egui_view::screenshot::execute_cli_screenshot_with_context_options(
-                CliArgs {
-                    command: Some(CliCommand::Screenshot {
-                        target: post_url,
-                        posts: Vec::new(),
-                        mode: ThreadViewMode::All,
-                        expand_images: false,
-                        width: 960,
-                        output: Some(shot_out_path.clone()),
-                        clipboard: false,
-                    }),
-                    config_file: None,
-                    directory: None,
-                    private: false,
-                },
-                None,
-                Some(cli_settings),
-                true,
-            ),
-        )
-        .expect("egui CLI screenshot on 404 thread recovered from FoolFuuka archive");
+    let shot_res = rt.block_on(
+        scry_plugin_chan::egui_view::screenshot::execute_cli_screenshot_with_context_options(
+            CliArgs {
+                command: Some(CliCommand::Screenshot {
+                    target: post_url,
+                    posts: Vec::new(),
+                    mode: ThreadViewMode::All,
+                    expand_images: false,
+                    width: 960,
+                    output: Some(shot_out_path.clone()),
+                    clipboard: false,
+                }),
+                config_file: None,
+                directory: None,
+                private: false,
+            },
+            None,
+            Some(cli_settings),
+            true,
+        ),
+    );
 
-    assert_eq!(summary.board, "g");
-    assert_eq!(summary.thread_no, 77700);
-    assert!(shot_out_path.exists());
-    let png_bytes = std::fs::read(&shot_out_path).expect("read screenshot PNG");
-    assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
-    let decoded = image::load_from_memory(&png_bytes).expect("decode screenshot PNG");
-    assert!(decoded.width() >= 900 && decoded.height() >= 250);
+    #[cfg(feature = "egui-wgpu")]
+    {
+        let summary =
+            shot_res.expect("egui CLI screenshot on 404 thread recovered from FoolFuuka archive");
+        assert_eq!(summary.board, "g");
+        assert_eq!(summary.thread_no, 77700);
+        assert!(shot_out_path.exists());
+        let png_bytes = std::fs::read(&shot_out_path).expect("read screenshot PNG");
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let decoded = image::load_from_memory(&png_bytes).expect("decode screenshot PNG");
+        assert!(decoded.width() >= 900 && decoded.height() >= 250);
+    }
+    #[cfg(not(feature = "egui-wgpu"))]
+    {
+        let err = shot_res.expect_err("glow-only egui build returns capability diagnostic");
+        assert!(err.contains("wgpu"), "unexpected error: {err}");
+    }
 }
 
 #[cfg(feature = "iced")]

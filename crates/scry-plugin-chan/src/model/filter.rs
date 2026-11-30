@@ -735,7 +735,7 @@ pub fn parse_filter_line(line: &str, default_field: FilterField) -> Option<Filte
             fields,
         })
     } else {
-        let matcher = CompiledTextMatcher::try_compile_slash_regex(&pattern, &flags, false).ok()?;
+        let matcher = try_compile_4chan_x_regex(&pattern, &flags).ok()?;
         let pattern_label = format!("/{pattern}/{flags}");
         Some(FilterRule {
             is_string: false,
@@ -752,6 +752,255 @@ pub fn parse_filter_line(line: &str, default_field: FilterField) -> Option<Filte
             highlight,
             fields,
         })
+    }
+}
+
+fn unescape_slash_in_regex(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.peek().copied() {
+                Some('\\') => {
+                    out.push('\\');
+                    out.push('\\');
+                    let _ = chars.next();
+                }
+                Some('/') => {
+                    out.push('/');
+                    let _ = chars.next();
+                }
+                _ => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+pub fn try_compile_4chan_x_regex(pattern: &str, flags: &str) -> Result<CompiledTextMatcher, String> {
+    let unescaped = unescape_slash_in_regex(pattern);
+    CompiledTextMatcher::try_compile_slash_regex(&unescaped, flags, false)
+}
+
+pub fn escape_literal_for_slash_regex(literal: &str) -> String {
+    let mut out = String::with_capacity(literal.len() + 8);
+    for ch in literal.chars() {
+        match ch {
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '/' => out.push_str("\\/"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Formats and validates a Quick-Add draft into a canonical 4chan X filter rule line.
+pub fn format_4chan_x_rule_line(
+    default_field: FilterField,
+    raw_pattern: &str,
+    raw_boards: &str,
+    action: FilterAction,
+) -> Result<String, String> {
+    let trimmed = raw_pattern.trim();
+    if trimmed.is_empty() {
+        return Err("Filter pattern cannot be empty.".to_string());
+    }
+
+    let is_string_field = matches!(
+        default_field,
+        FilterField::UniqueID | FilterField::MD5 | FilterField::PostID
+    );
+
+    let mut rule_line = if trimmed.starts_with('/') {
+        let Some((pat, flags, extra_opts)) = split_slash_regex_and_options(trimmed) else {
+            return Err(
+                "Invalid /regex/flags syntax: expected closing '/' followed by optional flags (i, m, s, u, c, x)."
+                    .to_string(),
+            );
+        };
+        try_compile_4chan_x_regex(pat, flags)?;
+        let extra_trimmed = extra_opts.trim();
+        if extra_trimmed.is_empty() {
+            format!("/{pat}/{flags};")
+        } else if extra_trimmed.ends_with(';') {
+            format!("/{pat}/{flags}{extra_trimmed}")
+        } else {
+            format!("/{pat}/{flags}{extra_trimmed};")
+        }
+    } else if is_string_field && !trimmed.contains(';') {
+        format!("{trimmed};")
+    } else {
+        let escaped = escape_literal_for_slash_regex(trimmed);
+        try_compile_4chan_x_regex(&escaped, "i")?;
+        format!("/{escaped}/i;")
+    };
+
+    let mut boards_dedup: Vec<String> = Vec::new();
+    for token in raw_boards.split([',', ' ']) {
+        let clean = token.trim().trim_matches('/').to_ascii_lowercase();
+        if !clean.is_empty() && !boards_dedup.contains(&clean) {
+            boards_dedup.push(clean);
+        }
+    }
+    if !boards_dedup.is_empty() {
+        rule_line.push_str(&format!(" boards:{};", boards_dedup.join(",")));
+    }
+
+    match action {
+        FilterAction::Hide => {}
+        FilterAction::CollapseStub => rule_line.push_str(" stub;"),
+        FilterAction::Highlight => rule_line.push_str(" highlight;"),
+        FilterAction::Notify => rule_line.push_str(" notify;"),
+    }
+
+    if parse_filter_line(&rule_line, default_field).is_none() {
+        return Err("Filter rule could not be compiled.".to_string());
+    }
+    Ok(rule_line)
+}
+
+/// Interactive representation of a single active or commented-out 4chan X rule line inside a category's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InteractiveFilterLine {
+    pub line_index: usize,
+    pub enabled: bool,
+    pub summary: String,
+    pub raw_rule: String,
+}
+
+fn format_rule_summary(rule: &FilterRule) -> String {
+    let boards_summary = match &rule.boards {
+        Some(set) if !set.is_empty() => {
+            let mut sorted: Vec<&str> = set.iter().map(String::as_str).collect();
+            sorted.sort_unstable();
+            format!("boards:{}", sorted.join(","))
+        }
+        _ => "all boards".to_string(),
+    };
+    format!("{} · {} · {}", rule.pattern_label, rule.action.label(), boards_summary)
+}
+
+fn strip_disabled_comment_prefix(trimmed_comment: &str) -> Option<&str> {
+    let after_hashes = trimmed_comment.trim_start_matches('#').trim_start();
+    if after_hashes.is_empty() {
+        return None;
+    }
+    if let Some(rest) = after_hashes
+        .strip_prefix("disabled:")
+        .or_else(|| after_hashes.strip_prefix("DISABLED:"))
+        .or_else(|| after_hashes.strip_prefix("Disabled:"))
+    {
+        let clean = rest.trim_start();
+        return (!clean.is_empty()).then_some(clean);
+    }
+    Some(after_hashes)
+}
+
+fn looks_like_commented_rule_candidate(raw_comment_line: &str, default_field: FilterField) -> Option<&str> {
+    let after_hashes = raw_comment_line.trim_start_matches('#').trim_start();
+    if after_hashes.is_empty() {
+        return None;
+    }
+    if let Some(rest) = after_hashes
+        .strip_prefix("disabled:")
+        .or_else(|| after_hashes.strip_prefix("DISABLED:"))
+        .or_else(|| after_hashes.strip_prefix("Disabled:"))
+    {
+        let clean = rest.trim_start();
+        return (!clean.is_empty()).then_some(clean);
+    }
+    if after_hashes.starts_with('/') {
+        return Some(after_hashes);
+    }
+    let is_string_field = matches!(
+        default_field,
+        FilterField::UniqueID | FilterField::MD5 | FilterField::PostID
+    );
+    if is_string_field {
+        let head = after_hashes.split(';').next().unwrap_or("").trim();
+        if !head.is_empty() && !head.chars().any(char::is_whitespace) && after_hashes.contains(';') {
+            return Some(after_hashes);
+        }
+    }
+    None
+}
+
+/// Parses non-empty active and commented-out rule lines (excluding pure prose `#` comments)
+/// from a 4chan X filter category block while preserving exact 0-based line indices.
+pub fn parse_interactive_filter_lines(
+    text: &str,
+    default_field: FilterField,
+) -> Vec<InteractiveFilterLine> {
+    let mut out = Vec::new();
+    for (line_index, raw_line) in text.split('\n').enumerate() {
+        let trimmed = raw_line.trim_end_matches('\r').trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            if let Some(candidate) = looks_like_commented_rule_candidate(trimmed, default_field)
+                && let Some(rule) = parse_filter_line(candidate, default_field)
+            {
+                out.push(InteractiveFilterLine {
+                    line_index,
+                    enabled: false,
+                    summary: format_rule_summary(&rule),
+                    raw_rule: candidate.to_string(),
+                });
+            }
+        } else if let Some(rule) = parse_filter_line(trimmed, default_field) {
+            out.push(InteractiveFilterLine {
+                line_index,
+                enabled: true,
+                summary: format_rule_summary(&rule),
+                raw_rule: trimmed.to_string(),
+            });
+        }
+    }
+    out
+}
+
+/// Comments (`enabled == false`) or uncomments (`enabled == true`) `line_index` inside a 4chan X filter block.
+pub fn toggle_filter_line_in_text(text: &str, line_index: usize, enabled: bool) -> String {
+    let mut lines: Vec<String> = text
+        .split('\n')
+        .map(|l| l.trim_end_matches('\r').to_string())
+        .collect();
+    if let Some(target) = lines.get_mut(line_index) {
+        let trimmed = target.trim();
+        if enabled {
+            if trimmed.starts_with('#')
+                && let Some(uncommented) = strip_disabled_comment_prefix(trimmed)
+            {
+                *target = uncommented.to_string();
+            }
+        } else if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            if trimmed.starts_with('/') {
+                *target = format!("# {trimmed}");
+            } else {
+                *target = format!("# disabled: {trimmed}");
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+/// Removes `line_index` from a 4chan X filter block, returning an empty string if only whitespace remains.
+pub fn remove_filter_line_in_text(text: &str, line_index: usize) -> String {
+    let mut lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+    if line_index < lines.len() {
+        lines.remove(line_index);
+    }
+    let joined = lines.join("\n");
+    if joined.trim().is_empty() {
+        String::new()
+    } else {
+        joined
     }
 }
 
