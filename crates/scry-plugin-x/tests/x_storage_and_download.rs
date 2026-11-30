@@ -1475,3 +1475,425 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
         );
     }
 }
+
+#[test]
+fn separate_rolling_cache_and_pinned_archive_dirs_with_naming_templates_and_legacy_compat() {
+    use scry_plugin_x::{XArchiveNamingConfig, XSettings};
+
+    let sandbox = TestSandbox::new("x_separate_dirs_and_templates");
+    let default_data_dir = sandbox.join("data").join("plugins").join("x");
+    let custom_pinned_dir = sandbox.join("nas_pinned_archive");
+    let custom_rolling_dir = sandbox.join("nvme_rolling_cache");
+
+    // 1. Seed a legacy `x_store.db` + `media/orig/` + `media/thumbs/` inside `default_data_dir`
+    std::fs::create_dir_all(default_data_dir.join("media/thumbs")).expect("mkdir legacy thumbs");
+    std::fs::create_dir_all(default_data_dir.join("media/orig")).expect("mkdir legacy orig");
+    let legacy_thumb_file = default_data_dir.join("media/thumbs/m_900_small.png");
+    let legacy_orig_file = default_data_dir.join("media/orig/m_900_orig.png");
+    std::fs::write(&legacy_thumb_file, b"\x89PNG\r\n\x1a\nlegacyT").expect("legacy thumb");
+    std::fs::write(&legacy_orig_file, b"\x89PNG\r\n\x1a\nlegacyO").expect("legacy orig");
+    {
+        let conn = rusqlite::Connection::open(default_data_dir.join("x_store.db")).expect("open legacy db");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE posts (
+                status_id INTEGER PRIMARY KEY,
+                author_handle TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL,
+                ingested_at_unix INTEGER NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                post_json TEXT NOT NULL
+            );
+            CREATE TABLE threads (
+                focal_status_id INTEGER PRIMARY KEY,
+                ingested_at_unix INTEGER NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                thread_json TEXT NOT NULL
+            );
+            CREATE TABLE thread_posts (
+                focal_status_id INTEGER NOT NULL,
+                status_id INTEGER NOT NULL,
+                PRIMARY KEY (focal_status_id, status_id)
+            );
+            CREATE TABLE media_assets (
+                media_id TEXT PRIMARY KEY,
+                status_id INTEGER NOT NULL,
+                thumb_rel_path TEXT,
+                orig_rel_path TEXT,
+                thumb_bytes INTEGER NOT NULL DEFAULT 0,
+                orig_bytes INTEGER NOT NULL DEFAULT 0,
+                updated_at_unix INTEGER NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE feed_views (
+                route_key TEXT PRIMARY KEY,
+                updated_at_unix INTEGER NOT NULL,
+                profile_json TEXT,
+                page_json TEXT NOT NULL
+            );
+            "#,
+        )
+        .expect("legacy schema");
+        let legacy_th = sample_thread(900, 901, "Legacy archived thread", 1_700_000_000);
+        let legacy_fp = legacy_th.focal_post.as_ref().expect("fp");
+        conn.execute(
+            "INSERT INTO threads (focal_status_id, ingested_at_unix, pinned, deleted, thread_json) VALUES (?1, ?2, 1, 0, ?3)",
+            rusqlite::params![900i64, 1_700_000_000i64, serde_json::to_string(&legacy_th).expect("j")],
+        )
+        .expect("ins legacy thread");
+        conn.execute(
+            "INSERT INTO posts (status_id, author_handle, created_at_unix, ingested_at_unix, pinned, deleted, post_json) VALUES (?1, ?2, ?3, ?4, 1, 0, ?5)",
+            rusqlite::params![900i64, "focal_dev", 1_700_000_000i64, 1_700_000_000i64, serde_json::to_string(legacy_fp).expect("pj")],
+        )
+        .expect("ins legacy post");
+        conn.execute(
+            "INSERT INTO media_assets (media_id, status_id, thumb_rel_path, orig_rel_path, thumb_bytes, orig_bytes, updated_at_unix, pinned) VALUES ('m_900', 900, 'thumbs/m_900_small.png', 'orig/m_900_orig.png', 16, 16, 1_700_000_000, 1)",
+            [],
+        )
+        .expect("ins legacy media");
+    }
+
+    // Verify legacy `media/orig/` & `media/thumbs/` continue to load 100% intact
+    let default_store = XStore::from_settings(&default_data_dir, &XSettings::default());
+    let loaded_legacy = default_store
+        .load_thread(900)
+        .expect("load legacy")
+        .expect("legacy 900 present");
+    assert_eq!(
+        loaded_legacy.media_thumbs.get("m_900").and_then(|k| k.as_disk_path()),
+        Some(legacy_thumb_file.as_path())
+    );
+    assert_eq!(
+        loaded_legacy.media_origs.get("m_900").and_then(|k| k.as_disk_path()),
+        Some(legacy_orig_file.as_path())
+    );
+    assert_eq!(
+        XArchiveNamingConfig::default().preview_sample(),
+        "threads/rustlang/2026-11/1800000000000000000/1800000000000000000_1_media1.jpg"
+    );
+
+    // 2. Configure separate `pinned_archive_dir` + `rolling_cache_dir` + custom templates (including traversal defense!)
+    let settings = XSettings {
+        pinned_archive_dir: Some(custom_pinned_dir.clone()),
+        rolling_cache_dir: Some(custom_rolling_dir.clone()),
+        archive_naming: XArchiveNamingConfig {
+            thread_folder_template: "/../../saved/{handle}/{YYYY}-{MM}/{thread}".to_string(),
+            media_filename_template: "../{handle}_{post}_{index}_{media_id}".to_string(),
+        },
+        ..Default::default()
+    };
+    let split_store = XStore::from_settings(&default_data_dir, &settings);
+
+    // 2026-11-15 UTC = 1794700800
+    let ts_nov_2026: i64 = 1_794_700_800;
+
+    // 2a. Unpinned RollingCache thread + thumbnail lives strictly under `custom_rolling_dir`!
+    let unpinned_th = sample_thread(3100, 3101, "Fast NVMe rolling cache thread", ts_nov_2026);
+    split_store
+        .ingest_thread(
+            &unpinned_th,
+            RetentionPolicy::RollingWithPinned,
+            false,
+            ts_nov_2026,
+        )
+        .expect("ingest rolling");
+    let rolling_thumb = split_store
+        .write_thumb_bytes(3100, "m_3100", "jpg", b"\xff\xd8\xff\xe0rolling", false, ts_nov_2026)
+        .expect("rolling thumb");
+    assert!(
+        rolling_thumb.starts_with(&custom_rolling_dir),
+        "Unpinned rolling thumbnail must live inside custom_rolling_dir: {}",
+        rolling_thumb.display()
+    );
+    assert!(
+        !custom_pinned_dir.exists(),
+        "Unpinned RollingCache writes must NOT touch custom_pinned_dir"
+    );
+
+    // 2b. Pinned thread persists `thread.json`, templated media, and `screenshots/` inside `custom_pinned_dir`!
+    let pinned_th = sample_thread(4200, 4201, "Permanent NAS archived thread", ts_nov_2026);
+    split_store
+        .ingest_thread(&pinned_th, RetentionPolicy::ArchiveEverything, true, ts_nov_2026)
+        .expect("ingest pinned");
+    let pinned_orig = split_store
+        .write_orig_bytes(
+            4200,
+            "m_4200",
+            "orig.png",
+            b"\x89PNG\r\n\x1a\npinned",
+            true,
+            ts_nov_2026,
+        )
+        .expect("pinned orig");
+    let expected_thread_dir = custom_pinned_dir
+        .join("saved")
+        .join("focal_dev")
+        .join("2026-11")
+        .join("4200");
+    assert!(
+        expected_thread_dir.join("thread.json").is_file(),
+        "Pinned thread must persist thread.json inside sanitized template folder {}",
+        expected_thread_dir.display()
+    );
+    assert_eq!(
+        pinned_orig,
+        expected_thread_dir.join("focal_dev_4200_1_m_4200.png"),
+        "Pinned media must use sanitized media_filename_template inside thread folder"
+    );
+    assert_eq!(
+        split_store.pinned_thread_screenshots_dir(4200),
+        Some(expected_thread_dir.join("screenshots")),
+        "RelativeToArchive screenshots must resolve next to archived thread"
+    );
+
+    // 2c. Promoting `3100` from RollingCache to PinnedArchive moves/promotes thread + thumb into `custom_pinned_dir`!
+    split_store
+        .set_thread_pinned(3100, true, Some(&unpinned_th), ts_nov_2026 + 10)
+        .expect("promote 3100");
+    let promoted_dir = custom_pinned_dir
+        .join("saved")
+        .join("focal_dev")
+        .join("2026-11")
+        .join("3100");
+    assert!(promoted_dir.join("thread.json").is_file());
+    let loaded_3100 = split_store
+        .load_thread(3100)
+        .expect("load 3100")
+        .expect("3100 promoted");
+    assert!(loaded_3100.pinned);
+    let promoted_thumb_path = loaded_3100
+        .media_thumbs
+        .get("m_3100")
+        .and_then(|k| k.as_disk_path())
+        .expect("promoted thumb on disk");
+    assert!(
+        promoted_thumb_path.starts_with(&promoted_dir),
+        "Promoted thumbnail must reside in pinned thread folder: {}",
+        promoted_thumb_path.display()
+    );
+}
+
+#[test]
+fn declarative_x_storage_directories_templates_and_typable_steppers_work_end_to_end() {
+    use scry_core::PluginTabStore;
+    use scry_plugin_x::{RetentionPolicy, XMessage, XPlugin};
+    use scry_runtime::{
+        MediaStore, PluginCore, PluginStateRef, PluginTopology, PluginUpdateContext,
+        SettingsControlSpec, SettingsStatus, ShellWorkspace,
+    };
+
+    let sandbox = TestSandbox::new("x_storage_dirs_templates_steppers");
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let pctx = profile.plugin_context("x");
+
+    let mut core = XPlugin::new();
+    let mut tabs = PluginTabStore::new();
+    let _ = core.init(&pctx, Default::default(), &mut tabs);
+
+    // 1. Inspect `x:storage` 3-card structure + `x:reading` typable stepper
+    let storage_spec = core.settings_section_spec("storage");
+    assert_eq!(storage_spec.cards.len(), 3);
+    assert_eq!(
+        storage_spec.cards[0].title,
+        "Two-Tier Persistence & Media Retention"
+    );
+    assert_eq!(storage_spec.cards[1].title, "Storage & Cache Directories");
+    assert_eq!(storage_spec.cards[2].title, "Archive Naming Templates");
+
+    // Verify typable inline_input on Rolling Cache Max Age, Rolling Cache Disk Budget, and Background Auto-Refresh Interval
+    for label_expected in ["Rolling Cache Max Age", "Rolling Cache Disk Budget"] {
+        assert!(
+            storage_spec.cards[0].controls.iter().any(|c| matches!(
+                c,
+                SettingsControlSpec::Stepper {
+                    label,
+                    inline_input: Some(_),
+                    ..
+                } if label == label_expected
+            )),
+            "Stepper '{label_expected}' must carry SettingsInlineInput"
+        );
+    }
+    let reading_spec = core.settings_section_spec("reading");
+    assert!(
+        reading_spec.iter_controls().any(|c| matches!(
+            c,
+            SettingsControlSpec::Stepper {
+                label,
+                inline_input: Some(_),
+                ..
+            } if label == "Background Auto-Refresh Interval"
+        )),
+        "Background Auto-Refresh Interval stepper must carry SettingsInlineInput"
+    );
+
+    // Verify both PathRows on Card 2 ("Pinned Archive Directory" & "Rolling Cache Directory")
+    let path_rows: Vec<_> = storage_spec.cards[1]
+        .controls
+        .iter()
+        .filter_map(|c| match c {
+            SettingsControlSpec::PathRow(d) => Some(d),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(path_rows.len(), 2);
+    assert_eq!(path_rows[0].label, "Pinned Archive Directory");
+    assert!(path_rows[0].on_save.is_some());
+    assert!(path_rows[0].browse_dialog.is_some());
+    assert!(path_rows[0].on_open_folder.is_some());
+    assert!(path_rows[0].on_reset.is_none());
+    assert_eq!(path_rows[1].label, "Rolling Cache Directory");
+    assert!(path_rows[1].on_save.is_some());
+    assert!(path_rows[1].browse_dialog.is_some());
+    assert!(path_rows[1].on_open_folder.is_some());
+    assert!(path_rows[1].on_reset.is_none());
+
+    // Verify Card 3 live Preview callout + Save Templates button
+    assert!(storage_spec.cards[2].controls.iter().any(|c| matches!(
+        c,
+        SettingsControlSpec::InfoCallout {
+            text,
+            trailing_button: Some(btn),
+            ..
+        } if text == "Preview: threads/rustlang/2026-11/1800000000000000000/1800000000000000000_1_media1.jpg"
+            && btn.label == "Save Templates"
+            && !btn.is_active
+    )));
+
+    let mut media = MediaStore::new();
+    let workspace = ShellWorkspace::new();
+    let mut send = |core: &mut XPlugin, msg: XMessage| {
+        core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&workspace, "x", None, &[]),
+                media: &mut media,
+            },
+            msg,
+        )
+    };
+
+    // 2. Mutate typable steppers via inline_input + commit
+    let _ = send(&mut core, XMessage::SetRollingMaxAgeDaysInput("14".into()));
+    let _ = send(&mut core, XMessage::CommitRollingMaxAgeDaysInput);
+    assert_eq!(core.settings().rolling_max_age_days, 14);
+
+    let _ = send(&mut core, XMessage::SetRollingMaxSizeMibInput("4096".into()));
+    let _ = send(&mut core, XMessage::CommitRollingMaxSizeMibInput);
+    assert_eq!(core.settings().rolling_max_size_mib, 4096);
+
+    let _ = send(
+        &mut core,
+        XMessage::SetAutoRefreshIntervalSecsInput("120".into()),
+    );
+    let _ = send(&mut core, XMessage::CommitAutoRefreshIntervalSecsInput);
+    assert_eq!(core.settings().auto_refresh_interval_secs, 120);
+
+    // 3. Configure custom Pinned Archive & Rolling Cache directories, verify Open Folder is sandbox-safe, and Reset!
+    let custom_pin = sandbox.join("custom_x_pinned");
+    let custom_roll = sandbox.join("custom_x_rolling");
+    let _ = send(
+        &mut core,
+        XMessage::SetPinnedArchiveDirDraft(custom_pin.to_string_lossy().into_owned()),
+    );
+    let _ = send(&mut core, XMessage::SavePinnedArchiveDir);
+    let _ = send(
+        &mut core,
+        XMessage::RollingCacheDirPicked(Some(custom_roll.clone())),
+    );
+    assert_eq!(
+        core.settings().pinned_archive_dir.as_deref(),
+        Some(custom_pin.as_path())
+    );
+    assert_eq!(
+        core.settings().rolling_cache_dir.as_deref(),
+        Some(custom_roll.as_path())
+    );
+    assert_eq!(
+        core.store.as_ref().map(|s| s.pinned_archive_dir()),
+        Some(custom_pin.as_path())
+    );
+    assert_eq!(
+        core.store.as_ref().map(|s| s.rolling_cache_dir()),
+        Some(custom_roll.as_path())
+    );
+
+    let open_out = send(&mut core, XMessage::OpenPinnedArchiveFolder);
+    assert!(matches!(
+        open_out.settings_status,
+        Some(SettingsStatus::Success(_))
+    ));
+    assert_eq!(core.opened_folders.last(), Some(&custom_pin));
+
+    let spec_overridden = core.settings_section_spec("storage");
+    let overridden_rows: Vec<_> = spec_overridden.cards[1]
+        .controls
+        .iter()
+        .filter_map(|c| match c {
+            SettingsControlSpec::PathRow(d) => Some(d),
+            _ => None,
+        })
+        .collect();
+    assert!(overridden_rows[0].on_reset.is_some());
+    assert!(overridden_rows[1].on_reset.is_some());
+
+    // 4. Edit Archive Naming Templates -> live Preview updates + is_dirty = true -> Save -> Reset Templates!
+    let _ = send(
+        &mut core,
+        XMessage::SetThreadFolderTemplateDraft("by_author/{handle}/{YYYY}/{thread}".into()),
+    );
+    let _ = send(
+        &mut core,
+        XMessage::SetMediaFilenameTemplateDraft("{handle}_{post}_{index}".into()),
+    );
+    let dirty_spec = core.settings_section_spec("storage");
+    assert!(dirty_spec.cards[2].controls.iter().any(|c| matches!(
+        c,
+        SettingsControlSpec::InfoCallout {
+            text,
+            trailing_button: Some(btn),
+            ..
+        } if text == "Preview: by_author/rustlang/2026/1800000000000000000/rustlang_1800000000000000000_1.jpg"
+            && btn.label == "Save Templates"
+            && btn.is_active
+    )));
+
+    let save_tpl_out = send(&mut core, XMessage::SaveArchiveNamingTemplates);
+    assert!(save_tpl_out.save_settings);
+    assert_eq!(
+        core.settings().archive_naming.thread_folder_template,
+        "by_author/{handle}/{YYYY}/{thread}"
+    );
+    let saved_spec = core.settings_section_spec("storage");
+    assert_eq!(
+        saved_spec.cards[2].reset_action.as_ref().map(|(l, _)| l.as_str()),
+        Some("Reset Templates")
+    );
+
+    // Verify store immediately reflects saved templates
+    let sample_th = sample_thread(5500, 5501, "Templated archive check", 1_794_700_800);
+    let store = core.store.as_ref().expect("store");
+    let _ = store
+        .ingest_thread(&sample_th, RetentionPolicy::ArchiveEverything, true, 1_794_700_800)
+        .expect("ingest 5500");
+    assert!(
+        custom_pin
+            .join("by_author/focal_dev/2026/5500/thread.json")
+            .is_file()
+    );
+
+    let _ = send(&mut core, XMessage::ResetArchiveNamingTemplates);
+    let _ = send(&mut core, XMessage::ResetPinnedArchiveDir);
+    let _ = send(&mut core, XMessage::ResetRollingCacheDir);
+    assert!(core.settings().pinned_archive_dir.is_none());
+    assert!(core.settings().rolling_cache_dir.is_none());
+    assert_eq!(
+        core.settings().archive_naming,
+        scry_plugin_x::XArchiveNamingConfig::default()
+    );
+}
+
+

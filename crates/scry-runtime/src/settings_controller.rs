@@ -338,6 +338,7 @@ pub enum ShellSettingsMessage {
     ToggleUnifiedFeedFilterRule(usize),
     RemoveUnifiedFeedFilterRule(usize),
     ClearUnifiedFeedFilterRules,
+    SetUnifiedFeedFilterRulesText(String),
     ToggleSmoothWheelScrolling(bool),
     ToggleSmoothKeyboardScrolling(bool),
     ResetSmoothScrolling,
@@ -1270,6 +1271,8 @@ pub struct SettingsController {
     screenshot_filename_drafts: scry_core::ScreenshotFilenameConfig,
     uf_filter_draft_action: scry_core::FeedFilterAction,
     uf_filter_draft_pattern: String,
+    uf_filter_rules_text_draft: String,
+    uf_filter_rules_text_error: Option<String>,
     compiled_uf_filter_rules: Vec<(scry_core::FeedFilterRule, crate::text_matcher::CompiledTextMatcher)>,
     sandbox_browser_dirs: Vec<PathBuf>,
     sandbox_path_dirs: Option<Vec<PathBuf>>,
@@ -1460,6 +1463,8 @@ impl SettingsController {
             screenshot_filename_drafts,
             uf_filter_draft_action: scry_core::FeedFilterAction::default(),
             uf_filter_draft_pattern: String::new(),
+            uf_filter_rules_text_draft: String::new(),
+            uf_filter_rules_text_error: None,
             compiled_uf_filter_rules: Vec::new(),
             sandbox_browser_dirs: Vec::new(),
             sandbox_path_dirs: None,
@@ -1468,6 +1473,7 @@ impl SettingsController {
             io,
         };
         ctrl.recompile_unified_feed_filter_rules();
+        ctrl.sync_unified_feed_filter_rules_text();
         if migrated_legacy_screenshots {
             ctrl.persist_shell_settings();
         }
@@ -1604,6 +1610,8 @@ impl SettingsController {
             CookieImportSource::CustomDir(p) => p.to_string_lossy().into_owned(),
             _ => String::new(),
         };
+        self.recompile_unified_feed_filter_rules();
+        self.sync_unified_feed_filter_rules_text();
         self.sync_profile_drafts(true);
     }
 
@@ -2182,6 +2190,47 @@ impl SettingsController {
             .collect();
     }
 
+    pub fn unified_feed_filter_rules_text(&self) -> &str {
+        &self.uf_filter_rules_text_draft
+    }
+
+    pub fn sync_unified_feed_filter_rules_text(&mut self) {
+        self.uf_filter_rules_text_draft =
+            scry_core::format_feed_filter_rules_text(&self.settings.unified_feed_filter_rules);
+        self.uf_filter_rules_text_error = None;
+    }
+
+    pub fn set_unified_feed_filter_rules_text(&mut self, raw: String) -> SettingsOutcome {
+        self.uf_filter_rules_text_draft = raw.clone();
+        match scry_core::parse_feed_filter_rules_text(&raw) {
+            Ok(rules) => {
+                for rule in &rules {
+                    if let Some((pat, flags)) =
+                        crate::text_matcher::CompiledTextMatcher::parse_slash_regex(&rule.pattern)
+                        && let Err(err) =
+                            crate::text_matcher::CompiledTextMatcher::try_compile_slash_regex(
+                                pat, flags, true,
+                            )
+                    {
+                        self.uf_filter_rules_text_error = Some(err.clone());
+                        self.status = Some(SettingsStatus::Error(err));
+                        return SettingsOutcome::none();
+                    }
+                }
+                self.uf_filter_rules_text_error = None;
+                self.settings.unified_feed_filter_rules = rules;
+                self.recompile_unified_feed_filter_rules();
+                self.persist_shell_settings();
+                SettingsOutcome::none()
+            }
+            Err(err) => {
+                self.uf_filter_rules_text_error = Some(err.clone());
+                self.status = Some(SettingsStatus::Error(err));
+                SettingsOutcome::none()
+            }
+        }
+    }
+
     pub fn add_unified_feed_filter_rule(&mut self) -> SettingsOutcome {
         let trimmed = self.uf_filter_draft_pattern.trim();
         if trimmed.is_empty() {
@@ -2202,6 +2251,7 @@ impl SettingsController {
         self.uf_filter_draft_pattern.clear();
         self.settings.unified_feed_filter_rules.push(rule);
         self.recompile_unified_feed_filter_rules();
+        self.sync_unified_feed_filter_rules_text();
         self.persist_shell_settings();
         self.status = Some(SettingsStatus::Success(
             "Added Unified Feed filter rule.".to_string(),
@@ -2213,6 +2263,7 @@ impl SettingsController {
         if let Some(rule) = self.settings.unified_feed_filter_rules.get_mut(index) {
             rule.enabled = !rule.enabled;
             self.recompile_unified_feed_filter_rules();
+            self.sync_unified_feed_filter_rules_text();
             self.persist_shell_settings();
         }
         SettingsOutcome::none()
@@ -2222,6 +2273,7 @@ impl SettingsController {
         if index < self.settings.unified_feed_filter_rules.len() {
             self.settings.unified_feed_filter_rules.remove(index);
             self.recompile_unified_feed_filter_rules();
+            self.sync_unified_feed_filter_rules_text();
             self.persist_shell_settings();
         }
         SettingsOutcome::none()
@@ -2230,6 +2282,7 @@ impl SettingsController {
     pub fn clear_unified_feed_filter_rules(&mut self) -> SettingsOutcome {
         self.settings.unified_feed_filter_rules.clear();
         self.recompile_unified_feed_filter_rules();
+        self.sync_unified_feed_filter_rules_text();
         self.persist_shell_settings();
         self.status = Some(SettingsStatus::Success(
             "Cleared Unified Feed filter rules.".to_string(),
@@ -3614,6 +3667,9 @@ impl SettingsController {
             }
             ShellSettingsMessage::ClearUnifiedFeedFilterRules => {
                 self.clear_unified_feed_filter_rules()
+            }
+            ShellSettingsMessage::SetUnifiedFeedFilterRulesText(raw) => {
+                self.set_unified_feed_filter_rules_text(raw)
             }
             ShellSettingsMessage::ToggleSmoothWheelScrolling(enabled) => {
                 self.set_smooth_wheel_scrolling(enabled);
@@ -6131,7 +6187,7 @@ impl SettingsController {
         ];
         let mut uf_filter_controls = vec![
             SettingsControlSpec::SegmentedChoices {
-                label: Some("Rule Action".to_string()),
+                label: Some("Match Action".to_string()),
                 description: Some(
                     "Hide removes matching items; Collapse Stub keeps a compact expandable stub."
                         .to_string(),
@@ -6152,20 +6208,20 @@ impl SettingsController {
                     )
                 }),
             },
-            SettingsControlSpec::InputRow {
-                fields: vec![
-                    crate::SettingsInputField::new(
-                        &self.uf_filter_draft_pattern,
-                        "keyword, #hashtag, @handle, or /regex/i",
-                        ShellSettingsMessage::SetUnifiedFeedFilterDraftPattern,
-                    )
-                    .with_portion(1)
-                    .with_submit(ShellSettingsMessage::AddUnifiedFeedFilterRule),
-                ],
-                trailing_buttons: vec![SettingsButtonSpec::primary(
-                    "+ Add Rule",
+            SettingsControlSpec::TextInput {
+                label: "Pattern".to_string(),
+                description: None,
+                value: self.uf_filter_draft_pattern.clone(),
+                placeholder: "keyword, #hashtag, @handle, or /regex/i".to_string(),
+                is_password: false,
+                input_width: None,
+                on_input: Arc::new(ShellSettingsMessage::SetUnifiedFeedFilterDraftPattern),
+                on_submit: Some(ShellSettingsMessage::AddUnifiedFeedFilterRule),
+                trailing_button: Some(SettingsButtonSpec::primary(
+                    "Add Rule",
                     ShellSettingsMessage::AddUnifiedFeedFilterRule,
-                )],
+                )),
+                reset: None,
             },
         ];
         for (idx, rule) in self.settings.unified_feed_filter_rules.iter().enumerate() {
@@ -6174,7 +6230,7 @@ impl SettingsController {
                 scry_core::FeedFilterAction::CollapseStub => "Collapse Stub",
             };
             uf_filter_controls.push(SettingsControlSpec::SegmentedChoices {
-                label: Some(format!("{}  [{}]", rule.pattern, act_lbl)),
+                label: Some(format!("{} · {}", rule.pattern, act_lbl)),
                 description: None,
                 options: vec![SettingsChoiceOption::new(
                     format!("scry_settings_uf_rule_{idx}"),
@@ -6189,12 +6245,46 @@ impl SettingsController {
                 )),
             });
         }
-        cards.push(
+        uf_filter_controls.push(SettingsControlSpec::section_header(
+            "Rule Syntax (Bulk Edit / Copy-Paste)",
+        ));
+        uf_filter_controls.push(SettingsControlSpec::TextArea {
+            id: "unified_feed_filter_rules_text".to_string(),
+            label: None,
+            description: Some(
+                "One rule per line: /pattern/i; stub, #hashtag; hide, @handle; stub, keyword; hide, or # disabled: ... (# comments ignored)."
+                    .to_string(),
+            ),
+            summary_badge: None,
+            value: self.uf_filter_rules_text_draft.clone(),
+            placeholder:
+                "# Example rules:\n/spoiler\\s+alert/i; stub\n#ad; stub\n@noisy_bot; hide\ncrypto scam; hide"
+                    .to_string(),
+            min_height: 120.0,
+            on_change: Arc::new(ShellSettingsMessage::SetUnifiedFeedFilterRulesText),
+            header_reset: None,
+            footer_caption: None,
+        });
+        if let Some(ref text_err) = self.uf_filter_rules_text_error {
+            uf_filter_controls.push(SettingsControlSpec::InfoCallout {
+                id: None,
+                text: text_err.clone(),
+                tone: SettingsTone::Danger,
+                trailing_button: None,
+            });
+        }
+        let mut uf_filter_card =
             SettingsCardSpec::new("Unified Feed Content Filters", uf_filter_controls)
                 .with_subtitle(
                     "Filter cross-plugin Unified Feed items using keywords, #hashtags, @handles, or /regex/i.",
-                ),
-        );
+                );
+        if !self.settings.unified_feed_filter_rules.is_empty() {
+            uf_filter_card = uf_filter_card.with_reset(
+                "Clear Rules",
+                ShellSettingsMessage::ClearUnifiedFeedFilterRules,
+            );
+        }
+        cards.push(uf_filter_card);
 
         SettingsSectionSpec::new(cards)
     }

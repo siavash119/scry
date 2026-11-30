@@ -31,13 +31,13 @@ use scry_core::{
 };
 use scry_runtime::{
     AuthRecoveryRequest, ClipboardPayload, ClipboardReadData, CrossUrlMode,
-    EndpointRateLimitConfig, EndpointRateLimiter, ExternalMediaPlayer, PluginContext, PluginCore,
-    PluginEvent, PluginHeaderAction, PluginHeaderContext, PluginInputEvent, PluginOutcome,
-    PluginPanelAction, PluginRouteMeta, PluginSettingsSection, PluginSnapshot, PluginStateRef,
-    PluginSubscriptions, PluginTask, PluginTimerSpec, PluginUpdateContext,
-    PreparedStreamScreenshot, RequestPriority, ScrollAlignMode, ScrollIntent, ScrollOp,
-    ScrollSlot, SearchStatus, SettingsSectionSpec, SettingsStatus, SharedCookieStore,
-    StreamScreenshotIntent, StreamScrollerKind, open_ephemeral_media_player_with,
+    EndpointRateLimitConfig, EndpointRateLimiter, ExternalMediaPlayer, FileDialogRequest,
+    PluginContext, PluginCore, PluginEvent, PluginHeaderAction, PluginHeaderContext,
+    PluginInputEvent, PluginOutcome, PluginPanelAction, PluginRouteMeta, PluginSettingsSection,
+    PluginSnapshot, PluginStateRef, PluginSubscriptions, PluginTask, PluginTimerSpec,
+    PluginUpdateContext, PreparedStreamScreenshot, RequestPriority, ScrollAlignMode, ScrollIntent,
+    ScrollOp, ScrollSlot, SearchStatus, SettingsSectionSpec, SettingsStatus, SharedCookieStore,
+    StreamScreenshotIntent, StreamScrollerKind, open_ephemeral_media_player_with, open_local_folder,
 };
 
 use crate::cli::X_CLI_SUBCOMMAND_SPECS;
@@ -59,7 +59,8 @@ use crate::client::trends::{
 use crate::client::{XClient, XClientError, XEndpoints};
 use crate::model::cookie_store::{XCookieStore, x_cookie_domain_specs};
 use crate::model::filter::{
-    XFilterAction, XFilterKind, XFilterRule, evaluate_filter_rules, precompile_filter_rules,
+    XFilterAction, XFilterKind, XFilterRule, evaluate_filter_rules, format_x_filter_rules_text,
+    parse_x_filter_rules_text, precompile_filter_rules,
 };
 use crate::model::post::{
     ConversationDisplayMode, ConversationThreadData, MAX_X_NESTED_DEPTH, XMediaAttachment,
@@ -67,7 +68,7 @@ use crate::model::post::{
 };
 use crate::model::route::{ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute};
 use crate::model::settings::{
-    DEFAULT_AUTO_REFRESH_INTERVAL_SECS, XExternalPlaybackMode, XSettings,
+    DEFAULT_AUTO_REFRESH_INTERVAL_SECS, XArchiveNamingConfig, XExternalPlaybackMode, XSettings,
 };
 use crate::model::store::{
     DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB, RetentionPolicy, XStore,
@@ -632,10 +633,30 @@ pub enum XMessage {
     SetRetentionPolicy(RetentionPolicy),
     ToggleAutoPinThreads(bool),
     StepRollingMaxAgeDays(i32),
+    SetRollingMaxAgeDaysInput(String),
+    CommitRollingMaxAgeDaysInput,
     ResetRollingMaxAgeDays,
     StepRollingMaxSizeMib(i32),
+    SetRollingMaxSizeMibInput(String),
+    CommitRollingMaxSizeMibInput,
     ResetRollingMaxSizeMib,
     SettingsPruneRollingCacheNow,
+    SetPinnedArchiveDirDraft(String),
+    SavePinnedArchiveDir,
+    BrowsePinnedArchiveDir,
+    PinnedArchiveDirPicked(Option<PathBuf>),
+    OpenPinnedArchiveFolder,
+    ResetPinnedArchiveDir,
+    SetRollingCacheDirDraft(String),
+    SaveRollingCacheDir,
+    BrowseRollingCacheDir,
+    RollingCacheDirPicked(Option<PathBuf>),
+    OpenRollingCacheFolder,
+    ResetRollingCacheDir,
+    SetThreadFolderTemplateDraft(String),
+    SetMediaFilenameTemplateDraft(String),
+    SaveArchiveNamingTemplates,
+    ResetArchiveNamingTemplates,
     SetFilterDraftKind(XFilterKind),
     SetFilterDraftAction(XFilterAction),
     SetFilterDraftPattern(String),
@@ -647,6 +668,7 @@ pub enum XMessage {
     },
     RemoveFilterRule(usize),
     ClearFilterRules,
+    SetFilterRulesText(String),
     ToggleHideReposts(TabId),
     ToggleMediaOnly(TabId),
     ToggleFilterStubExpanded {
@@ -656,6 +678,8 @@ pub enum XMessage {
     ToggleAutoRefresh(TabId),
     AutoRefreshTick,
     StepAutoRefreshIntervalSecs(i32),
+    SetAutoRefreshIntervalSecsInput(String),
+    CommitAutoRefreshIntervalSecsInput,
     ResetAutoRefreshIntervalSecs,
     ToggleComposerPanel,
     OpenComposerNewPost,
@@ -866,6 +890,15 @@ pub struct XCore {
     pub filter_draft_action: XFilterAction,
     pub filter_draft_pattern: String,
     pub filter_draft_error: Option<String>,
+    pub filter_rules_text_draft: String,
+    pub filter_rules_text_error: Option<String>,
+    pub rolling_max_age_days_draft: String,
+    pub rolling_max_size_mib_draft: String,
+    pub auto_refresh_interval_secs_draft: String,
+    pub pinned_archive_dir_draft: String,
+    pub rolling_cache_dir_draft: String,
+    pub archive_naming_draft: XArchiveNamingConfig,
+    pub opened_folders: Vec<PathBuf>,
     pub merged_newest_first: bool,
 }
 
@@ -1032,8 +1065,98 @@ impl XCore {
             filter_draft_action: XFilterAction::Hide,
             filter_draft_pattern: String::new(),
             filter_draft_error: None,
+            filter_rules_text_draft: String::new(),
+            filter_rules_text_error: None,
+            rolling_max_age_days_draft: DEFAULT_ROLLING_MAX_AGE_DAYS.to_string(),
+            rolling_max_size_mib_draft: DEFAULT_ROLLING_MAX_SIZE_MIB.to_string(),
+            auto_refresh_interval_secs_draft: DEFAULT_AUTO_REFRESH_INTERVAL_SECS.to_string(),
+            pinned_archive_dir_draft: String::new(),
+            rolling_cache_dir_draft: String::new(),
+            archive_naming_draft: XArchiveNamingConfig::default(),
+            opened_folders: Vec::new(),
             merged_newest_first: true,
         }
+    }
+
+    pub fn default_pinned_archive_dir(&self) -> PathBuf {
+        self.data_dir.clone().unwrap_or_default()
+    }
+
+    pub fn default_rolling_cache_dir(&self) -> PathBuf {
+        self.data_dir
+            .as_ref()
+            .map(|d| d.join("rolling_cache"))
+            .unwrap_or_else(|| PathBuf::from("rolling_cache"))
+    }
+
+    pub fn effective_pinned_archive_dir(&self) -> PathBuf {
+        match &self.data_dir {
+            Some(d) => self.settings.effective_pinned_archive_dir(d),
+            None => self.settings.pinned_archive_dir.clone().unwrap_or_default(),
+        }
+    }
+
+    pub fn effective_rolling_cache_dir(&self) -> PathBuf {
+        match &self.data_dir {
+            Some(d) => self.settings.effective_rolling_cache_dir(d),
+            None => self
+                .settings
+                .rolling_cache_dir
+                .clone()
+                .unwrap_or_else(|| PathBuf::from("rolling_cache")),
+        }
+    }
+
+    pub(crate) fn sync_storage_and_stepper_drafts(&mut self) {
+        self.rolling_max_age_days_draft = self.settings.rolling_max_age_days.to_string();
+        self.rolling_max_size_mib_draft = self.settings.rolling_max_size_mib.to_string();
+        self.auto_refresh_interval_secs_draft = self.settings.auto_refresh_interval_secs.to_string();
+        self.pinned_archive_dir_draft = self
+            .effective_pinned_archive_dir()
+            .to_string_lossy()
+            .into_owned();
+        self.rolling_cache_dir_draft = self
+            .effective_rolling_cache_dir()
+            .to_string_lossy()
+            .into_owned();
+        self.archive_naming_draft = self.settings.archive_naming.clone();
+    }
+
+    fn open_folder_sandbox_safe(&mut self, dir: PathBuf) -> PluginOutcome<XRoute, XMessage> {
+        if self.data_dir.is_some() && !dir.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(&dir);
+        }
+        self.opened_folders.push(dir.clone());
+        if !self.is_sandboxed {
+            if open_local_folder(&dir) {
+                PluginOutcome::none().with_settings_status(SettingsStatus::Success(format!(
+                    "Opened folder {}",
+                    dir.display()
+                )))
+            } else {
+                PluginOutcome::none().with_settings_status(SettingsStatus::Error(format!(
+                    "Failed to open folder {}",
+                    dir.display()
+                )))
+            }
+        } else {
+            PluginOutcome::none().with_settings_status(SettingsStatus::Success(format!(
+                "Opened folder {}",
+                dir.display()
+            )))
+        }
+    }
+
+    pub(crate) fn sync_filter_rules_text(&mut self) {
+        self.filter_rules_text_draft = format_x_filter_rules_text(&self.settings.filter_rules);
+        self.filter_rules_text_error = None;
+    }
+
+    pub(crate) fn rebuild_store(&mut self) {
+        self.store = self
+            .data_dir
+            .as_ref()
+            .map(|d| XStore::from_settings(d, &self.settings));
     }
 
     pub fn projected_items_for_tab(&self, tab: &XTabState) -> Vec<XStreamItem> {
@@ -2718,8 +2841,10 @@ impl PluginCore for XCore {
     ) -> PluginTask<Self::Message> {
         precompile_filter_rules(&settings.filter_rules);
         self.settings = settings;
+        self.sync_filter_rules_text();
         self.data_dir = Some(ctx.plugin_data_dir.clone());
-        self.store = Some(XStore::new(&ctx.plugin_data_dir));
+        self.sync_storage_and_stepper_drafts();
+        self.rebuild_store();
         self.is_sandboxed = ctx.is_sandboxed;
         self.external_player_command = ctx.external_player_command.clone();
         self.yt_dlp_command = ctx.yt_dlp_command.clone();
@@ -2752,6 +2877,9 @@ impl PluginCore for XCore {
             .set_enforce_rate_limits(settings.enforce_rate_limits);
         precompile_filter_rules(&settings.filter_rules);
         self.settings = settings;
+        self.sync_filter_rules_text();
+        self.sync_storage_and_stepper_drafts();
+        self.rebuild_store();
     }
 
     fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
@@ -4261,20 +4389,78 @@ impl PluginCore for XCore {
                 let cur = i64::from(self.settings.rolling_max_age_days);
                 self.settings.rolling_max_age_days =
                     (cur + i64::from(delta)).clamp(1, 3650) as u32;
+                self.rolling_max_age_days_draft = self.settings.rolling_max_age_days.to_string();
                 PluginOutcome::none().with_save_settings()
+            }
+            XMessage::SetRollingMaxAgeDaysInput(raw) => {
+                let mut saved = false;
+                if let Ok(parsed) = raw.trim().parse::<u32>()
+                    && (1..=3650).contains(&parsed)
+                {
+                    self.settings.rolling_max_age_days = parsed;
+                    saved = true;
+                }
+                self.rolling_max_age_days_draft = raw;
+                if saved {
+                    PluginOutcome::none().with_save_settings()
+                } else {
+                    PluginOutcome::none()
+                }
+            }
+            XMessage::CommitRollingMaxAgeDaysInput => {
+                if let Ok(parsed) = self.rolling_max_age_days_draft.trim().parse::<i64>() {
+                    let clamped = parsed.clamp(1, 3650) as u32;
+                    self.settings.rolling_max_age_days = clamped;
+                    self.rolling_max_age_days_draft = clamped.to_string();
+                    PluginOutcome::none().with_save_settings()
+                } else {
+                    self.rolling_max_age_days_draft =
+                        self.settings.rolling_max_age_days.to_string();
+                    PluginOutcome::none()
+                }
             }
             XMessage::ResetRollingMaxAgeDays => {
                 self.settings.rolling_max_age_days = DEFAULT_ROLLING_MAX_AGE_DAYS;
+                self.rolling_max_age_days_draft = DEFAULT_ROLLING_MAX_AGE_DAYS.to_string();
                 PluginOutcome::none().with_save_settings()
             }
             XMessage::StepRollingMaxSizeMib(delta) => {
                 let cur = i64::from(self.settings.rolling_max_size_mib);
                 self.settings.rolling_max_size_mib =
                     (cur + i64::from(delta)).clamp(64, 65_536) as u32;
+                self.rolling_max_size_mib_draft = self.settings.rolling_max_size_mib.to_string();
                 PluginOutcome::none().with_save_settings()
+            }
+            XMessage::SetRollingMaxSizeMibInput(raw) => {
+                let mut saved = false;
+                if let Ok(parsed) = raw.trim().parse::<u32>()
+                    && (64..=65_536).contains(&parsed)
+                {
+                    self.settings.rolling_max_size_mib = parsed;
+                    saved = true;
+                }
+                self.rolling_max_size_mib_draft = raw;
+                if saved {
+                    PluginOutcome::none().with_save_settings()
+                } else {
+                    PluginOutcome::none()
+                }
+            }
+            XMessage::CommitRollingMaxSizeMibInput => {
+                if let Ok(parsed) = self.rolling_max_size_mib_draft.trim().parse::<i64>() {
+                    let clamped = parsed.clamp(64, 65_536) as u32;
+                    self.settings.rolling_max_size_mib = clamped;
+                    self.rolling_max_size_mib_draft = clamped.to_string();
+                    PluginOutcome::none().with_save_settings()
+                } else {
+                    self.rolling_max_size_mib_draft =
+                        self.settings.rolling_max_size_mib.to_string();
+                    PluginOutcome::none()
+                }
             }
             XMessage::ResetRollingMaxSizeMib => {
                 self.settings.rolling_max_size_mib = DEFAULT_ROLLING_MAX_SIZE_MIB;
+                self.rolling_max_size_mib_draft = DEFAULT_ROLLING_MAX_SIZE_MIB.to_string();
                 PluginOutcome::none().with_save_settings()
             }
             XMessage::SettingsPruneRollingCacheNow => {
@@ -4297,6 +4483,178 @@ impl PluginCore for XCore {
                 } else {
                     PluginOutcome::none()
                 }
+            }
+            XMessage::SetPinnedArchiveDirDraft(raw) => {
+                self.pinned_archive_dir_draft = raw;
+                PluginOutcome::none()
+            }
+            XMessage::SavePinnedArchiveDir => {
+                let trimmed = self.pinned_archive_dir_draft.trim();
+                let default_dir = self.default_pinned_archive_dir();
+                if trimmed.is_empty() || std::path::Path::new(trimmed) == default_dir {
+                    self.settings.pinned_archive_dir = None;
+                } else {
+                    self.settings.pinned_archive_dir = Some(PathBuf::from(trimmed));
+                }
+                self.pinned_archive_dir_draft = self
+                    .effective_pinned_archive_dir()
+                    .to_string_lossy()
+                    .into_owned();
+                self.rebuild_store();
+                PluginOutcome::none()
+                    .with_save_settings()
+                    .with_settings_status(SettingsStatus::Success(format!(
+                        "Saved Pinned Archive directory: {}",
+                        self.pinned_archive_dir_draft
+                    )))
+            }
+            XMessage::BrowsePinnedArchiveDir => {
+                let start = self.effective_pinned_archive_dir();
+                PluginOutcome::none().with_file_dialog(FileDialogRequest::pick_directory(
+                    "Select Pinned Archive Directory",
+                    (!start.as_os_str().is_empty()).then_some(start),
+                    XMessage::PinnedArchiveDirPicked,
+                ))
+            }
+            XMessage::PinnedArchiveDirPicked(picked) => {
+                let Some(path) = picked else {
+                    return PluginOutcome::none();
+                };
+                let default_dir = self.default_pinned_archive_dir();
+                if path == default_dir {
+                    self.settings.pinned_archive_dir = None;
+                } else {
+                    self.settings.pinned_archive_dir = Some(path);
+                }
+                self.pinned_archive_dir_draft = self
+                    .effective_pinned_archive_dir()
+                    .to_string_lossy()
+                    .into_owned();
+                self.rebuild_store();
+                PluginOutcome::none()
+                    .with_save_settings()
+                    .with_settings_status(SettingsStatus::Success(format!(
+                        "Updated Pinned Archive directory: {}",
+                        self.pinned_archive_dir_draft
+                    )))
+            }
+            XMessage::OpenPinnedArchiveFolder => {
+                let dir = self.effective_pinned_archive_dir();
+                self.open_folder_sandbox_safe(dir)
+            }
+            XMessage::ResetPinnedArchiveDir => {
+                self.settings.pinned_archive_dir = None;
+                self.pinned_archive_dir_draft = self
+                    .effective_pinned_archive_dir()
+                    .to_string_lossy()
+                    .into_owned();
+                self.rebuild_store();
+                PluginOutcome::none()
+                    .with_save_settings()
+                    .with_settings_status(SettingsStatus::Success(
+                        "Reset Pinned Archive directory to default.".to_string(),
+                    ))
+            }
+            XMessage::SetRollingCacheDirDraft(raw) => {
+                self.rolling_cache_dir_draft = raw;
+                PluginOutcome::none()
+            }
+            XMessage::SaveRollingCacheDir => {
+                let trimmed = self.rolling_cache_dir_draft.trim();
+                let default_dir = self.default_rolling_cache_dir();
+                if trimmed.is_empty() || std::path::Path::new(trimmed) == default_dir {
+                    self.settings.rolling_cache_dir = None;
+                } else {
+                    self.settings.rolling_cache_dir = Some(PathBuf::from(trimmed));
+                }
+                self.rolling_cache_dir_draft = self
+                    .effective_rolling_cache_dir()
+                    .to_string_lossy()
+                    .into_owned();
+                self.rebuild_store();
+                PluginOutcome::none()
+                    .with_save_settings()
+                    .with_settings_status(SettingsStatus::Success(format!(
+                        "Saved Rolling Cache directory: {}",
+                        self.rolling_cache_dir_draft
+                    )))
+            }
+            XMessage::BrowseRollingCacheDir => {
+                let start = self.effective_rolling_cache_dir();
+                PluginOutcome::none().with_file_dialog(FileDialogRequest::pick_directory(
+                    "Select Rolling Cache Directory",
+                    (!start.as_os_str().is_empty()).then_some(start),
+                    XMessage::RollingCacheDirPicked,
+                ))
+            }
+            XMessage::RollingCacheDirPicked(picked) => {
+                let Some(path) = picked else {
+                    return PluginOutcome::none();
+                };
+                let default_dir = self.default_rolling_cache_dir();
+                if path == default_dir {
+                    self.settings.rolling_cache_dir = None;
+                } else {
+                    self.settings.rolling_cache_dir = Some(path);
+                }
+                self.rolling_cache_dir_draft = self
+                    .effective_rolling_cache_dir()
+                    .to_string_lossy()
+                    .into_owned();
+                self.rebuild_store();
+                PluginOutcome::none()
+                    .with_save_settings()
+                    .with_settings_status(SettingsStatus::Success(format!(
+                        "Updated Rolling Cache directory: {}",
+                        self.rolling_cache_dir_draft
+                    )))
+            }
+            XMessage::OpenRollingCacheFolder => {
+                let dir = self.effective_rolling_cache_dir();
+                self.open_folder_sandbox_safe(dir)
+            }
+            XMessage::ResetRollingCacheDir => {
+                self.settings.rolling_cache_dir = None;
+                self.rolling_cache_dir_draft = self
+                    .effective_rolling_cache_dir()
+                    .to_string_lossy()
+                    .into_owned();
+                self.rebuild_store();
+                PluginOutcome::none()
+                    .with_save_settings()
+                    .with_settings_status(SettingsStatus::Success(
+                        "Reset Rolling Cache directory to default.".to_string(),
+                    ))
+            }
+            XMessage::SetThreadFolderTemplateDraft(raw) => {
+                self.archive_naming_draft.thread_folder_template = raw;
+                PluginOutcome::none()
+            }
+            XMessage::SetMediaFilenameTemplateDraft(raw) => {
+                self.archive_naming_draft.media_filename_template = raw;
+                PluginOutcome::none()
+            }
+            XMessage::SaveArchiveNamingTemplates => {
+                let normalized = self.archive_naming_draft.clone().normalized();
+                self.settings.archive_naming = normalized.clone();
+                self.archive_naming_draft = normalized;
+                self.rebuild_store();
+                PluginOutcome::none()
+                    .with_save_settings()
+                    .with_settings_status(SettingsStatus::Success(
+                        "Saved X archive naming templates.".to_string(),
+                    ))
+            }
+            XMessage::ResetArchiveNamingTemplates => {
+                let defaults = XArchiveNamingConfig::default();
+                self.settings.archive_naming = defaults.clone();
+                self.archive_naming_draft = defaults;
+                self.rebuild_store();
+                PluginOutcome::none()
+                    .with_save_settings()
+                    .with_settings_status(SettingsStatus::Success(
+                        "Reset X archive naming templates to defaults.".to_string(),
+                    ))
             }
             XMessage::SetFilterDraftKind(kind) => {
                 self.filter_draft_kind = kind;
@@ -4324,6 +4682,7 @@ impl PluginCore for XCore {
                         self.filter_draft_pattern.clear();
                         self.filter_draft_error = None;
                         self.settings.filter_rules.push(candidate);
+                        self.sync_filter_rules_text();
                         let tids = state.tabs.live_ids();
                         for tid in tids {
                             if let Some(t) = state.tab_mut(tid) {
@@ -4346,6 +4705,7 @@ impl PluginCore for XCore {
                 Ok(()) => {
                     self.settings.filter_rules.push(rule);
                     self.filter_draft_error = None;
+                    self.sync_filter_rules_text();
                     let tids = state.tabs.live_ids();
                     for tid in tids {
                         if let Some(t) = state.tab_mut(tid) {
@@ -4365,6 +4725,7 @@ impl PluginCore for XCore {
                     if enabled {
                         rule.precompile();
                     }
+                    self.sync_filter_rules_text();
                     let tids = state.tabs.live_ids();
                     for tid in tids {
                         if let Some(t) = state.tab_mut(tid) {
@@ -4378,6 +4739,7 @@ impl PluginCore for XCore {
             XMessage::RemoveFilterRule(index) => {
                 if index < self.settings.filter_rules.len() {
                     self.settings.filter_rules.remove(index);
+                    self.sync_filter_rules_text();
                     let tids = state.tabs.live_ids();
                     for tid in tids {
                         if let Some(t) = state.tab_mut(tid) {
@@ -4391,7 +4753,34 @@ impl PluginCore for XCore {
             XMessage::ClearFilterRules => {
                 self.settings.filter_rules.clear();
                 self.filter_draft_error = None;
+                self.sync_filter_rules_text();
+                let tids = state.tabs.live_ids();
+                for tid in tids {
+                    if let Some(t) = state.tab_mut(tid) {
+                        self.clamp_tab_focus_after_filter_change(t);
+                    }
+                }
                 PluginOutcome::none().with_save_settings()
+            }
+            XMessage::SetFilterRulesText(raw) => {
+                self.filter_rules_text_draft = raw.clone();
+                match parse_x_filter_rules_text(&raw) {
+                    Ok(rules) => {
+                        self.filter_rules_text_error = None;
+                        self.settings.filter_rules = rules;
+                        let tids = state.tabs.live_ids();
+                        for tid in tids {
+                            if let Some(t) = state.tab_mut(tid) {
+                                self.clamp_tab_focus_after_filter_change(t);
+                            }
+                        }
+                        PluginOutcome::none().with_save_settings()
+                    }
+                    Err(err) => {
+                        self.filter_rules_text_error = Some(err.clone());
+                        PluginOutcome::none().with_settings_status(SettingsStatus::Error(err))
+                    }
+                }
             }
             XMessage::ToggleHideReposts(tab_id) => {
                 if let Some(tab) = state.tab_mut(tab_id) {
@@ -4485,10 +4874,41 @@ impl PluginCore for XCore {
                 let cur = i64::from(self.settings.auto_refresh_interval_secs);
                 self.settings.auto_refresh_interval_secs =
                     (cur + i64::from(delta)).clamp(15, 3600) as u32;
+                self.auto_refresh_interval_secs_draft =
+                    self.settings.auto_refresh_interval_secs.to_string();
                 PluginOutcome::none().with_save_settings()
+            }
+            XMessage::SetAutoRefreshIntervalSecsInput(raw) => {
+                let mut saved = false;
+                if let Ok(parsed) = raw.trim().parse::<u32>()
+                    && (15..=3600).contains(&parsed)
+                {
+                    self.settings.auto_refresh_interval_secs = parsed;
+                    saved = true;
+                }
+                self.auto_refresh_interval_secs_draft = raw;
+                if saved {
+                    PluginOutcome::none().with_save_settings()
+                } else {
+                    PluginOutcome::none()
+                }
+            }
+            XMessage::CommitAutoRefreshIntervalSecsInput => {
+                if let Ok(parsed) = self.auto_refresh_interval_secs_draft.trim().parse::<i64>() {
+                    let clamped = parsed.clamp(15, 3600) as u32;
+                    self.settings.auto_refresh_interval_secs = clamped;
+                    self.auto_refresh_interval_secs_draft = clamped.to_string();
+                    PluginOutcome::none().with_save_settings()
+                } else {
+                    self.auto_refresh_interval_secs_draft =
+                        self.settings.auto_refresh_interval_secs.to_string();
+                    PluginOutcome::none()
+                }
             }
             XMessage::ResetAutoRefreshIntervalSecs => {
                 self.settings.auto_refresh_interval_secs = DEFAULT_AUTO_REFRESH_INTERVAL_SECS;
+                self.auto_refresh_interval_secs_draft =
+                    DEFAULT_AUTO_REFRESH_INTERVAL_SECS.to_string();
                 PluginOutcome::none().with_save_settings()
             }
             XMessage::SetExternalPlaybackMode(mode) => {
@@ -4869,7 +5289,8 @@ impl PluginCore for XCore {
         match event {
             PluginEvent::ProfilePathsChanged(pctx) => {
                 self.data_dir = Some(pctx.plugin_data_dir.clone());
-                self.store = Some(XStore::new(&pctx.plugin_data_dir));
+                self.sync_storage_and_stepper_drafts();
+                self.rebuild_store();
                 self.is_sandboxed = pctx.is_sandboxed;
                 self.external_player_command = pctx.external_player_command.clone();
                 self.yt_dlp_command = pctx.yt_dlp_command.clone();

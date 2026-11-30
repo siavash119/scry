@@ -579,3 +579,74 @@ async fn unified_feed_filter_stubs_and_cross_plugin_unicode_regex_search_with_ju
         );
     }
 }
+
+#[tokio::test]
+async fn unified_feed_hybrid_filter_editor_two_way_syncs_quick_add_toggles_and_text_area_in_iced() {
+    use scry_runtime::SettingsControlSpec;
+
+    let sandbox = TestSandbox::new("unified_feed_hybrid_filters_iced");
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
+    let router = scry_iced::ViewRouter::new().with_plugin(NotesPlugin::new());
+    let (mut shell, _) = scry_iced::BrowserShell::new(profile, router);
+
+    // 1. Add a rule via Quick-Add -> updates unified_feed_filter_rules_text live
+    for msg in [
+        ShellSettingsMessage::SetUnifiedFeedFilterDraftAction(FeedFilterAction::CollapseStub),
+        ShellSettingsMessage::SetUnifiedFeedFilterDraftPattern("/spoiler\\s+alert/i".to_string()),
+        ShellSettingsMessage::AddUnifiedFeedFilterRule,
+    ] {
+        let _ = shell.update(scry_iced::ShellMessage::Settings(SettingsEvent::ui(
+            msg, false,
+        )));
+    }
+
+    let spec = shell
+        .settings()
+        .global_section_spec("appearance", shell.router().runtime());
+    match spec.find_text_area("unified_feed_filter_rules_text") {
+        Some(SettingsControlSpec::TextArea { value, .. }) => {
+            assert_eq!(value, "/spoiler\\s+alert/i; stub");
+        }
+        other => panic!("expected unified_feed_filter_rules_text TextArea, got {other:?}"),
+    }
+
+    // 2. Edit unified_feed_filter_rules_text directly -> updates unified_feed_filter_rules live!
+    let _ = shell.update(scry_iced::ShellMessage::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::SetUnifiedFeedFilterRulesText(
+            "# comment\ncrypto scam; hide\n#ad; stub\n# disabled: @bot; hide".to_string(),
+        ),
+        false,
+    )));
+    assert_eq!(shell.settings().unified_feed_filter_rules.len(), 3);
+    assert_eq!(
+        shell.settings().unified_feed_filter_rules[1].action,
+        FeedFilterAction::CollapseStub
+    );
+    assert!(!shell.settings().unified_feed_filter_rules[2].enabled);
+
+    // 3. Invalid regex in unified_feed_filter_rules_text keeps 3 valid rules without panic
+    let _ = shell.update(scry_iced::ShellMessage::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::SetUnifiedFeedFilterRulesText("/[unclosed(/i; hide".to_string()),
+        false,
+    )));
+    assert_eq!(shell.settings().unified_feed_filter_rules.len(), 3);
+
+    // 4. Open scry://settings/appearance in scry-iced and lay out multi-line text_editor cleanly
+    let _ = shell.open_settings_tab(Some("appearance"));
+    let renderer = <iced::Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless renderer");
+    let mut el = shell.view();
+    let mut tree = Tree::empty();
+    tree.diff(&mut el);
+    el.layout(
+        &mut tree,
+        &renderer,
+        &layout::Limits::new(iced::Size::ZERO, iced::Size::new(1100.0, 800.0)),
+    );
+    assert!(tree.size.width > 0.0);
+}
+

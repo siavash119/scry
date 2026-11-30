@@ -47,7 +47,8 @@ pub use universal_card::{
 pub use feed::{
     ContainerViewMode, FeedFilterAction, FeedFilterRule, FeedItem, FeedMediaAttachment,
     FeedMediaLayout, FeedQuotedCard, MediaKey, UNIFIED_FEED_THUMB_MAX_BOX,
-    matching_feed_item_indices, sort_feed_items_chronologically,
+    format_feed_filter_rules_text, matching_feed_item_indices, parse_feed_filter_rules_text,
+    sort_feed_items_chronologically,
 };
 pub use screenshot::{
     DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE, DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET,

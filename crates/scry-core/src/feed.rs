@@ -185,6 +185,103 @@ impl FeedFilterRule {
     pub fn summary_label(&self) -> String {
         self.pattern.trim().to_string()
     }
+
+    pub fn to_rule_line(&self) -> String {
+        let pat = self.pattern.trim();
+        let action_tok = match self.action {
+            FeedFilterAction::Hide => "hide",
+            FeedFilterAction::CollapseStub => "stub",
+        };
+        if self.enabled {
+            format!("{pat}; {action_tok}")
+        } else {
+            format!("# disabled: {pat}; {action_tok}")
+        }
+    }
+}
+
+fn parse_feed_action_token(raw: &str) -> Option<FeedFilterAction> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "hide" => Some(FeedFilterAction::Hide),
+        "stub" | "collapse" | "collapse_stub" | "collapse stub" => {
+            Some(FeedFilterAction::CollapseStub)
+        }
+        _ => None,
+    }
+}
+
+fn split_feed_rule_body(body: &str) -> (&str, FeedFilterAction) {
+    if let Some((left, right)) = body.rsplit_once(';')
+        && let Some(act) = parse_feed_action_token(right)
+    {
+        return (left.trim(), act);
+    }
+    if let Some((left, right)) = body.split_once(';')
+        && let Some(act) = parse_feed_action_token(left)
+        && !right.trim().is_empty()
+    {
+        return (right.trim(), act);
+    }
+    (body.trim(), FeedFilterAction::Hide)
+}
+
+/// Formats [`FeedFilterRule`]s into bulk-editable hybrid filter syntax (`pattern; hide|stub` and
+/// `# disabled: ...` for paused rules).
+pub fn format_feed_filter_rules_text(rules: &[FeedFilterRule]) -> String {
+    rules
+        .iter()
+        .filter(|r| !r.pattern.trim().is_empty())
+        .map(FeedFilterRule::to_rule_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Parses bulk-editable hybrid filter lines (`# comments`, `# disabled: ...`, `/regex/flags; stub`,
+/// `#hashtag; hide`, `@handle; stub`, or `keyword; hide`) into [`FeedFilterRule`]s.
+pub fn parse_feed_filter_rules_text(raw: &str) -> Result<Vec<FeedFilterRule>, String> {
+    let mut out = Vec::new();
+    for (idx, raw_line) in raw.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (enabled, body) = if let Some(after_hash) = trimmed.strip_prefix('#') {
+            let after_ws = after_hash.trim_start();
+            if let Some(rest) = after_ws
+                .get(..9)
+                .filter(|p| p.eq_ignore_ascii_case("disabled:"))
+                .and_then(|_| after_ws.get(9..))
+            {
+                (false, rest.trim())
+            } else if after_hash.is_empty() || after_hash.starts_with(char::is_whitespace) {
+                continue;
+            } else {
+                (true, trimmed)
+            }
+        } else {
+            (true, trimmed)
+        };
+
+        let (pattern_part, action) = split_feed_rule_body(body);
+        if pattern_part.is_empty() {
+            return Err(format!("Line {line_no}: filter pattern cannot be empty."));
+        }
+        if let Some((pat, flags)) = parse_slash_query(pattern_part) {
+            let ci = !flags.contains('c');
+            if CompiledRegex::compile_with_case(pat, ci).is_err() {
+                return Err(format!("Line {line_no}: invalid regular expression /{pat}/{flags}."));
+            }
+        } else if pattern_part.starts_with('/') {
+            return Err(format!(
+                "Line {line_no}: invalid or unclosed /regex/flags syntax in '{pattern_part}'."
+            ));
+        }
+        let mut rule = FeedFilterRule::new(pattern_part, action);
+        rule.enabled = enabled;
+        out.push(rule);
+    }
+    Ok(out)
 }
 
 /// Embedded quoted-post preview card projected onto a [`FeedItem`].
@@ -1095,3 +1192,41 @@ pub fn sort_feed_items_chronologically(items: &mut [FeedItem], newest_first: boo
             .then_with(|| a.id.cmp(&b.id))
     });
 }
+
+#[cfg(test)]
+mod filter_syntax_tests {
+    use super::*;
+
+    #[test]
+    fn feed_filter_rules_text_roundtrips_comments_hashtags_handles_regex_and_disabled_lines() {
+        let mut disabled_rule = FeedFilterRule::hide("@bot_account");
+        disabled_rule.enabled = false;
+        let rules = vec![
+            FeedFilterRule::hide("crypto scam"),
+            FeedFilterRule::collapse_stub("/spoiler\\s+alert/i"),
+            FeedFilterRule::hide("#ad"),
+            disabled_rule,
+        ];
+
+        let formatted = format_feed_filter_rules_text(&rules);
+        assert_eq!(
+            formatted,
+            "crypto scam; hide\n/spoiler\\s+alert/i; stub\n#ad; hide\n# disabled: @bot_account; hide"
+        );
+
+        let with_comments = format!(
+            "# Unified feed rules\n\n{formatted}\n  # trailing comment\nbare keyword\n"
+        );
+        let parsed = parse_feed_filter_rules_text(&with_comments).expect("valid rules");
+        assert_eq!(parsed.len(), 5);
+        assert_eq!(parsed[0], rules[0]);
+        assert_eq!(parsed[1], rules[1]);
+        assert_eq!(parsed[2], rules[2]);
+        assert_eq!(parsed[3], rules[3]);
+        assert_eq!(parsed[4], FeedFilterRule::hide("bare keyword"));
+
+        assert!(parse_feed_filter_rules_text("/[unclosed(/i; stub").is_err());
+        assert!(parse_feed_filter_rules_text("/unclosed_slash").is_err());
+    }
+}
+

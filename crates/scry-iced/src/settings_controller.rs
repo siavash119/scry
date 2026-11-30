@@ -20,7 +20,9 @@ use crate::profile::{
     pick_save_settings_file,
 };
 use crate::router::{RouterMessage, ViewRouterMut, ViewRouterRef};
-use crate::settings_form::render_stateless_settings_section_spec;
+use crate::settings_form::{
+    DeclarativeSettingsEvent, render_settings_section_spec, render_stateless_settings_section_spec,
+};
 use crate::settings_view::{SettingsViewContext, settings_detail_pane_size, view_settings_tab};
 use crate::theme::{AppPalette, CustomColorsExt};
 
@@ -139,14 +141,40 @@ impl SettingsControllerIcedExt for SettingsController {
     }
 }
 
-/// Pre-parsed [`AppPalette`] cache and singleton OS `SettingsWindow` handle maintained inside
-/// [`crate::shell::BrowserShell`] alongside [`scry_runtime::SettingsController`].
-#[derive(Debug, Clone)]
+/// Pre-parsed [`AppPalette`] cache, global settings `TextArea` editor buffers, and singleton OS
+/// `SettingsWindow` handle maintained inside [`crate::shell::BrowserShell`] alongside
+/// [`scry_runtime::SettingsController`].
+#[derive(Debug)]
 pub(crate) struct IcedSettingsChrome {
     color_revision: u64,
     cached_global_palette: AppPalette,
     cached_plugin_palettes: HashMap<String, AppPalette>,
     pub window_id: Option<iced::window::Id>,
+    pub shell_settings_text_areas: HashMap<String, (String, iced::widget::text_editor::Content)>,
+    pub empty_editor_content: iced::widget::text_editor::Content,
+}
+
+impl Clone for IcedSettingsChrome {
+    fn clone(&self) -> Self {
+        let mut cloned_areas = HashMap::with_capacity(self.shell_settings_text_areas.len());
+        for (k, (raw, _)) in &self.shell_settings_text_areas {
+            cloned_areas.insert(
+                k.clone(),
+                (
+                    raw.clone(),
+                    iced::widget::text_editor::Content::with_text(raw),
+                ),
+            );
+        }
+        Self {
+            color_revision: self.color_revision,
+            cached_global_palette: self.cached_global_palette,
+            cached_plugin_palettes: self.cached_plugin_palettes.clone(),
+            window_id: self.window_id,
+            shell_settings_text_areas: cloned_areas,
+            empty_editor_content: iced::widget::text_editor::Content::new(),
+        }
+    }
 }
 
 impl IcedSettingsChrome {
@@ -156,9 +184,111 @@ impl IcedSettingsChrome {
             cached_global_palette: AppPalette::default(),
             cached_plugin_palettes: HashMap::new(),
             window_id: None,
+            shell_settings_text_areas: HashMap::new(),
+            empty_editor_content: iced::widget::text_editor::Content::new(),
         };
         s.sync_palettes(ctrl);
+        s.sync_text_areas(ctrl);
         s
+    }
+
+    pub fn sync_text_areas(&mut self, ctrl: &SettingsController) {
+        let id = "unified_feed_filter_rules_text";
+        let val = ctrl.unified_feed_filter_rules_text();
+        let needs_reset = match self.shell_settings_text_areas.get(id) {
+            Some((last_val, _)) => last_val != val,
+            None => true,
+        };
+        if needs_reset {
+            self.shell_settings_text_areas.insert(
+                id.to_string(),
+                (
+                    val.to_string(),
+                    iced::widget::text_editor::Content::with_text(val),
+                ),
+            );
+        }
+    }
+
+    pub fn view_settings<'a, M: Clone + 'static>(
+        &'a self,
+        ctrl: &'a SettingsController,
+        surface: SettingsSurface<'a>,
+        router: ViewRouterRef<'a>,
+        map_event: fn(SettingsEvent) -> M,
+        map_declarative: fn(DeclarativeSettingsEvent<ShellSettingsMessage>, bool) -> M,
+        map_plugin: fn(RouterMessage) -> M,
+    ) -> Element<'a, M> {
+        let p = self.global_palette(ctrl);
+        let (sec, surface_size, is_standalone_window) = match surface {
+            SettingsSurface::Window => (
+                ctrl.window_section(),
+                Size::new(
+                    ctrl.shell_settings()
+                        .settings_window_width
+                        .max(MIN_SETTINGS_WINDOW_WIDTH),
+                    ctrl.shell_settings()
+                        .settings_window_height
+                        .max(MIN_SETTINGS_WINDOW_HEIGHT),
+                ),
+                true,
+            ),
+            SettingsSurface::Tab {
+                section,
+                surface_size,
+            } => (section, surface_size, false),
+        };
+
+        let detail_size = settings_detail_pane_size(surface_size);
+        let runtime_host = router.runtime();
+        let summaries =
+            runtime_host.settings_summaries(ctrl.shell_settings(), ctrl.profile().is_standalone);
+        let active_plugin = runtime_host.active_plugin_for_settings_section(
+            sec,
+            ctrl.shell_settings(),
+            ctrl.profile().is_standalone,
+        );
+        let section_body: Element<'a, M> = if let Some(plugin_el) = router
+            .view_plugin_settings_section(
+                sec,
+                detail_size,
+                p,
+                ctrl.shell_settings(),
+                ctrl.profile().is_standalone,
+            ) {
+            capture_focused_keyboard(plugin_el.map(map_plugin).boxed())
+        } else {
+            let global_spec = ctrl.global_section_spec(sec, runtime_host);
+            capture_focused_keyboard(
+                render_settings_section_spec(
+                    global_spec,
+                    &self.shell_settings_text_areas,
+                    &self.empty_editor_content,
+                    detail_size,
+                    &p,
+                )
+                .map(move |dev| map_declarative(dev, is_standalone_window))
+                .boxed(),
+            )
+        };
+        let settings_ctx = SettingsViewContext {
+            active_section: sec,
+            surface_size,
+            is_standalone: ctrl.profile().is_standalone,
+            is_standalone_window,
+            active_plugin,
+            pending_reset: ctrl.pending_reset(),
+            settings_status: ctrl.status(),
+            smooth_wheel_scrolling: ctrl.shell_settings().smooth_wheel_scrolling,
+            ui_font_size: ctrl.shell_settings().ui_font_size,
+            plugins: &summaries,
+        };
+        view_settings_tab(
+            settings_ctx,
+            section_body,
+            move |smsg| map_event(SettingsEvent::ui(smsg, is_standalone_window)),
+            &p,
+        )
     }
 
     pub fn sync_palettes(&mut self, ctrl: &SettingsController) {

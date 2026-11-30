@@ -11,6 +11,7 @@ use crate::client::conversation::{fetch_conversation_thread, fetch_expand_reply_
 use crate::client::{XClient, XClientError};
 
 use super::post::{ConversationThreadData, XMediaAttachment, XMediaKind, XPost};
+use super::settings::{XArchiveNamingConfig, XSettings};
 use super::timeline::{TimelineData, TimelinePage, XUserProfile};
 
 pub const DEFAULT_ROLLING_MAX_AGE_DAYS: u32 = 30;
@@ -79,12 +80,85 @@ pub struct XStoreStats {
 }
 
 #[derive(Debug, Clone)]
-pub struct XStore {
+struct TierPaths {
     root_dir: PathBuf,
     db_path: PathBuf,
     media_dir: PathBuf,
     thumbs_dir: PathBuf,
     orig_dir: PathBuf,
+}
+
+impl TierPaths {
+    fn new(root_dir: PathBuf) -> Self {
+        let db_path = root_dir.join("x_store.db");
+        let media_dir = root_dir.join("media");
+        let thumbs_dir = media_dir.join("thumbs");
+        let orig_dir = media_dir.join("orig");
+        Self {
+            root_dir,
+            db_path,
+            media_dir,
+            thumbs_dir,
+            orig_dir,
+        }
+    }
+
+    fn open_rw(&self) -> Result<Connection, String> {
+        if let Some(parent) = self.db_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create store dir {}: {e}", parent.display()))?;
+        }
+        let conn = Connection::open(&self.db_path)
+            .map_err(|e| format!("Failed to open {}: {e}", self.db_path.display()))?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| format!("Failed to set WAL mode: {e}"))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(|e| format!("Failed to set synchronous=NORMAL: {e}"))?;
+        conn.pragma_update(None, "foreign_keys", "ON")
+            .map_err(|e| format!("Failed to enable foreign_keys: {e}"))?;
+        XStore::init_schema(&conn)?;
+        Ok(conn)
+    }
+
+    fn open_if_exists(&self) -> Result<Option<Connection>, String> {
+        if !self.db_path.is_file() {
+            return Ok(None);
+        }
+        self.open_rw().map(Some)
+    }
+
+    fn resolve_media_path(&self, rel: &str) -> Option<PathBuf> {
+        let rel_path = Path::new(rel);
+        if rel_path.is_absolute() {
+            return rel_path.is_file().then(|| rel_path.to_path_buf());
+        }
+        let from_root = self.root_dir.join(rel);
+        if from_root.is_file() {
+            return Some(from_root);
+        }
+        let from_media = self.media_dir.join(rel);
+        if from_media.is_file() {
+            return Some(from_media);
+        }
+        None
+    }
+
+    fn candidate_removal_paths(&self, rel: &str) -> Vec<PathBuf> {
+        let rel_path = Path::new(rel);
+        if rel_path.is_absolute() {
+            vec![rel_path.to_path_buf()]
+        } else {
+            vec![self.root_dir.join(rel), self.media_dir.join(rel)]
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct XStore {
+    pinned: TierPaths,
+    rolling: TierPaths,
+    legacy_root: Option<TierPaths>,
+    naming: XArchiveNamingConfig,
 }
 
 pub fn now_unix_secs() -> i64 {
@@ -454,40 +528,157 @@ pub fn merge_thread_preserving_pinned_deleted(
     }
 }
 
+fn split_filename_suffix(suffix: &str) -> (String, String) {
+    let clean: String = suffix
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '.' | '_' | '-'))
+        .take(64)
+        .collect();
+    if let Some((stem, ext)) = clean.rsplit_once('.') {
+        (stem.to_string(), sanitize_ext(ext))
+    } else if !clean.is_empty() {
+        ("orig".to_string(), sanitize_ext(&clean))
+    } else {
+        ("orig".to_string(), "bin".to_string())
+    }
+}
+
+fn orig_stem_from_attachment(att: &XMediaAttachment) -> String {
+    let candidate = att
+        .video_mp4_url
+        .as_deref()
+        .or_else(|| att.full_urls.first().map(String::as_str))
+        .unwrap_or(&att.thumb_url);
+    let without_query = candidate.split('?').next().unwrap_or(candidate);
+    let base = without_query.rsplit('/').next().unwrap_or("orig");
+    let stem = base.split('.').next().unwrap_or(base);
+    sanitize_token(stem)
+}
+
 impl XStore {
     pub fn new(plugin_data_dir: impl AsRef<Path>) -> Self {
-        let root_dir = plugin_data_dir.as_ref().to_path_buf();
-        let db_path = root_dir.join("x_store.db");
-        let media_dir = root_dir.join("media");
-        let thumbs_dir = media_dir.join("thumbs");
-        let orig_dir = media_dir.join("orig");
+        let base = plugin_data_dir.as_ref().to_path_buf();
         Self {
-            root_dir,
-            db_path,
-            media_dir,
-            thumbs_dir,
-            orig_dir,
+            pinned: TierPaths::new(base.clone()),
+            rolling: TierPaths::new(base.join("rolling_cache")),
+            legacy_root: None,
+            naming: XArchiveNamingConfig::default(),
+        }
+    }
+
+    pub fn with_config(
+        pinned_archive_dir: impl AsRef<Path>,
+        rolling_cache_dir: impl AsRef<Path>,
+        naming: XArchiveNamingConfig,
+    ) -> Self {
+        Self {
+            pinned: TierPaths::new(pinned_archive_dir.as_ref().to_path_buf()),
+            rolling: TierPaths::new(rolling_cache_dir.as_ref().to_path_buf()),
+            legacy_root: None,
+            naming: naming.normalized(),
+        }
+    }
+
+    pub fn from_settings(plugin_data_dir: impl AsRef<Path>, settings: &XSettings) -> Self {
+        let base = plugin_data_dir.as_ref();
+        let pinned_dir = settings.effective_pinned_archive_dir(base);
+        let rolling_dir = settings.effective_rolling_cache_dir(base);
+        let legacy_root = (pinned_dir != base && rolling_dir != base)
+            .then(|| TierPaths::new(base.to_path_buf()));
+        Self {
+            pinned: TierPaths::new(pinned_dir),
+            rolling: TierPaths::new(rolling_dir),
+            legacy_root,
+            naming: settings.archive_naming.clone().normalized(),
         }
     }
 
     pub fn root_dir(&self) -> &Path {
-        &self.root_dir
+        &self.pinned.root_dir
+    }
+
+    pub fn pinned_archive_dir(&self) -> &Path {
+        &self.pinned.root_dir
+    }
+
+    pub fn rolling_cache_dir(&self) -> &Path {
+        &self.rolling.root_dir
     }
 
     pub fn db_path(&self) -> &Path {
-        &self.db_path
+        &self.pinned.db_path
+    }
+
+    pub fn rolling_db_path(&self) -> &Path {
+        &self.rolling.db_path
     }
 
     pub fn thumbs_dir(&self) -> &Path {
-        &self.thumbs_dir
+        &self.pinned.thumbs_dir
     }
 
     pub fn orig_dir(&self) -> &Path {
-        &self.orig_dir
+        &self.pinned.orig_dir
+    }
+
+    pub fn archive_naming(&self) -> &XArchiveNamingConfig {
+        &self.naming
+    }
+
+    fn read_tiers(&self) -> Vec<&TierPaths> {
+        let mut out = vec![&self.pinned];
+        if self.rolling.db_path != self.pinned.db_path {
+            out.push(&self.rolling);
+        }
+        if let Some(ref leg) = self.legacy_root
+            && leg.db_path != self.pinned.db_path
+            && leg.db_path != self.rolling.db_path
+        {
+            out.push(leg);
+        }
+        out
+    }
+
+    fn resolve_stored_thread_folder(&self, focal_status_id: u64) -> Option<(PathBuf, String)> {
+        for tier in [&self.pinned].into_iter().chain(self.legacy_root.iter()) {
+            let Ok(Some(conn)) = tier.open_if_exists() else {
+                continue;
+            };
+            let row: Option<(i64, Option<String>, String)> = conn
+                .query_row(
+                    "SELECT pinned, archive_rel_dir, thread_json FROM threads WHERE focal_status_id = ?1",
+                    params![focal_status_id as i64],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            if let Some((pinned_int, rel_opt, thread_json)) = row {
+                if let Some(rel) = rel_opt.filter(|s| !s.trim().is_empty()) {
+                    return Some((tier.root_dir.clone(), rel));
+                }
+                if pinned_int != 0 {
+                    let legacy_cand = format!("threads/{focal_status_id}");
+                    if tier.root_dir.join(&legacy_cand).is_dir() {
+                        return Some((tier.root_dir.clone(), legacy_cand));
+                    }
+                    if let Ok(parsed) = serde_json::from_str::<ConversationThreadData>(&thread_json)
+                    {
+                        let rel = self.naming.format_thread_folder(&parsed, now_unix_secs());
+                        return Some((tier.root_dir.clone(), rel));
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn thread_screenshots_dir(&self, focal_status_id: u64) -> PathBuf {
-        self.root_dir
+        if let Some((base_root, rel)) = self.resolve_stored_thread_folder(focal_status_id) {
+            return base_root.join(rel).join("screenshots");
+        }
+        self.pinned
+            .root_dir
             .join("threads")
             .join(focal_status_id.to_string())
             .join("screenshots")
@@ -498,30 +689,6 @@ impl XStore {
             .ok()
             .filter(|&pinned| pinned)
             .map(|_| self.thread_screenshots_dir(focal_status_id))
-    }
-
-    fn open_rw(&self) -> Result<Connection, String> {
-        if let Some(parent) = self.db_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create store dir {}: {e}", parent.display()))?;
-        }
-        let conn = Connection::open(&self.db_path)
-            .map_err(|e| format!("Failed to open {}: {e}", self.db_path.display()))?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|e| format!("Failed to set WAL mode: {e}"))?;
-        conn.pragma_update(None, "synchronous", "NORMAL")
-            .map_err(|e| format!("Failed to set synchronous=NORMAL: {e}"))?;
-        conn.pragma_update(None, "foreign_keys", "ON")
-            .map_err(|e| format!("Failed to enable foreign_keys: {e}"))?;
-        Self::init_schema(&conn)?;
-        Ok(conn)
-    }
-
-    fn open_if_exists(&self) -> Result<Option<Connection>, String> {
-        if !self.db_path.is_file() {
-            return Ok(None);
-        }
-        self.open_rw().map(Some)
     }
 
     fn init_schema(conn: &Connection) -> Result<(), String> {
@@ -544,7 +711,8 @@ impl XStore {
                 ingested_at_unix INTEGER NOT NULL,
                 pinned INTEGER NOT NULL DEFAULT 0,
                 deleted INTEGER NOT NULL DEFAULT 0,
-                thread_json TEXT NOT NULL
+                thread_json TEXT NOT NULL,
+                archive_rel_dir TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_threads_pinned_ingested
                 ON threads(pinned, ingested_at_unix ASC);
@@ -582,54 +750,253 @@ impl XStore {
                 ON feed_views(updated_at_unix ASC);
             "#,
         )
-        .map_err(|e| format!("Failed to initialize x_store.db schema: {e}"))
+        .map_err(|e| format!("Failed to initialize x_store.db schema: {e}"))?;
+        let _ = conn.execute("ALTER TABLE threads ADD COLUMN archive_rel_dir TEXT", []);
+        Ok(())
     }
 
     pub fn journal_mode(&self) -> Result<String, String> {
-        let conn = self.open_rw()?;
+        let conn = if self.pinned.db_path.is_file() {
+            self.pinned.open_rw()?
+        } else if self.rolling.db_path.is_file() {
+            self.rolling.open_rw()?
+        } else {
+            self.pinned.open_rw()?
+        };
         conn.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
             .map_err(|e| format!("Failed to query journal_mode: {e}"))
     }
 
     pub fn is_thread_pinned(&self, focal_status_id: u64) -> Result<bool, String> {
-        let Some(conn) = self.open_if_exists()? else {
-            return Ok(false);
-        };
-        let flag: Option<i64> = conn
-            .query_row(
-                "SELECT pinned FROM threads WHERE focal_status_id = ?1",
-                params![focal_status_id as i64],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| format!("Failed to query thread pin state: {e}"))?;
-        if flag.unwrap_or(0) != 0 {
-            return Ok(true);
+        for tier in self.read_tiers() {
+            let Some(conn) = tier.open_if_exists()? else {
+                continue;
+            };
+            let flag: Option<i64> = conn
+                .query_row(
+                    "SELECT pinned FROM threads WHERE focal_status_id = ?1",
+                    params![focal_status_id as i64],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("Failed to query thread pin state: {e}"))?;
+            if flag.unwrap_or(0) != 0 {
+                return Ok(true);
+            }
+            let post_flag: Option<i64> = conn
+                .query_row(
+                    "SELECT pinned FROM posts WHERE status_id = ?1",
+                    params![focal_status_id as i64],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("Failed to query post pin state: {e}"))?;
+            if post_flag.unwrap_or(0) != 0 {
+                return Ok(true);
+            }
         }
-        let post_flag: Option<i64> = conn
-            .query_row(
-                "SELECT pinned FROM posts WHERE status_id = ?1",
-                params![focal_status_id as i64],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| format!("Failed to query post pin state: {e}"))?;
-        Ok(post_flag.unwrap_or(0) != 0)
+        Ok(false)
     }
 
     pub fn is_post_pinned(&self, status_id: u64) -> Result<bool, String> {
-        let Some(conn) = self.open_if_exists()? else {
-            return Ok(false);
-        };
-        let post_flag: Option<i64> = conn
+        for tier in self.read_tiers() {
+            let Some(conn) = tier.open_if_exists()? else {
+                continue;
+            };
+            let post_flag: Option<i64> = conn
+                .query_row(
+                    "SELECT pinned FROM posts WHERE status_id = ?1",
+                    params![status_id as i64],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("Failed to query post pin state: {e}"))?;
+            if post_flag.unwrap_or(0) != 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn is_status_pinned_anywhere(&self, status_id: u64) -> Result<bool, String> {
+        for tier in [&self.pinned].into_iter().chain(self.legacy_root.iter()) {
+            let Some(conn) = tier.open_if_exists()? else {
+                continue;
+            };
+            let pflag: Option<i64> = conn
+                .query_row(
+                    "SELECT pinned FROM posts WHERE status_id = ?1",
+                    params![status_id as i64],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("Failed to check post pin: {e}"))?;
+            if pflag.unwrap_or(0) != 0 {
+                return Ok(true);
+            }
+            let in_pinned_thread: Option<i64> = conn
+                .query_row(
+                    r#"
+                    SELECT 1 FROM thread_posts tp
+                    JOIN threads t ON t.focal_status_id = tp.focal_status_id
+                    WHERE tp.status_id = ?1 AND t.pinned = 1
+                    LIMIT 1
+                    "#,
+                    params![status_id as i64],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("Failed to check thread_posts pin: {e}"))?;
+            if in_pinned_thread.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn lookup_pinned_media_context(
+        &self,
+        conn: &Connection,
+        status_id: u64,
+        media_id: &str,
+    ) -> (Option<String>, String, usize, String) {
+        let mut handle = "unknown".to_string();
+        let mut idx_one_based = 1usize;
+        let mut orig_stem = "orig".to_string();
+
+        if let Ok(Some(post_json)) = conn
             .query_row(
-                "SELECT pinned FROM posts WHERE status_id = ?1",
+                "SELECT post_json FROM posts WHERE status_id = ?1",
                 params![status_id as i64],
-                |row| row.get(0),
+                |r| r.get::<_, String>(0),
             )
             .optional()
-            .map_err(|e| format!("Failed to query post pin state: {e}"))?;
-        Ok(post_flag.unwrap_or(0) != 0)
+            && let Ok(post) = serde_json::from_str::<XPost>(&post_json)
+        {
+            if !post.author.handle.trim().is_empty() {
+                handle = post.author.handle.clone();
+            }
+            if let Some((pos, att)) = post
+                .media
+                .iter()
+                .enumerate()
+                .find(|(_, m)| m.media_id == media_id)
+            {
+                idx_one_based = pos + 1;
+                orig_stem = orig_stem_from_attachment(att);
+            } else if let Some(ref qp) = post.quoted_post
+                && let Some((pos, att)) = qp
+                    .media
+                    .iter()
+                    .enumerate()
+                    .find(|(_, m)| m.media_id == media_id)
+            {
+                if !qp.author.handle.trim().is_empty() {
+                    handle = qp.author.handle.clone();
+                }
+                idx_one_based = pos + 1;
+                orig_stem = orig_stem_from_attachment(att);
+            }
+        }
+
+        let thread_rel: Option<String> = conn
+            .query_row(
+                r#"
+                SELECT t.archive_rel_dir, t.thread_json
+                FROM threads t
+                JOIN thread_posts tp ON tp.focal_status_id = t.focal_status_id
+                WHERE tp.status_id = ?1 AND t.pinned = 1
+                ORDER BY t.ingested_at_unix DESC
+                LIMIT 1
+                "#,
+                params![status_id as i64],
+                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|(rel_opt, tjson)| {
+                if let Some(rel) = rel_opt.filter(|s| !s.trim().is_empty()) {
+                    Some(rel)
+                } else {
+                    serde_json::from_str::<ConversationThreadData>(&tjson)
+                        .ok()
+                        .map(|th| self.naming.format_thread_folder(&th, now_unix_secs()))
+                }
+            });
+
+        (thread_rel, handle, idx_one_based, orig_stem)
+    }
+
+    fn promote_rolling_media_for_statuses(&self, status_ids: &[u64], now_unix: i64) {
+        if self.rolling.db_path == self.pinned.db_path || status_ids.is_empty() {
+            return;
+        }
+        let Ok(Some(rolling_conn)) = self.rolling.open_if_exists() else {
+            return;
+        };
+        let mut to_remove_files = Vec::new();
+        let mut promoted_media_ids = Vec::new();
+        for &sid in status_ids {
+            let Ok(mut stmt) = rolling_conn.prepare(
+                "SELECT media_id, thumb_rel_path, orig_rel_path FROM media_assets WHERE status_id = ?1",
+            ) else {
+                continue;
+            };
+            let rows: Vec<(String, Option<String>, Option<String>)> = stmt
+                .query_map(params![sid as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .ok()
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .collect();
+            for (mid, trel, orel) in rows {
+                if let Some(ref rel) = trel
+                    && let Some(src_path) = self.rolling.resolve_media_path(rel)
+                    && let Ok(bytes) = std::fs::read(&src_path)
+                {
+                    let ext = src_path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("jpg");
+                    if self
+                        .write_thumb_bytes(sid, &mid, ext, &bytes, true, now_unix)
+                        .is_ok()
+                    {
+                        to_remove_files.push(src_path);
+                    }
+                }
+                if let Some(ref rel) = orel
+                    && let Some(src_path) = self.rolling.resolve_media_path(rel)
+                    && let Ok(bytes) = std::fs::read(&src_path)
+                {
+                    let suffix = src_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .and_then(|n| n.split_once('_').map(|(_, s)| s.to_string()))
+                        .unwrap_or_else(|| {
+                            let ext = src_path
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("bin");
+                            format!("orig.{ext}")
+                        });
+                    if self
+                        .write_orig_bytes(sid, &mid, &suffix, &bytes, true, now_unix)
+                        .is_ok()
+                    {
+                        to_remove_files.push(src_path);
+                    }
+                }
+                promoted_media_ids.push(mid);
+            }
+        }
+        for mid in promoted_media_ids {
+            let _ = rolling_conn.execute("DELETE FROM media_assets WHERE media_id = ?1", params![mid]);
+        }
+        for p in to_remove_files {
+            let _ = std::fs::remove_file(p);
+        }
     }
 
     pub fn set_post_pinned(
@@ -638,11 +1005,11 @@ impl XStore {
         pinned: bool,
         now_unix: i64,
     ) -> Result<bool, String> {
-        let mut conn = self.open_rw()?;
-        let tx = conn
-            .transaction()
-            .map_err(|e| format!("Failed to begin set_post_pinned transaction: {e}"))?;
         if pinned {
+            let mut conn = self.pinned.open_rw()?;
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("Failed to begin set_post_pinned transaction: {e}"))?;
             Self::upsert_post_row(&tx, post, true, now_unix)?;
             if let Some(ref qp) = post.quoted_post {
                 Self::upsert_post_row(&tx, qp, true, now_unix)?;
@@ -664,34 +1031,72 @@ impl XStore {
                 )
                 .map_err(|e| format!("Failed to pin quoted media {}: {e}", qp.status_id))?;
             }
+            tx.commit()
+                .map_err(|e| format!("Failed to commit set_post_pinned: {e}"))?;
+
+            let mut sids = vec![post.status_id];
+            if let Some(ref qp) = post.quoted_post {
+                sids.push(qp.status_id);
+            }
+            self.promote_rolling_media_for_statuses(&sids, now_unix);
         } else {
-            tx.execute(
-                r#"
-                UPDATE posts SET pinned = 0
-                WHERE status_id = ?1
-                  AND status_id NOT IN (
-                      SELECT tp.status_id
-                      FROM thread_posts tp
-                      JOIN threads t ON t.focal_status_id = tp.focal_status_id
-                      WHERE t.pinned = 1
-                  )
-                "#,
-                params![post.status_id as i64],
-            )
-            .map_err(|e| format!("Failed to unpin post {}: {e}", post.status_id))?;
-            tx.execute(
-                r#"
-                UPDATE media_assets SET pinned = 0
-                WHERE status_id = ?1
-                  AND status_id NOT IN (SELECT status_id FROM posts WHERE pinned = 1)
-                "#,
-                params![post.status_id as i64],
-            )
-            .map_err(|e| format!("Failed to unpin post media {}: {e}", post.status_id))?;
+            for tier in self.read_tiers() {
+                let Some(mut conn) = tier.open_if_exists()? else {
+                    continue;
+                };
+                let tx = conn
+                    .transaction()
+                    .map_err(|e| format!("Failed to begin unpin transaction: {e}"))?;
+                tx.execute(
+                    r#"
+                    UPDATE posts SET pinned = 0
+                    WHERE status_id = ?1
+                      AND status_id NOT IN (
+                          SELECT tp.status_id
+                          FROM thread_posts tp
+                          JOIN threads t ON t.focal_status_id = tp.focal_status_id
+                          WHERE t.pinned = 1
+                      )
+                    "#,
+                    params![post.status_id as i64],
+                )
+                .map_err(|e| format!("Failed to unpin post {}: {e}", post.status_id))?;
+                tx.execute(
+                    r#"
+                    UPDATE media_assets SET pinned = 0
+                    WHERE status_id = ?1
+                      AND status_id NOT IN (SELECT status_id FROM posts WHERE pinned = 1)
+                    "#,
+                    params![post.status_id as i64],
+                )
+                .map_err(|e| format!("Failed to unpin post media {}: {e}", post.status_id))?;
+                tx.commit()
+                    .map_err(|e| format!("Failed to commit set_post_pinned: {e}"))?;
+            }
         }
-        tx.commit()
-            .map_err(|e| format!("Failed to commit set_post_pinned: {e}"))?;
         self.is_post_pinned(post.status_id)
+    }
+
+    fn lookup_post_across_tiers(&self, status_id: u64) -> Result<Option<XPost>, String> {
+        for tier in self.read_tiers() {
+            let Some(conn) = tier.open_if_exists()? else {
+                continue;
+            };
+            let raw_opt: Option<String> = conn
+                .query_row(
+                    "SELECT post_json FROM posts WHERE status_id = ?1",
+                    params![status_id as i64],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("Failed to read ingested post {status_id}: {e}"))?;
+            if let Some(raw_j) = raw_opt
+                && let Ok(parsed) = serde_json::from_str::<XPost>(&raw_j)
+            {
+                return Ok(Some(parsed));
+            }
+        }
+        Ok(None)
     }
 
     pub fn ingest_feed_view(
@@ -708,31 +1113,26 @@ impl XStore {
             return Ok(page.clone());
         }
 
-        let mut conn = self.open_rw()?;
-        let tx = conn
-            .transaction()
-            .map_err(|e| format!("Failed to begin ingest_feed_view transaction: {e}"))?;
-
         let mut hydrated_posts = Vec::with_capacity(page.posts.len());
         for p in &page.posts {
-            let stored_opt: Option<String> = tx
-                .query_row(
-                    "SELECT post_json FROM posts WHERE status_id = ?1",
-                    params![p.status_id as i64],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("Failed to read ingested post {}: {e}", p.status_id))?;
-            if let Some(raw_j) = stored_opt
-                && let Ok(parsed) = serde_json::from_str::<XPost>(&raw_j)
-            {
-                hydrated_posts.push(parsed);
+            if let Some(stored) = self.lookup_post_across_tiers(p.status_id)? {
+                hydrated_posts.push(stored);
             } else {
                 hydrated_posts.push(p.clone());
             }
         }
         let mut effective_page = page.clone();
         effective_page.posts = hydrated_posts;
+
+        let target_tier = if policy.pins_all_ingested() {
+            &self.pinned
+        } else {
+            &self.rolling
+        };
+        let mut conn = target_tier.open_rw()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed to begin ingest_feed_view transaction: {e}"))?;
 
         let merged_page = if append {
             let existing_opt: Option<String> = tx
@@ -795,26 +1195,11 @@ impl XStore {
         posts: &[XPost],
         avatar_media_id: Option<&str>,
     ) -> Result<PostMediaAndPins, String> {
-        let Some(conn) = self.open_if_exists()? else {
-            return Ok((HashMap::new(), HashMap::new(), HashSet::new()));
-        };
         let mut media_ids: Vec<String> = Vec::new();
         if let Some(av_id) = avatar_media_id {
             media_ids.push(av_id.to_string());
         }
-        let mut pinned_post_ids = HashSet::new();
         for p in posts {
-            let pflag: Option<i64> = conn
-                .query_row(
-                    "SELECT pinned FROM posts WHERE status_id = ?1",
-                    params![p.status_id as i64],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("Failed to query post pin {}: {e}", p.status_id))?;
-            if pflag.unwrap_or(0) != 0 {
-                pinned_post_ids.insert(p.status_id);
-            }
             for m in &p.media {
                 media_ids.push(m.media_id.clone());
             }
@@ -827,26 +1212,49 @@ impl XStore {
 
         let mut thumbs = HashMap::new();
         let mut origs = HashMap::new();
-        for mid in media_ids {
-            let row_opt: Option<(Option<String>, Option<String>)> = conn
-                .query_row(
-                    "SELECT thumb_rel_path, orig_rel_path FROM media_assets WHERE media_id = ?1",
-                    params![mid],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(|e| format!("Failed to query media_assets for {mid}: {e}"))?;
-            if let Some((thumb_rel, orig_rel)) = row_opt {
-                if let Some(rel) = thumb_rel {
-                    let full_p = self.media_dir.join(rel);
-                    if full_p.is_file() {
+        let mut pinned_post_ids = HashSet::new();
+
+        for tier in self.read_tiers() {
+            let Some(conn) = tier.open_if_exists()? else {
+                continue;
+            };
+            for p in posts {
+                let pflag: Option<i64> = conn
+                    .query_row(
+                        "SELECT pinned FROM posts WHERE status_id = ?1",
+                        params![p.status_id as i64],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("Failed to query post pin {}: {e}", p.status_id))?;
+                if pflag.unwrap_or(0) != 0 {
+                    pinned_post_ids.insert(p.status_id);
+                }
+            }
+            for mid in &media_ids {
+                if thumbs.contains_key(mid) && origs.contains_key(mid) {
+                    continue;
+                }
+                let row_opt: Option<(Option<String>, Option<String>)> = conn
+                    .query_row(
+                        "SELECT thumb_rel_path, orig_rel_path FROM media_assets WHERE media_id = ?1",
+                        params![mid],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(|e| format!("Failed to query media_assets for {mid}: {e}"))?;
+                if let Some((thumb_rel, orig_rel)) = row_opt {
+                    if !thumbs.contains_key(mid)
+                        && let Some(rel) = thumb_rel
+                        && let Some(full_p) = tier.resolve_media_path(&rel)
+                    {
                         thumbs.insert(mid.clone(), MediaKey::disk(full_p));
                     }
-                }
-                if let Some(rel) = orig_rel {
-                    let full_p = self.media_dir.join(rel);
-                    if full_p.is_file() {
-                        origs.insert(mid, MediaKey::disk(full_p));
+                    if !origs.contains_key(mid)
+                        && let Some(rel) = orig_rel
+                        && let Some(full_p) = tier.resolve_media_path(&rel)
+                    {
+                        origs.insert(mid.clone(), MediaKey::disk(full_p));
                     }
                 }
             }
@@ -855,18 +1263,26 @@ impl XStore {
     }
 
     pub fn load_feed_view(&self, route_key: &str) -> Result<Option<CachedFeedRecord>, String> {
-        let Some(conn) = self.open_if_exists()? else {
-            return Ok(None);
-        };
-        let row_opt: Option<(Option<String>, String)> = conn
-            .query_row(
-                "SELECT profile_json, page_json FROM feed_views WHERE route_key = ?1",
-                params![route_key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|e| format!("Failed to query feed_view {route_key}: {e}"))?;
-        let Some((prof_json_opt, page_json)) = row_opt else {
+        let mut best: Option<(i64, Option<String>, String)> = None;
+        for tier in self.read_tiers() {
+            let Some(conn) = tier.open_if_exists()? else {
+                continue;
+            };
+            let row_opt: Option<(i64, Option<String>, String)> = conn
+                .query_row(
+                    "SELECT updated_at_unix, profile_json, page_json FROM feed_views WHERE route_key = ?1",
+                    params![route_key],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| format!("Failed to query feed_view {route_key}: {e}"))?;
+            if let Some((upd, prof, page_j)) = row_opt
+                && best.as_ref().is_none_or(|(prev_upd, _, _)| upd > *prev_upd)
+            {
+                best = Some((upd, prof, page_j));
+            }
+        }
+        let Some((_, prof_json_opt, page_json)) = best else {
             return Ok(None);
         };
         let profile: Option<XUserProfile> = prof_json_opt
@@ -877,17 +1293,7 @@ impl XStore {
 
         let mut live_posts = Vec::with_capacity(page.posts.len());
         for cached_p in &page.posts {
-            let db_row: Option<String> = conn
-                .query_row(
-                    "SELECT post_json FROM posts WHERE status_id = ?1",
-                    params![cached_p.status_id as i64],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("Failed to check cached feed post {}: {e}", cached_p.status_id))?;
-            if let Some(pj) = db_row
-                && let Ok(fresh_p) = serde_json::from_str::<XPost>(&pj)
-            {
+            if let Some(fresh_p) = self.lookup_post_across_tiers(cached_p.status_id)? {
                 live_posts.push(fresh_p);
             }
         }
@@ -930,7 +1336,29 @@ impl XStore {
             _ => incoming.clone(),
         };
 
-        let mut conn = self.open_rw()?;
+        let target_tier = if pin { &self.pinned } else { &self.rolling };
+        let mut conn = target_tier.open_rw()?;
+        let existing_rel_dir: Option<String> = if pin {
+            conn.query_row(
+                "SELECT archive_rel_dir FROM threads WHERE focal_status_id = ?1",
+                params![effective_thread.focal_status_id as i64],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+        } else {
+            None
+        };
+        let archive_rel_dir = pin.then(|| {
+            existing_rel_dir.unwrap_or_else(|| {
+                self.naming
+                    .format_thread_folder(&effective_thread, now_unix)
+            })
+        });
+
         let tx = conn
             .transaction()
             .map_err(|e| format!("Failed to begin SQLite transaction: {e}"))?;
@@ -947,20 +1375,22 @@ impl XStore {
 
         tx.execute(
             r#"
-            INSERT INTO threads (focal_status_id, ingested_at_unix, pinned, deleted, thread_json)
-            VALUES (?1, ?2, ?3, ?4, ?5)
+            INSERT INTO threads (focal_status_id, ingested_at_unix, pinned, deleted, thread_json, archive_rel_dir)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
             ON CONFLICT(focal_status_id) DO UPDATE SET
                 ingested_at_unix = excluded.ingested_at_unix,
                 pinned = MAX(threads.pinned, excluded.pinned),
                 deleted = excluded.deleted,
-                thread_json = excluded.thread_json
+                thread_json = excluded.thread_json,
+                archive_rel_dir = COALESCE(threads.archive_rel_dir, excluded.archive_rel_dir)
             "#,
             params![
                 effective_thread.focal_status_id as i64,
                 now_unix,
                 pin_int,
                 thread_del_int,
-                thread_json
+                thread_json,
+                archive_rel_dir
             ],
         )
         .map_err(|e| format!("Failed to upsert thread: {e}"))?;
@@ -976,7 +1406,9 @@ impl XStore {
             all_posts.push(rep);
         }
 
+        let mut member_status_ids = Vec::with_capacity(all_posts.len() * 2);
         for post in all_posts {
+            member_status_ids.push(post.status_id);
             Self::upsert_post_row(&tx, post, pin, now_unix)?;
             tx.execute(
                 "INSERT OR IGNORE INTO thread_posts (focal_status_id, status_id) VALUES (?1, ?2)",
@@ -984,6 +1416,7 @@ impl XStore {
             )
             .map_err(|e| format!("Failed to link thread_posts: {e}"))?;
             if let Some(ref qp) = post.quoted_post {
+                member_status_ids.push(qp.status_id);
                 Self::upsert_post_row(&tx, qp, pin, now_unix)?;
             }
         }
@@ -1003,6 +1436,33 @@ impl XStore {
 
         tx.commit()
             .map_err(|e| format!("Failed to commit thread ingest: {e}"))?;
+
+        if let Some(ref rel_dir) = archive_rel_dir {
+            if let Ok(pretty_json) = serde_json::to_vec_pretty(&effective_thread) {
+                let snapshot_path = self.pinned.root_dir.join(rel_dir).join("thread.json");
+                let _ = write_file_atomic(&snapshot_path, &pretty_json);
+            }
+            self.promote_rolling_media_for_statuses(&member_status_ids, now_unix);
+            if self.rolling.db_path != self.pinned.db_path
+                && let Ok(Some(mut rconn)) = self.rolling.open_if_exists()
+                && let Ok(rtx) = rconn.transaction()
+            {
+                let fid = effective_thread.focal_status_id as i64;
+                let _ = rtx.execute(
+                    r#"
+                    DELETE FROM posts
+                    WHERE pinned = 0
+                      AND status_id IN (SELECT status_id FROM thread_posts WHERE focal_status_id = ?1)
+                      AND status_id NOT IN (SELECT status_id FROM thread_posts WHERE focal_status_id != ?1)
+                    "#,
+                    params![fid],
+                );
+                let _ = rtx.execute("DELETE FROM thread_posts WHERE focal_status_id = ?1", params![fid]);
+                let _ = rtx.execute("DELETE FROM threads WHERE focal_status_id = ?1", params![fid]);
+                let _ = rtx.commit();
+            }
+        }
+
         Ok(effective_thread)
     }
 
@@ -1013,46 +1473,60 @@ impl XStore {
         thread_fallback: Option<&ConversationThreadData>,
         now_unix: i64,
     ) -> Result<bool, String> {
-        if pinned
-            && let Some(th) = thread_fallback
-            && self.load_thread(focal_status_id)?.is_none()
-        {
-            let _ = self.ingest_thread(th, RetentionPolicy::ArchiveEverything, true, now_unix)?;
-            return Ok(true);
-        }
-        let Some(mut conn) = self.open_if_exists()? else {
+        if pinned {
+            if let Some(th) = thread_fallback {
+                let _ = self.ingest_thread(th, RetentionPolicy::ArchiveEverything, true, now_unix)?;
+                return Ok(true);
+            }
+            if let Some(cached) = self.load_thread(focal_status_id)? {
+                let _ = self.ingest_thread(
+                    &cached.thread,
+                    RetentionPolicy::ArchiveEverything,
+                    true,
+                    now_unix,
+                )?;
+                return Ok(true);
+            }
             return Ok(false);
-        };
-        let pin_int = i64::from(pinned);
-        let tx = conn
-            .transaction()
-            .map_err(|e| format!("Failed to begin pin update transaction: {e}"))?;
-        tx.execute(
-            "UPDATE threads SET pinned = ?2 WHERE focal_status_id = ?1",
-            params![focal_status_id as i64, pin_int],
-        )
-        .map_err(|e| format!("Failed to update thread pin: {e}"))?;
-        tx.execute(
-            r#"
-            UPDATE posts SET pinned = ?2
-            WHERE status_id = ?1
-               OR status_id IN (SELECT status_id FROM thread_posts WHERE focal_status_id = ?1)
-            "#,
-            params![focal_status_id as i64, pin_int],
-        )
-        .map_err(|e| format!("Failed to update thread posts pin: {e}"))?;
-        tx.execute(
-            r#"
-            UPDATE media_assets SET pinned = ?2
-            WHERE status_id = ?1
-               OR status_id IN (SELECT status_id FROM thread_posts WHERE focal_status_id = ?1)
-            "#,
-            params![focal_status_id as i64, pin_int],
-        )
-        .map_err(|e| format!("Failed to update thread media pin: {e}"))?;
-        tx.commit()
-            .map_err(|e| format!("Failed to commit pin update: {e}"))?;
-        Ok(pinned)
+        }
+
+        let mut updated_any = false;
+        for tier in self.read_tiers() {
+            let Some(mut conn) = tier.open_if_exists()? else {
+                continue;
+            };
+            updated_any = true;
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("Failed to begin pin update transaction: {e}"))?;
+            tx.execute(
+                "UPDATE threads SET pinned = 0 WHERE focal_status_id = ?1",
+                params![focal_status_id as i64],
+            )
+            .map_err(|e| format!("Failed to update thread pin: {e}"))?;
+            tx.execute(
+                r#"
+                UPDATE posts SET pinned = 0
+                WHERE status_id = ?1
+                   OR status_id IN (SELECT status_id FROM thread_posts WHERE focal_status_id = ?1)
+                "#,
+                params![focal_status_id as i64],
+            )
+            .map_err(|e| format!("Failed to update thread posts pin: {e}"))?;
+            tx.execute(
+                r#"
+                UPDATE media_assets SET pinned = 0
+                WHERE status_id = ?1
+                   OR status_id IN (SELECT status_id FROM thread_posts WHERE focal_status_id = ?1)
+                "#,
+                params![focal_status_id as i64],
+            )
+            .map_err(|e| format!("Failed to update thread media pin: {e}"))?;
+            tx.commit()
+                .map_err(|e| format!("Failed to commit pin update: {e}"))?;
+        }
+        let _ = updated_any;
+        Ok(false)
     }
 
     pub fn mark_pinned_thread_remotely_deleted(
@@ -1072,7 +1546,7 @@ impl XStore {
         }
         cached.deleted = true;
 
-        let mut conn = self.open_rw()?;
+        let mut conn = self.pinned.open_rw()?;
         let tx = conn
             .transaction()
             .map_err(|e| format!("Failed to begin deleted mark transaction: {e}"))?;
@@ -1088,61 +1562,69 @@ impl XStore {
         }
         tx.commit()
             .map_err(|e| format!("Failed to commit deleted mark: {e}"))?;
+
+        if let Some((base_root, rel)) = self.resolve_stored_thread_folder(focal_status_id)
+            && let Ok(pretty_json) = serde_json::to_vec_pretty(&cached.thread)
+        {
+            let _ = write_file_atomic(&base_root.join(rel).join("thread.json"), &pretty_json);
+        }
         Ok(Some(cached))
     }
 
     pub fn stats(&self) -> Result<XStoreStats, String> {
-        let Some(conn) = self.open_if_exists()? else {
-            return Ok(XStoreStats::default());
-        };
-        let rolling_posts = conn
-            .query_row("SELECT COUNT(*) FROM posts WHERE pinned = 0", [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap_or(0)
-            .max(0) as usize;
-        let pinned_posts = conn
-            .query_row("SELECT COUNT(*) FROM posts WHERE pinned = 1", [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap_or(0)
-            .max(0) as usize;
-        let rolling_threads = conn
-            .query_row("SELECT COUNT(*) FROM threads WHERE pinned = 0", [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap_or(0)
-            .max(0) as usize;
-        let pinned_threads = conn
-            .query_row("SELECT COUNT(*) FROM threads WHERE pinned = 1", [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap_or(0)
-            .max(0) as usize;
-        let rolling_media_bytes = conn
-            .query_row(
-                "SELECT COALESCE(SUM(thumb_bytes + orig_bytes), 0) FROM media_assets WHERE pinned = 0",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
-            .max(0) as u64;
-        let pinned_media_bytes = conn
-            .query_row(
-                "SELECT COALESCE(SUM(thumb_bytes + orig_bytes), 0) FROM media_assets WHERE pinned = 1",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
-            .max(0) as u64;
-        Ok(XStoreStats {
-            rolling_posts,
-            pinned_posts,
-            rolling_threads,
-            pinned_threads,
-            rolling_media_bytes,
-            pinned_media_bytes,
-        })
+        let mut total = XStoreStats::default();
+        for tier in self.read_tiers() {
+            let Some(conn) = tier.open_if_exists()? else {
+                continue;
+            };
+            total.rolling_posts = total.rolling_posts.saturating_add(
+                conn.query_row("SELECT COUNT(*) FROM posts WHERE pinned = 0", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap_or(0)
+                .max(0) as usize,
+            );
+            total.pinned_posts = total.pinned_posts.saturating_add(
+                conn.query_row("SELECT COUNT(*) FROM posts WHERE pinned = 1", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap_or(0)
+                .max(0) as usize,
+            );
+            total.rolling_threads = total.rolling_threads.saturating_add(
+                conn.query_row("SELECT COUNT(*) FROM threads WHERE pinned = 0", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap_or(0)
+                .max(0) as usize,
+            );
+            total.pinned_threads = total.pinned_threads.saturating_add(
+                conn.query_row("SELECT COUNT(*) FROM threads WHERE pinned = 1", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap_or(0)
+                .max(0) as usize,
+            );
+            total.rolling_media_bytes = total.rolling_media_bytes.saturating_add(
+                conn.query_row(
+                    "SELECT COALESCE(SUM(thumb_bytes + orig_bytes), 0) FROM media_assets WHERE pinned = 0",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                .max(0) as u64,
+            );
+            total.pinned_media_bytes = total.pinned_media_bytes.saturating_add(
+                conn.query_row(
+                    "SELECT COALESCE(SUM(thumb_bytes + orig_bytes), 0) FROM media_assets WHERE pinned = 1",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                .max(0) as u64,
+            );
+        }
+        Ok(total)
     }
 
     pub fn ingest_posts(
@@ -1156,7 +1638,8 @@ impl XStore {
         if !pin && !policy.persists_unpinned() {
             return Ok(());
         }
-        let mut conn = self.open_rw()?;
+        let target_tier = if pin { &self.pinned } else { &self.rolling };
+        let mut conn = target_tier.open_rw()?;
         let tx = conn
             .transaction()
             .map_err(|e| format!("Failed to begin ingest_posts transaction: {e}"))?;
@@ -1230,22 +1713,78 @@ impl XStore {
     }
 
     pub fn load_thread(&self, focal_status_id: u64) -> Result<Option<CachedThreadRecord>, String> {
-        let Some(conn) = self.open_if_exists()? else {
-            return Ok(None);
-        };
-        let row_opt: Option<(i64, i64, String)> = conn
-            .query_row(
-                "SELECT pinned, deleted, thread_json FROM threads WHERE focal_status_id = ?1",
-                params![focal_status_id as i64],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-            .map_err(|e| format!("Failed to query thread {focal_status_id}: {e}"))?;
+        for tier in self.read_tiers() {
+            let Some(conn) = tier.open_if_exists()? else {
+                continue;
+            };
+            let row_opt: Option<(i64, i64, String)> = conn
+                .query_row(
+                    "SELECT pinned, deleted, thread_json FROM threads WHERE focal_status_id = ?1",
+                    params![focal_status_id as i64],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| format!("Failed to query thread {focal_status_id}: {e}"))?;
+            if let Some((pinned_int, del_int, thread_json)) = row_opt {
+                let thread: ConversationThreadData = serde_json::from_str(&thread_json)
+                    .map_err(|e| format!("Failed to decode cached thread {focal_status_id}: {e}"))?;
+                let (media_thumbs, media_origs) = self.collect_media_keys_for_thread(&thread)?;
+                return Ok(Some(CachedThreadRecord {
+                    thread,
+                    pinned: pinned_int != 0,
+                    deleted: del_int != 0,
+                    media_thumbs,
+                    media_origs,
+                }));
+            }
+        }
 
-        if let Some((pinned_int, del_int, thread_json)) = row_opt {
-            let thread: ConversationThreadData = serde_json::from_str(&thread_json)
-                .map_err(|e| format!("Failed to decode cached thread {focal_status_id}: {e}"))?;
-            let (media_thumbs, media_origs) = self.collect_media_keys_for_thread(&conn, &thread)?;
+        // Fallback: check if `focal_status_id` exists as an individual cached `XPost` in `posts`
+        for tier in self.read_tiers() {
+            let Some(conn) = tier.open_if_exists()? else {
+                continue;
+            };
+            let post_row: Option<(i64, i64, String)> = conn
+                .query_row(
+                    "SELECT pinned, deleted, post_json FROM posts WHERE status_id = ?1",
+                    params![focal_status_id as i64],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| format!("Failed to query post {focal_status_id}: {e}"))?;
+            let Some((pinned_int, del_int, post_json)) = post_row else {
+                continue;
+            };
+            let focal_post: XPost = serde_json::from_str(&post_json)
+                .map_err(|e| format!("Failed to decode cached post {focal_status_id}: {e}"))?;
+
+            let mut ancestors = Vec::new();
+            let mut seen = HashSet::from([focal_status_id]);
+            let mut parent_cursor = focal_post.in_reply_to_status_id;
+            for _ in 0..16 {
+                let Some(pid) = parent_cursor else {
+                    break;
+                };
+                if !seen.insert(pid) {
+                    break;
+                };
+                let Some(parent_post) = self.lookup_post_across_tiers(pid)? else {
+                    break;
+                };
+                parent_cursor = parent_post.in_reply_to_status_id;
+                ancestors.push(parent_post);
+            }
+            ancestors.reverse();
+
+            let thread = ConversationThreadData {
+                focal_status_id,
+                ancestors,
+                focal_post: Some(focal_post),
+                replies: Vec::new(),
+                reply_cursors: Vec::new(),
+                bottom_cursor: None,
+            };
+            let (media_thumbs, media_origs) = self.collect_media_keys_for_thread(&thread)?;
             return Ok(Some(CachedThreadRecord {
                 thread,
                 pinned: pinned_int != 0,
@@ -1254,114 +1793,64 @@ impl XStore {
                 media_origs,
             }));
         }
-
-        // Fallback: check if `focal_status_id` exists as an individual cached `XPost` in `posts`
-        let post_row: Option<(i64, i64, String)> = conn
-            .query_row(
-                "SELECT pinned, deleted, post_json FROM posts WHERE status_id = ?1",
-                params![focal_status_id as i64],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-            .map_err(|e| format!("Failed to query post {focal_status_id}: {e}"))?;
-
-        let Some((pinned_int, del_int, post_json)) = post_row else {
-            return Ok(None);
-        };
-        let focal_post: XPost = serde_json::from_str(&post_json)
-            .map_err(|e| format!("Failed to decode cached post {focal_status_id}: {e}"))?;
-
-        let mut ancestors = Vec::new();
-        let mut seen = HashSet::from([focal_status_id]);
-        let mut parent_cursor = focal_post.in_reply_to_status_id;
-        for _ in 0..16 {
-            let Some(pid) = parent_cursor else {
-                break;
-            };
-            if !seen.insert(pid) {
-                break;
-            }
-            let parent_json_opt: Option<String> = conn
-                .query_row(
-                    "SELECT post_json FROM posts WHERE status_id = ?1",
-                    params![pid as i64],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| format!("Failed to query parent post {pid}: {e}"))?;
-            let Some(pj) = parent_json_opt else {
-                break;
-            };
-            let Ok(parent_post) = serde_json::from_str::<XPost>(&pj) else {
-                break;
-            };
-            parent_cursor = parent_post.in_reply_to_status_id;
-            ancestors.push(parent_post);
-        }
-        ancestors.reverse();
-
-        let thread = ConversationThreadData {
-            focal_status_id,
-            ancestors,
-            focal_post: Some(focal_post),
-            replies: Vec::new(),
-            reply_cursors: Vec::new(),
-            bottom_cursor: None,
-        };
-        let (media_thumbs, media_origs) = self.collect_media_keys_for_thread(&conn, &thread)?;
-        Ok(Some(CachedThreadRecord {
-            thread,
-            pinned: pinned_int != 0,
-            deleted: del_int != 0,
-            media_thumbs,
-            media_origs,
-        }))
+        Ok(None)
     }
 
     fn collect_media_keys_for_thread(
         &self,
-        conn: &Connection,
         thread: &ConversationThreadData,
     ) -> Result<MediaKeyMaps, String> {
         let mut media_ids: Vec<String> = Vec::new();
-        for anc in &thread.ancestors {
-            for m in &anc.media {
+        let mut push_post = |p: &XPost| {
+            for m in &p.media {
                 media_ids.push(m.media_id.clone());
             }
+            if let Some(ref qp) = p.quoted_post {
+                for m in &qp.media {
+                    media_ids.push(m.media_id.clone());
+                }
+            }
+        };
+        for anc in &thread.ancestors {
+            push_post(anc);
         }
         if let Some(ref fp) = thread.focal_post {
-            for m in &fp.media {
-                media_ids.push(m.media_id.clone());
-            }
+            push_post(fp);
         }
         for (rep, _) in &thread.replies {
-            for m in &rep.media {
-                media_ids.push(m.media_id.clone());
-            }
+            push_post(rep);
         }
 
         let mut thumbs = HashMap::new();
         let mut origs = HashMap::new();
-        for mid in media_ids {
-            let row_opt: Option<(Option<String>, Option<String>)> = conn
-                .query_row(
-                    "SELECT thumb_rel_path, orig_rel_path FROM media_assets WHERE media_id = ?1",
-                    params![mid],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(|e| format!("Failed to query media_assets for {mid}: {e}"))?;
-            if let Some((thumb_rel, orig_rel)) = row_opt {
-                if let Some(rel) = thumb_rel {
-                    let full_p = self.media_dir.join(rel);
-                    if full_p.is_file() {
+        for tier in self.read_tiers() {
+            let Some(conn) = tier.open_if_exists()? else {
+                continue;
+            };
+            for mid in &media_ids {
+                if thumbs.contains_key(mid) && origs.contains_key(mid) {
+                    continue;
+                }
+                let row_opt: Option<(Option<String>, Option<String>)> = conn
+                    .query_row(
+                        "SELECT thumb_rel_path, orig_rel_path FROM media_assets WHERE media_id = ?1",
+                        params![mid],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(|e| format!("Failed to query media_assets for {mid}: {e}"))?;
+                if let Some((thumb_rel, orig_rel)) = row_opt {
+                    if !thumbs.contains_key(mid)
+                        && let Some(rel) = thumb_rel
+                        && let Some(full_p) = tier.resolve_media_path(&rel)
+                    {
                         thumbs.insert(mid.clone(), MediaKey::disk(full_p));
                     }
-                }
-                if let Some(rel) = orig_rel {
-                    let full_p = self.media_dir.join(rel);
-                    if full_p.is_file() {
-                        origs.insert(mid, MediaKey::disk(full_p));
+                    if !origs.contains_key(mid)
+                        && let Some(rel) = orig_rel
+                        && let Some(full_p) = tier.resolve_media_path(&rel)
+                    {
+                        origs.insert(mid.clone(), MediaKey::disk(full_p));
                     }
                 }
             }
@@ -1378,45 +1867,61 @@ impl XStore {
         pinned: bool,
         now_unix: i64,
     ) -> Result<PathBuf, String> {
-        let safe_id = sanitize_token(media_id);
         let safe_ext = sanitize_ext(ext);
-        let rel = format!("thumbs/{safe_id}_small.{safe_ext}");
-        let target = self.media_dir.join(&rel);
-        write_file_atomic(&target, bytes)?;
+        let eff_pin = pinned || self.is_status_pinned_anywhere(status_id)?;
 
-        let conn = self.open_rw()?;
-        let status_pinned: i64 = conn
-            .query_row(
-                "SELECT pinned FROM posts WHERE status_id = ?1",
-                params![status_id as i64],
-                |r| r.get(0),
+        if eff_pin {
+            let conn = self.pinned.open_rw()?;
+            let (thread_rel_opt, handle, idx, orig_stem) =
+                self.lookup_pinned_media_context(&conn, status_id, media_id);
+            let stem = self
+                .naming
+                .format_media_stem(status_id, idx, media_id, &handle, &orig_stem);
+            let (rel, target) = if let Some(thread_rel) = thread_rel_opt {
+                let r = format!("{thread_rel}/thumbs/{stem}_small.{safe_ext}");
+                let t = self.pinned.root_dir.join(&r);
+                (r, t)
+            } else {
+                let r = format!("thumbs/{stem}_small.{safe_ext}");
+                let t = self.pinned.media_dir.join(&r);
+                (r, t)
+            };
+            write_file_atomic(&target, bytes)?;
+            conn.execute(
+                r#"
+                INSERT INTO media_assets (media_id, status_id, thumb_rel_path, orig_rel_path, thumb_bytes, orig_bytes, updated_at_unix, pinned)
+                VALUES (?1, ?2, ?3, NULL, ?4, 0, ?5, 1)
+                ON CONFLICT(media_id) DO UPDATE SET
+                    thumb_rel_path = excluded.thumb_rel_path,
+                    thumb_bytes = excluded.thumb_bytes,
+                    updated_at_unix = excluded.updated_at_unix,
+                    pinned = 1
+                "#,
+                params![media_id, status_id as i64, rel, bytes.len() as i64, now_unix],
             )
-            .optional()
-            .map_err(|e| format!("Failed to check post pin for media: {e}"))?
-            .unwrap_or(0);
-        let eff_pin = i64::from(pinned || status_pinned != 0);
-
-        conn.execute(
-            r#"
-            INSERT INTO media_assets (media_id, status_id, thumb_rel_path, orig_rel_path, thumb_bytes, orig_bytes, updated_at_unix, pinned)
-            VALUES (?1, ?2, ?3, NULL, ?4, 0, ?5, ?6)
-            ON CONFLICT(media_id) DO UPDATE SET
-                thumb_rel_path = excluded.thumb_rel_path,
-                thumb_bytes = excluded.thumb_bytes,
-                updated_at_unix = excluded.updated_at_unix,
-                pinned = MAX(media_assets.pinned, excluded.pinned)
-            "#,
-            params![
-                media_id,
-                status_id as i64,
-                rel,
-                bytes.len() as i64,
-                now_unix,
-                eff_pin,
-            ],
-        )
-        .map_err(|e| format!("Failed to record thumb media_asset {media_id}: {e}"))?;
-        Ok(target)
+            .map_err(|e| format!("Failed to record pinned thumb media_asset {media_id}: {e}"))?;
+            Ok(target)
+        } else {
+            let safe_id = sanitize_token(media_id);
+            let rel = format!("thumbs/{safe_id}_small.{safe_ext}");
+            let target = self.rolling.media_dir.join(&rel);
+            write_file_atomic(&target, bytes)?;
+            let conn = self.rolling.open_rw()?;
+            conn.execute(
+                r#"
+                INSERT INTO media_assets (media_id, status_id, thumb_rel_path, orig_rel_path, thumb_bytes, orig_bytes, updated_at_unix, pinned)
+                VALUES (?1, ?2, ?3, NULL, ?4, 0, ?5, 0)
+                ON CONFLICT(media_id) DO UPDATE SET
+                    thumb_rel_path = excluded.thumb_rel_path,
+                    thumb_bytes = excluded.thumb_bytes,
+                    updated_at_unix = excluded.updated_at_unix,
+                    pinned = MAX(media_assets.pinned, excluded.pinned)
+                "#,
+                params![media_id, status_id as i64, rel, bytes.len() as i64, now_unix],
+            )
+            .map_err(|e| format!("Failed to record rolling thumb media_asset {media_id}: {e}"))?;
+            Ok(target)
+        }
     }
 
     pub fn write_orig_bytes(
@@ -1428,54 +1933,89 @@ impl XStore {
         pinned: bool,
         now_unix: i64,
     ) -> Result<PathBuf, String> {
-        let safe_id = sanitize_token(media_id);
-        let suffix_clean: String = filename_suffix
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '.' | '_' | '-'))
-            .take(64)
-            .collect();
-        let file_name = if suffix_clean.is_empty() {
-            format!("{safe_id}_orig.bin")
-        } else {
-            format!("{safe_id}_{suffix_clean}")
-        };
-        let rel = format!("orig/{file_name}");
-        let target = self.media_dir.join(&rel);
-        write_file_atomic(&target, bytes)?;
+        let eff_pin = pinned || self.is_status_pinned_anywhere(status_id)?;
 
-        let conn = self.open_rw()?;
-        let status_pinned: i64 = conn
-            .query_row(
-                "SELECT pinned FROM posts WHERE status_id = ?1",
-                params![status_id as i64],
-                |r| r.get(0),
+        if eff_pin {
+            let conn = self.pinned.open_rw()?;
+            let (thread_rel_opt, handle, idx, ctx_orig_stem) =
+                self.lookup_pinned_media_context(&conn, status_id, media_id);
+            let (suffix_stem, ext) = split_filename_suffix(filename_suffix);
+            let effective_orig = if suffix_stem != "orig" && suffix_stem != "bin" {
+                suffix_stem.as_str()
+            } else {
+                ctx_orig_stem.as_str()
+            };
+            let stem =
+                self.naming
+                    .format_media_stem(status_id, idx, media_id, &handle, effective_orig);
+            let has_orig_token = self
+                .naming
+                .effective_media_filename_template()
+                .contains("{orig}");
+            let file_name = if !has_orig_token
+                && !suffix_stem.is_empty()
+                && suffix_stem != "orig"
+                && suffix_stem != "bin"
+            {
+                format!("{stem}_{suffix_stem}.{ext}")
+            } else {
+                format!("{stem}.{ext}")
+            };
+            let (rel, target) = if let Some(thread_rel) = thread_rel_opt {
+                let r = format!("{thread_rel}/{file_name}");
+                let t = self.pinned.root_dir.join(&r);
+                (r, t)
+            } else {
+                let r = format!("orig/{file_name}");
+                let t = self.pinned.media_dir.join(&r);
+                (r, t)
+            };
+            write_file_atomic(&target, bytes)?;
+            conn.execute(
+                r#"
+                INSERT INTO media_assets (media_id, status_id, thumb_rel_path, orig_rel_path, thumb_bytes, orig_bytes, updated_at_unix, pinned)
+                VALUES (?1, ?2, NULL, ?3, 0, ?4, ?5, 1)
+                ON CONFLICT(media_id) DO UPDATE SET
+                    orig_rel_path = excluded.orig_rel_path,
+                    orig_bytes = excluded.orig_bytes,
+                    updated_at_unix = excluded.updated_at_unix,
+                    pinned = 1
+                "#,
+                params![media_id, status_id as i64, rel, bytes.len() as i64, now_unix],
             )
-            .optional()
-            .map_err(|e| format!("Failed to check post pin for orig media: {e}"))?
-            .unwrap_or(0);
-        let eff_pin = i64::from(pinned || status_pinned != 0);
-
-        conn.execute(
-            r#"
-            INSERT INTO media_assets (media_id, status_id, thumb_rel_path, orig_rel_path, thumb_bytes, orig_bytes, updated_at_unix, pinned)
-            VALUES (?1, ?2, NULL, ?3, 0, ?4, ?5, ?6)
-            ON CONFLICT(media_id) DO UPDATE SET
-                orig_rel_path = excluded.orig_rel_path,
-                orig_bytes = excluded.orig_bytes,
-                updated_at_unix = excluded.updated_at_unix,
-                pinned = MAX(media_assets.pinned, excluded.pinned)
-            "#,
-            params![
-                media_id,
-                status_id as i64,
-                rel,
-                bytes.len() as i64,
-                now_unix,
-                eff_pin,
-            ],
-        )
-        .map_err(|e| format!("Failed to record orig media_asset {media_id}: {e}"))?;
-        Ok(target)
+            .map_err(|e| format!("Failed to record pinned orig media_asset {media_id}: {e}"))?;
+            Ok(target)
+        } else {
+            let safe_id = sanitize_token(media_id);
+            let suffix_clean: String = filename_suffix
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '.' | '_' | '-'))
+                .take(64)
+                .collect();
+            let file_name = if suffix_clean.is_empty() {
+                format!("{safe_id}_orig.bin")
+            } else {
+                format!("{safe_id}_{suffix_clean}")
+            };
+            let rel = format!("orig/{file_name}");
+            let target = self.rolling.media_dir.join(&rel);
+            write_file_atomic(&target, bytes)?;
+            let conn = self.rolling.open_rw()?;
+            conn.execute(
+                r#"
+                INSERT INTO media_assets (media_id, status_id, thumb_rel_path, orig_rel_path, thumb_bytes, orig_bytes, updated_at_unix, pinned)
+                VALUES (?1, ?2, NULL, ?3, 0, ?4, ?5, 0)
+                ON CONFLICT(media_id) DO UPDATE SET
+                    orig_rel_path = excluded.orig_rel_path,
+                    orig_bytes = excluded.orig_bytes,
+                    updated_at_unix = excluded.updated_at_unix,
+                    pinned = MAX(media_assets.pinned, excluded.pinned)
+                "#,
+                params![media_id, status_id as i64, rel, bytes.len() as i64, now_unix],
+            )
+            .map_err(|e| format!("Failed to record rolling orig media_asset {media_id}: {e}"))?;
+            Ok(target)
+        }
     }
 
     pub fn prune_rolling_cache(
@@ -1494,7 +2034,27 @@ impl XStore {
         max_age_days: u32,
         max_size_bytes: u64,
     ) -> Result<(), String> {
-        let Some(mut conn) = self.open_if_exists()? else {
+        self.prune_tier_rolling_cache(&self.rolling, now_unix, max_age_days, max_size_bytes)?;
+        if self.pinned.db_path != self.rolling.db_path {
+            self.prune_tier_rolling_cache(&self.pinned, now_unix, max_age_days, max_size_bytes)?;
+        }
+        if let Some(ref leg) = self.legacy_root
+            && leg.db_path != self.rolling.db_path
+            && leg.db_path != self.pinned.db_path
+        {
+            self.prune_tier_rolling_cache(leg, now_unix, max_age_days, max_size_bytes)?;
+        }
+        Ok(())
+    }
+
+    fn prune_tier_rolling_cache(
+        &self,
+        tier: &TierPaths,
+        now_unix: i64,
+        max_age_days: u32,
+        max_size_bytes: u64,
+    ) -> Result<(), String> {
+        let Some(mut conn) = tier.open_if_exists()? else {
             return Ok(());
         };
         let cutoff_unix = now_unix.saturating_sub(i64::from(max_age_days).saturating_mul(86_400));
@@ -1562,10 +2122,10 @@ impl XStore {
                     .collect();
                 for (mid, trel, orel) in expired_media {
                     if let Some(r) = trel {
-                        files_to_remove.push(self.media_dir.join(r));
+                        files_to_remove.extend(tier.candidate_removal_paths(&r));
                     }
                     if let Some(r) = orel {
-                        files_to_remove.push(self.media_dir.join(r));
+                        files_to_remove.extend(tier.candidate_removal_paths(&r));
                     }
                     tx.execute("DELETE FROM media_assets WHERE media_id = ?1", params![mid])
                         .map_err(|e| format!("Failed to delete expired media_asset: {e}"))?;
@@ -1594,7 +2154,6 @@ impl XStore {
                     break;
                 }
 
-                // Evict oldest unpinned thread first if any exists; otherwise oldest unpinned post
                 let oldest_thread: Option<i64> = tx
                     .query_row(
                         "SELECT focal_status_id FROM threads WHERE pinned = 0 ORDER BY ingested_at_unix ASC LIMIT 1",
@@ -1605,7 +2164,6 @@ impl XStore {
                     .map_err(|e| format!("Failed to query oldest rolling thread: {e}"))?;
 
                 if let Some(fid) = oldest_thread {
-                    // Delete ONLY unpinned posts belonging exclusively to this evicted thread (preserving feed posts!)
                     tx.execute(
                         r#"
                         DELETE FROM posts
@@ -1642,7 +2200,6 @@ impl XStore {
                         )
                         .map_err(|e| format!("Failed to delete evicted post: {e}"))?;
                     } else {
-                        // Evict oldest unpinned media_asset directly if any orphaned remains
                         let oldest_media: Option<(String, Option<String>, Option<String>)> = tx
                             .query_row(
                                 "SELECT media_id, thumb_rel_path, orig_rel_path FROM media_assets WHERE pinned = 0 ORDER BY updated_at_unix ASC LIMIT 1",
@@ -1653,10 +2210,10 @@ impl XStore {
                             .map_err(|e| format!("Failed to query oldest rolling media: {e}"))?;
                         if let Some((mid, trel, orel)) = oldest_media {
                             if let Some(r) = trel {
-                                files_to_remove.push(self.media_dir.join(r));
+                                files_to_remove.extend(tier.candidate_removal_paths(&r));
                             }
                             if let Some(r) = orel {
-                                files_to_remove.push(self.media_dir.join(r));
+                                files_to_remove.extend(tier.candidate_removal_paths(&r));
                             }
                             tx.execute("DELETE FROM media_assets WHERE media_id = ?1", params![mid])
                                 .map_err(|e| format!("Failed to delete evicted media: {e}"))?;
@@ -1666,7 +2223,6 @@ impl XStore {
                     }
                 }
 
-                // Clean up media_assets belonging to evicted unpinned posts
                 let mut m_stmt = tx
                     .prepare(
                         r#"
@@ -1686,10 +2242,10 @@ impl XStore {
                 drop(m_stmt);
                 for (mid, trel, orel) in evicted_media {
                     if let Some(r) = trel {
-                        files_to_remove.push(self.media_dir.join(r));
+                        files_to_remove.extend(tier.candidate_removal_paths(&r));
                     }
                     if let Some(r) = orel {
-                        files_to_remove.push(self.media_dir.join(r));
+                        files_to_remove.extend(tier.candidate_removal_paths(&r));
                     }
                     tx.execute("DELETE FROM media_assets WHERE media_id = ?1", params![mid])
                         .map_err(|e| format!("Failed to delete budget-evicted media_asset: {e}"))?;
