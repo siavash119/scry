@@ -860,12 +860,19 @@ impl CliDispatchHost for ViewRouter {
 
     fn claim_plugin_for_cli_url(
         &self,
+        profile: &ShellProfile,
         url: &str,
         shell_settings: &ShellSettings,
         is_standalone: bool,
+        explicit_config: Option<&std::path::Path>,
     ) -> Option<&'static str> {
-        self.runtime
-            .claim_plugin_for_cli_url(url, shell_settings, is_standalone)
+        self.runtime.claim_plugin_for_cli_url(
+            profile,
+            url,
+            shell_settings,
+            is_standalone,
+            explicit_config,
+        )
     }
 
     fn execute_shell_cli(

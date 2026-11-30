@@ -199,6 +199,7 @@ mod tests {
         let job = UnifiedFeedScreenshotJob {
             container_id: 7,
             items: vec![item],
+            collapsed_stub_reasons: std::collections::HashMap::new(),
             stream: VirtualStream::new(),
             render_width: 720.0,
             render_height: 600.0,

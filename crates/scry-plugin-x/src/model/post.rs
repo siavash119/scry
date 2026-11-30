@@ -604,43 +604,15 @@ pub enum XRichLink {
     Url(String),
 }
 
-/// Semantic span produced by [`tokenize_x_text_spans`] for syntax-coloring `@mentions`,
-/// `#hashtags`, and URLs across toolkit views (`XIcedView` and `XEguiView`) without regular expressions.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum XTextToken<'a> {
-    Text(&'a str),
-    /// `@handle` mention (`text` includes leading `@`, `handle` is bare `[A-Za-z0-9_]{1,20}`).
-    Mention {
-        text: &'a str,
-        handle: &'a str,
-    },
-    /// `#hashtag` token (`text` includes leading `#`, `tag` is bare tag without `#`).
-    Hashtag {
-        text: &'a str,
-        tag: &'a str,
-    },
-    /// `http://` or `https://` URL.
-    Url {
-        text: &'a str,
-        url: &'a str,
-    },
-}
+/// Alias for [`scry_core::RawEntityToken`] used for syntax-coloring `@mentions`, `#hashtags`,
+/// and URLs across toolkit views (`XIcedView` and `XEguiView`) without regular expressions.
+pub type XTextToken<'a> = scry_core::RawEntityToken<'a>;
 
 /// Tokenizes `input` into normal text, `@handle` mentions, `#hashtags`, and `http(s)://` URLs
 /// via [`scry_core::tokenize_entities`], ignoring email-like `user@domain`, URL-embedded
 /// fragments, and pure-numeric `#123` post numbers.
 pub fn tokenize_x_text_spans(input: &str) -> Vec<XTextToken<'_>> {
     scry_core::tokenize_entities(input, scry_core::EntityTokenizeOptions::default())
-        .into_iter()
-        .map(|tok| match tok {
-            scry_core::RawEntityToken::Text(t) => XTextToken::Text(t),
-            scry_core::RawEntityToken::Mention { text, handle } => {
-                XTextToken::Mention { text, handle }
-            }
-            scry_core::RawEntityToken::Hashtag { text, tag } => XTextToken::Hashtag { text, tag },
-            scry_core::RawEntityToken::Url { text, url } => XTextToken::Url { text, url },
-        })
-        .collect()
 }
 
 /// Builds domain-neutral [`scry_core::RichTextSpan<XRichLink>`]s for `raw_text` and overlays

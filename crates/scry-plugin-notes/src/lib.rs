@@ -52,6 +52,8 @@ pub struct NotesRoute {
 pub struct NoteTabState {
     pub draft: String,
     pub search_cursor: usize,
+    pub active_search_query: String,
+    pub current_para_idx: Option<usize>,
     pub jump_list: scry_core::StreamJumpList<()>,
 }
 
@@ -614,6 +616,8 @@ impl PluginCore for NotesCore {
                     STREAM_ACTION_TOP => {
                         let mut out = PluginOutcome::none();
                         if let Some(tid) = ctx.active_tab {
+                            let is_priv = state.is_tab_private(tid);
+                            state.tab_or_default(tid, is_priv).current_para_idx = Some(0);
                             out = out.with_scroll_intent(ScrollIntent {
                                 tab_id: tid,
                                 scroller: StreamScrollerKind::Primary,
@@ -625,6 +629,12 @@ impl PluginCore for NotesCore {
                     STREAM_ACTION_BOTTOM => {
                         let mut out = PluginOutcome::none();
                         if let Some(tid) = ctx.active_tab {
+                            let is_priv = state.is_tab_private(tid);
+                            let last_idx = state
+                                .route(tid)
+                                .and_then(|r| self.get_note(&r.slug, is_priv))
+                                .and_then(|d| d.paragraphs.len().checked_sub(1));
+                            state.tab_or_default(tid, is_priv).current_para_idx = last_idx;
                             out = out.with_scroll_intent(ScrollIntent {
                                 tab_id: tid,
                                 scroller: StreamScrollerKind::Primary,
@@ -660,20 +670,50 @@ impl PluginCore for NotesCore {
                             return PluginOutcome::none();
                         };
                         let is_priv = state.is_tab_private(tid);
+                        let slug = state
+                            .route(tid)
+                            .map(|r| r.slug.clone())
+                            .unwrap_or_default();
+                        let doc_len = self
+                            .get_note(&slug, is_priv)
+                            .map(|d| d.paragraphs.len())
+                            .unwrap_or(0);
+                        let active_query = state
+                            .tab(tid)
+                            .map(|t| t.active_search_query.clone())
+                            .unwrap_or_default();
+                        let matches = if active_query.trim().is_empty() {
+                            Vec::new()
+                        } else {
+                            self.matching_indices_for_slug(&slug, is_priv, &active_query)
+                        };
                         let tab = state.tab_or_default(tid, is_priv);
-                        let cur_entry = scry_core::StreamJumpEntry::root(tab.search_cursor as u64, 0.0);
+                        let cur_para_idx = tab
+                            .current_para_idx
+                            .or_else(|| matches.get(tab.search_cursor).copied())
+                            .unwrap_or(0);
+                        let cur_entry =
+                            scry_core::StreamJumpEntry::root(cur_para_idx as u64, 0.0);
                         let target_opt = if action_id == scry_core::STREAM_ACTION_JUMP_BACK {
                             tab.jump_list.jump_backward(cur_entry)
                         } else {
                             tab.jump_list.jump_forward()
                         };
                         if let Some(entry) = target_opt {
-                            tab.search_cursor = entry.item_key as usize;
+                            let target_para = if doc_len > 0 {
+                                (entry.item_key as usize).min(doc_len - 1)
+                            } else {
+                                entry.item_key as usize
+                            };
+                            tab.current_para_idx = Some(target_para);
+                            if let Some(m_pos) = matches.iter().position(|&p| p == target_para) {
+                                tab.search_cursor = m_pos;
+                            }
                             return PluginOutcome::none().with_scroll_intent(ScrollIntent {
                                 tab_id: tid,
                                 scroller: StreamScrollerKind::Primary,
                                 op: ScrollOp::AlignItem {
-                                    item_key: entry.item_key,
+                                    item_key: target_para as u64,
                                     sub_path: None,
                                     slot: ScrollSlot::Card,
                                     mode: ScrollAlignMode::AlignEdge { align_top: true },
@@ -685,10 +725,23 @@ impl PluginCore for NotesCore {
                     _ => PluginOutcome::none(),
                 }
             }
-            PluginEvent::SearchQueryChanged { tab_id, .. }
-            | PluginEvent::SearchClosed { tab_id } => {
+            PluginEvent::SearchQueryChanged { tab_id, query } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let slug = state
+                    .route(tab_id)
+                    .map(|r| r.slug.clone())
+                    .unwrap_or_default();
+                let matches = self.matching_indices_for_slug(&slug, is_priv, &query);
+                let tab = state.tab_or_default(tab_id, is_priv);
+                tab.search_cursor = 0;
+                tab.active_search_query = query;
+                tab.current_para_idx = matches.first().copied();
+                PluginOutcome::none()
+            }
+            PluginEvent::SearchClosed { tab_id } => {
                 if let Some(tab) = state.tab_mut(tab_id) {
                     tab.search_cursor = 0;
+                    tab.active_search_query.clear();
                 }
                 PluginOutcome::none()
             }
@@ -705,8 +758,12 @@ impl PluginCore for NotesCore {
                 let matches = self.matching_indices_for_slug(&slug, is_priv, &query);
                 if !matches.is_empty() {
                     let count = matches.len();
-                    let cur = state.tab(tab_id).map(|t| t.search_cursor).unwrap_or(0);
-                    let prev_para_idx = matches.get(cur).copied().unwrap_or(0);
+                    let tab = state.tab_or_default(tab_id, is_priv);
+                    let cur = tab.search_cursor.min(count - 1);
+                    let prev_para_idx = tab
+                        .current_para_idx
+                        .or_else(|| matches.get(cur).copied())
+                        .unwrap_or(0);
                     let next = if forward {
                         (cur + 1) % count
                     } else if cur == 0 {
@@ -714,13 +771,14 @@ impl PluginCore for NotesCore {
                     } else {
                         cur - 1
                     };
-                    let tab = state.tab_or_default(tab_id, is_priv);
                     let target_para_idx = matches[next];
                     if target_para_idx != prev_para_idx {
                         tab.jump_list
                             .record_jump(scry_core::StreamJumpEntry::root(prev_para_idx as u64, 0.0));
                     }
+                    tab.active_search_query = query;
                     tab.search_cursor = next;
+                    tab.current_para_idx = Some(target_para_idx);
                     return PluginOutcome::none().with_scroll_intent(ScrollIntent {
                         tab_id,
                         scroller: StreamScrollerKind::Primary,
@@ -1260,6 +1318,223 @@ mod core_tests {
                 "scry-plugin-notes non-iced source src/lib.rs must not reference '{banned}'"
             );
         }
+    }
+
+    #[test]
+    fn test_notes_multi_paragraph_search_jump_list_back_and_forward() {
+        let sandbox = TestSandbox::new("notes_multi_para_jump_list");
+        let profile = ShellProfile::sandboxed("notes-jump", "Notes Jump", true, &sandbox);
+        let shell_settings = ShellSettings::default();
+        let mut notes = NotesPlugin::new();
+        notes.upsert_note(
+            NoteDocument {
+                slug: "multi".to_string(),
+                title: "Multi Paragraph Jump Test".to_string(),
+                author: "Tester".to_string(),
+                updated_unix: 1_720_000_000,
+                paragraphs: vec![
+                    "0: intro paragraph".to_string(),
+                    "1: first rust needle here".to_string(),
+                    "2: spacer paragraph".to_string(),
+                    "3: second rust needle here".to_string(),
+                    "4: another spacer paragraph".to_string(),
+                    "5: third rust needle here".to_string(),
+                ],
+                cross_links: Vec::new(),
+            },
+            false,
+        );
+        let mut router = RuntimeRouter::new().with_plugin(notes);
+        let _ = router.init_all(&profile, &shell_settings);
+
+        let wid = RuntimeWindowId::unique();
+        let tree = router.default_tree(true);
+        let (mut ws, startup_fx) =
+            ShellWorkspace::from_single_tree(wid, tree, WindowGeometry::default());
+        let mut media = MediaStore::new();
+        let _ = router.reconcile(
+            &ws,
+            &startup_fx,
+            KeyModifiers::EMPTY,
+            &mut media,
+            &shell_settings,
+            true,
+        );
+        let init_tid = ws.window(wid).and_then(|w| w.active_tab_id()).expect("tid");
+        let (nav, _) = router
+            .parse_url("notes://multi", None, false, &shell_settings, true)
+            .expect("parse notes://multi");
+        let nav_fx = ws.navigate_in_window(
+            wid,
+            Some(init_tid),
+            nav,
+            |a, b| router.routes_match(a, b),
+            false,
+        );
+        let _ = router.reconcile(
+            &ws,
+            &nav_fx,
+            KeyModifiers::EMPTY,
+            &mut media,
+            &shell_settings,
+            true,
+        );
+        let tid = ws.window(wid).and_then(|w| w.active_tab_id()).expect("multi tid");
+        let ctx = PluginUpdateContext {
+            active_tab: Some(tid),
+            is_private: false,
+            modifiers: KeyModifiers::EMPTY,
+            current_window: Some(wid),
+            window_size: Size2D::new(1280.0, 800.0),
+        };
+
+        // Matches are at paragraph indices [1, 3, 5] (ordinals 0, 1, 2)
+        let _ = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::SearchQueryChanged {
+                tab_id: tid,
+                query: "rust needle".to_string(),
+            },
+        );
+        assert_eq!(
+            router.search_status(&ws, NOTES_PLUGIN_ID, tid, "rust needle", &media),
+            SearchStatus {
+                match_count: 3,
+                current_match_idx: Some(0),
+            }
+        );
+
+        // `n` #1 -> paragraph 3 (match ordinal 1)
+        let step1 = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::SearchStep {
+                tab_id: tid,
+                forward: true,
+                query: "rust needle".to_string(),
+            },
+        );
+        assert!(matches!(
+            step1.scroll_intents.as_slice(),
+            [ScrollIntent {
+                op: ScrollOp::AlignItem { item_key: 3, .. },
+                ..
+            }]
+        ));
+        assert_eq!(
+            router.search_status(&ws, NOTES_PLUGIN_ID, tid, "rust needle", &media).current_match_idx,
+            Some(1)
+        );
+
+        // `n` #2 -> paragraph 5 (match ordinal 2)
+        let step2 = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::SearchStep {
+                tab_id: tid,
+                forward: true,
+                query: "rust needle".to_string(),
+            },
+        );
+        assert!(matches!(
+            step2.scroll_intents.as_slice(),
+            [ScrollIntent {
+                op: ScrollOp::AlignItem { item_key: 5, .. },
+                ..
+            }]
+        ));
+        assert_eq!(
+            router.search_status(&ws, NOTES_PLUGIN_ID, tid, "rust needle", &media).current_match_idx,
+            Some(2)
+        );
+
+        // `Ctrl+o` #1 -> back to paragraph 3 (match ordinal 1, NOT paragraph index 3 as search_cursor!)
+        let back1 = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::KeybindAction(scry_core::STREAM_ACTION_JUMP_BACK.to_string()),
+        );
+        assert!(matches!(
+            back1.scroll_intents.as_slice(),
+            [ScrollIntent {
+                op: ScrollOp::AlignItem { item_key: 3, .. },
+                ..
+            }]
+        ));
+        assert_eq!(
+            router.search_status(&ws, NOTES_PLUGIN_ID, tid, "rust needle", &media).current_match_idx,
+            Some(1),
+            "Ctrl+o back to paragraph 3 must set search_cursor to match ordinal 1, not paragraph index 3!"
+        );
+
+        // `Ctrl+o` #2 -> back to paragraph 1 (match ordinal 0)
+        let back2 = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::KeybindAction(scry_core::STREAM_ACTION_JUMP_BACK.to_string()),
+        );
+        assert!(matches!(
+            back2.scroll_intents.as_slice(),
+            [ScrollIntent {
+                op: ScrollOp::AlignItem { item_key: 1, .. },
+                ..
+            }]
+        ));
+        assert_eq!(
+            router.search_status(&ws, NOTES_PLUGIN_ID, tid, "rust needle", &media).current_match_idx,
+            Some(0)
+        );
+
+        // `Ctrl+i` #1 -> forward to paragraph 3 (match ordinal 1)
+        let fwd1 = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::KeybindAction(scry_core::STREAM_ACTION_JUMP_FORWARD.to_string()),
+        );
+        assert!(matches!(
+            fwd1.scroll_intents.as_slice(),
+            [ScrollIntent {
+                op: ScrollOp::AlignItem { item_key: 3, .. },
+                ..
+            }]
+        ));
+        assert_eq!(
+            router.search_status(&ws, NOTES_PLUGIN_ID, tid, "rust needle", &media).current_match_idx,
+            Some(1)
+        );
+
+        // `Ctrl+i` #2 -> forward to paragraph 5 (match ordinal 2)
+        let fwd2 = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::KeybindAction(scry_core::STREAM_ACTION_JUMP_FORWARD.to_string()),
+        );
+        assert!(matches!(
+            fwd2.scroll_intents.as_slice(),
+            [ScrollIntent {
+                op: ScrollOp::AlignItem { item_key: 5, .. },
+                ..
+            }]
+        ));
+        assert_eq!(
+            router.search_status(&ws, NOTES_PLUGIN_ID, tid, "rust needle", &media).current_match_idx,
+            Some(2)
+        );
     }
 }
 

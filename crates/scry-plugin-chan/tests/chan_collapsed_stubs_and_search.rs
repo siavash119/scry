@@ -142,16 +142,13 @@ async fn chan_filter_rules_precompile_and_support_collapse_stub_and_unicode_sear
         SettingsMessage::SaveSiteConfig,
         SettingsMessage::UpdatePostFilter {
             category: "comment".to_string(),
-            filter_text: "/crypto scam/i;\n".to_string(),
+            filter_text: "/crypto scam/i;\n/offtopic bait/i; stub;\n".to_string(),
         },
         SettingsMessage::UpdatePostFilter {
             category: "capcode".to_string(),
             filter_text: "/^mod$/; highlight;\n".to_string(),
         },
-        SettingsMessage::FilterCategorySelected("comment".to_string()),
-        SettingsMessage::SetFilterDraftAction(FilterAction::CollapseStub),
-        SettingsMessage::SetFilterDraftPattern("/offtopic bait/i".to_string()),
-        SettingsMessage::AddDraftFilterRule,
+        SettingsMessage::SavePostFilters,
     ] {
         let _ = iced_shell
             .send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
@@ -371,8 +368,9 @@ async fn chan_filter_rules_precompile_and_support_collapse_stub_and_unicode_sear
         collect_egui_texts(&c.shape, &mut settings_texts);
     }
     assert!(
-        settings_texts.iter().any(|t| t.contains("Collapse Stub")),
-        "Chan filter settings UI must expose Collapse Stub action option"
+        settings_texts.iter().any(|t| t.contains("stub;"))
+            && !settings_texts.iter().any(|t| t.contains("Quick Add Action")),
+        "Chan filter settings UI must document 4chan X `stub;` syntax without extra Quick Add Action form row"
     );
 
     egui_shell.submit_url("https://boards.4chan.org/g/thread/900");

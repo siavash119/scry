@@ -1814,18 +1814,11 @@ impl PluginCore for ChanCore {
         self.last_clipboard_payload = Some(payload.clone());
     }
 
-    fn claims_cli_url(&self, url: &str) -> bool {
-        self.settings
-            .site_registry
-            .parse_target_url_with_post(url, &self.settings.external_archives)
-            .is_some()
-    }
-
     fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
         crate::cli::CHAN_CLI_SUBCOMMAND_SPECS
     }
 
-    fn claims_cli_download_url(&self, ctx: &PluginContext, url: &str) -> bool {
+    fn claims_cli_url(&self, ctx: &PluginContext, url: &str) -> bool {
         let trimmed = url.trim();
         let matches_settings = |s: &crate::model::settings::AppSettings| -> bool {
             let Some((parsed, _)) = s

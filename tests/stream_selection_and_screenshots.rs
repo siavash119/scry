@@ -750,13 +750,81 @@ fn test_egui_x_stream_screenshot_and_top_level_url_routed_screenshot_cli() {
         "18500".to_string(),
         "--width".to_string(),
         "680".to_string(),
+        "--clipboard".to_string(),
         "-o".to_string(),
         sx_out.to_string_lossy().into_owned(),
     ];
+    let _ = scry_runtime::take_sandboxed_clipboard_png();
     let res_sx = resolve_and_dispatch_cli(&sx_router, standalone_x_profile, &sx_args);
     assert!(
         matches!(res_sx, Ok(RuntimeCliOutcome::SubcommandExecuted)),
         "Expected SubcommandExecuted for standalone scry-x screenshot, got: {res_sx:?}"
     );
     assert!(sx_out.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&sx_out)
+            .expect("stat sx_out")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "CLI screenshot output must be persisted with 0600 permissions");
+    }
+    let clip_png = scry_runtime::take_sandboxed_clipboard_png()
+        .expect("sandboxed --clipboard must record PNG bytes without spawning host wl-copy/xclip");
+    assert!(clip_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    // 2d. Unified `claims_cli_url` honors custom external archives in `chan.json` and custom `web_origin` in `x.json`
+    let custom_profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.join("custom_origins"));
+    let custom_chan_ctx = custom_profile.plugin_context(CHAN_PLUGIN_ID);
+    let mut custom_chan_settings = scry_plugin_chan::model::settings::AppSettings::default();
+    custom_chan_settings.external_archives.push(
+        scry_plugin_chan::model::api::ExternalArchiveProvider {
+            id: "custom_arch".to_string(),
+            name: "Custom Archive".to_string(),
+            domain: "custom-arch.example.org".to_string(),
+            base_url: "https://custom-arch.example.org".to_string(),
+            kind: Default::default(),
+            enabled: true,
+            boards: vec!["g".to_string()],
+            files: Vec::new(),
+            min_interval_ms_override: None,
+        },
+    );
+    custom_chan_settings
+        .save_to(&custom_chan_ctx.config_file)
+        .expect("save custom chan.json");
+
+    let custom_x_ctx = custom_profile.plugin_context(X_PLUGIN_ID);
+    std::fs::create_dir_all(custom_x_ctx.config_file.parent().expect("parent")).expect("mkdir");
+    std::fs::write(
+        &custom_x_ctx.config_file,
+        r#"{"web_origin":"https://custom-x.example.net"}"#,
+    )
+    .expect("save custom x.json");
+
+    let shell_cfg = scry_core::ShellSettings::default();
+    assert_eq!(
+        router.claim_plugin_for_cli_url(
+            &custom_profile,
+            "https://custom-arch.example.org/g/thread/12345/",
+            &shell_cfg,
+            false,
+            None,
+        ),
+        Some(CHAN_PLUGIN_ID),
+        "claims_cli_url must honor custom external archives persisted in chan.json"
+    );
+    assert_eq!(
+        router.claim_plugin_for_cli_url(
+            &custom_profile,
+            "https://custom-x.example.net/rustlang/status/999",
+            &shell_cfg,
+            false,
+            None,
+        ),
+        Some(X_PLUGIN_ID),
+        "claims_cli_url must honor custom web_origin persisted in x.json"
+    );
 }

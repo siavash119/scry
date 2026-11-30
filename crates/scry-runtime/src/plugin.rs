@@ -1406,6 +1406,7 @@ pub const UNIFIED_FEED_SCREENSHOT_PLUGIN_ID: &str = "__unified_feed__";
 pub struct UnifiedFeedScreenshotJob {
     pub container_id: TabId,
     pub items: Vec<FeedItem>,
+    pub collapsed_stub_reasons: std::collections::HashMap<u64, String>,
     pub stream: scry_core::VirtualStream<u8>,
     pub render_width: f32,
     pub render_height: f32,
@@ -2170,12 +2171,9 @@ pub trait PluginCore: Any + Send + 'static {
     }
 
     /// Returns `true` when this plugin claims `<URL>` for top-level multi-plugin CLI dispatch
-    /// (such as `scry screenshot <URL>`).
-    fn claims_cli_url(&self, _url: &str) -> bool {
-        false
-    }
-
-    fn claims_cli_download_url(&self, _ctx: &PluginContext, _url: &str) -> bool {
+    /// (such as `scry download <URL>` and `scry screenshot <URL>`), honoring custom origins or
+    /// site registries configured in `ctx.config_file`.
+    fn claims_cli_url(&self, _ctx: &PluginContext, _url: &str) -> bool {
         false
     }
 

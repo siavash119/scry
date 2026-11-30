@@ -567,64 +567,28 @@ pub fn open_local_folder(path: &Path) -> bool {
     cmd.spawn().is_ok()
 }
 
-/// Atomically writes `bytes` to `dest` via a sibling temporary file (`0600` permissions on Unix).
-pub fn write_atomic_bytes(dest: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static LAST_SANDBOXED_CLIPBOARD_PNG: std::sync::Mutex<Option<Vec<u8>>> =
+    std::sync::Mutex::new(None);
 
-    if let Some(parent) = dest.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
-    }
-    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let pid = std::process::id();
-    let base_name = dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("output.png");
-    let tmp_path = dest.with_file_name(format!(".{base_name}.tmp.{pid}.{seq}"));
-
-    #[cfg(unix)]
-    let write_res = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp_path)
-            .and_then(|mut f| {
-                f.write_all(bytes)?;
-                f.flush()
-            })
-    };
-    #[cfg(not(unix))]
-    let write_res = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&tmp_path)
-        .and_then(|mut f| {
-            f.write_all(bytes)?;
-            f.flush()
-        });
-
-    if let Err(err) = write_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("Failed to write {}: {err}", dest.display()));
-    }
-    if let Err(err) = std::fs::rename(&tmp_path, dest) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("Failed to finalize {}: {err}", dest.display()));
-    }
-    Ok(())
+/// Takes the most recently recorded PNG payload from a sandboxed [`copy_png_to_system_clipboard`]
+/// invocation (used by integration tests to verify CLI `--clipboard` capture hermetically).
+pub fn take_sandboxed_clipboard_png() -> Option<Vec<u8>> {
+    LAST_SANDBOXED_CLIPBOARD_PNG
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take())
 }
 
 /// Copies encoded PNG bytes to the host OS clipboard from headless CLI (`wl-copy` on Wayland,
-/// `xclip` on X11).
-pub fn copy_png_to_system_clipboard(png_bytes: &[u8]) -> Result<(), String> {
+/// `xclip` on X11), suppressing host process spawns when `is_sandboxed` is `true`.
+pub fn copy_png_to_system_clipboard(png_bytes: &[u8], is_sandboxed: bool) -> Result<(), String> {
+    if is_sandboxed {
+        if let Ok(mut guard) = LAST_SANDBOXED_CLIPBOARD_PNG.lock() {
+            *guard = Some(png_bytes.to_vec());
+        }
+        return Ok(());
+    }
+
     use std::io::Write;
     use std::process::{Command, Stdio};
 

@@ -24,7 +24,7 @@ This document specifies the four-stage scoped keyboard command engine (`Browser 
 
 ---
 
-## 2. Canonical 39-Action `SharedKeybind` Registry (`scry_core::default_stream_keybind_specs()`)
+## 2. Canonical 45-Action `SharedKeybind` Registry (`scry_core::default_stream_keybind_specs()`)
 
 Single-binding universal registry (`ShellSettings::stream_keybinds`) shared across `ContainerViewMode::UnifiedFeed`, `ChanPlugin`, `XPlugin`, and `NotesPlugin` (always visible in `Settings → Keybindings` under **Shared Stream & Composer**, including in standalone `scry-chan` and `scry-x`):
 
@@ -74,6 +74,16 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | `copy_post_text` | `["y"]` | Copies focused card's cleaned text (or `target_url` fallback in `UnifiedFeed`) to clipboard |
 | `delete_focused_post` | `["D", "Delete"]` | Opens inline post deletion confirmation (`(You)` / own `twid` post) or deletes archived thread |
 
+### Screenshots & Selection (`category: "Screenshots & Selection"`, `KeybindScope::Tab` — 6 actions)
+| Action ID (`STREAM_ACTION_*`) | Active in Input? | Default Sequences | Behavior |
+| :--- | :--- | :--- | :--- |
+| `toggle_stream_selection` | **Yes** | `["Alt+s"]` | Marks/unmarks focused root card in per-tab `StreamSelection` |
+| `clear_stream_selection` | **Yes** | `["Ctrl+Alt+s"]` | Clears all marked cards in `StreamSelection` (exiting `SelectedOnly` filter if active) |
+| `toggle_selected_only` | **Yes** | `["Alt+Shift+v"]` | Toggles filtering the active stream (`UnifiedFeed`, `ChanPlugin`, `XPlugin`) to marked cards |
+| `screenshot_selected` | No | `["S"]` | Captures offscreen PNG `StreamScreenshot` of marked cards (or focused card + expanded replies/media) |
+| `screenshot_stream` | **Yes** | `["Ctrl+Shift+s"]` | Captures full-height offscreen PNG `StreamScreenshot` of the visible stream |
+| `screenshot_save_as` | **Yes** | `["Alt+Shift+s"]` | Opens save-as file dialog and captures PNG `StreamScreenshot` to the chosen path |
+
 ### Composer & Replies (`category: "Composer & Replies"` — 2 `Tab` + 3 `AnyOpenPanel` actions)
 | Action ID (`STREAM_ACTION_*`) | Scope | Active in Input? | Default Sequences | Behavior |
 | :--- | :--- | :--- | :--- | :--- |
@@ -87,7 +97,7 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 
 ## 3. `ChanPlugin`-Unique Keybindings (`scry-plugin-chan::model::command`)
 
-`ChanPlugin` opts into all 39 `SharedKeybind`s above and declares **32 imageboard-specific actions** across 6 Title-Case sections:
+`ChanPlugin` opts into all 45 `SharedKeybind`s above and declares **28 imageboard-specific actions** across 5 Title-Case sections:
 
 | Section | Action ID | Scope | Default Sequences | Behavior |
 | :--- | :--- | :--- | :--- | :--- |
@@ -97,7 +107,6 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | **View Modes, Media & Appearance** | `toggle_catalog` | `Tab` | `["V"]` | Toggles Board Index ↔ Catalog grid |
 | | `cycle_catalog_sort` | `Tab` | `["s"]` | Cycles `Bump → Date → Replies → Images` |
 | | `toggle_gallery` | `Tab` | `["v"]` | Toggles Thread / Container Gallery mode |
-| | `toggle_selected_only` | `Tab` | `["Alt+Shift+v"]` | Toggles `Selected Posts Only` stream filter mode |
 | | `toggle_video_playback` / `mute` | `Tab` | `["Space"]` / `["m"]` | Launches/toggles video playback / mute |
 | | `copy_post_media` | `Tab` | `["p"]` | Copies focused original media to clipboard |
 | **Posting & (You)** | `toggle_quick_reply` | `Tab` | `["Q"]` | Opens/closes tab-scoped `QuickReply` / `NewThread` composer |
@@ -110,9 +119,6 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | | `qr_toggle_randomize_filename` | `Panel("quick_reply")` | `["Alt+f"]` | Toggles randomized upload filename (`allow_while_input_focused: true`) |
 | | `qr_toggle_pin` | `Panel("quick_reply")` | `["Alt+i"]` | Toggles keeping `QuickReply` open after submitting (`keep_open`, `allow_while_input_focused: true`) |
 | | `qr_toggle_detach` | `Panel("quick_reply")` | `["Alt+d"]` | Detaches / docks `QuickReply` window (`allow_while_input_focused: true`) |
-| **Screenshots** | `toggle_post_selection` | `Tab` | `["Alt+s"]` | Marks/unmarks focused post for screenshot capture |
-| | `screenshot_selected_posts` | `Tab` | `["S"]` | Captures PNG screenshot of selected/focused post(s) |
-| | `screenshot_thread` | `Tab` | `["Ctrl+Shift+s"]` | Captures full-height PNG screenshot of visible stream |
 | **Filter, Archive & Refresh** | `focus_filter_input` | `Tab` | `["f", "Ctrl+f"]` | Focuses top toolbar `Filter` input |
 | | `refresh_all_threads` | `Tab` | `["R"]` | Refreshes all live open Thread tabs |
 | | `open_archive` | `Tab` | `["Ctrl+Shift+a"]` | Opens Local Archive Explorer |
@@ -124,7 +130,7 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 
 ## 4. `XPlugin`-Unique & `NotesPlugin`-Unique Scoped Keybindings
 
-### 4.1 `XPlugin` (`scry-plugin-x::core` — opts into all 39 `SharedKeybind`s + 19 unique actions)
+### 4.1 `XPlugin` (`scry-plugin-x::core` — opts into all 45 `SharedKeybind`s + 19 unique actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |
 | :--- | :--- | :--- | :--- | :--- |
 | **X Stream & Media** | `media_tile_1` .. `media_tile_4` | `Tab` | `["1"]` .. `["4"]` | Focuses and expands/collapses media grid tile `1`–`4` on focused root or nested `XCard` (revealing sensitive blur first if blurred) |
@@ -143,7 +149,7 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | **X Composer Panel** | `toggle_composer_long_form` | `Panel("x_composer")` | `["Alt+m"]` | Toggles `280`-char standard mode vs `25,000`-char `CreateNoteTweet` long-form mode (`allow_while_input_focused: true`) |
 
 ### 4.2 `NotesPlugin` (`scry-plugin-notes` — opts into `SharedKeybind` + 1 unique panel action)
-- Uses `SharedKeybind` `stream_top` (`g, Home`), `stream_bottom` (`G, End`), `open_composer` (`a`, opens new note child tab), `reply_focused_post` (`q`, toggles `"quick_note"` scratchpad panel), and `submit_composer` (`Ctrl+Enter, Ctrl+s`, appends `"quick_note"` draft to active note).
+- Uses `SharedKeybind` `stream_top` (`g, Home`), `stream_bottom` (`G, End`), `stream_jump_back` / `stream_jump_forward` (`Ctrl+o` / `Ctrl+i`, stepping paragraph-indexed `StreamJumpList` entries recorded across multi-paragraph search jumps), `open_composer` (`a`, opens new note child tab), `reply_focused_post` (`q`, toggles `"quick_note"` scratchpad panel), and `submit_composer` (`Ctrl+Enter, Ctrl+s`, appends `"quick_note"` draft to active note).
 - Unique `Panel("quick_note")` action (`category: "Quick Note Panel"`): `toggle_scratchpad` (`["Alt+n"]`, `allow_while_input_focused: true`) — toggles the `"quick_note"` `DockablePanel`.
 
 ---
@@ -177,16 +183,21 @@ Grouped under 4 Title-Case `SectionHeader` categories (`scry_core::shell_command
 
 ---
 
-## 6. Post Filter Engines
+## 6. Unified `CompiledTextMatcher` Search & Content Filter Engines
+
+### 6.0 Shared `CompiledTextMatcher`, `/regex/i` + Unicode Search Parity, & `StreamJumpList` Restoration (`scry-runtime::text_matcher`)
+- In-page `SearchBar` (`/`, `Ctrl+Shift+f`, `n`, `N`), toolbar quick-filter bars (`UnifiedFeed`, `ChanPlugin`), `UnifiedFeed` `FeedFilterRule`s, `ChanPlugin` pre-compiled `FilterRule`s, and `XPlugin` `XFilterRule`s all evaluate through `CompiledTextMatcher` (`DEFAULT_REGEX_SIZE_LIMIT = 1 << 20`, `/pattern/flags` slash-regex syntax with graceful Unicode case-insensitive literal fallback on invalid regex, plus `find_ranges` byte-span extraction for inline `RichTextSpan` match highlights across `scry-iced` and `scry-egui`).
+- Stepping search matches (`n` / `N` or `SearchBar` Next/Prev) records pre-jump `(item_key, sub_focus, scroll_y)` entries in `StreamJumpList` across `UnifiedFeed`, `ChanPlugin`, `XPlugin`, and `NotesPlugin`, so `Ctrl+o` / `Ctrl+i` (and Mouse Back / Forward) restore prior focus and scroll positions uniformly.
 
 ### 6.1 `ChanPlugin` 4chan X Filter Engine (`scry-plugin-chan::model::filter`)
 - **14 Categories (`FilterField`):** `general`, `comment`, `subject`, `name`, `tripcode`, `uniqueid`, `postid`, `pass`, `capcode`, `flag`, `filename`, `dimensions`, `filesize`, `md5` (plus SHA-256 content hashes on LynxChan attachments).
-- **Syntax & Qualifiers:** `/pattern/flags; [sites:4chan,8chan.moe; boards:g,v; exclude:b; op:only|no; file:only|no; type:subject,comment; highlight; top:yes;]`.
-- **Behavior:** Matching `hide == true` rules omit posts/OP threads from `visible_post_indices` (skipped by `j`/`k`/`g`/`G`); `highlight` rules outline cards in `match_highlight`.
+- **Syntax & Qualifiers:** `/pattern/flags; [sites:4chan,8chan.moe; boards:g,v; exclude:b; op:only|no; file:only|no; type:subject,comment; stub | collapse_stub | highlight; top:yes;]`.
+- **Behavior:** Rules pre-compile once on settings load/edit (`compiled_filters`) with zero per-frame regex compilation. Matching `FilterAction::Hide` rules omit posts/OP threads from `visible_post_indices` (skipped by `j`/`k`/`g`/`G`); `FilterAction::CollapseStub` (`stub;` or `collapse_stub;`) renders a compact 1-line `CollapsedCardStubSpec` expandable/collapsible inline via click, `Enter`/`o`, or `e`; `FilterAction::Highlight` (`highlight;`) outlines cards in `match_highlight`.
 
-### 6.2 `XPlugin` Local Filter Engine (`scry-plugin-x::model::filter`)
-- **Rule Kinds (`XFilterKind`):** `Keyword` (case-insensitive substring across post & quoted-post text), `Regex` (`regex::RegexBuilder` with `size_limit(1 << 20)` validated on entry), `Hashtag` (`#tag` normalized case-insensitively), and `Handle` (`@handle` matched against author, `reposted_by`, and quoted-post author).
-- **Match Actions (`XFilterAction`):**
-  - `Hide`: Completely omits matching `XCard`s from projected stream items (`j`/`k` skip them seamlessly).
-  - `CollapseStub`: Replaces the card with a 1-line muted stub (`"Filtered post (@handle · matched <rule>)"`) expandable inline via click, `Enter`/`o`, or `e`.
-- **Per-Tab Quick Filters & Sensitive Blur:** Toolbar/keybind toggles for `Hide Reposts` (`H`) and `Media Only` (`i`), plus `blur_sensitive_media` (default `true`, blurring thumbnails flagged `possibly_sensitive` until revealed per-tile).
+### 6.2 `XPlugin` Local Filter Engine (`scry-plugin-x::model::filter`) & `UnifiedFeed` Filter Rules (`ShellSettings::unified_feed_filter_rules`)
+- **`XPlugin` Rule Kinds (`XFilterKind`):** `Keyword` (Unicode case-insensitive substring across post & quoted-post text), `Regex` (`CompiledTextMatcher` with `DEFAULT_REGEX_SIZE_LIMIT` validated on entry), `Hashtag` (`#tag` normalized case-insensitively), and `Handle` (`@handle` matched against author, `reposted_by`, and quoted-post author).
+- **`UnifiedFeed` Content Filter Rules (`FeedFilterRule`):** Configured in `Settings → Appearance → Unified Feed Content Filters` (`pattern` supporting plain keywords or `/regex/flags`, paired with `FeedFilterAction::Hide` or `FeedFilterAction::CollapseStub`), plus live per-container quick-filter input.
+- **Match Actions (`XFilterAction` / `FeedFilterAction`):**
+  - `Hide`: Completely omits matching cards from projected stream items (`j`/`k` skip them seamlessly).
+  - `CollapseStub`: Replaces the card with a 1-line muted `UniversalCard` stub expandable inline via click, `Enter`/`o`, or `e` (preserved identically in offscreen `UnifiedFeed` screenshots when unexpanded).
+- **Per-Tab Quick Filters & Sensitive Blur:** Toolbar/keybind toggles for `Hide Reposts` (`H`), `Media Only` (`i`), and `Selected Only` (`Alt+Shift+v`), plus `blur_sensitive_media` (default `true`, blurring thumbnails flagged `possibly_sensitive` until revealed per-tile).

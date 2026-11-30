@@ -39,9 +39,11 @@ pub trait CliDispatchHost {
     fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])>;
     fn claim_plugin_for_cli_url(
         &self,
+        _profile: &ShellProfile,
         _url: &str,
         _shell_settings: &ShellSettings,
         _is_standalone: bool,
+        _explicit_config: Option<&std::path::Path>,
     ) -> Option<&'static str> {
         None
     }
@@ -126,6 +128,24 @@ fn extract_first_positional_cli_arg(args: &[String]) -> Option<&str> {
     None
 }
 
+fn extract_explicit_cli_config_arg(args: &[String]) -> Option<std::path::PathBuf> {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            break;
+        }
+        if matches!(a, "-c" | "--config") {
+            return args.get(i + 1).map(std::path::PathBuf::from);
+        }
+        if let Some(val) = a.strip_prefix("--config=") {
+            return Some(std::path::PathBuf::from(val));
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Shared CLI argument resolver and subcommand dispatcher used by both `BrowserShell::run` and
 /// `RuntimeRouter::run_headless`.
 pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
@@ -199,10 +219,13 @@ pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
                     ));
                 };
                 let settings = SettingsController::load(profile);
+                let explicit_cfg = extract_explicit_cli_config_arg(&args);
                 let Some(plugin_id) = host.claim_plugin_for_cli_url(
+                    settings.profile(),
                     target_url,
                     &settings,
                     settings.profile().is_standalone,
+                    explicit_cfg.as_deref(),
                 ) else {
                     return Err((
                         1,
@@ -604,8 +627,7 @@ trait ErasedPluginCore: Send + 'static {
     ) -> PluginSubscriptions<RouterMessage>;
 
     fn cli_subcommands(&self) -> &'static [PluginCliSubcommand];
-    fn claims_cli_url(&self, url: &str) -> bool;
-    fn claims_cli_download_url(&self, ctx: &PluginContext, url: &str) -> bool;
+    fn claims_cli_url(&self, ctx: &PluginContext, url: &str) -> bool;
     fn execute_cli(
         &self,
         ctx: &PluginContext,
@@ -1222,12 +1244,8 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.core.cli_subcommands()
     }
 
-    fn claims_cli_url(&self, url: &str) -> bool {
-        self.core.claims_cli_url(url)
-    }
-
-    fn claims_cli_download_url(&self, ctx: &PluginContext, url: &str) -> bool {
-        self.core.claims_cli_download_url(ctx, url)
+    fn claims_cli_url(&self, ctx: &PluginContext, url: &str) -> bool {
+        self.core.claims_cli_url(ctx, url)
     }
 
     fn execute_cli(
@@ -1696,19 +1714,25 @@ impl RuntimeRouter {
 
     pub fn claim_plugin_for_cli_url(
         &self,
+        profile: &ShellProfile,
         url: &str,
         shell_settings: &ShellSettings,
         is_standalone: bool,
+        explicit_config: Option<&std::path::Path>,
     ) -> Option<&'static str> {
         let reg_ids = self.registered_ids();
         for pid in shell_settings.effective_plugin_order(&reg_ids) {
-            if !is_standalone && !shell_settings.is_plugin_enabled(&pid) {
+            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
                 continue;
             }
-            if let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == pid)
-                && entry.plugin.claims_cli_url(url)
-            {
-                return Some(entry.plugin.id());
+            if let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == pid) {
+                let mut probe_ctx = profile.plugin_context_for(&pid, shell_settings);
+                if let Some(cfg) = explicit_config {
+                    probe_ctx.config_file = cfg.to_path_buf();
+                }
+                if entry.plugin.claims_cli_url(&probe_ctx, url) {
+                    return Some(entry.plugin.id());
+                }
             }
         }
         None
@@ -1888,7 +1912,7 @@ impl RuntimeRouter {
             if let Some(ref cfg) = explicit_config {
                 probe_ctx.config_file = cfg.clone();
             }
-            if entry.plugin.claims_cli_download_url(&probe_ctx, url) {
+            if entry.plugin.claims_cli_url(&probe_ctx, url) {
                 return self.execute_plugin_cli(profile, shell_settings, &pid, "download", args);
             }
         }
@@ -3304,11 +3328,13 @@ impl CliDispatchHost for RuntimeRouter {
 
     fn claim_plugin_for_cli_url(
         &self,
+        profile: &ShellProfile,
         url: &str,
         shell_settings: &ShellSettings,
         is_standalone: bool,
+        explicit_config: Option<&std::path::Path>,
     ) -> Option<&'static str> {
-        self.claim_plugin_for_cli_url(url, shell_settings, is_standalone)
+        self.claim_plugin_for_cli_url(profile, url, shell_settings, is_standalone, explicit_config)
     }
 
     fn execute_shell_cli(

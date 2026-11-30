@@ -494,12 +494,17 @@ pub fn download_with_yt_dlp_blocking(
     }
 
     let pre_epoch = PRIVATE_MEDIA_STAGE_EPOCH.load(Ordering::Acquire);
-    let base_dir = if is_private {
-        resolve_ephemeral_runtime_base_dir()
-    } else if let Some(dd) = data_dir {
-        dd.join("tmp")
+    let ephem_dir = if is_sandboxed {
+        scry_core::test_temp_root()
     } else {
         resolve_ephemeral_runtime_base_dir()
+    };
+    let base_dir = if is_private {
+        ephem_dir
+    } else if let Some(dd) = data_dir.filter(|d| !is_sandboxed || d.starts_with(&ephem_dir)) {
+        dd.join("tmp")
+    } else {
+        ephem_dir
     };
     let stage = TempYtDlpStageDir::create(&base_dir, is_private).ok()?;
     let out_template = stage.path.join("out.%(ext)s");

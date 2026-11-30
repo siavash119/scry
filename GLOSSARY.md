@@ -60,8 +60,16 @@ _Avoid_: ClearanceToken, BypassCookie
 A login, identity, or user-session cookie (the safe default classification for non-gateway cookies) sent in normal tabs and withheld in `PrivateTab`s unless the user enables account cookies in private tabs.
 _Avoid_: AuthCookie, LoginToken
 
+**CookieDomainSpec**:
+A domain claim declared by a **ViewPlugin** specifying its primary cookie origin, optional alias origins and primary-domain consolidation, which cookie names classify as **AccessCookie**s, and an optional allowlist of permitted cookie names enforced on every import into its **CookieStore**.
+_Avoid_: DomainAllowlist, CookieRule, OriginFilter
+
+**CookieImportSource**:
+The user-selected browser origin for cookie imports — automatic newest-cookie discovery across installed browsers, a specific browser family, a named browser profile, or a custom profile directory — used by **AuthRecoveryBanner**, settings, and command-line cookie imports.
+_Avoid_: BrowserFlag, CookieSourcePath, ProfileSpec
+
 **AuthRecoveryBanner**:
-A reusable inline recovery bar displayed when an origin withholds content behind an anti-bot challenge, account lock, or missing `AccessCookie` or `AccountCookie`, offering actions to open the target URL in a chosen external browser, import cookies from a browser profile or clipboard into `CookieStore`, and retry the blocked request.
+A reusable inline recovery bar displayed when an origin withholds content behind an anti-bot challenge, account lock, or missing **AccessCookie** or **AccountCookie**, pairing an inline **CookieImportSource** selector with four recovery actions to open the target URL in an external browser, import cookies from the selected browser source, paste cookies from the clipboard into **CookieStore**, and retry the blocked request.
 _Avoid_: ChallengePopup, CaptchaSolver, LoginModal
 
 **ClosedTabEntry**:
@@ -166,6 +174,10 @@ _Avoid_: VirtualList, InfiniteScroller
 A per-tab bounded back and forward stack of prior intra-stream focus and scroll positions recorded before quote, ancestor, search, or cross-reference jumps inside a `VirtualStream`, distinct from route-level `RouteHistory`.
 _Avoid_: JumpList, ScrollHistory, BackStack
 
+**InlineReplyTree**:
+The bounded recursive expansion tree of inline child replies opened beneath cards in a **VirtualStream**, supporting depth-first intra-card focus stepping, single-branch collapse, and nested **UniversalCard** rail presentation.
+_Avoid_: NestedQuoteStack, ReplyMap, ThreadSubtree
+
 **StreamSelection**:
 A per-tab set of user-marked root cards within a `VirtualStream` targeted for selective stream filtering or multi-card `StreamScreenshot` capture, distinct from single-card keyboard focus.
 _Avoid_: CheckedCards, MarkedItems, HighlightSet
@@ -197,6 +209,14 @@ _Avoid_: GalleryStrip, AttachmentBox
 **CardWidthMode**:
 A horizontal sizing rule for stream cards specifying shrink-to-fit width up to an optional cap (`Tight`), a fixed pixel width (`Fixed`), or full stream width (`Expand`).
 _Avoid_: CardResizePolicy, HorizontalStretchMode
+
+**CompiledTextMatcher**:
+A pre-compiled case-aware literal or regular-expression text matcher shared across stream search bars, quick filters, and content filter engines for Unicode-aware match detection and inline highlight range extraction.
+_Avoid_: RawRegex, FilterRegex, SearchPattern
+
+**RichTextSpan**:
+A styled inline text run carrying semantic tone, optional interactive link target, emphasis, spoiler state, and search-match highlight state for uniform rich body rendering across **UniversalCard**s and **PluginView**s.
+_Avoid_: MarkupToken, StyledChunk, TextFragment
 
 **ThemePreset**:
 A named built-in color palette selectable globally for the browser shell or as a `PluginThemeOverride`, and usable as a starting seed for custom semantic color overrides.

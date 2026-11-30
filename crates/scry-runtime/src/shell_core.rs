@@ -50,7 +50,8 @@ use crate::plugin::{
     ScrollSlot, StreamScreenshotIntent, TabSearchState, UNIFIED_FEED_SCREENSHOT_PLUGIN_ID,
     UnifiedFeedScreenshotJob, screenshot_worker_concurrency,
 };
-use crate::profile::{ShellProfile, write_atomic_bytes};
+use crate::profile::ShellProfile;
+use crate::verified_io::write_atomic_0600;
 use crate::route::{PluginHeaderAction, PluginRoute, SYSTEM_PLUGIN_ID, SettingsStatus};
 use crate::router::{RouterHeaderAction, RouterMessage, RuntimeRouter};
 use crate::settings_controller::{
@@ -5984,6 +5985,15 @@ where
         tree: &TabTree<PluginRoute>,
         container_id: TabId,
     ) -> Vec<FeedItem> {
+        self.collect_unfiltered_sorted_unified_feed_items_with_stubs(tree, container_id)
+            .0
+    }
+
+    fn collect_unfiltered_sorted_unified_feed_items_with_stubs(
+        &self,
+        tree: &TabTree<PluginRoute>,
+        container_id: TabId,
+    ) -> (Vec<FeedItem>, HashMap<u64, String>) {
         let (mut items, _) = self.router.as_ref().collect_feed_items(
             &self.workspace,
             tree,
@@ -5992,12 +6002,15 @@ where
             &self.settings,
             self.settings.profile().is_standalone,
         );
-        let _ = self.apply_unified_feed_filters_and_stubs(&mut items, container_id);
+        let mut collapsed_stub_reasons =
+            self.apply_unified_feed_filters_and_stubs(&mut items, container_id);
         if self.settings.unified_feed_media_only {
             items.retain(FeedItem::has_media);
+            collapsed_stub_reasons
+                .retain(|k, _| items.iter().any(|it| it.stable_u64_key() == *k));
         }
         sort_feed_items_chronologically(&mut items, self.settings.unified_feed_newest_first);
-        items
+        (items, collapsed_stub_reasons)
     }
 
     fn handle_unified_feed_stream_action_internal(
@@ -6927,7 +6940,7 @@ where
         dir.join(fname)
     }
 
-    fn prepare_tab_screenshot_snapshot(
+    pub fn prepare_tab_screenshot_snapshot(
         &mut self,
         tab_id: TabId,
         scope: ScreenshotCaptureScope,
@@ -7042,18 +7055,19 @@ where
         container_id: TabId,
         scope: ScreenshotCaptureScope,
     ) -> Result<PreparedStreamScreenshot, String> {
-        let Some((folder_title, is_private, win_geom, sidebar_w, all_items)) =
+        let Some((folder_title, is_private, win_geom, sidebar_w, all_items, mut stub_reasons)) =
             self.workspace.window(wid).and_then(|win| {
                 let tree = win.tab_tree();
                 let node = tree.nodes.get(&container_id)?;
                 let is_priv = tree.is_private_window || node.is_private;
-                let items = self.collect_unfiltered_sorted_unified_feed_items(tree, container_id);
+                let (items, stubs) =
+                    self.collect_unfiltered_sorted_unified_feed_items_with_stubs(tree, container_id);
                 let sw = if win.geometry.sidebar_visible {
                     self.sidebar_width(wid)
                 } else {
                     0.0
                 };
-                Some((node.title.clone(), is_priv, win.geometry, sw, items))
+                Some((node.title.clone(), is_priv, win.geometry, sw, items, stubs))
             })
         else {
             return Err("Unified Feed container is no longer open".to_string());
@@ -7127,6 +7141,9 @@ where
             .iter()
             .map(FeedItem::stable_u64_key)
             .collect();
+        stub_reasons.retain(|k, _| {
+            !uf_stream.is_filter_stub_expanded(*k) && item_ids.contains(k)
+        });
         let crop_to_content_width = matches!(
             card_width_mode,
             scry_core::CardWidthMode::Tight | scry_core::CardWidthMode::Fixed
@@ -7134,6 +7151,7 @@ where
         let job = UnifiedFeedScreenshotJob {
             container_id,
             items: target_items,
+            collapsed_stub_reasons: stub_reasons,
             stream: uf_stream,
             render_width,
             render_height,
@@ -7336,7 +7354,7 @@ where
                         let mut saved_path = None;
                         let mut persist_err = None;
                         if let Some(dest) = target_dest {
-                            match write_atomic_bytes(&dest, &rendered.png_bytes) {
+                            match write_atomic_0600(&dest, &rendered.png_bytes) {
                                 Ok(()) => saved_path = Some(dest),
                                 Err(e) => persist_err = Some(e),
                             }

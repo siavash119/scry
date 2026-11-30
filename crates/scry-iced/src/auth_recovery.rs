@@ -276,9 +276,7 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
                         .boxed(),
                 );
             }
-            if !matches!(active_src, CookieImportSource::CustomDir(_))
-                && let Some(cb) = self.on_action.as_ref()
-            {
+            if let Some(cb) = self.on_action.as_ref() {
                 let custom_chip = button(
                     text("Custom Dir…")
                         .size(s_chip)

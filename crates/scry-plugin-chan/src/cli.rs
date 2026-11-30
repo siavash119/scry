@@ -80,10 +80,7 @@ pub enum CliCommand {
         clipboard: bool,
     },
     ImportCookies {
-        from_browser: Option<Option<String>>,
-        file: Option<PathBuf>,
-        domain: Option<String>,
-        raw_input: Option<String>,
+        args: scry_runtime::UnifiedImportCookiesArgs,
     },
     Rescan { rebuild: bool },
     Help,
@@ -201,11 +198,60 @@ impl CliArgs {
         let mut width: u32 = 960;
         let mut output: Option<PathBuf> = None;
         let mut clipboard = false;
-        let mut from_browser: Option<Option<String>> = None;
-        let mut cookie_import_file: Option<PathBuf> = None;
-        let mut cookie_domain: Option<String> = None;
-        let mut cookie_raw_flag: Option<String> = None;
         let mut positional = Vec::new();
+
+        // Pre-scan global options (`-h`/`--help`, `-p`/`--private`, `-c`/`--config`, `-d`/`--directory`)
+        // so `import-cookies` can delegate its subcommand flags directly to `scry_runtime::parse_import_cookies_cli_args`.
+        let mut filtered_tokens: Vec<String> = Vec::with_capacity(slice.len());
+        let mut pre_iter = slice.iter();
+        while let Some(arg) = pre_iter.next() {
+            if arg == "-h" || arg == "--help" || arg == "help" {
+                return Ok(CliArgs {
+                    command: Some(CliCommand::Help),
+                    config_file,
+                    directory,
+                    private,
+                });
+            } else if arg == "-p" || arg == "--private" || arg == "--private-window" {
+                private = true;
+            } else if arg == "-c" || arg == "--config" {
+                if let Some(val) = pre_iter.next() {
+                    config_file = Some(PathBuf::from(val));
+                } else {
+                    return Err("Missing value for --config argument".to_string());
+                }
+            } else if let Some(val) = arg.strip_prefix("--config=") {
+                config_file = Some(PathBuf::from(val));
+            } else if arg == "-d" || arg == "--directory" {
+                if let Some(val) = pre_iter.next() {
+                    directory = Some(PathBuf::from(val));
+                } else {
+                    return Err("Missing value for --directory argument".to_string());
+                }
+            } else if let Some(val) = arg.strip_prefix("--directory=") {
+                directory = Some(PathBuf::from(val));
+            } else {
+                filtered_tokens.push(arg.clone());
+            }
+        }
+
+        if filtered_tokens.first().map(String::as_str) == Some("import-cookies") {
+            let parsed = scry_runtime::parse_import_cookies_cli_args(&filtered_tokens[1..], true)?;
+            if parsed.help_requested {
+                return Ok(CliArgs {
+                    command: Some(CliCommand::Help),
+                    config_file,
+                    directory,
+                    private,
+                });
+            }
+            return Ok(CliArgs {
+                command: Some(CliCommand::ImportCookies { args: parsed }),
+                config_file,
+                directory,
+                private,
+            });
+        }
 
         let parse_posts_csv = |s: &str| -> Result<Vec<u64>, String> {
             let mut out = Vec::new();
@@ -235,56 +281,14 @@ impl CliArgs {
             }
         };
 
-        let mut iter = slice.iter().peekable();
+        let mut iter = filtered_tokens.iter();
         while let Some(arg) = iter.next() {
-            if arg == "-h" || arg == "--help" || arg == "help" {
-                return Ok(CliArgs {
-                    command: Some(CliCommand::Help),
-                    config_file,
-                    directory,
-                    private,
-                });
-            } else if arg == "-p" || arg == "--private" || arg == "--private-window" {
-                private = true;
-            } else if arg == "--rebuild" {
+            if arg == "--rebuild" {
                 rebuild = true;
             } else if arg == "--expand-images" {
                 expand_images = true;
             } else if arg == "--clipboard" {
                 clipboard = true;
-            } else if arg == "--from-browser" {
-                let take_spec = iter
-                    .peek()
-                    .is_some_and(|next| !next.starts_with('-') && next.as_str() != "import-cookies");
-                if take_spec {
-                    from_browser = Some(iter.next().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
-                } else {
-                    from_browser = Some(None);
-                }
-            } else if let Some(val) = arg.strip_prefix("--from-browser=") {
-                let trimmed = val.trim();
-                from_browser = Some((!trimmed.is_empty()).then(|| trimmed.to_string()));
-            } else if arg == "-f" || arg == "--file" {
-                let val = iter
-                    .next()
-                    .ok_or_else(|| "Missing value for --file argument".to_string())?;
-                cookie_import_file = Some(PathBuf::from(val));
-            } else if let Some(val) = arg.strip_prefix("--file=") {
-                cookie_import_file = Some(PathBuf::from(val));
-            } else if arg == "--domain" {
-                let val = iter
-                    .next()
-                    .ok_or_else(|| "Missing value for --domain argument".to_string())?;
-                cookie_domain = Some(val.trim().to_string());
-            } else if let Some(val) = arg.strip_prefix("--domain=") {
-                cookie_domain = Some(val.trim().to_string());
-            } else if arg == "--raw" {
-                let val = iter
-                    .next()
-                    .ok_or_else(|| "Missing value for --raw argument".to_string())?;
-                cookie_raw_flag = Some(val.clone());
-            } else if let Some(val) = arg.strip_prefix("--raw=") {
-                cookie_raw_flag = Some(val.to_string());
             } else if arg == "--posts" {
                 let val = iter
                     .next()
@@ -317,22 +321,6 @@ impl CliArgs {
                 output = Some(PathBuf::from(val));
             } else if let Some(val) = arg.strip_prefix("--output=") {
                 output = Some(PathBuf::from(val));
-            } else if arg == "-c" || arg == "--config" {
-                if let Some(val) = iter.next() {
-                    config_file = Some(PathBuf::from(val));
-                } else {
-                    return Err("Missing value for --config argument".to_string());
-                }
-            } else if let Some(val) = arg.strip_prefix("--config=") {
-                config_file = Some(PathBuf::from(val));
-            } else if arg == "-d" || arg == "--directory" {
-                if let Some(val) = iter.next() {
-                    directory = Some(PathBuf::from(val));
-                } else {
-                    return Err("Missing value for --directory argument".to_string());
-                }
-            } else if let Some(val) = arg.strip_prefix("--directory=") {
-                directory = Some(PathBuf::from(val));
             } else {
                 positional.push(arg.clone());
             }
@@ -367,27 +355,6 @@ impl CliArgs {
                             "Missing thread target for 'screenshot' command. Example: {cmd_prefix} screenshot /g/110203754"
                         ));
                     }
-                }
-                "import-cookies" => {
-                    let raw_input = cookie_raw_flag
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| {
-                            (positional.len() > 1)
-                                .then(|| positional[1..].join(" "))
-                                .filter(|s| !s.trim().is_empty())
-                        });
-                    if from_browser.is_none() && cookie_import_file.is_none() && raw_input.is_none()
-                    {
-                        return Err(format!(
-                            "Missing input for 'import-cookies'. Example: {cmd_prefix} import-cookies --from-browser  OR  {cmd_prefix} import-cookies --file cookies.txt  OR  {cmd_prefix} import-cookies --raw \"Cookie: cf_clearance=...\""
-                        ));
-                    }
-                    command = Some(CliCommand::ImportCookies {
-                        from_browser,
-                        file: cookie_import_file,
-                        domain: cookie_domain,
-                        raw_input,
-                    });
                 }
                 "rescan" | "rebuild-db" | "scan" => {
                     let is_rebuild = rebuild || positional.iter().any(|p| p == "--rebuild" || p == "rebuild") || positional[0] == "rebuild-db";
@@ -431,13 +398,14 @@ pub fn format_help_for(cmd_prefix: &str, is_standalone: bool) -> String {
     } else {
         ""
     };
+    let import_synopsis = scry_runtime::IMPORT_COOKIES_SYNOPSIS;
     format!(
         "{header}\n\n\
 USAGE:\n\
 {standalone_usage}\
     {cmd_prefix} download <TARGET> [OPTIONS]\n\
     {cmd_prefix} screenshot <TARGET> [OPTIONS]\n\
-    {cmd_prefix} import-cookies [--from-browser [DIR]] [--file <FILE>] [--raw <INPUT>] [--domain <DOMAIN>] [<INPUT>]\n\
+    {cmd_prefix} import-cookies {import_synopsis}\n\
     {cmd_prefix} rescan [OPTIONS]\n\
     {cmd_prefix} rebuild-db [OPTIONS]\n\n\
 COMMANDS:\n\
@@ -537,13 +505,8 @@ pub fn run_cli_import_cookies(
     fallback_settings: Option<AppSettings>,
     opts: &CliExecutionOptions,
 ) -> Result<CookieImportSummary, String> {
-    let (from_browser, file, domain, raw_input) = match args.command {
-        Some(CliCommand::ImportCookies {
-            from_browser,
-            file,
-            domain,
-            raw_input,
-        }) => (from_browser, file, domain, raw_input),
+    let unified_args = match args.command {
+        Some(CliCommand::ImportCookies { args: parsed }) => parsed,
         _ => return Err("Expected 'import-cookies' command".to_string()),
     };
 
@@ -563,13 +526,6 @@ pub fn run_cli_import_cookies(
         &settings.site_registry,
         &settings.external_archives,
     );
-    let unified_args = scry_runtime::UnifiedImportCookiesArgs {
-        from_browser,
-        file,
-        raw_input,
-        domain,
-        help_requested: false,
-    };
     let target = scry_runtime::CookieCliTarget {
         plugin_id: crate::CHAN_PLUGIN_ID.to_string(),
         store: cookies.shared().clone(),
