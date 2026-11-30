@@ -211,12 +211,12 @@ fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_a
     let shell_seqs = assert_no_internal_sequence_conflicts("Browser Shell", &shell_items);
     let shell_compiled = CompiledKeybinds::<ShellCommand>::default();
 
-    // 2. SharedKeybind (`default_stream_keybind_specs()` - 45 actions: 42 Tab + 3 AnyOpenPanel)
+    // 2. SharedKeybind (`default_stream_keybind_specs()` - 46 actions: 43 Tab + 3 AnyOpenPanel)
     let shared_specs = default_stream_keybind_specs();
     assert_eq!(
         shared_specs.len(),
-        45,
-        "SharedKeybind registry must contain all 45 universal stream & composer actions"
+        46,
+        "SharedKeybind registry must contain all 46 universal stream & composer actions"
     );
 
     let shared_tab_items: Vec<(String, Vec<String>)> = shared_specs
@@ -229,7 +229,7 @@ fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_a
         .filter(|s| matches!(s.scope, KeybindScope::AnyOpenPanel))
         .map(|s| (s.action_id.clone(), s.default_sequences.clone()))
         .collect();
-    assert_eq!(shared_tab_items.len(), 42);
+    assert_eq!(shared_tab_items.len(), 43);
     assert_eq!(shared_any_panel_items.len(), 3);
 
     let shared_tab_seqs =
@@ -2235,4 +2235,575 @@ fn test_open_background_private_and_private_background_keybinds_across_chan_x_an
     let uf_priv_fg_child = tree.active_tab_id.unwrap();
     assert_ne!(uf_priv_fg_child, cid);
     assert!(tree.get_node(uf_priv_fg_child).unwrap().is_private);
+}
+
+#[tokio::test]
+async fn test_chan_jump_to_focused_nested_post_and_jump_back_restores_nested_path_and_scroll_y() {
+    use scry_plugin_chan::model::api::IndexPage;
+    use scry_plugin_chan::model::api::post::encode_cross_thread_child_key;
+    use scry_plugin_chan::model::session::CrossQuoteState;
+    use scry_plugin_chan::model::tab::ChanRoute;
+    use std::sync::Arc;
+
+    let (_sandbox, mut core) =
+        ShellCore::sandboxed("chan_jump_to_focused_nested_post", build_all_plugins_router());
+    let _ = core.settle().await;
+    let wid = core.workspace().focused_id().expect("window");
+
+    let chan_route = parse_plugin_route(&mut core, "https://boards.4chan.org/g/thread/71001");
+    let chan_tid = add_plugin_tab(&mut core, wid, None, "/g/ - #71001", chan_route, true);
+    let repo = core
+        .router()
+        .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+
+    let chan_thread = Thread::new(vec![
+        Post {
+            no: 71001,
+            resto: 0,
+            sub: Some("Nested Jump Thread".to_string()),
+            com: Some("OP body".to_string()),
+            time: 1_750_010_100,
+            ..Default::default()
+        },
+        Post {
+            no: 71002,
+            resto: 71001,
+            com: Some("<a href=\"#p71001\" class=\"quotelink\">&gt;&gt;71001</a><br>First reply".to_string()),
+            time: 1_750_010_200,
+            ..Default::default()
+        },
+        Post {
+            no: 71003,
+            resto: 71001,
+            com: Some("<a href=\"#p71001\" class=\"quotelink\">&gt;&gt;71001</a><br>Second reply".to_string()),
+            time: 1_750_010_300,
+            ..Default::default()
+        },
+    ]);
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        CHAN_PLUGIN_ID,
+        ChanMessage::prepared_thread(&repo, false, chan_tid, "g", 71001, false, Ok(chan_thread)),
+    )));
+
+    // 1. Pressing `T` when `focused_nested_path()` is `None` is a clean no-op
+    let noop_fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("T", DomainKeyCode::KeyT).with_shift(),
+        is_input_focused: false,
+    });
+    assert!(noop_fx.scroll_intents.is_empty());
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tid))
+            .map(|s| (s.focused_idx(), s.focused_nested_path().map(|p| p.to_vec()))),
+        Some((0, None))
+    );
+
+    // 2. Open inline nested replies (`c`), step into nested reply `#71003` (`J` twice), set `scroll_y = 215.5`, press `T`
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("c", DomainKeyCode::KeyC),
+        is_input_focused: false,
+    });
+    for _ in 0..2 {
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("J", DomainKeyCode::KeyJ).with_shift(),
+            is_input_focused: false,
+        });
+    }
+    if let Some(tabs) = core.router_mut().plugin_tabs_mut::<ChanCore>(CHAN_PLUGIN_ID)
+        && let Some(s) = tabs.get_mut(chan_tid)
+    {
+        s.set_scroll_y(215.5);
+    }
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tid))
+            .and_then(|s| s.focused_nested_path().map(|p| p.to_vec())),
+        Some(vec![71001, 71003])
+    );
+
+    let jump_fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("T", DomainKeyCode::KeyT).with_shift(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tid))
+            .map(|s| (s.focused_idx(), s.focused_nested_path().map(|p| p.to_vec()))),
+        Some((2, None)),
+        "Pressing T must jump root focus to #71003 (idx 2) and clear focused_nested_path"
+    );
+    assert!(
+        jump_fx
+            .scroll_intents
+            .iter()
+            .flat_map(|(_, list)| list.iter())
+            .any(|si| matches!(
+                si.op,
+                ScrollOp::AlignItem {
+                    item_key: 71003,
+                    sub_path: None,
+                    ..
+                }
+            )),
+        "Pressing T must emit ScrollOp::AlignItem for root card #71003, got {:?}",
+        jump_fx.scroll_intents
+    );
+
+    // 3. Simulate viewport scroll at #71003 (`scroll_y = 640.0`), then press `Ctrl+o` (`JumpBack`)
+    if let Some(tabs) = core.router_mut().plugin_tabs_mut::<ChanCore>(CHAN_PLUGIN_ID)
+        && let Some(s) = tabs.get_mut(chan_tid)
+    {
+        s.set_scroll_y(640.0);
+    }
+    let back_fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("o", DomainKeyCode::KeyO).with_ctrl(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tid))
+            .map(|s| (
+                s.focused_idx(),
+                s.focused_nested_path().map(|p| p.to_vec()),
+                s.scroll_y()
+            )),
+        Some((0, Some(vec![71001, 71003]), 215.5)),
+        "Ctrl+o after T must restore root idx 0, nested path [71001, 71003], and scroll_y 215.5"
+    );
+    assert!(
+        back_fx
+            .scroll_intents
+            .iter()
+            .flat_map(|(_, list)| list.iter())
+            .any(|si| matches!(si.op, ScrollOp::ScrollToY(y) if (y - 215.5).abs() < 0.01)),
+        "Ctrl+o must emit ScrollOp::ScrollToY(215.5), got {:?}",
+        back_fx.scroll_intents
+    );
+
+    // 4. Inline cross-thread quote child in `cross_threads`: pressing `T` opens/focuses that cross-thread tab!
+    let cross_ck = encode_cross_thread_child_key("v", 99002);
+    if let Some(tabs) = core.router_mut().plugin_tabs_mut::<ChanCore>(CHAN_PLUGIN_ID)
+        && let Some(s) = tabs.get_mut(chan_tid)
+    {
+        let cross_th = Thread::new(vec![
+            Post {
+                no: 99000,
+                resto: 0,
+                sub: Some("Cross V Thread".to_string()),
+                com: Some("Cross OP".to_string()),
+                time: 1_750_020_000,
+                ..Default::default()
+            },
+            Post {
+                no: 99002,
+                resto: 99000,
+                com: Some("Cross target reply".to_string()),
+                time: 1_750_020_100,
+                ..Default::default()
+            },
+        ]);
+        s.insert_cross_thread("v", 99000, Arc::new(cross_th));
+        s.set_cross_quote_state(
+            cross_ck,
+            CrossQuoteState::Resolved {
+                board_code: "v".to_string(),
+                thread_no: 99000,
+                post_key: 99002,
+            },
+        );
+        s.set_focused_nested_path(Some(vec![71001, cross_ck]));
+    }
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("T", DomainKeyCode::KeyT).with_shift(),
+        is_input_focused: false,
+    });
+    let active_after_cross = core
+        .workspace()
+        .window(wid)
+        .and_then(|w| w.active_tab_id())
+        .expect("active tab after cross T");
+    assert_ne!(active_after_cross, chan_tid);
+    let opened_chan_route = core
+        .workspace()
+        .window(wid)
+        .and_then(|w| w.tab_tree().get_node(active_after_cross))
+        .and_then(|n| match &n.kind {
+            ShellTabKind::View(pr) => pr.typed::<ChanRoute>(),
+            _ => None,
+        })
+        .expect("opened cross-thread ChanRoute");
+    assert!(
+        matches!(
+            opened_chan_route,
+            ChanRoute::Thread {
+                board_code,
+                thread_no: 99000,
+                ..
+            } if board_code == "v"
+        ),
+        "Pressing T on a cross-thread inline nested post must navigate to /v/99000, got {opened_chan_route:?}"
+    );
+
+    // 5. Board tab with OP preview replies: stepping into preview reply (`J`) and pressing `T` opens the thread tab!
+    let board_route = parse_plugin_route(&mut core, "https://boards.4chan.org/g/");
+    let board_tid = add_plugin_tab(&mut core, wid, None, "/g/ - Board", board_route, true);
+    let board_idx: IndexPage = serde_json::from_value(serde_json::json!({
+        "threads": [
+            {
+                "posts": [
+                    { "no": 75001, "resto": 0, "sub": "Board Thread", "com": "OP 75001", "time": 1_750_030_001 },
+                    { "no": 75009, "resto": 75001, "com": "Preview reply 75009", "time": 1_750_030_009 }
+                ]
+            }
+        ]
+    }))
+    .expect("deserialize IndexPage");
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        CHAN_PLUGIN_ID,
+        ChanMessage::prepared_board(&repo, false, board_tid, "g", 1, Ok(board_idx)),
+    )));
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("J", DomainKeyCode::KeyJ).with_shift(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(board_tid))
+            .and_then(|s| s.focused_nested_path().map(|p| p.to_vec())),
+        Some(vec![75001, 75009])
+    );
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("T", DomainKeyCode::KeyT).with_shift(),
+        is_input_focused: false,
+    });
+    let active_after_board = core
+        .workspace()
+        .window(wid)
+        .and_then(|w| w.active_tab_id())
+        .expect("active tab after board preview T");
+    assert_ne!(active_after_board, board_tid);
+    let opened_board_thread = core
+        .workspace()
+        .window(wid)
+        .and_then(|w| w.tab_tree().get_node(active_after_board))
+        .and_then(|n| match &n.kind {
+            ShellTabKind::View(pr) => pr.typed::<ChanRoute>(),
+            _ => None,
+        })
+        .expect("opened thread from board preview");
+    assert!(
+        matches!(
+            opened_board_thread,
+            ChanRoute::Thread {
+                board_code,
+                thread_no: 75001,
+                ..
+            } if board_code == "g"
+        ),
+        "Pressing T on a Board preview reply must open /g/75001, got {opened_board_thread:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_x_jump_to_focused_nested_post_and_jump_back_restores_nested_path_and_scroll_y() {
+    use scry_plugin_x::model::post::XNestedPath;
+    use scry_plugin_x::{TimelineData, XRoute};
+
+    let (_sandbox, mut core) =
+        ShellCore::sandboxed("x_jump_to_focused_nested_post", build_all_plugins_router());
+    let _ = core.settle().await;
+    let wid = core.workspace().focused_id().expect("window");
+
+    let x_route = parse_plugin_route(&mut core, "https://x.com/alice/status/82000");
+    let x_tid = add_plugin_tab(&mut core, wid, None, "@alice #82000", x_route, true);
+
+    let conv = ConversationThreadData {
+        focal_status_id: 82000,
+        ancestors: Vec::new(),
+        focal_post: Some(make_x_post(
+            82000,
+            "alice",
+            "Focal post 82000",
+            1_750_050_000,
+            None,
+            0,
+        )),
+        replies: vec![
+            (
+                make_x_post(82001, "bob", "Reply 82001", 1_750_050_100, Some(82000), 0),
+                0,
+            ),
+            (
+                make_x_post(
+                    82002,
+                    "carol",
+                    "Reply 82002",
+                    1_750_050_200,
+                    Some(82000),
+                    0,
+                ),
+                0,
+            ),
+        ],
+        reply_cursors: Vec::new(),
+        bottom_cursor: None,
+    };
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        X_PLUGIN_ID,
+        XMessage::ConversationLoaded {
+            tab_id: x_tid,
+            status_id: 82000,
+            result: Ok(Box::new(ConversationFetchOutcome {
+                thread: conv,
+                auth_recovery: None,
+            })),
+        },
+    )));
+
+    // 1. Pressing `T` when `sub_focus` is `None` is a clean no-op
+    let noop_fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("T", DomainKeyCode::KeyT).with_shift(),
+        is_input_focused: false,
+    });
+    assert!(noop_fx.scroll_intents.is_empty());
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(x_tid))
+            .map(|s| (s.stream.focused_idx, s.stream.sub_focus)),
+        Some((0, None))
+    );
+
+    // 2. Open inline nested replies (`c`), step into `#82002` (`J` twice), set `scroll_y = 264.25`, press `T`
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("c", DomainKeyCode::KeyC),
+        is_input_focused: false,
+    });
+    for _ in 0..2 {
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("J", DomainKeyCode::KeyJ).with_shift(),
+            is_input_focused: false,
+        });
+    }
+    if let Some(tabs) = core.router_mut().plugin_tabs_mut::<XPlugin>(X_PLUGIN_ID)
+        && let Some(t) = tabs.get_mut(x_tid)
+    {
+        t.stream.scroll_y = 264.25;
+    }
+    let expected_nested_sub = XSubKey::NestedPost {
+        path: XNestedPath::from_slice(&[82000, 82002]).expect("path"),
+        media_tile: None,
+    };
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(x_tid))
+            .and_then(|s| s.stream.sub_focus),
+        Some(expected_nested_sub)
+    );
+
+    let jump_fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("T", DomainKeyCode::KeyT).with_shift(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.workspace().window(wid).and_then(|w| w.active_tab_id()),
+        Some(x_tid),
+        "Pressing T when target nested post exists in current X stream must jump in-place without opening a new tab"
+    );
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(x_tid))
+            .map(|s| (s.stream.focused_idx, s.stream.sub_focus)),
+        Some((2, None)),
+        "Pressing T must move root focus to #82002 (idx 2) and clear sub_focus"
+    );
+    assert!(
+        jump_fx
+            .scroll_intents
+            .iter()
+            .flat_map(|(_, list)| list.iter())
+            .any(|si| matches!(
+                si.op,
+                ScrollOp::AlignItem {
+                    item_key: 82002,
+                    sub_path: None,
+                    ..
+                }
+            )),
+        "Pressing T must emit ScrollOp::AlignItem for root card #82002, got {:?}",
+        jump_fx.scroll_intents
+    );
+
+    // 3. Simulate viewport scroll at #82002 (`scroll_y = 780.0`), then press `Ctrl+o` (`JumpBack`)
+    if let Some(tabs) = core.router_mut().plugin_tabs_mut::<XPlugin>(X_PLUGIN_ID)
+        && let Some(t) = tabs.get_mut(x_tid)
+    {
+        t.stream.scroll_y = 780.0;
+    }
+    let back_fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("o", DomainKeyCode::KeyO).with_ctrl(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(x_tid))
+            .map(|s| (s.stream.focused_idx, s.stream.sub_focus, s.stream.scroll_y)),
+        Some((0, Some(expected_nested_sub), 264.25)),
+        "Ctrl+o after T must restore root idx 0, exact XSubKey::NestedPost, and scroll_y 264.25"
+    );
+    assert!(
+        back_fx
+            .scroll_intents
+            .iter()
+            .flat_map(|(_, list)| list.iter())
+            .any(|si| matches!(si.op, ScrollOp::ScrollToY(y) if (y - 264.25).abs() < 0.01)),
+        "Ctrl+o must emit ScrollOp::ScrollToY(264.25), got {:?}",
+        back_fx.scroll_intents
+    );
+
+    // 4. Keep `o` / `Enter` (`STREAM_ACTION_ACTIVATE`) behavior completely unchanged (opens child ConversationThread)
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("o", DomainKeyCode::KeyO),
+        is_input_focused: false,
+    });
+    let active_after_o = core
+        .workspace()
+        .window(wid)
+        .and_then(|w| w.active_tab_id())
+        .expect("active tab after o");
+    assert_ne!(
+        active_after_o, x_tid,
+        "STREAM_ACTION_ACTIVATE ('o' / Enter) on nested reply must still open child ConversationThread tab"
+    );
+
+    // 5. Timeline tab where inline-fetched reply `#89555` is NOT a root card in the stream: `T` opens child ConversationThread
+    let tl_route = parse_plugin_route(&mut core, "https://x.com/home");
+    let tl_tid = add_plugin_tab(&mut core, wid, None, "X Home", tl_route, true);
+    if let Some(tabs) = core.router_mut().plugin_tabs_mut::<XPlugin>(X_PLUGIN_ID)
+        && let Some(t) = tabs.get_mut(tl_tid)
+    {
+        t.timeline = Some(TimelineData {
+            posts: vec![make_x_post(
+                89000,
+                "dana",
+                "Timeline root 89000",
+                1_750_060_000,
+                None,
+                0,
+            )],
+            trends: Vec::new(),
+            top_cursor: None,
+            bottom_cursor: None,
+            resolved_location_name: None,
+        });
+        t.inline_resolved_posts.insert(
+            89555,
+            make_x_post(
+                89555,
+                "erin",
+                "Inline fetched reply 89555",
+                1_750_060_100,
+                Some(89000),
+                0,
+            ),
+        );
+        let _ = t.stream.reply_tree.expand_targets(vec![89000], [89555]);
+        t.stream.sub_focus = Some(XSubKey::NestedPost {
+            path: XNestedPath::from_slice(&[89000, 89555]).expect("path"),
+            media_tile: None,
+        });
+    }
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("T", DomainKeyCode::KeyT).with_shift(),
+        is_input_focused: false,
+    });
+    let active_after_tl_t = core
+        .workspace()
+        .window(wid)
+        .and_then(|w| w.active_tab_id())
+        .expect("active tab after timeline T");
+    assert_ne!(active_after_tl_t, tl_tid);
+    let opened_x_route = core
+        .workspace()
+        .window(wid)
+        .and_then(|w| w.tab_tree().get_node(active_after_tl_t))
+        .and_then(|n| match &n.kind {
+            ShellTabKind::View(pr) => pr.typed::<XRoute>(),
+            _ => None,
+        })
+        .expect("opened XRoute");
+    assert!(
+        matches!(
+            opened_x_route,
+            XRoute::ConversationThread {
+                status_id: 89555,
+                author_hint: Some(h),
+            } if h == "erin"
+        ),
+        "Pressing T when target_status_id is not a root card in the stream must open child ConversationThread, got {opened_x_route:?}"
+    );
+
+    // 6. `XSubKey::QuotedPost(82001)` on `x_tid`: pressing `T` jumps inline to root card `#82001` and `Ctrl+o` restores `QuotedPost(82001)`!
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: x_tid,
+    });
+    if let Some(tabs) = core.router_mut().plugin_tabs_mut::<XPlugin>(X_PLUGIN_ID)
+        && let Some(t) = tabs.get_mut(x_tid)
+    {
+        let _ = t.stream.set_focus(0, Some(XSubKey::QuotedPost(82001)));
+        t.stream.scroll_y = 112.0;
+    }
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("T", DomainKeyCode::KeyT).with_shift(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(x_tid))
+            .map(|s| (s.stream.focused_idx, s.stream.sub_focus)),
+        Some((1, None)),
+        "Pressing T on QuotedPost(82001) must focus root card #82001 (idx 1) and clear sub_focus"
+    );
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("o", DomainKeyCode::KeyO).with_ctrl(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(x_tid))
+            .map(|s| (s.stream.focused_idx, s.stream.sub_focus, s.stream.scroll_y)),
+        Some((0, Some(XSubKey::QuotedPost(82001)), 112.0)),
+        "Ctrl+o after QuotedPost jump must restore idx 0, QuotedPost(82001), and scroll_y 112.0"
+    );
 }

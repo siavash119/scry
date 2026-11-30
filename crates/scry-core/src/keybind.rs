@@ -1925,6 +1925,7 @@ pub const STREAM_ACTION_TOGGLE_SUB_NESTING: &str = "toggle_sub_nesting";
 pub const STREAM_ACTION_NEXT_NESTED: &str = "navigate_next_nested";
 pub const STREAM_ACTION_PREV_NESTED: &str = "navigate_prev_nested";
 pub const STREAM_ACTION_CLOSE_NESTED: &str = "close_focused_nested_post";
+pub const STREAM_ACTION_JUMP_TO_NESTED_POST: &str = "jump_to_focused_nested_post";
 
 pub const STREAM_ACTION_ACTIVATE: &str = "stream_activate";
 pub const STREAM_ACTION_OPEN_BACKGROUND: &str = "stream_open_background";
@@ -1957,7 +1958,7 @@ pub const STREAM_ACTION_SUBMIT_COMPOSER: &str = "submit_composer";
 pub const STREAM_ACTION_PASTE_COMPOSER: &str = "paste_composer_clipboard";
 pub const STREAM_ACTION_ATTACH_COMPOSER: &str = "attach_composer_file";
 
-/// Canonical 45-action `SharedKeybind` registry (`ShellSettings::stream_keybinds`) governing
+/// Canonical 46-action `SharedKeybind` registry (`ShellSettings::stream_keybinds`) governing
 /// `UnifiedFeed` and opted-in stream/composer plugins (`ChanPlugin`, `XPlugin`, `NotesPlugin`)
 /// with zero [`ShellCommand`] collisions.
 pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
@@ -2011,7 +2012,7 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
             ["Ctrl+i"],
             NAV,
         ),
-        // 2. Inline Reply Nesting (5)
+        // 2. Inline Reply Nesting (6)
         PluginKeybindSpec::tab(
             STREAM_ACTION_TOGGLE_POST_NESTING,
             "Toggle Inline Replies",
@@ -2040,6 +2041,12 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
             STREAM_ACTION_CLOSE_NESTED,
             "Close Focused Nested Reply",
             ["d"],
+            NEST,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_JUMP_TO_NESTED_POST,
+            "Jump to Focused Nested Post",
+            ["T"],
             NEST,
         ),
         // 3. Media, Links & Stream Actions (17)

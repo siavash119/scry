@@ -954,82 +954,17 @@ impl ChanCore {
                         board_code,
                         thread_no,
                         post_key,
-                    } => {
-                        let clean_board = ChanRepository::clean_board(&board_code);
-                        let raw_no = crate::model::api::post::decode_archive_subpost_key(post_key)
-                            .map(|(n, _)| n)
-                            .unwrap_or(post_key);
-                        let known_t = thread_no
-                            .filter(|&t| t > 0)
-                            .or_else(|| {
-                                tabs.get(id).and_then(|s| {
-                                    s.cross_threads().iter().find_map(|((b, t), th)| {
-                                        (b == &clean_board
-                                            && th.posts.first().is_none_or(|p| {
-                                                p.site_id.as_ref().is_none_or(|ps| ps == &quote_site)
-                                            })
-                                            && th.find_post(post_key).is_some())
-                                        .then_some(*t)
-                                    })
-                                })
-                            })
-                            .or_else(|| {
-                                (!is_private)
-                                    .then(|| {
-                                        self.repo
-                                            .lookup_public_post_thread_no_for_site(
-                                                &quote_site,
-                                                &clean_board,
-                                                raw_no,
-                                            )
-                                            .or_else(|| {
-                                                topo.open_tabs().into_iter().find_map(|open| {
-                                                    if open.is_private
-                                                        || self.route_site_id(open.route) != quote_site
-                                                    {
-                                                        return None;
-                                                    }
-                                                    if let crate::model::tab::ChanRoute::Thread {
-                                                        board_code: ref b,
-                                                        thread_no: open_t,
-                                                        ..
-                                                    } = *open.route
-                                                        && b.eq_ignore_ascii_case(&clean_board)
-                                                        && tabs
-                                                            .get(open.tab_id)
-                                                            .and_then(|s| s.thread_data())
-                                                            .is_some_and(|td| {
-                                                                td.find_post(post_key).is_some()
-                                                            })
-                                                    {
-                                                        Some(open_t)
-                                                    } else {
-                                                        None
-                                                    }
-                                                })
-                                            })
-                                    })
-                                    .flatten()
-                            });
-                        if let Some(t_no) = known_t {
-                            self.open_cross_thread_tab_for_site(
-                                topo,
-                                out,
-                                topo.active_tab,
-                                Some(quote_site),
-                                clean_board,
-                                t_no,
-                                Some(post_key),
-                            )
-                        } else {
-                            crate::core::tasks::resolve_cross_thread_right_click(
-                                self.repo.scoped_for_site(&quote_site, is_private),
-                                id,
-                                clean_board,
-                                post_key,
-                            )
-                        }
-                    }
+                    } => self.navigate_to_cross_thread_post(
+                        tabs,
+                        topo,
+                        out,
+                        id,
+                        is_private,
+                        quote_site,
+                        board_code,
+                        thread_no,
+                        post_key,
+                    ),
                     crate::model::api::post::ResolvedQuote::CrossBoard(board_code) => {
                         self.open_cross_board_tab_for_site(topo, out, Some(quote_site), board_code)
                     }
@@ -1420,6 +1355,93 @@ impl ChanCore {
                 scope: core_scope,
             });
         PluginTask::none()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn navigate_to_cross_thread_post(
+        &mut self,
+        tabs: &PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        id: TabId,
+        is_private: bool,
+        quote_site: crate::model::api::SiteId,
+        board_code: String,
+        thread_no: Option<u64>,
+        post_key: u64,
+    ) -> PluginTask<Message> {
+        let clean_board = ChanRepository::clean_board(&board_code);
+        let raw_no = crate::model::api::post::decode_archive_subpost_key(post_key)
+            .map(|(n, _)| n)
+            .unwrap_or(post_key);
+        let known_t = thread_no
+            .filter(|&t| t > 0)
+            .or_else(|| {
+                tabs.get(id).and_then(|s| {
+                    s.cross_threads().iter().find_map(|((b, t), th)| {
+                        (b == &clean_board
+                            && th.posts.first().is_none_or(|p| {
+                                p.site_id.as_ref().is_none_or(|ps| ps == &quote_site)
+                            })
+                            && th.find_post(post_key).is_some())
+                        .then_some(*t)
+                    })
+                })
+            })
+            .or_else(|| {
+                (!is_private)
+                    .then(|| {
+                        self.repo
+                            .lookup_public_post_thread_no_for_site(
+                                &quote_site,
+                                &clean_board,
+                                raw_no,
+                            )
+                            .or_else(|| {
+                                topo.open_tabs().into_iter().find_map(|open| {
+                                    if open.is_private
+                                        || self.route_site_id(open.route) != quote_site
+                                    {
+                                        return None;
+                                    }
+                                    if let crate::model::tab::ChanRoute::Thread {
+                                        board_code: ref b,
+                                        thread_no: open_t,
+                                        ..
+                                    } = *open.route
+                                        && b.eq_ignore_ascii_case(&clean_board)
+                                        && tabs
+                                            .get(open.tab_id)
+                                            .and_then(|s| s.thread_data())
+                                            .is_some_and(|td| td.find_post(post_key).is_some())
+                                    {
+                                        Some(open_t)
+                                    } else {
+                                        None
+                                    }
+                                })
+                            })
+                    })
+                    .flatten()
+            });
+        if let Some(t_no) = known_t {
+            self.open_cross_thread_tab_for_site(
+                topo,
+                out,
+                Some(id),
+                Some(quote_site),
+                clean_board,
+                t_no,
+                Some(post_key),
+            )
+        } else {
+            crate::core::tasks::resolve_cross_thread_right_click(
+                self.repo.scoped_for_site(&quote_site, is_private),
+                id,
+                clean_board,
+                post_key,
+            )
+        }
     }
 
     pub(crate) fn trigger_active_screenshot_save_as(

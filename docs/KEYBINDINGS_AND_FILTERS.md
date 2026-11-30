@@ -24,7 +24,7 @@ This document specifies the four-stage scoped keyboard command engine (`Browser 
 
 ---
 
-## 2. Canonical 45-Action `SharedKeybind` Registry (`scry_core::default_stream_keybind_specs()`)
+## 2. Canonical 46-Action `SharedKeybind` Registry (`scry_core::default_stream_keybind_specs()`)
 
 Single-binding universal registry (`ShellSettings::stream_keybinds`) shared across `ContainerViewMode::UnifiedFeed`, `ChanPlugin`, `XPlugin`, and `NotesPlugin` (always visible in `Settings → Keybindings` under **Shared Stream & Composer**, including in standalone `scry-chan` and `scry-x`):
 
@@ -44,7 +44,7 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | `stream_jump_back` | `["Ctrl+o"]` (+ Mouse Back) | Steps backward in per-tab / per-container `StreamJumpList` (`(item_key, sub_focus, scroll_y)`) |
 | `stream_jump_forward` | `["Ctrl+i"]` (+ Mouse Forward) | Steps forward in per-tab / per-container `StreamJumpList` |
 
-### Inline Reply Nesting (`category: "Inline Reply Nesting"`, `KeybindScope::Tab` — 5 actions)
+### Inline Reply Nesting (`category: "Inline Reply Nesting"`, `KeybindScope::Tab` — 6 actions)
 | Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
 | :--- | :--- | :--- |
 | `toggle_post_nesting` | `["c"]` | Nests/collapses direct replies inline beneath focused root card (or expands truncated OP comment on `ChanPlugin` Board/Archive) |
@@ -52,6 +52,7 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | `navigate_next_nested` | `["J", "Shift+ArrowDown"]` | Steps `sub_focus` DFS forward through open inline nested replies (`XPlugin` falls back to `quoted_post` when unnested) |
 | `navigate_prev_nested` | `["K", "Shift+ArrowUp"]` | Steps `sub_focus` DFS backward through open inline nested replies |
 | `close_focused_nested_post` | `["d"]` | Collapses the currently focused inline nested reply and advances focus to next sibling or parent |
+| `jump_to_focused_nested_post` | `["T"]` | Jumps root stream focus to the focused inline nested reply (recording `StreamJumpList` entry for `Ctrl+o` return), or opens cross-thread / child `ConversationThread` tab when not present in active stream |
 
 ### Media & Stream Actions (`category: "Media & Stream Actions"`, `KeybindScope::Tab` — 17 actions)
 | Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
@@ -97,7 +98,7 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 
 ## 3. `ChanPlugin`-Unique Keybindings (`scry-plugin-chan::model::command`)
 
-`ChanPlugin` opts into all 45 `SharedKeybind`s above and declares **28 imageboard-specific actions** across 5 Title-Case sections:
+`ChanPlugin` opts into all 46 `SharedKeybind`s above and declares **28 imageboard-specific actions** across 5 Title-Case sections:
 
 | Section | Action ID | Scope | Default Sequences | Behavior |
 | :--- | :--- | :--- | :--- | :--- |
@@ -130,7 +131,7 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 
 ## 4. `XPlugin`-Unique & `NotesPlugin`-Unique Scoped Keybindings
 
-### 4.1 `XPlugin` (`scry-plugin-x::core` — opts into all 45 `SharedKeybind`s + 19 unique actions)
+### 4.1 `XPlugin` (`scry-plugin-x::core` — opts into all 46 `SharedKeybind`s + 19 unique actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |
 | :--- | :--- | :--- | :--- | :--- |
 | **X Stream & Media** | `media_tile_1` .. `media_tile_4` | `Tab` | `["1"]` .. `["4"]` | Focuses and expands/collapses media grid tile `1`–`4` on focused root or nested `XCard` (revealing sensitive blur first if blurred) |
