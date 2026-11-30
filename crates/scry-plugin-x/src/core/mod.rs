@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use scry_core::{
-    AuthRecoveryState, CardWidthMode, CookieDomainSpec, FeedItem, MediaKey, NavAction,
-    PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, STREAM_ACTION_ACTIVATE,
+    AuthRecoveryAction, AuthRecoveryState, CardWidthMode, CookieDomainSpec, FeedItem, MediaKey,
+    NavAction, PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, STREAM_ACTION_ACTIVATE,
     STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM,
     STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT, STREAM_ACTION_JUMP_BACK,
     STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT,
@@ -27,7 +27,7 @@ use scry_core::{
     VirtualStream, clamp_stream_item_key,
 };
 use scry_runtime::{
-    ClipboardPayload, ClipboardReadData, CrossUrlMode,
+    AuthRecoveryRequest, ClipboardPayload, ClipboardReadData, CrossUrlMode,
     EndpointRateLimitConfig, EndpointRateLimiter, ExternalMediaPlayer, PluginContext, PluginCore,
     PluginEvent, PluginHeaderAction, PluginHeaderContext, PluginInputEvent, PluginOutcome,
     PluginPanelAction, PluginRouteMeta, PluginSettingsSection, PluginSnapshot, PluginStateRef,
@@ -475,6 +475,11 @@ pub enum XMessage {
     },
     OpenAuthRecoveryBrowser(TabId),
     ImportCookiesFromBrowser(TabId),
+    AuthRecovery {
+        tab_id: Option<TabId>,
+        is_private: bool,
+        action: AuthRecoveryAction,
+    },
     StreamFocusSynced {
         tab_id: TabId,
         focused_idx: usize,
@@ -3830,16 +3835,51 @@ impl PluginCore for XCore {
                 PluginOutcome::none().with_nav(Some(tab_id), NavAction::OpenNew { title, route })
             }
             XMessage::OpenAuthRecoveryBrowser(tab_id) => {
+                let is_priv = state.is_tab_private(tab_id);
                 let target_url = state
                     .tab(tab_id)
                     .and_then(|t| t.auth_recovery.as_ref().map(|r| r.browser_url.clone()))
                     .or_else(|| state.route(tab_id).map(XRoute::canonical_url))
                     .unwrap_or_else(|| self.endpoints.web_home_url());
-                PluginOutcome::none().with_cross_url(
-                    Some(tab_id),
-                    target_url,
-                    CrossUrlMode::ForceExternal,
-                )
+                PluginOutcome::none().with_auth_recovery(AuthRecoveryRequest {
+                    tab_id: Some(tab_id),
+                    sub_key: None,
+                    is_private: is_priv,
+                    domain: "x.com".to_string(),
+                    browser_url: target_url,
+                    action: AuthRecoveryAction::OpenBrowser,
+                    sandbox_browser_dirs: Vec::new(),
+                })
+            }
+            XMessage::AuthRecovery {
+                tab_id,
+                is_private,
+                action,
+            } => {
+                let eff_priv =
+                    is_private || tab_id.is_some_and(|tid| state.is_tab_private(tid));
+                let target_url = if let Some(tid) = tab_id {
+                    state
+                        .tab(tid)
+                        .and_then(|t| t.auth_recovery.as_ref().map(|r| r.browser_url.clone()))
+                        .or_else(|| state.route(tid).map(XRoute::canonical_url))
+                        .unwrap_or_else(|| self.endpoints.web_home_url())
+                } else {
+                    self.composer_lane(eff_priv)
+                        .auth_recovery
+                        .as_ref()
+                        .map(|r| r.browser_url.clone())
+                        .unwrap_or_else(|| self.endpoints.web_home_url())
+                };
+                PluginOutcome::none().with_auth_recovery(AuthRecoveryRequest {
+                    tab_id,
+                    sub_key: None,
+                    is_private: eff_priv,
+                    domain: "x.com".to_string(),
+                    browser_url: target_url,
+                    action,
+                    sandbox_browser_dirs: Vec::new(),
+                })
             }
             XMessage::ImportCookiesFromBrowser(tab_id) => {
                 let is_priv = state.is_tab_private(tab_id);
@@ -5631,6 +5671,68 @@ impl PluginCore for XCore {
                 }
                 PluginOutcome::none()
             }
+            PluginEvent::AuthRecoveryResolved(res) => {
+                self.client.reset_circuit_breaker();
+                if let Some(tid) = res.tab_id {
+                    let eff_priv = res.is_private || state.is_tab_private(tid);
+                    if res.imported_count > 0 || res.is_manual_retry {
+                        let Some(route) = state.route(tid).cloned() else {
+                            if let Some(tab) = state.tab_mut(tid) {
+                                tab.auth_recovery = None;
+                            }
+                            return PluginOutcome::none();
+                        };
+                        let tab = state.tab_or_default(tid, eff_priv);
+                        tab.auth_recovery = None;
+                        return PluginOutcome::from_task(self.spawn_route_load(
+                            tid, &route, eff_priv, tab,
+                        ));
+                    }
+                    if let Some(tab) = state.tab_mut(tid)
+                        && let Some(ref mut rec) = tab.auth_recovery
+                    {
+                        rec.set_status_feedback(res.status_feedback);
+                    }
+                    return PluginOutcome::none();
+                }
+
+                // Composer panel or global Session & Privacy cookie import
+                if res.imported_count > 0 || res.is_manual_retry {
+                    let lane = self.composer_lane_mut(res.is_private);
+                    lane.auth_recovery = None;
+                    lane.status_error = None;
+                    if !res.is_private && !res.is_manual_retry {
+                        let live_blocked: Vec<(TabId, XRoute)> = state
+                            .topology
+                            .open_tabs()
+                            .iter()
+                            .filter_map(|lt| {
+                                if lt.is_private {
+                                    return None;
+                                }
+                                let has_rec = state
+                                    .tab(lt.tab_id)
+                                    .is_some_and(|t| t.auth_recovery.is_some());
+                                has_rec.then(|| (lt.tab_id, lt.route.clone()))
+                            })
+                            .collect();
+                        let mut tasks = Vec::new();
+                        for (tid, route) in live_blocked {
+                            let tab = state.tab_or_default(tid, false);
+                            tab.auth_recovery = None;
+                            tasks.push(self.spawn_route_load(tid, &route, false, tab));
+                        }
+                        if !tasks.is_empty() {
+                            return PluginOutcome::from_task(PluginTask::batch(tasks));
+                        }
+                    }
+                } else if let Some(ref mut rec) =
+                    self.composer_lane_mut(res.is_private).auth_recovery
+                {
+                    rec.set_status_feedback(res.status_feedback);
+                }
+                PluginOutcome::none()
+            }
             _ => PluginOutcome::none(),
         }
     }
@@ -5779,7 +5881,6 @@ impl PluginCore for XCore {
     }
 
     fn on_cookies_updated(&mut self) {
-        self.cookie_store.normalize_in_place();
         self.client.reset_circuit_breaker();
     }
 

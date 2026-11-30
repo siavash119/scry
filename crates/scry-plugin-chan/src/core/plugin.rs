@@ -1179,6 +1179,47 @@ impl PluginCore for ChanCore {
                 PluginOutcome::none()
             }
             PluginEvent::PanelPinChanged { .. } => PluginOutcome::none(),
+            PluginEvent::AuthRecoveryResolved(res) => {
+                self.sync_cookie_and_privacy_to_repo();
+                self.settings_state.sync_cookies(&self.cookie_store);
+                let mut out = ChanOutcome::none();
+                if let Some(tid) = res.tab_id {
+                    if let Some(st) = tabs.get_mut(tid) {
+                        st.set_auth_recovery_status_feedback(res.status_feedback.clone());
+                        st.invalidate_all_layouts();
+                    }
+                    if res.imported_count > 0 || res.is_manual_retry {
+                        let task = self.trigger_cf_retry(tabs, topo, &mut out, tid, res.sub_key);
+                        return out.with_task(task);
+                    }
+                    return out;
+                }
+                // Global Session & Privacy cookie import: retry any live non-private tabs blocked by AuthRecoveryState
+                if res.imported_count > 0 && !res.is_private {
+                    let blocked_tabs: Vec<TabId> = topo
+                        .open_tabs()
+                        .iter()
+                        .filter_map(|lt| {
+                            if lt.is_private {
+                                return None;
+                            }
+                            let is_blocked = tabs
+                                .get(lt.tab_id)
+                                .is_some_and(|st| st.auth_recovery().is_some());
+                            is_blocked.then_some(lt.tab_id)
+                        })
+                        .collect();
+                    let mut tasks = Vec::new();
+                    for tid in blocked_tabs {
+                        if let Some(st) = tabs.get_mut(tid) {
+                            st.invalidate_all_layouts();
+                        }
+                        tasks.push(self.trigger_cf_retry(tabs, topo, &mut out, tid, None));
+                    }
+                    return out.with_task(scry_runtime::PluginTask::batch(tasks));
+                }
+                out
+            }
         }
     }
 

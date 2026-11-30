@@ -84,6 +84,7 @@ pub fn execute_cli_with_context(
     let cli_opts = cli::CliExecutionOptions {
         cookie_file: Some(ctx.plugin_data_dir.join("cookies.json")),
         shell_default_user_agent: Some(ctx.default_user_agent.clone()),
+        cookie_import_source: ctx.cookie_import_source.clone(),
         is_sandboxed: ctx.is_sandboxed,
     };
 

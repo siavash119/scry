@@ -10,9 +10,11 @@ use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aes::cipher::{BlockCipherDecrypt, KeyInit};
+pub use scry_core::BrowserKind;
 use scry_core::{
-    CookieClass, CookieDomainSpec, CookieImportBatch, CookieStore, ImportedCookieEntry,
-    StoredCookie, normalize_cookie_domain, parse_cookie_import_input, resolve_domain_key,
+    CookieClass, CookieDomainSpec, CookieImportBatch, CookieImportSource, CookieImportSourceOption,
+    CookieStore, ImportedCookieEntry, StoredCookie, normalize_cookie_domain,
+    parse_cookie_import_input, resolve_domain_key,
 };
 
 const WEBKIT_TO_UNIX_EPOCH_SECS: i64 = 11_644_473_600;
@@ -26,36 +28,34 @@ pub fn current_unix_timestamp() -> u64 {
         .unwrap_or(0)
 }
 
-/// Supported local desktop browser families for SQLite cookie snapshot import.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum BrowserKind {
-    Firefox,
-    LibreWolf,
-    Zen,
-    Chrome,
-    Brave,
-    Chromium,
+/// Discovered local browser profile eligible for [`CookieImportSource`] selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedBrowserProfile {
+    pub kind: BrowserKind,
+    pub profile_name: String,
+    pub profile_dir: PathBuf,
 }
 
-impl BrowserKind {
-    pub const fn display_name(self) -> &'static str {
-        match self {
-            Self::Firefox => "Firefox",
-            Self::LibreWolf => "LibreWolf",
-            Self::Zen => "Zen",
-            Self::Chrome => "Google Chrome",
-            Self::Brave => "Brave",
-            Self::Chromium => "Chromium",
+impl DetectedBrowserProfile {
+    pub fn matches_profile_query(&self, query: &str) -> bool {
+        let q = query.trim();
+        if q.is_empty() {
+            return true;
         }
-    }
-
-    pub const fn secret_tool_application(self) -> Option<&'static str> {
-        match self {
-            Self::Chrome => Some("chrome"),
-            Self::Brave => Some("brave"),
-            Self::Chromium => Some("chromium"),
-            Self::Firefox | Self::LibreWolf | Self::Zen => None,
+        if self.profile_name.eq_ignore_ascii_case(q) {
+            return true;
         }
+        if let Some(dir_name) = self.profile_dir.file_name().and_then(|s| s.to_str()) {
+            if dir_name.eq_ignore_ascii_case(q) {
+                return true;
+            }
+            if let Some((_, suffix)) = dir_name.split_once('.')
+                && suffix.eq_ignore_ascii_case(q)
+            {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -85,6 +85,8 @@ struct SharedCookieStoreInner {
     cf_challenged_domains: HashSet<String>,
     default_user_agent: String,
     use_account_cookies_in_private_tabs: bool,
+    cookie_import_source: CookieImportSource,
+    available_import_sources: Vec<CookieImportSourceOption>,
 }
 
 /// Thread-safe handle wrapping [`CookieStore`], per-plugin `cookies.json` persistence, and
@@ -127,6 +129,11 @@ impl SharedCookieStore {
                 cf_challenged_domains: HashSet::new(),
                 default_user_agent: scry_core::DEFAULT_SHELL_USER_AGENT.to_string(),
                 use_account_cookies_in_private_tabs: false,
+                cookie_import_source: CookieImportSource::Auto,
+                available_import_sources: vec![CookieImportSourceOption::new(
+                    CookieImportSource::Auto,
+                    CookieImportSource::Auto.display_label(),
+                )],
             })),
         }
     }
@@ -153,6 +160,11 @@ impl SharedCookieStore {
                 cf_challenged_domains: HashSet::new(),
                 default_user_agent: scry_core::DEFAULT_SHELL_USER_AGENT.to_string(),
                 use_account_cookies_in_private_tabs: false,
+                cookie_import_source: CookieImportSource::Auto,
+                available_import_sources: vec![CookieImportSourceOption::new(
+                    CookieImportSource::Auto,
+                    CookieImportSource::Auto.display_label(),
+                )],
             })),
         }
     }
@@ -179,6 +191,7 @@ impl SharedCookieStore {
 
     pub fn set_domain_specs(&self, domain_specs: Vec<CookieDomainSpec>) {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.store.enforce_domain_specs(&domain_specs);
         guard.domain_specs = domain_specs;
     }
 
@@ -213,8 +226,8 @@ impl SharedCookieStore {
         guard.use_account_cookies_in_private_tabs = enabled;
     }
 
-    /// Synchronizes global fallback `default_user_agent` and `PrivateTab` `AccountCookie` policy
-    /// from [`scry_core::ShellSettings`].
+    /// Synchronizes global fallback `default_user_agent`, `PrivateTab` `AccountCookie` policy,
+    /// and active [`CookieImportSource`] from [`scry_core::ShellSettings`].
     pub fn sync_shell_privacy_policy(&self, settings: &scry_core::ShellSettings) {
         let cleaned: String = settings
             .default_user_agent
@@ -230,6 +243,27 @@ impl SharedCookieStore {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         guard.default_user_agent = next_ua;
         guard.use_account_cookies_in_private_tabs = settings.use_account_cookies_in_private_tabs;
+        guard.cookie_import_source = settings.cookie_import_source.clone();
+    }
+
+    pub fn cookie_import_source(&self) -> CookieImportSource {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.cookie_import_source.clone()
+    }
+
+    pub fn set_cookie_import_source(&self, source: CookieImportSource) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.cookie_import_source = source;
+    }
+
+    pub fn available_import_sources(&self) -> Vec<CookieImportSourceOption> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.available_import_sources.clone()
+    }
+
+    pub fn set_available_import_sources(&self, sources: Vec<CookieImportSourceOption>) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.available_import_sources = sources;
     }
 
     /// Resolves the outgoing RFC 6265 `Cookie` header for `url` under `is_private` and the active
@@ -589,7 +623,19 @@ impl SharedCookieStore {
         is_sandboxed: bool,
         is_private: bool,
     ) -> BrowserCookieImportReport {
-        let mut report = import_from_local_browsers(specs, is_sandboxed);
+        let source = self.cookie_import_source();
+        self.import_from_source_with_specs(&source, specs, is_sandboxed, None, is_private)
+    }
+
+    pub fn import_from_source_with_specs(
+        &self,
+        source: &CookieImportSource,
+        specs: &[CookieDomainSpec],
+        is_sandboxed: bool,
+        sandbox_dirs: Option<&[PathBuf]>,
+        is_private: bool,
+    ) -> BrowserCookieImportReport {
+        let mut report = import_cookies_from_source(source, specs, is_sandboxed, sandbox_dirs);
         let filtered = report.batch.filtered_to_specs(specs);
         report.imported_count = self.apply_import_batch_with_privacy(&filtered, is_private);
         report.batch = filtered;
@@ -767,6 +813,7 @@ pub fn browser_root_candidates_for_os(
                     app_support.join("BraveSoftware/Brave-Browser"),
                 ),
                 (BrowserKind::Chromium, app_support.join("Chromium")),
+                (BrowserKind::Vivaldi, app_support.join("Vivaldi")),
             ]
         }
         "windows" => {
@@ -789,6 +836,7 @@ pub fn browser_root_candidates_for_os(
                     loc.join("BraveSoftware/Brave-Browser/User Data"),
                 ));
                 out.push((BrowserKind::Chromium, loc.join("Chromium/User Data")));
+                out.push((BrowserKind::Vivaldi, loc.join("Vivaldi/User Data")));
             }
             out
         }
@@ -847,7 +895,197 @@ pub fn browser_root_candidates_for_os(
                     BrowserKind::Chromium,
                     h.join("snap/chromium/common/chromium"),
                 ),
+                (BrowserKind::Vivaldi, config_base.join("vivaldi")),
+                (
+                    BrowserKind::Vivaldi,
+                    h.join(".var/app/com.vivaldi.Vivaldi/config/vivaldi"),
+                ),
             ]
+        }
+    }
+}
+
+/// Enumerates detected browser profiles under explicit root/profile directories.
+pub fn discover_browser_profiles_in_dirs(dirs: &[PathBuf]) -> Vec<DetectedBrowserProfile> {
+    let mut targets = Vec::new();
+    for dir in dirs {
+        discover_profile_dbs_under(dir, &mut targets);
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for target in targets {
+        match target {
+            DiscoveredProfileDb::Gecko {
+                kind,
+                profile_name,
+                profile_dir,
+                ..
+            } => {
+                if seen.insert(profile_dir.clone()) {
+                    out.push(DetectedBrowserProfile {
+                        kind,
+                        profile_name,
+                        profile_dir,
+                    });
+                }
+            }
+            DiscoveredProfileDb::Chromium {
+                kind,
+                profile_name,
+                profile_dir,
+                ..
+            } => {
+                if seen.insert(profile_dir.clone()) {
+                    out.push(DetectedBrowserProfile {
+                        kind,
+                        profile_name,
+                        profile_dir,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Enumerates detected local desktop browser profiles on the current machine.
+/// Returns an empty list whenever `is_sandboxed` is `true` or inside `TestSandbox` test environments.
+pub fn discover_local_browser_profiles(is_sandboxed: bool) -> Vec<DetectedBrowserProfile> {
+    if is_sandboxed || scry_core::is_test_env() {
+        return Vec::new();
+    }
+    let roots: Vec<PathBuf> = discover_local_browser_roots(false)
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect();
+    discover_browser_profiles_in_dirs(&roots)
+}
+
+/// Builds the ordered list of [`CookieImportSourceOption`] choices from detected browser profiles
+/// and the user's current [`CookieImportSource`].
+pub fn build_cookie_import_source_options(
+    detected: &[DetectedBrowserProfile],
+    current: &CookieImportSource,
+) -> Vec<CookieImportSourceOption> {
+    let mut out = vec![CookieImportSourceOption::new(
+        CookieImportSource::Auto,
+        CookieImportSource::Auto.display_label(),
+    )];
+    let mut push_unique = |src: CookieImportSource, label: String| {
+        if !out.iter().any(|o| o.source == src) {
+            out.push(CookieImportSourceOption::new(src, label));
+        }
+    };
+
+    for &kind in BrowserKind::ALL {
+        let profiles: Vec<&DetectedBrowserProfile> =
+            detected.iter().filter(|p| p.kind == kind).collect();
+        if profiles.is_empty() {
+            continue;
+        }
+        push_unique(
+            CookieImportSource::Browser(kind),
+            kind.display_name().to_string(),
+        );
+        if profiles.len() > 1 {
+            for prof in profiles {
+                let src = CookieImportSource::BrowserProfile {
+                    kind,
+                    profile: prof.profile_name.clone(),
+                };
+                let lbl = src.display_label();
+                push_unique(src, lbl);
+            }
+        }
+    }
+
+    if *current != CookieImportSource::Auto {
+        push_unique(current.clone(), current.display_label());
+    }
+
+    out
+}
+
+/// Imports cookies matching `domain_specs` from `source` (`Auto`, a specific `Browser`,
+/// `BrowserProfile`, or `CustomDir`), honoring `sandbox_dirs` when staged in tests.
+pub fn import_cookies_from_source(
+    source: &CookieImportSource,
+    domain_specs: &[CookieDomainSpec],
+    is_sandboxed: bool,
+    sandbox_dirs: Option<&[PathBuf]>,
+) -> BrowserCookieImportReport {
+    match source {
+        CookieImportSource::Auto => match sandbox_dirs {
+            Some(dirs) if !dirs.is_empty() => import_cookies_from_browser_dirs(dirs, domain_specs),
+            _ => import_from_local_browsers(domain_specs, is_sandboxed),
+        },
+        CookieImportSource::CustomDir(dir) => {
+            if !dir.exists() {
+                let mut rep = BrowserCookieImportReport::default();
+                rep.diagnostics.push(format!(
+                    "Browser profile or directory '{}' does not exist.",
+                    dir.display()
+                ));
+                return rep;
+            }
+            import_cookies_from_browser_dirs(std::slice::from_ref(dir), domain_specs)
+        }
+        CookieImportSource::Browser(target_kind) => {
+            let candidate_profiles = match sandbox_dirs {
+                Some(dirs) if !dirs.is_empty() => discover_browser_profiles_in_dirs(dirs),
+                _ => discover_local_browser_profiles(is_sandboxed),
+            };
+            let matched_dirs: Vec<PathBuf> = candidate_profiles
+                .into_iter()
+                .filter(|p| p.kind == *target_kind)
+                .map(|p| p.profile_dir)
+                .collect();
+            if matched_dirs.is_empty() {
+                let mut rep = BrowserCookieImportReport::default();
+                rep.diagnostics.push(format!(
+                    "No {} browser profile found.",
+                    target_kind.display_name()
+                ));
+                return rep;
+            }
+            if is_sandboxed || scry_core::is_test_env() {
+                import_cookies_from_browser_dirs(&matched_dirs, domain_specs)
+            } else {
+                import_cookies_from_browser_dirs_with_secret_provider(
+                    &matched_dirs,
+                    domain_specs,
+                    lookup_linux_secret_tool_password,
+                )
+            }
+        }
+        CookieImportSource::BrowserProfile { kind, profile } => {
+            let candidate_profiles = match sandbox_dirs {
+                Some(dirs) if !dirs.is_empty() => discover_browser_profiles_in_dirs(dirs),
+                _ => discover_local_browser_profiles(is_sandboxed),
+            };
+            let matched_dirs: Vec<PathBuf> = candidate_profiles
+                .into_iter()
+                .filter(|p| p.kind == *kind && p.matches_profile_query(profile))
+                .map(|p| p.profile_dir)
+                .collect();
+            if matched_dirs.is_empty() {
+                let mut rep = BrowserCookieImportReport::default();
+                rep.diagnostics.push(format!(
+                    "No {} profile matching '{}' found.",
+                    kind.display_name(),
+                    profile
+                ));
+                return rep;
+            }
+            if is_sandboxed || scry_core::is_test_env() {
+                import_cookies_from_browser_dirs(&matched_dirs, domain_specs)
+            } else {
+                import_cookies_from_browser_dirs_with_secret_provider(
+                    &matched_dirs,
+                    domain_specs,
+                    lookup_linux_secret_tool_password,
+                )
+            }
         }
     }
 }
@@ -953,8 +1191,10 @@ where
     }
 
     let mut secret_cache: HashMap<BrowserKind, Option<String>> = HashMap::new();
-    // Deduplicate cookies by `(domain_key, cookie_name)` preferring later/fresher expiries.
-    let mut merged_entries: BTreeMap<(String, String), ImportedCookieEntry> = BTreeMap::new();
+    // Deduplicate cookies by `(domain_key, cookie_name)` preferring newest cookie creation/update/access timestamp,
+    // breaking exact ties by expiry and pairing each domain's User-Agent with the newest winning cookie.
+    let mut merged_entries: BTreeMap<(String, String), (u64, ImportedCookieEntry)> = BTreeMap::new();
+    let mut best_domain_ua_ts: HashMap<String, u64> = HashMap::new();
 
     for target in discovered_targets {
         match target {
@@ -962,6 +1202,7 @@ where
                 kind,
                 profile_dir,
                 cookies_sqlite,
+                ..
             } => {
                 report.scanned_profiles.push(format!(
                     "{} ({})",
@@ -974,6 +1215,7 @@ where
                     &cookies_sqlite,
                     domain_specs,
                     &mut merged_entries,
+                    &mut best_domain_ua_ts,
                     &mut report,
                 );
             }
@@ -982,6 +1224,7 @@ where
                 browser_root,
                 profile_dir,
                 cookies_db,
+                ..
             } => {
                 report.scanned_profiles.push(format!(
                     "{} ({})",
@@ -997,13 +1240,14 @@ where
                     &mut secret_provider,
                     &mut secret_cache,
                     &mut merged_entries,
+                    &mut best_domain_ua_ts,
                     &mut report,
                 );
             }
         }
     }
 
-    report.batch.entries = merged_entries.into_values().collect();
+    report.batch.entries = merged_entries.into_values().map(|(_, e)| e).collect();
     report.imported_count = report.batch.entries.len();
     report
 }
@@ -1011,15 +1255,41 @@ where
 enum DiscoveredProfileDb {
     Gecko {
         kind: BrowserKind,
+        profile_name: String,
         profile_dir: PathBuf,
         cookies_sqlite: PathBuf,
     },
     Chromium {
         kind: BrowserKind,
         browser_root: PathBuf,
+        profile_name: String,
         profile_dir: PathBuf,
         cookies_db: PathBuf,
     },
+}
+
+fn default_gecko_profile_name(profile_dir: &Path) -> String {
+    let raw = profile_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("default");
+    if let Some((prefix, suffix)) = raw.split_once('.')
+        && !prefix.is_empty()
+        && !suffix.is_empty()
+        && prefix.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return suffix.to_string();
+    }
+    raw.to_string()
+}
+
+fn default_chromium_profile_name(profile_dir: &Path) -> String {
+    profile_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Default")
+        .to_string()
 }
 
 fn infer_gecko_kind(path: &Path) -> BrowserKind {
@@ -1039,6 +1309,8 @@ fn infer_chromium_kind(path: &Path) -> BrowserKind {
     let lower = path.to_string_lossy().to_ascii_lowercase();
     if lower.contains("brave") {
         BrowserKind::Brave
+    } else if lower.contains("vivaldi") {
+        BrowserKind::Vivaldi
     } else if lower.contains("chromium") {
         BrowserKind::Chromium
     } else {
@@ -1046,12 +1318,29 @@ fn infer_chromium_kind(path: &Path) -> BrowserKind {
     }
 }
 
+type SandboxTimestampedCookieRow<'a> = (&'a str, &'a str, &'a str, &'a str, i64, bool, i64, i64);
+
 /// Seeds a synthetic Gecko (`Firefox`) profile directory (`compatibility.ini` + `cookies.sqlite`
 /// `moz_cookies` rows `(name, value, host, path, expiry_unix, is_secure)`) inside a test sandbox.
 pub fn seed_sandbox_gecko_profile(
     profile_dir: &Path,
     firefox_version: &str,
     rows: &[(&str, &str, &str, &str, i64, bool)],
+) -> Result<(), String> {
+    let expanded: Vec<SandboxTimestampedCookieRow<'_>> = rows
+        .iter()
+        .map(|&(name, val, host, path, exp, sec)| (name, val, host, path, exp, sec, 0, 0))
+        .collect();
+    seed_sandbox_gecko_profile_with_timestamps(profile_dir, firefox_version, &expanded)
+}
+
+/// Seeds a synthetic Gecko (`Firefox`) profile directory with explicit `(creation_unix_us, last_accessed_unix_us)`
+/// microsecond timestamps per cookie row inside a test sandbox.
+#[allow(clippy::type_complexity)]
+pub fn seed_sandbox_gecko_profile_with_timestamps(
+    profile_dir: &Path,
+    firefox_version: &str,
+    rows: &[(&str, &str, &str, &str, i64, bool, i64, i64)],
 ) -> Result<(), String> {
     std::fs::create_dir_all(profile_dir)
         .map_err(|e| format!("Failed to create gecko dir {}: {e}", profile_dir.display()))?;
@@ -1070,15 +1359,26 @@ pub fn seed_sandbox_gecko_profile(
             host TEXT,
             path TEXT,
             expiry INTEGER,
-            isSecure INTEGER
+            isSecure INTEGER,
+            creationTime INTEGER DEFAULT 0,
+            lastAccessed INTEGER DEFAULT 0
         );",
     )
     .map_err(|e| format!("Failed to create moz_cookies: {e}"))?;
-    for &(name, val, host, path, expiry, is_sec) in rows {
+    for &(name, val, host, path, expiry, is_sec, creation_us, last_accessed_us) in rows {
         conn.execute(
-            "INSERT INTO moz_cookies (name, value, host, path, expiry, isSecure)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![name, val, host, path, expiry, i64::from(is_sec)],
+            "INSERT INTO moz_cookies (name, value, host, path, expiry, isSecure, creationTime, lastAccessed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                name,
+                val,
+                host,
+                path,
+                expiry,
+                i64::from(is_sec),
+                creation_us,
+                last_accessed_us
+            ],
         )
         .map_err(|e| format!("Failed to insert moz_cookies row: {e}"))?;
     }
@@ -1091,6 +1391,21 @@ pub fn seed_sandbox_chromium_profile(
     browser_root: &Path,
     chrome_version: &str,
     rows: &[(&str, &str, &str, &str, i64, bool)],
+) -> Result<(), String> {
+    let expanded: Vec<SandboxTimestampedCookieRow<'_>> = rows
+        .iter()
+        .map(|&(host, name, val, path, exp, sec)| (host, name, val, path, exp, sec, 0, 0))
+        .collect();
+    seed_sandbox_chromium_profile_with_timestamps(browser_root, chrome_version, &expanded)
+}
+
+/// Seeds a synthetic Chromium browser root (`Last Version` + `Default/Cookies`) with explicit
+/// `(creation_unix_us, last_update_unix_us)` Unix microsecond timestamps converted into WebKit UTC microseconds.
+#[allow(clippy::type_complexity)]
+pub fn seed_sandbox_chromium_profile_with_timestamps(
+    browser_root: &Path,
+    chrome_version: &str,
+    rows: &[(&str, &str, &str, &str, i64, bool, i64, i64)],
 ) -> Result<(), String> {
     let default_dir = browser_root.join("Default");
     std::fs::create_dir_all(&default_dir).map_err(|e| {
@@ -1113,11 +1428,15 @@ pub fn seed_sandbox_chromium_profile(
              encrypted_value BLOB NOT NULL,
              path TEXT NOT NULL,
              expires_utc INTEGER NOT NULL,
-             is_secure INTEGER NOT NULL
+             is_secure INTEGER NOT NULL,
+             creation_utc INTEGER NOT NULL DEFAULT 0,
+             last_access_utc INTEGER NOT NULL DEFAULT 0,
+             last_update_utc INTEGER NOT NULL DEFAULT 0
          );",
     )
     .map_err(|e| format!("Failed to create cookies table: {e}"))?;
-    for &(host_key, name, val, path, expiry_unix, is_sec) in rows {
+    let webkit_offset_us = WEBKIT_TO_UNIX_EPOCH_SECS.saturating_mul(1_000_000);
+    for &(host_key, name, val, path, expiry_unix, is_sec, creation_unix_us, last_update_unix_us) in rows {
         let expires_utc = if expiry_unix <= 0 {
             0i64
         } else {
@@ -1125,10 +1444,20 @@ pub fn seed_sandbox_chromium_profile(
                 .saturating_add(WEBKIT_TO_UNIX_EPOCH_SECS)
                 .saturating_mul(1_000_000)
         };
+        let creation_utc = if creation_unix_us <= 0 {
+            0i64
+        } else {
+            creation_unix_us.saturating_add(webkit_offset_us)
+        };
+        let last_update_utc = if last_update_unix_us <= 0 {
+            0i64
+        } else {
+            last_update_unix_us.saturating_add(webkit_offset_us)
+        };
         let empty_blob: &[u8] = &[];
         conn.execute(
-            "INSERT INTO cookies (host_key, name, value, encrypted_value, path, expires_utc, is_secure)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO cookies (host_key, name, value, encrypted_value, path, expires_utc, is_secure, creation_utc, last_access_utc, last_update_utc)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             rusqlite::params![
                 host_key,
                 name,
@@ -1136,7 +1465,10 @@ pub fn seed_sandbox_chromium_profile(
                 empty_blob,
                 path,
                 expires_utc,
-                i64::from(is_sec)
+                i64::from(is_sec),
+                creation_utc,
+                last_update_utc,
+                last_update_utc
             ],
         )
         .map_err(|e| format!("Failed to insert cookies row: {e}"))?;
@@ -1187,6 +1519,7 @@ fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
         if fname == "cookies.sqlite" {
             out.push(DiscoveredProfileDb::Gecko {
                 kind: infer_gecko_kind(dir),
+                profile_name: default_gecko_profile_name(&parent),
                 profile_dir: parent,
                 cookies_sqlite: dir.to_path_buf(),
             });
@@ -1203,6 +1536,7 @@ fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
             out.push(DiscoveredProfileDb::Chromium {
                 kind: infer_chromium_kind(dir),
                 browser_root: root,
+                profile_name: default_chromium_profile_name(&prof_dir),
                 profile_dir: prof_dir,
                 cookies_db: dir.to_path_buf(),
             });
@@ -1222,6 +1556,7 @@ fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
             if has_gecko {
                 out.push(DiscoveredProfileDb::Gecko {
                     kind: infer_gecko_kind(dir),
+                    profile_name: default_gecko_profile_name(&parent),
                     profile_dir: parent,
                     cookies_sqlite: dir.to_path_buf(),
                 });
@@ -1230,6 +1565,7 @@ fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
                 out.push(DiscoveredProfileDb::Chromium {
                     kind: infer_chromium_kind(dir),
                     browser_root: root,
+                    profile_name: default_chromium_profile_name(&parent),
                     profile_dir: parent,
                     cookies_db: dir.to_path_buf(),
                 });
@@ -1243,6 +1579,7 @@ fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
     if direct_gecko.is_file() {
         out.push(DiscoveredProfileDb::Gecko {
             kind: infer_gecko_kind(dir),
+            profile_name: default_gecko_profile_name(dir),
             profile_dir: dir.to_path_buf(),
             cookies_sqlite: direct_gecko,
         });
@@ -1257,6 +1594,7 @@ fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
             out.push(DiscoveredProfileDb::Chromium {
                 kind: infer_chromium_kind(dir),
                 browser_root: root,
+                profile_name: default_chromium_profile_name(dir),
                 profile_dir: dir.to_path_buf(),
                 cookies_db: direct_cr,
             });
@@ -1270,11 +1608,14 @@ fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
     if profiles_ini.is_file()
         && let Ok(ini_text) = std::fs::read_to_string(&profiles_ini)
     {
-        for p in parse_gecko_profiles_ini(dir, &ini_text) {
+        for (prof_name, p) in parse_gecko_profiles_ini_named(dir, &ini_text) {
             let db = p.join("cookies.sqlite");
             if db.is_file() && seen_profile_dirs.insert(p.clone()) {
+                let resolved_name =
+                    prof_name.unwrap_or_else(|| default_gecko_profile_name(&p));
                 out.push(DiscoveredProfileDb::Gecko {
                     kind: infer_gecko_kind(&p),
+                    profile_name: resolved_name,
                     profile_dir: p,
                     cookies_sqlite: db,
                 });
@@ -1297,6 +1638,7 @@ fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
         if gecko_db.is_file() && seen_profile_dirs.insert(sub.clone()) {
             out.push(DiscoveredProfileDb::Gecko {
                 kind: infer_gecko_kind(&sub),
+                profile_name: default_gecko_profile_name(&sub),
                 profile_dir: sub,
                 cookies_sqlite: gecko_db,
             });
@@ -1315,6 +1657,7 @@ fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
                     out.push(DiscoveredProfileDb::Chromium {
                         kind: infer_chromium_kind(dir),
                         browser_root: dir.to_path_buf(),
+                        profile_name: default_chromium_profile_name(&sub),
                         profile_dir: sub.clone(),
                         cookies_db: cr_db,
                     });
@@ -1325,12 +1668,16 @@ fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
     }
 }
 
-fn parse_gecko_profiles_ini(root: &Path, ini_text: &str) -> Vec<PathBuf> {
+fn parse_gecko_profiles_ini_named(root: &Path, ini_text: &str) -> Vec<(Option<String>, PathBuf)> {
     let mut out = Vec::new();
+    let mut cur_name: Option<String> = None;
     let mut cur_path: Option<String> = None;
     let mut cur_is_rel = true;
 
-    let flush = |path_opt: Option<String>, is_rel: bool, dest: &mut Vec<PathBuf>| {
+    let flush = |name_opt: Option<String>,
+                 path_opt: Option<String>,
+                 is_rel: bool,
+                 dest: &mut Vec<(Option<String>, PathBuf)>| {
         if let Some(p) = path_opt
             && !p.is_empty()
         {
@@ -1339,28 +1686,30 @@ fn parse_gecko_profiles_ini(root: &Path, ini_text: &str) -> Vec<PathBuf> {
             } else {
                 PathBuf::from(p)
             };
-            dest.push(resolved);
+            dest.push((name_opt.filter(|n| !n.is_empty()), resolved));
         }
     };
 
     for line in ini_text.lines() {
         let l = line.trim();
         if l.starts_with('[') && l.ends_with(']') {
-            flush(cur_path.take(), cur_is_rel, &mut out);
+            flush(cur_name.take(), cur_path.take(), cur_is_rel, &mut out);
             cur_is_rel = true;
             continue;
         }
         if let Some((k, v)) = l.split_once('=') {
             let key = k.trim();
             let val = v.trim();
-            if key.eq_ignore_ascii_case("Path") {
+            if key.eq_ignore_ascii_case("Name") {
+                cur_name = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("Path") {
                 cur_path = Some(val.to_string());
             } else if key.eq_ignore_ascii_case("IsRelative") {
                 cur_is_rel = val != "0";
             }
         }
     }
-    flush(cur_path, cur_is_rel, &mut out);
+    flush(cur_name, cur_path, cur_is_rel, &mut out);
     out
 }
 
@@ -1462,14 +1811,86 @@ fn derive_chromium_user_agent(browser_root: &Path, profile_dir: &Path) -> Option
     derive_chromium_user_agent_for_os(browser_root, profile_dir, std::env::consts::OS)
 }
 
+fn file_mtime_unix_us(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0)
+}
+
+fn normalize_unix_timestamp_us(raw: i64) -> u64 {
+    if raw <= 0 {
+        0
+    } else if raw >= 100_000_000_000_000 {
+        raw as u64
+    } else if raw >= 100_000_000_000 {
+        (raw as u64).saturating_mul(1_000)
+    } else {
+        (raw as u64).saturating_mul(1_000_000)
+    }
+}
+
+fn normalize_chromium_timestamp_us(raw_utc: i64) -> u64 {
+    let webkit_offset_us = WEBKIT_TO_UNIX_EPOCH_SECS.saturating_mul(1_000_000);
+    if raw_utc > webkit_offset_us {
+        (raw_utc - webkit_offset_us) as u64
+    } else {
+        normalize_unix_timestamp_us(raw_utc)
+    }
+}
+
+fn table_has_column(conn: &rusqlite::Connection, table: &str, col_name: &str) -> bool {
+    let sql = format!("PRAGMA table_info({table})");
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
+        return false;
+    };
+    rows.flatten()
+        .any(|name| name.eq_ignore_ascii_case(col_name))
+}
+
+fn record_domain_ua_if_fresher(
+    report: &mut BrowserCookieImportReport,
+    best_domain_ua_ts: &mut HashMap<String, u64>,
+    domain_key: &str,
+    cand_ts_us: u64,
+    ua: &str,
+) {
+    let prev_ts = best_domain_ua_ts.get(domain_key).copied().unwrap_or(0);
+    if !report.batch.user_agents.contains_key(domain_key) || cand_ts_us >= prev_ts {
+        best_domain_ua_ts.insert(domain_key.to_string(), cand_ts_us);
+        report
+            .batch
+            .user_agents
+            .insert(domain_key.to_string(), ua.to_string());
+        if !report
+            .batch
+            .verified_ua_domains
+            .iter()
+            .any(|d| d == domain_key)
+        {
+            report
+                .batch
+                .verified_ua_domains
+                .push(domain_key.to_string());
+        }
+    }
+}
+
 fn import_gecko_profile(
     kind: BrowserKind,
     profile_dir: &Path,
     cookies_sqlite: &Path,
     domain_specs: &[CookieDomainSpec],
-    merged_entries: &mut BTreeMap<(String, String), ImportedCookieEntry>,
+    merged_entries: &mut BTreeMap<(String, String), (u64, ImportedCookieEntry)>,
+    best_domain_ua_ts: &mut HashMap<String, u64>,
     report: &mut BrowserCookieImportReport,
 ) {
+    let db_mtime_us = file_mtime_unix_us(cookies_sqlite);
     let snap = match TempSnapshotDir::new("gecko") {
         Ok(s) => s,
         Err(e) => {
@@ -1492,9 +1913,16 @@ fn import_gecko_profile(
         }
     };
 
+    let has_creation = table_has_column(&conn, "moz_cookies", "creationTime");
+    let has_last_accessed = table_has_column(&conn, "moz_cookies", "lastAccessed");
+    let has_update = table_has_column(&conn, "moz_cookies", "updateTime");
+    let c_expr = if has_creation { "COALESCE(creationTime, 0)" } else { "0" };
+    let a_expr = if has_last_accessed { "COALESCE(lastAccessed, 0)" } else { "0" };
+    let u_expr = if has_update { "COALESCE(updateTime, 0)" } else { "0" };
+
     let (where_sql, sql_params) = build_sql_host_filter("host", domain_specs);
     let query = format!(
-        "SELECT name, value, host, path, expiry, isSecure FROM moz_cookies WHERE {where_sql}"
+        "SELECT name, value, host, path, expiry, isSecure, {c_expr}, {a_expr}, {u_expr} FROM moz_cookies WHERE {where_sql}"
     );
     let mut stmt = match conn.prepare(&query) {
         Ok(s) => s,
@@ -1517,6 +1945,9 @@ fn import_gecko_profile(
             row.get::<_, String>(3).unwrap_or_else(|_| "/".to_string()),
             row.get::<_, i64>(4).unwrap_or(0),
             row.get::<_, i64>(5).unwrap_or(0),
+            row.get::<_, i64>(6).unwrap_or(0),
+            row.get::<_, i64>(7).unwrap_or(0),
+            row.get::<_, i64>(8).unwrap_or(0),
         ))
     });
 
@@ -1524,22 +1955,34 @@ fn import_gecko_profile(
         return;
     };
 
-    for (name, value, raw_host, raw_path, expiry_raw, is_sec) in rows.flatten() {
+    for (name, value, raw_host, raw_path, expiry_raw, is_sec, c_raw, a_raw, u_raw) in rows.flatten()
+    {
         let clean_name = name.trim();
         let clean_val = value.trim();
         if clean_name.is_empty() || clean_val.is_empty() {
             continue;
         }
-        let norm_dom = normalize_cookie_domain(&raw_host);
-        if norm_dom.is_empty() || !domain_specs.iter().any(|s| s.matches_host(&norm_dom)) {
+        let mut norm_dom = normalize_cookie_domain(&raw_host);
+        if norm_dom.is_empty() {
             continue;
         }
-        let host_only = !raw_host.trim().starts_with('.');
-        let path = if raw_path.starts_with('/') {
+        let Some(matched_spec) = domain_specs.iter().find(|s| s.matches_host(&norm_dom)) else {
+            continue;
+        };
+        if !matched_spec.allows_cookie_name(clean_name) {
+            continue;
+        }
+        let mut host_only = !raw_host.trim().starts_with('.');
+        let mut path = if raw_path.starts_with('/') {
             raw_path
         } else {
             "/".to_string()
         };
+        if matched_spec.consolidate_to_primary_domain {
+            norm_dom = normalize_cookie_domain(&matched_spec.primary_domain);
+            host_only = false;
+            path = "/".to_string();
+        }
         let expires_at = if expiry_raw <= 0 {
             None
         } else if expiry_raw > 100_000_000_000 {
@@ -1548,21 +1991,26 @@ fn import_gecko_profile(
         } else {
             Some(expiry_raw as u64)
         };
+        let row_ts_us = normalize_unix_timestamp_us(c_raw)
+            .max(normalize_unix_timestamp_us(a_raw))
+            .max(normalize_unix_timestamp_us(u_raw));
+        let freshness_ts_us = if row_ts_us > 0 { row_ts_us } else { db_mtime_us };
         let domain_key = resolve_domain_key(&norm_dom, domain_specs);
         let class = CookieClass::classify_default(clean_name, &domain_key, domain_specs);
 
         if let Some(ref ua) = derived_ua {
-            report
-                .batch
-                .user_agents
-                .insert(domain_key.clone(), ua.clone());
-            if !report.batch.verified_ua_domains.contains(&domain_key) {
-                report.batch.verified_ua_domains.push(domain_key.clone());
-            }
+            record_domain_ua_if_fresher(
+                report,
+                best_domain_ua_ts,
+                &domain_key,
+                freshness_ts_us,
+                ua,
+            );
         }
 
         insert_fresher_entry(
             merged_entries,
+            freshness_ts_us,
             ImportedCookieEntry {
                 domain_key,
                 cookie: StoredCookie {
@@ -1585,6 +2033,7 @@ fn import_gecko_profile(
         domain_specs,
         derived_ua.as_deref(),
         merged_entries,
+        best_domain_ua_ts,
         report,
     );
 }
@@ -1660,7 +2109,8 @@ fn import_gecko_sessionstore_cookies(
     profile_dir: &Path,
     domain_specs: &[CookieDomainSpec],
     derived_ua: Option<&str>,
-    merged_entries: &mut BTreeMap<(String, String), ImportedCookieEntry>,
+    merged_entries: &mut BTreeMap<(String, String), (u64, ImportedCookieEntry)>,
+    best_domain_ua_ts: &mut HashMap<String, u64>,
     report: &mut BrowserCookieImportReport,
 ) {
     for rel in [
@@ -1668,6 +2118,7 @@ fn import_gecko_sessionstore_cookies(
         "sessionstore.jsonlz4",
     ] {
         let path = profile_dir.join(rel);
+        let file_ts_us = file_mtime_unix_us(&path);
         let Ok(compressed) = std::fs::read(&path) else {
             continue;
         };
@@ -1695,17 +2146,28 @@ fn import_gecko_sessionstore_cookies(
             if clean_name.is_empty() || clean_val.is_empty() {
                 continue;
             }
-            let norm_dom = normalize_cookie_domain(raw_host);
-            if norm_dom.is_empty() || !domain_specs.iter().any(|s| s.matches_host(&norm_dom)) {
+            let mut norm_dom = normalize_cookie_domain(raw_host);
+            if norm_dom.is_empty() {
                 continue;
             }
-            let host_only = !raw_host.trim().starts_with('.');
-            let cookie_path = item
+            let Some(matched_spec) = domain_specs.iter().find(|s| s.matches_host(&norm_dom)) else {
+                continue;
+            };
+            if !matched_spec.allows_cookie_name(clean_name) {
+                continue;
+            }
+            let mut host_only = !raw_host.trim().starts_with('.');
+            let mut cookie_path = item
                 .get("path")
                 .and_then(serde_json::Value::as_str)
                 .filter(|p| p.starts_with('/'))
                 .unwrap_or("/")
                 .to_string();
+            if matched_spec.consolidate_to_primary_domain {
+                norm_dom = normalize_cookie_domain(&matched_spec.primary_domain);
+                host_only = false;
+                cookie_path = "/".to_string();
+            }
             let secure = item
                 .get("secure")
                 .and_then(serde_json::Value::as_bool)
@@ -1713,16 +2175,11 @@ fn import_gecko_sessionstore_cookies(
             let domain_key = resolve_domain_key(&norm_dom, domain_specs);
             let class = CookieClass::classify_default(clean_name, &domain_key, domain_specs);
             if let Some(ua) = derived_ua {
-                report
-                    .batch
-                    .user_agents
-                    .insert(domain_key.clone(), ua.to_string());
-                if !report.batch.verified_ua_domains.contains(&domain_key) {
-                    report.batch.verified_ua_domains.push(domain_key.clone());
-                }
+                record_domain_ua_if_fresher(report, best_domain_ua_ts, &domain_key, file_ts_us, ua);
             }
             insert_fresher_entry(
                 merged_entries,
+                file_ts_us,
                 ImportedCookieEntry {
                     domain_key,
                     cookie: StoredCookie {
@@ -1751,11 +2208,13 @@ fn import_chromium_profile<F>(
     domain_specs: &[CookieDomainSpec],
     secret_provider: &mut F,
     secret_cache: &mut HashMap<BrowserKind, Option<String>>,
-    merged_entries: &mut BTreeMap<(String, String), ImportedCookieEntry>,
+    merged_entries: &mut BTreeMap<(String, String), (u64, ImportedCookieEntry)>,
+    best_domain_ua_ts: &mut HashMap<String, u64>,
     report: &mut BrowserCookieImportReport,
 ) where
     F: FnMut(BrowserKind) -> Result<Option<String>, String>,
 {
+    let db_mtime_us = file_mtime_unix_us(cookies_db);
     let snap = match TempSnapshotDir::new("chromium") {
         Ok(s) => s,
         Err(e) => {
@@ -1779,9 +2238,16 @@ fn import_chromium_profile<F>(
     };
 
     let db_version = read_chromium_meta_version(&conn);
+    let has_creation = table_has_column(&conn, "cookies", "creation_utc");
+    let has_last_access = table_has_column(&conn, "cookies", "last_access_utc");
+    let has_last_update = table_has_column(&conn, "cookies", "last_update_utc");
+    let c_expr = if has_creation { "COALESCE(creation_utc, 0)" } else { "0" };
+    let a_expr = if has_last_access { "COALESCE(last_access_utc, 0)" } else { "0" };
+    let u_expr = if has_last_update { "COALESCE(last_update_utc, 0)" } else { "0" };
+
     let (where_sql, sql_params) = build_sql_host_filter("host_key", domain_specs);
     let query = format!(
-        "SELECT host_key, name, value, encrypted_value, path, expires_utc, is_secure FROM cookies WHERE {where_sql}"
+        "SELECT host_key, name, value, encrypted_value, path, expires_utc, is_secure, {c_expr}, {a_expr}, {u_expr} FROM cookies WHERE {where_sql}"
     );
     let mut stmt = match conn.prepare(&query) {
         Ok(s) => s,
@@ -1805,6 +2271,9 @@ fn import_chromium_profile<F>(
             row.get::<_, String>(4).unwrap_or_else(|_| "/".to_string()),
             row.get::<_, i64>(5).unwrap_or(0),
             row.get::<_, i64>(6).unwrap_or(0),
+            row.get::<_, i64>(7).unwrap_or(0),
+            row.get::<_, i64>(8).unwrap_or(0),
+            row.get::<_, i64>(9).unwrap_or(0),
         ))
     });
 
@@ -1812,13 +2281,21 @@ fn import_chromium_profile<F>(
         return;
     };
 
-    for (raw_host, name, plain_val, enc_val, raw_path, expires_utc, is_sec) in rows.flatten() {
+    for (raw_host, name, plain_val, enc_val, raw_path, expires_utc, is_sec, c_utc, a_utc, u_utc) in
+        rows.flatten()
+    {
         let clean_name = name.trim();
         if clean_name.is_empty() {
             continue;
         }
-        let norm_dom = normalize_cookie_domain(&raw_host);
-        if norm_dom.is_empty() || !domain_specs.iter().any(|s| s.matches_host(&norm_dom)) {
+        let mut norm_dom = normalize_cookie_domain(&raw_host);
+        if norm_dom.is_empty() {
+            continue;
+        }
+        let Some(matched_spec) = domain_specs.iter().find(|s| s.matches_host(&norm_dom)) else {
+            continue;
+        };
+        if !matched_spec.allows_cookie_name(clean_name) {
             continue;
         }
 
@@ -1899,27 +2376,37 @@ fn import_chromium_profile<F>(
             }
         };
 
-        let host_only = !raw_host.trim().starts_with('.');
-        let path = if raw_path.starts_with('/') {
+        let mut host_only = !raw_host.trim().starts_with('.');
+        let mut path = if raw_path.starts_with('/') {
             raw_path
         } else {
             "/".to_string()
         };
+        if matched_spec.consolidate_to_primary_domain {
+            norm_dom = normalize_cookie_domain(&matched_spec.primary_domain);
+            host_only = false;
+            path = "/".to_string();
+        }
+        let row_ts_us = normalize_chromium_timestamp_us(u_utc)
+            .max(normalize_chromium_timestamp_us(c_utc))
+            .max(normalize_chromium_timestamp_us(a_utc));
+        let freshness_ts_us = if row_ts_us > 0 { row_ts_us } else { db_mtime_us };
         let domain_key = resolve_domain_key(&norm_dom, domain_specs);
         let class = CookieClass::classify_default(clean_name, &domain_key, domain_specs);
 
         if let Some(ref ua) = derived_ua {
-            report
-                .batch
-                .user_agents
-                .insert(domain_key.clone(), ua.clone());
-            if !report.batch.verified_ua_domains.contains(&domain_key) {
-                report.batch.verified_ua_domains.push(domain_key.clone());
-            }
+            record_domain_ua_if_fresher(
+                report,
+                best_domain_ua_ts,
+                &domain_key,
+                freshness_ts_us,
+                ua,
+            );
         }
 
         insert_fresher_entry(
             merged_entries,
+            freshness_ts_us,
             ImportedCookieEntry {
                 domain_key,
                 cookie: StoredCookie {
@@ -1939,18 +2426,24 @@ fn import_chromium_profile<F>(
 }
 
 fn insert_fresher_entry(
-    merged: &mut BTreeMap<(String, String), ImportedCookieEntry>,
+    merged: &mut BTreeMap<(String, String), (u64, ImportedCookieEntry)>,
+    cand_ts_us: u64,
     candidate: ImportedCookieEntry,
 ) {
     let key = (candidate.domain_key.clone(), candidate.cookie.name.clone());
-    if let Some(existing) = merged.get(&key) {
-        let existing_exp = existing.cookie.expires_at.unwrap_or(u64::MAX);
-        let cand_exp = candidate.cookie.expires_at.unwrap_or(u64::MAX);
-        if existing_exp > cand_exp {
+    if let Some((existing_ts_us, existing)) = merged.get(&key) {
+        if *existing_ts_us > cand_ts_us {
             return;
         }
+        if *existing_ts_us == cand_ts_us {
+            let existing_exp = existing.cookie.expires_at.unwrap_or(u64::MAX);
+            let cand_exp = candidate.cookie.expires_at.unwrap_or(u64::MAX);
+            if existing_exp > cand_exp {
+                return;
+            }
+        }
     }
-    merged.insert(key, candidate);
+    merged.insert(key, (cand_ts_us, candidate));
 }
 
 fn read_chromium_meta_version(conn: &rusqlite::Connection) -> i64 {
@@ -2051,6 +2544,372 @@ fn lookup_linux_secret_tool_password(kind: BrowserKind) -> Result<Option<String>
         let _ = kind;
         Ok(None)
     }
+}
+
+/// Shared CLI synopsis for unified `import-cookies` subcommands across `scry`, `scry-chan`, and `scry-x`.
+pub const IMPORT_COOKIES_SYNOPSIS: &str =
+    "[--from-browser [<BROWSER[:PROFILE]|DIR>]] [--file <FILE>] [--raw <INPUT>] [--domain <DOMAIN>] [<INPUT>]";
+
+/// Unified parsed arguments for `import-cookies` across top-level `scry`, `scry <plugin>`, and standalone binaries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnifiedImportCookiesArgs {
+    /// `None` when `--from-browser` was not passed; `Some(None)` for bare `--from-browser`;
+    /// `Some(Some(spec))` for `--from-browser <BROWSER[:PROFILE]|DIR>`.
+    pub from_browser: Option<Option<String>>,
+    pub file: Option<PathBuf>,
+    pub raw_input: Option<String>,
+    pub domain: Option<String>,
+    pub help_requested: bool,
+}
+
+/// Target cookie store and its declared [`CookieDomainSpec`]s for unified CLI cookie imports.
+#[derive(Clone)]
+pub struct CookieCliTarget {
+    pub plugin_id: String,
+    pub store: SharedCookieStore,
+    pub domain_specs: Vec<CookieDomainSpec>,
+}
+
+/// Aggregated result returned by [`execute_import_cookies_cli_on_targets`].
+#[derive(Debug, Clone, Default)]
+pub struct CookieCliImportSummary {
+    pub imported_count: usize,
+    pub updated_files: Vec<PathBuf>,
+    pub domains: Vec<String>,
+    pub bound_user_agents: Vec<(String, String)>,
+    pub diagnostics: Vec<String>,
+}
+
+/// Parses unified `import-cookies` CLI flags (`--from-browser [<BROWSER[:PROFILE]|DIR>]`,
+/// `--file <FILE>`, `--raw <INPUT>`, `--domain <DOMAIN>`, and positional `<INPUT>`).
+pub fn parse_import_cookies_cli_args(
+    args: &[String],
+    default_to_browser_when_empty: bool,
+) -> Result<UnifiedImportCookiesArgs, String> {
+    let mut parsed = UnifiedImportCookiesArgs::default();
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0usize;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "-h" | "--help" | "help" => {
+                parsed.help_requested = true;
+                return Ok(parsed);
+            }
+            "--from-browser" => {
+                let maybe_spec = args
+                    .get(i + 1)
+                    .filter(|next| !next.starts_with('-'))
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                if maybe_spec.is_some() {
+                    i += 1;
+                }
+                parsed.from_browser = Some(maybe_spec);
+            }
+            "--file" | "-f" => {
+                let Some(next) = args.get(i + 1) else {
+                    return Err("Missing file path after --file".to_string());
+                };
+                parsed.file = Some(PathBuf::from(next));
+                i += 1;
+            }
+            "--raw" => {
+                let Some(next) = args.get(i + 1) else {
+                    return Err("Missing cookie string after --raw".to_string());
+                };
+                parsed.raw_input = Some(next.clone());
+                i += 1;
+            }
+            "--domain" => {
+                let Some(next) = args.get(i + 1) else {
+                    return Err("Missing value after --domain".to_string());
+                };
+                parsed.domain = Some(next.trim().to_string());
+                i += 1;
+            }
+            _ if arg.starts_with("--from-browser=") => {
+                let val = arg.trim_start_matches("--from-browser=").trim();
+                parsed.from_browser = Some((!val.is_empty()).then(|| val.to_string()));
+            }
+            _ if arg.starts_with("--file=") => {
+                let val = arg.trim_start_matches("--file=");
+                if val.is_empty() {
+                    return Err("Missing file path after --file=".to_string());
+                }
+                parsed.file = Some(PathBuf::from(val));
+            }
+            _ if arg.starts_with("--raw=") => {
+                let val = arg.trim_start_matches("--raw=");
+                parsed.raw_input = Some(val.to_string());
+            }
+            _ if arg.starts_with("--domain=") => {
+                let val = arg.trim_start_matches("--domain=").trim();
+                parsed.domain = Some(val.to_string());
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("Unknown flag for import-cookies: {other}"));
+            }
+            pos => {
+                positional.push(pos.to_string());
+            }
+        }
+        i += 1;
+    }
+
+    if !positional.is_empty() && parsed.raw_input.is_none() && parsed.file.is_none() {
+        if positional.len() == 1 {
+            let candidate = PathBuf::from(&positional[0]);
+            if candidate.is_file() {
+                parsed.file = Some(candidate);
+            } else {
+                parsed.raw_input = Some(positional[0].clone());
+            }
+        } else {
+            parsed.raw_input = Some(positional.join(" "));
+        }
+    }
+
+    if parsed.from_browser.is_none()
+        && parsed.file.is_none()
+        && parsed.raw_input.is_none()
+        && default_to_browser_when_empty
+    {
+        parsed.from_browser = Some(None);
+    }
+
+    Ok(parsed)
+}
+
+fn effective_cli_specs_for_target(
+    declared: &[CookieDomainSpec],
+    domain_override: Option<&str>,
+) -> Vec<CookieDomainSpec> {
+    let Some(dom) = domain_override.map(normalize_cookie_domain).filter(|d| !d.is_empty()) else {
+        return declared.to_vec();
+    };
+    let matching: Vec<CookieDomainSpec> = declared
+        .iter()
+        .filter(|s| s.matches_host(&dom))
+        .cloned()
+        .collect();
+    if !matching.is_empty() {
+        matching
+    } else if declared.is_empty() {
+        vec![CookieDomainSpec::new(dom)]
+    } else {
+        let mut out = declared.to_vec();
+        out.push(CookieDomainSpec::new(dom));
+        out
+    }
+}
+
+fn parse_cli_raw_batch(
+    raw: &str,
+    fallback_domain: Option<&str>,
+    specs: &[CookieDomainSpec],
+) -> scry_core::CookieImportBatch {
+    let bare_name = scry_core::resolve_bare_cookie_name(fallback_domain, specs);
+    let mut parsed = parse_cookie_import_input(raw, fallback_domain, bare_name, specs);
+    if parsed.entries.is_empty()
+        && parsed.user_agents.is_empty()
+        && parsed.metadata.is_empty()
+        && raw.trim().starts_with('{')
+    {
+        let legacy_dom = fallback_domain
+            .or_else(|| specs.first().map(|s| s.primary_domain.as_str()))
+            .unwrap_or("");
+        if let Ok(loaded) = CookieStore::load_or_migrate(raw, legacy_dom, specs) {
+            for (dkey, jar) in loaded.origins {
+                if let Some(ua) = jar.user_agent {
+                    parsed.user_agents.insert(dkey.clone(), ua);
+                    if jar.ua_verified && !parsed.verified_ua_domains.contains(&dkey) {
+                        parsed.verified_ua_domains.push(dkey);
+                    }
+                }
+                for (_, cookie) in jar.cookies {
+                    parsed.entries.push(ImportedCookieEntry {
+                        domain_key: resolve_domain_key(&cookie.domain, specs),
+                        cookie,
+                    });
+                }
+            }
+            parsed.metadata = loaded.metadata;
+        }
+    }
+    parsed
+}
+
+/// Executes unified `import-cookies` across one or more [`CookieCliTarget`] stores, enforcing
+/// every plugin's [`CookieDomainSpec`] allowlists and primary-domain consolidation.
+pub fn execute_import_cookies_cli_on_targets(
+    parsed: &UnifiedImportCookiesArgs,
+    default_source: &CookieImportSource,
+    is_sandboxed: bool,
+    always_save_single_target: bool,
+    targets: &[CookieCliTarget],
+) -> Result<CookieCliImportSummary, String> {
+    if targets.is_empty() {
+        return Err("No enabled plugins declare cookie domains.".to_string());
+    }
+
+    let resolved_targets: Vec<(&CookieCliTarget, Vec<CookieDomainSpec>)> = targets
+        .iter()
+        .map(|t| {
+            let specs = effective_cli_specs_for_target(&t.domain_specs, parsed.domain.as_deref());
+            t.store.set_domain_specs(specs.clone());
+            (t, specs)
+        })
+        .collect();
+
+    let mut combined_specs: Vec<CookieDomainSpec> = Vec::new();
+    for (_, specs) in &resolved_targets {
+        for s in specs {
+            if !combined_specs.contains(s) {
+                combined_specs.push(s.clone());
+            }
+        }
+    }
+
+    let mut summary = CookieCliImportSummary::default();
+    let mut touched_indices: HashSet<usize> = HashSet::new();
+
+    // 1. `--from-browser [<BROWSER[:PROFILE]|DIR>]`
+    if let Some(ref browser_opt) = parsed.from_browser {
+        let source = match browser_opt {
+            Some(spec) => CookieImportSource::parse_spec(spec),
+            None => default_source.clone(),
+        };
+        let effective_sandboxed =
+            is_sandboxed && !matches!(source, CookieImportSource::CustomDir(_));
+        let report = import_cookies_from_source(&source, &combined_specs, effective_sandboxed, None);
+        for diag in report.diagnostics {
+            if !summary.diagnostics.contains(&diag) {
+                summary.diagnostics.push(diag);
+            }
+        }
+        for (idx, (target, specs)) in resolved_targets.iter().enumerate() {
+            let filtered = report.batch.filtered_to_specs(specs);
+            let cnt = target.store.apply_import_batch(&filtered);
+            if cnt > 0 {
+                summary.imported_count = summary.imported_count.saturating_add(cnt);
+                touched_indices.insert(idx);
+            }
+        }
+    }
+
+    // 2. `--file <FILE>` (SQLite or text cookie export)
+    if let Some(ref file_path) = parsed.file {
+        if !file_path.exists() {
+            return Err(format!(
+                "Failed to read cookie file {}: file does not exist",
+                file_path.display()
+            ));
+        }
+        if is_sqlite_cookie_file(file_path) {
+            let report = import_cookies_from_sqlite_file(file_path, &combined_specs);
+            for diag in report.diagnostics {
+                if !summary.diagnostics.contains(&diag) {
+                    summary.diagnostics.push(diag);
+                }
+            }
+            for (idx, (target, specs)) in resolved_targets.iter().enumerate() {
+                let filtered = report.batch.filtered_to_specs(specs);
+                let cnt = target.store.apply_import_batch(&filtered);
+                if cnt > 0 {
+                    summary.imported_count = summary.imported_count.saturating_add(cnt);
+                    touched_indices.insert(idx);
+                }
+            }
+        } else {
+            let content = std::fs::read_to_string(file_path)
+                .map_err(|e| format!("Failed to read cookie file {}: {e}", file_path.display()))?;
+            for (idx, (target, specs)) in resolved_targets.iter().enumerate() {
+                let fb = parsed
+                    .domain
+                    .as_deref()
+                    .or_else(|| {
+                        (targets.len() == 1)
+                            .then(|| specs.first().map(|s| s.primary_domain.as_str()))
+                            .flatten()
+                    });
+                let batch_raw = parse_cli_raw_batch(&content, fb, specs);
+                let filtered = if !specs.is_empty() {
+                    batch_raw.filtered_to_specs(specs)
+                } else {
+                    batch_raw
+                };
+                let cnt = target.store.apply_import_batch(&filtered);
+                let ua_cnt = filtered.user_agents.len();
+                let applied = cnt.max(usize::from(ua_cnt > 0));
+                if applied > 0 {
+                    summary.imported_count = summary.imported_count.saturating_add(applied);
+                    touched_indices.insert(idx);
+                }
+            }
+        }
+    }
+
+    // 3. `--raw <INPUT>` / positional raw string
+    if let Some(ref raw_str) = parsed.raw_input {
+        for (idx, (target, specs)) in resolved_targets.iter().enumerate() {
+            let fb = parsed
+                .domain
+                .as_deref()
+                .or_else(|| {
+                    (targets.len() == 1)
+                        .then(|| specs.first().map(|s| s.primary_domain.as_str()))
+                        .flatten()
+                });
+            let batch_raw = parse_cli_raw_batch(raw_str, fb, specs);
+            let filtered = if !specs.is_empty() {
+                batch_raw.filtered_to_specs(specs)
+            } else {
+                batch_raw
+            };
+            let cnt = target.store.apply_import_batch(&filtered);
+            let ua_cnt = filtered.user_agents.len();
+            let applied = cnt.max(usize::from(ua_cnt > 0));
+            if applied > 0 {
+                summary.imported_count = summary.imported_count.saturating_add(applied);
+                touched_indices.insert(idx);
+            }
+        }
+    }
+
+    if always_save_single_target && resolved_targets.len() == 1 {
+        touched_indices.insert(0);
+    }
+
+    for (idx, (target, _)) in resolved_targets.iter().enumerate() {
+        if touched_indices.contains(&idx) {
+            target.store.save()?;
+            if let Some(p) = target.store.cookie_path()
+                && !summary.updated_files.contains(&p)
+            {
+                summary.updated_files.push(p);
+            }
+        }
+        let snap = target.store.snapshot();
+        for (dom, jar) in &snap.origins {
+            if (!jar.cookies.is_empty() || jar.user_agent.is_some())
+                && !summary.domains.contains(dom)
+            {
+                summary.domains.push(dom.clone());
+            }
+            if let Some(ref ua) = jar.user_agent
+                && !summary
+                    .bound_user_agents
+                    .iter()
+                    .any(|(d, u)| d == dom && u == ua)
+            {
+                summary.bound_user_agents.push((dom.clone(), ua.clone()));
+            }
+        }
+    }
+
+    Ok(summary)
 }
 
 #[cfg(test)]
@@ -2596,7 +3455,7 @@ mod tests {
         // 1. Linux native + Flatpak + Snap Gecko & Chromium roots
         let linux_roots =
             browser_root_candidates_for_os("linux", Some(home), Some(linux_cfg), None);
-        assert_eq!(linux_roots.len(), 15);
+        assert_eq!(linux_roots.len(), 17);
         assert!(
             linux_roots.contains(&(BrowserKind::Firefox, home.join(".mozilla/firefox")))
                 && linux_roots.contains(&(
@@ -2615,6 +3474,7 @@ mod tests {
                     linux_cfg.join("BraveSoftware/Brave-Browser")
                 ))
                 && linux_roots.contains(&(BrowserKind::Chromium, linux_cfg.join("chromium")))
+                && linux_roots.contains(&(BrowserKind::Vivaldi, linux_cfg.join("vivaldi")))
         );
 
         // 2. macOS Application Support Gecko & Chromium roots
@@ -2643,6 +3503,10 @@ mod tests {
             (
                 BrowserKind::Chromium,
                 home.join("Library/Application Support/Chromium"),
+            ),
+            (
+                BrowserKind::Vivaldi,
+                home.join("Library/Application Support/Vivaldi"),
             ),
         ];
         assert_eq!(mac_roots, mac_expected);
@@ -2675,6 +3539,10 @@ mod tests {
             (
                 BrowserKind::Chromium,
                 win_local.join("Chromium/User Data"),
+            ),
+            (
+                BrowserKind::Vivaldi,
+                win_local.join("Vivaldi/User Data"),
             ),
         ];
         assert_eq!(win_roots, win_expected);

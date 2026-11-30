@@ -12,10 +12,6 @@ pub mod nested_replies;
 pub mod quick_reply;
 
 use scry_iced::AppPalette;
-pub use post_stream_view::{
-    cf_challenge_banner_id, cf_challenge_import_browser_btn_id, cf_challenge_open_browser_btn_id,
-    cf_challenge_paste_btn_id, cf_challenge_retry_btn_id, cf_challenge_unmatched_ua_id,
-};
 use iced::Widget;
 use iced::widget::{container, image, text, tooltip};
 use iced::{Element, Length};

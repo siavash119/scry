@@ -1330,6 +1330,9 @@ impl BrowserShell {
                     SettingsPickerKind::CookieImportFile { .. } => {
                         SettingsEvent::cookie_import_file_picked(None)
                     }
+                    SettingsPickerKind::CustomBrowserProfileDir { .. } => {
+                        SettingsEvent::custom_browser_profile_dir_picked(None)
+                    }
                     SettingsPickerKind::ProfilePath { kind, .. } => {
                         SettingsEvent::profile_path_picked(kind, None)
                     }
@@ -1770,6 +1773,13 @@ impl BrowserShell {
                 );
                 self.spawn_os_file_dialog(spec, |p| {
                     AsyncShellEvent::Settings(SettingsEvent::cookie_import_file_picked(p))
+                });
+            }
+            SettingsPickerKind::CustomBrowserProfileDir { start_dir } => {
+                let spec =
+                    FileDialogSpec::directory("Select Browser Profile Directory", Some(start_dir));
+                self.spawn_os_file_dialog(spec, |p| {
+                    AsyncShellEvent::Settings(SettingsEvent::custom_browser_profile_dir_picked(p))
                 });
             }
             SettingsPickerKind::ProfilePath { kind, start } => {

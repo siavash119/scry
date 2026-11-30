@@ -11,8 +11,8 @@ use std::io::Cursor;
 use std::path::PathBuf;
 
 use scry_core::{
-    ContainerViewMode, CustomColors, DomainKey, DomainKeyCode, DomainNamedKey, ExternalOpenRequest,
-    FeedItem, HistoryDirection, HistoryPruneOp, KeyModifiers, KeyPressInput, KeySequenceScope,
+    AuthRecoveryAction, ContainerViewMode, CustomColors, DomainKey, DomainKeyCode, DomainNamedKey,
+    ExternalOpenRequest, FeedItem, HistoryDirection, HistoryPruneOp, KeyModifiers, KeyPressInput, KeySequenceScope,
     KeySequenceState, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, MediaKey, NavAction,
     PluginTabStore, RouteMeta, STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM,
     STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM, STREAM_ACTION_COPY_TEXT,
@@ -46,8 +46,8 @@ use crate::profile::ShellProfile;
 use crate::route::{PluginHeaderAction, PluginRoute, SYSTEM_PLUGIN_ID, SettingsStatus};
 use crate::router::{RouterHeaderAction, RouterMessage, RuntimeRouter};
 use crate::settings_controller::{
-    PendingSettingsReset, SettingsAsyncFuture, SettingsController, SettingsEvent, SettingsOutcome,
-    SettingsPickerKind, SettingsPluginHost,
+    ExternalLaunchRecord, PendingSettingsReset, SettingsAsyncFuture, SettingsController,
+    SettingsEvent, SettingsOutcome, SettingsPickerKind, SettingsPluginHost,
 };
 use crate::settings_spec::FileDialogRequest;
 use crate::workspace::{RuntimeWindowId, ShellWorkspace};
@@ -916,6 +916,8 @@ where
         };
 
         let mut effects = HostEffects::none();
+        core.settings
+            .sync_cookie_import_sources_to_host(&core.router);
         effects.plugin_tasks.extend(init_tasks);
         effects.merge(core.commit_workspace_effects(init_ws_fx));
         (core, effects)
@@ -1058,6 +1060,20 @@ where
         &self.recorded_external_urls
     }
 
+    pub fn external_launches(&self) -> &[ExternalLaunchRecord] {
+        self.settings.external_launches()
+    }
+
+    pub fn set_sandbox_browser_dirs(&mut self, dirs: Vec<PathBuf>) {
+        self.settings.set_sandbox_browser_dirs(dirs);
+        self.settings
+            .sync_cookie_import_sources_to_host(&self.router);
+    }
+
+    pub fn set_sandbox_path_dirs(&mut self, dirs: Option<Vec<PathBuf>>) {
+        self.settings.set_sandbox_path_dirs(dirs);
+    }
+
     pub fn recorded_external_media(&self) -> &[String] {
         &self.recorded_external_media
     }
@@ -1068,6 +1084,8 @@ where
         self.settings = self.settings.reload_from_io_with_host(&mut self.router);
         self.router.as_mut().recompile_plugin_keybinds(&self.settings);
         self.router.as_mut().sync_shell_settings(&self.settings);
+        self.settings
+            .sync_cookie_import_sources_to_host(&self.router);
     }
 
     pub fn dockable_panels(&self) -> &HashMap<LogicalPanelId, LogicalPanelState> {
@@ -1951,6 +1969,9 @@ where
             SettingsPickerKind::ImportFile { .. } => SettingsEvent::import_file_picked(None),
             SettingsPickerKind::CookieImportFile { .. } => {
                 SettingsEvent::cookie_import_file_picked(None)
+            }
+            SettingsPickerKind::CustomBrowserProfileDir { .. } => {
+                SettingsEvent::custom_browser_profile_dir_picked(None)
             }
             SettingsPickerKind::ProfilePath { kind, .. } => {
                 SettingsEvent::profile_path_picked(kind, None)
@@ -4704,6 +4725,20 @@ where
             for pact in outcome.panel_actions {
                 fx.merge(self.handle_plugin_panel_action_internal(pid, pact));
             }
+            for req in outcome.auth_recovery_requests {
+                if req.action == AuthRecoveryAction::OpenBrowser {
+                    let trimmed = req.browser_url.trim();
+                    if !trimmed.is_empty() {
+                        self.recorded_external_urls.push(trimmed.to_string());
+                        self.settings.launch_auth_recovery_url(trimmed);
+                    }
+                } else {
+                    let set_out =
+                        self.settings
+                            .handle_auth_recovery_request(pid, req, &mut self.router);
+                    fx.merge(self.apply_settings_outcome_internal(set_out));
+                }
+            }
         }
         fx
     }
@@ -4739,8 +4774,19 @@ where
             fx.purged_private_media_keys.extend(purged);
         }
         self.router.as_mut().sync_shell_settings(&self.settings);
+        self.settings
+            .sync_cookie_import_sources_to_host(&self.router);
         fx.view_events.push(ViewLifecycleStep::ShellSettingsChanged);
         fx.view_events.push(ViewLifecycleStep::PluginSettingsSynced);
+
+        for (pid, res) in out.auth_recovery_resolutions {
+            let ctx = self.make_plugin_update_ctx(None);
+            fx.merge(self.dispatch_plugin_event_and_record(
+                &pid,
+                ctx,
+                PluginEvent::AuthRecoveryResolved(res),
+            ));
+        }
 
         if out.unfocus_inputs {
             fx.focus_requests.push(ShellFocusRequest::Unfocus);

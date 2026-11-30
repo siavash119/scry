@@ -43,6 +43,7 @@ pub use message::{
     ArchiveMessage, BoardMessage, CatalogMessage, CrossQuoteFetchOutcome, IngestionPhase, Message,
     PostStreamMessage, PreparedBoardData, PreparedCatalogData, PreparedMergedData,
     PreparedThreadData, PreparedThreadError, QuickReplyMessage, StreamViewport,
+    chan_auth_recovery_scope,
 };
 pub use crate::model::session::{
     DirtyPosts, ScrolledViewportInfo, SessionRevisions, SessionTransition, TabSession,
@@ -166,6 +167,10 @@ impl ChanCore {
     }
 
     pub fn set_sandbox_browser_dirs(&mut self, dirs: Vec<PathBuf>) {
+        let detected = scry_runtime::discover_browser_profiles_in_dirs(&dirs);
+        let active_src = self.cookie_store.shared().cookie_import_source();
+        let opts = scry_runtime::build_cookie_import_source_options(&detected, &active_src);
+        self.cookie_store.shared().set_available_import_sources(opts);
         self.sandbox_browser_dirs = dirs;
     }
 

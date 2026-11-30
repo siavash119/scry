@@ -1148,10 +1148,33 @@ impl ChanCore {
                 self.trigger_active_screenshot(tabs, topo, out, ScreenshotScope::EntireThread)
             }
             PostStreamMessage::CfOpenInBrowser { url } => {
-                out.cross_url_actions.push(CrossUrlRequest {
-                    source_tab: active_id,
-                    url,
-                    mode: CrossUrlMode::ForceExternal,
+                out.auth_recovery_requests.push(scry_runtime::AuthRecoveryRequest {
+                    tab_id: active_id,
+                    sub_key: None,
+                    is_private: active_id.is_some_and(|id| self.is_tab_private(tabs, topo, id)),
+                    domain: String::new(),
+                    browser_url: url,
+                    action: scry_core::AuthRecoveryAction::OpenBrowser,
+                    sandbox_browser_dirs: self.sandbox_browser_dirs.clone(),
+                });
+                PluginTask::none()
+            }
+            PostStreamMessage::AuthRecovery {
+                cross_child_key,
+                domain,
+                browser_url,
+                action,
+            } => {
+                let is_private = active_id.is_some_and(|id| self.is_tab_private(tabs, topo, id));
+                self.sync_cookie_and_privacy_to_repo();
+                out.auth_recovery_requests.push(scry_runtime::AuthRecoveryRequest {
+                    tab_id: active_id,
+                    sub_key: cross_child_key,
+                    is_private,
+                    domain,
+                    browser_url,
+                    action,
+                    sandbox_browser_dirs: self.sandbox_browser_dirs.clone(),
                 });
                 PluginTask::none()
             }
@@ -1179,7 +1202,7 @@ impl ChanCore {
                     })
                     .or_else(|| {
                         tabs.get(id)
-                            .and_then(|s| s.cf_challenge())
+                            .and_then(|s| s.auth_recovery())
                             .map(|c| c.domain.clone())
                     })
                     .unwrap_or_else(|| self.settings.default_site_config().primary_cookie_domain());

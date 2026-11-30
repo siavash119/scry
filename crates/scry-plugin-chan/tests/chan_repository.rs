@@ -413,9 +413,8 @@ async fn test_chan_repository_unified_thread_and_cross_quote_pipeline_with_404_a
         },
         Some(settings.clone()),
         &CliExecutionOptions {
-            cookie_file: None,
-            shell_default_user_agent: None,
             is_sandboxed: true,
+            ..Default::default()
         },
     )
     .await

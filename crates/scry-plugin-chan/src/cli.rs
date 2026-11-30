@@ -27,7 +27,7 @@ pub const CHAN_CLI_SUBCOMMAND_SPECS: &[scry_core::PluginCliSubcommand] = &[
     },
     scry_core::PluginCliSubcommand {
         name: "import-cookies",
-        args_synopsis: "[--from-browser [DIR]] [--file <FILE>] [--raw <INPUT>] [--domain <DOMAIN>] [<INPUT>]",
+        args_synopsis: scry_runtime::IMPORT_COOKIES_SYNOPSIS,
         summary: "Import Cloudflare clearance or account cookies into cookies.json",
     },
     scry_core::PluginCliSubcommand {
@@ -46,6 +46,7 @@ pub const CHAN_CLI_SUBCOMMAND_SPECS: &[scry_core::PluginCliSubcommand] = &[
 pub struct CliExecutionOptions {
     pub cookie_file: Option<PathBuf>,
     pub shell_default_user_agent: Option<String>,
+    pub cookie_import_source: scry_core::CookieImportSource,
     pub is_sandboxed: bool,
 }
 
@@ -79,7 +80,7 @@ pub enum CliCommand {
         clipboard: bool,
     },
     ImportCookies {
-        from_browser: Option<Option<PathBuf>>,
+        from_browser: Option<Option<String>>,
         file: Option<PathBuf>,
         domain: Option<String>,
         raw_input: Option<String>,
@@ -200,7 +201,7 @@ impl CliArgs {
         let mut width: u32 = 960;
         let mut output: Option<PathBuf> = None;
         let mut clipboard = false;
-        let mut from_browser: Option<Option<PathBuf>> = None;
+        let mut from_browser: Option<Option<String>> = None;
         let mut cookie_import_file: Option<PathBuf> = None;
         let mut cookie_domain: Option<String> = None;
         let mut cookie_raw_flag: Option<String> = None;
@@ -252,17 +253,17 @@ impl CliArgs {
             } else if arg == "--clipboard" {
                 clipboard = true;
             } else if arg == "--from-browser" {
-                let take_dir = iter
+                let take_spec = iter
                     .peek()
                     .is_some_and(|next| !next.starts_with('-') && next.as_str() != "import-cookies");
-                if take_dir {
-                    from_browser = Some(iter.next().map(PathBuf::from));
+                if take_spec {
+                    from_browser = Some(iter.next().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
                 } else {
                     from_browser = Some(None);
                 }
             } else if let Some(val) = arg.strip_prefix("--from-browser=") {
                 let trimmed = val.trim();
-                from_browser = Some((!trimmed.is_empty()).then(|| PathBuf::from(trimmed)));
+                from_browser = Some((!trimmed.is_empty()).then(|| trimmed.to_string()));
             } else if arg == "-f" || arg == "--file" {
                 let val = iter
                     .next()
@@ -562,73 +563,32 @@ pub fn run_cli_import_cookies(
         &settings.site_registry,
         &settings.external_archives,
     );
-
-    let mut imported_count = 0usize;
-    let mut diagnostics = Vec::new();
-
-    if let Some(browser_dir_opt) = from_browser {
-        let report = match browser_dir_opt {
-            Some(dir) => cookies.import_browser_dirs_for_domain(&[dir], domain.as_deref(), false),
-            None => cookies.import_local_browsers_for_domain(
-                domain.as_deref(),
-                opts.is_sandboxed,
-                false,
-            ),
-        };
-        imported_count += report.imported_count;
-        diagnostics.extend(report.diagnostics);
-    }
-
-    if let Some(ref file_path) = file {
-        if !file_path.exists() {
-            return Err(format!(
-                "Failed to read cookie file {}: file does not exist",
-                file_path.display()
-            ));
-        }
-        if scry_runtime::is_sqlite_cookie_file(file_path) {
-            let report =
-                cookies.import_sqlite_file_for_domain(file_path, domain.as_deref(), false);
-            imported_count += report.imported_count;
-            diagnostics.extend(report.diagnostics);
-        } else {
-            let content = std::fs::read_to_string(file_path).map_err(|e| {
-                format!(
-                    "Failed to read cookie file {}: {}",
-                    file_path.display(),
-                    e
-                )
-            })?;
-            let (cnt, _) = cookies.import_for_domain(&content, domain.as_deref());
-            imported_count += cnt;
-        }
-    }
-
-    if let Some(ref raw) = raw_input {
-        let (cnt, _) = cookies.import_for_domain(raw, domain.as_deref());
-        imported_count += cnt;
-    }
-
-    cookies.save()?;
-
-    let snap = cookies.shared().snapshot();
-    let mut domains = Vec::new();
-    let mut bound_user_agents = Vec::new();
-    for (dom, jar) in &snap.origins {
-        if !jar.cookies.is_empty() || jar.user_agent.is_some() {
-            domains.push(dom.clone());
-        }
-        if let Some(ref ua) = jar.user_agent {
-            bound_user_agents.push((dom.clone(), ua.clone()));
-        }
-    }
+    let unified_args = scry_runtime::UnifiedImportCookiesArgs {
+        from_browser,
+        file,
+        raw_input,
+        domain,
+        help_requested: false,
+    };
+    let target = scry_runtime::CookieCliTarget {
+        plugin_id: crate::CHAN_PLUGIN_ID.to_string(),
+        store: cookies.shared().clone(),
+        domain_specs: cookies.domain_specs_for_target(None),
+    };
+    let summary = scry_runtime::execute_import_cookies_cli_on_targets(
+        &unified_args,
+        &opts.cookie_import_source,
+        opts.is_sandboxed,
+        true,
+        &[target],
+    )?;
 
     Ok(CookieImportSummary {
-        imported_count,
+        imported_count: summary.imported_count,
         cookie_file,
-        domains,
-        bound_user_agents,
-        diagnostics,
+        domains: summary.domains,
+        bound_user_agents: summary.bound_user_agents,
+        diagnostics: summary.diagnostics,
     })
 }
 
@@ -646,9 +606,8 @@ pub async fn run_cli_download_with_fallback(
         args,
         fallback_settings,
         &CliExecutionOptions {
-            cookie_file: None,
-            shell_default_user_agent: None,
             is_sandboxed: true,
+            ..Default::default()
         },
     )
     .await
@@ -778,9 +737,8 @@ pub async fn prepare_cli_screenshot_with_fallback(
         args,
         fallback_settings,
         &CliExecutionOptions {
-            cookie_file: None,
-            shell_default_user_agent: None,
             is_sandboxed: true,
+            ..Default::default()
         },
     )
     .await
