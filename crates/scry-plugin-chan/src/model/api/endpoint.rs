@@ -1668,6 +1668,196 @@ pub fn parse_target_url_with_archives(
     parse_target_url_with_post_and_archives(input, archives).map(|(target, _)| target)
 }
 
+pub const DEFAULT_CHAN_API_MIN_INTERVAL_MS: u64 = 1050;
+pub const DEFAULT_CHAN_MEDIA_MAX_CONCURRENT: usize = 6;
+pub const DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS: u64 = 1500;
+pub const DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT: usize = 3;
+pub const DEFAULT_ARCHIVE_API_BURST: usize = 2;
+pub const CHAN_SAME_THREAD_MIN_POLL_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(10);
+
+const CHAN_SITE_BUCKET_PREFIX: &str = "chan:site";
+const CHAN_ARCHIVE_BUCKET_PREFIX: &str = "chan:archive";
+
+/// Logical remote origin bucket key mapping imageboard sites and external archives onto
+/// [`scry_runtime::EndpointRateLimiter`] bucket namespaces.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RateLimitOrigin {
+    ChanSite,
+    Site(SiteId),
+    ExternalArchive(String),
+}
+
+impl RateLimitOrigin {
+    pub fn for_site(site_id: &SiteId) -> Self {
+        if site_id == FOUR_CHAN_SITE_ID {
+            Self::ChanSite
+        } else {
+            Self::Site(site_id.clone())
+        }
+    }
+
+    pub fn external_archive(domain: impl Into<String>) -> Self {
+        let normalized = domain
+            .into()
+            .trim()
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        Self::ExternalArchive(normalized)
+    }
+
+    pub fn bucket_key(&self) -> String {
+        match self {
+            Self::ChanSite => format!("{CHAN_SITE_BUCKET_PREFIX}:{FOUR_CHAN_SITE_ID}"),
+            Self::Site(site_id) => {
+                if site_id == FOUR_CHAN_SITE_ID {
+                    format!("{CHAN_SITE_BUCKET_PREFIX}:{FOUR_CHAN_SITE_ID}")
+                } else {
+                    format!("{CHAN_SITE_BUCKET_PREFIX}:{site_id}")
+                }
+            }
+            Self::ExternalArchive(domain) => format!("{CHAN_ARCHIVE_BUCKET_PREFIX}:{domain}"),
+        }
+    }
+}
+
+/// Imageboard rate-limiter and media concurrency configuration projected onto
+/// [`scry_runtime::EndpointRateLimitConfig`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RateLimitConfig {
+    pub enforce_rate_limits: bool,
+    pub chan_api_min_interval_ms: u64,
+    pub chan_media_max_concurrent: usize,
+    pub archive_api_min_interval_ms: u64,
+    pub archive_media_max_concurrent: usize,
+    pub archive_interval_overrides_ms: std::collections::HashMap<String, u64>,
+}
+
+impl Default for RateLimitConfig {
+    fn default() -> Self {
+        Self {
+            enforce_rate_limits: true,
+            chan_api_min_interval_ms: DEFAULT_CHAN_API_MIN_INTERVAL_MS,
+            chan_media_max_concurrent: DEFAULT_CHAN_MEDIA_MAX_CONCURRENT,
+            archive_api_min_interval_ms: DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS,
+            archive_media_max_concurrent: DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT,
+            archive_interval_overrides_ms: std::collections::HashMap::new(),
+        }
+    }
+}
+
+impl RateLimitConfig {
+    pub fn api_params_for(&self, origin: &RateLimitOrigin) -> (std::time::Duration, f64) {
+        let ep = self.to_endpoint_config();
+        let bcfg = ep.bucket_for(&origin.bucket_key());
+        (bcfg.min_interval, bcfg.burst as f64)
+    }
+
+    pub fn media_limit_for(&self, origin: &RateLimitOrigin) -> usize {
+        self.to_endpoint_config()
+            .media_limit_for(&origin.bucket_key())
+    }
+
+    pub fn to_endpoint_config(&self) -> scry_runtime::EndpointRateLimitConfig {
+        use scry_runtime::{EndpointBucketConfig, EndpointRateLimitConfig};
+        use std::collections::HashMap;
+        use std::time::Duration;
+
+        let site_bucket =
+            EndpointBucketConfig::new(Duration::from_millis(self.chan_api_min_interval_ms.max(1)))
+                .with_burst(1)
+                .with_background_floor(0);
+        let archive_bucket = EndpointBucketConfig::new(Duration::from_millis(
+            self.archive_api_min_interval_ms.max(1),
+        ))
+        .with_burst(DEFAULT_ARCHIVE_API_BURST)
+        .with_background_floor(0);
+
+        let mut bucket_overrides = HashMap::new();
+        bucket_overrides.insert(CHAN_SITE_BUCKET_PREFIX.to_string(), site_bucket);
+        bucket_overrides.insert(CHAN_ARCHIVE_BUCKET_PREFIX.to_string(), archive_bucket);
+        for (domain, ms) in &self.archive_interval_overrides_ms {
+            let norm = domain
+                .trim()
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/')
+                .to_ascii_lowercase();
+            if !norm.is_empty() {
+                bucket_overrides.insert(
+                    format!("{CHAN_ARCHIVE_BUCKET_PREFIX}:{norm}"),
+                    EndpointBucketConfig::new(Duration::from_millis((*ms).max(1)))
+                        .with_burst(DEFAULT_ARCHIVE_API_BURST)
+                        .with_background_floor(0),
+                );
+            }
+        }
+
+        let mut media_concurrency_overrides = HashMap::new();
+        media_concurrency_overrides.insert(
+            CHAN_SITE_BUCKET_PREFIX.to_string(),
+            self.chan_media_max_concurrent.max(1),
+        );
+        media_concurrency_overrides.insert(
+            CHAN_ARCHIVE_BUCKET_PREFIX.to_string(),
+            self.archive_media_max_concurrent.max(1),
+        );
+
+        let mut resource_min_interval_overrides = HashMap::new();
+        resource_min_interval_overrides.insert(
+            CHAN_SITE_BUCKET_PREFIX.to_string(),
+            CHAN_SAME_THREAD_MIN_POLL_INTERVAL,
+        );
+
+        EndpointRateLimitConfig {
+            enforce_rate_limits: self.enforce_rate_limits,
+            default_bucket: site_bucket,
+            bucket_overrides,
+            default_media_max_concurrent: self.chan_media_max_concurrent.max(1),
+            media_concurrency_overrides,
+            default_resource_min_interval: None,
+            resource_min_interval_overrides,
+        }
+    }
+
+    pub fn from_endpoint_config(cfg: &scry_runtime::EndpointRateLimitConfig) -> Self {
+        let mut archive_interval_overrides_ms = std::collections::HashMap::new();
+        let prefix = format!("{CHAN_ARCHIVE_BUCKET_PREFIX}:");
+        for (k, v) in &cfg.bucket_overrides {
+            if let Some(domain) = k.strip_prefix(&prefix)
+                && !domain.is_empty()
+            {
+                archive_interval_overrides_ms
+                    .insert(domain.to_string(), v.min_interval.as_millis() as u64);
+            }
+        }
+        Self {
+            enforce_rate_limits: cfg.enforce_rate_limits,
+            chan_api_min_interval_ms: cfg
+                .bucket_for(CHAN_SITE_BUCKET_PREFIX)
+                .min_interval
+                .as_millis() as u64,
+            chan_media_max_concurrent: cfg
+                .media_concurrency_overrides
+                .get(CHAN_SITE_BUCKET_PREFIX)
+                .copied()
+                .unwrap_or(cfg.default_media_max_concurrent),
+            archive_api_min_interval_ms: cfg
+                .bucket_for(CHAN_ARCHIVE_BUCKET_PREFIX)
+                .min_interval
+                .as_millis() as u64,
+            archive_media_max_concurrent: cfg
+                .media_concurrency_overrides
+                .get(CHAN_ARCHIVE_BUCKET_PREFIX)
+                .copied()
+                .unwrap_or(DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT),
+            archive_interval_overrides_ms,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

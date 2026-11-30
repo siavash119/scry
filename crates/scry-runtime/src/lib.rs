@@ -3529,6 +3529,242 @@ mod tests {
         assert!(!limiter.enforce_rate_limits());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn test_endpoint_rate_limiter_per_resource_poll_guard_prefix_buckets_and_live_promotion() {
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let mut bucket_overrides = HashMap::new();
+        bucket_overrides.insert(
+            "chan:site".to_string(),
+            EndpointBucketConfig::new(Duration::from_millis(1050))
+                .with_burst(1)
+                .with_background_floor(0),
+        );
+        bucket_overrides.insert(
+            "chan:archive".to_string(),
+            EndpointBucketConfig::new(Duration::from_millis(1500))
+                .with_burst(2)
+                .with_background_floor(0),
+        );
+        bucket_overrides.insert(
+            "chan:archive:archive.4plebs.org".to_string(),
+            EndpointBucketConfig::new(Duration::from_millis(2250))
+                .with_burst(2)
+                .with_background_floor(0),
+        );
+
+        let mut media_concurrency_overrides = HashMap::new();
+        media_concurrency_overrides.insert("chan:site".to_string(), 6);
+        media_concurrency_overrides.insert("chan:archive".to_string(), 3);
+
+        let mut resource_min_interval_overrides = HashMap::new();
+        resource_min_interval_overrides.insert("chan:site".to_string(), Duration::from_secs(10));
+
+        let cfg = EndpointRateLimitConfig {
+            enforce_rate_limits: true,
+            bucket_overrides,
+            media_concurrency_overrides,
+            resource_min_interval_overrides,
+            ..EndpointRateLimitConfig::default()
+        };
+
+        // 1. Hierarchical `:` prefix resolution with exact per-domain override precedence
+        assert_eq!(
+            cfg.bucket_for("chan:site:4chan").min_interval,
+            Duration::from_millis(1050)
+        );
+        assert_eq!(cfg.bucket_for("chan:site:8chan.moe").burst, 1);
+        assert_eq!(
+            cfg.bucket_for("chan:archive:desuarchive.org").min_interval,
+            Duration::from_millis(1500)
+        );
+        assert_eq!(cfg.bucket_for("chan:archive:desuarchive.org").burst, 2);
+        assert_eq!(
+            cfg.bucket_for("chan:archive:archive.4plebs.org").min_interval,
+            Duration::from_millis(2250)
+        );
+        assert_eq!(cfg.media_limit_for("chan:site:4chan"), 6);
+        assert_eq!(cfg.media_limit_for("chan:archive:archive.4plebs.org"), 3);
+        assert_eq!(
+            cfg.resource_min_interval_for("chan:site:4chan"),
+            Some(Duration::from_secs(10))
+        );
+        assert_eq!(
+            cfg.resource_min_interval_for("chan:archive:desuarchive.org"),
+            None
+        );
+
+        let limiter = EndpointRateLimiter::new(cfg);
+
+        // 2. Record initial poll of thread:g:100 on 4chan (consuming initial burst slot)
+        limiter
+            .acquire("chan:site:4chan", RequestPriority::Interactive)
+            .await;
+        limiter.record_resource_poll("chan:site:4chan", "thread:g:100");
+
+        // Spawn repeated Background poll of SAME resource ("thread:g:100") alongside DIFFERENT resource ("thread:g:200")
+        // and same resource key on a DIFFERENT site ("chan:site:8chan.moe")
+        let same_done = Arc::new(AtomicUsize::new(0));
+        let other_done = Arc::new(AtomicUsize::new(0));
+        let other_site_done = Arc::new(AtomicUsize::new(0));
+
+        let lim_same = limiter.clone();
+        let same_done_cl = Arc::clone(&same_done);
+        let same_task = tokio::spawn(async move {
+            lim_same
+                .await_resource_poll_guard(
+                    "chan:site:4chan",
+                    "thread:g:100",
+                    RequestPriority::Background,
+                    None,
+                )
+                .await;
+            lim_same
+                .acquire("chan:site:4chan", RequestPriority::Background)
+                .await;
+            same_done_cl.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let lim_other = limiter.clone();
+        let other_done_cl = Arc::clone(&other_done);
+        let other_task = tokio::spawn(async move {
+            lim_other
+                .await_resource_poll_guard(
+                    "chan:site:4chan",
+                    "thread:g:200",
+                    RequestPriority::Background,
+                    None,
+                )
+                .await;
+            lim_other
+                .acquire("chan:site:4chan", RequestPriority::Background)
+                .await;
+            other_done_cl.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let lim_site2 = limiter.clone();
+        let site2_done_cl = Arc::clone(&other_site_done);
+        let site2_task = tokio::spawn(async move {
+            lim_site2
+                .await_resource_poll_guard(
+                    "chan:site:8chan.moe",
+                    "thread:g:100",
+                    RequestPriority::Background,
+                    None,
+                )
+                .await;
+            lim_site2
+                .acquire("chan:site:8chan.moe", RequestPriority::Background)
+                .await;
+            site2_done_cl.fetch_add(1, Ordering::SeqCst);
+        });
+
+        tokio::task::yield_now().await;
+        // Different site bucket completes immediately (fresh burst, never polled on 8chan.moe)
+        site2_task.await.expect("8chan.moe independent bucket");
+        assert_eq!(other_site_done.load(Ordering::SeqCst), 1);
+        assert_eq!(other_done.load(Ordering::SeqCst), 0);
+        assert_eq!(same_done.load(Ordering::SeqCst), 0);
+
+        // At +1.1s, different thread on 4chan completes after 1050ms bucket spacing, while same thread still waits for 10s
+        tokio::time::advance(Duration::from_millis(1100)).await;
+        other_task.await.expect("different thread only waits 1050ms");
+        assert_eq!(other_done.load(Ordering::SeqCst), 1);
+        assert_eq!(same_done.load(Ordering::SeqCst), 0);
+
+        // Direct Interactive poll of thread:g:100 bypasses the 10s resource floor!
+        limiter
+            .await_resource_poll_guard(
+                "chan:site:4chan",
+                "thread:g:100",
+                RequestPriority::Interactive,
+                None,
+            )
+            .await;
+
+        // At +10.1s total, same-thread Background poll completes
+        tokio::time::advance(Duration::from_secs(9)).await;
+        same_task.await.expect("same thread completes after 10s");
+        assert_eq!(same_done.load(Ordering::SeqCst), 1);
+
+        // 3. Interactive caller attaching to a coalesced Background leader sleeping in await_resource_poll_guard promotes & wakes it immediately
+        tokio::time::advance(Duration::from_secs(2)).await;
+        limiter.record_resource_poll("chan:site:4chan", "thread:g:300");
+
+        let lim_c1 = limiter.clone();
+        let lim_c1_inner = limiter.clone();
+        let leader_runs = Arc::new(AtomicUsize::new(0));
+        let runs_cl = Arc::clone(&leader_runs);
+        let bg_coalesced = tokio::spawn(async move {
+            lim_c1
+                .coalesce::<u64, String, _, _>(
+                    "chan:site:4chan",
+                    "thread:g:300",
+                    RequestPriority::Background,
+                    move |inflight| async move {
+                        lim_c1_inner
+                            .await_resource_poll_guard(
+                                "chan:site:4chan",
+                                "thread:g:300",
+                                RequestPriority::Background,
+                                Some(&inflight),
+                            )
+                            .await;
+                        lim_c1_inner
+                            .acquire_for_inflight(&inflight, RequestPriority::Background)
+                            .await;
+                        runs_cl.fetch_add(1, Ordering::SeqCst);
+                        Ok(300_u64)
+                    },
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(leader_runs.load(Ordering::SeqCst), 0);
+
+        // Interactive follower joins at +100ms (well before 10s cooldown) -> wakes leader immediately!
+        tokio::time::advance(Duration::from_millis(100)).await;
+        let fg_joined = limiter
+            .coalesce::<u64, String, _, _>(
+                "chan:site:4chan",
+                "thread:g:300",
+                RequestPriority::Interactive,
+                |_| async move { Ok(0_u64) },
+            )
+            .await
+            .expect("fg join ok");
+        let bg_joined = bg_coalesced.await.expect("bg join").expect("bg ok");
+        assert_eq!(fg_joined, 300);
+        assert_eq!(bg_joined, 300);
+        assert_eq!(leader_runs.load(Ordering::SeqCst), 1);
+
+        // 4. Live `set_enforce_rate_limits(false)` wakes a Background waiter sleeping in await_resource_poll_guard immediately
+        limiter.record_resource_poll("chan:site:4chan", "thread:g:400");
+        let bypass_woken = Arc::new(AtomicUsize::new(0));
+        let lim_bp = limiter.clone();
+        let bp_cl = Arc::clone(&bypass_woken);
+        let bp_task = tokio::spawn(async move {
+            lim_bp
+                .await_resource_poll_guard(
+                    "chan:site:4chan",
+                    "thread:g:400",
+                    RequestPriority::Background,
+                    None,
+                )
+                .await;
+            bp_cl.fetch_add(1, Ordering::SeqCst);
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(bypass_woken.load(Ordering::SeqCst), 0);
+
+        limiter.set_enforce_rate_limits(false);
+        bp_task.await.expect("live bypass wakes resource poll guard");
+        assert_eq!(bypass_woken.load(Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn test_shell_core_sidebar_and_default_tab_view_models() {
         use scry_core::{

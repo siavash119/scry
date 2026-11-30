@@ -66,6 +66,23 @@ impl EndpointBucketConfig {
     }
 }
 
+fn lookup_with_colon_prefix<'a, V>(map: &'a HashMap<String, V>, key: &str) -> Option<&'a V> {
+    if let Some(exact) = map.get(key) {
+        return Some(exact);
+    }
+    let mut prefix = key;
+    while let Some((head, _tail)) = prefix.rsplit_once(':') {
+        if head.is_empty() {
+            break;
+        }
+        if let Some(found) = map.get(head) {
+            return Some(found);
+        }
+        prefix = head;
+    }
+    None
+}
+
 /// Live configuration for [`EndpointRateLimiter`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointRateLimitConfig {
@@ -74,6 +91,8 @@ pub struct EndpointRateLimitConfig {
     pub bucket_overrides: HashMap<String, EndpointBucketConfig>,
     pub default_media_max_concurrent: usize,
     pub media_concurrency_overrides: HashMap<String, usize>,
+    pub default_resource_min_interval: Option<Duration>,
+    pub resource_min_interval_overrides: HashMap<String, Duration>,
 }
 
 impl Default for EndpointRateLimitConfig {
@@ -84,15 +103,15 @@ impl Default for EndpointRateLimitConfig {
             bucket_overrides: HashMap::new(),
             default_media_max_concurrent: 6,
             media_concurrency_overrides: HashMap::new(),
+            default_resource_min_interval: None,
+            resource_min_interval_overrides: HashMap::new(),
         }
     }
 }
 
 impl EndpointRateLimitConfig {
     pub fn bucket_for(&self, bucket: &str) -> EndpointBucketConfig {
-        let mut cfg = self
-            .bucket_overrides
-            .get(bucket)
+        let mut cfg = lookup_with_colon_prefix(&self.bucket_overrides, bucket)
             .copied()
             .unwrap_or(self.default_bucket);
         if cfg.burst == 0 {
@@ -102,9 +121,7 @@ impl EndpointRateLimitConfig {
     }
 
     pub fn media_limit_for(&self, origin: &str) -> usize {
-        let base = self
-            .media_concurrency_overrides
-            .get(origin)
+        let base = lookup_with_colon_prefix(&self.media_concurrency_overrides, origin)
             .copied()
             .unwrap_or(self.default_media_max_concurrent)
             .max(1);
@@ -113,6 +130,13 @@ impl EndpointRateLimitConfig {
         } else {
             base.max(BYPASS_MEDIA_CONCURRENCY_CEILING)
         }
+    }
+
+    pub fn resource_min_interval_for(&self, bucket: &str) -> Option<Duration> {
+        lookup_with_colon_prefix(&self.resource_min_interval_overrides, bucket)
+            .copied()
+            .or(self.default_resource_min_interval)
+            .filter(|d| !d.is_zero())
     }
 }
 
@@ -431,11 +455,12 @@ struct EndpointRateLimiterInner {
     api_buckets: Mutex<HashMap<String, Arc<BucketController>>>,
     media_buckets: Mutex<HashMap<String, Arc<MediaBucketController>>>,
     inflight: Mutex<HashMap<CoalesceKey, Arc<EndpointInflightHandle>>>,
+    resource_polls: Mutex<HashMap<(String, String), Instant>>,
 }
 
 /// Shared two-lane (`Interactive` ahead of `Background`) request scheduler pacing outgoing API
-/// and media calls per endpoint bucket using both minimum-interval spacing and server-reported
-/// quota reset windows (`x-rate-limit-remaining` / `x-rate-limit-reset`).
+/// and media calls per endpoint bucket using minimum-interval spacing, optional per-resource poll
+/// cooldowns, and server-reported quota reset windows (`x-rate-limit-remaining` / `x-rate-limit-reset`).
 #[derive(Clone, Debug)]
 pub struct EndpointRateLimiter {
     inner: Arc<EndpointRateLimiterInner>,
@@ -455,6 +480,7 @@ impl EndpointRateLimiter {
                 api_buckets: Mutex::new(HashMap::new()),
                 media_buckets: Mutex::new(HashMap::new()),
                 inflight: Mutex::new(HashMap::new()),
+                resource_polls: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -661,6 +687,77 @@ impl EndpointRateLimiter {
         drop(st);
         ctrl.wake_notify.notify_waiters();
         delay
+    }
+
+    /// Records a completed poll of `resource_key` within `bucket` for per-resource background
+    /// minimum-interval spacing ([`Self::await_resource_poll_guard`]).
+    pub fn record_resource_poll(&self, bucket: &str, resource_key: &str) {
+        let mut map = match self.inner.resource_polls.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        map.insert(
+            (bucket.to_string(), resource_key.to_string()),
+            Instant::now(),
+        );
+    }
+
+    /// Waits for `bucket`'s configured per-resource minimum poll interval since the previous
+    /// [`Self::record_resource_poll`] on `(bucket, resource_key)` when `priority` is
+    /// [`RequestPriority::Background`] and `enforce_rate_limits` is enabled, without blocking
+    /// requests for other resource keys on `bucket`. Returns immediately when promoted to
+    /// [`RequestPriority::Interactive`] or when `enforce_rate_limits` is disabled live.
+    pub async fn await_resource_poll_guard(
+        &self,
+        bucket: &str,
+        resource_key: &str,
+        priority: RequestPriority,
+        inflight: Option<&EndpointInflightHandle>,
+    ) {
+        let ctrl = self.inner.get_api_controller(bucket);
+        let key = (bucket.to_string(), resource_key.to_string());
+        loop {
+            let wake_fut = ctrl.wake_notify.notified();
+            let prom_fut = inflight.map(|h| h.promoted_notify().notified());
+
+            let eff_prio = inflight
+                .map(|h| h.effective_priority(priority))
+                .unwrap_or(priority);
+            let cfg = self.config();
+            if eff_prio == RequestPriority::Interactive || !cfg.enforce_rate_limits {
+                return;
+            }
+            let Some(min_interval) = cfg.resource_min_interval_for(bucket) else {
+                return;
+            };
+            let deadline = {
+                let map = match self.inner.resource_polls.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                let Some(&last) = map.get(&key) else {
+                    return;
+                };
+                let target = last + min_interval;
+                if Instant::now() >= target {
+                    return;
+                }
+                target
+            };
+
+            if let Some(prom) = prom_fut {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => {}
+                    _ = wake_fut => {}
+                    _ = prom => {}
+                }
+            } else {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => {}
+                    _ = wake_fut => {}
+                }
+            }
+        }
     }
 
     /// Acquires an execution slot for `bucket` in the `priority` lane.
