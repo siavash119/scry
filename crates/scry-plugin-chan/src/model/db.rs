@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::api::endpoint::{ChanSite, FOUR_CHAN_SITE_ID, SiteId};
 use crate::model::api::post::{LynxChanAttachmentSpec, PostAttachment, Thread};
-use crate::model::archive_store::ArchiveStore;
+use crate::model::archive_store::{ArchiveNamingConfig, ArchiveStore};
 
 fn default_record_site() -> String {
     FOUR_CHAN_SITE_ID.to_string()
@@ -612,6 +612,29 @@ impl ArchiveDatabase {
         thread_folder: &Path,
         storage_dir: &Path,
     ) -> Result<ArchivedThreadRecord, String> {
+        let default_naming = ArchiveNamingConfig::default();
+        self.upsert_thread_from_json_for_site_with_naming(
+            site,
+            board,
+            thread_no,
+            json_content,
+            thread_folder,
+            storage_dir,
+            &default_naming,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_thread_from_json_for_site_with_naming(
+        &self,
+        site: &str,
+        board: &str,
+        thread_no: u64,
+        json_content: &str,
+        thread_folder: &Path,
+        storage_dir: &Path,
+        naming: &ArchiveNamingConfig,
+    ) -> Result<ArchivedThreadRecord, String> {
         let eff_site = normalize_site_key(site);
         let thread: Thread = serde_json::from_str(json_content).map_err(|e| {
             format!(
@@ -620,8 +643,14 @@ impl ArchiveDatabase {
             )
         })?;
 
-        let record =
-            create_thread_record_for_site(&eff_site, board, &thread, thread_folder, storage_dir)?;
+        let record = create_thread_record_for_site(
+            &eff_site,
+            board,
+            &thread,
+            thread_folder,
+            storage_dir,
+            naming,
+        )?;
         self.upsert_thread(&record).map_err(|e| {
             format!(
                 "Database upsert error for {}:/{}/{}: {}",
@@ -1010,9 +1039,18 @@ impl ArchiveDatabase {
         self.delete_thread_for_site(FOUR_CHAN_SITE_ID, board, thread_no)
     }
 
-    /// Scans the entire local archive storage directory (`{storage_dir}/{site_id}/{board}/{YYYY-MM}/{thread_no}/`)
-    /// and indexes all found `thread.json` archives.
+    /// Scans the entire local archive storage directory and indexes all found `thread.json` archives.
     pub fn rescan_archive(&mut self, storage_dir: &Path, clean_rebuild: bool) -> Result<ScanReport, String> {
+        let default_naming = ArchiveNamingConfig::default();
+        self.rescan_archive_with_naming(storage_dir, clean_rebuild, &default_naming)
+    }
+
+    pub fn rescan_archive_with_naming(
+        &mut self,
+        storage_dir: &Path,
+        clean_rebuild: bool,
+        naming: &ArchiveNamingConfig,
+    ) -> Result<ScanReport, String> {
         let start_time = Instant::now();
 
         if !storage_dir.exists() {
@@ -1121,6 +1159,7 @@ impl ArchiveDatabase {
                 &thread,
                 &folder,
                 storage_dir,
+                naming,
             ) {
                 Ok(r) => r,
                 Err(err) => {
@@ -1216,6 +1255,7 @@ fn create_thread_record_for_site(
     thread: &Thread,
     thread_folder: &Path,
     storage_dir: &Path,
+    naming: &ArchiveNamingConfig,
 ) -> Result<ArchivedThreadRecord, String> {
     let op = thread
         .posts
@@ -1284,33 +1324,44 @@ fn create_thread_record_for_site(
 
     let thumbs_dir = thread_folder.join("thumbnails");
     let has_thumbnail = if let Some(att) = op_primary {
-        let stem = att.thumb_stem();
-        [".jpg", ".webp", ".png", ".gif", ".bmp"]
-            .iter()
-            .any(|ext| thumbs_dir.join(format!("{stem}{ext}")).exists())
-            || op_media_tim.is_some_and(|tim| thumbs_dir.join(format!("{tim}.jpg")).exists())
+        let canonical_stem = att.thumb_stem();
+        let templated_stem = naming.format_attachment_thumb_stem(op.no, att);
+        [".jpg", ".webp", ".png", ".gif", ".bmp"].iter().any(|ext| {
+            thumbs_dir.join(format!("{templated_stem}{ext}")).exists()
+                || thumbs_dir.join(format!("{canonical_stem}{ext}")).exists()
+        }) || op_media_tim.is_some_and(|tim| thumbs_dir.join(format!("{tim}.jpg")).exists())
     } else {
         false
     };
 
-    let has_original_media = if let Some(att) = op_primary {
-        let media_file = thread_folder.join(att.original_filename());
-        ArchiveStore::is_real_attachment_file(&media_file)
-    } else {
-        false
+    let attachment_exists_on_disk = |post_no: u64, att: &PostAttachment| -> bool {
+        let templated_fname = naming.format_attachment_filename(post_no, att);
+        if ArchiveStore::is_real_attachment_file(&thread_folder.join(&templated_fname)) {
+            return true;
+        }
+        let canonical_fname = att.original_filename();
+        templated_fname != canonical_fname
+            && ArchiveStore::is_real_attachment_file(&thread_folder.join(&canonical_fname))
     };
 
-    let all_attachments: Vec<PostAttachment> = thread
+    let has_original_media = op_primary.is_some_and(|att| attachment_exists_on_disk(op.no, att));
+
+    let all_attachments: Vec<(u64, PostAttachment)> = thread
         .posts
         .iter()
         .filter(|p| p.has_file())
-        .flat_map(|p| p.effective_attachments().into_owned())
+        .flat_map(|p| {
+            let p_no = p.no;
+            p.effective_attachments()
+                .into_owned()
+                .into_iter()
+                .map(move |att| (p_no, att))
+        })
         .collect();
     let is_fully_archived = !all_attachments.is_empty()
-        && all_attachments.iter().all(|att| {
-            let media_file = thread_folder.join(att.original_filename());
-            ArchiveStore::is_real_attachment_file(&media_file)
-        });
+        && all_attachments
+            .iter()
+            .all(|(p_no, att)| attachment_exists_on_disk(*p_no, att));
 
     let scanned_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -140,9 +140,43 @@ async fn chan_filter_rules_precompile_and_support_collapse_stub_and_unicode_sear
         SettingsMessage::SiteStaticBaseChanged("http://127.0.0.1:9".to_string()),
         SettingsMessage::SiteSysBaseChanged("http://127.0.0.1:9".to_string()),
         SettingsMessage::SaveSiteConfig,
-        SettingsMessage::UpdatePostFilter {
+        // 1) Invalid regex in Quick-Add sets Danger callout error without mutating post_filters
+        SettingsMessage::FilterCategorySelected("comment".to_string()),
+        SettingsMessage::FilterDraftPatternChanged("/[unclosed/i".to_string()),
+        SettingsMessage::AddDraftFilterRule,
+    ] {
+        let _ = iced_shell
+            .send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+    }
+    assert!(
+        iced_shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|c| c.settings_state.filter_draft_error.as_deref())
+            .is_some(),
+        "Invalid regex in Quick-Add must populate filter_draft_error Danger callout"
+    );
+
+    // 2) Hybrid Quick-Add (literal + /regex/flags) + ToggleFilterLine + RemoveFilterLine + direct 4chan X UpdatePostFilter
+    for msg in [
+        SettingsMessage::FilterDraftActionSelected(FilterAction::Hide),
+        SettingsMessage::FilterDraftPatternChanged("crypto scam".to_string()),
+        SettingsMessage::FilterDraftBoardsChanged("g".to_string()),
+        SettingsMessage::AddDraftFilterRule,
+        SettingsMessage::FilterDraftActionSelected(FilterAction::CollapseStub),
+        SettingsMessage::FilterDraftPatternChanged("/offtopic bait/i".to_string()),
+        SettingsMessage::FilterDraftBoardsChanged(String::new()),
+        SettingsMessage::AddDraftFilterRule,
+        SettingsMessage::FilterDraftActionSelected(FilterAction::Hide),
+        SettingsMessage::FilterDraftPatternChanged("ephemeral rule".to_string()),
+        SettingsMessage::AddDraftFilterRule,
+        SettingsMessage::ToggleFilterLine {
             category: "comment".to_string(),
-            filter_text: "/crypto scam/i;\n/offtopic bait/i; stub;\n".to_string(),
+            line_index: 2,
+            enabled: false,
+        },
+        SettingsMessage::RemoveFilterLine {
+            category: "comment".to_string(),
+            line_index: 2,
         },
         SettingsMessage::UpdatePostFilter {
             category: "capcode".to_string(),
@@ -152,6 +186,14 @@ async fn chan_filter_rules_precompile_and_support_collapse_stub_and_unicode_sear
     ] {
         let _ = iced_shell
             .send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+    }
+    {
+        let chan = iced_shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan");
+        assert!(chan.settings_state.filter_draft_error.is_none());
+        assert_eq!(
+            chan.settings.post_filters.get("comment").map(String::as_str),
+            Some("/crypto scam/i; boards:g;\n/offtopic bait/i; stub;")
+        );
     }
 
     let _ = iced_shell.update(scry_iced::ShellMessage::Sidebar(
@@ -337,10 +379,13 @@ async fn chan_filter_rules_precompile_and_support_collapse_stub_and_unicode_sear
         SettingsMessage::SiteStaticBaseChanged("http://127.0.0.1:9".to_string()),
         SettingsMessage::SiteSysBaseChanged("http://127.0.0.1:9".to_string()),
         SettingsMessage::SaveSiteConfig,
-        SettingsMessage::UpdatePostFilter {
-            category: "comment".to_string(),
-            filter_text: "/crypto scam/i;\n/offtopic bait/i; stub;\n".to_string(),
-        },
+        SettingsMessage::FilterCategorySelected("comment".to_string()),
+        SettingsMessage::FilterDraftActionSelected(FilterAction::Hide),
+        SettingsMessage::FilterDraftPatternChanged("crypto scam".to_string()),
+        SettingsMessage::AddDraftFilterRule,
+        SettingsMessage::FilterDraftActionSelected(FilterAction::CollapseStub),
+        SettingsMessage::FilterDraftPatternChanged("/offtopic bait/i".to_string()),
+        SettingsMessage::AddDraftFilterRule,
         SettingsMessage::UpdatePostFilter {
             category: "capcode".to_string(),
             filter_text: "/^mod$/; highlight;\n".to_string(),
@@ -367,11 +412,20 @@ async fn chan_filter_rules_precompile_and_support_collapse_stub_and_unicode_sear
     for c in &settings_out.shapes {
         collect_egui_texts(&c.shape, &mut settings_texts);
     }
-    assert!(
-        settings_texts.iter().any(|t| t.contains("stub;"))
-            && !settings_texts.iter().any(|t| t.contains("Quick Add Action")),
-        "Chan filter settings UI must document 4chan X `stub;` syntax without extra Quick Add Action form row"
-    );
+    let joined_settings = settings_texts.join("\n");
+    for expected in [
+        "Add Filter Rule",
+        "Filter Field",
+        "Match Action",
+        "Filter Rules (2)",
+        "Rule Syntax (4chan X Compatible)",
+        "stub;",
+    ] {
+        assert!(
+            joined_settings.contains(expected),
+            "egui chan:filters hybrid editor must render '{expected}', got:\n{joined_settings}"
+        );
+    }
 
     egui_shell.submit_url("https://boards.4chan.org/g/thread/900");
     let egui_tid = egui_shell

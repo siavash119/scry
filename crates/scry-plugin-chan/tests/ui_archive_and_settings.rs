@@ -4331,8 +4331,55 @@ async fn test_chan_declarative_settings_sections_text_area_and_sandboxed_browse_
         }
     }
 
-    // 3. Edit multi-line 4chan X filter rules via declarative TextArea in `chan:filters`
+    // 3. Hybrid Filter Editor: Quick-Add + ToggleFilterLine + RemoveFilterLine <-> synced 4chan X TextArea
     assert_eq!(app.chan().settings_state.active_filter_category, "comment");
+    for msg in [
+        SettingsMessage::FilterDraftActionSelected(
+            scry_plugin_chan::model::filter::FilterAction::CollapseStub,
+        ),
+        SettingsMessage::FilterDraftPatternChanged("spoiler alert".to_string()),
+        SettingsMessage::FilterDraftBoardsChanged("g, v".to_string()),
+        SettingsMessage::AddDraftFilterRule,
+    ] {
+        let _ = app.send(Message::Settings(msg));
+    }
+    assert_eq!(
+        app.chan().settings.post_filters.get("comment").map(String::as_str),
+        Some("/spoiler alert/i; boards:g,v; stub;")
+    );
+    assert_eq!(
+        app.router()
+            .plugin_settings_text_area_text(CHAN_PLUGIN_ID, "chan_filter_comment")
+            .as_deref(),
+        Some("/spoiler alert/i; boards:g,v; stub;")
+    );
+    assert_eq!(app.chan().compiled_filters.len(), 1);
+
+    let _ = app.send(Message::Settings(SettingsMessage::ToggleFilterLine {
+        category: "comment".to_string(),
+        line_index: 0,
+        enabled: false,
+    }));
+    assert_eq!(
+        app.router()
+            .plugin_settings_text_area_text(CHAN_PLUGIN_ID, "chan_filter_comment")
+            .as_deref(),
+        Some("# /spoiler alert/i; boards:g,v; stub;")
+    );
+    assert_eq!(app.chan().compiled_filters.len(), 0);
+
+    let _ = app.send(Message::Settings(SettingsMessage::RemoveFilterLine {
+        category: "comment".to_string(),
+        line_index: 0,
+    }));
+    assert_eq!(
+        app.router()
+            .plugin_settings_text_area_text(CHAN_PLUGIN_ID, "chan_filter_comment")
+            .as_deref(),
+        Some("")
+    );
+
+    // Direct multi-line 4chan X filter rule editing via declarative TextArea in `chan:filters`
     let _ = app.perform_plugin_settings_text_area_action(
         CHAN_PLUGIN_ID,
         "chan_filter_comment",
@@ -4361,6 +4408,20 @@ async fn test_chan_declarative_settings_sections_text_area_and_sandboxed_browse_
     );
     assert_eq!(app.chan().compiled_filters.len(), 2);
 
+    // Toggle line_index 1 (`/spam/i; boards:g;`) from structured rule list while keeping `# comment header`
+    let _ = app.send(Message::Settings(SettingsMessage::ToggleFilterLine {
+        category: "comment".to_string(),
+        line_index: 1,
+        enabled: false,
+    }));
+    assert_eq!(
+        app.router()
+            .plugin_settings_text_area_text(CHAN_PLUGIN_ID, "chan_filter_comment")
+            .as_deref(),
+        Some("# comment header\n# /spam/i; boards:g;\n/raid/i;")
+    );
+    assert_eq!(app.chan().compiled_filters.len(), 1);
+
     // Clear category programmatically -> internal TextArea buffer re-syncs to empty string
     let _ = app.send(Message::Settings(SettingsMessage::ClearFilterCategory(
         "comment".to_string(),
@@ -4372,6 +4433,51 @@ async fn test_chan_declarative_settings_sections_text_area_and_sandboxed_browse_
         Some("")
     );
     assert_eq!(app.chan().compiled_filters.len(), 0);
+
+    // 3b. Customizable Archive Naming Templates in `chan:storage` live reconciliation + reset
+    let _ = app.send(Message::Settings(
+        SettingsMessage::ArchiveThreadFolderTemplateChanged(
+            "{site}/{board}/{thread}-{title}".to_string(),
+        ),
+    ));
+    let _ = app.send(Message::Settings(
+        SettingsMessage::ArchiveMediaFilenameTemplateChanged("{post}_{orig}".to_string()),
+    ));
+    assert!(
+        app.chan()
+            .settings_state
+            .is_archive_naming_config_dirty(&app.chan().settings)
+    );
+    let _ = app.send(Message::Settings(SettingsMessage::SaveArchiveNamingConfig));
+    assert_eq!(
+        app.chan()
+            .repo
+            .archive_naming_config()
+            .effective_thread_folder_template(),
+        "{site}/{board}/{thread}-{title}"
+    );
+    assert_eq!(
+        app.chan()
+            .repo
+            .archive_naming_config()
+            .effective_media_filename_template(),
+        "{post}_{orig}"
+    );
+    let _ = app.send(Message::Settings(SettingsMessage::ResetArchiveNamingConfig));
+    assert_eq!(
+        app.chan()
+            .repo
+            .archive_naming_config()
+            .effective_thread_folder_template(),
+        "{site}/{board}/{YYYY-MM}/{thread}"
+    );
+    assert_eq!(
+        app.chan()
+            .repo
+            .archive_naming_config()
+            .effective_media_filename_template(),
+        "{tim}"
+    );
 
     // 4. Sandboxed PathRow Browse… triggers FileDialogRequest and resolves cleanly without changing path
     let storage_before = app.chan().settings.storage_directory.clone();
@@ -4504,7 +4610,12 @@ async fn test_iced_multi_site_registry_responsive_layout_and_crud_workflow() {
     let default_storage = std::path::PathBuf::from("/tmp/scry-chan-test-default/archives");
     let default_screenshots = std::path::PathBuf::from("/tmp/scry-chan-test-default/screenshots");
     let mut settings = AppSettings::default();
-    let state = ChanSettingsState::new(&settings);
+    settings.post_filters.insert(
+        "comment".to_string(),
+        "/spoiler/i; boards:g,v; stub;\n# disabled: /spam/i;\n".to_string(),
+    );
+    let mut state = ChanSettingsState::new(&settings);
+    state.filter_draft_error = Some("Invalid filter regex: unclosed character class".to_string());
     let text_areas: HashMap<String, (String, iced::widget::text_editor::Content)> = HashMap::new();
     let fallback_editor = iced::widget::text_editor::Content::new();
 

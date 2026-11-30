@@ -2594,13 +2594,13 @@ impl ChanClient {
         let from_ext_archive = thread.external_archive_source.is_some();
         let b = clean_board;
         let op_time = thread.op().map(|op| op.time).unwrap_or(0);
+        let op_title = thread
+            .op()
+            .and_then(|op| op.clean_sub().or_else(|| op.clean_com()));
 
         self.spawn_background_download(async move {
             if let Some(ref s) = store_cloned {
-                let thumb_dir = s.thread_thumbnails_dir(&b, op_time, thread_no);
-                let thread_dir = s.thread_dir(&b, op_time, thread_no);
-                let _ = std::fs::create_dir_all(&thumb_dir);
-                let _ = std::fs::create_dir_all(&thread_dir);
+                let _ = s.ensure_thread_dir(&b, op_time, thread_no, op_title.as_deref());
             }
 
             for p in posts {
@@ -2608,7 +2608,9 @@ impl ChanClient {
                 for att in p.effective_attachments().iter() {
                     let already_has_thumb = match store_cloned.as_ref() {
                         Some(s) => s
-                            .resolve_attachment_thumbnail(&eff_b, thread_no, p.time, att)
+                            .resolve_attachment_thumbnail_for_post(
+                                &eff_b, thread_no, p.time, p.no, att,
+                            )
                             .is_some(),
                         None => client.peek_ephemeral_media_ref(&att.thumb).is_some(),
                     };
@@ -2627,12 +2629,16 @@ impl ChanClient {
                         } else {
                             let t_url =
                                 att.resolved_thumb_url(&client.site, &eff_b, p.custom_spoiler);
-                            let stem = att.thumb_stem();
+                            let canonical_stem = att.thumb_stem();
+                            let stem = match store_cloned.as_ref() {
+                                Some(s) => s.format_attachment_thumb_stem(p.no, att),
+                                None => canonical_stem.clone(),
+                            };
                             let fname = match Self::url_known_thumb_ext(&t_url) {
                                 Some(ext) => format!("{stem}{ext}"),
-                                None => stem,
+                                None => stem.clone(),
                             };
-                            let _ = client
+                            if let Ok(MediaKey::Disk(written)) = client
                                 .download_and_save_thumbnail(
                                     &eff_b,
                                     thread_no,
@@ -2641,7 +2647,13 @@ impl ChanClient {
                                     &fname,
                                     store_cloned.as_ref(),
                                 )
-                                .await;
+                                .await
+                                && let Some(ref s) = store_cloned
+                                && stem != canonical_stem
+                                && let Some(t_dir) = written.parent().and_then(|d| d.parent())
+                            {
+                                s.record_media_alias(t_dir, &canonical_stem, &written);
+                            }
                         }
                     }
                 }
@@ -3189,18 +3201,33 @@ impl ChanClient {
     ) -> Result<MediaKey, ApiError> {
         let clean_board = ArchiveStore::clean_board(post.effective_board(board));
         let atts = post.effective_attachments();
-        let thumb_fname = match atts.first() {
+        let (canonical_thumb_stem, thumb_stem, thumb_fname) = match atts.first() {
             Some(att) => {
-                let stem = att.thumb_stem();
+                let canonical = att.thumb_stem();
+                let stem = match store {
+                    Some(s) => s.format_attachment_thumb_stem(post.no, att),
+                    None => canonical.clone(),
+                };
                 let t_url = att.resolved_thumb_url(&self.site, &clean_board, post.custom_spoiler);
-                match Self::url_known_thumb_ext(&t_url) {
+                let fname = match Self::url_known_thumb_ext(&t_url) {
                     Some(ext) => format!("{stem}{ext}"),
-                    None => stem,
-                }
+                    None => stem.clone(),
+                };
+                (canonical, stem, fname)
             }
             None => {
                 let tim = post.tim.unwrap_or(post.no);
-                format!("{tim}s.jpg")
+                let stem = format!("{tim}s");
+                let fname = format!("{stem}.jpg");
+                (stem.clone(), stem, fname)
+            }
+        };
+        let record_thumb_alias = |key: &MediaKey| {
+            if let (Some(s), MediaKey::Disk(written)) = (store, key)
+                && thumb_stem != canonical_thumb_stem
+                && let Some(t_dir) = written.parent().and_then(|d| d.parent())
+            {
+                s.record_media_alias(t_dir, &canonical_thumb_stem, written);
             }
         };
 
@@ -3223,6 +3250,7 @@ impl ChanClient {
                 )
                 .await
         {
+            record_thumb_alias(&key);
             return Ok(key);
         }
 
@@ -3240,6 +3268,7 @@ impl ChanClient {
                 )
                 .await
         {
+            record_thumb_alias(&key);
             return Ok(key);
         }
 
@@ -3275,6 +3304,7 @@ impl ChanClient {
                         )
                         .await
                 {
+                    record_thumb_alias(&key);
                     return Ok(key);
                 }
             }
@@ -3303,7 +3333,19 @@ impl ChanClient {
             return Ok(existing);
         }
 
-        let filename = ArchiveStore::post_original_filename(post);
+        let canonical_filename = ArchiveStore::post_original_filename(post);
+        let filename = match store {
+            Some(s) => s.format_post_original_filename(post),
+            None => canonical_filename.clone(),
+        };
+        let record_orig_alias = |key: &MediaKey| {
+            if let (Some(s), MediaKey::Disk(written)) = (store, key)
+                && filename != canonical_filename
+                && let Some(t_dir) = written.parent()
+            {
+                s.record_media_alias(t_dir, &canonical_filename, written);
+            }
+        };
         let eff_op_time = if op_time > 0 { op_time } else { post.time };
         let expected_digest = Self::expected_original_digest_for_post(post);
 
@@ -3322,6 +3364,7 @@ impl ChanClient {
                 )
                 .await
         {
+            record_orig_alias(&key);
             return Ok(key);
         }
 
@@ -3346,6 +3389,7 @@ impl ChanClient {
                 )
                 .await
             {
+                record_orig_alias(&key);
                 return Ok(key);
             }
         }
@@ -3388,6 +3432,7 @@ impl ChanClient {
                         )
                         .await
                     {
+                        record_orig_alias(&key);
                         return Ok(key);
                     }
                 }

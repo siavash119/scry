@@ -281,6 +281,13 @@ impl ChanCore {
             self.rebuild_repo_storage();
         }
 
+        if diff.archive_naming_changed
+            || self.repo.archive_naming_config() != self.settings.archive_naming_config
+        {
+            self.repo
+                .set_archive_naming_config(self.settings.archive_naming_config.clone());
+        }
+
         if diff.sites_changed
             || self.repo.site() != self.settings.default_site_config()
             || self.repo.is_fixture() != self.should_use_fixture_transport()
@@ -353,6 +360,8 @@ impl ChanCore {
     pub fn rebuild_repo_storage(&mut self) {
         self.repo
             .rebind_storage_directory(&self.settings.storage_directory);
+        self.repo
+            .set_archive_naming_config(self.settings.archive_naming_config.clone());
     }
 
     pub fn default_storage_directory(&self) -> PathBuf {
@@ -1285,8 +1294,12 @@ impl ChanCore {
                         .for_site(site_id)
                         .resolve_thread_dir(board, op_time, thread_no)
                 } else {
-                    crate::model::archive_store::ArchiveStore::with_site(&storage_dir, site_id.clone())
-                        .resolve_thread_dir(board, op_time, thread_no)
+                    crate::model::archive_store::ArchiveStore::with_site_and_naming(
+                        &storage_dir,
+                        site_id.clone(),
+                        self.settings.archive_naming_config.clone(),
+                    )
+                    .resolve_thread_dir(board, op_time, thread_no)
                 }
             };
         if let Some((active_id, kind)) = Self::active_tab_kind(topo) {

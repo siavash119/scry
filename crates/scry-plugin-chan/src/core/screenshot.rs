@@ -252,9 +252,10 @@ impl ChanScreenshotJob {
         let archive_screenshots_dir = if !job.is_private
             && let Some((ref board_code, thread_no)) = job.plan.single_thread
         {
-            let store = crate::model::archive_store::ArchiveStore::with_site(
+            let store = crate::model::archive_store::ArchiveStore::with_site_and_naming(
                 &core.settings.storage_directory,
                 resolved_site_id.clone(),
+                core.settings.archive_naming_config.clone(),
             );
             store
                 .find_thread_dir(board_code, thread_no)
