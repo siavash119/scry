@@ -28,7 +28,10 @@ pub use self::model::draft::{
     TWITTER_URL_WEIGHTED_LEN, WeightedTextMetrics, XDraft, XDraftAttachment, XDraftTarget,
     compute_weighted_post_length, validate_draft_attachments, validate_draft_for_submission,
 };
-pub use self::model::filter::{XFilterAction, XFilterKind, XFilterRule, evaluate_filter_rules};
+pub use self::model::filter::{
+    XFilterAction, XFilterKind, XFilterRule, evaluate_filter_rules, format_x_filter_rules_text,
+    parse_x_filter_rules_text,
+};
 pub use self::model::post::{
     ConversationDisplayMode, ConversationReplyCursor, ConversationThreadData, XAuthor, XEntityUrl,
     XMediaAttachment, XMediaKind, XPoll, XPollOption, XPost, XRichLink, XStreamItem, XSubKey,
@@ -37,7 +40,10 @@ pub use self::model::post::{
 pub use self::model::route::{
     ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,
 };
-pub use self::model::settings::{XExternalPlaybackMode, XSettings};
+pub use self::model::settings::{
+    DEFAULT_X_MEDIA_FILENAME_TEMPLATE, DEFAULT_X_THREAD_FOLDER_TEMPLATE, XArchiveNamingConfig,
+    XExternalPlaybackMode, XSettings,
+};
 pub use self::model::store::{CachedThreadRecord, RetentionPolicy, XStore, XStoreStats};
 pub use self::model::timeline::{
     TimelineData, TimelinePage, TrendLocation, TrendsFetchOutcome, UserProfileFetchOutcome,

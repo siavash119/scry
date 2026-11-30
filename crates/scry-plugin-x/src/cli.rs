@@ -402,18 +402,24 @@ fn execute_download(
         }
     };
 
+    let settings: XSettings = std::fs::read_to_string(&ctx.config_file)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<XSettings>(&raw).ok())
+        .unwrap_or_default();
     let data_dir = ctx.plugin_data_dir.clone();
     let default_ua = ctx.default_user_agent.clone();
     let is_sandboxed = ctx.is_sandboxed;
     let endpoints_cloned = endpoints.clone();
+    let settings_cloned = settings.clone();
 
-    let join_res = std::thread::spawn(move || -> Result<usize, String> {
+    let join_res = std::thread::spawn(move || -> Result<(usize, PathBuf), String> {
         let cookies = XCookieStore::load_from_path(data_dir.join("cookies.json"));
         cookies.shared().set_default_user_agent(default_ua);
         let ops = GraphQlOpsRegistry::load_or_default(Some(data_dir.join("graphql_ops_cache.json")));
         let limiter = EndpointRateLimiter::default();
         let client = XClient::new(endpoints_cloned, cookies, ops, limiter);
-        let store = XStore::new(&data_dir);
+        let store = XStore::from_settings(&data_dir, &settings_cloned);
+        let db_path = store.db_path().to_path_buf();
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -429,13 +435,12 @@ fn execute_download(
         let post_count = archived.thread.ancestors.len()
             + usize::from(archived.thread.focal_post.is_some())
             + archived.thread.replies.len();
-        Ok(post_count)
+        Ok((post_count, db_path))
     })
     .join();
 
     match join_res {
-        Ok(Ok(post_count)) => {
-            let db_path = ctx.plugin_data_dir.join("x_store.db");
+        Ok(Ok((post_count, db_path))) => {
             tracing::info!(status_id, post_count, db = %db_path.display(), "archived X thread via CLI");
             println!(
                 "Archived X thread #{status_id} ({post_count} post(s)) into {}",
@@ -735,7 +740,7 @@ pub fn prepare_x_cli_screenshot(
                 ops,
                 EndpointRateLimiter::default(),
             );
-            let store = XStore::new(&data_dir);
+            let store = XStore::from_settings(&data_dir, &settings_cloned);
             let private_bytes = SharedPrivateBytes::default();
             let private_media_store = MediaStore::with_shared_private_bytes(private_bytes.clone());
 
@@ -1135,7 +1140,7 @@ pub fn prepare_x_cli_screenshot(
     let output_path = if let Some(explicit_out) = parsed.output {
         explicit_out
     } else {
-        let store = XStore::new(&ctx.plugin_data_dir);
+        let store = XStore::from_settings(&ctx.plugin_data_dir, &settings);
         let base_dir = if ctx.screenshot_storage_mode == ScreenshotStorageMode::RelativeToArchive
             && let XRoute::ConversationThread { status_id, .. } = &route
             && let Some(arch_dir) = store.pinned_thread_screenshots_dir(*status_id)

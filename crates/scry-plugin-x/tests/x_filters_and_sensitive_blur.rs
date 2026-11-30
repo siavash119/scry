@@ -629,3 +629,132 @@ async fn x_filter_rules_hide_and_collapse_stub_view_toggles_and_sensitive_blur_w
         "When blur_sensitive_media is disabled in Settings, first activation must expand immediately"
     );
 }
+
+#[test]
+fn x_filters_hybrid_editor_two_way_syncs_quick_add_compact_rows_and_bulk_text_area() {
+    use scry_core::PluginTabStore;
+    use scry_runtime::{
+        MediaStore, PluginCore, PluginStateRef, PluginTopology, PluginUpdateContext,
+        SettingsControlSpec, SettingsTone, ShellWorkspace,
+    };
+
+    let sandbox = TestSandbox::new("x_filters_hybrid_editor");
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
+    let pctx = profile.plugin_context(X_PLUGIN_ID);
+
+    let mut core = XPlugin::new();
+    let mut tabs = PluginTabStore::new();
+    let _ = core.init(&pctx, Default::default(), &mut tabs);
+
+    let spec0 = core.settings_section_spec("filters");
+    assert_eq!(spec0.cards.len(), 2);
+    assert_eq!(spec0.cards[0].title, "Add Filter Rule");
+    assert_eq!(spec0.cards[1].title, "Filter Rules (0)");
+    assert!(spec0.cards[1].reset_action.is_none());
+    assert!(spec0.find_text_area("x_filter_rules_text").is_some());
+
+    let workspace = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let mut send = |core: &mut XPlugin, msg: XMessage| {
+        let _ = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
+                media: &mut media,
+            },
+            msg,
+        );
+    };
+
+    // 1. Quick-Add via Card 1 -> syncs into Card 2 compact row + x_filter_rules_text
+    send(&mut core, XMessage::SetFilterDraftKind(XFilterKind::Hashtag));
+    send(
+        &mut core,
+        XMessage::SetFilterDraftAction(XFilterAction::CollapseStub),
+    );
+    send(&mut core, XMessage::SetFilterDraftPattern("#ad".to_string()));
+    send(&mut core, XMessage::AddDraftFilterRule);
+
+    let spec1 = core.settings_section_spec("filters");
+    assert_eq!(spec1.cards[1].title, "Filter Rules (1)");
+    assert_eq!(
+        spec1.cards[1].reset_action.as_ref().map(|(l, _)| l.as_str()),
+        Some("Clear Rules")
+    );
+    assert!(
+        !spec1.cards[1]
+            .controls
+            .iter()
+            .any(|c| matches!(c, SettingsControlSpec::ButtonRow { .. })),
+        "Compact rule rows must not emit separate ButtonRow controls underneath each rule"
+    );
+    assert!(spec1.cards[1].controls.iter().any(|c| {
+        matches!(c, SettingsControlSpec::SectionHeader { title } if title == "Rule Syntax (Bulk Edit / Copy-Paste)")
+    }));
+    match spec1.find_text_area("x_filter_rules_text") {
+        Some(SettingsControlSpec::TextArea { value, .. }) => {
+            assert_eq!(value, "#ad; stub");
+        }
+        other => panic!("expected x_filter_rules_text TextArea, got {other:?}"),
+    }
+
+    // 2. Toggle rule disabled -> updates TextArea live to `# disabled: #ad; stub`
+    send(
+        &mut core,
+        XMessage::ToggleFilterRuleEnabled {
+            index: 0,
+            enabled: false,
+        },
+    );
+    let spec2 = core.settings_section_spec("filters");
+    match spec2.find_text_area("x_filter_rules_text") {
+        Some(SettingsControlSpec::TextArea { value, .. }) => {
+            assert_eq!(value, "# disabled: #ad; stub");
+        }
+        other => panic!("expected x_filter_rules_text TextArea, got {other:?}"),
+    }
+
+    // 3. Edit TextArea directly -> updates settings.filter_rules live!
+    send(
+        &mut core,
+        XMessage::SetFilterRulesText(
+            "# Bulk copy-paste syntax\n/spoiler\\s+\\d+/i; stub\n#crypto; hide\n@spam_bot; stub\n# disabled: giveaway; hide"
+                .to_string(),
+        ),
+    );
+    assert_eq!(core.settings().filter_rules.len(), 4);
+    assert_eq!(core.settings().filter_rules[0].kind, XFilterKind::Regex);
+    assert_eq!(
+        core.settings().filter_rules[0].action,
+        XFilterAction::CollapseStub
+    );
+    assert_eq!(core.settings().filter_rules[1].kind, XFilterKind::Hashtag);
+    assert_eq!(core.settings().filter_rules[2].kind, XFilterKind::Handle);
+    assert!(!core.settings().filter_rules[3].enabled);
+
+    // 4. Invalid regex in TextArea preserves last valid rules and emits Danger callout without panic
+    send(
+        &mut core,
+        XMessage::SetFilterRulesText("/[unclosed(/i; hide".to_string()),
+    );
+    assert_eq!(
+        core.settings().filter_rules.len(),
+        4,
+        "Invalid bulk regex edit must preserve last valid filter_rules"
+    );
+    let spec_err = core.settings_section_spec("filters");
+    assert!(spec_err.cards[1].controls.iter().any(|c| {
+        matches!(c, SettingsControlSpec::InfoCallout { tone: SettingsTone::Danger, .. })
+    }));
+
+    // 5. ClearFilterRules empties both list and TextArea
+    send(&mut core, XMessage::ClearFilterRules);
+    assert!(core.settings().filter_rules.is_empty());
+    let spec_clear = core.settings_section_spec("filters");
+    match spec_clear.find_text_area("x_filter_rules_text") {
+        Some(SettingsControlSpec::TextArea { value, .. }) => assert!(value.is_empty()),
+        other => panic!("expected empty x_filter_rules_text, got {other:?}"),
+    }
+}
+
