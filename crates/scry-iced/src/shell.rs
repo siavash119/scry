@@ -1189,7 +1189,10 @@ impl BrowserShell {
         }
     }
 
-    fn sync_panel_ui_from_core(&mut self) -> Task<ShellMessage> {
+    fn sync_panel_ui_from_core(
+        &mut self,
+        opened_auxiliary_panels: &[LogicalPanelId],
+    ) -> Task<ShellMessage> {
         let mut tasks = Vec::new();
         let can_detach = self.can_detach_panels();
 
@@ -1209,6 +1212,7 @@ impl BrowserShell {
             let Some(logical_st) = self.core.dockable_panels().get(&logical_id).cloned() else {
                 continue;
             };
+            let focus_existing = opened_auxiliary_panels.contains(&logical_id);
             let pid = DockablePanelId::from_logical(&logical_id);
             let ui_st = self
                 .panel_ui
@@ -1231,7 +1235,7 @@ impl BrowserShell {
             if !can_detach {
                 ui_st.is_detached = false;
             }
-            tasks.push(self.sync_detached_panel_window(&pid));
+            tasks.push(self.sync_detached_panel_window(&pid, focus_existing));
         }
         Task::batch(tasks)
     }
@@ -1454,7 +1458,7 @@ impl BrowserShell {
                 .purge_private_keys(&fx.purged_private_media_keys);
         }
         self.media_cache.sync_evictions();
-        tasks.push(self.sync_panel_ui_from_core());
+        tasks.push(self.sync_panel_ui_from_core(&fx.opened_auxiliary_panels));
         self.sync_feed_ui_from_core();
 
         for (cid, op) in fx.unified_feed_scroll_ops {
@@ -1697,7 +1701,11 @@ impl BrowserShell {
             .find(|(_, st)| st.is_open && st.detached_window_id == Some(window_id))
     }
 
-    fn sync_detached_panel_window(&mut self, panel_id: &DockablePanelId) -> Task<ShellMessage> {
+    fn sync_detached_panel_window(
+        &mut self,
+        panel_id: &DockablePanelId,
+        focus_existing: bool,
+    ) -> Task<ShellMessage> {
         let app_id_base = self.core.settings().profile().app_id.clone();
         let occupied_positions: Vec<iced::Point> = self
             .panel_ui
@@ -1717,7 +1725,11 @@ impl BrowserShell {
         };
         if st.is_open && st.is_detached && can_detach {
             if let Some(existing_wid) = st.detached_window_id {
-                return iced::window::gain_focus(existing_wid);
+                return if focus_existing {
+                    iced::window::gain_focus(existing_wid)
+                } else {
+                    Task::none()
+                };
             }
             if let Some(mut pt) = st.detached_position {
                 for _ in 0..32 {

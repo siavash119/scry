@@ -7729,6 +7729,107 @@ async fn test_unified_feed_search_bar_match_counts_badges_and_offscreen_jump() {
     );
 }
 
+#[test]
+fn test_detached_reply_window_never_steals_focus_on_periodic_ticks_or_unrelated_updates() {
+    use scry_plugin_chan::model::api::Thread;
+    use scry_plugin_chan::model::api::post::Post;
+
+    let sandbox = TestSandbox::new("detached_qr_no_periodic_focus_steal");
+    let mut shell = create_multi_plugin_shell(&sandbox);
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+        "https://boards.4chan.org/g/thread/888000".to_string(),
+    )));
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+    let tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("active thread tab");
+
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    let sample_thread = Thread {
+        posts: vec![Post {
+            no: 888_000,
+            resto: 0,
+            time: 1_725_000_000,
+            sub: Some("Detached QR Focus Test".to_string()),
+            com: Some("OP body".to_string()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        scry_plugin_chan::Message::prepared_thread(
+            &repo,
+            false,
+            tid,
+            "g",
+            888_000,
+            false,
+            Ok(sample_thread),
+        ),
+    );
+
+    // Open QuickReply (`q` / `QuickReplyMessage::Open`) and detach it into its own OS window
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        scry_plugin_chan::Message::QuickReply(scry_plugin_chan::core::QuickReplyMessage::Open),
+    );
+    let qr_panel_id = DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, tid);
+    let open_detach_task = shell.update(ShellMessage::DockablePanel {
+        window_id: None,
+        panel_id: qr_panel_id,
+        action: DockablePanelAction::ToggleDetach,
+    });
+    assert!(
+        open_detach_task.units() > 0,
+        "Initially detaching QuickReply must emit an OS window open task"
+    );
+    assert!(
+        shell
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, tid)
+            .is_some_and(|p| p.is_open && p.is_detached && p.detached_window_id.is_some()),
+        "QuickReply must be open in a detached window"
+    );
+
+    // Periodic 1-second AutoUpdateTick and unrelated updates must emit ZERO `gain_focus` tasks!
+    let tick_task = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        scry_plugin_chan::Message::AutoUpdateTick,
+    );
+    assert_eq!(
+        tick_task.units(),
+        0,
+        "1s AutoUpdateTick while detached QuickReply is open must NOT emit window::gain_focus (got {} units)",
+        tick_task.units()
+    );
+
+    let noop_task = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        scry_plugin_chan::Message::Noop,
+    );
+    assert_eq!(
+        noop_task.units(),
+        0,
+        "Unrelated plugin updates while detached QuickReply is open must NOT steal OS window focus"
+    );
+
+    // Explicitly activating QuickReply again (e.g. quoting/re-opening into the already-open detached window)
+    // MUST still bring the detached reply window to focus!
+    let explicit_reopen_task = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        scry_plugin_chan::Message::QuickReply(scry_plugin_chan::core::QuickReplyMessage::Open),
+    );
+    assert!(
+        explicit_reopen_task.units() > 0,
+        "Explicitly re-opening/quoting into an already-open detached QuickReply must focus its window"
+    );
+}
+
 
 
 
