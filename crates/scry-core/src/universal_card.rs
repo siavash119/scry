@@ -12,6 +12,11 @@ pub const DEFAULT_COLLAPSIBLE_EXPAND_LABEL: &str = "▼ Show Full";
 /// Default expanded toggle label (`"▲ Collapse"`).
 pub const DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL: &str = "▲ Collapse";
 
+/// Default action button label (`"Expand"`) shown on a collapsed filter stub card.
+pub const DEFAULT_COLLAPSED_STUB_EXPAND_LABEL: &str = "Expand";
+/// Default header pill label (`"🔇 Collapse"`) shown on an expanded filter-stub card.
+pub const DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL: &str = "🔇 Collapse";
+
 /// Base minimum horizontal width (`300.0`px at `1.0x` font scale) required to keep card body text
 /// side-by-side to the right of an inline-expanded image.
 pub const MIN_SIDE_BY_SIDE_TEXT_WIDTH: f32 = 300.0;
@@ -796,6 +801,43 @@ pub enum CardMediaSpec {
     Grid(CardMediaGridSpec),
 }
 
+/// Declarative specification for a compact single-row collapsed filter stub rendered by
+/// `UniversalCard` (`🔇 Filtered … — activate to expand`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollapsedCardStubSpec<'a> {
+    pub subject: Cow<'a, str>,
+    pub reason: Option<Cow<'a, str>>,
+}
+
+impl<'a> CollapsedCardStubSpec<'a> {
+    pub fn new(subject: impl Into<Cow<'a, str>>, reason: Option<Cow<'a, str>>) -> Self {
+        Self {
+            subject: subject.into(),
+            reason,
+        }
+    }
+
+    /// Formats the canonical muted stub summary string (`"🔇 Filtered <subject> (<reason>) — activate to expand"`).
+    pub fn format_label(&self) -> String {
+        let subj = self.subject.trim();
+        if let Some(r) = self.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            format!("🔇 Filtered {subj} ({r}) — activate to expand")
+        } else {
+            format!("🔇 Filtered {subj} — activate to expand")
+        }
+    }
+
+    /// Projects this collapsed stub specification onto its compact single-row [`UniversalCardSpec`].
+    pub fn to_card_spec(
+        &self,
+        font_scale: f32,
+        base_padding: CardPadding,
+        is_matched: bool,
+    ) -> UniversalCardSpec<'static> {
+        UniversalCardSpec::from_collapsed_stub(self, font_scale, base_padding, is_matched)
+    }
+}
+
 /// Declarative wrapped-pill row descriptor (e.g. reply backlinks or tag chips) for [`UniversalCardSpec`].
 #[derive(Debug, Clone)]
 pub struct WrappedPillsSpec<'a> {
@@ -862,6 +904,39 @@ impl<'a> Default for UniversalCardSpec<'a> {
 }
 
 impl<'a> UniversalCardSpec<'a> {
+    /// Builds a compact single-row [`UniversalCardSpec`] for a [`CollapsedCardStubSpec`].
+    pub fn from_collapsed_stub(
+        stub: &CollapsedCardStubSpec<'_>,
+        font_scale: f32,
+        base_padding: CardPadding,
+        is_matched: bool,
+    ) -> UniversalCardSpec<'static> {
+        let scale = font_scale.clamp(0.5, 3.0);
+        UniversalCardSpec {
+            font_scale: scale,
+            is_compact: true,
+            padding: CardPadding {
+                top: 6.0,
+                right: base_padding.right,
+                bottom: 6.0,
+                left: base_padding.left,
+            },
+            header_items: vec![HeaderItemSpec {
+                label: Cow::Owned(stub.format_label()),
+                font_size: (12.0 * scale).round(),
+                horizontal_padding: 8.0,
+            }],
+            right_header_items: vec![HeaderItemSpec {
+                label: Cow::Borrowed(DEFAULT_COLLAPSED_STUB_EXPAND_LABEL),
+                font_size: (11.0 * scale).round(),
+                horizontal_padding: 12.0,
+            }],
+            is_matched,
+            min_inner_width: 240.0,
+            ..UniversalCardSpec::default()
+        }
+    }
+
     /// Converts a single [`CardMediaSpec`] into a `0..=1`-item `Vec<CardMediaSpec>`
     /// (returning an empty `Vec` for [`CardMediaSpec::None`]).
     pub fn media_items_from_single(media: CardMediaSpec) -> Vec<CardMediaSpec> {

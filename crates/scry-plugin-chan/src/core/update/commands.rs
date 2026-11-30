@@ -477,6 +477,45 @@ impl ChanCore {
                     )
                 {
                     let is_priv = self.is_tab_private(tabs, topo, id);
+                    let stub_toggled = {
+                        let state = tabs.entry_or_default(id, is_priv);
+                        if state.focused_nested_path().is_none()
+                            && matches!(
+                                tab_kind,
+                                TabKind::View(ChanRoute::Thread { .. })
+                                    | TabKind::Container
+                                    | TabKind::View(ChanRoute::Board { .. })
+                            )
+                            && let Some((p, _, b_code)) =
+                                state.focused_post_with_context(&tab_kind, &self.compiled_filters)
+                        {
+                            let key = if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. }))
+                            {
+                                p.no
+                            } else {
+                                p.stream_key()
+                            };
+                            let is_stub = matches!(
+                                crate::model::filter::evaluate_post_filter_rules(
+                                    &p,
+                                    &b_code,
+                                    &self.compiled_filters
+                                ),
+                                Some((crate::model::filter::FilterAction::CollapseStub, _))
+                            );
+                            if is_stub && (!state.is_filter_stub_expanded(key) || !p.has_file()) {
+                                state.toggle_filter_stub_expanded(key);
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    };
+                    if stub_toggled {
+                        return PluginTask::none();
+                    }
                     let target_path = {
                         let state = tabs.entry_or_default(id, is_priv);
                         if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {

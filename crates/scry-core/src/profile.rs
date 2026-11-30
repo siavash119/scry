@@ -461,6 +461,10 @@ pub struct ShellSettings {
     /// Whether `UnifiedFeed` filters to media-bearing items only (`i` / `🖼 Media Only` toggle).
     #[serde(default)]
     pub unified_feed_media_only: bool,
+    /// Client-side keyword / `#hashtag` / `@handle` / `/regex/flags` filter rules applied to
+    /// cross-plugin `UnifiedFeed` containers (`Hide` or `CollapseStub`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unified_feed_filter_rules: Vec<crate::feed::FeedFilterRule>,
     /// Whether offscreen screenshots save PNG files to disk (automatically suppressed on `PrivateTab`s).
     #[serde(default = "default_true", alias = "screenshot_save_to_archive")]
     pub screenshot_save_to_disk: bool,
@@ -529,6 +533,7 @@ impl Default for ShellSettings {
             unified_feed_card_width_mode: None,
             unified_feed_max_card_width: default_unified_feed_max_card_width(),
             unified_feed_media_only: false,
+            unified_feed_filter_rules: Vec::new(),
             screenshot_save_to_disk: true,
             screenshot_copy_to_clipboard: true,
             screenshots_directory_override: None,

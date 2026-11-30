@@ -333,7 +333,7 @@ async fn x_filter_rules_hide_and_collapse_stub_view_toggles_and_sensitive_blur_w
         XMessage::AddFilterRule(XFilterRule::hashtag("#crypto", XFilterAction::Hide)),
         XMessage::AddFilterRule(XFilterRule::hashtag("#ad", XFilterAction::CollapseStub)),
         XMessage::AddFilterRule(XFilterRule::regex(
-            r"(?i)episode\s+\d+\s+spoiler",
+            r"/episode\s+\d+\s+spoiler/i",
             XFilterAction::CollapseStub,
         )),
         XMessage::AddFilterRule(XFilterRule::handle("@noisy_bot", XFilterAction::Hide)),
@@ -431,7 +431,20 @@ async fn x_filter_rules_hide_and_collapse_stub_view_toggles_and_sensitive_blur_w
             .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
             .expect("tab");
+        let compiles_before = scry_runtime::CompiledTextMatcher::regex_compile_count();
+        for _ in 0..20 {
+            let _ = core.projected_items_for_tab(tab);
+        }
+        assert_eq!(
+            scry_runtime::CompiledTextMatcher::regex_compile_count(),
+            compiles_before,
+            "Projecting X stream items must use pre-compiled CompiledTextMatcher with zero per-post regex recompilations"
+        );
         let visible = core.projected_items_for_tab(tab);
+        assert!(
+            tab.stream.is_filter_stub_expanded(503),
+            "Expanding a collapsed filter stub in XPlugin must track state on VirtualStream::expanded_filter_stubs"
+        );
         assert!(
             matches!(&visible[1], XStreamItem::Post { post, .. } if post.status_id == 503),
             "Pressing Enter on a CollapsedFilterStub must expand it inline into a full XPost card"

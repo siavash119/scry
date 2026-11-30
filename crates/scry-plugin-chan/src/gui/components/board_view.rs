@@ -207,6 +207,41 @@ impl BoardView {
                     let max_op_outer_w = ctx.effective_max_card_width(available_stream_w);
                     let is_root_focused =
                         is_focused && ctx.tab_state.focused_nested_path().is_none();
+                    let filter_eval = crate::model::filter::evaluate_post_filter_rules(
+                        op,
+                        eff_board,
+                        ctx.filters,
+                    );
+                    let is_stub_rule = matches!(
+                        filter_eval,
+                        Some((crate::model::filter::FilterAction::CollapseStub, _))
+                    );
+                    let is_highlighted_by_filter = matches!(
+                        filter_eval,
+                        Some((crate::model::filter::FilterAction::Highlight, _))
+                    );
+                    if let Some((crate::model::filter::FilterAction::CollapseStub, reason)) =
+                        filter_eval
+                        && !ctx.tab_state.is_filter_stub_expanded(op.no)
+                    {
+                        let stub_el = scry_iced::UniversalCard::new(idx, palette)
+                            .id(thread_card_id(card_item_key))
+                            .width(Length::Fill)
+                            .font_scale(ctx.font_scale)
+                            .focused(is_root_focused)
+                            .matched(is_matched)
+                            .background_override(Some(p.bg_card))
+                            .collapsed_stub(
+                                scry_core::CollapsedCardStubSpec::new(
+                                    crate::model::filter::format_post_stub_subject(op),
+                                    Some(std::borrow::Cow::Owned(reason)),
+                                ),
+                                board_event(BoardMessage::ToggleFilterStub(op.no)),
+                            )
+                            .into_element();
+                        thread_list = thread_list.push(stub_el);
+                        continue;
+                    }
                     let max_op_exp_h = (ctx.viewport_height - 140.0).max(200.0);
                     let (op_file_infos, op_media_items) =
                         crate::gui::components::post_card::build_thread_post_media_items_with_zoom(
@@ -365,6 +400,10 @@ impl BoardView {
                         .matched(is_matched)
                         .is_you(is_you)
                         .quotes_you(quotes_you)
+                        .highlighted_by_filter(is_highlighted_by_filter)
+                        .expanded_filter_stub_maybe(
+                            is_stub_rule.then(|| board_event(BoardMessage::ToggleFilterStub(op.no))),
+                        )
                         .font_scale(ctx.font_scale)
                         .number_color(if is_root_focused { p.accent } else { p.text_muted })
                         .padding(12.0)

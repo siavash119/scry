@@ -99,6 +99,11 @@ impl PluginView<NotesCore> for NotesEguiView {
 
         let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
         let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
+        let search_matcher = if highlight_on {
+            scry_runtime::CompiledTextMatcher::compile_search(query)
+        } else {
+            scry_runtime::CompiledTextMatcher::empty()
+        };
         let matches = core.matching_indices_for_slug(&route.slug, ctx.is_private, query);
         let current_match = snap
             .tab(tab_id)
@@ -165,17 +170,53 @@ impl PluginView<NotesCore> for NotesEguiView {
                                     .inner_margin(Margin::symmetric(14, 10))
                                     .show(ui, |ui| {
                                         ui.set_min_width((ui.available_width() - 2.0).max(80.0));
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(para)
-                                                    .size(14.0)
-                                                    .line_height(Some(
-                                                        scry_egui::body_line_height(14.0),
-                                                    ))
-                                                    .color(fg),
-                                            )
-                                            .selectable(true),
-                                        );
+                                        let ranges = if is_hit && !is_curr {
+                                            search_matcher.find_ranges(para)
+                                        } else {
+                                            Vec::new()
+                                        };
+                                        if !ranges.is_empty() {
+                                            let mut job = egui::text::LayoutJob::default();
+                                            let font_id = egui::FontId::proportional(14.0);
+                                            let line_height = Some(scry_egui::body_line_height(14.0));
+                                            let base_fmt = egui::TextFormat {
+                                                font_id: font_id.clone(),
+                                                color: fg,
+                                                line_height,
+                                                ..Default::default()
+                                            };
+                                            let hl_fmt = egui::TextFormat {
+                                                font_id,
+                                                color: contrast_text_on_highlight(&p),
+                                                background: p.match_highlight,
+                                                line_height,
+                                                ..Default::default()
+                                            };
+                                            let mut cursor = 0usize;
+                                            for r in ranges {
+                                                if r.start > cursor {
+                                                    job.append(&para[cursor..r.start], 0.0, base_fmt.clone());
+                                                }
+                                                job.append(&para[r.start..r.end], 0.0, hl_fmt.clone());
+                                                cursor = r.end;
+                                            }
+                                            if cursor < para.len() {
+                                                job.append(&para[cursor..], 0.0, base_fmt);
+                                            }
+                                            ui.add(egui::Label::new(job).selectable(true));
+                                        } else {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(para)
+                                                        .size(14.0)
+                                                        .line_height(Some(
+                                                            scry_egui::body_line_height(14.0),
+                                                        ))
+                                                        .color(fg),
+                                                )
+                                                .selectable(true),
+                                            );
+                                        }
                                     });
 
                                 if scroll_plan.target_sub_path(idx as u64).is_some() {

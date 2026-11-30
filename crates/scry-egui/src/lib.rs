@@ -112,11 +112,12 @@ pub use theme::{
     ui_chrome_font_sizes,
 };
 pub use universal_card::{
-    CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, CollapsibleBodyResponse,
-    DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL, HeaderItemSpec,
-    MULTI_MEDIA_ITEM_GAP, NESTED_CARD_RAIL_INDENT, NESTED_CARD_RAIL_WIDTH, NestedCardRailResponse,
-    UniversalCard, UniversalCardResponse, UniversalCardSpec, WrappedPillsSpec,
-    card_padding_to_margin, card_rect_by_id, compute_egui_card_geometry, compute_egui_card_width,
+    CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, CollapsedCardStubSpec,
+    CollapsibleBodyResponse, DEFAULT_COLLAPSED_STUB_EXPAND_LABEL,
+    DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
+    DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL, HeaderItemSpec, MULTI_MEDIA_ITEM_GAP,
+    NESTED_CARD_RAIL_INDENT, NESTED_CARD_RAIL_WIDTH, NestedCardRailResponse, UniversalCard,
+    UniversalCardResponse, UniversalCardSpec, WrappedPillsSpec, card_padding_to_margin, card_rect_by_id, compute_egui_card_geometry, compute_egui_card_width,
     mark_card_pointer_consumed, mark_middle_press_consumed, mark_middle_reserved_for_autoscroll,
     nested_card_rail_color, note_inner_response_consumption, reset_card_interaction_flags,
     resolve_card_outer_width, show_collapsible_body, show_nested_card_rail,

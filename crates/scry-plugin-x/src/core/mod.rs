@@ -58,7 +58,9 @@ use crate::client::trends::{
 };
 use crate::client::{XClient, XClientError, XEndpoints};
 use crate::model::cookie_store::{XCookieStore, x_cookie_domain_specs};
-use crate::model::filter::{XFilterAction, XFilterKind, XFilterRule, evaluate_filter_rules};
+use crate::model::filter::{
+    XFilterAction, XFilterKind, XFilterRule, evaluate_filter_rules, precompile_filter_rules,
+};
 use crate::model::post::{
     ConversationDisplayMode, ConversationThreadData, MAX_X_NESTED_DEPTH, XMediaAttachment,
     XMediaKind, XNestedPath, XPost, XStreamItem, XSubKey,
@@ -127,7 +129,6 @@ pub struct XTabState {
     pub pending_delete_confirm: Option<u64>,
     pub hide_reposts: bool,
     pub media_only: bool,
-    pub expanded_filter_stubs: HashSet<u64>,
     pub inline_resolved_posts: HashMap<u64, XPost>,
     pub loading_inline_threads: HashSet<u64>,
     pub downloading_player_posts: HashSet<u64>,
@@ -170,7 +171,6 @@ impl Default for XTabState {
             pending_delete_confirm: None,
             hide_reposts: false,
             media_only: false,
-            expanded_filter_stubs: HashSet::new(),
             inline_resolved_posts: HashMap::new(),
             loading_inline_threads: HashSet::new(),
             downloading_player_posts: HashSet::new(),
@@ -327,7 +327,7 @@ impl XTabState {
                     match evaluate_filter_rules(&settings.filter_rules, &post) {
                         Some((XFilterAction::Hide, _)) => continue,
                         Some((XFilterAction::CollapseStub, matched_rule_label))
-                            if !self.expanded_filter_stubs.contains(&post.status_id) =>
+                            if !self.stream.is_filter_stub_expanded(post.status_id) =>
                         {
                             out.push(XStreamItem::CollapsedFilterStub {
                                 post,
@@ -1463,8 +1463,8 @@ impl XCore {
     }
 
     pub fn matching_indices_for_tab(&self, tab: &XTabState, query: &str) -> Vec<usize> {
-        let q = query.trim().to_ascii_lowercase();
-        if q.is_empty() {
+        let matcher = scry_runtime::CompiledTextMatcher::compile_search(query);
+        if matcher.is_empty() {
             return Vec::new();
         }
         self.projected_items_for_tab(tab)
@@ -1472,9 +1472,14 @@ impl XCore {
             .enumerate()
             .filter_map(|(idx, item)| match item {
                 XStreamItem::Post { post, .. } => {
-                    let hit = post.text.to_ascii_lowercase().contains(&q)
-                        || post.author.handle.to_ascii_lowercase().contains(&q)
-                        || post.author.name.to_ascii_lowercase().contains(&q);
+                    let hit = matcher.is_match(&post.text)
+                        || matcher.is_match(&post.author.handle)
+                        || matcher.is_match(&post.author.name)
+                        || post.quoted_post.as_ref().is_some_and(|qp| {
+                            matcher.is_match(&qp.text)
+                                || matcher.is_match(&qp.author.handle)
+                                || matcher.is_match(&qp.author.name)
+                        });
                     hit.then_some(idx)
                 }
                 XStreamItem::CollapsedFilterStub {
@@ -1482,17 +1487,17 @@ impl XCore {
                     matched_rule_label,
                     ..
                 } => {
-                    let hit = post.author.handle.to_ascii_lowercase().contains(&q)
-                        || matched_rule_label.to_ascii_lowercase().contains(&q);
+                    let hit = matcher.is_match(&post.author.handle)
+                        || matcher.is_match(matched_rule_label);
                     hit.then_some(idx)
                 }
                 XStreamItem::Trend { trend } => {
-                    let hit = trend.name.to_ascii_lowercase().contains(&q)
-                        || trend.query.to_ascii_lowercase().contains(&q)
+                    let hit = matcher.is_match(&trend.name)
+                        || matcher.is_match(&trend.query)
                         || trend
                             .domain_context
-                            .as_ref()
-                            .is_some_and(|c| c.to_ascii_lowercase().contains(&q));
+                            .as_deref()
+                            .is_some_and(|c| matcher.is_match(c));
                     hit.then_some(idx)
                 }
                 XStreamItem::ShowMoreReplies { .. } | XStreamItem::LoadMoreTimeline { .. } => None,
@@ -2694,6 +2699,7 @@ impl PluginCore for XCore {
         settings: Self::Settings,
         _tabs: &mut PluginTabStore<Self::TabState>,
     ) -> PluginTask<Self::Message> {
+        precompile_filter_rules(&settings.filter_rules);
         self.settings = settings;
         self.data_dir = Some(ctx.plugin_data_dir.clone());
         self.store = Some(XStore::new(&ctx.plugin_data_dir));
@@ -2727,6 +2733,7 @@ impl PluginCore for XCore {
     ) {
         self.rate_limiter
             .set_enforce_rate_limits(settings.enforce_rate_limits);
+        precompile_filter_rules(&settings.filter_rules);
         self.settings = settings;
     }
 
@@ -4320,6 +4327,9 @@ impl PluginCore for XCore {
             XMessage::ToggleFilterRuleEnabled { index, enabled } => {
                 if let Some(rule) = self.settings.filter_rules.get_mut(index) {
                     rule.enabled = enabled;
+                    if enabled {
+                        rule.precompile();
+                    }
                     let tids = state.tabs.live_ids();
                     for tid in tids {
                         if let Some(t) = state.tab_mut(tid) {
@@ -4363,10 +4373,8 @@ impl PluginCore for XCore {
                 PluginOutcome::none()
             }
             XMessage::ToggleFilterStubExpanded { tab_id, status_id } => {
-                if let Some(tab) = state.tab_mut(tab_id)
-                    && !tab.expanded_filter_stubs.remove(&status_id)
-                {
-                    tab.expanded_filter_stubs.insert(status_id);
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    let _ = tab.stream.toggle_filter_stub_expanded(status_id);
                 }
                 PluginOutcome::none()
             }
@@ -5502,6 +5510,20 @@ impl PluginCore for XCore {
                                     &mut state,
                                 )
                             }
+                            Some((XStreamItem::Post { post, .. }, _))
+                                if state
+                                    .tab(tab_id)
+                                    .is_some_and(|t| t.stream.is_filter_stub_expanded(post.status_id)) =>
+                            {
+                                self.update(
+                                    ctx,
+                                    state,
+                                    XMessage::ToggleFilterStubExpanded {
+                                        tab_id,
+                                        status_id: post.status_id,
+                                    },
+                                )
+                            }
                             _ => PluginOutcome::none(),
                         }
                     }
@@ -5865,16 +5887,29 @@ impl PluginCore for XCore {
                     .map(|t| self.matching_indices_for_tab(t, &query))
                     .unwrap_or_default();
                 let settings_snap = self.settings.clone();
-                if let Some(tab) = state.tab_mut(tab_id)
-                    && let Some(target) = tab.stream.step_search_match(&matches, forward)
-                {
+                if let Some(tab) = state.tab_mut(tab_id) {
                     let items = tab.projected_items_with_settings(&settings_snap);
-                    tab.search_cursor = matches
-                        .iter()
-                        .position(|&i| i == tab.stream.focused_idx)
-                        .unwrap_or(0);
-                    if let Some(intent) = scroll_intent_from_target(tab_id, &items, target) {
-                        return PluginOutcome::none().with_scroll_intent(intent);
+                    tab.stream.clamp_focus_index(items.len());
+                    let prev_idx = tab.stream.focused_idx;
+                    let prev_sub = tab.stream.sub_focus;
+                    let prev_scroll_y = tab.stream.scroll_y;
+                    if let Some(target) = tab.stream.step_search_match(&matches, forward) {
+                        if (tab.stream.focused_idx != prev_idx || prev_sub.is_some())
+                            && let Some(prev_item) = items.get(prev_idx)
+                        {
+                            tab.stream.jump_list.record_jump(StreamJumpEntry::new(
+                                prev_item.stream_key(),
+                                prev_sub,
+                                prev_scroll_y,
+                            ));
+                        }
+                        tab.search_cursor = matches
+                            .iter()
+                            .position(|&i| i == tab.stream.focused_idx)
+                            .unwrap_or(0);
+                        if let Some(intent) = scroll_intent_from_target(tab_id, &items, target) {
+                            return PluginOutcome::none().with_scroll_intent(intent);
+                        }
                     }
                 }
                 PluginOutcome::none()

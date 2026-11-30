@@ -178,12 +178,10 @@ impl XIcedView {
         if tab.stream.is_selected_only() {
             tab.stream.selection.state_hash().hash(&mut h);
         }
-        tab.expanded_filter_stubs.len().hash(&mut h);
-        let mut stub_xor = 0u64;
-        for &sid in &tab.expanded_filter_stubs {
-            stub_xor ^= sid.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        tab.stream.expanded_filter_stubs.len().hash(&mut h);
+        for &sid in &tab.stream.expanded_filter_stubs {
+            sid.hash(&mut h);
         }
-        stub_xor.hash(&mut h);
         core.settings.hide_posts_before_op.hash(&mut h);
         core.settings.filter_rules.hash(&mut h);
         tab.inline_resolved_posts.len().hash(&mut h);
@@ -427,9 +425,9 @@ impl XIcedView {
                         depth,
                     } => {
                         let pad = card_padding_for_depth(*depth);
-                        let lbl = format!(
-                            "🔇 Filtered post by @{} ({}) — activate to expand",
-                            post.author.handle, matched_rule_label
+                        let stub = scry_iced::CollapsedCardStubSpec::new(
+                            format!("post by @{}", post.author.handle),
+                            Some(std::borrow::Cow::Borrowed(matched_rule_label.as_str())),
                         );
                         UniversalCard::new(idx, &p)
                             .id(x_card_id(tab_id, item_key))
@@ -441,7 +439,6 @@ impl XIcedView {
                                 bottom: 6.0,
                                 left: pad.left,
                             })
-                            .compact(true)
                             .font_scale(scale)
                             .focused(is_focused)
                             .matched(is_matched)
@@ -453,16 +450,13 @@ impl XIcedView {
                                     status_id: post.status_id,
                                 }),
                             )
-                            .push_header_item(
-                                text(lbl)
-                                    .size((12.0 * scale).round())
-                                    .color(p.text_muted)
-                                    .boxed(),
+                            .collapsed_stub(
+                                stub,
+                                ViewEvent::Core(XMessage::ToggleFilterStubExpanded {
+                                    tab_id,
+                                    status_id: post.status_id,
+                                }),
                             )
-                            .on_press(ViewEvent::Core(XMessage::ToggleFilterStubExpanded {
-                                tab_id,
-                                status_id: post.status_id,
-                            }))
                             .into_element()
                     }
                     XStreamItem::ShowMoreReplies { cursor_item } => {
@@ -583,6 +577,7 @@ impl XIcedView {
                         let pad = card_padding_for_depth(*depth);
                         let inner_w = (outer_w - pad.left - pad.right - 4.0).max(160.0);
 
+                        let is_expanded_stub = tab.stream.is_filter_stub_expanded(post.status_id);
                         let mut card = UniversalCard::new(idx, &p)
                             .id(x_card_id(tab_id, item_key))
                             .body_id(x_card_body_id(tab_id, item_key))
@@ -604,6 +599,12 @@ impl XIcedView {
                                     status_id: post.status_id,
                                 }),
                             )
+                            .expanded_filter_stub_maybe(is_expanded_stub.then(|| {
+                                ViewEvent::Core(XMessage::ToggleFilterStubExpanded {
+                                    tab_id,
+                                    status_id: post.status_id,
+                                })
+                            }))
                             .on_press(ViewEvent::View(XIcedViewMsg::Stream(
                                 tab_id,
                                 VirtualStreamMessage::FocusItem {

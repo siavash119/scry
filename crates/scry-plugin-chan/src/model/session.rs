@@ -489,6 +489,8 @@ pub struct StreamVisibilityCache {
     pub filters_sig: u64,
     pub visible_indices: Vec<usize>,
     pub visible_you_reply_indices: Vec<usize>,
+    pub collapsed_stub_reasons: HashMap<u64, String>,
+    pub highlighted_post_keys: std::collections::HashSet<u64>,
 }
 
 pub use scry_core::{VirtualStreamPlan, compute_virtual_stream_plan};
@@ -590,6 +592,7 @@ pub struct TabSession {
     last_interactively_expanded_media: Option<(NestedReplyPath, usize)>,
     unread_count: usize,
     in_page_search_query: String,
+    in_page_search_matcher: scry_runtime::CompiledTextMatcher,
     in_page_search_highlight: bool,
     pending_scroll_target: Option<u64>,
     pending_scroll_target_seq: u64,
@@ -631,6 +634,7 @@ impl Default for TabSession {
             last_interactively_expanded_media: None,
             unread_count: 0,
             in_page_search_query: String::new(),
+            in_page_search_matcher: scry_runtime::CompiledTextMatcher::empty(),
             in_page_search_highlight: false,
             pending_scroll_target: None,
             pending_scroll_target_seq: 0,
@@ -750,8 +754,22 @@ impl TabSession {
         &self.in_page_search_query
     }
 
+    pub fn in_page_search_matcher(&self) -> &scry_runtime::CompiledTextMatcher {
+        &self.in_page_search_matcher
+    }
+
     pub fn in_page_search_highlight(&self) -> bool {
         self.in_page_search_highlight
+    }
+
+    pub fn is_filter_stub_expanded(&self, item_key: u64) -> bool {
+        self.stream.is_filter_stub_expanded(item_key)
+    }
+
+    pub fn toggle_filter_stub_expanded(&mut self, item_key: u64) -> bool {
+        let expanded = self.stream.toggle_filter_stub_expanded(item_key);
+        self.invalidate_post_layout(item_key);
+        expanded
     }
 
     pub fn pending_scroll_target(&self) -> Option<u64> {
@@ -1186,6 +1204,7 @@ impl TabSession {
 
     pub fn set_in_page_search_query(&mut self, query: String) {
         if self.in_page_search_query != query {
+            self.in_page_search_matcher = scry_runtime::CompiledTextMatcher::compile_search(&query);
             self.in_page_search_query = query;
             if self.in_page_search_highlight {
                 self.invalidate_all_layouts();
@@ -2988,14 +3007,7 @@ impl TabSession {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             filters.len().hash(&mut h);
             for rule in filters {
-                rule.is_string.hash(&mut h);
-                rule.string_match.hash(&mut h);
-                if let Some(ref re) = rule.regexp {
-                    re.as_str().hash(&mut h);
-                }
-                rule.mask.hash(&mut h);
-                rule.hide.hash(&mut h);
-                rule.fields.hash(&mut h);
+                rule.signature_hash().hash(&mut h);
             }
             h.finish()
         };
@@ -3016,6 +3028,8 @@ impl TabSession {
 
         let mut visible_indices = Vec::with_capacity(stream.len());
         let mut visible_you_reply_indices = Vec::new();
+        let mut collapsed_stub_reasons = HashMap::new();
+        let mut highlighted_post_keys = std::collections::HashSet::new();
         let check_you =
             !self.you_map.flat_you_posts.is_empty() || !self.you_map.by_site_board.is_empty();
         let compiled_search = CompiledSearchFilter::new(&self.search_filter);
@@ -3031,6 +3045,21 @@ impl TabSession {
                 filters,
             ) {
                 continue;
+            }
+            if !filters.is_empty() {
+                match crate::model::filter::evaluate_post_filter_rules(
+                    item.post,
+                    item.board_code,
+                    filters,
+                ) {
+                    Some((crate::model::filter::FilterAction::CollapseStub, reason)) => {
+                        collapsed_stub_reasons.insert(item.post.stream_key(), reason);
+                    }
+                    Some((crate::model::filter::FilterAction::Highlight, _)) => {
+                        highlighted_post_keys.insert(item.post.stream_key());
+                    }
+                    _ => {}
+                }
             }
             visible_indices.push(item.index);
             if check_you
@@ -3052,6 +3081,8 @@ impl TabSession {
             filters_sig,
             visible_indices,
             visible_you_reply_indices,
+            collapsed_stub_reasons,
+            highlighted_post_keys,
         });
 
         if let Ok(mut guard) = self.visibility_cache.write() {
@@ -4731,8 +4762,34 @@ impl TabSession {
         }
 
         match tab_kind {
-            TabKind::View(ChanRoute::Board { .. })
-            | TabKind::View(ChanRoute::Catalog { .. })
+            TabKind::View(ChanRoute::Board { board_code, .. }) => {
+                if self.focused_nested_path().is_none()
+                    && let Some(index) = self.board_data()
+                    && let Some(thread) = index.threads.get(self.focused_idx())
+                    && let Some(op) = thread.op()
+                    && matches!(
+                        crate::model::filter::evaluate_post_filter_rules(op, board_code, filters),
+                        Some((crate::model::filter::FilterAction::CollapseStub, _))
+                    )
+                    && !self.is_filter_stub_expanded(op.no)
+                {
+                    self.toggle_filter_stub_expanded(op.no);
+                    return SelectionAction::None;
+                }
+                if let Some((site, board_code, thread_no, subject)) =
+                    self.resolve_open_thread_target_with_site(tab_kind, filters)
+                {
+                    SelectionAction::OpenThread {
+                        site,
+                        board_code,
+                        thread_no,
+                        subject,
+                    }
+                } else {
+                    SelectionAction::None
+                }
+            }
+            TabKind::View(ChanRoute::Catalog { .. })
             | TabKind::View(ChanRoute::Archive { .. }) => {
                 if let Some((site, board_code, thread_no, subject)) =
                     self.resolve_open_thread_target_with_site(tab_kind, filters)
@@ -4748,6 +4805,19 @@ impl TabSession {
                 }
             }
             TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container => {
+                if self.focused_nested_path().is_none()
+                    && let Some((p, _, b_code)) = self.focused_post_with_context(tab_kind, filters)
+                {
+                    let post_key = p.stream_key();
+                    let is_stub = matches!(
+                        crate::model::filter::evaluate_post_filter_rules(&p, &b_code, filters),
+                        Some((crate::model::filter::FilterAction::CollapseStub, _))
+                    );
+                    if is_stub && (!self.is_filter_stub_expanded(post_key) || !p.has_file()) {
+                        self.toggle_filter_stub_expanded(post_key);
+                        return SelectionAction::None;
+                    }
+                }
                 let target_path = if let Some(path) = self.focused_nested_path() {
                     Some(path.to_vec())
                 } else {
@@ -6175,20 +6245,8 @@ impl TabSession {
         list
     }
 
-    pub fn compile_in_page_search(&self) -> Option<regex::Regex> {
-        let q = self.in_page_search_query.trim();
-        if q.is_empty() {
-            return None;
-        }
-        regex::RegexBuilder::new(q)
-            .case_insensitive(true)
-            .build()
-            .or_else(|_| {
-                regex::RegexBuilder::new(&regex::escape(q))
-                    .case_insensitive(true)
-                    .build()
-            })
-            .ok()
+    pub fn compile_in_page_search(&self) -> Option<&scry_runtime::CompiledTextMatcher> {
+        (!self.in_page_search_matcher.is_empty()).then_some(&self.in_page_search_matcher)
     }
 
     pub fn matching_visible_post_indices(
@@ -6196,9 +6254,8 @@ impl TabSession {
         board_code: &str,
         filters: &[FilterRule],
     ) -> Vec<usize> {
-        let re = match self.compile_in_page_search() {
-            Some(r) => r,
-            None => return Vec::new(),
+        let Some(re) = self.compile_in_page_search() else {
+            return Vec::new();
         };
 
         if let Some(stream) = self.post_stream_with_board(board_code) {
@@ -7298,7 +7355,7 @@ impl TabSession {
                 .unwrap_or(matches[matches.len() - 1])
         };
 
-        if curr_focused != target_idx
+        if (curr_focused != target_idx || self.stream.sub_focus.is_some())
             && let Some(orig_id) = self.stream_item_id_at(curr_focused, tab_kind, filters)
         {
             self.stream
@@ -7311,6 +7368,7 @@ impl TabSession {
         }
 
         self.stream.focused_idx = target_idx;
+        self.stream.sub_focus = None;
 
         if let Some(item_no) = self.stream_item_id_at(target_idx, tab_kind, filters) {
             return self.apply_scroll_target_transition(
@@ -8056,107 +8114,32 @@ fn format_u64_stack(mut n: u64, buf: &mut [u8; 20]) -> &str {
     std::str::from_utf8(&buf[pos..]).unwrap_or("")
 }
 
-#[inline]
-fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &[u8]) -> bool {
-    let h = haystack.as_bytes();
-    let n_len = needle_lower.len();
-    if n_len == 0 {
-        return true;
-    }
-    if h.len() < n_len {
-        return false;
-    }
-    let first_lo = needle_lower[0];
-    let first_hi = first_lo.to_ascii_uppercase();
-    let limit = h.len() - n_len;
-    let mut i = 0;
-    while i <= limit {
-        let b = h[i];
-        if (b == first_lo || b == first_hi)
-            && h[i..i + n_len].eq_ignore_ascii_case(needle_lower)
-        {
-            return true;
-        }
-        i += 1;
-    }
-    false
-}
-
-/// Pre-compiled search filter avoiding per-post regex compilation and heap allocations across
-/// 10,000+ post streams.
-pub(crate) enum CompiledSearchFilter {
-    Empty,
-    AsciiLiteral(Vec<u8>),
-    UnicodeLiteral(String),
-    Regex(regex::Regex),
+/// Pre-compiled search filter backed by [`scry_runtime::CompiledTextMatcher`] avoiding per-post
+/// regex compilation and heap allocations across 10,000+ post streams.
+pub(crate) struct CompiledSearchFilter {
+    matcher: scry_runtime::CompiledTextMatcher,
 }
 
 impl CompiledSearchFilter {
     pub fn new(pattern: &str) -> Self {
-        let trimmed = pattern.trim();
-        if trimmed.is_empty() {
-            return Self::Empty;
-        }
-        let has_regex_meta = trimmed.bytes().any(|b| {
-            matches!(
-                b,
-                b'.' | b'*'
-                    | b'+'
-                    | b'?'
-                    | b'^'
-                    | b'$'
-                    | b'('
-                    | b')'
-                    | b'['
-                    | b']'
-                    | b'{'
-                    | b'}'
-                    | b'|'
-                    | b'\\'
-            )
-        });
-        if !has_regex_meta {
-            if trimmed.is_ascii() {
-                return Self::AsciiLiteral(trimmed.as_bytes().to_ascii_lowercase());
-            }
-            return Self::UnicodeLiteral(trimmed.to_lowercase());
-        }
-        match regex::RegexBuilder::new(trimmed)
-            .case_insensitive(true)
-            .build()
-        {
-            Ok(re) => Self::Regex(re),
-            Err(_) => {
-                if trimmed.is_ascii() {
-                    Self::AsciiLiteral(trimmed.as_bytes().to_ascii_lowercase())
-                } else {
-                    Self::UnicodeLiteral(trimmed.to_lowercase())
-                }
-            }
+        Self {
+            matcher: scry_runtime::CompiledTextMatcher::compile_search(pattern),
         }
     }
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        matches!(self, Self::Empty)
+        self.matcher.is_empty()
     }
 
     #[inline]
     pub fn matches_str(&self, field: &str) -> bool {
-        match self {
-            Self::Empty => true,
-            Self::AsciiLiteral(needle_lower) => contains_ascii_case_insensitive(field, needle_lower),
-            Self::UnicodeLiteral(q) => field.to_lowercase().contains(q.as_str()),
-            Self::Regex(re) => re.is_match(field),
-        }
+        self.matcher.is_empty() || self.matcher.is_match(field)
     }
 
     #[inline]
     pub fn matches_any(&self, fields: &[&str]) -> bool {
-        match self {
-            Self::Empty => true,
-            _ => fields.iter().any(|f| !f.is_empty() && self.matches_str(f)),
-        }
+        self.matcher.is_empty() || self.matcher.matches_any(fields)
     }
 }
 

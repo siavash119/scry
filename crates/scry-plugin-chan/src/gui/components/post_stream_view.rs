@@ -872,6 +872,54 @@ impl PostStreamView {
         let max_exp_h = (ctx.viewport_height - 140.0).max(120.0);
         let media_mode = ctx.tab_state.media_expansion_mode_at_path(&current_path);
         let is_root_focused = is_focused && ctx.tab_state.focused_nested_path().is_none();
+        let vis = ctx.tab_state.cached_or_default_stream_visibility();
+        let stub_reason = vis.collapsed_stub_reasons.get(&post_key);
+        let is_highlighted_by_filter = vis.highlighted_post_keys.contains(&post_key);
+        if !for_screenshot
+            && let Some(reason) = stub_reason
+            && !ctx.tab_state.is_filter_stub_expanded(post_key)
+        {
+            let stub_spec = scry_core::CollapsedCardStubSpec::new(
+                crate::model::filter::format_post_stub_subject(post),
+                Some(std::borrow::Cow::Borrowed(reason.as_str())),
+            );
+            let stub_u_spec = scry_core::UniversalCardSpec::from_collapsed_stub(
+                &stub_spec,
+                ctx.font_scale,
+                8.0.into(),
+                is_matched,
+            );
+            let (stub_len, stub_w) = match ctx.post_card_width_mode {
+                PostCardWidthMode::Expand => (Length::Fill, avail_stream_w),
+                PostCardWidthMode::Fixed => {
+                    if ctx.post_card_max_width > 0.0 {
+                        let w = ctx.effective_max_card_width(avail_stream_w);
+                        (Length::Fixed(w), w)
+                    } else {
+                        (Length::Fill, avail_stream_w)
+                    }
+                }
+                PostCardWidthMode::Tight => resolve_universal_post_card_width(
+                    ctx,
+                    avail_stream_w,
+                    &stub_u_spec,
+                    ctx.effective_max_card_width(avail_stream_w),
+                    avail_stream_w,
+                ),
+            };
+            let stub_el = scry_iced::UniversalCard::new(idx, palette)
+                .id(variant.card_id(post_key))
+                .width(stub_len)
+                .font_scale(ctx.font_scale)
+                .focused(is_root_focused)
+                .matched(is_matched)
+                .collapsed_stub(
+                    stub_spec,
+                    post_stream_event(PostStreamMessage::ToggleFilterStub(post_key)),
+                )
+                .into_element();
+            return (stub_el, stub_w);
+        }
         let (file_info_elements, media_items) = build_thread_post_media_items_with_zoom(
             ctx.with_thumbnail_size(thumb_size),
             board_code,
@@ -1102,6 +1150,11 @@ impl PostStreamView {
             .selected(is_selected)
             .is_you(is_you)
             .quotes_you(quotes_you)
+            .highlighted_by_filter(is_highlighted_by_filter)
+            .expanded_filter_stub_maybe(
+                (!for_screenshot && stub_reason.is_some())
+                    .then(|| post_stream_event(PostStreamMessage::ToggleFilterStub(post_key))),
+            )
             .font_scale(ctx.font_scale)
             .show_badges(true, true, true)
             .file_infos(file_info_elements)

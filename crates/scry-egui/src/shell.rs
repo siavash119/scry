@@ -1012,7 +1012,7 @@ impl BrowserShell {
 
     // --- Central ShellCore Dispatch & HostEffects Execution ---
 
-    pub(crate) fn dispatch_shell(&mut self, action: ShellAction) -> bool {
+    pub fn dispatch_shell(&mut self, action: ShellAction) -> bool {
         let _rt_guard = enter_shared_tokio_runtime();
         let fx = self.core.dispatch(action);
         let consumed = fx.key_consumed;

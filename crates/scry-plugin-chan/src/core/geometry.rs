@@ -1276,6 +1276,20 @@ pub fn build_stream_post_universal_card_spec<'a>(
 
     let post = item.post;
     let post_key = post.stream_key();
+    if !session.is_filter_stub_expanded(post_key) {
+        let vis = session.cached_or_default_stream_visibility();
+        if let Some(reason) = vis.collapsed_stub_reasons.get(&post_key) {
+            return UniversalCardSpec::from_collapsed_stub(
+                &scry_core::CollapsedCardStubSpec::new(
+                    crate::model::filter::format_post_stub_subject(post),
+                    Some(Cow::Owned(reason.clone())),
+                ),
+                scale,
+                8.0.into(),
+                is_matched,
+            );
+        }
+    }
     let media_mode = if post.has_file() && !session.is_media_expansion_empty() {
         session.media_expansion_mode_at_path(&[post_key])
     } else {

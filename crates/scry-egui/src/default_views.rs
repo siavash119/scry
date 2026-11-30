@@ -5,14 +5,15 @@ use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 use scry_core::{
-    CardMediaSpec, CardMediaTileKind, CardWidthMode, ContainerViewMode, FeedItem,
-    FeedMediaAttachment, FeedMediaLayout, HeaderItemSpec, MAX_CARD_MEDIA_GRID_TILES, TabId,
-    TabModifyOp, UNIFIED_FEED_THUMB_MAX_BOX, UniversalCardSpec, VIRTUAL_STREAM_CARD_SPACING,
-    compute_universal_card_geometry, is_within_geometry_lookahead, matching_feed_item_indices,
+    CardMediaSpec, CardMediaTileKind, CardWidthMode, CollapsedCardStubSpec, ContainerViewMode,
+    FeedItem, FeedMediaAttachment, FeedMediaLayout, HeaderItemSpec, MAX_CARD_MEDIA_GRID_TILES,
+    TabId, TabModifyOp, UNIFIED_FEED_THUMB_MAX_BOX, UniversalCardSpec, VIRTUAL_STREAM_CARD_SPACING,
+    compute_universal_card_geometry, is_within_geometry_lookahead,
 };
 use scry_runtime::{
     ContainerSurfaceViewModel, CrossUrlMode, CrossUrlRequest, FolderOverviewChildModel,
     RuntimeWindowId, ScrollAlignMode, ScrollOp, ScrollSlot, ShellAction, collect_view_descendants,
+    matching_feed_item_indices,
 };
 use egui::{Align, CornerRadius, Frame, Id, Label, Layout, Margin, RichText, ScrollArea, Stroke};
 
@@ -435,8 +436,23 @@ fn unified_feed_state_hash(
     hasher.finish()
 }
 
+fn unified_feed_stub_subject(item: &FeedItem) -> String {
+    if let Some(ref handle) = item.handle_or_subtitle
+        && !handle.is_empty()
+    {
+        format!("{} {} · {handle}", item.plugin_badge, item.source_label)
+    } else if let Some(ref author) = item.author
+        && !author.is_empty()
+    {
+        format!("{} {} · {author}", item.plugin_badge, item.source_label)
+    } else {
+        format!("{} {}", item.plugin_badge, item.source_label)
+    }
+}
+
 fn build_feed_item_card_spec<'a>(
     item: &'a FeedItem,
+    stub_reason: Option<&'a str>,
     is_matched: bool,
     uf_stream: &scry_core::VirtualStream<u8>,
     media_store: &scry_runtime::MediaStore,
@@ -445,6 +461,15 @@ fn build_feed_item_card_spec<'a>(
 ) -> UniversalCardSpec<'a> {
     let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
     let item_key = item.stable_u64_key();
+    if let Some(reason) = stub_reason
+        && !uf_stream.is_filter_stub_expanded(item_key)
+    {
+        let stub_spec = CollapsedCardStubSpec::new(
+            unified_feed_stub_subject(item),
+            Some(Cow::Borrowed(reason)),
+        );
+        return UniversalCardSpec::from_collapsed_stub(&stub_spec, 1.0, 12.0.into(), is_matched);
+    }
 
     let mut header_items = vec![
         HeaderItemSpec {
@@ -604,6 +629,7 @@ fn render_unified_feed(
 ) {
     let folder_title = surface_vm.folder_title.as_str();
     let feed_items = surface_vm.feed_items.as_slice();
+    let collapsed_stub_reasons = &surface_vm.collapsed_stub_reasons;
     let newest_first = surface_vm.newest_first;
     let media_only = surface_vm.media_only;
     let selected_count = surface_vm.selected_count;
@@ -618,6 +644,8 @@ fn render_unified_feed(
     let ui_font_scale = body_pt / 13.0;
 
     // Container Feed Toolbar
+    let mut filter_buf = surface_vm.filter_query.clone();
+    let mut filter_changed: Option<String> = None;
     let mut toggle_sort = false;
     let mut toggle_media_only = false;
     let mut toggle_selected_only = false;
@@ -667,6 +695,14 @@ fn render_unified_feed(
                 if ui.small_button("↻ Refresh").clicked() {
                     refresh_clicked = true;
                 }
+                let flt_resp = ui.add(
+                    egui::TextEdit::singleline(&mut filter_buf)
+                        .hint_text("Filter (/regex/i)…")
+                        .desired_width(160.0),
+                );
+                if flt_resp.changed() {
+                    filter_changed = Some(filter_buf);
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.small_button("+ New Child Tab").clicked() {
                         add_child = true;
@@ -674,6 +710,17 @@ fn render_unified_feed(
                 });
             });
         });
+
+    if let Some(new_filter) = filter_changed {
+        let _ = shell.dispatch_shell(ShellAction::SetUnifiedFeedFilterQuery {
+            container_id,
+            query: new_filter,
+        });
+        if let Some(uf) = shell.feed_ui.get_mut(container_id) {
+            uf.reset_virtual_list();
+        }
+        return;
+    }
 
     if toggle_selected_only {
         let _ = shell.dispatch_shell(ShellAction::ToggleUnifiedFeedSelectedOnly { container_id });
@@ -751,6 +798,9 @@ fn render_unified_feed(
         .search
         .filter(|s| s.highlight_enabled && !s.query.trim().is_empty())
         .map(|s| s.query.trim());
+    let highlight_matcher = highlight_query
+        .map(scry_runtime::CompiledTextMatcher::compile_search)
+        .unwrap_or_default();
     let mut matched_flags = vec![false; feed_items.len()];
     if let Some(q) = highlight_query {
         for m_idx in matching_feed_item_indices(feed_items, q) {
@@ -803,12 +853,15 @@ fn render_unified_feed(
     newest_first.hash(&mut filter_hasher);
     media_only.hash(&mut filter_hasher);
     selected_only.hash(&mut filter_hasher);
+    surface_vm.filter_query.hash(&mut filter_hasher);
+    collapsed_stub_reasons.len().hash(&mut filter_hasher);
     let filter_geom_key = filter_hasher.finish();
     uf_state.ensure_geometry_keys(width_geom_key, filter_geom_key);
 
     let mut est_cfg_hasher = std::collections::hash_map::DefaultHasher::new();
     width_geom_key.hash(&mut est_cfg_hasher);
     highlight_query.hash(&mut est_cfg_hasher);
+    collapsed_stub_reasons.len().hash(&mut est_cfg_hasher);
     uf_state
         .stream
         .expansion_state_hash()
@@ -820,7 +873,7 @@ fn render_unified_feed(
         media_only,
         feed_items,
         highlight_query,
-        uf_state.stream.expansion_state_hash(),
+        uf_state.stream.expansion_state_hash() ^ (collapsed_stub_reasons.len() as u64),
         uf_state.stream.sub_focus,
     );
 
@@ -837,6 +890,7 @@ fn render_unified_feed(
     let mut open_url: Option<(TabId, String, CrossUrlMode)> = None;
     let mut clicked_focus_idx: Option<(usize, Option<u8>)> = None;
     let mut toggled_selection_key: Option<u64> = None;
+    let mut toggled_stub_key: Option<(usize, u64)> = None;
     let mut media_toggle_item: Option<(usize, u64, u8)> = None;
     let mut media_zoom_item: Option<(usize, u64, u8)> = None;
     let mut media_reveal_item: Option<(u64, u8)> = None;
@@ -854,6 +908,7 @@ fn render_unified_feed(
         |idx| feed_items[idx].stable_u64_key(),
         |idx, _| {
             let item = &feed_items[idx];
+            let item_key = item.stable_u64_key();
             let exact = is_within_geometry_lookahead(
                 idx,
                 feed_items.len(),
@@ -864,6 +919,7 @@ fn render_unified_feed(
             let is_matched = matched_flags.get(idx).copied().unwrap_or(false);
             let spec = build_feed_item_card_spec(
                 item,
+                collapsed_stub_reasons.get(&item_key).map(String::as_str),
                 is_matched,
                 &stream_snapshot,
                 media_store,
@@ -891,15 +947,46 @@ fn render_unified_feed(
             let item_key = item.stable_u64_key();
             let is_focused = idx == cur_focused_idx;
             let is_matched = matched_flags.get(idx).copied().unwrap_or(false);
+            let stub_reason = collapsed_stub_reasons.get(&item_key);
             let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
             let spec = build_feed_item_card_spec(
                 item,
+                stub_reason.map(String::as_str),
                 is_matched,
                 &stream_snapshot,
                 media_store,
                 est_inner_w,
                 max_exp_h,
             );
+
+            if let Some(reason) = stub_reason
+                && !stream_snapshot.is_filter_stub_expanded(item_key)
+            {
+                let stub_spec = CollapsedCardStubSpec::new(
+                    unified_feed_stub_subject(item),
+                    Some(Cow::Borrowed(reason.as_str())),
+                );
+                let c_resp = UniversalCard::new(idx, &p)
+                    .id(unified_feed_card_id(container_id, idx))
+                    .width_mode(card_width_mode, max_card_width, Some(&spec))
+                    .focused(is_focused)
+                    .matched(is_matched)
+                    .collapsed_stub(stub_spec)
+                    .show(row_ui);
+                if c_resp.stub_toggle_clicked {
+                    toggled_stub_key = Some((idx, item_key));
+                } else if c_resp.clicked {
+                    clicked_focus_idx = Some((idx, None));
+                }
+                return (
+                    item_key,
+                    CardSlotRects {
+                        card_rect: c_resp.card_rect,
+                        body_rect: c_resp.body_rect,
+                        media_rect: c_resp.media_rect,
+                    },
+                );
+            }
 
             let semantic_border = if item.is_highlighted {
                 Some((p.accent_orange, 2.0))
@@ -932,6 +1019,7 @@ fn render_unified_feed(
                 .matched(is_matched)
                 .semantic_border(semantic_border)
                 .selectable(is_selected)
+                .expanded_filter_stub(stub_reason.is_some())
                 .sense_click(true)
                 .sense_middle_click(true)
                 .header_left(|ui| {
@@ -1002,16 +1090,52 @@ fn render_unified_feed(
             }
 
             if !item.body_summary.is_empty() {
-                card = card.body(|ui| {
-                    ui.add(
-                        Label::new(
-                            RichText::new(&item.body_summary)
-                                .size(13.0)
-                                .line_height(Some(crate::theme::body_line_height(13.0)))
-                                .color(p.text_primary),
-                        )
-                        .selectable(true),
-                    );
+                let body_ranges = if is_matched && !highlight_matcher.is_empty() {
+                    highlight_matcher.find_ranges(&item.body_summary)
+                } else {
+                    Vec::new()
+                };
+                card = card.body(move |ui| {
+                    if !body_ranges.is_empty() {
+                        let mut job = egui::text::LayoutJob::default();
+                        let font_id = egui::FontId::proportional(13.0);
+                        let line_height = Some(crate::theme::body_line_height(13.0));
+                        let base_fmt = egui::TextFormat {
+                            font_id: font_id.clone(),
+                            color: p.text_primary,
+                            line_height,
+                            ..Default::default()
+                        };
+                        let hl_fmt = egui::TextFormat {
+                            font_id,
+                            color: crate::theme::contrast_text_on_highlight(&p),
+                            background: p.match_highlight,
+                            line_height,
+                            ..Default::default()
+                        };
+                        let mut cursor = 0usize;
+                        for r in &body_ranges {
+                            if r.start > cursor {
+                                job.append(&item.body_summary[cursor..r.start], 0.0, base_fmt.clone());
+                            }
+                            job.append(&item.body_summary[r.start..r.end], 0.0, hl_fmt.clone());
+                            cursor = r.end;
+                        }
+                        if cursor < item.body_summary.len() {
+                            job.append(&item.body_summary[cursor..], 0.0, base_fmt);
+                        }
+                        ui.add(Label::new(job).selectable(true));
+                    } else {
+                        ui.add(
+                            Label::new(
+                                RichText::new(&item.body_summary)
+                                    .size(13.0)
+                                    .line_height(Some(crate::theme::body_line_height(13.0)))
+                                    .color(p.text_primary),
+                            )
+                            .selectable(true),
+                        );
+                    }
                 });
             }
 
@@ -1234,6 +1358,9 @@ fn render_unified_feed(
             if let Some(pl) = play_ext_cell.take() {
                 play_external_media = Some(pl);
             }
+            if c_resp.stub_toggle_clicked {
+                toggled_stub_key = Some((idx, item_key));
+            }
             if c_resp.selection_toggled {
                 toggled_selection_key = Some(item_key);
             }
@@ -1275,7 +1402,13 @@ fn render_unified_feed(
     if let Some((idx, sub_opt)) = clicked_focus_idx {
         let _ = uf_state.stream.set_focus(idx, sub_opt);
     }
-    if let Some((item_key, tile_u8)) = media_reveal_item {
+    if let Some((idx, item_key)) = toggled_stub_key {
+        let _ = uf_state.stream.set_focus(idx, None);
+        uf_state.stream.toggle_filter_stub_expanded(item_key);
+        uf_state.invalidate_measured_height(item_key);
+        uf_state.virtual_list.reset();
+        ui.ctx().request_repaint();
+    } else if let Some((item_key, tile_u8)) = media_reveal_item {
         uf_state
             .stream
             .reveal_sensitive_media(item_key, Some(tile_u8));
@@ -1374,6 +1507,7 @@ pub fn render_unified_feed_screenshot_cards(
                 let item_key = item.stable_u64_key();
                 let mut spec = build_feed_item_card_spec(
                     item,
+                    None,
                     false,
                     &job.stream,
                     media_store,

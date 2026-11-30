@@ -226,17 +226,70 @@ pub fn render_stream_post_card(
     let is_you = env.session.is_post_you(board_code, post);
     let quotes_you = env.session.post_quotes_you(board_code, post);
     let is_selected = !for_screenshot && env.session.is_post_selected(post_key);
+    let vis = env.session.cached_or_default_stream_visibility();
+    let stub_reason = vis.collapsed_stub_reasons.get(&post_key);
+    let is_highlighted_by_filter = vis.highlighted_post_keys.contains(&post_key);
+
+    let avail_stream_w = ui.available_width().max(200.0);
+    let max_outer_w = env.effective_max_outer_width(avail_stream_w);
+    if !for_screenshot
+        && let Some(reason) = stub_reason
+        && !env.session.is_filter_stub_expanded(post_key)
+    {
+        let stub_spec = scry_core::CollapsedCardStubSpec::new(
+            crate::model::filter::format_post_stub_subject(post),
+            Some(std::borrow::Cow::Borrowed(reason.as_str())),
+        );
+        let stub_u_spec = scry_core::UniversalCardSpec::from_collapsed_stub(
+            &stub_spec,
+            scale,
+            CardPadding {
+                top: 6.0,
+                right: 12.0,
+                bottom: 6.0,
+                left: 12.0,
+            },
+            show_matched,
+        );
+        let stub_outer_w = match env.width_mode {
+            CardWidthMode::Expand => Some(avail_stream_w),
+            CardWidthMode::Fixed => Some(max_outer_w),
+            CardWidthMode::Tight => Some(
+                compute_egui_card_width(ui.ctx(), &stub_u_spec, avail_stream_w, env.max_card_width)
+                    .min(avail_stream_w),
+            ),
+        };
+        let mut stub_card = UniversalCard::new(idx, &p)
+            .outer_width(stub_outer_w)
+            .font_scale(scale)
+            .focused(is_focused)
+            .matched(show_matched)
+            .collapsed_stub(stub_spec);
+        if let Some(tid) = env.tab_id {
+            stub_card = stub_card.id(egui_post_card_id(tid, post_key));
+        }
+        let resp = stub_card.show(ui);
+        if resp.stub_toggle_clicked {
+            out_messages.push(Message::PostStream(PostStreamMessage::PostFocused(idx)));
+            out_messages.push(Message::PostStream(PostStreamMessage::ToggleFilterStub(
+                post_key,
+            )));
+        } else if resp.clicked {
+            out_messages.push(Message::PostStream(PostStreamMessage::PostFocused(idx)));
+        }
+        return resp;
+    }
 
     let semantic_border = if is_you {
         Some((p.accent_green, 2.0))
     } else if quotes_you {
         Some((p.accent_orange, 2.0))
+    } else if is_highlighted_by_filter {
+        Some((p.match_highlight, 1.5))
     } else {
         None
     };
 
-    let avail_stream_w = ui.available_width().max(200.0);
-    let max_outer_w = env.effective_max_outer_width(avail_stream_w);
     let max_inner_w = (max_outer_w - 28.0).max(160.0);
     let max_exp_h = (env.viewport_height - 140.0).max(120.0);
     let max_thumb_box = if env.is_container { 175.0 } else { 200.0 };
@@ -398,6 +451,7 @@ pub fn render_stream_post_card(
             .matched(show_matched)
             .for_screenshot(for_screenshot)
             .semantic_border(semantic_border)
+            .expanded_filter_stub(!for_screenshot && stub_reason.is_some())
             .sense_click(!for_screenshot);
 
         if let Some(tid) = env.tab_id {
@@ -612,7 +666,11 @@ pub fn render_stream_post_card(
     nested_slot_sink.extend(slot_cell.into_inner());
     out_messages.extend(msg_cell.into_inner());
     if !for_screenshot {
-        if let Some(att_idx) = resp.attachment_clicked {
+        if resp.stub_toggle_clicked {
+            out_messages.push(Message::PostStream(PostStreamMessage::ToggleFilterStub(
+                post_key,
+            )));
+        } else if let Some(att_idx) = resp.attachment_clicked {
             out_messages.push(Message::PostStream(PostStreamMessage::PostFocused(idx)));
             out_messages.push(Message::PostStream(PostStreamMessage::SelectAttachment {
                 path: vec![post_key],

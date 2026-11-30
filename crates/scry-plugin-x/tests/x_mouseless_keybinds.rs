@@ -417,7 +417,7 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
         shell
             .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
             .and_then(|t| t.get(tid))
-            .is_some_and(|s| s.expanded_filter_stubs.contains(&903))
+            .is_some_and(|s| s.stream.is_filter_stub_expanded(903))
     );
 
     // StreamJumpList: #903 quotes in-stream post #901 (idx 0).

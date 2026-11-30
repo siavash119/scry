@@ -1,6 +1,5 @@
 //! Bottom in-page search bar (`egui::Panel::bottom`, opened via `Ctrl+f` or `/`).
 
-use scry_core::{matching_feed_item_indices, sort_feed_items_chronologically};
 use scry_runtime::{RuntimeWindowId, SearchStatus, ShellAction};
 use egui::{Align, Id, Layout, RichText, TextEdit};
 
@@ -180,22 +179,9 @@ fn compute_window_search_status(
         .get(&active_id)
         .is_some_and(|n| n.is_container())
     {
-        let (mut items, _) = shell.core.router().collect_feed_items(
-            shell.core.workspace(),
-            win.tab_tree(),
-            active_id,
-            shell.core.media_store(),
-            shell.core.settings(),
-            shell.core.settings().profile().is_standalone,
-        );
-        if shell.core.settings().unified_feed_media_only {
-            items.retain(scry_core::FeedItem::has_media);
-        }
-        sort_feed_items_chronologically(
-            &mut items,
-            shell.core.settings().unified_feed_newest_first,
-        );
-        let hits = matching_feed_item_indices(&items, query);
+        let hits = shell
+            .core
+            .unified_feed_search_matches(Some(wid), active_id, query);
         let cur_idx = shell
             .unified_feed_focused_idx(active_id)
             .and_then(|f| hits.iter().position(|&i| i == f))

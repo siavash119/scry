@@ -305,12 +305,10 @@ impl XEguiView {
         if tab.stream.is_selected_only() {
             tab.stream.selection.state_hash().hash(&mut h);
         }
-        tab.expanded_filter_stubs.len().hash(&mut h);
-        let mut stub_xor = 0u64;
-        for &sid in &tab.expanded_filter_stubs {
-            stub_xor ^= sid.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        tab.stream.expanded_filter_stubs.len().hash(&mut h);
+        for &sid in &tab.stream.expanded_filter_stubs {
+            sid.hash(&mut h);
         }
-        stub_xor.hash(&mut h);
         core.settings.hide_posts_before_op.hash(&mut h);
         core.settings.filter_rules.hash(&mut h);
         tab.inline_resolved_posts.len().hash(&mut h);
@@ -535,6 +533,7 @@ impl XEguiView {
         vstate.stream.expanded_media = tab.stream.expanded_media.clone();
         vstate.stream.zoomed_media = tab.stream.zoomed_media.clone();
         vstate.stream.revealed_sensitive_media = tab.stream.revealed_sensitive_media.clone();
+        vstate.stream.expanded_filter_stubs = tab.stream.expanded_filter_stubs.clone();
         vstate.stream.selection = tab.stream.selection.clone();
         let current_scroll_y = vstate.stream.scroll_y;
         let est_content_h = vstate.stream.content_height;
@@ -622,37 +621,27 @@ impl XEguiView {
                         matched_rule_label,
                         depth,
                     } => {
-                        let mut pad = card_padding_for_depth(*depth);
-                        pad.top = 6.0;
-                        pad.bottom = 6.0;
-                        let lbl = format!(
-                            "🔇 Filtered post by @{} ({}) — activate to expand",
-                            post.author.handle, matched_rule_label
+                        let pad = card_padding_for_depth(*depth);
+                        let stub = scry_egui::CollapsedCardStubSpec::new(
+                            format!("post by @{}", post.author.handle),
+                            Some(std::borrow::Cow::Borrowed(matched_rule_label.as_str())),
                         );
                         let resp = UniversalCard::new(idx, &p)
                             .id(Id::unique(("x_egui_filter_stub", tab_id, item_key)))
                             .width_mode(width_mode, max_card_w, Some(spec))
                             .padding(pad)
-                            .compact(true)
                             .font_scale(scale)
                             .focused(is_focused)
                             .matched(is_matched)
                             .selectable(tab.stream.is_card_selected(post.status_id))
-                            .sense_click(true)
-                            .header_left(|ui| {
-                                ui.label(
-                                    RichText::new(&lbl)
-                                        .size((12.0 * scale).round())
-                                        .color(p.text_muted),
-                                );
-                            })
+                            .collapsed_stub(stub)
                             .show(ui);
                         if resp.selection_toggled {
                             pending_emits.push(XMessage::TogglePostSelection {
                                 tab_id,
                                 status_id: post.status_id,
                             });
-                        } else if resp.clicked {
+                        } else if resp.stub_toggle_clicked {
                             pending_emits.push(XMessage::ToggleFilterStubExpanded {
                                 tab_id,
                                 status_id: post.status_id,
@@ -822,6 +811,7 @@ impl XEguiView {
                             .focused(is_focused)
                             .matched(is_matched)
                             .selectable(tab.stream.is_card_selected(post.status_id))
+                            .expanded_filter_stub(tab.stream.is_filter_stub_expanded(post.status_id))
                             .sense_click(true);
 
                         if *is_focal {
@@ -1203,6 +1193,11 @@ impl XEguiView {
                         pending_emits.extend(emitted);
                         if resp.selection_toggled {
                             pending_emits.push(XMessage::TogglePostSelection {
+                                tab_id,
+                                status_id: post.status_id,
+                            });
+                        } else if resp.stub_toggle_clicked {
+                            pending_emits.push(XMessage::ToggleFilterStubExpanded {
                                 tab_id,
                                 status_id: post.status_id,
                             });

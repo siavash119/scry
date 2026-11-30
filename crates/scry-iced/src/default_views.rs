@@ -3,15 +3,15 @@ use std::hash::{Hash, Hasher};
 
 use scry_core::{
     CARD_MEDIA_GRID_GAP, CardMediaGridSpec, CardMediaTileKind, CardMediaTileSpec, CardWidthMode,
-    ContainerViewMode, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT, FeedItem, FeedMediaAttachment,
-    FeedMediaLayout, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, ImageScalingMode,
+    CollapsedCardStubSpec, ContainerViewMode, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT, FeedItem,
+    FeedMediaAttachment, FeedMediaLayout, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, ImageScalingMode,
     MAX_CARD_MEDIA_GRID_TILES, RouteMeta, TabId, TabTree, UNIFIED_FEED_THUMB_MAX_BOX,
-    matching_feed_item_indices,
 };
 use scry_runtime::{
     BlankTabViewModel, ContainerModeBarViewModel, DormantPluginViewModel, FolderOverviewChildModel,
-    SidebarBadgeKind, UnclaimedUrlViewModel, project_blank_tab_model, project_container_mode_bar,
-    project_dormant_plugin_model, project_folder_overview_rows, project_unclaimed_url_model,
+    SidebarBadgeKind, UnclaimedUrlViewModel, matching_feed_item_indices, project_blank_tab_model,
+    project_container_mode_bar, project_dormant_plugin_model, project_folder_overview_rows,
+    project_unclaimed_url_model,
 };
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Padding, Widget};
@@ -68,6 +68,14 @@ pub enum DefaultViewMessage {
     },
     ClearFeedSelection(TabId),
     ToggleFeedSelectedOnly(TabId),
+    SetUnifiedFeedFilterQuery {
+        container_id: TabId,
+        query: String,
+    },
+    ToggleFeedFilterStub {
+        container_id: TabId,
+        item_key: u64,
+    },
     RefreshUnifiedFeed(TabId),
     RevealFeedSensitive {
         container_id: TabId,
@@ -425,8 +433,23 @@ fn unified_feed_sub_header_lines(item: &FeedItem) -> Vec<String> {
     lines
 }
 
+fn unified_feed_stub_subject(item: &FeedItem) -> String {
+    if let Some(ref handle) = item.handle_or_subtitle
+        && !handle.is_empty()
+    {
+        format!("{} {} · {handle}", item.plugin_badge, item.source_label)
+    } else if let Some(ref author) = item.author
+        && !author.is_empty()
+    {
+        format!("{} {} · {author}", item.plugin_badge, item.source_label)
+    } else {
+        format!("{} {}", item.plugin_badge, item.source_label)
+    }
+}
+
 fn unified_feed_card_spec<'a>(
     item: &'a FeedItem,
+    stub_reason: Option<&'a str>,
     is_matched: bool,
     stream_ctrl: &VirtualStreamController<u8>,
     media_cache: Option<&MediaCache>,
@@ -435,6 +458,15 @@ fn unified_feed_card_spec<'a>(
 ) -> UniversalCardSpec<'a> {
     let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
     let item_key = item.stable_u64_key();
+    if let Some(reason) = stub_reason
+        && !stream_ctrl.stream.is_filter_stub_expanded(item_key)
+    {
+        let stub_spec = CollapsedCardStubSpec::new(
+            unified_feed_stub_subject(item),
+            Some(Cow::Borrowed(reason)),
+        );
+        return UniversalCardSpec::from_collapsed_stub(&stub_spec, 1.0, 12.0.into(), is_matched);
+    }
 
     let mut header_items = vec![
         HeaderItemSpec {
@@ -769,6 +801,7 @@ pub fn estimate_unified_feed_item_heights_with_config(
             let is_matched = matched_flags.get(idx).copied().unwrap_or(false);
             unified_feed_card_spec(
                 &items[idx],
+                None,
                 is_matched,
                 stream_ctrl,
                 media_cache,
@@ -792,6 +825,8 @@ pub struct UnifiedFeedViewContext<'a, 'b> {
     pub media_only: bool,
     pub selected_count: usize,
     pub selected_only: bool,
+    pub filter_query: &'a str,
+    pub collapsed_stub_reasons: std::collections::HashMap<u64, String>,
     pub child_tab_count: usize,
     pub modifiers: iced::keyboard::Modifiers,
     pub palette: AppPalette,
@@ -849,9 +884,20 @@ pub fn view_container_unified_feed<'a>(
                 DefaultViewMessage::ClearFeedSelection(container_id),
             );
     }
+    let filter_query = ctx.filter_query;
+    let collapsed_stub_reasons = ctx.collapsed_stub_reasons;
     let toolbar = toolbar_builder
         .push_button(sort_label, DefaultViewMessage::ToggleFeedSortOrder)
         .push_button("↻ Refresh", DefaultViewMessage::RefreshUnifiedFeed(container_id))
+        .search_for_tab(
+            container_id,
+            "Filter (/regex/i)…",
+            filter_query,
+            move |query| DefaultViewMessage::SetUnifiedFeedFilterQuery {
+                container_id,
+                query,
+            },
+        )
         .push_right_button("+ New Child Tab", DefaultViewMessage::OpenNewChildTab)
         .view();
 
@@ -911,12 +957,20 @@ pub fn view_container_unified_feed<'a>(
             .focused(Some(focused_idx));
         cfg.width_mode = card_width_mode;
         cfg.max_card_width = max_card_width;
+        let extra_stub_hash = if collapsed_stub_reasons.is_empty() && filter_query.is_empty() {
+            0
+        } else {
+            let mut stub_hasher = std::collections::hash_map::DefaultHasher::new();
+            collapsed_stub_reasons.len().hash(&mut stub_hasher);
+            filter_query.hash(&mut stub_hasher);
+            stub_hasher.finish()
+        };
         cfg.state_hash = unified_feed_state_hash(
             newest_first,
             media_only,
             items,
             highlight_query,
-            stream_ctrl.stream.expansion_state_hash(),
+            stream_ctrl.stream.expansion_state_hash() ^ extra_stub_hash,
             stream_ctrl.stream.sub_focus,
         );
         cfg.cache_item_layouts = true;
@@ -927,9 +981,11 @@ pub fn view_container_unified_feed<'a>(
             |idx| items[idx].stable_u64_key(),
             |idx| {
                 let item = &items[idx];
+                let item_key = item.stable_u64_key();
                 let is_matched = matched_flags.get(idx).copied().unwrap_or(false);
                 unified_feed_card_spec(
                     item,
+                    collapsed_stub_reasons.get(&item_key).map(String::as_str),
                     is_matched,
                     stream_ctrl,
                     Some(media_cache),
@@ -942,6 +998,28 @@ pub fn view_container_unified_feed<'a>(
                 let item_key = item.stable_u64_key();
                 let is_focused = idx == focused_idx;
                 let is_matched = matched_flags.get(idx).copied().unwrap_or(false);
+                let stub_reason = collapsed_stub_reasons.get(&item_key);
+                if let Some(reason) = stub_reason
+                    && !stream_ctrl.stream.is_filter_stub_expanded(item_key)
+                {
+                    let stub_spec = CollapsedCardStubSpec::new(
+                        unified_feed_stub_subject(item),
+                        Some(Cow::Borrowed(reason.as_str())),
+                    );
+                    return UniversalCard::new(idx, &p)
+                        .id(unified_feed_card_id(container_id, idx))
+                        .width(width_len)
+                        .focused(is_focused)
+                        .matched(is_matched)
+                        .collapsed_stub(
+                            stub_spec,
+                            DefaultViewMessage::ToggleFeedFilterStub {
+                                container_id,
+                                item_key,
+                            },
+                        )
+                        .into_element();
+                }
                 let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
                 let time_str = item.timestamp_display.clone();
 
@@ -987,6 +1065,12 @@ pub fn view_container_unified_feed<'a>(
                             item_key,
                         },
                     )
+                    .expanded_filter_stub_maybe(stub_reason.map(|_| {
+                        DefaultViewMessage::ToggleFeedFilterStub {
+                            container_id,
+                            item_key,
+                        }
+                    }))
                     .on_press(DefaultViewMessage::UnifiedFeedStream {
                         container_id,
                         message: VirtualStreamMessage::FocusItem {
@@ -1350,6 +1434,7 @@ pub fn build_unified_feed_screenshot_cards<'a>(
         let item_key = item.stable_u64_key();
         let mut spec = unified_feed_card_spec(
             item,
+            None,
             false,
             &temp_ctrl,
             Some(media_cache),
