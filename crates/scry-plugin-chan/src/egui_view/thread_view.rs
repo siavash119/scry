@@ -674,7 +674,7 @@ pub fn ui_post_stream(
         for_screenshot: false,
     };
 
-    let mut nested_slots: Vec<(u64, Option<Vec<u64>>, CardSlotRects)> = Vec::new();
+    let mut nested_slots: Vec<crate::egui_view::post_card::NestedSlotEntry> = Vec::new();
     let ChanEguiTabCache {
         post_stream,
         rich_comments,
@@ -727,8 +727,21 @@ pub fn ui_post_stream(
                 &mut nested_slots,
                 out_messages,
             );
+            let stream_key = item.post.stream_key();
+            if !card_resp.media_slot_rects.is_empty() {
+                nested_slots.push((
+                    stream_key,
+                    None,
+                    CardSlotRects {
+                        card_rect: card_resp.card_rect,
+                        body_rect: card_resp.body_rect,
+                        media_rect: card_resp.media_rect,
+                    },
+                    card_resp.media_slot_rects,
+                ));
+            }
             (
-                item.post.stream_key(),
+                stream_key,
                 CardSlotRects {
                     card_rect: card_resp.card_rect,
                     body_rect: card_resp.body_rect,
@@ -738,10 +751,15 @@ pub fn ui_post_stream(
         },
     );
 
-    for (root_no, sub_path, slots) in nested_slots {
+    for (root_no, sub_path, slots, media_rects) in nested_slots {
+        if sub_path.is_some() {
+            tab_cache
+                .post_stream
+                .record_slot_rects(root_no, sub_path.clone(), slots);
+        }
         tab_cache
             .post_stream
-            .record_slot_rects(root_no, sub_path, slots);
+            .record_media_attachment_rects(root_no, sub_path, &media_rects);
     }
 
     // Sync viewport metrics back to ChanCore TabSession when changed outside deadband

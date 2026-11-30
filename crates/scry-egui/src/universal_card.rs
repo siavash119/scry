@@ -413,11 +413,12 @@ pub fn show_collapsible_body(
 }
 
 /// Immediate-mode layout & interaction result returned by [`UniversalCard::show`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct UniversalCardResponse {
     pub card_rect: Rect,
     pub body_rect: Rect,
     pub media_rect: Option<Rect>,
+    pub media_slot_rects: Vec<Rect>,
     pub attachment_clicked: Option<usize>,
     pub clicked: bool,
     pub middle_clicked: bool,
@@ -1170,10 +1171,13 @@ impl<'a> UniversalCard<'a> {
             }
         }
 
+        let slot_rects_out: Vec<Rect> = media_slot_rects.iter().map(|&(_, r)| r).collect();
+
         UniversalCardResponse {
             card_rect,
             body_rect,
             media_rect,
+            media_slot_rects: slot_rects_out,
             attachment_clicked,
             clicked,
             middle_clicked,

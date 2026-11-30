@@ -3,8 +3,7 @@ use iced::widget::{button, column, container, mouse_area, row, scrollable, text,
 use iced::{Element, Length};
 
 use crate::gui::components::post_card::{
-    build_thread_post_media_configured, resolve_post_card_width, HeaderItemSpec, PostCard,
-    PostCardWidthSpec, PostMediaLayoutConfig, PostMediaRequest,
+    HeaderItemSpec, PostCard, PostCardWidthSpec, PostMediaLayoutConfig, resolve_post_card_width,
 };
 use crate::gui::components::rich_comment::{
     render_collapsible_op_comment, render_selectable_comment_static,
@@ -207,31 +206,39 @@ impl BoardView {
                     let op_path = vec![op.no];
                     let is_media_expanded = ctx.tab_state.is_media_path_expanded(&op_path);
                     let max_op_outer_w = ctx.effective_max_card_width(available_stream_w);
+                    let is_root_focused =
+                        is_focused && ctx.tab_state.focused_nested_path().is_none();
                     let max_op_exp_h = (ctx.viewport_height - 140.0).max(200.0);
-                    let (file_info, media, should_push_down, _) =
-                        build_thread_post_media_configured(
+                    let (op_file_infos, op_media_items) =
+                        crate::gui::components::post_card::build_thread_post_media_items_with_zoom(
                             ctx.with_thumbnail_size(175.0),
-                            PostMediaRequest {
-                                board_code: eff_board,
-                                thread_no: op.no,
-                                post: op,
-                                current_path: &op_path,
-                                expansion_mode: if is_media_expanded {
-                                    scry_core::MediaExpansionMode::Fit
-                                } else {
-                                    scry_core::MediaExpansionMode::Thumbnail
-                                },
-                                on_toggle_media: Some(board_event(
-                                    BoardMessage::ToggleExpandMedia(op.no),
-                                )),
-                                on_toggle_zoom: None,
-                                on_open_external: None,
-                                layout: PostMediaLayoutConfig {
-                                    max_inner_width: (max_op_outer_w - 24.0).max(160.0),
-                                    max_expanded_height: max_op_exp_h,
-                                    col_gap: 12.0,
-                                    extra_min_text_width: 0.0,
-                                },
+                            eff_board,
+                            op.no,
+                            op,
+                            &op_path,
+                            PostMediaLayoutConfig {
+                                max_inner_width: (max_op_outer_w - 24.0).max(160.0),
+                                max_expanded_height: max_op_exp_h,
+                                col_gap: 12.0,
+                                extra_min_text_width: 0.0,
+                            },
+                            is_root_focused,
+                            false,
+                            |att_idx| {
+                                (
+                                    Some(board_event(BoardMessage::ToggleExpandAttachment {
+                                        post_no: op.no,
+                                        attachment_idx: att_idx,
+                                    })),
+                                    None,
+                                    None,
+                                    (op.attachment_count() >= 2).then(|| {
+                                        board_event(BoardMessage::SelectAttachment {
+                                            post_no: op.no,
+                                            attachment_idx: att_idx,
+                                        })
+                                    }),
+                                )
                             },
                         );
 
@@ -264,8 +271,6 @@ impl BoardView {
                         extra_children.push(indented_reply);
                     }
 
-                    let is_root_focused =
-                        is_focused && ctx.tab_state.focused_nested_path().is_none();
                     let is_you = ctx.tab_state.is_you_post(op.no);
                     let quotes_you = ctx.tab_state.quotes_you_post(op);
 
@@ -367,8 +372,8 @@ impl BoardView {
                         .background(p.bg_card)
                         .push_trailing_header(stats_badge)
                         .push_right_header(open_btn)
-                        .file_info(file_info)
-                        .media(media, should_push_down)
+                        .file_infos(op_file_infos)
+                        .media_items(op_media_items)
                         .comment(comment_element)
                         .delete_bar(delete_bar)
                         .on_number_click(board_event(BoardMessage::QuotePost {
@@ -501,28 +506,36 @@ impl BoardView {
             },
         );
 
-        let (reply_file_info, reply_media, should_push_down, _) =
-            build_thread_post_media_configured(
+        let (reply_file_infos, reply_media_items) =
+            crate::gui::components::post_card::build_thread_post_media_items_with_zoom(
                 reply_ctx,
-                PostMediaRequest {
-                    board_code,
-                    thread_no,
-                    post: reply,
-                    current_path: &reply_path,
-                    expansion_mode: if is_media_expanded {
-                        scry_core::MediaExpansionMode::Fit
-                    } else {
-                        scry_core::MediaExpansionMode::Thumbnail
-                    },
-                    on_toggle_media: Some(board_event(BoardMessage::ToggleExpandMedia(reply.no))),
-                    on_toggle_zoom: None,
-                    on_open_external: None,
-                    layout: PostMediaLayoutConfig {
-                        max_inner_width: (max_reply_body_outer_w - 16.0).max(160.0),
-                        max_expanded_height: max_reply_exp_h,
-                        col_gap: 10.0,
-                        extra_min_text_width: 0.0,
-                    },
+                board_code,
+                thread_no,
+                reply,
+                &reply_path,
+                PostMediaLayoutConfig {
+                    max_inner_width: (max_reply_body_outer_w - 16.0).max(160.0),
+                    max_expanded_height: max_reply_exp_h,
+                    col_gap: 10.0,
+                    extra_min_text_width: 0.0,
+                },
+                is_reply_focused,
+                false,
+                |att_idx| {
+                    (
+                        Some(board_event(BoardMessage::ToggleExpandAttachment {
+                            post_no: reply.no,
+                            attachment_idx: att_idx,
+                        })),
+                        None,
+                        None,
+                        (reply.attachment_count() >= 2).then(|| {
+                            board_event(BoardMessage::SelectAttachment {
+                                post_no: reply.no,
+                                attachment_idx: att_idx,
+                            })
+                        }),
+                    )
                 },
             );
 
@@ -554,8 +567,8 @@ impl BoardView {
             .number_color(p.accent)
             .padding(8.0)
             .background(p.bg_input)
-            .file_info(reply_file_info)
-            .media(reply_media, should_push_down)
+            .file_infos(reply_file_infos)
+            .media_items(reply_media_items)
             .comment(reply_comment)
             .on_number_click(board_event(BoardMessage::QuotePost {
                 thread_no,

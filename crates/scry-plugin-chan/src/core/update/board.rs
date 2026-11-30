@@ -82,6 +82,34 @@ impl ChanCore {
                 }
                 PluginTask::none()
             }
+            BoardMessage::ToggleExpandAttachment {
+                post_no,
+                attachment_idx,
+            } => {
+                if let Some((id, tab_kind)) = Self::active_tab_kind(topo) {
+                    return self.toggle_attachment_at_path(
+                        tabs,
+                        topo,
+                        id,
+                        &tab_kind,
+                        vec![post_no],
+                        attachment_idx,
+                        false,
+                    );
+                }
+                PluginTask::none()
+            }
+            BoardMessage::SelectAttachment {
+                post_no,
+                attachment_idx,
+            } => {
+                if let Some(id) = topo.active_tab {
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    tabs.entry_or_default(id, is_private)
+                        .set_active_attachment_at_path(vec![post_no], attachment_idx);
+                }
+                PluginTask::none()
+            }
             BoardMessage::ToggleExpandComment(post_no) => {
                 if let Some(id) = topo.active_tab {
                     let is_private = self.is_tab_private(tabs, topo, id);

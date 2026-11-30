@@ -1448,7 +1448,7 @@ impl XCore {
                     op: ScrollOp::AlignItem {
                         item_key: clamp_stream_item_key(status_id),
                         sub_path: Some(vec![u64::from(tile_idx)]),
-                        slot: ScrollSlot::Media,
+                        slot: ScrollSlot::for_media_attachment(usize::from(tile_idx)),
                         mode: ScrollAlignMode::ExpandedMedia {
                             is_expanded,
                             is_selected: true,
@@ -1504,7 +1504,7 @@ impl XCore {
             op: ScrollOp::AlignItem {
                 item_key: clamp_stream_item_key(status_id),
                 sub_path: Some(vec![u64::from(tile_idx)]),
-                slot: ScrollSlot::Media,
+                slot: ScrollSlot::for_media_attachment(usize::from(tile_idx)),
                 mode: ScrollAlignMode::ExpandedMedia {
                     is_expanded: mode.is_full_resolution(),
                     is_selected: true,
@@ -1906,7 +1906,19 @@ impl XCore {
                     existing_orig.as_ref(),
                     is_expanded,
                 );
-                let mut out = PluginOutcome::none();
+                let mut out = PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                    tab_id,
+                    scroller: StreamScrollerKind::Primary,
+                    op: ScrollOp::AlignItem {
+                        item_key: clamp_stream_item_key(root_sid),
+                        sub_path: Some(path.as_slice().to_vec()),
+                        slot: ScrollSlot::for_media_attachment(usize::from(tile_idx)),
+                        mode: ScrollAlignMode::ExpandedMedia {
+                            is_expanded,
+                            is_selected: true,
+                        },
+                    },
+                });
                 if need_orig {
                     out = out.with_task(self.spawn_orig_download(
                         tab_id, leaf_sid, &att, persist, pinned, is_priv,
@@ -1955,7 +1967,19 @@ impl XCore {
             existing_orig.as_ref(),
             mode.is_expanded(),
         );
-        let mut out = PluginOutcome::none();
+        let mut out = PluginOutcome::none().with_scroll_intent(ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::AlignItem {
+                item_key: clamp_stream_item_key(root_sid),
+                sub_path: Some(path.as_slice().to_vec()),
+                slot: ScrollSlot::for_media_attachment(usize::from(tile_idx)),
+                mode: ScrollAlignMode::ExpandedMedia {
+                    is_expanded: mode.is_full_resolution(),
+                    is_selected: true,
+                },
+            },
+        });
         if need_orig {
             out = out.with_task(self.spawn_orig_download(
                 tab_id, leaf_sid, &att, persist, pinned, is_priv,
@@ -1978,7 +2002,7 @@ impl XCore {
         let pinned = tab.is_pinned;
         let persist = pinned || settings_snap.retention_policy.persists_unpinned();
 
-        if let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus {
+        if let Some(XSubKey::NestedPost { path, media_tile }) = tab.stream.sub_focus {
             let root_sid = path.root_id();
             let leaf_sid = path.leaf_id();
             let Some(post) = tab.find_post(leaf_sid).cloned() else {
@@ -2011,6 +2035,9 @@ impl XCore {
             } else {
                 scry_core::MediaExpansionMode::Fit
             };
+            let target_tile = media_tile
+                .filter(|ti| img_tiles.iter().any(|(idx, _)| idx == ti))
+                .unwrap_or(img_tiles[0].0);
             let mut tasks = Vec::new();
             for (idx, att) in &img_tiles {
                 let sub = XSubKey::NestedPost {
@@ -2036,8 +2063,21 @@ impl XCore {
                     ));
                 }
             }
+            let scroll = ScrollIntent {
+                tab_id,
+                scroller: StreamScrollerKind::Primary,
+                op: ScrollOp::AlignItem {
+                    item_key: clamp_stream_item_key(root_sid),
+                    sub_path: Some(path.as_slice().to_vec()),
+                    slot: ScrollSlot::for_media_attachment(usize::from(target_tile)),
+                    mode: ScrollAlignMode::ExpandedMedia {
+                        is_expanded: !all_expanded,
+                        is_selected: true,
+                    },
+                },
+            };
             self.sync_open_merged_containers(state);
-            return PluginOutcome::from_task(PluginTask::batch(tasks));
+            return PluginOutcome::from_task(PluginTask::batch(tasks)).with_scroll_intent(scroll);
         }
 
         let items = tab.projected_items_with_settings(&settings_snap);
@@ -2065,7 +2105,10 @@ impl XCore {
         } else {
             scry_core::MediaExpansionMode::Fit
         };
-        let first_idx = img_tiles[0].0;
+        let target_tile = match tab.stream.sub_focus {
+            Some(XSubKey::MediaTile(ti)) if img_tiles.iter().any(|(idx, _)| *idx == ti) => ti,
+            _ => img_tiles[0].0,
+        };
         let mut tasks = Vec::new();
         for (idx, att) in &img_tiles {
             let sub = XSubKey::MediaTile(*idx);
@@ -2098,8 +2141,8 @@ impl XCore {
             scroller: StreamScrollerKind::Primary,
             op: ScrollOp::AlignItem {
                 item_key: clamp_stream_item_key(post.status_id),
-                sub_path: Some(vec![u64::from(first_idx)]),
-                slot: ScrollSlot::Media,
+                sub_path: Some(vec![u64::from(target_tile)]),
+                slot: ScrollSlot::for_media_attachment(usize::from(target_tile)),
                 mode: ScrollAlignMode::ExpandedMedia {
                     is_expanded: !all_expanded,
                     is_selected: true,

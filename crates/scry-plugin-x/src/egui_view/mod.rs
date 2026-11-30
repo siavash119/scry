@@ -538,6 +538,7 @@ impl XEguiView {
         let nested_slots: std::cell::RefCell<Vec<NestedSlotEntry>> =
             std::cell::RefCell::new(Vec::new());
         let mut synced_click_focus = false;
+        let mut root_media_rects: Vec<(u64, Vec<egui::Rect>)> = Vec::new();
         let egui_ctx = ui.ctx().clone();
 
         vstate.show_virtual_cards_estimated(
@@ -787,6 +788,7 @@ impl XEguiView {
                         is_ancestor,
                     } => {
                         let row_emits = std::cell::RefCell::new(Vec::<XMessage>::new());
+                        let root_tile_rects_cell = std::cell::RefCell::new(Vec::<egui::Rect>::new());
                         let pad = card_padding_for_depth(*depth);
                         let mut card = UniversalCard::new(idx, &p)
                             .id(Id::unique(("x_egui_post_card", tab_id, item_key)))
@@ -1013,6 +1015,7 @@ impl XEguiView {
 
                         if !post.media.is_empty() {
                             let row_emits_ref = &row_emits;
+                            let tile_rects_ref = &root_tile_rects_cell;
                             card = card.media_after_body(move |ui| {
                                 let avail_w = ui.available_width().max(160.0);
                                 let mut grid = CardMediaGrid::for_item(post.status_id)
@@ -1051,6 +1054,9 @@ impl XEguiView {
                                     );
                                 }
                                 let g_resp = grid.show(ui, store, &p);
+                                if let Ok(mut tr) = tile_rects_ref.try_borrow_mut() {
+                                    tr.extend(g_resp.tiles.iter().map(|t| t.rect));
+                                }
                                 for t_resp in g_resp.tiles {
                                     let tile_u8 = t_resp.tile_index as u8;
                                     if t_resp.reveal_sensitive_clicked {
@@ -1178,6 +1184,11 @@ impl XEguiView {
                             });
                         }
 
+                        let root_tile_rects = root_tile_rects_cell.into_inner();
+                        if !root_tile_rects.is_empty() {
+                            root_media_rects.push((item_key, root_tile_rects));
+                        }
+
                         (
                             item_key,
                             CardSlotRects {
@@ -1191,8 +1202,13 @@ impl XEguiView {
             },
         );
 
-        for (root_key, sub_path, slots) in nested_slots.into_inner() {
-            vstate.record_slot_rects(root_key, sub_path, slots);
+        for (ikey, rects) in root_media_rects {
+            vstate.record_media_attachment_rects(ikey, None, &rects);
+        }
+
+        for (root_key, sub_path, slots, media_rects) in nested_slots.into_inner() {
+            vstate.record_slot_rects(root_key, sub_path.clone(), slots);
+            vstate.record_media_attachment_rects(root_key, sub_path, &media_rects);
         }
 
         if !synced_click_focus
@@ -1341,7 +1357,7 @@ fn render_egui_reply_pills_row(
     });
 }
 
-type NestedSlotEntry = (u64, Option<Vec<u64>>, CardSlotRects);
+type NestedSlotEntry = (u64, Option<Vec<u64>>, CardSlotRects, Vec<egui::Rect>);
 
 #[allow(clippy::too_many_arguments)]
 fn render_egui_nested_nodes(
@@ -1419,11 +1435,13 @@ fn render_egui_nested_nodes(
                                 body_rect: resp.body_rect,
                                 media_rect: resp.media_rect,
                             },
+                            Vec::new(),
                         ));
                         continue;
                     };
 
                     let inner_emits = std::cell::RefCell::new(Vec::<XMessage>::new());
+                    let nested_tile_rects_cell = std::cell::RefCell::new(Vec::<egui::Rect>::new());
                     let mut card = UniversalCard::new(depth, p)
                         .id(Id::unique(("x_egui_nested_card", tab_id, path_copy)))
                         .background_override(Some(bg_color))
@@ -1590,6 +1608,7 @@ fn render_egui_nested_nodes(
 
                     if !post.media.is_empty() {
                         let inner_ref = &inner_emits;
+                        let tile_rects_ref = &nested_tile_rects_cell;
                         let root_id = path_copy.root_id();
                         card = card.media_after_body(move |ui| {
                             let avail_w = ui.available_width().max(140.0);
@@ -1625,6 +1644,9 @@ fn render_egui_nested_nodes(
                                 );
                             }
                             let g_resp = grid.show(ui, store, p);
+                            if let Ok(mut tr) = tile_rects_ref.try_borrow_mut() {
+                                tr.extend(g_resp.tiles.iter().map(|t| t.rect));
+                            }
                             for t_resp in g_resp.tiles {
                                 let tile_u8 = t_resp.tile_index as u8;
                                 if t_resp.reveal_sensitive_clicked {
@@ -1733,6 +1755,7 @@ fn render_egui_nested_nodes(
                     });
 
                     let resp = card.show(ui);
+                    let nested_tile_rects = nested_tile_rects_cell.into_inner();
                     nested_slots_ref.borrow_mut().push((
                         path_copy.root_id(),
                         Some(path_copy.as_slice().to_vec()),
@@ -1741,6 +1764,7 @@ fn render_egui_nested_nodes(
                             body_rect: resp.body_rect,
                             media_rect: resp.media_rect,
                         },
+                        nested_tile_rects,
                     ));
                     let emitted = inner_emits.into_inner();
                     let child_acted = !emitted.is_empty();

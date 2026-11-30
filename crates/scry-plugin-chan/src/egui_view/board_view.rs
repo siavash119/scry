@@ -15,12 +15,12 @@ use scry_runtime::{MediaStore, ScrollOp};
 use egui::{CornerRadius, CursorIcon, Frame, Id, Margin, RichText, ScrollArea, Stroke, Ui};
 
 use crate::core::geometry::{
-    PostCardSpecParams, build_post_universal_card_spec, origin_board_badge, post_badge_metrics,
-    stream_item_cache_key,
+    PostCardSpecParams, build_post_universal_card_spec, format_post_all_file_infos,
+    origin_board_badge, post_badge_metrics, stream_item_cache_key,
 };
 use crate::core::{BoardMessage, ChanCore, Message, StreamViewport, TabSession, is_thread_visible};
 use crate::egui_view::media::{
-    EguiPostMediaConfig, configure_egui_post_media, format_post_file_info, render_post_flag_badge,
+    EguiPostMediaConfig, configure_egui_post_media_items, render_post_flag_badge,
     show_egui_post_media,
 };
 use crate::egui_view::post_card::{push_comment_interaction_message, render_scaled_status_pill};
@@ -276,31 +276,35 @@ pub fn ui_board_view(
                 };
                 let max_op_exp_h = (vp_h - 140.0).max(200.0);
 
-                let file_info_str = format_post_file_info(op);
-                let configured_media = configure_egui_post_media(EguiPostMediaConfig {
-                    tab_id: Some(tab_id),
-                    repo: &core.repo,
-                    is_private,
-                    board_code: eff_board,
-                    thread_no: op.no,
-                    post: op,
-                    current_path: &op_path,
-                    expansion_mode: media_mode,
-                    max_thumbnail_box: 175.0,
-                    max_inner_width: (max_op_outer_w - 28.0).max(160.0),
-                    max_expanded_height: max_op_exp_h,
-                    col_gap: 12.0,
-                    font_scale: scale,
-                    extra_min_text_width: 0.0,
-                    image_scaling_mode: ctx.image_scaling_mode,
-                    for_screenshot: false,
-                });
-                let media_spec = configured_media
-                    .as_ref()
-                    .map_or(CardMediaSpec::None, |m| m.resolve_spec(snap.media));
-                let should_push_down = configured_media
-                    .as_ref()
-                    .is_some_and(|m| m.should_push_down(snap.media));
+                let file_info_lines = format_post_all_file_infos(op);
+                let configured_media_items = configure_egui_post_media_items(
+                    EguiPostMediaConfig {
+                        tab_id: Some(tab_id),
+                        repo: &core.repo,
+                        is_private,
+                        board_code: eff_board,
+                        thread_no: op.no,
+                        post: op,
+                        current_path: &op_path,
+                        expansion_mode: media_mode,
+                        max_thumbnail_box: 175.0,
+                        max_inner_width: (max_op_outer_w - 28.0).max(160.0),
+                        max_expanded_height: max_op_exp_h,
+                        col_gap: 12.0,
+                        font_scale: scale,
+                        extra_min_text_width: 0.0,
+                        image_scaling_mode: ctx.image_scaling_mode,
+                        for_screenshot: false,
+                    },
+                    session,
+                );
+                let media_specs: Vec<CardMediaSpec> = configured_media_items
+                    .iter()
+                    .map(|(_, m)| m.resolve_spec(snap.media))
+                    .collect();
+                let media_spec = media_specs.first().copied().unwrap_or(CardMediaSpec::None);
+                let op_att_count = configured_media_items.len();
+                let op_active_att_idx = session.active_attachment_at_path(&op_path, op_att_count);
 
                 let replies_count = op.replies.unwrap_or(thread.replies().len() as u32);
                 let images_count = op.images.unwrap_or(0);
@@ -358,26 +362,32 @@ pub fn ui_board_view(
                             } else {
                                 MediaExpansionMode::Thumbnail
                             };
-                            let r_finfo = format_post_file_info(reply);
-                            let r_media = configure_egui_post_media(EguiPostMediaConfig {
-                                tab_id: Some(tab_id),
-                                repo: &core.repo,
-                                is_private,
-                                board_code: reply.effective_board(eff_board),
-                                thread_no: op.no,
-                                post: reply,
-                                current_path: &r_media_path,
-                                expansion_mode: r_mode,
-                                max_thumbnail_box: 90.0,
-                                max_inner_width: (reply_avail_w - 24.0).max(140.0),
-                                max_expanded_height: max_op_exp_h,
-                                col_gap: 10.0,
-                                font_scale: scale,
-                                extra_min_text_width: 0.0,
-                                image_scaling_mode: ctx.image_scaling_mode,
-                                for_screenshot: false,
-                            })
-                            .map_or(CardMediaSpec::None, |m| m.resolve_spec(snap.media));
+                            let r_finfo_lines = format_post_all_file_infos(reply);
+                            let r_media_specs: Vec<CardMediaSpec> = configure_egui_post_media_items(
+                                EguiPostMediaConfig {
+                                    tab_id: Some(tab_id),
+                                    repo: &core.repo,
+                                    is_private,
+                                    board_code: reply.effective_board(eff_board),
+                                    thread_no: op.no,
+                                    post: reply,
+                                    current_path: &r_media_path,
+                                    expansion_mode: r_mode,
+                                    max_thumbnail_box: 90.0,
+                                    max_inner_width: (reply_avail_w - 24.0).max(140.0),
+                                    max_expanded_height: max_op_exp_h,
+                                    col_gap: 10.0,
+                                    font_scale: scale,
+                                    extra_min_text_width: 0.0,
+                                    image_scaling_mode: ctx.image_scaling_mode,
+                                    for_screenshot: false,
+                                },
+                                session,
+                            )
+                            .into_iter()
+                            .map(|(_, m)| m.resolve_spec(snap.media))
+                            .collect();
+                            let r_media = r_media_specs.first().copied().unwrap_or(CardMediaSpec::None);
                             let r_com = reply.clean_com();
                             let r_spec = build_post_universal_card_spec(PostCardSpecParams {
                                 post: reply,
@@ -398,7 +408,9 @@ pub fn ui_board_view(
                                 trailing_header_items: &[],
                                 right_header_items: &[],
                                 show_file_info: true,
-                                file_info_override: Some(r_finfo.as_deref().map(Cow::Borrowed)),
+                                file_info_override: Some(
+                                    r_finfo_lines.first().map(|s| Cow::Borrowed(s.as_str())),
+                                ),
                                 has_delete_bar: false,
                                 media: r_media,
                                 show_subject_when_compact: false,
@@ -411,6 +423,11 @@ pub fn ui_board_view(
                                 extra_children_height: 0.0,
                                 min_inner_width: 0.0,
                             });
+                            let r_spec = if r_media_specs.len() >= 2 {
+                                r_spec.with_media_items(r_media_specs)
+                            } else {
+                                r_spec
+                            };
                             let r_outer = compute_egui_card_width(
                                 ui.ctx(),
                                 &r_spec,
@@ -439,7 +456,9 @@ pub fn ui_board_view(
                             trailing_header_items: &trailing,
                             right_header_items: &right,
                             show_file_info: true,
-                            file_info_override: Some(file_info_str.as_deref().map(Cow::Borrowed)),
+                            file_info_override: Some(
+                                file_info_lines.first().map(|s| Cow::Borrowed(s.as_str())),
+                            ),
                             has_delete_bar: delete_confirm_opt.is_some(),
                             media: media_spec,
                             show_subject_when_compact: false,
@@ -452,6 +471,11 @@ pub fn ui_board_view(
                             extra_children_height: 0.0,
                             min_inner_width: min_inner,
                         });
+                        let spec = if media_specs.len() >= 2 {
+                            spec.with_media_items(media_specs)
+                        } else {
+                            spec
+                        };
                         Some(
                             compute_egui_card_width(ui.ctx(), &spec, avail_stream_w, max_card_width)
                                 .min(avail_stream_w),
@@ -467,9 +491,9 @@ pub fn ui_board_view(
                     None
                 };
 
+                type BoardReplySlotEntry = (u64, Vec<u64>, CardSlotRects, Vec<egui::Rect>);
                 let msg_cell: RefCell<Vec<Message>> = RefCell::new(Vec::new());
-                let reply_rects: RefCell<Vec<(u64, Vec<u64>, CardSlotRects)>> =
-                    RefCell::new(Vec::new());
+                let reply_rects: RefCell<Vec<BoardReplySlotEntry>> = RefCell::new(Vec::new());
 
                 let resp = {
                     let msg_ref = &msg_cell;
@@ -665,7 +689,7 @@ pub fn ui_board_view(
                         });
                     }
 
-                    if let Some(finfo) = file_info_str {
+                    for finfo in file_info_lines {
                         card = card.push_sub_header(move |ui| {
                             ui.label(
                                 RichText::new(finfo)
@@ -675,13 +699,19 @@ pub fn ui_board_view(
                         });
                     }
 
-                    if let Some(cm) = configured_media {
-                        card = card.media(should_push_down, move |ui| {
+                    for (att_idx, cm) in configured_media_items {
+                        let push_down = cm.should_push_down(snap.media);
+                        let is_active =
+                            op_att_count >= 2 && is_root_focused && op_active_att_idx == att_idx;
+                        card = card.push_media_item(push_down, is_active, move |ui| {
                             let m_resp = show_egui_post_media(ui, cm, snap.media, &p);
                             if m_resp.toggle_expand_clicked
                                 && let Ok(mut g) = msg_ref.try_borrow_mut()
                             {
-                                g.push(Message::Board(BoardMessage::ToggleExpandMedia(op.no)));
+                                g.push(Message::Board(BoardMessage::ToggleExpandAttachment {
+                                    post_no: op.no,
+                                    attachment_idx: att_idx,
+                                }));
                             }
                         });
                     }
@@ -756,7 +786,7 @@ pub fn ui_board_view(
 
                             for reply in thread.replies() {
                                 let mut tmp_msgs = Vec::new();
-                                let r_slots = render_board_preview_reply(
+                                let (r_slots, r_media_rects) = render_board_preview_reply(
                                     ui,
                                     tab_id,
                                     core,
@@ -773,7 +803,7 @@ pub fn ui_board_view(
                                     &mut tmp_msgs,
                                 );
                                 if let Ok(mut rr) = rrects_ref.try_borrow_mut() {
-                                    rr.push((reply.no, vec![op.no, reply.no], r_slots));
+                                    rr.push((reply.no, vec![op.no, reply.no], r_slots, r_media_rects));
                                 }
                                 if !tmp_msgs.is_empty()
                                     && let Ok(mut g) = msg_ref.try_borrow_mut()
@@ -791,7 +821,13 @@ pub fn ui_board_view(
                 if resp.body_toggle_clicked {
                     out_messages.push(Message::Board(BoardMessage::ToggleExpandComment(op.no)));
                 }
-                if resp.clicked {
+                if let Some(att_idx) = resp.attachment_clicked {
+                    out_messages.push(Message::Board(BoardMessage::ThreadFocused(idx)));
+                    out_messages.push(Message::Board(BoardMessage::SelectAttachment {
+                        post_no: op.no,
+                        attachment_idx: att_idx,
+                    }));
+                } else if resp.clicked {
                     out_messages.push(Message::Board(BoardMessage::ThreadFocused(idx)));
                 }
                 if resp.middle_clicked {
@@ -802,18 +838,23 @@ pub fn ui_board_view(
                     }));
                 }
 
+                let target_att_idx = scroll_plan.target_media_attachment_index();
                 if let Some(sub_path) = scroll_plan.target_sub_path(card_item_key).cloned() {
                     if let Some(ref sp) = sub_path
-                        && let Some(r_slots) = reply_rects
+                        && let Some((r_slots, r_media_rects)) = reply_rects
                             .borrow()
                             .iter()
-                            .find(|(_, p_vec, _)| p_vec == sp)
-                            .map(|&(_, _, s)| s)
+                            .find(|(_, p_vec, _, _)| p_vec == sp)
+                            .map(|(_, _, s, mr)| (*s, mr.clone()))
                     {
+                        let r_media = r_media_rects
+                            .get(target_att_idx)
+                            .copied()
+                            .or(r_slots.media_rect);
                         scroll_plan.record_aligned_slots(
                             r_slots.card_rect,
                             r_slots.body_rect,
-                            r_slots.media_rect,
+                            r_media,
                         );
                     } else {
                         let card_slot_rect = if sub_path.is_some() {
@@ -821,23 +862,32 @@ pub fn ui_board_view(
                         } else {
                             resp.card_rect
                         };
+                        let op_media = resp
+                            .media_slot_rects
+                            .get(target_att_idx)
+                            .copied()
+                            .or(resp.media_rect);
                         scroll_plan.record_aligned_slots(
                             card_slot_rect,
                             resp.body_rect,
-                            resp.media_rect,
+                            op_media,
                         );
                     }
                 } else {
                     let matched_reply = reply_rects
                         .borrow()
                         .iter()
-                        .find(|(reply_no, _, _)| scroll_plan.target_sub_path(*reply_no).is_some())
-                        .map(|&(_, _, s)| s);
-                    if let Some(r_slots) = matched_reply {
+                        .find(|(reply_no, _, _, _)| scroll_plan.target_sub_path(*reply_no).is_some())
+                        .map(|(_, _, s, mr)| (*s, mr.clone()));
+                    if let Some((r_slots, r_media_rects)) = matched_reply {
+                        let r_media = r_media_rects
+                            .get(target_att_idx)
+                            .copied()
+                            .or(r_slots.media_rect);
                         scroll_plan.record_aligned_slots(
                             r_slots.card_rect,
                             r_slots.body_rect,
-                            r_slots.media_rect,
+                            r_media,
                         );
                     }
                 }
@@ -904,7 +954,7 @@ fn render_board_preview_reply(
     vp_h: f32,
     ctx: &EguiViewContext<'_>,
     out_messages: &mut Vec<Message>,
-) -> CardSlotRects {
+) -> (CardSlotRects, Vec<egui::Rect>) {
     let p = ctx.palette;
     let scale = core.settings.effective_post_font_scale();
     let s_body = (11.0 * scale).round();
@@ -929,6 +979,7 @@ fn render_board_preview_reply(
         body_rect: egui::Rect::NOTHING,
         media_rect: None,
     };
+    let mut media_rects_out = Vec::new();
     ui.horizontal_top(|ui| {
         ui.add_space(28.0);
         let avail_w = ui.available_width().max(160.0);
@@ -944,31 +995,36 @@ fn render_board_preview_reply(
         };
         let max_exp_h = (vp_h - 140.0).max(200.0);
 
-        let file_info_str = format_post_file_info(reply);
-        let configured_media = configure_egui_post_media(EguiPostMediaConfig {
-            tab_id: Some(tab_id),
-            repo: &core.repo,
-            is_private,
-            board_code,
-            thread_no,
-            post: reply,
-            current_path: &reply_media_path,
-            expansion_mode: media_mode,
-            max_thumbnail_box: 90.0,
-            max_inner_width: (max_outer_w - 24.0).max(140.0),
-            max_expanded_height: max_exp_h,
-            col_gap: 10.0,
-            font_scale: scale,
-            extra_min_text_width: 0.0,
-            image_scaling_mode: ctx.image_scaling_mode,
-            for_screenshot: false,
-        });
-        let media_spec = configured_media
-            .as_ref()
-            .map_or(CardMediaSpec::None, |m| m.resolve_spec(media_store));
-        let should_push_down = configured_media
-            .as_ref()
-            .is_some_and(|m| m.should_push_down(media_store));
+        let file_info_lines = format_post_all_file_infos(reply);
+        let configured_media_items = configure_egui_post_media_items(
+            EguiPostMediaConfig {
+                tab_id: Some(tab_id),
+                repo: &core.repo,
+                is_private,
+                board_code,
+                thread_no,
+                post: reply,
+                current_path: &reply_media_path,
+                expansion_mode: media_mode,
+                max_thumbnail_box: 90.0,
+                max_inner_width: (max_outer_w - 24.0).max(140.0),
+                max_expanded_height: max_exp_h,
+                col_gap: 10.0,
+                font_scale: scale,
+                extra_min_text_width: 0.0,
+                image_scaling_mode: ctx.image_scaling_mode,
+                for_screenshot: false,
+            },
+            session,
+        );
+        let media_specs: Vec<CardMediaSpec> = configured_media_items
+            .iter()
+            .map(|(_, m)| m.resolve_spec(media_store))
+            .collect();
+        let media_spec = media_specs.first().copied().unwrap_or(CardMediaSpec::None);
+        let reply_att_count = configured_media_items.len();
+        let reply_active_att_idx =
+            session.active_attachment_at_path(&reply_media_path, reply_att_count);
 
         let padding = CardPadding {
             top: 8.0,
@@ -1000,7 +1056,9 @@ fn render_board_preview_reply(
                     trailing_header_items: &[],
                     right_header_items: &[],
                     show_file_info: true,
-                    file_info_override: Some(file_info_str.as_deref().map(Cow::Borrowed)),
+                    file_info_override: Some(
+                        file_info_lines.first().map(|s| Cow::Borrowed(s.as_str())),
+                    ),
                     has_delete_bar: false,
                     media: media_spec,
                     show_subject_when_compact: false,
@@ -1013,6 +1071,11 @@ fn render_board_preview_reply(
                     extra_children_height: 0.0,
                     min_inner_width: 0.0,
                 });
+                let spec = if media_specs.len() >= 2 {
+                    spec.with_media_items(media_specs)
+                } else {
+                    spec
+                };
                 Some(compute_egui_card_width(ui.ctx(), &spec, avail_w, max_card_width).min(avail_w))
             }
         };
@@ -1088,7 +1151,7 @@ fn render_board_preview_reply(
                 }
             });
 
-            if let Some(finfo) = file_info_str {
+            for finfo in file_info_lines {
                 card = card.push_sub_header(move |ui| {
                     ui.label(
                         RichText::new(finfo)
@@ -1098,13 +1161,19 @@ fn render_board_preview_reply(
                 });
             }
 
-            if let Some(cm) = configured_media {
-                card = card.media(should_push_down, move |ui| {
+            for (att_idx, cm) in configured_media_items {
+                let push_down = cm.should_push_down(media_store);
+                let is_active =
+                    reply_att_count >= 2 && is_reply_focused && reply_active_att_idx == att_idx;
+                card = card.push_media_item(push_down, is_active, move |ui| {
                     let m_resp = show_egui_post_media(ui, cm, media_store, &p);
                     if m_resp.toggle_expand_clicked
                         && let Ok(mut g) = msg_ref.try_borrow_mut()
                     {
-                        g.push(Message::Board(BoardMessage::ToggleExpandMedia(reply.no)));
+                        g.push(Message::Board(BoardMessage::ToggleExpandAttachment {
+                            post_no: reply.no,
+                            attachment_idx: att_idx,
+                        }));
                     }
                 });
             }
@@ -1137,18 +1206,33 @@ fn render_board_preview_reply(
         };
 
         out_messages.extend(msg_cell.into_inner());
-        if resp.clicked {
+        if let Some(att_idx) = resp.attachment_clicked {
+            out_messages.push(Message::Board(BoardMessage::ReplyFocused {
+                thread_idx,
+                path: reply_card_path,
+            }));
+            out_messages.push(Message::Board(BoardMessage::SelectAttachment {
+                post_no: reply.no,
+                attachment_idx: att_idx,
+            }));
+        } else if resp.clicked {
             out_messages.push(Message::Board(BoardMessage::ReplyFocused {
                 thread_idx,
                 path: reply_card_path,
             }));
         }
+        let active_media_rect = resp
+            .media_slot_rects
+            .get(reply_active_att_idx)
+            .copied()
+            .or(resp.media_rect);
         slots_out = CardSlotRects {
             card_rect: resp.card_rect,
             body_rect: resp.body_rect,
-            media_rect: resp.media_rect,
+            media_rect: active_media_rect,
         };
+        media_rects_out = resp.media_slot_rects;
     });
 
-    slots_out
+    (slots_out, media_rects_out)
 }

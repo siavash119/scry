@@ -72,6 +72,14 @@ pub enum BoardMessage {
         path: Vec<u64>,
     },
     ToggleExpandMedia(u64),
+    ToggleExpandAttachment {
+        post_no: u64,
+        attachment_idx: usize,
+    },
+    SelectAttachment {
+        post_no: u64,
+        attachment_idx: usize,
+    },
     ToggleExpandComment(u64),
     Scrolled(StreamViewport),
     ToggleQuickReply,

@@ -204,24 +204,43 @@ impl ChanCore {
                             })
                         })
                     {
-                        let matches_pending_check = match &state.stream().pending_post_layout_check
-                        {
+                        let pending_att_idx = match &state.stream().pending_post_layout_check {
                             Some(scry_core::StreamPostLayoutCheck::ExpandedMedia {
                                 item_key,
                                 sub_key,
+                                attachment_idx,
                                 is_expanded: true,
                                 ..
                             }) => {
                                 let pending_path =
                                     sub_key.clone().unwrap_or_else(|| vec![*item_key]);
-                                pending_path == exp_path
+                                (pending_path == exp_path).then_some(*attachment_idx)
                             }
-                            _ => false,
+                            _ => None,
                         };
+                        let interactive_att_idx = state
+                            .last_interactively_expanded_media()
+                            .filter(|(lp, idx)| {
+                                *lp == exp_path.as_slice()
+                                    && state
+                                        .attachment_expansion_mode_at_path(&exp_path, *idx)
+                                        .is_expanded()
+                            })
+                            .map(|(_, idx)| idx);
                         if state.is_focused_media_path(&tab_kind, &exp_path, &self.compiled_filters)
-                            || matches_pending_check
+                            || pending_att_idx.is_some()
+                            || interactive_att_idx.is_some()
                         {
-                            state.set_pending_media_check(exp_path);
+                            let target_att_idx = pending_att_idx
+                                .or(interactive_att_idx)
+                                .unwrap_or_else(|| {
+                                    let att_count = exp_path
+                                        .last()
+                                        .and_then(|&pno| state.post_with_context_by_no(&tab_kind, pno))
+                                        .map_or(1, |(p, _, _)| p.attachment_count().max(1));
+                                    state.active_attachment_at_path(&exp_path, att_count)
+                                });
+                            state.set_pending_attachment_media_check(exp_path, target_att_idx);
                         }
                     }
                     self.sync_tab_expanded_media_residency(tabs, topo, tab_id, &tab_kind);

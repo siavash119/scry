@@ -9568,6 +9568,222 @@ fn test_egui_multi_attachment_cards_keybinds_gallery_archive_filters_and_8chan_m
     assert!(!contains_rendered_substr(&out_arch_moe, "4chan Archived Thread"));
 }
 
+#[test]
+fn test_egui_multi_attachment_expand_scrolls_selected_image_focused_and_unfocused() {
+    use scry_plugin_chan::core::PostStreamMessage;
+    use scry_plugin_chan::egui_view::ChanEguiView;
+    use scry_plugin_chan::model::api::post::{Post, PostAttachment};
+    use scry_plugin_chan::model::api::{LynxChanAttachmentSpec, SiteId, Thread};
+    use scry_plugin_chan::model::command::AppCommand;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_multi_att_scroll_selected");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 620.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let site_id = SiteId::eight_chan_moe();
+    let mk_att = |idx: usize, ch: char, name: &str| {
+        let sha: String = std::iter::repeat_n(ch, 64).collect();
+        PostAttachment::from_lynxchan_sha256(LynxChanAttachmentSpec {
+            site_id: &site_id,
+            board: "tech",
+            thread_no: 720_000,
+            post_time: 1_726_000_000,
+            index: idx,
+            sha256: &sha,
+            filename: name,
+            ext: ".png",
+            mime: Some("image/png".to_string()),
+            fsize: 48_000,
+            w: Some(800),
+            h: Some(440),
+            tn_w: Some(180),
+            tn_h: Some(100),
+            spoiler: false,
+            remote_url: format!("/.media/{sha}.png"),
+            remote_thumb_url: format!("/.media/t_{sha}"),
+        })
+    };
+
+    let mut multi_post = Post {
+        no: 720_001,
+        resto: 720_000,
+        time: 1_726_000_001,
+        name: "Anonymous".to_string(),
+        com: Some("Post with three tall attachments".to_string()),
+        attachments: vec![
+            mk_att(0, '4', "att_zero"),
+            mk_att(1, '5', "att_one"),
+            mk_att(2, '6', "att_two"),
+        ],
+        site_id: Some(site_id.clone()),
+        origin_board: Some("tech".to_string()),
+        ..Default::default()
+    };
+    multi_post.sync_legacy_fields_from_primary_attachment();
+
+    let mut posts = vec![
+        Post {
+            no: 720_000,
+            resto: 0,
+            time: 1_726_000_000,
+            sub: Some("Multi-attachment scroll".to_string()),
+            com: Some("OP post".to_string()),
+            site_id: Some(site_id.clone()),
+            origin_board: Some("tech".to_string()),
+            ..Default::default()
+        },
+        multi_post,
+    ];
+    for i in 2..18_u64 {
+        posts.push(Post {
+            no: 720_000 + i,
+            resto: 720_000,
+            time: 1_726_000_000 + i,
+            com: Some(format!(
+                "Trailing reply #{i} line 1<br>line 2<br>line 3<br>line 4"
+            )),
+            site_id: Some(site_id.clone()),
+            origin_board: Some("tech".to_string()),
+            ..Default::default()
+        });
+    }
+
+    let tab_id = open_url_and_settle(
+        &mut shell,
+        &ctx,
+        screen,
+        "https://8chan.moe/tech/res/720000.html",
+    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(posts)));
+    for _ in 0..4 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+
+    // --- Scenario A: Focused post (`idx = 1`), expand att 0, then select att 2 via `}` and expand via `e` ---
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::PostFocused(1)),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::ToggleInlineExpand),
+    );
+    for _ in 0..5 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::NavigateNextAttachment),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::NavigateNextAttachment),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::ToggleInlineExpand),
+    );
+    for _ in 0..6 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+
+    let (scroll_a, vp_y, vp_h) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| (s.scroll_y(), s.viewport_y(), s.viewport_height()))
+        .expect("session after focused att 2 expand");
+    let vp_bottom = vp_y + vp_h;
+    let att2_rect_focused = shell
+        .router()
+        .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_media_rect(tab_id, 720_001, None))
+        .expect("active media_rect for #720001 att 2");
+    assert!(
+        scroll_a > 250.0
+            && att2_rect_focused.min.y >= vp_y - 2.0
+            && att2_rect_focused.max.y <= vp_bottom + 2.0,
+        "Focused expand of attachment 2 must scroll attachment 2 into viewport [{vp_y:.1}..{vp_bottom:.1}]! got scroll_y={scroll_a:.1}, rect={att2_rect_focused:?}"
+    );
+
+    // --- Scenario B: Unfocused post (`focused_idx == 0`), expand att 0 & att 1, then click att 2 at scroll_y = 0 ---
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::NavigateTop),
+    );
+    for _ in 0..5 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    // Collapse att 2 first while at top, leaving att 0 expanded (tall) and att 1 expanded (tall) so att 2 is pushed off-screen!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::ToggleExpandAttachment {
+            path: vec![720_001],
+            attachment_idx: 2,
+        }),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::ToggleExpandAttachment {
+            path: vec![720_001],
+            attachment_idx: 1,
+        }),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::NavigateTop),
+    );
+    for _ in 0..5 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.focused_idx()),
+        Some(0),
+        "Precondition: #720000 (`idx = 0`) has keyboard focus so #720001 is unfocused"
+    );
+
+    // Now expand attachment 2 on UNFOCUSED post #720001 (simulating mouse click on 3rd image)
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::ToggleExpandAttachment {
+            path: vec![720_001],
+            attachment_idx: 2,
+        }),
+    );
+    for _ in 0..6 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+
+    let (focused_after_b, scroll_b) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| (s.focused_idx(), s.scroll_y()))
+        .expect("session after unfocused att 2 expand");
+    let att2_rect_unfocused = shell
+        .router()
+        .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_media_rect(tab_id, 720_001, None))
+        .expect("active media_rect for unfocused #720001 att 2");
+    assert_eq!(
+        focused_after_b, 0,
+        "Expanding attachment 2 on unfocused post #720001 must not steal keyboard focus from #720000"
+    );
+    assert!(
+        scroll_b > 500.0
+            && att2_rect_unfocused.min.y >= vp_y - 2.0
+            && att2_rect_unfocused.max.y <= vp_bottom + 2.0,
+        "Unfocused expand of attachment 2 must scroll attachment 2 into viewport [{vp_y:.1}..{vp_bottom:.1}] rather than aligning top of attachment 0! got scroll_y={scroll_b:.1}, rect={att2_rect_unfocused:?}"
+    );
+}
+
 
 
 

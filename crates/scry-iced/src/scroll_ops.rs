@@ -538,7 +538,7 @@ pub fn execute_scroll_intents_with_animation<M: MaybeSend + 'static>(
                         is_expanded,
                         is_selected,
                     } => {
-                        let card = (*slot == ScrollSlot::Media).then(|| {
+                        let card = slot.is_media().then(|| {
                             slot_id(
                                 intent.tab_id,
                                 *item_key,

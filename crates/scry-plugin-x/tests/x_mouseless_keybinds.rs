@@ -1569,3 +1569,218 @@ async fn shared_stream_parity_g_top_t_b_align_scroll_page_alt_e_all_media_copy_t
         "PageDown in XEguiView must scroll viewport (y={after_pgdn_y}) and clamp focused_idx ({clamped_idx}) into view"
     );
 }
+
+#[tokio::test]
+async fn test_x_multi_image_expand_scrolls_selected_tile_not_first() {
+    use scry_plugin_x::client::conversation::ConversationFetchOutcome;
+    use scry_plugin_x::model::post::{
+        ConversationThreadData, XAuthor, XMediaAttachment, XMediaKind, XPost,
+    };
+
+    let sb_dir = TestSandbox::new("x_multi_image_scroll_selected");
+    let egui_profile =
+        scry_egui::ShellProfile::sandboxed("scry", "scry", false, sb_dir.path())
+            .with_toolkit_id("egui");
+    let egui_router = scry_egui::ViewRouter::new().with_plugin(XPlugin::new());
+    let mut egui_shell = scry_egui::BrowserShell::new(egui_profile, egui_router);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 620.0));
+
+    egui_shell.submit_url("https://x.com/rustlang/status/9500");
+    let mut sim_time = 1.0_f64;
+    sim_time += 0.05;
+    egui_shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(sim_time),
+            ..Default::default()
+        },
+    );
+    let tid = egui_shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("active tab");
+
+    let mk_img = |idx: u8| XMediaAttachment {
+        media_id: format!("m_9500_{idx}"),
+        kind: XMediaKind::Image,
+        thumb_url: format!("https://pbs.twimg.com/media/m_9500_{idx}?name=small"),
+        full_urls: vec![format!("https://pbs.twimg.com/media/m_9500_{idx}?name=orig")],
+        video_mp4_url: None,
+        alt_text: None,
+        width: Some(900),
+        height: Some(500),
+        thumb_key: None,
+        full_key: None,
+    };
+
+    let author = XAuthor {
+        rest_id: "100".to_string(),
+        name: "Rust".to_string(),
+        handle: "rustlang".to_string(),
+        avatar_url: None,
+        bio: String::new(),
+        verified: true,
+        protected: false,
+    };
+    let multi_post = XPost {
+        status_id: 9500,
+        author: author.clone(),
+        text: "Four-image post testing per-tile scroll alignment".to_string(),
+        is_note_tweet: false,
+        created_at_unix: 1_725_000_000,
+        created_at_display: "1h".to_string(),
+        in_reply_to_status_id: None,
+        in_reply_to_handle: None,
+        in_reply_to_user_id: None,
+        reposted_by: None,
+        media: vec![mk_img(0), mk_img(1), mk_img(2), mk_img(3)],
+        quoted_post: None,
+        poll: None,
+        reply_count: 2,
+        repost_count: 5,
+        like_count: 10,
+        bookmark_count: 0,
+        view_count: Some(100),
+        liked: false,
+        reposted: false,
+        bookmarked: false,
+        possibly_sensitive: false,
+        is_tombstone: false,
+        deleted: false,
+    };
+
+    let mut replies = Vec::new();
+    for i in 1..15_u64 {
+        let mut p = multi_post.clone();
+        p.status_id = 9500 + i;
+        p.media.clear();
+        p.text = format!("Trailing reply #{i}\nLine 2\nLine 3\nLine 4");
+        replies.push((p, 1));
+    }
+
+    egui_shell.send_plugin_message::<XPlugin>(
+        X_PLUGIN_ID,
+        XMessage::ConversationLoaded {
+            tab_id: tid,
+            status_id: 9500,
+            result: Ok(Box::new(ConversationFetchOutcome {
+                thread: ConversationThreadData {
+                    focal_status_id: 9500,
+                    ancestors: Vec::new(),
+                    focal_post: Some(multi_post),
+                    replies,
+                    reply_cursors: Vec::new(),
+                    bottom_cursor: None,
+                },
+                auth_recovery: None,
+            })),
+        },
+    );
+
+    for _ in 0..4 {
+        sim_time += 0.05;
+        egui_shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(sim_time),
+                ..Default::default()
+            },
+        );
+    }
+
+    // 1. Expand tile 0 & tile 1 first so tile 2 sits well below the 620px viewport!
+    egui_shell.send_plugin_message::<XPlugin>(
+        X_PLUGIN_ID,
+        XMessage::ActivateMediaTile {
+            tab_id: tid,
+            status_id: 9500,
+            tile_idx: 0,
+        },
+    );
+    egui_shell.send_plugin_message::<XPlugin>(
+        X_PLUGIN_ID,
+        XMessage::ActivateMediaTile {
+            tab_id: tid,
+            status_id: 9500,
+            tile_idx: 1,
+        },
+    );
+    for _ in 0..5 {
+        sim_time += 0.05;
+        egui_shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(sim_time),
+                ..Default::default()
+            },
+        );
+    }
+
+    // Snap back to top (`g`) so scroll_y == 0 while tiles 0 & 1 are tall (~480px each)
+    sim_time += 0.05;
+    egui_shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(sim_time),
+            events: vec![egui::Event::Key {
+                key: egui::Key::G,
+                physical_key: Some(egui::Key::G),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    for _ in 0..4 {
+        sim_time += 0.05;
+        egui_shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(sim_time),
+                ..Default::default()
+            },
+        );
+    }
+    let y_at_top = egui_shell
+        .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+        .and_then(|t| t.get(tid))
+        .map_or(-1.0, |s| s.stream.scroll_y);
+    assert!(y_at_top < 5.0, "expected scroll_y near 0 after `g`, got {y_at_top}");
+
+    // 2. Activate tile 2 (the 3rd image!) -> must scroll down past expanded tiles 0 & 1 (`scroll_y > 450`)
+    // rather than aligning the top of the CardMediaGrid (`tile 0`)!
+    egui_shell.send_plugin_message::<XPlugin>(
+        X_PLUGIN_ID,
+        XMessage::ActivateMediaTile {
+            tab_id: tid,
+            status_id: 9500,
+            tile_idx: 2,
+        },
+    );
+    for _ in 0..6 {
+        sim_time += 0.05;
+        egui_shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(sim_time),
+                ..Default::default()
+            },
+        );
+    }
+    let y_after_tile2 = egui_shell
+        .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+        .and_then(|t| t.get(tid))
+        .map_or(0.0, |s| s.stream.scroll_y);
+    assert!(
+        y_after_tile2 > 450.0,
+        "Expanding 3rd image (`tile_idx = 2`) in XEguiView must scroll tile 2 into view (`scroll_y > 450`), got scroll_y = {y_after_tile2:.1}"
+    );
+}

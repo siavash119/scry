@@ -448,6 +448,7 @@ pub enum StreamPostLayoutCheck<SubKey = ()> {
         index: usize,
         item_key: u64,
         sub_key: Option<SubKey>,
+        attachment_idx: usize,
         is_expanded: bool,
     },
     ExpandedCard {

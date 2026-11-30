@@ -444,7 +444,9 @@ impl NonVirtualScrollPlan {
                     let target_bounds = match slot {
                         ScrollSlot::Card => card_rect,
                         ScrollSlot::Body => body_rect,
-                        ScrollSlot::Media => media_rect.unwrap_or(card_rect),
+                        ScrollSlot::Media | ScrollSlot::MediaAttachment(_) => {
+                            media_rect.unwrap_or(card_rect)
+                        }
                     };
                     compute_placement_scroll_delta(
                         &WidgetPlacement {
@@ -456,6 +458,13 @@ impl NonVirtualScrollPlan {
                 }
             };
         }
+    }
+
+    /// Returns the targeted 0-based media attachment index when aligning inline media (`0` otherwise).
+    pub fn target_media_attachment_index(&self) -> usize {
+        self.align_item
+            .as_ref()
+            .map_or(0, |(_, _, slot, _)| slot.media_attachment_index())
     }
 
     /// Applies any pending `SnapBottom`, `AlignItem`, or smooth scroll delta clamped strictly to

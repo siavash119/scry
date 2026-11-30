@@ -2120,7 +2120,7 @@ impl BrowserShell {
             ScrollOp::AlignItem {
                 item_key,
                 sub_path,
-                slot: ScrollSlot::Media,
+                slot: slot @ (ScrollSlot::Media | ScrollSlot::MediaAttachment(_)),
                 mode,
             } => {
                 let index = feed_items
@@ -2133,7 +2133,8 @@ impl BrowserShell {
                 let tile_idx = sub_path
                     .as_deref()
                     .and_then(|p| p.first().copied())
-                    .unwrap_or(0) as usize;
+                    .map(|v| v as usize)
+                    .unwrap_or_else(|| slot.media_attachment_index());
                 let media_widget_id = if is_grid {
                     crate::media_grid::stream_media_tile_id(item_key, tile_idx)
                 } else if tile_idx == 0 {

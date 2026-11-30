@@ -1566,6 +1566,7 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                     index,
                     item_key: safe_key,
                     sub_key: sub_key.clone(),
+                    attachment_idx: 0,
                     is_expanded,
                 });
                 self.stream.suppress_next_scroll_focus_clamp = true;
@@ -1590,6 +1591,7 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                     index,
                     item_key: safe_key,
                     sub_key: sub_key.clone(),
+                    attachment_idx: 0,
                     is_expanded: mode.is_full_resolution(),
                 });
                 self.stream.suppress_next_scroll_focus_clamp = true;
@@ -1650,6 +1652,7 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                         item_key,
                         sub_key,
                         is_expanded,
+                        ..
                     } => {
                         let is_selected = self.stream.focused_idx == index
                             && self.stream.sub_focus == sub_key;
