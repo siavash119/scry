@@ -48,10 +48,11 @@ pub struct NotesRoute {
     pub slug: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct NoteTabState {
     pub draft: String,
     pub search_cursor: usize,
+    pub jump_list: scry_core::StreamJumpList<()>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,8 +292,8 @@ impl NotesCore {
     }
 
     pub fn matching_indices_for_slug(&self, slug: &str, is_private: bool, query: &str) -> Vec<usize> {
-        let q = query.trim().to_lowercase();
-        if q.is_empty() || slug.is_empty() {
+        let matcher = scry_runtime::CompiledTextMatcher::compile_search(query);
+        if matcher.is_empty() || slug.is_empty() {
             return Vec::new();
         }
         let Some(doc) = self.get_note(slug, is_private) else {
@@ -301,7 +302,7 @@ impl NotesCore {
         doc.paragraphs
             .iter()
             .enumerate()
-            .filter_map(|(i, p)| p.to_lowercase().contains(&q).then_some(i))
+            .filter_map(|(i, p)| matcher.is_match(p).then_some(i))
             .collect()
     }
 
@@ -654,6 +655,33 @@ impl PluginCore for NotesCore {
                     {
                         self.update(ctx, state, NotesMessage::CommitScratchpadToActiveNote(None))
                     }
+                    scry_core::STREAM_ACTION_JUMP_BACK | scry_core::STREAM_ACTION_JUMP_FORWARD => {
+                        let Some(tid) = ctx.active_tab else {
+                            return PluginOutcome::none();
+                        };
+                        let is_priv = state.is_tab_private(tid);
+                        let tab = state.tab_or_default(tid, is_priv);
+                        let cur_entry = scry_core::StreamJumpEntry::root(tab.search_cursor as u64, 0.0);
+                        let target_opt = if action_id == scry_core::STREAM_ACTION_JUMP_BACK {
+                            tab.jump_list.jump_backward(cur_entry)
+                        } else {
+                            tab.jump_list.jump_forward()
+                        };
+                        if let Some(entry) = target_opt {
+                            tab.search_cursor = entry.item_key as usize;
+                            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                                tab_id: tid,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::AlignItem {
+                                    item_key: entry.item_key,
+                                    sub_path: None,
+                                    slot: ScrollSlot::Card,
+                                    mode: ScrollAlignMode::AlignEdge { align_top: true },
+                                },
+                            });
+                        }
+                        PluginOutcome::none()
+                    }
                     _ => PluginOutcome::none(),
                 }
             }
@@ -678,6 +706,7 @@ impl PluginCore for NotesCore {
                 if !matches.is_empty() {
                     let count = matches.len();
                     let cur = state.tab(tab_id).map(|t| t.search_cursor).unwrap_or(0);
+                    let prev_para_idx = matches.get(cur).copied().unwrap_or(0);
                     let next = if forward {
                         (cur + 1) % count
                     } else if cur == 0 {
@@ -685,8 +714,13 @@ impl PluginCore for NotesCore {
                     } else {
                         cur - 1
                     };
-                    state.tab_or_default(tab_id, is_priv).search_cursor = next;
+                    let tab = state.tab_or_default(tab_id, is_priv);
                     let target_para_idx = matches[next];
+                    if target_para_idx != prev_para_idx {
+                        tab.jump_list
+                            .record_jump(scry_core::StreamJumpEntry::root(prev_para_idx as u64, 0.0));
+                    }
+                    tab.search_cursor = next;
                     return PluginOutcome::none().with_scroll_intent(ScrollIntent {
                         tab_id,
                         scroller: StreamScrollerKind::Primary,

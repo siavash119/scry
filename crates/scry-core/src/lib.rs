@@ -28,8 +28,10 @@ pub use cookie::{
 pub use universal_card::{
     CARD_MEDIA_GRID_GAP, CardMediaGridLayout, CardMediaGridSpec, CardMediaSpec,
     CardMediaTileKind, CardMediaTileLayout, CardMediaTileSpec, CardOuterWidth, CardPadding,
-    CollapsibleMetrics, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL,
-    DEFAULT_COLLAPSIBLE_EXPAND_LABEL, EXPANDED_GRID_SIBLING_THUMB_BOX,
+    CollapsedCardStubSpec, CollapsibleMetrics, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT,
+    DEFAULT_COLLAPSED_STUB_EXPAND_LABEL, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL,
+    DEFAULT_COLLAPSIBLE_EXPAND_LABEL, DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL,
+    EXPANDED_GRID_SIBLING_THUMB_BOX,
     HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, HeaderItemSpec, MAX_CARD_MEDIA_GRID_TILES,
     MIN_SIDE_BY_SIDE_TEXT_WIDTH, MULTI_MEDIA_ITEM_GAP, NESTED_CARD_RAIL_INDENT,
     NESTED_CARD_RAIL_WIDTH, Size2D, TextMeasurer, UniversalCardSpec,
@@ -42,8 +44,9 @@ pub use universal_card::{
 };
 
 pub use feed::{
-    ContainerViewMode, FeedItem, FeedMediaAttachment, FeedMediaLayout, FeedQuotedCard, MediaKey,
-    UNIFIED_FEED_THUMB_MAX_BOX, matching_feed_item_indices, sort_feed_items_chronologically,
+    ContainerViewMode, FeedFilterAction, FeedFilterRule, FeedItem, FeedMediaAttachment,
+    FeedMediaLayout, FeedQuotedCard, MediaKey, UNIFIED_FEED_THUMB_MAX_BOX,
+    matching_feed_item_indices, sort_feed_items_chronologically,
 };
 pub use screenshot::{
     DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE, DEFAULT_SCREENSHOT_RENDER_WIDTH_PRESET,
@@ -2778,5 +2781,72 @@ mod tests {
         assert_eq!(vs.dismiss_focused_inline_reply(), Some(None));
         assert_eq!(vs.sub_focus, None);
         assert!(vs.reply_tree.is_empty());
+    }
+
+    #[test]
+    fn test_virtual_stream_expanded_filter_stubs_card_stub_spec_and_slash_regex_feed_search() {
+        use std::borrow::Cow;
+
+        let mut vs: VirtualStream<()> = VirtualStream::new();
+        assert_eq!(vs.expansion_state_hash(), 0);
+        assert!(!vs.is_filter_stub_expanded(503));
+        assert!(vs.toggle_filter_stub_expanded(503));
+        assert!(vs.is_filter_stub_expanded(503));
+        let h_expanded = vs.expansion_state_hash();
+        assert_ne!(
+            h_expanded, 0,
+            "Expanding a filter stub must change expansion_state_hash so virtual row caches invalidate"
+        );
+        assert!(!vs.toggle_filter_stub_expanded(503));
+        assert!(!vs.is_filter_stub_expanded(503));
+        assert_eq!(vs.expansion_state_hash(), 0);
+
+        let stub = CollapsedCardStubSpec::new(
+            "post by @alice",
+            Some(Cow::Borrowed("Keyword \"spoiler\"")),
+        );
+        assert_eq!(
+            stub.format_label(),
+            "🔇 Filtered post by @alice (Keyword \"spoiler\") — activate to expand"
+        );
+        let spec = stub.to_card_spec(1.0, CardPadding::from([10.0, 14.0]), false);
+        let (_, outer_w, outer_h) = compute_universal_card_geometry(
+            &spec,
+            CardWidthMode::Tight,
+            760.0,
+            960.0,
+            700.0,
+            32.0,
+            false,
+            None,
+        );
+        assert!((240.0..=760.0).contains(&outer_w));
+        assert!(
+            outer_h <= 42.0,
+            "Collapsed filter stub spec must size to a compact single-row card height, got {outer_h}"
+        );
+
+        let items = vec![
+            FeedItem {
+                id: "1".to_string(),
+                plugin_id: "notes".to_string(),
+                source_tab_id: 1,
+                source_label: "notes://one".to_string(),
+                body_summary: "Café ÜBER alles on Tokio".to_string(),
+                ..Default::default()
+            },
+            FeedItem {
+                id: "2".to_string(),
+                plugin_id: "chan".to_string(),
+                source_tab_id: 2,
+                source_label: "/g/ - Technology".to_string(),
+                body_summary: "Plain C kernel notes".to_string(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(matching_feed_item_indices(&items, "/tokio|kernel/i"), vec![0, 1]);
+        assert_eq!(matching_feed_item_indices(&items, "/TOKIO/c"), Vec::<usize>::new());
+        assert_eq!(matching_feed_item_indices(&items, "über"), vec![0]);
+        assert_eq!(matching_feed_item_indices(&items, "/g/"), vec![1]);
     }
 }

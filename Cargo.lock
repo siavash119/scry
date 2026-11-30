@@ -4950,6 +4950,7 @@ dependencies = [
  "hmac",
  "image",
  "pbkdf2",
+ "regex",
  "rusqlite",
  "scry-core",
  "serde",

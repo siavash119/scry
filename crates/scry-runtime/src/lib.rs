@@ -13,6 +13,7 @@ pub mod router;
 pub mod settings_controller;
 pub mod settings_spec;
 pub mod shell_core;
+pub mod text_matcher;
 pub mod verified_io;
 pub mod workspace;
 
@@ -113,6 +114,10 @@ pub use shell_core::{
     ShellBoot, ShellCore, ShellFocusRequest, ShellFrame, ViewLifecycleStep, WindowFrame,
     apply_plugin_outcome_core_mutations, apply_settings_tab_section_update,
     resolve_container_view_mode, resolve_target_window,
+};
+pub use text_matcher::{
+    CompiledTextMatcher, DEFAULT_REGEX_SIZE_LIMIT, feed_item_matches_matcher,
+    matching_feed_item_indices,
 };
 pub use verified_io::{
     ExpectedMediaDigest, SniffedMediaFormat, check_magic_bytes_on_disk,

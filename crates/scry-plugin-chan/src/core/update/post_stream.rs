@@ -1130,6 +1130,14 @@ impl ChanCore {
                 }
                 PluginTask::none()
             }
+            PostStreamMessage::ToggleFilterStub(post_key) => {
+                if let Some(id) = active_id {
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    tabs.entry_or_default(id, is_private)
+                        .toggle_filter_stub_expanded(post_key);
+                }
+                PluginTask::none()
+            }
             PostStreamMessage::ClearSelectedPosts => {
                 if let Some(id) = active_id {
                     let is_private = self.is_tab_private(tabs, topo, id);

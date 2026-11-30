@@ -7,12 +7,12 @@ use scry_core::{
     ExternalOpenRequest, FeedItem, HistoryDirection, HistoryPruneOp, KeyPressInput,
     MediaExpansionMode, PluginTabStore, ShellCommand, ShellSettings, ShellTabKind,
     StreamScrollTarget, SubtreeDropPos, TabId, TabModifyOp, TabTree, TreeArrange, WindowGeometry,
-    WorkspaceEffects, WorkspaceWindow, matching_feed_item_indices, sort_feed_items_chronologically,
+    WorkspaceEffects, WorkspaceWindow,
 };
 use scry_runtime::{
     ClipboardPayload, HostCapabilities, HostEffects, LogicalPanelId, LogicalPanelUiAction,
     RuntimeCliOutcome, ScrollAlignMode, ScrollOp, ScrollSlot, ShellAction, ShellBoot, ShellCore,
-    ShellFocusRequest, resolve_and_dispatch_cli,
+    ShellFocusRequest, matching_feed_item_indices, resolve_and_dispatch_cli,
 };
 use iced::widget::{Space, column, container, mouse_area, row};
 use iced::{Element, Length, Subscription, Task, Widget};
@@ -1287,6 +1287,8 @@ impl BrowserShell {
             ctrl.stream.zoomed_media = core_stream.zoomed_media;
             ctrl.stream.revealed_sensitive_media = core_stream.revealed_sensitive_media;
             ctrl.stream.expanded_bodies = core_stream.expanded_bodies;
+            ctrl.stream.expanded_filter_stubs = core_stream.expanded_filter_stubs;
+            ctrl.stream.jump_list = core_stream.jump_list;
             if core_stream.suppress_next_scroll_focus_clamp {
                 ctrl.stream.scroll_y = core_stream.scroll_y;
                 ctrl.stream.suppress_next_scroll_focus_clamp = true;
@@ -2103,19 +2105,8 @@ impl BrowserShell {
         tab_tree: &TabTree<PluginRoute>,
         container_id: TabId,
     ) -> Vec<FeedItem> {
-        let (mut items, _) = self.core.router().collect_feed_items(
-            self.core.workspace(),
-            tab_tree,
-            container_id,
-            self.core.media_store(),
-            self.core.settings(),
-            self.core.settings().profile().is_standalone,
-        );
-        if self.core.settings().unified_feed_media_only {
-            items.retain(FeedItem::has_media);
-        }
-        sort_feed_items_chronologically(&mut items, self.core.settings().unified_feed_newest_first);
-        items
+        self.core
+            .collect_sorted_unified_feed_items_for_tree(tab_tree, container_id)
     }
 
     fn execute_unified_feed_scroll_op(
@@ -3165,6 +3156,20 @@ impl BrowserShell {
             DefaultViewMessage::ToggleFeedSelectedOnly(container_id) => {
                 self.dispatch_core(ShellAction::ToggleUnifiedFeedSelectedOnly { container_id })
             }
+            DefaultViewMessage::SetUnifiedFeedFilterQuery {
+                container_id,
+                query,
+            } => self.dispatch_core(ShellAction::SetUnifiedFeedFilterQuery {
+                container_id,
+                query,
+            }),
+            DefaultViewMessage::ToggleFeedFilterStub {
+                container_id,
+                item_key,
+            } => self.dispatch_core(ShellAction::ToggleUnifiedFeedFilterStub {
+                container_id,
+                item_key,
+            }),
             DefaultViewMessage::RefreshUnifiedFeed(cid) => {
                 self.dispatch_core(ShellAction::UnifiedFeedStreamAction {
                     container_id: cid,
@@ -4672,6 +4677,8 @@ impl BrowserShell {
                         media_only: surface.media_only,
                         selected_count: surface.selected_count,
                         selected_only: surface.selected_only,
+                        filter_query: self.core.unified_feed_filter_query(container_id),
+                        collapsed_stub_reasons: surface.collapsed_stub_reasons,
                         child_tab_count: surface.child_tab_count,
                         modifiers: view_ctx.modifiers,
                         palette: p,

@@ -6,8 +6,10 @@ use iced::widget::{button, column, container, mouse_area, row, text};
 use iced::{Alignment, Color, Element, Length, Padding, Size, Widget};
 
 pub use scry_core::{
-    CardMediaSpec, CardPadding, HeaderItemSpec, MULTI_MEDIA_ITEM_GAP, NESTED_CARD_RAIL_INDENT,
-    NESTED_CARD_RAIL_WIDTH, TextMeasurer, UniversalCardSpec, WrappedPillsSpec,
+    CardMediaSpec, CardPadding, CollapsedCardStubSpec, DEFAULT_COLLAPSED_STUB_EXPAND_LABEL,
+    DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL, HeaderItemSpec, MULTI_MEDIA_ITEM_GAP,
+    NESTED_CARD_RAIL_INDENT, NESTED_CARD_RAIL_WIDTH, TextMeasurer, UniversalCardSpec,
+    WrappedPillsSpec,
 };
 
 use crate::collapsible::{
@@ -276,6 +278,7 @@ pub struct UniversalCard<'a, Message> {
     semantic_border: Option<(Color, f32)>,
     background_override: Option<Color>,
     selectable: Option<(bool, Message)>,
+    expanded_stub_collapse: Option<Message>,
     on_press: Option<Message>,
     on_alt_press: Option<Message>,
     on_middle_press: Option<Message>,
@@ -314,6 +317,7 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
             semantic_border: None,
             background_override: None,
             selectable: None,
+            expanded_stub_collapse: None,
             on_press: None,
             on_alt_press: None,
             on_middle_press: None,
@@ -429,6 +433,55 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
             self.on_alt_press = Some(on_toggle.clone());
         }
         self.selectable = state;
+        self
+    }
+
+    /// Configures this [`UniversalCard`] as a compact single-row collapsed filter stub
+    /// (`🔇 Filtered … — activate to expand`), wiring both card click and a right-aligned
+    /// `"Expand"` button to `on_expand`.
+    pub fn collapsed_stub(mut self, stub: CollapsedCardStubSpec<'_>, on_expand: Message) -> Self {
+        let p = self.palette;
+        let scale = self.font_scale;
+        let lbl = stub.format_label();
+        self.is_compact = true;
+        self.padding.top = 6.0;
+        self.padding.bottom = 6.0;
+        self.header_items.clear();
+        self.right_header_items.clear();
+        self.sub_headers.clear();
+        self.media_items.clear();
+        self.media_after_body = None;
+        self.heading = None;
+        self.pills_row = None;
+        self.body = None;
+        self.footer = None;
+        self.extra_children.clear();
+        self.header_items.push(
+            text(lbl)
+                .size((12.0 * scale).round())
+                .color(p.text_muted)
+                .boxed(),
+        );
+        if !self.for_screenshot {
+            self.right_header_items.push(universal_card_clickable_pill(
+                DEFAULT_COLLAPSED_STUB_EXPAND_LABEL,
+                on_expand.clone(),
+                &p,
+            ));
+        }
+        self.on_press = Some(on_expand);
+        self
+    }
+
+    /// Attaches a compact `"🔇 Collapse"` header pill on a card that was expanded from a
+    /// collapsed filter stub so the user can re-collapse it inline.
+    pub fn expanded_filter_stub(mut self, on_collapse: Message) -> Self {
+        self.expanded_stub_collapse = Some(on_collapse);
+        self
+    }
+
+    pub fn expanded_filter_stub_maybe(mut self, on_collapse: Option<Message>) -> Self {
+        self.expanded_stub_collapse = on_collapse;
         self
     }
 
@@ -676,6 +729,16 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
         {
             let chk = universal_card_selection_checkbox(is_sel, scale, toggle_msg, &p);
             self.header_items.insert(0, chk);
+        }
+
+        if !self.for_screenshot
+            && let Some(collapse_msg) = self.expanded_stub_collapse.take()
+        {
+            self.header_items.push(universal_card_clickable_pill(
+                DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL,
+                collapse_msg,
+                &p,
+            ));
         }
 
         if self.is_matched && !self.for_screenshot {

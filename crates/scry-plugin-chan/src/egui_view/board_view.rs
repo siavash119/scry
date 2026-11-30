@@ -253,6 +253,43 @@ pub fn ui_board_view(
                 let open_title = format!("/{eff_board}/ - {}", op.tab_title());
                 let is_you = session.is_you_post(op.no);
                 let quotes_you = session.quotes_you_post(op);
+                let filter_eval = crate::model::filter::evaluate_post_filter_rules(
+                    op,
+                    eff_board,
+                    &core.compiled_filters,
+                );
+                let is_stub_rule = matches!(
+                    filter_eval,
+                    Some((crate::model::filter::FilterAction::CollapseStub, _))
+                );
+                let is_highlighted_by_filter = matches!(
+                    filter_eval,
+                    Some((crate::model::filter::FilterAction::Highlight, _))
+                );
+                if let Some((crate::model::filter::FilterAction::CollapseStub, reason)) =
+                    filter_eval
+                    && !session.is_filter_stub_expanded(op.no)
+                {
+                    let stub_resp = UniversalCard::new(idx, &p)
+                        .id(egui_board_thread_card_id(tab_id, card_item_key))
+                        .outer_width(Some(avail_stream_w))
+                        .font_scale(scale)
+                        .focused(is_root_focused)
+                        .matched(is_matched)
+                        .background_override(Some(p.bg_card))
+                        .collapsed_stub(scry_core::CollapsedCardStubSpec::new(
+                            crate::model::filter::format_post_stub_subject(op),
+                            Some(std::borrow::Cow::Owned(reason)),
+                        ))
+                        .show(ui);
+                    if stub_resp.stub_toggle_clicked {
+                        out_messages.push(Message::Board(BoardMessage::ThreadFocused(idx)));
+                        out_messages.push(Message::Board(BoardMessage::ToggleFilterStub(op.no)));
+                    } else if stub_resp.clicked {
+                        out_messages.push(Message::Board(BoardMessage::ThreadFocused(idx)));
+                    }
+                    continue;
+                }
                 let is_comment_expanded = session.is_comment_expanded(op.no);
                 let op_path = vec![op.no];
                 let is_media_expanded = session.is_media_path_expanded(&op_path);
@@ -485,6 +522,8 @@ pub fn ui_board_view(
                     Some((p.accent_green, 2.0))
                 } else if quotes_you {
                     Some((p.accent_orange, 2.0))
+                } else if is_highlighted_by_filter {
+                    Some((p.match_highlight, 1.5))
                 } else {
                     None
                 };
@@ -513,6 +552,7 @@ pub fn ui_board_view(
                         .matched(is_matched)
                         .semantic_border(semantic_border)
                         .background_override(Some(p.bg_card))
+                        .expanded_filter_stub(is_stub_rule)
                         .sense_click(true)
                         .sense_middle_click(true);
 
@@ -816,6 +856,9 @@ pub fn ui_board_view(
                 };
 
                 out_messages.extend(msg_cell.into_inner());
+                if resp.stub_toggle_clicked {
+                    out_messages.push(Message::Board(BoardMessage::ToggleFilterStub(op.no)));
+                }
                 if resp.body_toggle_clicked {
                     out_messages.push(Message::Board(BoardMessage::ToggleExpandComment(op.no)));
                 }

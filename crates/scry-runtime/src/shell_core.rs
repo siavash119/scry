@@ -30,7 +30,7 @@ use scry_core::{
     ScreenshotCaptureScope, ScreenshotFilenameContext, ScreenshotStorageMode,
     SequenceMatchOutcome, ShellCommand, ShellTabKind, Size2D, SubtreeDropPos, TabId, TabModifyOp,
     TabStep, TabTree, TestSandbox, TreeArrange, UI_SCALE_STEP, VirtualStream, WindowGeometry,
-    WorkspaceEffects, matching_feed_item_indices, sort_feed_items_chronologically,
+    WorkspaceEffects, sort_feed_items_chronologically,
     stream_page_scroll_delta,
 };
 
@@ -824,6 +824,14 @@ pub enum ShellAction {
     ToggleUnifiedFeedSelectedOnly {
         container_id: TabId,
     },
+    SetUnifiedFeedFilterQuery {
+        container_id: TabId,
+        query: String,
+    },
+    ToggleUnifiedFeedFilterStub {
+        container_id: TabId,
+        item_key: u64,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -857,7 +865,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     dockable_panels: HashMap<LogicalPanelId, LogicalPanelState>,
     search_states: HashMap<TabId, TabSearchState>,
     unified_feeds: PluginTabStore<VirtualStream<u8>>,
-    unified_feed_jumps: PluginTabStore<scry_core::StreamJumpList<u8>>,
+    unified_feed_filters: PluginTabStore<(String, crate::text_matcher::CompiledTextMatcher)>,
     folder_overview_scrolls: PluginTabStore<f32>,
     next_screenshot_seq: u64,
     latest_clipboard_screenshot_seq: u64,
@@ -959,7 +967,7 @@ where
             dockable_panels: HashMap::new(),
             search_states: HashMap::new(),
             unified_feeds: PluginTabStore::new(),
-            unified_feed_jumps: PluginTabStore::new(),
+            unified_feed_filters: PluginTabStore::new(),
             folder_overview_scrolls: PluginTabStore::new(),
             next_screenshot_seq: 1,
             latest_clipboard_screenshot_seq: 0,
@@ -1279,7 +1287,7 @@ where
         &self,
         container_id: TabId,
     ) -> Option<&scry_core::StreamJumpList<u8>> {
-        self.unified_feed_jumps.get(container_id)
+        self.unified_feeds.get(container_id).map(|uf| &uf.jump_list)
     }
 
     pub fn unified_feed_jump_list_mut(
@@ -1287,8 +1295,34 @@ where
         container_id: TabId,
         is_private: bool,
     ) -> &mut scry_core::StreamJumpList<u8> {
-        self.unified_feed_jumps
+        &mut self
+            .unified_feeds
             .entry_or_default(container_id, is_private)
+            .jump_list
+    }
+
+    pub fn unified_feed_filter_query(&self, container_id: TabId) -> &str {
+        self.unified_feed_filters
+            .get(container_id)
+            .map_or("", |(q, _)| q.as_str())
+    }
+
+    /// Computes in-page search match indices on a `Container`'s projected `UnifiedFeed` items
+    /// using [`crate::text_matcher::CompiledTextMatcher`] (`/regex/i` + Unicode case-folding).
+    pub fn unified_feed_search_matches(
+        &self,
+        window_id: Option<RuntimeWindowId>,
+        container_id: TabId,
+        query: &str,
+    ) -> Vec<usize> {
+        let Some(wid) = resolve_target_window(&self.workspace, window_id) else {
+            return Vec::new();
+        };
+        let Some(win) = self.workspace.window(wid) else {
+            return Vec::new();
+        };
+        let items = self.collect_sorted_unified_feed_items(win.tab_tree(), container_id);
+        crate::text_matcher::matching_feed_item_indices(&items, query)
     }
 
     /// Resolves the effective `(CardWidthMode, max_card_width_px)` for a `Container`'s
@@ -1593,12 +1627,16 @@ where
                 unprojected_count,
             );
         }
+        let filter_query = self.unified_feed_filter_query(container_id).to_string();
+        let mut collapsed_stub_reasons = HashMap::new();
         let (selected_count, selected_only) = self
             .unified_feeds
             .get(container_id)
             .map(|uf| (uf.selected_count(), uf.is_selected_only()))
             .unwrap_or((0, false));
         if mode_bar.resolved_mode == ContainerViewMode::UnifiedFeed {
+            collapsed_stub_reasons =
+                self.apply_unified_feed_filters_and_stubs(&mut feed_items, container_id);
             if media_only {
                 feed_items.retain(FeedItem::has_media);
             }
@@ -1619,6 +1657,8 @@ where
             mode_bar,
             merge_plugin_id,
             feed_items,
+            collapsed_stub_reasons,
+            filter_query,
             newest_first,
             media_only,
             selected_count,
@@ -2699,6 +2739,37 @@ where
             }
             ShellAction::ToggleUnifiedFeedSelectedOnly { container_id } => {
                 self.toggle_unified_feed_selected_only_internal(container_id);
+                HostEffects::none()
+            }
+            ShellAction::SetUnifiedFeedFilterQuery {
+                container_id,
+                query,
+            } => {
+                let is_priv = self.workspace.is_tab_private(container_id);
+                let matcher = crate::text_matcher::CompiledTextMatcher::compile_search(&query);
+                *self
+                    .unified_feed_filters
+                    .entry_or_default(container_id, is_priv) = (query, matcher);
+                if let Some(wid) = self.workspace.window_containing_tab(container_id)
+                    && let Some(win) = self.workspace.window(wid)
+                {
+                    let len = self
+                        .collect_sorted_unified_feed_items(win.tab_tree(), container_id)
+                        .len();
+                    self.unified_feeds
+                        .entry_or_default(container_id, is_priv)
+                        .clamp_focus_index(len);
+                }
+                HostEffects::none()
+            }
+            ShellAction::ToggleUnifiedFeedFilterStub {
+                container_id,
+                item_key,
+            } => {
+                let is_priv = self.workspace.is_tab_private(container_id);
+                self.unified_feeds
+                    .entry_or_default(container_id, is_priv)
+                    .toggle_filter_stub_expanded(item_key);
                 HostEffects::none()
             }
         }
@@ -4518,18 +4589,18 @@ where
                     .any(|entry| entry.window.nodes.contains_key(tid));
                 if in_closed_private_window {
                     self.unified_feeds.stash_tab(*tid, true);
-                    self.unified_feed_jumps.stash_tab(*tid, true);
+                    self.unified_feed_filters.stash_tab(*tid, true);
                     self.folder_overview_scrolls.stash_tab(*tid, true);
                 } else {
                     self.unified_feeds.remove(*tid);
-                    self.unified_feed_jumps.remove(*tid);
+                    self.unified_feed_filters.remove(*tid);
                     self.folder_overview_scrolls.remove(*tid);
                     let purged = self.media.purge_tab_ephemeral(*tid);
                     fx.purged_private_media_keys.extend(purged);
                 }
             } else {
                 self.unified_feeds.stash_tab(*tid, false);
-                self.unified_feed_jumps.stash_tab(*tid, false);
+                self.unified_feed_filters.stash_tab(*tid, false);
                 self.folder_overview_scrolls.stash_tab(*tid, false);
                 let purged_origs = self.media.purge_tab_ephemeral_originals(*tid);
                 fx.purged_private_media_keys.extend(purged_origs);
@@ -4569,7 +4640,7 @@ where
             self.tab_screenshot_statuses.remove(tid);
             self.latest_toast_screenshot_seq.remove(tid);
             self.unified_feeds.remove(*tid);
-            self.unified_feed_jumps.remove(*tid);
+            self.unified_feed_filters.remove(*tid);
             self.folder_overview_scrolls.remove(*tid);
             let purged = self.media.purge_tab_ephemeral(*tid);
             fx.purged_private_media_keys.extend(purged);
@@ -4589,7 +4660,7 @@ where
                 .is_some_and(|n| n.is_container())
             {
                 let _ = self.unified_feeds.restore_tab(*tid, *is_priv);
-                let _ = self.unified_feed_jumps.restore_tab(*tid, *is_priv);
+                let _ = self.unified_feed_filters.restore_tab(*tid, *is_priv);
                 let _ = self.folder_overview_scrolls.restore_tab(*tid, *is_priv);
             }
         }
@@ -4600,7 +4671,7 @@ where
                     if node.is_container() {
                         let is_priv = tree.is_private_window || node.is_private;
                         let _ = self.unified_feeds.activate_or_open(tid, is_priv, false);
-                        let _ = self.unified_feed_jumps.restore_tab(tid, is_priv);
+                        let _ = self.unified_feed_filters.restore_tab(tid, is_priv);
                         let _ = self.folder_overview_scrolls.restore_tab(tid, is_priv);
                     }
                 }
@@ -4657,7 +4728,7 @@ where
                 }
             }
         }
-        for tid in self.unified_feed_jumps.live_ids() {
+        for tid in self.unified_feed_filters.live_ids() {
             if !live_tab_ids.contains(&tid) {
                 if retained.contains(&tid) {
                     let in_priv_win = self
@@ -4665,9 +4736,9 @@ where
                         .private_closed_windows()
                         .iter()
                         .any(|entry| entry.window.nodes.contains_key(&tid));
-                    self.unified_feed_jumps.stash_tab(tid, in_priv_win);
+                    self.unified_feed_filters.stash_tab(tid, in_priv_win);
                 } else {
-                    self.unified_feed_jumps.remove(tid);
+                    self.unified_feed_filters.remove(tid);
                 }
             }
         }
@@ -4676,7 +4747,7 @@ where
             || !ws_fx.discarded_tabs.is_empty()
         {
             self.unified_feeds.prune_closed(&retained);
-            self.unified_feed_jumps.prune_closed(&retained);
+            self.unified_feed_filters.prune_closed(&retained);
             self.folder_overview_scrolls.prune_closed(&retained);
             let mut keep_ephemeral_tabs = live_tab_ids.clone();
             keep_ephemeral_tabs.extend(retained.iter().copied());
@@ -4697,7 +4768,7 @@ where
         if ws_fx.all_private_closed {
             self.sandbox_clipboard = None;
             self.unified_feeds.purge_all_private();
-            self.unified_feed_jumps.purge_all_private();
+            self.unified_feed_filters.purge_all_private();
             self.folder_overview_scrolls.purge_all_private();
             let purged = self.media.clear_private();
             fx.purged_private_media_keys.extend(purged);
@@ -5662,6 +5733,70 @@ where
         (resolved == ContainerViewMode::UnifiedFeed).then_some(active_id)
     }
 
+    fn apply_unified_feed_filters_and_stubs(
+        &self,
+        items: &mut Vec<FeedItem>,
+        container_id: TabId,
+    ) -> HashMap<u64, String> {
+        let mut collapsed_stub_reasons = HashMap::new();
+        if let Some((_, quick_matcher)) = self.unified_feed_filters.get(container_id)
+            && !quick_matcher.is_empty()
+        {
+            items.retain(|it| crate::text_matcher::feed_item_matches_matcher(it, quick_matcher));
+        }
+
+        let rules = self.settings.compiled_unified_feed_filter_rules();
+        if rules.is_empty() {
+            return collapsed_stub_reasons;
+        }
+
+        items.retain(|it| {
+            let mut first_stub: Option<&str> = None;
+            for (rule, matcher) in rules {
+                if !rule.enabled || matcher.is_empty() {
+                    continue;
+                }
+                if !crate::text_matcher::feed_item_matches_matcher(it, matcher) {
+                    continue;
+                }
+                match rule.action {
+                    scry_core::FeedFilterAction::Hide => return false,
+                    scry_core::FeedFilterAction::CollapseStub => {
+                        if first_stub.is_none() {
+                            first_stub = Some(rule.pattern.as_str());
+                        }
+                    }
+                }
+            }
+            if let Some(pat) = first_stub {
+                collapsed_stub_reasons.insert(it.stable_u64_key(), pat.to_string());
+            }
+            true
+        });
+        collapsed_stub_reasons
+    }
+
+    fn unified_feed_item_is_collapsed_stub(&self, item: &FeedItem) -> bool {
+        let rules = self.settings.compiled_unified_feed_filter_rules();
+        for (rule, matcher) in rules {
+            if !rule.enabled || matcher.is_empty() {
+                continue;
+            }
+            if crate::text_matcher::feed_item_matches_matcher(item, matcher) {
+                return rule.action == scry_core::FeedFilterAction::CollapseStub;
+            }
+        }
+        false
+    }
+
+    pub fn collect_sorted_unified_feed_items_for_tree(
+        &self,
+        tree: &TabTree<PluginRoute>,
+        container_id: TabId,
+    ) -> Vec<FeedItem> {
+        self.collect_sorted_unified_feed_items(tree, container_id)
+    }
+
     fn collect_sorted_unified_feed_items(
         &self,
         tree: &TabTree<PluginRoute>,
@@ -5689,6 +5824,7 @@ where
             &self.settings,
             self.settings.profile().is_standalone,
         );
+        let _ = self.apply_unified_feed_filters_and_stubs(&mut items, container_id);
         if self.settings.unified_feed_media_only {
             items.retain(FeedItem::has_media);
         }
@@ -5835,6 +5971,25 @@ where
                 | scry_core::STREAM_ACTION_OPEN_PRIVATE
                 | scry_core::STREAM_ACTION_OPEN_PRIVATE_BACKGROUND
         ) {
+            if action_id == STREAM_ACTION_ACTIVATE {
+                let candidate = {
+                    let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+                    uf.clamp_focus_index(len);
+                    feed_items.get(uf.focused_idx).map(|it| {
+                        let key = it.stable_u64_key();
+                        (it, key, uf.is_filter_stub_expanded(key))
+                    })
+                };
+                if let Some((it, stub_key, is_exp)) = candidate
+                    && !is_exp
+                    && self.unified_feed_item_is_collapsed_stub(it)
+                {
+                    self.unified_feeds
+                        .entry_or_default(container_id, is_priv)
+                        .toggle_filter_stub_expanded(stub_key);
+                    return fx;
+                }
+            }
             let mode = match action_id {
                 scry_core::STREAM_ACTION_OPEN_BACKGROUND => CrossUrlMode::OpenChildBackground,
                 scry_core::STREAM_ACTION_OPEN_PRIVATE => CrossUrlMode::OpenPrivateChild,
@@ -5973,6 +6128,23 @@ where
         }
 
         if action_id == STREAM_ACTION_TOGGLE_INLINE_EXPAND {
+            let candidate = {
+                let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+                uf.clamp_focus_index(len);
+                feed_items.get(uf.focused_idx).map(|it| {
+                    let key = it.stable_u64_key();
+                    (it, key, uf.is_filter_stub_expanded(key))
+                })
+            };
+            if let Some((it, stub_key, is_exp)) = candidate
+                && self.unified_feed_item_is_collapsed_stub(it)
+                && (!is_exp || !it.has_media())
+            {
+                self.unified_feeds
+                    .entry_or_default(container_id, is_priv)
+                    .toggle_filter_stub_expanded(stub_key);
+                return fx;
+            }
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
             if let Some(item) = feed_items.get(uf.focused_idx).filter(|it| it.has_media()) {
@@ -6159,13 +6331,10 @@ where
                 .get(uf.focused_idx)
                 .map_or(uf.focused_idx as u64, FeedItem::stable_u64_key);
             let cur_entry = scry_core::StreamJumpEntry::root(cur_key, uf.scroll_y);
-            let jump_list = self
-                .unified_feed_jumps
-                .entry_or_default(container_id, is_priv);
             let mut stepped = if action_id == STREAM_ACTION_JUMP_BACK {
-                jump_list.jump_backward(cur_entry)
+                uf.jump_list.jump_backward(cur_entry)
             } else {
-                jump_list.jump_forward()
+                uf.jump_list.jump_forward()
             };
             while let Some(target_entry) = stepped {
                 if let Some(idx) = feed_items.iter().position(|it| {
@@ -6179,9 +6348,9 @@ where
                     break;
                 }
                 stepped = if action_id == STREAM_ACTION_JUMP_BACK {
-                    jump_list.step_backward_from_cursor()
+                    uf.jump_list.step_backward_from_cursor()
                 } else {
-                    jump_list.jump_forward()
+                    uf.jump_list.jump_forward()
                 };
             }
             return fx;
@@ -6223,8 +6392,7 @@ where
         if action_id == STREAM_ACTION_TOP && uf.focused_idx > 0
             && let Some(cur_item) = feed_items.get(uf.focused_idx)
         {
-            self.unified_feed_jumps
-                .entry_or_default(container_id, is_priv)
+            uf.jump_list
                 .record_jump(scry_core::StreamJumpEntry::root(
                     cur_item.stable_u64_key(),
                     uf.scroll_y,
@@ -6232,8 +6400,7 @@ where
         } else if action_id == STREAM_ACTION_BOTTOM && uf.focused_idx + 1 < len
             && let Some(cur_item) = feed_items.get(uf.focused_idx)
         {
-            self.unified_feed_jumps
-                .entry_or_default(container_id, is_priv)
+            uf.jump_list
                 .record_jump(scry_core::StreamJumpEntry::root(
                     cur_item.stable_u64_key(),
                     uf.scroll_y,
@@ -6333,7 +6500,7 @@ where
                 )
             })
         {
-            let hits = matching_feed_item_indices(&feed_items, &q);
+            let hits = crate::text_matcher::matching_feed_item_indices(&feed_items, &q);
             if !hits.is_empty() {
                 let uf = self.unified_feeds.entry_or_default(active_id, is_priv);
                 uf.clamp_focus_index(feed_items.len());
@@ -6352,8 +6519,7 @@ where
                     if index != prev_idx
                         && let Some(prev_item) = feed_items.get(prev_idx)
                     {
-                        self.unified_feed_jumps
-                            .entry_or_default(active_id, is_priv)
+                        uf.jump_list
                             .record_jump(scry_core::StreamJumpEntry::root(
                                 prev_item.stable_u64_key(),
                                 prev_scroll_y,

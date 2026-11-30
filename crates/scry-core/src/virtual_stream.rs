@@ -1039,6 +1039,7 @@ pub struct VirtualStream<SubKey = ()> {
     pub zoomed_media: HashSet<StreamItemKey<SubKey>>,
     pub expanded_bodies: HashSet<StreamItemKey<SubKey>>,
     pub revealed_sensitive_media: HashSet<StreamItemKey<SubKey>>,
+    pub expanded_filter_stubs: BTreeSet<u64>,
 }
 
 impl<SubKey: Eq + Hash> PartialEq for VirtualStream<SubKey> {
@@ -1061,6 +1062,7 @@ impl<SubKey: Eq + Hash> PartialEq for VirtualStream<SubKey> {
             && self.zoomed_media == other.zoomed_media
             && self.expanded_bodies == other.expanded_bodies
             && self.revealed_sensitive_media == other.revealed_sensitive_media
+            && self.expanded_filter_stubs == other.expanded_filter_stubs
     }
 }
 
@@ -1092,6 +1094,7 @@ impl<SubKey> VirtualStream<SubKey> {
             zoomed_media: HashSet::new(),
             expanded_bodies: HashSet::new(),
             revealed_sensitive_media: HashSet::new(),
+            expanded_filter_stubs: BTreeSet::new(),
         }
     }
 
@@ -1220,6 +1223,40 @@ impl<SubKey> VirtualStream<SubKey> {
 
     pub fn clear_selection(&mut self) -> bool {
         self.selection.clear()
+    }
+
+    /// Returns `true` when the collapsed filter stub for `item_key` has been expanded inline.
+    pub fn is_filter_stub_expanded(&self, item_key: u64) -> bool {
+        self.expanded_filter_stubs
+            .contains(&clamp_stream_item_key(item_key))
+    }
+
+    /// Toggles inline expansion of the collapsed filter stub for `item_key`, returning `true`
+    /// when now expanded and `false` when collapsed back into a stub.
+    pub fn toggle_filter_stub_expanded(&mut self, item_key: u64) -> bool {
+        let key = clamp_stream_item_key(item_key);
+        if self.expanded_filter_stubs.remove(&key) {
+            false
+        } else {
+            self.expanded_filter_stubs.insert(key);
+            true
+        }
+    }
+
+    /// Explicitly sets whether the collapsed filter stub for `item_key` is expanded, returning
+    /// `true` if the expansion state changed.
+    pub fn set_filter_stub_expanded(&mut self, item_key: u64, expanded: bool) -> bool {
+        let key = clamp_stream_item_key(item_key);
+        if expanded {
+            self.expanded_filter_stubs.insert(key)
+        } else {
+            self.expanded_filter_stubs.remove(&key)
+        }
+    }
+
+    /// Collapses all currently expanded filter stubs back to stub rows.
+    pub fn clear_expanded_filter_stubs(&mut self) {
+        self.expanded_filter_stubs.clear();
     }
 }
 
@@ -1597,12 +1634,14 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
     }
 
     /// Computes a deterministic, order-independent `u64` fingerprint of `expanded_media`,
-    /// `zoomed_media`, `expanded_bodies`, `revealed_sensitive_media`, `selection`, and `reply_tree`
-    /// suitable for geometry and virtual-row cache invalidation (`0` when all are empty/default).
+    /// `zoomed_media`, `expanded_bodies`, `revealed_sensitive_media`, `expanded_filter_stubs`,
+    /// `selection`, and `reply_tree` suitable for geometry and virtual-row cache invalidation
+    /// (`0` when all are empty/default).
     pub fn expansion_state_hash(&self) -> u64 {
         let sel_h = self.selection.state_hash();
         let tree_h = self.reply_tree.state_hash();
         let att_empty = self.active_attachments.is_empty();
+        let stubs_empty = self.expanded_filter_stubs.is_empty();
         if self.expanded_media.is_empty()
             && self.zoomed_media.is_empty()
             && self.expanded_bodies.is_empty()
@@ -1610,6 +1649,7 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
             && sel_h == 0
             && tree_h == 0
             && att_empty
+            && stubs_empty
         {
             return 0;
         }
@@ -1644,6 +1684,18 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
             att_sum = att_sum.wrapping_add(v);
         }
 
+        let stubs_h = if stubs_empty {
+            0u64
+        } else {
+            let mut sh = std::collections::hash_map::DefaultHasher::new();
+            8u8.hash(&mut sh);
+            self.expanded_filter_stubs.len().hash(&mut sh);
+            for &sid in &self.expanded_filter_stubs {
+                sid.hash(&mut sh);
+            }
+            sh.finish()
+        };
+
         let media_h = hash_set_order_independent(1, &self.expanded_media);
         let body_h = hash_set_order_independent(2, &self.expanded_bodies);
         let zoom_h = hash_set_order_independent(3, &self.zoomed_media);
@@ -1655,6 +1707,7 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         sens_h.hash(&mut combined);
         sel_h.hash(&mut combined);
         tree_h.hash(&mut combined);
+        stubs_h.hash(&mut combined);
         self.active_attachments.len().hash(&mut combined);
         att_xor.hash(&mut combined);
         att_sum.hash(&mut combined);

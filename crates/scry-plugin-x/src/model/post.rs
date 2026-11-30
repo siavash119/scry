@@ -219,7 +219,7 @@ pub struct XAuthor {
     pub protected: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct XPost {
     pub status_id: u64,
     pub author: XAuthor,

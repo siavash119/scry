@@ -520,6 +520,7 @@ pub fn ui_post_stream(
     (view_mode as u8).hash(&mut filter_hasher);
     session.search_filter().hash(&mut filter_hasher);
     session.show_archive_subposts().hash(&mut filter_hasher);
+    vis.filters_sig.hash(&mut filter_hasher);
     let geom_key = filter_hasher.finish();
 
     tab_cache
@@ -532,6 +533,7 @@ pub fn ui_post_stream(
         .stream()
         .expansion_state_hash()
         .hash(&mut per_post_est_hasher);
+    vis.filters_sig.hash(&mut per_post_est_hasher);
     session.nested_quotes().len().hash(&mut per_post_est_hasher);
     session.you_posts().len().hash(&mut per_post_est_hasher);
     session

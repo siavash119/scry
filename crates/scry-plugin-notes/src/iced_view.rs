@@ -60,6 +60,11 @@ impl PluginView<NotesCore> for NotesIcedView {
 
         let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
         let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
+        let search_matcher = if highlight_on {
+            scry_runtime::CompiledTextMatcher::compile_search(query)
+        } else {
+            scry_runtime::CompiledTextMatcher::empty()
+        };
         let matches = core.matching_indices_for_slug(&route.slug, ctx.is_private, query);
         let current_match = snap
             .tab(tab_id)
@@ -73,12 +78,47 @@ impl PluginView<NotesCore> for NotesIcedView {
             for (idx, para) in d.paragraphs.iter().enumerate() {
                 let is_curr = highlight_on && current_match == Some(idx);
                 let is_hit = highlight_on && matches.contains(&idx);
+                let ranges = if is_hit && !is_curr {
+                    search_matcher.find_ranges(para)
+                } else {
+                    Vec::new()
+                };
+                let para_el: Element<'a, ViewEvent<NotesMessage, ()>> = if !ranges.is_empty() {
+                    let mut spans: Vec<iced::widget::text::Span<'a, ()>> = Vec::new();
+                    let mut cursor = 0usize;
+                    let hl_fg = scry_iced::contrast_text_on_highlight(&p);
+                    for r in ranges {
+                        if r.start > cursor {
+                            spans.push(
+                                iced::widget::span(para[cursor..r.start].to_string())
+                                    .color(p.text_primary),
+                            );
+                        }
+                        spans.push(
+                            iced::widget::span(para[r.start..r.end].to_string())
+                                .color(hl_fg)
+                                .background(p.match_highlight),
+                        );
+                        cursor = r.end;
+                    }
+                    if cursor < para.len() {
+                        spans.push(
+                            iced::widget::span(para[cursor..].to_string()).color(p.text_primary),
+                        );
+                    }
+                    iced::widget::rich_text(spans).size(14).boxed()
+                } else {
+                    text(para.clone())
+                        .size(14)
+                        .color(if is_curr {
+                            scry_iced::contrast_text_on_highlight(&p)
+                        } else {
+                            p.text_primary
+                        })
+                        .boxed()
+                };
                 col = col.push(
-                    container(text(para.clone()).size(14).color(if is_curr {
-                        scry_iced::contrast_text_on_highlight(&p)
-                    } else {
-                        p.text_primary
-                    }))
+                    container(para_el)
                     .id(Id::from(format!("note_para_{idx}")))
                     .width(Length::Fill)
                     .padding([10, 14])

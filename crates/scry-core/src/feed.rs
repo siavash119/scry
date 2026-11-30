@@ -133,6 +133,60 @@ pub struct FeedMediaAttachment {
     pub sensitive_blurred: bool,
 }
 
+const fn default_feed_rule_enabled() -> bool {
+    true
+}
+
+/// Action applied when a [`FeedFilterRule`] matches an item in `UnifiedFeed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedFilterAction {
+    #[default]
+    Hide,
+    CollapseStub,
+}
+
+impl FeedFilterAction {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Hide => "Hide",
+            Self::CollapseStub => "Collapse Stub",
+        }
+    }
+}
+
+/// Persisted keyword, `#hashtag`, `@handle`, or `/regex/flags` filter rule for `UnifiedFeed`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FeedFilterRule {
+    pub pattern: String,
+    #[serde(default)]
+    pub action: FeedFilterAction,
+    #[serde(default = "default_feed_rule_enabled")]
+    pub enabled: bool,
+}
+
+impl FeedFilterRule {
+    pub fn new(pattern: impl Into<String>, action: FeedFilterAction) -> Self {
+        Self {
+            pattern: pattern.into().trim().to_string(),
+            action,
+            enabled: true,
+        }
+    }
+
+    pub fn hide(pattern: impl Into<String>) -> Self {
+        Self::new(pattern, FeedFilterAction::Hide)
+    }
+
+    pub fn collapse_stub(pattern: impl Into<String>) -> Self {
+        Self::new(pattern, FeedFilterAction::CollapseStub)
+    }
+
+    pub fn summary_label(&self) -> String {
+        self.pattern.trim().to_string()
+    }
+}
+
 /// Embedded quoted-post preview card projected onto a [`FeedItem`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FeedQuotedCard {
@@ -252,11 +306,72 @@ enum FeedQueryMatcher {
     LiteralLower(String),
 }
 
+fn parse_slash_query(raw: &str) -> Option<(&str, &str)> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('/') || trimmed.len() < 2 {
+        return None;
+    }
+    let last_slash = trimmed.rfind('/')?;
+    if last_slash == 0 {
+        return None;
+    }
+    let pat = &trimmed[1..last_slash];
+    let mut backslashes = 0usize;
+    for ch in pat.chars().rev() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else {
+            break;
+        }
+    }
+    if pat.is_empty() || !backslashes.is_multiple_of(2) {
+        return None;
+    }
+    let flags = &trimmed[last_slash + 1..];
+    if !flags
+        .chars()
+        .all(|c| matches!(c, 'i' | 'm' | 's' | 'u' | 'c' | 'x'))
+    {
+        return None;
+    }
+    Some((pat, flags))
+}
+
+fn has_nfa_metachar(s: &str) -> bool {
+    s.bytes().any(|b| {
+        matches!(
+            b,
+            b'.' | b'*'
+                | b'+'
+                | b'?'
+                | b'^'
+                | b'$'
+                | b'('
+                | b')'
+                | b'['
+                | b']'
+                | b'{'
+                | b'}'
+                | b'|'
+                | b'\\'
+        )
+    })
+}
+
 impl FeedQueryMatcher {
     fn compile(query: &str) -> Option<Self> {
         let needle = query.trim();
         if needle.is_empty() {
             return None;
+        }
+        if let Some((pat, flags)) = parse_slash_query(needle)
+            && (!flags.is_empty() || has_nfa_metachar(pat))
+        {
+            let ci = !flags.contains('c');
+            return match CompiledRegex::compile_with_case(pat, ci) {
+                Ok(re) => Some(Self::Regex(re)),
+                Err(()) => Some(Self::LiteralLower(pat.to_lowercase())),
+            };
         }
         match CompiledRegex::compile_case_insensitive(needle) {
             Ok(re) => Some(Self::Regex(re)),
@@ -274,6 +389,10 @@ impl FeedQueryMatcher {
     fn matches_item(&self, item: &FeedItem) -> bool {
         item.title.as_deref().is_some_and(|t| self.matches_str(t))
             || item.author.as_deref().is_some_and(|a| self.matches_str(a))
+            || item
+                .handle_or_subtitle
+                .as_deref()
+                .is_some_and(|h| self.matches_str(h))
             || self.matches_str(&item.body_summary)
             || self.matches_str(&item.source_label)
     }
@@ -787,7 +906,11 @@ struct CompiledRegex {
 
 impl CompiledRegex {
     fn compile_case_insensitive(pattern: &str) -> Result<Self, ()> {
-        let mut parser = RegexParser::new(pattern, true);
+        Self::compile_with_case(pattern, true)
+    }
+
+    fn compile_with_case(pattern: &str, case_insensitive: bool) -> Result<Self, ()> {
+        let mut parser = RegexParser::new(pattern, case_insensitive);
         let ast = parser.parse_all()?;
         let mut compiler = NfaCompiler { states: Vec::new() };
         let match_state = compiler.push(NfaState::Match)?;

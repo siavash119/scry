@@ -118,6 +118,14 @@ impl ChanCore {
                 }
                 PluginTask::none()
             }
+            BoardMessage::ToggleFilterStub(post_no) => {
+                if let Some(id) = topo.active_tab {
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    tabs.entry_or_default(id, is_private)
+                        .toggle_filter_stub_expanded(post_no);
+                }
+                PluginTask::none()
+            }
             BoardMessage::Scrolled(vp) => {
                 if let Some(id) = topo.active_tab {
                     let active_kind = Self::tab_kind(topo, id);

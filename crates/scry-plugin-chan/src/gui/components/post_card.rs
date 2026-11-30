@@ -521,10 +521,12 @@ pub struct PostCard<'p, 'a, Message> {
     show_deleted_badge: bool,
     is_you: bool,
     quotes_you: bool,
+    highlighted_by_filter: bool,
     is_selected: bool,
     for_screenshot: bool,
     show_subject_when_compact: bool,
     on_toggle_select: Option<Message>,
+    expanded_stub_collapse: Option<Message>,
     on_number_click: Option<Message>,
     on_number_right_click: Option<Message>,
     on_toggle_you: Option<Message>,
@@ -570,10 +572,12 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             show_deleted_badge: false,
             is_you: false,
             quotes_you: false,
+            highlighted_by_filter: false,
             is_selected: false,
             for_screenshot: false,
             show_subject_when_compact: false,
             on_toggle_select: None,
+            expanded_stub_collapse: None,
             on_number_click: None,
             on_number_right_click: None,
             on_toggle_you: None,
@@ -780,6 +784,16 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
         self
     }
 
+    pub fn highlighted_by_filter(mut self, highlighted: bool) -> Self {
+        self.highlighted_by_filter = highlighted;
+        self
+    }
+
+    pub fn expanded_filter_stub_maybe(mut self, on_collapse: Option<Message>) -> Self {
+        self.expanded_stub_collapse = on_collapse;
+        self
+    }
+
     pub fn view(self) -> Element<'a, Message>
     where
         Message: Clone,
@@ -794,6 +808,8 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             Some((p.accent_green, 2.0))
         } else if self.quotes_you {
             Some((p.accent_orange, 2.0))
+        } else if self.highlighted_by_filter {
+            Some((p.match_highlight, 1.5))
         } else {
             None
         };
@@ -810,6 +826,9 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             .for_screenshot(self.for_screenshot)
             .semantic_border(semantic_border)
             .background_override(self.background_override)
+            .expanded_filter_stub_maybe(
+                (!self.for_screenshot).then_some(self.expanded_stub_collapse).flatten(),
+            )
             .on_press_maybe((!self.for_screenshot).then_some(self.on_press).flatten())
             .on_middle_press_maybe((!self.for_screenshot).then_some(self.on_middle_press).flatten());
 

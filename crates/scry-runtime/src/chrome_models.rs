@@ -590,6 +590,8 @@ pub struct ContainerSurfaceViewModel {
     pub mode_bar: ContainerModeBarViewModel,
     pub merge_plugin_id: Option<&'static str>,
     pub feed_items: Vec<FeedItem>,
+    pub collapsed_stub_reasons: std::collections::HashMap<u64, String>,
+    pub filter_query: String,
     pub newest_first: bool,
     pub media_only: bool,
     pub selected_count: usize,

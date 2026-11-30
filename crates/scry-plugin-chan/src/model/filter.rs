@@ -1,6 +1,51 @@
 use std::collections::HashSet;
-use regex::{Regex, RegexBuilder};
+use std::hash::{Hash, Hasher};
+
+use scry_runtime::CompiledTextMatcher;
+use serde::{Deserialize, Serialize};
+
 use crate::model::api::post::Post;
+
+/// Filter rule action applied when a [`FilterRule`] matches a post or thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum FilterAction {
+    #[default]
+    Hide,
+    CollapseStub,
+    Highlight,
+    Notify,
+}
+
+impl FilterAction {
+    pub const UI_CHOICES: [Self; 3] = [Self::Hide, Self::CollapseStub, Self::Highlight];
+
+    pub fn as_key(&self) -> &'static str {
+        match self {
+            Self::Hide => "hide",
+            Self::CollapseStub => "stub",
+            Self::Highlight => "highlight",
+            Self::Notify => "notify",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Hide => "Hide",
+            Self::CollapseStub => "Collapse Stub",
+            Self::Highlight => "Highlight",
+            Self::Notify => "Notify",
+        }
+    }
+
+    pub fn option_suffix(&self) -> &'static str {
+        match self {
+            Self::Hide => "",
+            Self::CollapseStub => " stub;",
+            Self::Highlight => " highlight;",
+            Self::Notify => " notify;",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FilterField {
@@ -269,15 +314,34 @@ impl std::fmt::Display for FilterField {
 #[derive(Debug, Clone)]
 pub struct FilterRule {
     pub is_string: bool,
-    pub regexp: Option<Regex>,
+    pub matcher: CompiledTextMatcher,
     pub string_match: Option<String>,
+    pub pattern_label: String,
     pub boards: Option<HashSet<String>>,
     pub excludes: Option<HashSet<String>>,
     pub sites: Option<HashSet<String>>,
     pub mask: u8, // 1: skip OP, 2: skip replies, 4: skip with file, 8: skip without file
+    pub action: FilterAction,
     pub hide: bool,
+    pub collapse_stub: bool,
     pub highlight: Option<String>,
     pub fields: Vec<FilterField>,
+}
+
+fn hash_optional_string_set(set_opt: &Option<HashSet<String>>, hasher: &mut impl Hasher) {
+    match set_opt {
+        None => 0usize.hash(hasher),
+        Some(set) => {
+            set.len().hash(hasher);
+            let mut xor_acc = 0u64;
+            for item in set {
+                let mut ih = std::collections::hash_map::DefaultHasher::new();
+                item.hash(&mut ih);
+                xor_acc ^= ih.finish();
+            }
+            xor_acc.hash(hasher);
+        }
+    }
 }
 
 fn normalize_filter_site_token(raw: &str) -> String {
@@ -290,6 +354,26 @@ fn normalize_filter_site_token(raw: &str) -> String {
 }
 
 impl FilterRule {
+    pub fn signature_hash(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.is_string.hash(&mut h);
+        self.matcher.signature_hash().hash(&mut h);
+        self.pattern_label.hash(&mut h);
+        hash_optional_string_set(&self.boards, &mut h);
+        hash_optional_string_set(&self.excludes, &mut h);
+        hash_optional_string_set(&self.sites, &mut h);
+        self.mask.hash(&mut h);
+        self.action.hash(&mut h);
+        self.highlight.hash(&mut h);
+        self.fields.hash(&mut h);
+        h.finish()
+    }
+
+    pub fn stub_reason(&self, _post: &Post) -> String {
+        let field_name = self.fields.first().map_or("Filter", FilterField::label);
+        format!("{field_name}: {}", self.pattern_label)
+    }
+
     pub fn matches(&self, post: &Post, board: &str) -> bool {
         let is_op = post.is_op();
         let has_file = post.has_file();
@@ -342,14 +426,7 @@ impl FilterRule {
     }
 
     fn matches_candidate_str(&self, val: &str) -> bool {
-        if self.is_string {
-            if let Some(ref target) = self.string_match {
-                return val.trim() == target.trim();
-            }
-        } else if let Some(ref re) = self.regexp {
-            return re.is_match(val);
-        }
-        false
+        self.matcher.is_match(val)
     }
 
     fn match_field(&self, field: &FilterField, post: &Post) -> bool {
@@ -445,35 +522,171 @@ impl FilterRule {
     }
 }
 
+/// Formats the compact subject label (`"#123 · Author"`) for a collapsed filter stub card.
+pub fn format_post_stub_subject(post: &Post) -> String {
+    let clean_name = post.clean_name();
+    if clean_name.is_empty() || clean_name == "Anonymous" {
+        format!("#{}", post.display_no())
+    } else {
+        format!("#{} · {clean_name}", post.display_no())
+    }
+}
+
+/// Evaluates `filters` against `post` on `board_code` with deterministic precedence
+/// (`Hide` > `CollapseStub` > `Highlight`).
+pub fn evaluate_post_filter_rules(
+    post: &Post,
+    board_code: &str,
+    filters: &[FilterRule],
+) -> Option<(FilterAction, String)> {
+    let mut stub_match: Option<String> = None;
+    let mut highlight_match: Option<String> = None;
+
+    for rule in filters {
+        if !rule.matches(post, board_code) {
+            continue;
+        }
+        match rule.action {
+            FilterAction::Hide => return Some((FilterAction::Hide, String::new())),
+            FilterAction::CollapseStub => {
+                if stub_match.is_none() {
+                    stub_match = Some(rule.stub_reason(post));
+                }
+            }
+            FilterAction::Highlight => {
+                if highlight_match.is_none() {
+                    highlight_match = Some(
+                        rule.highlight
+                            .clone()
+                            .unwrap_or_else(|| "highlight".to_string()),
+                    );
+                }
+            }
+            FilterAction::Notify => {}
+        }
+    }
+
+    if let Some(reason) = stub_match {
+        Some((FilterAction::CollapseStub, reason))
+    } else {
+        highlight_match.map(|hl| (FilterAction::Highlight, hl))
+    }
+}
+
+fn split_slash_regex_and_options(trimmed: &str) -> Option<(&str, &str, &str)> {
+    if !trimmed.starts_with('/') || trimmed.len() < 2 {
+        return None;
+    }
+    let body = &trimmed[1..];
+    let mut escaped = false;
+    let mut best_unescaped: Option<(usize, usize)> = None;
+    let mut fallback_any: Option<(usize, usize)> = None;
+
+    for (byte_idx, ch) in body.char_indices() {
+        if ch == '/' {
+            let after_slash = &body[byte_idx + 1..];
+            let flags_len = after_slash
+                .bytes()
+                .take_while(|b| b.is_ascii_alphabetic())
+                .count();
+            let rest = &after_slash[flags_len..];
+            let rest_trimmed = rest.trim_start();
+            let valid_boundary = rest_trimmed.is_empty() || rest_trimmed.starts_with(';');
+            if valid_boundary {
+                if !escaped && best_unescaped.is_none() {
+                    best_unescaped = Some((byte_idx, flags_len));
+                }
+                fallback_any = Some((byte_idx, flags_len));
+            }
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = !escaped;
+        } else {
+            escaped = false;
+        }
+    }
+
+    let (close_idx, flags_len) = best_unescaped.or(fallback_any)?;
+    let pattern = &body[..close_idx];
+    let after_slash = &body[close_idx + 1..];
+    let flags = &after_slash[..flags_len];
+    let opts = &after_slash[flags_len..];
+    Some((pattern, flags, opts))
+}
+
+fn escape_literal_for_slash_regex(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 4);
+    for ch in raw.chars() {
+        if matches!(
+            ch,
+            '\\' | '/' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Formats a quick-add draft filter input into a canonical 4chan X rule line for `category` and `action`.
+pub fn format_draft_filter_rule_line(
+    category: FilterField,
+    raw_pattern: &str,
+    action: FilterAction,
+) -> Option<String> {
+    let trimmed = raw_pattern.trim().trim_end_matches(';').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let is_string_field = matches!(
+        category,
+        FilterField::UniqueID | FilterField::MD5 | FilterField::PostID
+    );
+    let base = if trimmed.starts_with('/') {
+        let (pat, flags, opts) = split_slash_regex_and_options(trimmed)?;
+        CompiledTextMatcher::try_compile_slash_regex(pat, flags, false).ok()?;
+        let clean_opts = opts.trim().trim_matches(';').trim();
+        if clean_opts.is_empty() {
+            format!("/{pat}/{flags};")
+        } else {
+            format!("/{pat}/{flags}; {clean_opts};")
+        }
+    } else if is_string_field {
+        format!("{trimmed};")
+    } else {
+        let escaped = escape_literal_for_slash_regex(trimmed);
+        format!("/{escaped}/i;")
+    };
+    Some(format!("{base}{}", action.option_suffix()))
+}
+
 pub fn parse_filter_line(line: &str, default_field: FilterField) -> Option<FilterRule> {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return None;
     }
 
-    let is_string_field = matches!(default_field, FilterField::UniqueID | FilterField::MD5 | FilterField::PostID);
+    let is_string_field = matches!(
+        default_field,
+        FilterField::UniqueID | FilterField::MD5 | FilterField::PostID
+    );
 
     let (pattern, flags, options_part) = if is_string_field && !trimmed.starts_with('/') {
         // Simple string match up to first semicolon
         let parts: Vec<&str> = trimmed.splitn(2, ';').collect();
         let target = parts[0].trim().to_string();
         let opts = if parts.len() > 1 { parts[1] } else { "" };
-        (target, "".to_string(), opts)
+        (target, String::new(), opts)
     } else {
-        // Regex parsing: find first /.../[flags]
-        let re_extract = Regex::new(r"^/(.*)/([a-zA-Z]*)(.*)$").ok()?;
-        let caps = re_extract.captures(trimmed)?;
-        let p = caps.get(1)?.as_str().to_string();
-        let f = caps.get(2).map(|m| m.as_str().to_string()).unwrap_or_default();
-        let opts = caps.get(3).map(|m| m.as_str()).unwrap_or("");
-        (p, f, opts)
+        let (p, f, opts) = split_slash_regex_and_options(trimmed)?;
+        (p.to_string(), f.to_string(), opts)
     };
 
     let mut boards = None;
     let mut excludes = None;
     let mut sites = None;
     let mut mask = 0;
-    let mut hide = true;
+    let mut action = FilterAction::Hide;
     let mut highlight = None;
     let mut fields = vec![default_field];
 
@@ -484,12 +697,21 @@ pub fn parse_filter_line(line: &str, default_field: FilterField) -> Option<Filte
         }
 
         if let Some(val) = opt.strip_prefix("boards:") {
-            let b_set: HashSet<String> = val.split(',').map(|s| s.trim().trim_matches('/').to_lowercase()).collect();
+            let b_set: HashSet<String> = val
+                .split(',')
+                .map(|s| s.trim().trim_matches('/').to_lowercase())
+                .collect();
             boards = Some(b_set);
         } else if let Some(val) = opt.strip_prefix("exclude:") {
-            let e_set: HashSet<String> = val.split(',').map(|s| s.trim().trim_matches('/').to_lowercase()).collect();
+            let e_set: HashSet<String> = val
+                .split(',')
+                .map(|s| s.trim().trim_matches('/').to_lowercase())
+                .collect();
             excludes = Some(e_set);
-        } else if let Some(val) = opt.strip_prefix("sites:").or_else(|| opt.strip_prefix("site:")) {
+        } else if let Some(val) = opt
+            .strip_prefix("sites:")
+            .or_else(|| opt.strip_prefix("site:"))
+        {
             let s_set: HashSet<String> = val
                 .split(',')
                 .map(normalize_filter_site_token)
@@ -510,13 +732,28 @@ pub fn parse_filter_line(line: &str, default_field: FilterField) -> Option<Filte
                 "no" => mask |= 4,   // skip file
                 _ => {}
             }
-        } else if opt == "notify" {
-            hide = false;
-        } else if opt == "highlight" {
-            hide = false;
+        } else if matches!(
+            opt,
+            "stub"
+                | "collapse"
+                | "collapse_stub"
+                | "stub:yes"
+                | "stub:true"
+                | "action:stub"
+                | "action:collapse_stub"
+        ) {
+            action = FilterAction::CollapseStub;
+            highlight = None;
+        } else if matches!(opt, "stub:no" | "stub:false" | "hide" | "action:hide") {
+            action = FilterAction::Hide;
+            highlight = None;
+        } else if matches!(opt, "notify" | "action:notify") {
+            action = FilterAction::Notify;
+        } else if matches!(opt, "highlight" | "action:highlight") {
+            action = FilterAction::Highlight;
             highlight = Some("highlight".to_string());
         } else if let Some(val) = opt.strip_prefix("highlight:") {
-            hide = false;
+            action = FilterAction::Highlight;
             highlight = Some(val.trim().to_string());
         } else if let Some(val) = opt.strip_prefix("type:") {
             let mut custom_fields = Vec::new();
@@ -531,41 +768,44 @@ pub fn parse_filter_line(line: &str, default_field: FilterField) -> Option<Filte
         }
     }
 
+    let hide = action == FilterAction::Hide;
+    let collapse_stub = action == FilterAction::CollapseStub;
+
     if is_string_field && !trimmed.starts_with('/') {
+        if pattern.trim().is_empty() {
+            return None;
+        }
+        let matcher = CompiledTextMatcher::exact_trimmed(&pattern);
         Some(FilterRule {
             is_string: true,
-            regexp: None,
-            string_match: Some(pattern),
+            matcher,
+            string_match: Some(pattern.clone()),
+            pattern_label: pattern,
             boards,
             excludes,
             sites,
             mask,
+            action,
             hide,
+            collapse_stub,
             highlight,
             fields,
         })
     } else {
-        let mut builder = RegexBuilder::new(&pattern);
-        if flags.contains('i') {
-            builder.case_insensitive(true);
-        }
-        if flags.contains('m') {
-            builder.multi_line(true);
-        }
-        if flags.contains('s') {
-            builder.dot_matches_new_line(true);
-        }
-
-        let compiled_re = builder.build().ok()?;
+        let matcher = CompiledTextMatcher::try_compile_slash_regex(&pattern, &flags, false).ok()?;
+        let pattern_label = format!("/{pattern}/{flags}");
         Some(FilterRule {
             is_string: false,
-            regexp: Some(compiled_re),
+            matcher,
             string_match: None,
+            pattern_label,
             boards,
             excludes,
             sites,
             mask,
+            action,
             hide,
+            collapse_stub,
             highlight,
             fields,
         })

@@ -7,10 +7,11 @@ use egui::{
 };
 
 pub use scry_core::{
-    CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL,
-    DEFAULT_COLLAPSIBLE_EXPAND_LABEL, HeaderItemSpec, MULTI_MEDIA_ITEM_GAP,
-    NESTED_CARD_RAIL_INDENT, NESTED_CARD_RAIL_WIDTH, TextMeasurer, UniversalCardSpec,
-    WrappedPillsSpec,
+    CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, CollapsedCardStubSpec,
+    DEFAULT_COLLAPSED_STUB_EXPAND_LABEL, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL,
+    DEFAULT_COLLAPSIBLE_EXPAND_LABEL, DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL, HeaderItemSpec,
+    MULTI_MEDIA_ITEM_GAP, NESTED_CARD_RAIL_INDENT, NESTED_CARD_RAIL_WIDTH, TextMeasurer,
+    UniversalCardSpec, WrappedPillsSpec,
 };
 
 use crate::theme::{AppPalette, EguiTextMeasurer, contrast_text_on_highlight};
@@ -528,6 +529,7 @@ pub struct UniversalCardResponse {
     pub middle_clicked: bool,
     pub secondary_clicked: bool,
     pub body_toggle_clicked: bool,
+    pub stub_toggle_clicked: bool,
 }
 
 type UiSlot<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
@@ -571,6 +573,8 @@ pub struct UniversalCard<'a> {
     semantic_border: Option<(Color32, f32)>,
     background_override: Option<Color32>,
     selected: Option<bool>,
+    collapsed_stub_label: Option<String>,
+    expanded_filter_stub_active: bool,
     sense_click: bool,
     sense_middle_click: bool,
     header_left: Option<UiSlot<'a>>,
@@ -609,6 +613,8 @@ impl<'a> UniversalCard<'a> {
             semantic_border: None,
             background_override: None,
             selected: None,
+            collapsed_stub_label: None,
+            expanded_filter_stub_active: false,
             sense_click: false,
             sense_middle_click: false,
             header_left: None,
@@ -705,6 +711,35 @@ impl<'a> UniversalCard<'a> {
         if is_selected.is_some() {
             self.sense_click = true;
         }
+        self
+    }
+
+    /// Configures this [`UniversalCard`] as a compact single-row collapsed filter stub
+    /// (`🔇 Filtered … — activate to expand`). Sets `resp.stub_toggle_clicked = true` when either
+    /// the card or its `"Expand"` pill is clicked.
+    pub fn collapsed_stub(mut self, stub: CollapsedCardStubSpec<'_>) -> Self {
+        self.is_compact = true;
+        self.padding.top = 6.0;
+        self.padding.bottom = 6.0;
+        self.sense_click = true;
+        self.collapsed_stub_label = Some(stub.format_label());
+        self.header_left = None;
+        self.header_right = None;
+        self.sub_headers.clear();
+        self.media_items.clear();
+        self.media_after_body = None;
+        self.heading = None;
+        self.pills_row = None;
+        self.body = CardBodySlot::None;
+        self.footer = None;
+        self.extra_children = None;
+        self
+    }
+
+    /// Displays a compact `"🔇 Collapse"` header pill when `active` is `true` so a card expanded
+    /// from a filter stub can be re-collapsed inline (`resp.stub_toggle_clicked == true`).
+    pub fn expanded_filter_stub(mut self, active: bool) -> Self {
+        self.expanded_filter_stub_active = active;
         self
     }
 
@@ -896,12 +931,38 @@ impl<'a> UniversalCard<'a> {
         let mut after_body_media_rect: Option<Rect> = None;
         let mut media_slot_rects: Vec<(usize, Rect)> = Vec::new();
         let mut body_toggle_clicked = false;
+        let mut stub_toggle_clicked = false;
         let mut selection_toggled = false;
         let mut body_content_bottom_y: Option<f32> = None;
         let for_screenshot = self.for_screenshot;
+        let collapsed_stub_label = self.collapsed_stub_label;
+        let is_collapsed_stub = collapsed_stub_label.is_some();
+        let show_expanded_stub_pill = self.expanded_filter_stub_active && !for_screenshot;
+        let stub_btn_clicked = std::cell::Cell::new(false);
 
-        let header_left_fn = self.header_left;
-        let header_right_fn = self.header_right;
+        let header_left_fn: Option<UiSlot<'_>> = if let Some(stub_lbl) = collapsed_stub_label {
+            Some(Box::new(move |ui: &mut Ui| {
+                ui.label(
+                    RichText::new(stub_lbl)
+                        .size((12.0 * scale).round())
+                        .color(p.text_muted),
+                );
+            }))
+        } else {
+            self.header_left
+        };
+        let stub_btn_ref = &stub_btn_clicked;
+        let header_right_fn: Option<UiSlot<'_>> = if is_collapsed_stub && !for_screenshot {
+            Some(Box::new(move |ui: &mut Ui| {
+                if universal_card_clickable_pill(ui, DEFAULT_COLLAPSED_STUB_EXPAND_LABEL, &p)
+                    .clicked()
+                {
+                    stub_btn_ref.set(true);
+                }
+            }))
+        } else {
+            self.header_right
+        };
         let sub_headers = self.sub_headers;
         let mut heading = self.heading;
         let mut pills_row = self.pills_row;
@@ -927,6 +988,7 @@ impl<'a> UniversalCard<'a> {
                 let has_header = selectable_state.is_some()
                     || header_left_fn.is_some()
                     || header_right_fn.is_some()
+                    || show_expanded_stub_pill
                     || show_match;
                 if has_header {
                     let mut render_left_and_match =
@@ -953,6 +1015,16 @@ impl<'a> UniversalCard<'a> {
                                 }
                                 if let Some(lfn) = left_fn {
                                     lfn(ui);
+                                }
+                                if show_expanded_stub_pill
+                                    && universal_card_clickable_pill(
+                                        ui,
+                                        DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL,
+                                        &p,
+                                    )
+                                    .clicked()
+                                {
+                                    stub_toggle_clicked = true;
                                 }
                                 if show_match {
                                     let match_fg = contrast_text_on_highlight(&p);
@@ -996,7 +1068,11 @@ impl<'a> UniversalCard<'a> {
                             0.0
                         };
 
-                        if selectable_state.is_some() || header_left_fn.is_some() || show_match {
+                        if selectable_state.is_some()
+                            || header_left_fn.is_some()
+                            || show_expanded_stub_pill
+                            || show_match
+                        {
                             let side_avail_w = if right_used_w > 0.0 {
                                 target_inner_w - right_used_w - EGUI_HEADER_ITEM_SPACING
                             } else {
@@ -1316,6 +1392,10 @@ impl<'a> UniversalCard<'a> {
             }
         }
 
+        if stub_btn_clicked.get() || (is_collapsed_stub && clicked && !selection_toggled) {
+            stub_toggle_clicked = true;
+        }
+
         let slot_rects_out: Vec<Rect> = media_slot_rects.iter().map(|&(_, r)| r).collect();
 
         UniversalCardResponse {
@@ -1329,6 +1409,7 @@ impl<'a> UniversalCard<'a> {
             middle_clicked,
             secondary_clicked,
             body_toggle_clicked,
+            stub_toggle_clicked,
         }
     }
 }

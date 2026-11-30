@@ -325,6 +325,9 @@ impl ChanCore {
             for tab_id in tab_ids {
                 if let Some(st) = tabs.get_mut(tab_id) {
                     st.set_show_archive_subposts(show_subposts);
+                    if diff.filters_changed {
+                        st.invalidate_all_layouts();
+                    }
                 }
                 if let Some(topo) = topo {
                     self.ensure_focused_item_visible(tabs, topo, tab_id);

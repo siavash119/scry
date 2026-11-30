@@ -551,22 +551,11 @@ pub fn build_stream_item_card_spec_with_index(
             post,
             matched_rule_label,
             depth,
-        } => UniversalCardSpec {
-            font_scale: scale,
-            is_compact: true,
-            padding: card_padding_for_depth(*depth),
-            header_items: vec![HeaderItemSpec {
-                label: Cow::Owned(format!(
-                    "🔇 Filtered post by @{} ({}) — activate to expand",
-                    post.author.handle, matched_rule_label
-                )),
-                font_size: 12.0 * scale,
-                horizontal_padding: 8.0,
-            }],
-            is_matched,
-            min_inner_width: 240.0,
-            ..Default::default()
-        },
+        } => scry_core::CollapsedCardStubSpec::new(
+            format!("post by @{}", post.author.handle),
+            Some(Cow::Borrowed(matched_rule_label.as_str())),
+        )
+        .to_card_spec(scale, card_padding_for_depth(*depth), is_matched),
         XStreamItem::ShowMoreReplies { cursor_item } => UniversalCardSpec {
             font_scale: scale,
             padding: card_padding_for_depth(cursor_item.depth),

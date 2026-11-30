@@ -81,6 +81,7 @@ pub enum BoardMessage {
         attachment_idx: usize,
     },
     ToggleExpandComment(u64),
+    ToggleFilterStub(u64),
     Scrolled(StreamViewport),
     ToggleQuickReply,
     QuotePost {
@@ -242,6 +243,7 @@ pub enum PostStreamMessage {
     TogglePostYou(u64),
     OpenDeletePost(u64),
     ToggleSelectPost(u64),
+    ToggleFilterStub(u64),
     ClearSelectedPosts,
     ScreenshotSelectedPosts,
     ScreenshotThread,

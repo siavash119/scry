@@ -187,9 +187,10 @@ pub use toolbar::{
     toolbar_toggle_button_style,
 };
 pub use universal_card::{
-    CardMediaSpec, HeaderItemSpec, IcedMediaItem, IcedTextMeasurer, MULTI_MEDIA_ITEM_GAP,
-    NESTED_CARD_RAIL_INDENT, NESTED_CARD_RAIL_WIDTH, UniversalCard, UniversalCardSpec,
-    WrappedPillsSpec, card_padding_from_iced, card_padding_to_iced,
+    CardMediaSpec, CollapsedCardStubSpec, DEFAULT_COLLAPSED_STUB_EXPAND_LABEL,
+    DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL, HeaderItemSpec, IcedMediaItem, IcedTextMeasurer,
+    MULTI_MEDIA_ITEM_GAP, NESTED_CARD_RAIL_INDENT, NESTED_CARD_RAIL_WIDTH, UniversalCard,
+    UniversalCardSpec, WrappedPillsSpec, card_padding_from_iced, card_padding_to_iced,
     compute_universal_card_geometry, compute_universal_card_width, measure_exact_text_height,
     measure_exact_text_size, nested_card_rail_color, universal_card_action_button,
     universal_card_clickable_pill, universal_card_nested_rail,
