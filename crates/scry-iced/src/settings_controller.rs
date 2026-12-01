@@ -177,6 +177,14 @@ impl Clone for IcedSettingsChrome {
     }
 }
 
+/// Formats `iced::window::settings::PlatformSpecific::application_id` on Linux as
+/// `"<instance>,<general>"`, matching `iced_winit`'s `split_once(',')` convention so Wayland
+/// receives `app_id = <general>` (e.g. `"scry"`) and X11 receives
+/// `WM_CLASS = ("<instance>", "<general>")`.
+pub(crate) fn format_linux_window_application_id(instance: &str, app_id: &str) -> String {
+    format!("{instance},{app_id}")
+}
+
 impl IcedSettingsChrome {
     pub fn from_controller(ctrl: &SettingsController) -> Self {
         let mut s = Self {
@@ -358,7 +366,7 @@ impl IcedSettingsChrome {
             .settings_window_height
             .max(MIN_SETTINGS_WINDOW_HEIGHT);
         #[allow(unused_variables)]
-        let app_id_full = format!("{},settings", ctrl.profile().app_id);
+        let app_id_full = format_linux_window_application_id("settings", &ctrl.profile().app_id);
         let (win_id, open_task) = iced::window::open(iced::window::Settings {
             size: Size::new(w, h),
             min_size: Some(Size::new(
@@ -1254,5 +1262,18 @@ mod tests {
                 .private_purged_calls,
             1
         );
+    }
+
+    #[test]
+    fn linux_window_application_id_puts_instance_first_and_freedesktop_app_id_second() {
+        let settings_id = format_linux_window_application_id("settings", "scry");
+        assert_eq!(
+            settings_id.split_once(','),
+            Some(("settings", "scry")),
+            "iced_winit parses `<instance>,<general>` where `<general>` is the Wayland app_id"
+        );
+
+        let qr_id = format_linux_window_application_id("panel-quick_reply", "scry");
+        assert_eq!(qr_id.split_once(','), Some(("panel-quick_reply", "scry")));
     }
 }

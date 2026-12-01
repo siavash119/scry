@@ -1510,7 +1510,9 @@ fn render_post_header_left(
             i.pointer
                 .press_origin()
                 .zip(i.pointer.interact_pos())
-                .is_some_and(|(orig, cur)| orig.distance(cur) > 5.0)
+                .is_some_and(|(orig, cur)| {
+                    orig.distance(cur) > scry_egui::rich_text::EGUI_RICH_CLICK_SLOP_PX
+                })
         });
         if resp.clicked() && !was_dragged {
             mark_card_pointer_consumed(ui.ctx());

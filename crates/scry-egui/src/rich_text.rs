@@ -337,6 +337,18 @@ pub fn find_span_screen_rect<Link>(
 /// Renders a cached selectable `Arc<egui::Galley>` with `CharIndex` link hit-testing,
 /// `CursorIcon::PointingHand` hover feedback, drag-selection preservation, primary/secondary/middle
 /// link click dispatch, and non-interactive `for_screenshot` mode.
+/// Default pointer-movement deadzone (in logical points) tolerated during a click on selectable
+/// rich text or enclosing clickable cards before drag-selection overrides the click.
+pub const EGUI_RICH_CLICK_SLOP_PX: f32 = 9.0;
+
+#[derive(Debug, Default, Clone, Copy)]
+struct RichPressState {
+    origin: Pos2,
+    max_dist: f32,
+    max_char_span: usize,
+    shift_or_multi: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_selectable_rich_text<K, Link>(
     ui: &mut Ui,
@@ -422,6 +434,88 @@ where
         });
     }
 
+    let slop_px = (eff_font_size * 0.6).clamp(8.0, 11.0);
+    let press_state_id = response.id.with("scry_rich_press");
+    let prev_press = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<RichPressState>(press_state_id));
+    let (next_press, released_gesture) = ui.input(|i| {
+        let mut st = prev_press;
+        let mut released: Option<(RichPressState, Pos2)> = None;
+        let is_multi_click = i.pointer.button_double_clicked(PointerButton::Primary)
+            || i.pointer.button_triple_clicked(PointerButton::Primary);
+        for ev in &i.events {
+            match ev {
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                } => {
+                    if response.rect.contains(*pos) {
+                        st = Some(RichPressState {
+                            origin: *pos,
+                            max_dist: 0.0,
+                            max_char_span: 0,
+                            shift_or_multi: modifiers.shift || is_multi_click,
+                        });
+                    } else {
+                        st = None;
+                    }
+                }
+                egui::Event::PointerMoved(p) => {
+                    if let Some(ref mut cur_st) = st {
+                        cur_st.max_dist = cur_st.max_dist.max(cur_st.origin.distance(*p));
+                        let c0 = galley.cursor_from_pos(cur_st.origin - response.rect.min).index.0;
+                        let c1 = galley.cursor_from_pos(*p - response.rect.min).index.0;
+                        cur_st.max_char_span = cur_st.max_char_span.max(c0.abs_diff(c1));
+                    }
+                }
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    ..
+                } => {
+                    if let Some(mut cur_st) = st.take() {
+                        cur_st.max_dist = cur_st.max_dist.max(cur_st.origin.distance(*pos));
+                        let c0 = galley.cursor_from_pos(cur_st.origin - response.rect.min).index.0;
+                        let c1 = galley.cursor_from_pos(*pos - response.rect.min).index.0;
+                        cur_st.max_char_span = cur_st.max_char_span.max(c0.abs_diff(c1));
+                        released = Some((cur_st, *pos));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !i.pointer.primary_down() && released.is_none() {
+            st = None;
+        }
+        (st, released)
+    });
+    ui.ctx().data_mut(|d| {
+        if let Some(st) = next_press {
+            d.insert_temp(press_state_id, st);
+        } else {
+            d.remove_temp::<RichPressState>(press_state_id);
+        }
+    });
+
+    if let Some((st, rel_pos)) = released_gesture
+        && !st.shift_or_multi
+        && st.max_dist <= slop_px
+        && st.max_char_span > 0
+        && response.rect.expand(4.0).contains(rel_pos)
+    {
+        // Sub-slop click jitter crossed a character boundary without a genuine drag: clear the
+        // accidental 1-character highlight immediately.
+        ui.ctx()
+            .plugin::<egui::text_selection::LabelSelectionState>()
+            .lock()
+            .clear_selection();
+        ui.ctx().request_repaint();
+    }
+
     if !interactive_links || cached.interactive_spans.is_empty() {
         return None;
     }
@@ -443,7 +537,7 @@ where
         i.pointer
             .press_origin()
             .zip(i.pointer.interact_pos())
-            .is_some_and(|(orig, cur)| orig.distance(cur) > 5.0)
+            .is_some_and(|(orig, cur)| orig.distance(cur) > EGUI_RICH_CLICK_SLOP_PX)
     });
 
     // Reserve middle-press over an interactive link span when `enable_middle_click` is active so
@@ -471,20 +565,41 @@ where
         }
     }
 
-    if response.clicked()
+    let primary_link_target = if let Some((st, rel_pos)) = released_gesture {
+        let within_click_tolerance =
+            !st.shift_or_multi && (st.max_dist <= slop_px || st.max_char_span == 0);
+        if within_click_tolerance && response.rect.expand(4.0).contains(rel_pos) {
+            hit_test_galley_span(&galley, response.rect, rel_pos, &cached.interactive_spans)
+                .or_else(|| {
+                    (st.max_dist <= slop_px)
+                        .then(|| {
+                            hit_test_galley_span(
+                                &galley,
+                                response.rect,
+                                st.origin,
+                                &cached.interactive_spans,
+                            )
+                        })
+                        .flatten()
+                })
+        } else {
+            None
+        }
+    } else if response.clicked()
         && !was_dragged
         && let Some(pos) = response.interact_pointer_pos()
-        && let Some(target) = hit_test_galley_span(
-            &galley,
-            response.rect,
-            pos,
-            &cached.interactive_spans,
-        )
     {
+        hit_test_galley_span(&galley, response.rect, pos, &cached.interactive_spans)
+    } else {
+        None
+    };
+
+    if let Some(target) = primary_link_target {
         ui.ctx()
             .plugin::<egui::text_selection::LabelSelectionState>()
             .lock()
             .clear_selection();
+        ui.ctx().request_repaint();
         mark_card_pointer_consumed(ui.ctx());
         note_inner_response_consumption(ui.ctx(), &response);
         let mod_bg =
@@ -690,6 +805,82 @@ mod tests {
                 "rust".to_string()
             )))
         );
+
+        // Jittered click (~7.0px drift — larger than egui's default 6.0px max_click_dist!) on #rust
+        // -> must still fire PrimaryClick(Hashtag("rust")) and leave zero active text selection!
+        let jitter_end = Pos2::new(tag_center.x + 7.0, tag_center.y + 1.0);
+        let _ = run_frame(
+            vec![
+                egui::Event::PointerMoved(tag_center),
+                egui::Event::PointerButton {
+                    pos: tag_center,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+        let _ = run_frame(vec![egui::Event::PointerMoved(jitter_end)], false);
+        let (jitter_click_act, _) = run_frame(
+            vec![egui::Event::PointerButton {
+                pos: jitter_end,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            false,
+        );
+        assert_eq!(
+            jitter_click_act,
+            Some(RichTextInteraction::PrimaryClick(TestLink::Hashtag(
+                "rust".to_string()
+            ))),
+            "Sub-slop (~7px) pointer drift during a click must still trigger the link"
+        );
+        assert!(
+            !ctx.plugin::<egui::text_selection::LabelSelectionState>()
+                .lock()
+                .has_selection(),
+            "Jittered link click must clear any transient 1-char highlight"
+        );
+
+        // Vertical drift (>9px within the same glyph so 0 characters are crossed) -> still clicks!
+        let vert_origin = Pos2::new(tag_center.x, tag_rect.min.y + 1.0);
+        let vert_end = Pos2::new(tag_center.x, (tag_rect.max.y - 1.0).max(vert_origin.y + 9.5));
+        if inspected2.rect.expand(3.5).contains(vert_end) {
+            let _ = run_frame(
+                vec![
+                    egui::Event::PointerMoved(vert_origin),
+                    egui::Event::PointerButton {
+                        pos: vert_origin,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                false,
+            );
+            let (vert_act, _) = run_frame(
+                vec![
+                    egui::Event::PointerMoved(vert_end),
+                    egui::Event::PointerButton {
+                        pos: vert_end,
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                false,
+            );
+            assert_eq!(
+                vert_act,
+                Some(RichTextInteraction::PrimaryClick(TestLink::Hashtag(
+                    "rust".to_string()
+                ))),
+                "Drift that crosses 0 character boundaries must still register as a click"
+            );
+        }
 
         // Screenshot mode: non-interactive (click produces None)
         let _ = run_frame(

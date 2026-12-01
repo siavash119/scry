@@ -1819,7 +1819,10 @@ impl BrowserShell {
                 .map(iced::window::Position::Specific)
                 .unwrap_or(iced::window::Position::Default);
             #[allow(unused_variables)]
-            let app_id_full = format!("{app_id_base},panel-{}", panel_id.panel_key);
+            let app_id_full = crate::settings_controller::format_linux_window_application_id(
+                &format!("panel-{}", panel_id.panel_key),
+                &app_id_base,
+            );
             let (win_id, open_task) = iced::window::open(iced::window::Settings {
                 size: iced::Size::new(w, h),
                 min_size: Some(iced::Size::new(
@@ -4007,7 +4010,7 @@ impl BrowserShell {
             if let Some(origin) = self.pending_drag_origin {
                 let dx = position.x - origin.x;
                 let dy = position.y - origin.y;
-                if (dx * dx + dy * dy).sqrt() >= 5.0 {
+                if (dx * dx + dy * dy).sqrt() >= 6.0 {
                     self.pending_drag_tab = None;
                     self.pending_drag_origin = None;
                     self.dragged_tab = Some(pending_id);

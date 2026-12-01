@@ -569,8 +569,15 @@ impl BrowserShell {
     }
 
     fn sync_zoom_factor_before_pass(&self, ctx: &egui::Context) {
-        if ctx.options(|o| o.zoom_with_keyboard) {
-            ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        const EGUI_MAX_CLICK_DIST_PX: f32 = 9.0;
+        if ctx.options(|o| {
+            o.zoom_with_keyboard
+                || (o.input_options.max_click_dist - EGUI_MAX_CLICK_DIST_PX).abs() > 1e-3
+        }) {
+            ctx.options_mut(|o| {
+                o.zoom_with_keyboard = false;
+                o.input_options.max_click_dist = EGUI_MAX_CLICK_DIST_PX;
+            });
         }
         let desired = scry_core::normalize_ui_scale(self.core.settings().shell_settings().ui_scale);
         if (ctx.zoom_factor() - desired).abs() > 1e-4 {

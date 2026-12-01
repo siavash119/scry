@@ -909,7 +909,7 @@ fn record_tile_click_outcome(
         i.pointer
             .press_origin()
             .zip(i.pointer.interact_pos())
-            .is_some_and(|(orig, cur)| orig.distance(cur) > 6.0)
+            .is_some_and(|(orig, cur)| orig.distance(cur) > crate::rich_text::EGUI_RICH_CLICK_SLOP_PX)
     });
     let pointer_clicked_inside = resp.hovered()
         && !was_dragged
