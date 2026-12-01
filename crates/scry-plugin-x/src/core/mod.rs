@@ -857,6 +857,7 @@ pub enum XMessage {
     },
     SetExternalPlaybackMode(XExternalPlaybackMode),
     TogglePreferStatusUrlForPlayer(bool),
+    OpenMediaPlaybackSettings,
     ToggleHidePostsBeforeOp(bool),
     LoadMoreFocal(TabId),
     LoadMoreForPost {
@@ -4924,6 +4925,7 @@ impl PluginCore for XCore {
                 self.settings.prefer_status_url_for_player = enabled;
                 PluginOutcome::none().with_save_settings()
             }
+            XMessage::OpenMediaPlaybackSettings => PluginOutcome::none().with_open_settings("media"),
             XMessage::ToggleHidePostsBeforeOp(enabled) => {
                 self.settings.hide_posts_before_op = enabled;
                 let hide = self.settings.hide_posts_before_op;

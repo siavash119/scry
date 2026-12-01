@@ -684,6 +684,17 @@ impl XCore {
                         XMessage::TogglePreferStatusUrlForPlayer,
                     ));
                 }
+                player_controls.push(SettingsControlSpec::ButtonRow {
+                    label: Some("Player & yt-dlp Executables".to_string()),
+                    description: Some(
+                        "Configure your global external media player and yt-dlp commands in Shell → Media & Playback."
+                            .to_string(),
+                    ),
+                    buttons: vec![SettingsButtonSpec::secondary(
+                        "⚙ Open Media & Playback →",
+                        XMessage::OpenMediaPlaybackSettings,
+                    )],
+                });
                 let player_card =
                     SettingsCardSpec::new("External Video & Media Playback", player_controls);
                 SettingsSectionSpec::new(vec![card, player_card])

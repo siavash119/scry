@@ -1157,10 +1157,17 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     trailing_button,
                     reset,
                 } => {
-                    let w = if detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
+                    let stack = detail_width < SETTINGS_ROW_STACK_BREAKPOINT;
+                    let extra_btn_count =
+                        usize::from(trailing_button.is_some()) + usize::from(reset.is_some());
+                    let w = if stack {
                         Length::Fill
                     } else {
-                        Length::Fixed(input_width.unwrap_or(240.0))
+                        let eff_row_w = (detail_width - 72.0).max(360.0);
+                        let max_ctrl_w = (eff_row_w * 0.52).max(180.0);
+                        let btn_allowance = (extra_btn_count as f32) * 62.0;
+                        let max_ti_w = (max_ctrl_w - btn_allowance).max(110.0);
+                        Length::Fixed(input_width.unwrap_or(240.0).min(max_ti_w))
                     };
                     let mut ti = text_input(placeholder, value)
                         .size(12)
@@ -1173,13 +1180,16 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                         ti = ti.on_submit(wrap_plugin(sub));
                     }
                     let mut r = row![ti.boxed()].spacing(6).align_y(Alignment::Center);
+                    if stack {
+                        r = r.width(Length::Fill);
+                    }
                     if let Some(tb) = trailing_button {
                         r = r.push(render_settings_button_spec(tb, wrap_plugin, &p));
                     }
                     if let Some(rst) = reset {
                         r = r.push(render_settings_button_spec(rst, wrap_plugin, &p));
                     }
-                    let control: Element<'a, E> = r.wrap().boxed();
+                    let control: Element<'a, E> = r.boxed();
                     settings_row(label, description.as_deref(), control, detail_width, &p)
                 }
                 SettingsControlSpec::InputRow {
@@ -2833,5 +2843,115 @@ mod tests {
             val, "jump",
             "TextInput must retain focus across first character ('None -> Some(reset)') and all subsequent characters"
         );
+    }
+
+    #[tokio::test]
+    async fn test_media_and_playback_section_renders_visible_player_and_ytdlp_inputs_across_widths() {
+        use scry_core::TestSandbox;
+        use scry_runtime::{RuntimeRouter, SettingsController, ShellProfile};
+
+        let Some(renderer) =
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+                .await
+        else {
+            panic!("headless renderer unavailable");
+        };
+
+        let sandbox = TestSandbox::new("media_spec_inputs_visibility");
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
+        let router = RuntimeRouter::new();
+        let ctrl = SettingsController::load(profile);
+
+        for width in [420.0_f32, 480.0, 670.0, 920.0] {
+            let spec = ctrl.global_section_spec("media", &router);
+            assert_eq!(
+                spec.cards.first().map(|c| c.title.as_str()),
+                Some("External Media Playback"),
+                "External Media Playback must be the top card in Media & Playback"
+            );
+            let mut el = render_stateless_settings_section_spec(
+                spec,
+                Size::new(width, 900.0),
+                &DARK_PALETTE,
+            );
+            let mut tree = Tree::empty();
+            tree.diff(&mut el);
+            el.layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::new(width, 0.0), Size::new(width, 10_000.0)),
+            );
+
+            // Card 0 ("External Media Playback") -> body_col -> [player_row, Space(12px), ytdlp_row]
+            let card0 = &tree.children[0];
+            assert!(
+                card0.translation.y + card0.size.height < 360.0,
+                "External Media Playback card must fit cleanly above the 520px initial viewport fold at width {width}: height={}",
+                card0.size.height
+            );
+            let body_col = &card0.children[0].children[1];
+            assert_eq!(body_col.children.len(), 3);
+
+            for (row_idx, row_node) in [&body_col.children[0], &body_col.children[2]]
+                .into_iter()
+                .enumerate()
+            {
+                let row_ctrl = if width < SETTINGS_ROW_STACK_BREAKPOINT {
+                    &row_node.children[1]
+                } else {
+                    &row_node.children[1].children[0]
+                };
+                assert_eq!(
+                    row_ctrl.children.len(),
+                    2,
+                    "Row {row_idx} at width {width} must have [TextInput, Reset]"
+                );
+                let ti_node = &row_ctrl.children[0];
+                let rst_node = &row_ctrl.children[1];
+                assert!(
+                    ti_node.size.width >= 130.0 && ti_node.size.height >= 24.0,
+                    "Row {row_idx} TextInput at width {width} must be visibly wide: {:?}",
+                    ti_node.size
+                );
+                assert!(
+                    (ti_node.translation.y - rst_node.translation.y).abs() <= 6.0,
+                    "Row {row_idx} Reset chip at width {width} must stay side-by-side on the same row as TextInput: ti_y={}, rst_y={}",
+                    ti_node.translation.y,
+                    rst_node.translation.y
+                );
+            }
+
+            // Also verify all 5 "Filename Templates" TextInputs in Screenshots render visibly across all widths!
+            let shots_spec = ctrl.global_section_spec("screenshots", &router);
+            let mut shots_el = render_stateless_settings_section_spec(
+                shots_spec,
+                Size::new(width, 900.0),
+                &DARK_PALETTE,
+            );
+            let mut shots_tree = Tree::empty();
+            shots_tree.diff(&mut shots_el);
+            shots_el.layout(
+                &mut shots_tree,
+                &renderer,
+                &layout::Limits::new(Size::new(width, 0.0), Size::new(width, 10_000.0)),
+            );
+            let tpl_card = &shots_tree.children[2];
+            let tpl_body = &tpl_card.children[0].children[1];
+            // tpl_body children: [InfoCallout, Space, tpl0, Space, tpl1, Space, tpl2, Space, tpl3, Space, tpl4, Space, ButtonRow]
+            for child_idx in [2usize, 4, 6, 8, 10] {
+                let tpl_row = &tpl_body.children[child_idx];
+                let tpl_ctrl = if width < SETTINGS_ROW_STACK_BREAKPOINT {
+                    &tpl_row.children[1]
+                } else {
+                    &tpl_row.children[1].children[0]
+                };
+                let tpl_ti = &tpl_ctrl.children[0];
+                assert!(
+                    tpl_ti.size.width >= 130.0 && tpl_ti.size.height >= 24.0,
+                    "Filename template TextInput at child {child_idx} (width {width}) collapsed: {:?}",
+                    tpl_ti.size
+                );
+            }
+        }
     }
 }
