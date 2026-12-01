@@ -520,11 +520,11 @@ impl PluginView<NotesCore> for NotesIcedView {
 
         PageLayout::view(
             toolbar.view(),
-            scrollable(body_col)
-                .auto_scroll(true)
-                .smooth_scroll(ctx.smooth_wheel_scrolling)
-                .height(Length::Fill)
-                .boxed(),
+            scry_iced::autoscroll_scrollable(
+                scrollable(body_col)
+                    .smooth_scroll(ctx.smooth_wheel_scrolling)
+                    .height(Length::Fill),
+            ),
             &p,
         )
     }

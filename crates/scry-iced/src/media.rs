@@ -1316,7 +1316,7 @@ fn current_iced_autoscroll_cancel_epoch() -> u64 {
     ICED_AUTOSCROLL_CANCEL_EPOCH.with(Cell::get)
 }
 
-fn bump_iced_autoscroll_cancel_epoch() {
+pub(crate) fn bump_iced_autoscroll_cancel_epoch() {
     ICED_AUTOSCROLL_CANCEL_EPOCH.with(|c| c.set(c.get().wrapping_add(1)));
 }
 
@@ -1469,6 +1469,8 @@ struct ActiveMediaHAutoScroll {
     origin: iced::Point,
     current: iced::Point,
     start_epoch: u64,
+    press_wall: Instant,
+    press_sim: Option<Instant>,
     last_frame: Option<Instant>,
     holding_initial_press: bool,
     dragged_while_held: bool,
@@ -1594,11 +1596,13 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                             act.current = *position;
                             let d = *position - act.origin;
                             if act.holding_initial_press
-                                && (d.x.hypot(d.y)) > DRAG_THRESHOLD
+                                && ((d.x.hypot(d.y)) > DRAG_THRESHOLD
+                                    || act.press_wall.elapsed()
+                                        >= std::time::Duration::from_millis(220))
                             {
                                 act.dragged_while_held = true;
                             }
-                            if d.x.abs() >= DEADZONE && act.last_frame.is_none() {
+                            if d.x.abs() >= DEADZONE {
                                 shell.request_redraw();
                             }
                             st.active = Some(act);
@@ -1607,6 +1611,18 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                             iced::mouse::Button::Middle,
                         )) => {
                             if act.holding_initial_press {
+                                if act.press_wall.elapsed()
+                                    >= std::time::Duration::from_millis(220)
+                                    || act
+                                        .press_sim
+                                        .zip(act.last_frame)
+                                        .is_some_and(|(t0, t1)| {
+                                            t1.saturating_duration_since(t0)
+                                                >= std::time::Duration::from_millis(220)
+                                        })
+                                {
+                                    act.dragged_while_held = true;
+                                }
                                 act.holding_initial_press = false;
                                 if act.dragged_while_held {
                                     st.active = None;
@@ -1619,6 +1635,15 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                             }
                         }
                         iced::Event::Window(iced::window::Event::RedrawRequested(now)) => {
+                            let t0 = *act.press_sim.get_or_insert(*now);
+                            if act.holding_initial_press
+                                && (now.saturating_duration_since(t0)
+                                    >= std::time::Duration::from_millis(220)
+                                    || act.press_wall.elapsed()
+                                        >= std::time::Duration::from_millis(220))
+                            {
+                                act.dragged_while_held = true;
+                            }
                             let dx = act.current.x - act.origin.x;
                             if dx.abs() >= DEADZONE {
                                 if act.last_frame != Some(*now) {
@@ -1684,6 +1709,8 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                     origin,
                     current: origin,
                     start_epoch: current_iced_autoscroll_cancel_epoch(),
+                    press_wall: Instant::now(),
+                    press_sim: None,
                     last_frame: None,
                     holding_initial_press: true,
                     dragged_while_held: false,

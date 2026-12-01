@@ -1877,11 +1877,11 @@ pub fn view_container_overview_from_rows<'a>(
             list_col = list_col.push(row_items.boxed());
         }
 
-        scrollable(list_col)
-            .auto_scroll(true)
-            .smooth_scroll(smooth_wheel_scrolling)
-            .height(Length::Fill)
-            .boxed()
+        crate::scroll_ops::autoscroll_scrollable(
+            scrollable(list_col)
+                .smooth_scroll(smooth_wheel_scrolling)
+                .height(Length::Fill),
+        )
     };
 
     let full_body = if let Some(bar) = mode_bar {

@@ -2455,16 +2455,16 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
 
         let scroll_filter = StreamScrollFilter::from_stream(&self.stream);
 
-        scrollable(col.into_element())
-            .id(scroller_id)
-            .auto_scroll(true)
-            .smooth_scroll(self.smooth_wheel_scrolling)
-            .on_scroll(move |scroll| {
-                should_emit_stream_scroll(scroll_filter, scroll)
-                    .then(|| map_msg(VirtualStreamMessage::Scrolled(scroll.viewport)))
-            })
-            .height(Length::Fill)
-            .boxed()
+        crate::scroll_ops::autoscroll_scrollable(
+            scrollable(col.into_element())
+                .id(scroller_id)
+                .smooth_scroll(self.smooth_wheel_scrolling)
+                .on_scroll(move |scroll| {
+                    should_emit_stream_scroll(scroll_filter, scroll)
+                        .then(|| map_msg(VirtualStreamMessage::Scrolled(scroll.viewport)))
+                })
+                .height(Length::Fill),
+        )
     }
 }
 

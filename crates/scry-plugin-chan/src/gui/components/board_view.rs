@@ -467,22 +467,24 @@ impl BoardView {
             );
         }
 
-        let body_content = scrollable(thread_list)
-            .id(iced::widget::Id::new(BOARD_SCROLLABLE_ID))
-            .auto_scroll(true)
-            .smooth_scroll(ctx.smooth_wheel_scrolling)
-            .on_scroll(|scroll| {
-                let in_flight_op = matches!(scroll.source, iced::widget::scrollable::Source::Operation)
-                    && scroll.target.is_some();
-                (!in_flight_op).then_some(ViewEvent::View(ChanViewMessage::BoardScrolled(
-                    scroll.viewport,
-                )))
-            })
-            .height(Length::Fill);
+        let body_content = scry_iced::autoscroll_scrollable(
+            scrollable(thread_list)
+                .id(iced::widget::Id::new(BOARD_SCROLLABLE_ID))
+                .smooth_scroll(ctx.smooth_wheel_scrolling)
+                .on_scroll(|scroll| {
+                    let in_flight_op =
+                        matches!(scroll.source, iced::widget::scrollable::Source::Operation)
+                            && scroll.target.is_some();
+                    (!in_flight_op).then_some(ViewEvent::View(ChanViewMessage::BoardScrolled(
+                        scroll.viewport,
+                    )))
+                })
+                .height(Length::Fill),
+        );
 
         PageLayout::view(
             toolbar_container,
-            body_content.boxed(),
+            body_content,
             palette,
         )
     }

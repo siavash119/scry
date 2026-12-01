@@ -770,12 +770,12 @@ fn wrap_panel_body_scroll<'a, M: 'a>(
         },
     }
     .boxed();
-    let scroll_el = scrollable(container(injected).width(Length::Fill).padding([8, 10]))
-        .auto_scroll(true)
-        .smooth_scroll(smooth_wheel_scrolling)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .boxed();
+    let scroll_el = crate::scroll_ops::autoscroll_scrollable(
+        scrollable(container(injected).width(Length::Fill).padding([8, 10]))
+            .smooth_scroll(smooth_wheel_scrolling)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    );
     PanelViewportBridge {
         child: scroll_el,
         shared_height,

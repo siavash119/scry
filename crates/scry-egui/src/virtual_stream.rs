@@ -86,20 +86,23 @@ fn has_physical_wheel_event(ctx: &egui::Context) -> bool {
 }
 
 const AUTOSCROLL_DRAG_THRESHOLD: f32 = 6.0;
+const AUTOSCROLL_HOLD_DURATION_SECS: f64 = 0.22;
 const AUTOSCROLL_DEADZONE: f32 = 12.0;
 
 /// Reusable middle-click velocity auto-scroll controller for `egui::ScrollArea::vertical()` streams.
 ///
-/// Supports both middle-click toggle (click and release without dragging latches auto-scroll until
-/// clicked again) and spring-loaded hold-drag (holding middle mouse and dragging exits auto-scroll
-/// as soon as middle mouse is released). Yields automatically to child background-open clicks
-/// (`was_middle_press_consumed`), paints a themed 4-way origin indicator on `Order::Foreground`,
-/// advances `scroll_y` smoothly each frame, and cancels on click, wheel scroll, or any key press.
+/// Supports both middle-click toggle (quick click and release within `220ms` without dragging latches
+/// auto-scroll until clicked again) and spring-loaded hold (holding middle mouse `>= 220ms` or
+/// dragging while held exits auto-scroll as soon as middle mouse is released). Yields automatically
+/// to child background-open clicks (`was_middle_press_consumed`), paints a themed 4-way origin
+/// indicator on `Order::Foreground`, advances `scroll_y` smoothly each frame, and cancels on click,
+/// wheel scroll, window unfocus, or any key press.
 #[derive(Debug, Clone, Default)]
 pub struct MiddleClickAutoScroll {
     origin: Option<Pos2>,
     target_hscroll_id: Option<u64>,
     last_time: Option<f64>,
+    press_start_time: Option<f64>,
     holding_initial_press: bool,
     dragged_while_held: bool,
     suppress_release_click: bool,
@@ -132,6 +135,7 @@ impl MiddleClickAutoScroll {
         let was_active = self.origin.take().is_some();
         self.target_hscroll_id = None;
         self.last_time = None;
+        self.press_start_time = None;
         self.holding_initial_press = false;
         self.dragged_while_held = false;
         if was_active {
@@ -153,9 +157,15 @@ impl MiddleClickAutoScroll {
         let orig = self.origin?;
 
         if self.holding_initial_press {
-            let mut released_after_drag = false;
+            let mut released_after_hold = false;
             let mut released_clean_click = false;
             ctx.input(|i| {
+                let held_past_threshold = self
+                    .press_start_time
+                    .is_some_and(|t0| i.time - t0 >= AUTOSCROLL_HOLD_DURATION_SECS);
+                if held_past_threshold {
+                    self.dragged_while_held = true;
+                }
                 for ev in &i.events {
                     match ev {
                         egui::Event::PointerMoved(p) if self.holding_initial_press => {
@@ -174,7 +184,7 @@ impl MiddleClickAutoScroll {
                             }
                             self.holding_initial_press = false;
                             if self.dragged_while_held {
-                                released_after_drag = true;
+                                released_after_hold = true;
                             } else {
                                 released_clean_click = true;
                             }
@@ -191,7 +201,7 @@ impl MiddleClickAutoScroll {
                     if !i.pointer.button_down(PointerButton::Middle) {
                         self.holding_initial_press = false;
                         if self.dragged_while_held {
-                            released_after_drag = true;
+                            released_after_hold = true;
                         } else {
                             released_clean_click = true;
                         }
@@ -199,7 +209,7 @@ impl MiddleClickAutoScroll {
                 }
             });
 
-            if released_after_drag {
+            if released_after_hold {
                 mark_card_pointer_consumed(ctx);
                 mark_middle_press_consumed(ctx);
                 self.cancel();
@@ -211,22 +221,28 @@ impl MiddleClickAutoScroll {
             }
         }
 
-        let any_key = was_any_key_pressed_this_frame(ctx)
-            || ctx.input(|i| {
-                i.events
-                    .iter()
-                    .any(|ev| matches!(ev, egui::Event::Key { pressed: true, .. }))
-            });
+        let (any_key, unfocused) = ctx.input(|i| {
+            let key_ev = i
+                .events
+                .iter()
+                .any(|ev| matches!(ev, egui::Event::Key { pressed: true, .. }));
+            let unfoc = i
+                .events
+                .iter()
+                .any(|ev| matches!(ev, egui::Event::WindowFocused(false)));
+            (key_ev, unfoc)
+        });
+        let any_key = was_any_key_pressed_this_frame(ctx) || any_key;
         let pointer_pressed = ctx.input(|i| {
             i.pointer.button_pressed(PointerButton::Primary)
                 || i.pointer.button_pressed(PointerButton::Middle)
                 || i.pointer.button_pressed(PointerButton::Secondary)
         });
-        if any_key || has_physical_wheel_event(ctx) || pointer_pressed {
+        if any_key || unfocused || has_physical_wheel_event(ctx) || pointer_pressed {
             if pointer_pressed {
                 mark_card_pointer_consumed(ctx);
                 mark_middle_press_consumed(ctx);
-                self.suppress_release_click = true;
+                self.suppress_release_click = ctx.input(|i| i.pointer.any_down());
             }
             self.cancel();
             return None;
@@ -334,6 +350,7 @@ impl MiddleClickAutoScroll {
                 self.origin = Some(pos);
                 self.target_hscroll_id = find_hscroll_media_at_pos(ctx, pos);
                 self.holding_initial_press = holding;
+                self.press_start_time = holding.then_some(now);
                 self.dragged_while_held = dragged;
                 self.last_time = Some(now);
             }
@@ -1830,5 +1847,199 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         self.autoscroll.post_scroll_area(ui, actual_vp_rect, palette);
         let _ = Vec2::ZERO;
         actual_vp_rect
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::DARK_PALETTE;
+
+    #[test]
+    fn test_egui_middle_click_autoscroll_toggle_hold_duration_unfocus_and_cancel_reclick() {
+        let ctx = egui::Context::default();
+        let mut auto = MiddleClickAutoScroll::new();
+        auto.set_max_scroll_y(5000.0);
+        let vp = Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(800.0, 600.0));
+        let origin = egui::pos2(200.0, 200.0);
+        let down_pt = egui::pos2(200.0, 280.0);
+        let mut scroll_y = 0.0_f32;
+
+        let run_frame = |auto: &mut MiddleClickAutoScroll,
+                         scroll_y: &mut f32,
+                         time: f64,
+                         events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(vp),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                reset_card_interaction_flags(ui.ctx());
+                clear_any_key_pressed_this_frame(ui.ctx());
+                if let Some(next_y) = auto.pre_scroll_step(ui.ctx(), *scroll_y) {
+                    *scroll_y = next_y;
+                }
+                auto.post_scroll_area(ui, vp, &DARK_PALETTE);
+            });
+            out.textures_delta.clear();
+        };
+
+        // 1. Single-frame quick middle-click (< 220ms, 0px drift) latches auto-scroll ON.
+        run_frame(
+            &mut auto,
+            &mut scroll_y,
+            1.00,
+            vec![
+                egui::Event::PointerMoved(origin),
+                egui::Event::PointerButton {
+                    pos: origin,
+                    button: PointerButton::Middle,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: origin,
+                    button: PointerButton::Middle,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(auto.is_active(), "Quick middle-click must latch auto-scroll ON");
+
+        // Move pointer +80px down -> advances scroll_y.
+        run_frame(&mut auto, &mut scroll_y, 1.05, vec![egui::Event::PointerMoved(down_pt)]);
+        assert!(scroll_y > 0.0, "Latched auto-scroll must advance scroll_y");
+
+        // Single-frame middle-click cancels auto-scroll AND must NOT swallow the next frame's click!
+        run_frame(
+            &mut auto,
+            &mut scroll_y,
+            1.10,
+            vec![
+                egui::Event::PointerButton {
+                    pos: down_pt,
+                    button: PointerButton::Middle,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: down_pt,
+                    button: PointerButton::Middle,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(!auto.is_active(), "Second quick click must toggle auto-scroll OFF");
+
+        run_frame(
+            &mut auto,
+            &mut scroll_y,
+            1.15,
+            vec![
+                egui::Event::PointerButton {
+                    pos: origin,
+                    button: PointerButton::Middle,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: origin,
+                    button: PointerButton::Middle,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            auto.is_active(),
+            "Immediate re-click on the next frame must not be swallowed by suppress_release_click"
+        );
+
+        // 2. WindowFocused(false) cancels active auto-scroll cleanly.
+        run_frame(
+            &mut auto,
+            &mut scroll_y,
+            1.20,
+            vec![egui::Event::WindowFocused(false)],
+        );
+        assert!(
+            !auto.is_active(),
+            "Window unfocus must cancel active auto-scroll"
+        );
+
+        // 3. Stationary press-and-hold (>= 220ms, 0px drift) clears immediately on release!
+        run_frame(
+            &mut auto,
+            &mut scroll_y,
+            2.00,
+            vec![
+                egui::Event::PointerMoved(origin),
+                egui::Event::PointerButton {
+                    pos: origin,
+                    button: PointerButton::Middle,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(auto.is_active(), "Pressing middle mouse must start auto-scroll");
+        run_frame(&mut auto, &mut scroll_y, 2.25, vec![]);
+        assert!(auto.is_active(), "Holding stationary keeps auto-scroll active");
+        run_frame(
+            &mut auto,
+            &mut scroll_y,
+            2.26,
+            vec![egui::Event::PointerButton {
+                pos: origin,
+                button: PointerButton::Middle,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            !auto.is_active(),
+            "Releasing middle mouse after holding >= 220ms must clear auto-scroll"
+        );
+
+        // 4. Hold-and-drag (> 6px while held, < 220ms) scrolls while held and clears on release!
+        let before_drag_y = scroll_y;
+        run_frame(
+            &mut auto,
+            &mut scroll_y,
+            3.00,
+            vec![
+                egui::Event::PointerMoved(origin),
+                egui::Event::PointerButton {
+                    pos: origin,
+                    button: PointerButton::Middle,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(&mut auto, &mut scroll_y, 3.05, vec![egui::Event::PointerMoved(down_pt)]);
+        assert!(
+            scroll_y > before_drag_y,
+            "Holding middle mouse and dragging must scroll while held"
+        );
+        run_frame(
+            &mut auto,
+            &mut scroll_y,
+            3.08,
+            vec![egui::Event::PointerButton {
+                pos: down_pt,
+                button: PointerButton::Middle,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            !auto.is_active(),
+            "Releasing middle mouse after hold-and-drag must clear auto-scroll immediately"
+        );
     }
 }

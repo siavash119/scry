@@ -188,13 +188,12 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
     };
 
     let smooth_wheel = ctx.smooth_wheel_scrolling;
-    let right_pane: Element<'a, M> =
+    let right_pane: Element<'a, M> = crate::scroll_ops::autoscroll_scrollable(
         scrollable(container(section_body).width(Length::Fill).padding(20))
-            .auto_scroll(true)
             .smooth_scroll(smooth_wheel)
             .width(Length::Fill)
-            .height(Length::Fill)
-            .boxed();
+            .height(Length::Fill),
+    );
 
     let ui_pt = f32::from(scry_core::normalize_ui_font_size(ctx.ui_font_size));
     let main_area: Element<'a, M> = if use_top_nav {
@@ -461,13 +460,12 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
         }
     }
 
-    container(
+    container(crate::scroll_ops::autoscroll_scrollable(
         scrollable(nav_col)
-            .auto_scroll(true)
             .smooth_scroll(smooth_wheel_scrolling)
             .height(Length::Fill)
             .width(Length::Fill),
-    )
+    ))
     .width(Length::Fixed(210.0))
     .height(Length::Fill)
     .style(move |_theme| iced::widget::container::Style {

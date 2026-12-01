@@ -642,6 +642,361 @@ pub fn scroll_by_offset_op(target: impl Into<Id>, offset: AbsoluteOffset) -> imp
     }
 }
 
+/// Hold duration threshold (`220ms`) distinguishing a quick middle-click toggle from a
+/// press-and-hold middle-mouse auto-scroll gesture that clears on release.
+pub const AUTOSCROLL_HOLD_DURATION: std::time::Duration = std::time::Duration::from_millis(220);
+
+/// Pointer movement threshold (`6.0px`) while the middle mouse button is held that classifies the
+/// press as a hold-and-drag auto-scroll gesture (clearing on button release).
+pub const AUTOSCROLL_HOLD_DRAG_PX: f32 = 6.0;
+
+const ICED_AUTOSCROLL_DEADZONE_PX: f32 = 20.0;
+
+/// Wraps an [`iced::widget::Scrollable`] with reliable middle-mouse auto-scroll lifecycle
+/// management:
+///
+/// - **Quick middle-click (`< 220ms`, `<= 6px` drift):** toggles auto-scroll ON/OFF.
+/// - **Click-and-hold middle mouse (`>= 220ms` or `> 6px` drag while held):** auto-scrolls while
+///   held and clears immediately on `ButtonReleased(Middle)`.
+/// - **Self-healing state:** clears orphaned `ScrollerGrabbed` / `RailHeld` states on window
+///   unfocus or before middle-press, shields active auto-scroll from Wayland `ModifiersChanged` /
+///   `KeyReleased` events, and keeps redraws alive whenever deflected outside the deadzone.
+pub fn autoscroll_scrollable<'a, Message: 'a, Content>(
+    scroller: iced::widget::Scrollable<'a, Message, Content>,
+) -> iced::Element<'a, Message>
+where
+    Content: iced::advanced::Widget<Message, iced::Theme, iced::Renderer> + 'a,
+{
+    use iced::Widget as _;
+    ScrollableAutoScrollGuard {
+        child: scroller.auto_scroll(true).boxed(),
+    }
+    .boxed()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActiveIcedAutoScroll {
+    origin: iced::Point,
+    current: iced::Point,
+    press_wall: std::time::Instant,
+    press_sim: Option<std::time::Instant>,
+    latest_sim: Option<std::time::Instant>,
+    holding_initial_press: bool,
+    is_hold_gesture: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct ScrollableAutoScrollGuardState {
+    active: Option<ActiveIcedAutoScroll>,
+}
+
+struct ScrollableAutoScrollGuard<'a, Message> {
+    child: iced::Element<'a, Message>,
+}
+
+impl<'a, Message> ScrollableAutoScrollGuard<'a, Message> {
+    fn reset_child_scrollable_interaction(
+        child: &mut iced::Element<'a, Message>,
+        child_tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Widget as _;
+        let mut silent_bus = iced::advanced::shell::Bus::new();
+        let mut silent_shell = iced::advanced::Shell::new(
+            &iced::window::Headless,
+            iced::advanced::shell::Waker::noop(),
+            &mut silent_bus,
+        );
+        child.update(
+            child_tree,
+            &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)),
+            layout,
+            iced::advanced::mouse::Cursor::Unavailable,
+            renderer,
+            &mut silent_shell,
+            viewport,
+        );
+    }
+}
+
+impl<'a, Message> iced::advanced::widget::Meta for ScrollableAutoScrollGuard<'a, Message> {}
+
+impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for ScrollableAutoScrollGuard<'a, Message>
+{
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<ScrollableAutoScrollGuardState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(ScrollableAutoScrollGuardState::default())
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.child));
+    }
+
+    fn size(&self) -> iced::Size<iced::Length> {
+        self.child.size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        self.child.layout(&mut tree.children[0], renderer, limits);
+        tree.size = tree.children[0].size;
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.child
+            .operate(&mut tree.children[0], layout, viewport, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let st = tree.state.downcast_mut::<ScrollableAutoScrollGuardState>();
+        let child_tree = &mut tree.children[0];
+
+        if matches!(event, iced::Event::Window(iced::window::Event::Unfocused)) {
+            let had_active = st.active.take().is_some();
+            Self::reset_child_scrollable_interaction(
+                &mut self.child,
+                child_tree,
+                layout,
+                renderer,
+                viewport,
+            );
+            if had_active {
+                crate::media::bump_iced_autoscroll_cancel_epoch();
+                shell.invalidate_layout();
+                shell.request_redraw();
+            }
+            self.child
+                .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+            return;
+        }
+
+        if let Some(mut act) = st.active {
+            match event {
+                iced::Event::Keyboard(
+                    iced::keyboard::Event::ModifiersChanged(_)
+                    | iced::keyboard::Event::KeyReleased { .. },
+                )
+                | iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )) => {
+                    // Shield `Scrollable`'s `Interaction::AutoScrolling` from Wayland modifier
+                    // syncs, key-up events, and stray primary button releases.
+                    return;
+                }
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Middle,
+                )) => {
+                    if act.holding_initial_press {
+                        let wall_held = act.press_wall.elapsed() >= AUTOSCROLL_HOLD_DURATION;
+                        let sim_held =
+                            act.press_sim.zip(act.latest_sim).is_some_and(|(t0, t1)| {
+                                t1.saturating_duration_since(t0) >= AUTOSCROLL_HOLD_DURATION
+                            });
+                        let moved_past = cursor
+                            .position()
+                            .or(Some(act.current))
+                            .is_some_and(|p| act.origin.distance(p) > AUTOSCROLL_HOLD_DRAG_PX);
+                        if wall_held || sim_held || moved_past {
+                            act.is_hold_gesture = true;
+                        }
+                        act.holding_initial_press = false;
+                        if act.is_hold_gesture {
+                            st.active = None;
+                            Self::reset_child_scrollable_interaction(
+                                &mut self.child,
+                                child_tree,
+                                layout,
+                                renderer,
+                                viewport,
+                            );
+                            crate::media::bump_iced_autoscroll_cancel_epoch();
+                            shell.capture_event();
+                            shell.invalidate_layout();
+                            shell.request_redraw();
+                            return;
+                        }
+                        st.active = Some(act);
+                    }
+                    self.child
+                        .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+                    return;
+                }
+                iced::Event::Mouse(
+                    iced::mouse::Event::ButtonPressed(_)
+                    | iced::mouse::Event::WheelScrolled { .. },
+                )
+                | iced::Event::Touch(_)
+                | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { .. }) => {
+                    st.active = None;
+                    self.child
+                        .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+                    return;
+                }
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    act.current = *position;
+                    if act.holding_initial_press
+                        && (act.origin.distance(*position) > AUTOSCROLL_HOLD_DRAG_PX
+                            || act.press_wall.elapsed() >= AUTOSCROLL_HOLD_DURATION)
+                    {
+                        act.is_hold_gesture = true;
+                    }
+                    st.active = Some(act);
+                    self.child
+                        .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+                    let delta = act.current - act.origin;
+                    if delta.x.abs() >= ICED_AUTOSCROLL_DEADZONE_PX
+                        || delta.y.abs() >= ICED_AUTOSCROLL_DEADZONE_PX
+                    {
+                        shell.request_redraw();
+                    }
+                    return;
+                }
+                iced::Event::Window(iced::window::Event::RedrawRequested(now)) => {
+                    let t0 = *act.press_sim.get_or_insert(*now);
+                    act.latest_sim = Some(*now);
+                    if act.holding_initial_press
+                        && (now.saturating_duration_since(t0) >= AUTOSCROLL_HOLD_DURATION
+                            || act.press_wall.elapsed() >= AUTOSCROLL_HOLD_DURATION)
+                    {
+                        act.is_hold_gesture = true;
+                    }
+                    st.active = Some(act);
+                    self.child
+                        .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+                    let delta = act.current - act.origin;
+                    if delta.x.abs() >= ICED_AUTOSCROLL_DEADZONE_PX
+                        || delta.y.abs() >= ICED_AUTOSCROLL_DEADZONE_PX
+                    {
+                        shell.request_redraw();
+                    }
+                    return;
+                }
+                _ => {
+                    self.child
+                        .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+                    return;
+                }
+            }
+        }
+
+        if matches!(
+            event,
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Middle))
+        ) && let Some(pos) = cursor.position_over(layout.bounds())
+        {
+            Self::reset_child_scrollable_interaction(
+                &mut self.child,
+                child_tree,
+                layout,
+                renderer,
+                viewport,
+            );
+            let was_captured = shell.is_event_captured();
+            self.child
+                .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+            if !was_captured
+                && shell.is_event_captured()
+                && matches!(
+                    shell.invalidation(),
+                    iced::advanced::shell::Invalidation::Layout(_)
+                )
+            {
+                st.active = Some(ActiveIcedAutoScroll {
+                    origin: pos,
+                    current: pos,
+                    press_wall: std::time::Instant::now(),
+                    press_sim: None,
+                    latest_sim: None,
+                    holding_initial_press: true,
+                    is_hold_gesture: false,
+                });
+            }
+            return;
+        }
+
+        self.child
+            .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.child
+            .mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.child.draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+        window: iced::Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.child.overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+            window,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -803,6 +1158,355 @@ mod tests {
         assert_eq!(
             compute_expanded_media_scroll_delta(&p_collapsed_above, false, true),
             Some(-42.0)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_autoscroll_scrollable_click_toggle_hold_release_modifier_shield_and_grab_recovery()
+    {
+        use iced::advanced::Widget as _;
+        use iced::advanced::layout::{Layout, Limits};
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::Tree;
+        use iced::widget::{column, container, scrollable, space};
+        use iced::{Length, Point, Size};
+        use std::time::{Duration, Instant};
+
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            None,
+        )
+        .await
+        .expect("headless renderer");
+
+        let viewport = Rectangle::with_size(Size::new(400.0, 200.0));
+        let limits = Limits::new(Size::ZERO, viewport.size());
+
+        let build_el = || -> iced::Element<'static, f32> {
+            let tall = column![container(space().width(360.0).height(2000.0))].width(Length::Fill);
+            autoscroll_scrollable(
+                scrollable(tall)
+                    .width(Length::Fixed(400.0))
+                    .height(Length::Fixed(200.0))
+                    .on_scroll(|s| Some(s.viewport.absolute_offset().y)),
+            )
+        };
+
+        let mut el = build_el();
+        let mut tree = Tree::new(&el);
+        el.diff(&mut tree);
+        el.layout(&mut tree, &renderer, &limits);
+        let lay = Layout::new(tree.size);
+
+        let is_overlay_active =
+            |el: &mut iced::Element<'static, f32>, tree: &mut Tree| -> bool {
+                !el.overlay(
+                    tree,
+                    lay,
+                    &renderer,
+                    &viewport,
+                    Vector::ZERO,
+                    viewport.size(),
+                )
+                .is_empty()
+            };
+
+        let send_ev = |el: &mut iced::Element<'static, f32>,
+                       tree: &mut Tree,
+                       ev: iced::Event,
+                       pt: Point|
+         -> (Vec<f32>, bool) {
+            let mut bus = iced::advanced::shell::Bus::new();
+            let redraw_requested = {
+                let mut sh = iced::advanced::Shell::new(
+                    &iced::window::Headless,
+                    iced::advanced::shell::Waker::noop(),
+                    &mut bus,
+                );
+                el.update(
+                    tree,
+                    &ev,
+                    lay,
+                    iced::mouse::Cursor::Available(pt),
+                    &renderer,
+                    &mut sh,
+                    &viewport,
+                );
+                !matches!(sh.redraw_request(), iced::window::RedrawRequest::Wait)
+            };
+            let msgs = bus.drain().map(|(m, _)| m).collect();
+            (msgs, redraw_requested)
+        };
+
+        let origin = Point::new(100.0, 100.0);
+        let down_pt = Point::new(100.0, 180.0);
+        let t0 = Instant::now();
+
+        // 1. Quick middle-click (< 220ms, 0px drift) latches auto-scroll ON.
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: origin }),
+            origin,
+        );
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Middle,
+            )),
+            origin,
+        );
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Middle,
+            )),
+            origin,
+        );
+        assert!(
+            is_overlay_active(&mut el, &mut tree),
+            "Quick middle-click must latch auto-scroll ON after button release"
+        );
+
+        // Deflect cursor +80px down and step RedrawRequested -> scrolls and keeps requesting redraws!
+        let (_, move_redraw) = send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: down_pt }),
+            down_pt,
+        );
+        assert!(
+            move_redraw,
+            "Deflecting cursor outside deadzone must request a redraw"
+        );
+        let _ = send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Window(iced::window::Event::RedrawRequested(t0)),
+            down_pt,
+        );
+        let (scroll_msgs, step_redraw) = send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Window(iced::window::Event::RedrawRequested(
+                t0 + Duration::from_millis(50),
+            )),
+            down_pt,
+        );
+        assert!(
+            scroll_msgs.last().copied().unwrap_or(0.0) > 0.0,
+            "Latched auto-scroll must advance vertical scroll offset"
+        );
+        assert!(step_redraw, "Active deflected auto-scroll must keep redraws alive");
+
+        // Wayland ModifiersChanged and KeyReleased must NOT cancel active auto-scroll!
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+                iced::keyboard::Modifiers::CTRL,
+            )),
+            down_pt,
+        );
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Keyboard(iced::keyboard::Event::KeyReleased {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Control),
+                modified_key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Control),
+                physical_key: iced::keyboard::key::Physical::Code(
+                    iced::keyboard::key::Code::ControlLeft,
+                ),
+                location: iced::keyboard::Location::Standard,
+                modifiers: iced::keyboard::Modifiers::empty(),
+            }),
+            down_pt,
+        );
+        assert!(
+            is_overlay_active(&mut el, &mut tree),
+            "ModifiersChanged and KeyReleased must not cancel active auto-scroll"
+        );
+
+        // Normal click while latched toggles auto-scroll OFF.
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Middle,
+            )),
+            down_pt,
+        );
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Middle,
+            )),
+            down_pt,
+        );
+        assert!(
+            !is_overlay_active(&mut el, &mut tree),
+            "Second quick middle-click must toggle auto-scroll OFF"
+        );
+
+        // 2. Hold-and-drag middle mouse (> 6px while held) clears immediately on release!
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: origin }),
+            origin,
+        );
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Middle,
+            )),
+            origin,
+        );
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: down_pt }),
+            down_pt,
+        );
+        let _ = send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Window(iced::window::Event::RedrawRequested(
+                t0 + Duration::from_millis(100),
+            )),
+            down_pt,
+        );
+        let (held_scroll_msgs, _) = send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Window(iced::window::Event::RedrawRequested(
+                t0 + Duration::from_millis(140),
+            )),
+            down_pt,
+        );
+        assert!(
+            !held_scroll_msgs.is_empty(),
+            "Holding middle mouse and dragging must auto-scroll while held"
+        );
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Middle,
+            )),
+            down_pt,
+        );
+        assert!(
+            !is_overlay_active(&mut el, &mut tree),
+            "Releasing middle mouse after hold-and-drag must clear auto-scroll immediately"
+        );
+        let (post_release_msgs, _) = send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Window(iced::window::Event::RedrawRequested(
+                t0 + Duration::from_millis(200),
+            )),
+            down_pt,
+        );
+        assert!(
+            post_release_msgs.is_empty(),
+            "Auto-scroll must stop advancing after hold-and-drag release"
+        );
+
+        // 3. Stationary press-and-hold (>= 220ms with 0px movement) clears immediately on release!
+        let t_hold = t0 + Duration::from_secs(1);
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: origin }),
+            origin,
+        );
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Middle,
+            )),
+            origin,
+        );
+        assert!(is_overlay_active(&mut el, &mut tree));
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Window(iced::window::Event::RedrawRequested(t_hold)),
+            origin,
+        );
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Window(iced::window::Event::RedrawRequested(
+                t_hold + Duration::from_millis(250),
+            )),
+            origin,
+        );
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Middle,
+            )),
+            origin,
+        );
+        assert!(
+            !is_overlay_active(&mut el, &mut tree),
+            "Releasing middle mouse after holding >= 220ms (even with 0px movement) must clear auto-scroll"
+        );
+
+        // 4. Orphaned scrollbar grab recovery: grab scrollbar with Left press, unfocus window
+        // without ButtonReleased(Left), then middle-click -> auto-scroll STILL activates!
+        let rail_pt = Point::new(396.0, 150.0);
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: rail_pt }),
+            rail_pt,
+        );
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+            rail_pt,
+        );
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Window(iced::window::Event::Unfocused),
+            rail_pt,
+        );
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: origin }),
+            origin,
+        );
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Middle,
+            )),
+            origin,
+        );
+        send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Middle,
+            )),
+            origin,
+        );
+        assert!(
+            is_overlay_active(&mut el, &mut tree),
+            "Middle-click auto-scroll must recover cleanly from an orphaned scrollbar grab"
         );
     }
 }

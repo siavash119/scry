@@ -125,7 +125,8 @@ pub use screenshot::{
     render_unified_feed_screenshot, wrap_screenshot_card_column,
 };
 pub use scroll_ops::{
-    DEFAULT_SCROLL_INSET, ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement,
+    AUTOSCROLL_HOLD_DRAG_PX, AUTOSCROLL_HOLD_DURATION, DEFAULT_SCROLL_INSET,
+    ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement, autoscroll_scrollable,
     compute_collapse_scroll_delta, compute_expanded_media_scroll_delta,
     compute_expanded_media_scroll_delta_with_inset, compute_placement_scroll_delta,
     compute_placement_scroll_delta_with_inset, execute_scroll_intents,
