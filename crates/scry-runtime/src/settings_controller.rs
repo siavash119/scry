@@ -1402,7 +1402,11 @@ impl SettingsController {
             .clone()
             .unwrap_or_default();
         let external_player_draft = settings.external_player_command.clone();
-        let yt_dlp_draft = settings.yt_dlp_command.clone();
+        let yt_dlp_draft = if settings.yt_dlp_command == scry_core::DEFAULT_YT_DLP_COMMAND {
+            String::new()
+        } else {
+            settings.yt_dlp_command.clone()
+        };
         let media_warm_budget_draft =
             scry_core::normalize_media_warm_budget_mib(settings.media_warm_budget_mib).to_string();
         let unified_feed_max_card_width_draft =
@@ -1590,7 +1594,11 @@ impl SettingsController {
             .clone()
             .unwrap_or_default();
         self.external_player_draft = self.settings.external_player_command.clone();
-        self.yt_dlp_draft = self.settings.yt_dlp_command.clone();
+        self.yt_dlp_draft = if self.settings.yt_dlp_command == scry_core::DEFAULT_YT_DLP_COMMAND {
+            String::new()
+        } else {
+            self.settings.yt_dlp_command.clone()
+        };
         self.media_warm_budget_draft = scry_core::normalize_media_warm_budget_mib(
             self.settings.media_warm_budget_mib,
         )
@@ -2972,14 +2980,18 @@ impl SettingsController {
 
     pub fn reset_yt_dlp_command(&mut self) {
         self.settings.yt_dlp_command = scry_core::DEFAULT_YT_DLP_COMMAND.to_string();
-        self.yt_dlp_draft = self.settings.yt_dlp_command.clone();
+        self.yt_dlp_draft.clear();
         self.persist_shell_settings();
     }
 
     pub fn reset_external_playback_commands(&mut self) {
         self.settings.reset_external_playback_commands();
         self.external_player_draft = self.settings.external_player_command.clone();
-        self.yt_dlp_draft = self.settings.yt_dlp_command.clone();
+        self.yt_dlp_draft = if self.settings.yt_dlp_command == scry_core::DEFAULT_YT_DLP_COMMAND {
+            String::new()
+        } else {
+            self.settings.yt_dlp_command.clone()
+        };
         self.persist_shell_settings();
     }
 
@@ -3347,7 +3359,12 @@ impl SettingsController {
             self.external_player_draft = self.settings.external_player_command.clone();
         }
         if self.settings.yt_dlp_command != prev_ytdlp {
-            self.yt_dlp_draft = self.settings.yt_dlp_command.clone();
+            self.yt_dlp_draft =
+                if self.settings.yt_dlp_command == scry_core::DEFAULT_YT_DLP_COMMAND {
+                    String::new()
+                } else {
+                    self.settings.yt_dlp_command.clone()
+                };
         }
         if self.settings.default_user_agent != prev_ua {
             self.default_user_agent_draft = self.settings.default_user_agent.clone();
@@ -6292,7 +6309,65 @@ impl SettingsController {
     fn build_media_spec(&self) -> SettingsSectionSpec<ShellSettingsMessage> {
         let mut cards = Vec::with_capacity(3);
 
-        // 1. Expanded Image Scaling
+        // 1. External Media Playback (placed first so both command inputs are immediately visible above the fold)
+        let is_player_modified =
+            self.settings.external_player_command != scry_core::DEFAULT_EXTERNAL_PLAYER_COMMAND;
+        let is_ytdlp_modified = self.settings.yt_dlp_command != scry_core::DEFAULT_YT_DLP_COMMAND
+            || (!self.yt_dlp_draft.is_empty()
+                && self.yt_dlp_draft.trim() != scry_core::DEFAULT_YT_DLP_COMMAND);
+        let mut playback_card = SettingsCardSpec::new(
+            "External Media Playback",
+            vec![
+                SettingsControlSpec::TextInput {
+                    label: "External Media Player Command".to_string(),
+                    description: Some(
+                        "Leave empty to use your OS default media player, or set a custom player command (e.g. mpv --keep-open=yes or vlc)."
+                            .to_string(),
+                    ),
+                    value: self.external_player_draft.clone(),
+                    placeholder: "OS Default Media Player (e.g. mpv --keep-open=yes)".to_string(),
+                    is_password: false,
+                    input_width: Some(250.0),
+                    on_input: Arc::new(ShellSettingsMessage::SetExternalPlayerCommand),
+                    on_submit: None,
+                    trailing_button: None,
+                    reset: Some(SettingsButtonSpec::reset_chip_if(
+                        is_player_modified,
+                        ShellSettingsMessage::ResetExternalPlayerCommand,
+                    )),
+                },
+                SettingsControlSpec::TextInput {
+                    label: "yt-dlp Command".to_string(),
+                    description: Some(
+                        "Leave empty to use default yt-dlp on PATH, or enter a custom executable path / flags (e.g. /usr/local/bin/yt-dlp)."
+                            .to_string(),
+                    ),
+                    value: self.yt_dlp_draft.clone(),
+                    placeholder: "Default: yt-dlp (e.g. /usr/local/bin/yt-dlp)".to_string(),
+                    is_password: false,
+                    input_width: Some(250.0),
+                    on_input: Arc::new(ShellSettingsMessage::SetYtDlpCommand),
+                    on_submit: None,
+                    trailing_button: None,
+                    reset: Some(SettingsButtonSpec::reset_chip_if(
+                        is_ytdlp_modified,
+                        ShellSettingsMessage::ResetYtDlpCommand,
+                    )),
+                },
+            ],
+        )
+        .with_subtitle(
+            "Shared across all plugins and Unified Feed containers when opening videos, animations, or media in an external player.",
+        );
+        if is_player_modified || is_ytdlp_modified {
+            playback_card = playback_card.with_reset(
+                "Reset",
+                ShellSettingsMessage::ResetExternalPlaybackCommands,
+            );
+        }
+        cards.push(playback_card);
+
+        // 2. Expanded Image Scaling
         let scaling_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> = ImageScalingMode::ALL
             .iter()
             .map(|&mode| {
@@ -6443,62 +6518,6 @@ impl SettingsController {
                 residency_card.with_reset("Reset", ShellSettingsMessage::ResetMediaResidency);
         }
         cards.push(residency_card);
-
-        // 3. External Media Playback
-        let is_player_modified =
-            self.settings.external_player_command != scry_core::DEFAULT_EXTERNAL_PLAYER_COMMAND;
-        let is_ytdlp_modified = self.settings.yt_dlp_command != scry_core::DEFAULT_YT_DLP_COMMAND;
-        let mut playback_card = SettingsCardSpec::new(
-            "External Media Playback",
-            vec![
-                SettingsControlSpec::TextInput {
-                    label: "External Media Player Command".to_string(),
-                    description: Some(
-                        "Leave empty to use your OS default media player, or set a custom player command (e.g. mpv --keep-open=yes or vlc)."
-                            .to_string(),
-                    ),
-                    value: self.external_player_draft.clone(),
-                    placeholder: "OS Default Media Player (e.g. mpv --keep-open=yes)".to_string(),
-                    is_password: false,
-                    input_width: Some(300.0),
-                    on_input: Arc::new(ShellSettingsMessage::SetExternalPlayerCommand),
-                    on_submit: None,
-                    trailing_button: None,
-                    reset: Some(SettingsButtonSpec::reset_chip_if(
-                        is_player_modified,
-                        ShellSettingsMessage::ResetExternalPlayerCommand,
-                    )),
-                },
-                SettingsControlSpec::TextInput {
-                    label: "yt-dlp Command".to_string(),
-                    description: Some(
-                        "Executable invoked when staging streaming video+audio into verified local media before external playback."
-                            .to_string(),
-                    ),
-                    value: self.yt_dlp_draft.clone(),
-                    placeholder: scry_core::DEFAULT_YT_DLP_COMMAND.to_string(),
-                    is_password: false,
-                    input_width: Some(300.0),
-                    on_input: Arc::new(ShellSettingsMessage::SetYtDlpCommand),
-                    on_submit: None,
-                    trailing_button: None,
-                    reset: Some(SettingsButtonSpec::reset_chip_if(
-                        is_ytdlp_modified,
-                        ShellSettingsMessage::ResetYtDlpCommand,
-                    )),
-                },
-            ],
-        )
-        .with_subtitle(
-            "Shared across all plugins and Unified Feed containers when opening videos, animations, or media in an external player.",
-        );
-        if is_player_modified || is_ytdlp_modified {
-            playback_card = playback_card.with_reset(
-                "Reset",
-                ShellSettingsMessage::ResetExternalPlaybackCommands,
-            );
-        }
-        cards.push(playback_card);
 
         SettingsSectionSpec::new(cards)
     }
@@ -8874,9 +8893,9 @@ mod tests {
         assert_eq!(
             media_titles,
             vec![
+                "External Media Playback",
                 "Expanded Image Scaling",
                 "Media Memory & Residency",
-                "External Media Playback",
             ]
         );
         let app_spec = core
