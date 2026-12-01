@@ -667,20 +667,21 @@ impl ArchiveView {
         }
 
         let scroll_filter = StreamScrollFilter::from_stream(vstream);
-        let scroller = scrollable(thread_list.into_element())
-            .id(iced::widget::Id::new(ARCHIVE_SCROLLABLE_ID))
-            .auto_scroll(true)
-            .smooth_scroll(ctx.smooth_wheel_scrolling)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .on_scroll(move |scroll| {
-                should_emit_stream_scroll(scroll_filter, scroll)
-                    .then_some(ViewEvent::View(ChanViewMessage::ArchiveScrolled(
-                        scroll.viewport,
-                    )))
-            });
+        let scroller = scry_iced::autoscroll_scrollable(
+            scrollable(thread_list.into_element())
+                .id(iced::widget::Id::new(ARCHIVE_SCROLLABLE_ID))
+                .smooth_scroll(ctx.smooth_wheel_scrolling)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .on_scroll(move |scroll| {
+                    should_emit_stream_scroll(scroll_filter, scroll)
+                        .then_some(ViewEvent::View(ChanViewMessage::ArchiveScrolled(
+                            scroll.viewport,
+                        )))
+                }),
+        );
 
-        let page = PageLayout::view(toolbar_container, scroller.boxed(), palette);
+        let page = PageLayout::view(toolbar_container, scroller, palette);
 
         let mut layers: Vec<Element<'a, ChanIcedEvent>> = vec![page];
 

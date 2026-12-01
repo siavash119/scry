@@ -556,19 +556,19 @@ impl PostStreamView {
                     );
 
                     let scroll_filter = StreamScrollFilter::from_stream(vstream);
-                    scrollable(gal_list.into_element())
-                        .id(variant.scroller_id())
-                        .auto_scroll(true)
-                        .smooth_scroll(ctx.smooth_wheel_scrolling)
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .on_scroll(move |s| {
-                            should_emit_stream_scroll(scroll_filter, s)
-                                .then_some(ViewEvent::View(ChanViewMessage::PostStreamScrolled(
-                                    s.viewport,
-                                )))
-                        })
-                        .boxed()
+                    scry_iced::autoscroll_scrollable(
+                        scrollable(gal_list.into_element())
+                            .id(variant.scroller_id())
+                            .smooth_scroll(ctx.smooth_wheel_scrolling)
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .on_scroll(move |s| {
+                                should_emit_stream_scroll(scroll_filter, s)
+                                    .then_some(ViewEvent::View(
+                                        ChanViewMessage::PostStreamScrolled(s.viewport),
+                                    ))
+                            }),
+                    )
                 } else {
                     let vstream = ctx.tab_state.stream();
                     let geometry_key =
@@ -744,18 +744,18 @@ impl PostStreamView {
                     }
 
                     let scroll_filter = StreamScrollFilter::from_stream(vstream);
-                    scrollable(post_list.into_element())
-                        .id(variant.scroller_id())
-                        .auto_scroll(true)
-                        .smooth_scroll(ctx.smooth_wheel_scrolling)
-                        .on_scroll(move |scroll| {
-                            should_emit_stream_scroll(scroll_filter, scroll)
-                                .then_some(ViewEvent::View(ChanViewMessage::PostStreamScrolled(
-                                    scroll.viewport,
-                                )))
-                        })
-                        .height(Length::Fill)
-                        .boxed()
+                    scry_iced::autoscroll_scrollable(
+                        scrollable(post_list.into_element())
+                            .id(variant.scroller_id())
+                            .smooth_scroll(ctx.smooth_wheel_scrolling)
+                            .on_scroll(move |scroll| {
+                                should_emit_stream_scroll(scroll_filter, scroll)
+                                    .then_some(ViewEvent::View(
+                                        ChanViewMessage::PostStreamScrolled(scroll.viewport),
+                                    ))
+                            })
+                            .height(Length::Fill),
+                    )
                 }
             })
             .boxed();

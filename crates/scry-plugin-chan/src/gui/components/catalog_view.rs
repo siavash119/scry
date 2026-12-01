@@ -484,12 +484,12 @@ impl CatalogView {
                 .spacing(GRID_CARD_GAP)
                 .wrap()
                 .vertical_spacing(GRID_CARD_GAP);
-            scrollable(container(grid).padding(GRID_VIEWPORT_PADDING).center_x(Length::Fill))
-                .id(iced::widget::Id::new(CATALOG_SCROLLABLE_ID))
-                .auto_scroll(true)
-                .smooth_scroll(ctx.smooth_wheel_scrolling)
-                .height(Length::Fill)
-                .boxed()
+            scry_iced::autoscroll_scrollable(
+                scrollable(container(grid).padding(GRID_VIEWPORT_PADDING).center_x(Length::Fill))
+                    .id(iced::widget::Id::new(CATALOG_SCROLLABLE_ID))
+                    .smooth_scroll(ctx.smooth_wheel_scrolling)
+                    .height(Length::Fill),
+            )
         };
 
         PageLayout::view(
@@ -607,12 +607,12 @@ impl CatalogView {
 
         let body_content: Element<'a, crate::gui::iced_view::ChanIcedEvent> = if cards.is_empty() {
             if let Some(banner) = banner_opt {
-                scrollable(container(banner).padding(24).center_x(Length::Fill))
-                    .id(iced::widget::Id::new(CATALOG_SCROLLABLE_ID))
-                    .auto_scroll(true)
-                    .smooth_scroll(ctx.smooth_wheel_scrolling)
-                    .height(Length::Fill)
-                    .boxed()
+                scry_iced::autoscroll_scrollable(
+                    scrollable(container(banner).padding(24).center_x(Length::Fill))
+                        .id(iced::widget::Id::new(CATALOG_SCROLLABLE_ID))
+                        .smooth_scroll(ctx.smooth_wheel_scrolling)
+                        .height(Length::Fill),
+                )
             } else {
                 container(
                     column![
@@ -637,12 +637,12 @@ impl CatalogView {
                 inner_col = inner_col.push(banner);
             }
             inner_col = inner_col.push(container(grid).center_x(Length::Fill).boxed());
-            scrollable(container(inner_col).padding(GRID_VIEWPORT_PADDING))
-                .id(iced::widget::Id::new(CATALOG_SCROLLABLE_ID))
-                .auto_scroll(true)
-                .smooth_scroll(ctx.smooth_wheel_scrolling)
-                .height(Length::Fill)
-                .boxed()
+            scry_iced::autoscroll_scrollable(
+                scrollable(container(inner_col).padding(GRID_VIEWPORT_PADDING))
+                    .id(iced::widget::Id::new(CATALOG_SCROLLABLE_ID))
+                    .smooth_scroll(ctx.smooth_wheel_scrolling)
+                    .height(Length::Fill),
+            )
         };
 
         PageLayout::view(toolbar, body_content, palette)

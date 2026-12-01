@@ -1321,12 +1321,11 @@ impl Sidebar {
                 }
             }
 
-            let hist_panel = container(
+            let hist_panel = container(crate::scroll_ops::autoscroll_scrollable(
                 scrollable(hist_col)
-                    .auto_scroll(true)
                     .smooth_scroll(smooth_wheel_scrolling)
                     .height(Length::Shrink),
-            )
+            ))
             .height(Length::Shrink)
             .width(Length::Fill)
             .padding(6)
@@ -1379,13 +1378,11 @@ impl Sidebar {
         content = content
             .push(Space::new().height(Length::Fixed(TABS_HEADER_SPACE_TOP)).boxed())
             .push(tabs_header_row.boxed())
-            .push(
+            .push(crate::scroll_ops::autoscroll_scrollable(
                 scrollable(tab_list)
                     .id(sidebar_tabs_scrollable_id(window_id))
-                    .auto_scroll(true)
-                    .smooth_scroll(smooth_wheel_scrolling)
-                    .boxed(),
-            );
+                    .smooth_scroll(smooth_wheel_scrolling),
+            ));
 
         Container::new(content)
             .width(Length::Fixed(width.max(120.0)))
@@ -2282,13 +2279,16 @@ mod tests {
             assert!(bounds.width >= 14.0 && bounds.height >= 14.0);
         }
 
-        // Container -> Column [nav_box(0), top_actions(1), space(2), tabs_header(3), scrollable(4)]
+        // Container -> Column [nav_box(0), top_actions(1), space(2), tabs_header(3), autoscroll_guard(4) -> scrollable(0)]
         let measure_tab_row_ys = |t: &Tree| -> Vec<f32> {
             let col_t = &t.children[0];
-            let scroller_t = &col_t.children[4];
+            let guard_t = &col_t.children[4];
+            let scroller_t = &guard_t.children[0];
             let list_t = &scroller_t.children[0];
-            let base_y =
-                col_t.translation.y + scroller_t.translation.y + list_t.translation.y;
+            let base_y = col_t.translation.y
+                + guard_t.translation.y
+                + scroller_t.translation.y
+                + list_t.translation.y;
             list_t
                 .children
                 .iter()

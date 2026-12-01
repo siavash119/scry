@@ -905,13 +905,12 @@ impl QuickReplyPanel {
                 card_col = card_col.push(preview_text_el);
             }
 
-            container(
+            container(scry_iced::autoscroll_scrollable(
                 scrollable(card_col)
-                    .auto_scroll(true)
                     .smooth_scroll(smooth_wheel_scrolling)
                     .height(Length::Fill)
                     .width(Length::Fill),
-            )
+            ))
             .padding([8, 10])
             .width(Length::Fill)
             .height(Length::Fill)
