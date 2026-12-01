@@ -566,6 +566,7 @@ pub struct UniversalCard<'a> {
     explicit_outer_width: Option<f32>,
     padding: CardPadding,
     is_compact: bool,
+    pointer_cursor: bool,
     font_scale: f32,
     is_focused: bool,
     is_matched: bool,
@@ -606,6 +607,7 @@ impl<'a> UniversalCard<'a> {
                 left: 14.0,
             },
             is_compact: false,
+            pointer_cursor: false,
             font_scale: 1.0,
             is_focused: false,
             is_matched: false,
@@ -660,6 +662,7 @@ impl<'a> UniversalCard<'a> {
     pub fn compact(mut self, is_compact: bool) -> Self {
         self.is_compact = is_compact;
         if is_compact {
+            self.pointer_cursor = true;
             self.padding = CardPadding {
                 top: 8.0,
                 right: 10.0,
@@ -667,6 +670,11 @@ impl<'a> UniversalCard<'a> {
                 left: 10.0,
             };
         }
+        self
+    }
+
+    pub fn pointer_cursor(mut self, pointer: bool) -> Self {
+        self.pointer_cursor = pointer;
         self
     }
 
@@ -1329,6 +1337,14 @@ impl<'a> UniversalCard<'a> {
 
         let ctx = ui.ctx();
         let pointer_inside = ui.rect_contains_pointer(card_rect);
+        if pointer_inside
+            && !self.for_screenshot
+            && self.sense_click
+            && (is_compact || self.pointer_cursor)
+            && !was_card_pointer_consumed(ctx)
+        {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
         let press_origin_inside = ctx.input(|i| {
             i.pointer
                 .press_origin()

@@ -936,7 +936,8 @@ impl ArchiveView {
             board_code: board_code.clone(),
             thread_no,
             title: open_title.clone(),
-        }));
+        }))
+        .interaction(iced::mouse::Interaction::Pointer);
 
         let site_del = record_site.clone();
         let b_code_del = board_code.clone();

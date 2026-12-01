@@ -645,6 +645,7 @@ impl XEguiView {
                             .padding(card_padding_for_depth(cursor_item.depth))
                             .font_scale(scale)
                             .focused(is_focused)
+                            .pointer_cursor(true)
                             .sense_click(true)
                             .header_left(|ui| {
                                 ui.label(
@@ -679,6 +680,7 @@ impl XEguiView {
                             .focused(is_focused)
                             .matched(is_matched)
                             .selectable(tab.stream.is_card_selected(item_key))
+                            .pointer_cursor(true)
                             .sense_click(true)
                             .header_left(|ui| {
                                 ui.label(
@@ -748,6 +750,7 @@ impl XEguiView {
                             .padding(card_padding_for_depth(0))
                             .font_scale(scale)
                             .focused(is_focused)
+                            .pointer_cursor(true)
                             .sense_click(true)
                             .header_left(|ui| {
                                 ui.label(

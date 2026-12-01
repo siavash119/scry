@@ -229,6 +229,7 @@ pub fn palette_to_visuals(palette: &AppPalette) -> egui::Visuals {
         bg_fill: text_selection_color(palette),
         stroke: Stroke::new(1.0, palette.accent),
     };
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
 
     v.widgets.noninteractive.bg_fill = palette.bg_surface;
     v.widgets.noninteractive.weak_bg_fill = palette.bg_surface;
@@ -395,5 +396,24 @@ impl TextMeasurer for EguiTextMeasurer<'_> {
         job.wrap.max_width = wrap_w;
         let sz = self.0.fonts_mut(|f| f.layout_job(job).size());
         Size2D::new(sz.x, sz.y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_to_visuals_sets_pointing_hand_interact_cursor_for_clickable_controls() {
+        let dark_v = palette_to_visuals(&DARK_PALETTE);
+        let light_v = palette_to_visuals(&LIGHT_PALETTE);
+        assert_eq!(
+            dark_v.interact_cursor,
+            Some(egui::CursorIcon::PointingHand)
+        );
+        assert_eq!(
+            light_v.interact_cursor,
+            Some(egui::CursorIcon::PointingHand)
+        );
     }
 }

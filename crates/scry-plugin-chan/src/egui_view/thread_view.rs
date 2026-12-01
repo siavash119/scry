@@ -1125,6 +1125,9 @@ pub(crate) fn render_single_gallery_tile(
                 Sense::click()
             };
             let resp = cui.interact(img_rect, hit_id, sense);
+            if !for_screenshot && resp.hovered() {
+                cui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
 
             if let Some(ref key) = thumb_key
                 && media_store.is_media_available(key.clone())

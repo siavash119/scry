@@ -296,20 +296,33 @@ pub enum SelectableBodyEvent {
 /// characters are selected), releasing the primary button still registers as a token click.
 pub const CLICK_DRAG_SLOP_PX: f32 = 7.5;
 
+struct HoverTokenParagraphCache {
+    fingerprint: Option<u64>,
+    bounds: Size,
+    paragraph: <iced::Renderer as iced::advanced::text::Renderer>::Paragraph,
+    clickable_spans: Vec<bool>,
+}
+
 #[derive(Default)]
 struct ReadOnlyEditorGuardState {
     pending_press: Option<Point>,
     dragged: bool,
     laid_out_fingerprint: Option<u64>,
+    hover_hit_cache: Option<HoverTokenParagraphCache>,
+    hovering_clickable_token: bool,
 }
+
+type HoverSpansBuilder<'a> = Box<dyn Fn() -> Vec<(String, bool)> + 'a>;
 
 /// Read-only wrapper around [`text_editor::TextEditor`] that suppresses `Focusable`/`TextInput`
 /// registration in `Widget::operate`, keeps `is_window_focused = false` so no blinking caret or
-/// 500ms redraw timer runs, distinguishes single-click release from drag-selection, and forwards
-/// optional secondary-button clicks with local coordinates.
+/// 500ms redraw timer runs, distinguishes single-click release from drag-selection, shows a
+/// `Pointer` cursor over clickable tokens, and forwards optional secondary-button clicks with
+/// local coordinates.
 pub struct ReadOnlyEditorGuard<'a, Message> {
     children: [Element<'a, Message>; 1],
     fingerprint: Option<u64>,
+    hover_spans_builder: Option<(f32, HoverSpansBuilder<'a>)>,
     on_primary_release: Option<Box<dyn Fn() -> Message + 'a>>,
     on_secondary_press: Option<Box<dyn Fn(Point) -> Message + 'a>>,
 }
@@ -319,6 +332,7 @@ impl<'a, Message> ReadOnlyEditorGuard<'a, Message> {
         Self {
             children: [editor],
             fingerprint: None,
+            hover_spans_builder: None,
             on_primary_release: None,
             on_secondary_press: None,
         }
@@ -326,6 +340,15 @@ impl<'a, Message> ReadOnlyEditorGuard<'a, Message> {
 
     pub fn with_fingerprint(mut self, fingerprint: u64) -> Self {
         self.fingerprint = Some(fingerprint);
+        self
+    }
+
+    pub fn with_hover_spans(
+        mut self,
+        font_size: f32,
+        builder: impl Fn() -> Vec<(String, bool)> + 'a,
+    ) -> Self {
+        self.hover_spans_builder = Some((font_size, Box::new(builder)));
         self
     }
 
@@ -441,6 +464,68 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                         suppress_cursor_move_for_click_slop = true;
                     }
                 }
+
+                if let Some((font_size, ref build_spans)) = self.hover_spans_builder {
+                    if let Some(local_pt) = cursor.position_in(layout.bounds()) {
+                        let bounds_sz = layout.bounds().size();
+                        let needs_rebuild = state.hover_hit_cache.as_ref().is_none_or(|c| {
+                            c.fingerprint != self.fingerprint
+                                || (c.bounds.width - bounds_sz.width).abs() > 0.5
+                                || (c.bounds.height - bounds_sz.height).abs() > 0.5
+                        });
+                        if needs_rebuild {
+                            use iced::advanced::Renderer as _;
+                            use iced::advanced::text::{Paragraph as _, Renderer as _};
+                            let built = build_spans();
+                            let clickable_spans: Vec<bool> =
+                                built.iter().map(|(_, is_tok)| *is_tok).collect();
+                            let spans: Vec<iced::advanced::text::Span<'_, bool>> = built
+                                .iter()
+                                .map(|(txt, is_tok)| {
+                                    let mut sp = iced::advanced::text::Span::new(txt.as_str());
+                                    if *is_tok {
+                                        sp = sp.link(true);
+                                    }
+                                    sp
+                                })
+                                .collect();
+                            let paragraph = <iced::Renderer as iced::advanced::text::Renderer>::Paragraph::with_spans(
+                                iced::advanced::Text {
+                                    content: spans.as_slice(),
+                                    bounds: bounds_sz,
+                                    size: iced::Pixels(font_size),
+                                    line_height: renderer.line_height(),
+                                    font: renderer.font(),
+                                    align_x: iced::advanced::text::Alignment::Default,
+                                    align_y: iced::alignment::Vertical::Top,
+                                    shaping: iced::advanced::text::Shaping::Advanced,
+                                    wrapping: iced::widget::text::Wrapping::default(),
+                                    ellipsis: iced::advanced::text::Ellipsis::None,
+                                    hint_factor: renderer.hint_factor(),
+                                },
+                            );
+                            state.hover_hit_cache = Some(HoverTokenParagraphCache {
+                                fingerprint: self.fingerprint,
+                                bounds: bounds_sz,
+                                paragraph,
+                                clickable_spans,
+                            });
+                        }
+                        let over_tok = state.hover_hit_cache.as_ref().is_some_and(|c| {
+                            use iced::advanced::text::Paragraph as _;
+                            c.paragraph
+                                .hit_span(local_pt)
+                                .and_then(|idx| c.clickable_spans.get(idx).copied())
+                                .unwrap_or(false)
+                        });
+                        if state.hovering_clickable_token != over_tok {
+                            state.hovering_clickable_token = over_tok;
+                            shell.request_redraw();
+                        }
+                    } else if std::mem::replace(&mut state.hovering_clickable_token, false) {
+                        shell.request_redraw();
+                    }
+                }
             }
             _ => {}
         }
@@ -514,6 +599,10 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
         viewport: &Rectangle,
         renderer: &iced::Renderer,
     ) -> iced::advanced::mouse::Interaction {
+        let state = tree.state.downcast_ref::<ReadOnlyEditorGuardState>();
+        if state.hovering_clickable_token && !state.dragged && cursor.is_over(layout.bounds()) {
+            return iced::advanced::mouse::Interaction::Pointer;
+        }
         let Some((child_layout, child_tree)) = layout.iter(&tree.children).next() else {
             return iced::advanced::mouse::Interaction::default();
         };
@@ -601,6 +690,7 @@ pub fn build_selectable_body<'a, Message: Clone + 'a, T: 'static>(
         style.palette,
         highlighter.config_hash() ^ u64::from(s_body.to_bits()),
     );
+    let hover_hl = Arc::clone(&highlighter);
     let settings = BodyHighlighterSettings {
         fingerprint,
         highlighter,
@@ -628,6 +718,43 @@ pub fn build_selectable_body<'a, Message: Clone + 'a, T: 'static>(
 
     ReadOnlyEditorGuard::new(editor)
         .with_fingerprint(fingerprint)
+        .with_hover_spans(s_body, move || {
+            let mut out: Vec<(String, bool)> = Vec::new();
+            let mut lines_iter = content.lines().peekable();
+            while let Some(line) = lines_iter.next() {
+                let text_str = line.text.as_ref();
+                let mut cur_run = String::new();
+                let mut cur_tok = false;
+                for (char_col, ch) in text_str.chars().enumerate() {
+                    let is_tok = hover_hl.token_at_col(text_str, char_col).is_some();
+                    if cur_run.is_empty() {
+                        cur_tok = is_tok;
+                        cur_run.push(ch);
+                    } else if is_tok == cur_tok {
+                        cur_run.push(ch);
+                    } else {
+                        out.push((std::mem::take(&mut cur_run), cur_tok));
+                        cur_tok = is_tok;
+                        cur_run.push(ch);
+                    }
+                }
+                if lines_iter.peek().is_some() {
+                    if !cur_run.is_empty() && !cur_tok {
+                        cur_run.push('\n');
+                    } else {
+                        if !cur_run.is_empty() {
+                            out.push((std::mem::take(&mut cur_run), cur_tok));
+                        }
+                        cur_tok = false;
+                        cur_run.push('\n');
+                    }
+                }
+                if !cur_run.is_empty() {
+                    out.push((cur_run, cur_tok));
+                }
+            }
+            out
+        })
         .on_primary_release(move || on_rel_cb(SelectableBodyEvent::PrimaryReleased))
         .on_secondary_press(move |pt| on_event(SelectableBodyEvent::SecondaryPressed(pt)))
         .into_element()
@@ -971,8 +1098,64 @@ mod tests {
         }
 
         // URL starts after "Check " (~52px from left on line 0)
+        let prose_pt = Point::new(8.0, 9.0);
         let url_pt = Point::new(72.0, 9.0);
         let jitter_pt = Point::new(url_pt.x + 6.0, url_pt.y + 2.0);
+
+        // Hovering over URL sets Interaction::Pointer; hovering over prose sets Interaction::Text!
+        {
+            let mut el = build_el(&pool, &hl);
+            el.diff(&mut tree);
+            el.layout(&mut tree, &renderer, &limits);
+            let lay = Layout::new(tree.size);
+            let mut bus = iced::advanced::shell::Bus::new();
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: url_pt }),
+                lay,
+                iced::mouse::Cursor::Available(url_pt),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            assert_eq!(
+                el.mouse_interaction(
+                    &tree,
+                    lay,
+                    iced::mouse::Cursor::Available(url_pt),
+                    &viewport,
+                    &renderer,
+                ),
+                iced::mouse::Interaction::Pointer,
+                "Hovering over clickable URL token in SelectableBody must show Pointer cursor"
+            );
+
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: prose_pt }),
+                lay,
+                iced::mouse::Cursor::Available(prose_pt),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            assert_eq!(
+                el.mouse_interaction(
+                    &tree,
+                    lay,
+                    iced::mouse::Cursor::Available(prose_pt),
+                    &viewport,
+                    &renderer,
+                ),
+                iced::mouse::Interaction::Text,
+                "Hovering over non-clickable prose in SelectableBody must show Text cursor"
+            );
+        }
 
         let mut events = Vec::new();
         {
