@@ -271,6 +271,7 @@ pub struct UniversalCard<'a, Message> {
     width: Length,
     padding: Padding,
     is_compact: bool,
+    pointer_cursor: bool,
     font_scale: f32,
     is_focused: bool,
     is_matched: bool,
@@ -310,6 +311,7 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
                 left: 14.0,
             },
             is_compact: false,
+            pointer_cursor: false,
             font_scale: 1.0,
             is_focused: false,
             is_matched: false,
@@ -358,6 +360,7 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
     pub fn compact(mut self, is_compact: bool) -> Self {
         self.is_compact = is_compact;
         if is_compact {
+            self.pointer_cursor = true;
             self.padding = Padding {
                 top: 8.0,
                 right: 10.0,
@@ -365,6 +368,11 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
                 left: 10.0,
             };
         }
+        self
+    }
+
+    pub fn pointer_cursor(mut self, pointer: bool) -> Self {
+        self.pointer_cursor = pointer;
         self
     }
 
@@ -991,6 +999,7 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
             outer = outer.id(id);
         }
 
+        let show_pointer = is_compact || self.pointer_cursor;
         if !self.for_screenshot
             && (self.on_press.is_some()
                 || self.on_alt_press.is_some()
@@ -1003,7 +1012,7 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
                     on_alt_press: self.on_alt_press,
                     on_middle_press: self.on_middle_press,
                     alt_held: self.modifiers.alt(),
-                    pointer_interaction: is_compact,
+                    pointer_interaction: show_pointer,
                 }
                 .boxed()
             } else {
@@ -1011,7 +1020,7 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
                 if let Some(msg) = self.on_press {
                     area = area.on_press(msg);
                 }
-                if is_compact {
+                if show_pointer {
                     area = area.interaction(iced::mouse::Interaction::Pointer);
                 }
                 area.boxed()

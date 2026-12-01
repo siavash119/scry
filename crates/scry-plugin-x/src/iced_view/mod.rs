@@ -451,6 +451,7 @@ impl XIcedView {
                             .font_scale(scale)
                             .focused(is_focused)
                             .matched(is_matched)
+                            .pointer_cursor(true)
                             .modifiers(ctx.modifiers)
                             .selectable(
                                 tab.stream.is_card_selected(post.status_id),
@@ -488,6 +489,7 @@ impl XIcedView {
                             })
                             .font_scale(scale)
                             .focused(is_focused)
+                            .pointer_cursor(true)
                             .push_header_item(
                                 text(lbl).size((13.0 * scale).round()).color(p.accent).boxed(),
                             )
@@ -512,6 +514,7 @@ impl XIcedView {
                             .font_scale(scale)
                             .focused(is_focused)
                             .matched(is_matched)
+                            .pointer_cursor(true)
                             .modifiers(ctx.modifiers)
                             .selectable(
                                 tab.stream.is_card_selected(item_key),
@@ -571,6 +574,7 @@ impl XIcedView {
                             })
                             .font_scale(scale)
                             .focused(is_focused)
+                            .pointer_cursor(true)
                             .push_header_item(
                                 text(lbl).size((13.0 * scale).round()).color(p.accent).boxed(),
                             )

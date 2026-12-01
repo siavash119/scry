@@ -1320,7 +1320,8 @@ fn render_unified_feed(
                             );
                         })
                         .response
-                        .interact(egui::Sense::click());
+                        .interact(egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     note_inner_response_consumption(ui.ctx(), &resp);
                     if resp.clicked() {
                         q_open_ref.set(Some((src_tid, q_target.clone(), CrossUrlMode::OpenChild)));

@@ -192,7 +192,8 @@ impl BoardView {
                         board_code: b_code.clone(),
                         thread_no,
                         title: tab_title.clone(),
-                    }));
+                    }))
+                    .interaction(iced::mouse::Interaction::Pointer);
 
                     let replies_count = op.replies.unwrap_or(thread.replies().len() as u32);
                     let images_count = op.images.unwrap_or(0);

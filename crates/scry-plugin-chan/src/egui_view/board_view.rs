@@ -1143,7 +1143,11 @@ fn render_board_preview_reply(
                 )
                 .selectable(true)
                 .sense(egui::Sense::click());
-                if ui.add(num_lbl).clicked() {
+                let num_resp = ui.add(num_lbl);
+                if num_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if num_resp.clicked() {
                     mark_card_pointer_consumed(ui.ctx());
                     if let Ok(mut g) = msg_ref.try_borrow_mut() {
                         g.push(Message::Board(BoardMessage::QuotePost {
