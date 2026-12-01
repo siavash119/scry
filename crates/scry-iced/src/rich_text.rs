@@ -103,8 +103,17 @@ pub fn build_iced_rich_text_spans<'a, Link: Clone>(
     out
 }
 
+/// Default pointer-movement deadzone (in logical pixels) for clickable card/quote containers and
+/// inline rich-text links before drag-to-select engages.
+pub const RICH_CLICK_SLOP_PX: f32 = 8.0;
+
 /// Renders domain-neutral [`RichTextSpan<Link>`]s as a selectable `iced::widget::rich_text`
 /// element, suppressing interactive link targets and selection when `for_screenshot` is `true`.
+///
+/// When interactive (`!for_screenshot`), wraps `rich_text` in [`ClickSlopRichText`] so slight
+/// pointer jitter during a click (sub-character movement or zero selected characters) still
+/// activates inline links cleanly without highlighting stray single characters, while intentional
+/// drags smoothly transition into text selection.
 #[allow(clippy::too_many_arguments)]
 pub fn render_rich_text_spans<'a, Link, Message>(
     spans: &[RichTextSpan<Link>],
@@ -119,9 +128,10 @@ where
     Link: Clone + 'static,
     Message: Clone + 'a,
 {
+    let eff_size = font_size.max(8.0);
     let built = build_iced_rich_text_spans(spans, default_text_color, palette, !for_screenshot);
     let mut widget = rich_text(built)
-        .size(font_size.max(8.0))
+        .size(eff_size)
         .color(default_text_color)
         .width(Length::Fill)
         .wrapping(text::Wrapping::WordOrGlyph)
@@ -129,12 +139,481 @@ where
     if !for_screenshot && selectable {
         widget = widget.selectable(true);
     }
-    widget.boxed()
+    if for_screenshot {
+        return widget.boxed();
+    }
+    let slop_px = (eff_size * 0.58).clamp(7.5, 11.0);
+    ClickSlopRichText {
+        child: widget.boxed(),
+        slop_px,
+        selectable,
+    }
+    .boxed()
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct RichClickSlopState {
+    press_origin: Option<iced::Point>,
+    pressed_on_link: bool,
+    drag_selected_chars: bool,
+    custom_link_drag_selection: bool,
+}
+
+struct ClickSlopRichText<'a, Message> {
+    child: Element<'a, Message>,
+    slop_px: f32,
+    selectable: bool,
+}
+
+impl<'a, Message> iced::advanced::widget::Meta for ClickSlopRichText<'a, Message> {}
+
+impl<'a, Message> ClickSlopRichText<'a, Message> {
+    fn child_selected_text(
+        &mut self,
+        child_tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> String {
+        use iced::advanced::Widget as _;
+        use iced::advanced::widget::Operation;
+        let mut copy = iced::advanced::widget::operation::text::copy();
+        self.child.operate(
+            child_tree,
+            layout,
+            viewport,
+            renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut copy),
+        );
+        match copy.finish() {
+            iced::advanced::widget::operation::Outcome::Some(s) => s,
+            _ => String::new(),
+        }
+    }
+
+    fn deselect_child(
+        &mut self,
+        child_tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) {
+        use iced::advanced::Widget as _;
+        let mut desel = iced::advanced::widget::operation::text::deselect();
+        self.child
+            .operate(child_tree, layout, viewport, renderer, &mut desel);
+    }
+}
+
+struct SlopTextAdapter<'a> {
+    inner: &'a mut dyn iced::advanced::widget::operation::Text,
+    slop_px: f32,
+}
+
+impl iced::advanced::widget::operation::Text for SlopTextAdapter<'_> {
+    fn text(&self) -> iced::advanced::text::Fragment<'_> {
+        self.inner.text()
+    }
+
+    fn select(
+        &mut self,
+        start: iced::Point,
+        end: iced::Point,
+        target: iced::advanced::text::Target,
+    ) {
+        if target == iced::advanced::text::Target::Character && start.distance(end) <= self.slop_px
+        {
+            self.inner.deselect();
+            return;
+        }
+        self.inner.select(start, end, target);
+        if target == iced::advanced::text::Target::Character
+            && self.inner.copy().is_none_or(|s| s.is_empty())
+        {
+            self.inner.deselect();
+        }
+    }
+
+    fn select_all(&mut self) {
+        self.inner.select_all();
+    }
+
+    fn deselect(&mut self) {
+        self.inner.deselect();
+    }
+
+    fn copy(&mut self) -> Option<String> {
+        self.inner.copy()
+    }
+}
+
+struct SlopOperationAdapter<'a> {
+    inner: &'a mut dyn iced::advanced::widget::Operation,
+    slop_px: f32,
+}
+
+impl iced::advanced::widget::Operation for SlopOperationAdapter<'_> {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        let slop_px = self.slop_px;
+        self.inner.traverse(&mut |next_op| {
+            let mut wrapped = SlopOperationAdapter {
+                inner: next_op,
+                slop_px,
+            };
+            operate(&mut wrapped);
+        });
+    }
+
+    fn container(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+        viewport: &iced::Rectangle,
+    ) {
+        self.inner.container(id, bounds, viewport);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+        content: iced::Size,
+        translation: iced::Vector,
+        state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        self.inner
+            .scrollable(id, bounds, content, translation, state);
+    }
+
+    fn focusable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        self.inner.focusable(id, bounds, state);
+    }
+
+    fn text_input(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::TextInput,
+    ) {
+        self.inner.text_input(id, bounds, state);
+    }
+
+    fn text(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Text,
+    ) {
+        let mut adapted = SlopTextAdapter {
+            inner: state,
+            slop_px: self.slop_px,
+        };
+        self.inner.text(id, bounds, &mut adapted);
+    }
+
+    fn custom(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+        state: &mut dyn std::any::Any,
+    ) {
+        self.inner.custom(id, bounds, state);
+    }
+
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<()> {
+        self.inner.finish()
+    }
+}
+
+impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for ClickSlopRichText<'a, Message>
+{
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<RichClickSlopState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(RichClickSlopState::default())
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.child));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.child.size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        self.child.layout(&mut tree.children[0], renderer, limits);
+        tree.size = tree.children[0].size;
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        let mut adapted = SlopOperationAdapter {
+            inner: operation,
+            slop_px: self.slop_px,
+        };
+        self.child
+            .operate(&mut tree.children[0], layout, viewport, renderer, &mut adapted);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        let st = tree.state.downcast_mut::<RichClickSlopState>();
+        let child_tree = &mut tree.children[0];
+
+        match event {
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
+                if std::mem::replace(&mut st.custom_link_drag_selection, false) {
+                    self.deselect_child(child_tree, layout, viewport, renderer);
+                    shell.request_redraw();
+                }
+                if let Some(pos) = cursor.position()
+                    && layout.bounds().contains(pos)
+                {
+                    // Ensure `Rich.hovered_link` is synchronized with `pos` before press.
+                    self.child.update(
+                        child_tree,
+                        &iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: pos }),
+                        layout,
+                        iced::advanced::mouse::Cursor::Available(pos),
+                        renderer,
+                        shell,
+                        viewport,
+                    );
+                    let was_captured = shell.is_event_captured();
+                    self.child
+                        .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+                    let captured_by_link = !was_captured && shell.is_event_captured();
+                    st.press_origin = Some(pos);
+                    st.pressed_on_link = captured_by_link;
+                    st.drag_selected_chars = false;
+                } else {
+                    st.press_origin = None;
+                    st.pressed_on_link = false;
+                    st.drag_selected_chars = false;
+                    self.child
+                        .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+                }
+            }
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                if let Some(origin) = st.press_origin {
+                    let dist = origin.distance(*position);
+                    if !st.drag_selected_chars && dist <= self.slop_px {
+                        // Within click-slop deadzone: keep `Rich` locked onto `origin` so minor
+                        // pointer drift near the edge of a link never drops `hovered_link`.
+                        self.child.update(
+                            child_tree,
+                            &iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                                position: origin,
+                            }),
+                            layout,
+                            iced::advanced::mouse::Cursor::Available(origin),
+                            renderer,
+                            shell,
+                            viewport,
+                        );
+                    } else if st.pressed_on_link && self.selectable {
+                        // Press started on a link (which captured `ButtonPressed`), so drive
+                        // paragraph selection directly once the drag selects >= 1 character!
+                        let mut sel = iced::advanced::widget::operation::text::select(
+                            origin,
+                            *position,
+                            iced::advanced::text::Target::Character,
+                        );
+                        self.child
+                            .operate(child_tree, layout, viewport, renderer, &mut sel);
+                        if !self
+                            .child_selected_text(child_tree, layout, viewport, renderer)
+                            .is_empty()
+                        {
+                            st.drag_selected_chars = true;
+                            st.custom_link_drag_selection = true;
+                            self.child.update(
+                                child_tree,
+                                event,
+                                layout,
+                                iced::advanced::mouse::Cursor::Unavailable,
+                                renderer,
+                                shell,
+                                viewport,
+                            );
+                            shell.request_redraw();
+                        } else if st.drag_selected_chars {
+                            self.deselect_child(child_tree, layout, viewport, renderer);
+                            shell.request_redraw();
+                        } else {
+                            self.deselect_child(child_tree, layout, viewport, renderer);
+                            self.child
+                                .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+                        }
+                    } else {
+                        self.child
+                            .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+                    }
+                } else {
+                    self.child
+                        .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+                }
+            }
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+                let origin = st.press_origin.take();
+                let pressed_on_link = std::mem::replace(&mut st.pressed_on_link, false);
+                let drag_selected_chars = std::mem::replace(&mut st.drag_selected_chars, false);
+                if pressed_on_link {
+                    if drag_selected_chars {
+                        // Intentional multi-character drag selection: cancel `span_pressed`
+                        // without firing `on_link_click`, leaving the text highlighted.
+                        self.child.update(
+                            child_tree,
+                            &iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                                position: iced::Point::ORIGIN,
+                            }),
+                            layout,
+                            iced::advanced::mouse::Cursor::Unavailable,
+                            renderer,
+                            shell,
+                            viewport,
+                        );
+                        self.child.update(
+                            child_tree,
+                            event,
+                            layout,
+                            iced::advanced::mouse::Cursor::Unavailable,
+                            renderer,
+                            shell,
+                            viewport,
+                        );
+                    } else if let (Some(orig), Some(cur)) = (origin, cursor.position()) {
+                        self.deselect_child(child_tree, layout, viewport, renderer);
+                        let effective_pos = if orig.distance(cur) <= self.slop_px {
+                            orig
+                        } else {
+                            cur
+                        };
+                        self.child.update(
+                            child_tree,
+                            &iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                                position: effective_pos,
+                            }),
+                            layout,
+                            iced::advanced::mouse::Cursor::Available(effective_pos),
+                            renderer,
+                            shell,
+                            viewport,
+                        );
+                        self.child.update(
+                            child_tree,
+                            event,
+                            layout,
+                            iced::advanced::mouse::Cursor::Available(effective_pos),
+                            renderer,
+                            shell,
+                            viewport,
+                        );
+                    } else {
+                        self.child
+                            .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+                    }
+                } else {
+                    self.child
+                        .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+                }
+            }
+            _ => {
+                self.child
+                    .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+            }
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        let st = tree.state.downcast_ref::<RichClickSlopState>();
+        if st.drag_selected_chars {
+            return iced::advanced::mouse::Interaction::Text;
+        }
+        self.child
+            .mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.child.draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.child.overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+            window,
+        )
+    }
 }
 
 /// Clickable card/quote container wrapper that lets child widgets (such as `rich_text` inline
 /// links) handle pointer clicks first and only publishes `on_click` on a clean primary click
-/// (`ButtonPressed` + `ButtonReleased` within 5px) when no child widget captured the release.
+/// (`ButtonPressed` + `ButtonReleased` within [`RICH_CLICK_SLOP_PX`] or with zero selected text)
+/// when no child widget captured the release.
 pub fn link_yielding_click_area<'a, Message: Clone + 'a>(
     child: Element<'a, Message>,
     on_click: Option<Message>,
@@ -245,10 +724,26 @@ impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Rend
                     && !pressed_on_child_link
                     && let (Some(orig), Some(cur)) = (prev, cursor.position())
                     && layout.bounds().contains(cur)
-                    && orig.distance(cur) <= 5.0
                 {
-                    shell.publish(self.on_click.clone());
-                    shell.capture_event();
+                    let child_has_selection = {
+                        use iced::advanced::widget::Operation;
+                        let mut copy = iced::advanced::widget::operation::text::copy();
+                        self.child.operate(
+                            &mut tree.children[0],
+                            layout,
+                            viewport,
+                            renderer,
+                            &mut iced::advanced::widget::operation::black_box(&mut copy),
+                        );
+                        matches!(
+                            copy.finish(),
+                            iced::advanced::widget::operation::Outcome::Some(s) if !s.is_empty()
+                        )
+                    };
+                    if !child_has_selection && orig.distance(cur) <= RICH_CLICK_SLOP_PX {
+                        shell.publish(self.on_click.clone());
+                        shell.capture_event();
+                    }
                 }
             }
             _ => {}
@@ -500,5 +995,208 @@ mod tests {
         }
         let msgs2: Vec<TestMsg> = bus2.drain().map(|(m, _)| m).collect();
         assert_eq!(msgs2, vec![TestMsg::QuotedCardClicked]);
+
+        // 3. Selectable rich text: jittered click (~6px) on @alice still clicks link without
+        // selecting text, jittered click (~6.5px) on prose still clicks outer card, while an
+        // intentional multi-character drag (>= 36px) starting on @alice selects text instead of
+        // firing the link!
+        let mut sel_el: Element<'static, TestMsg> = {
+            let body = render_rich_text_spans(
+                &highlighted,
+                14.0,
+                DARK_PALETTE.text_primary,
+                &DARK_PALETTE,
+                true,
+                false,
+                TestMsg::Link,
+            );
+            link_yielding_click_area(
+                container(body).padding([12, 16]).width(Length::Fill).boxed(),
+                Some(TestMsg::QuotedCardClicked),
+            )
+        };
+        let mut sel_tree = Tree::new(&sel_el);
+        sel_el.diff(&mut sel_tree);
+        sel_el.layout(&mut sel_tree, &renderer, &limits);
+        let sel_lay = Layout::new(sel_tree.size);
+
+        let jitter_link_end = iced::Point::new(link_pt.x + 6.0, link_pt.y + 1.5);
+        let mut bus3 = iced::advanced::shell::Bus::new();
+        {
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus3,
+            );
+            sel_el.update(
+                &mut sel_tree,
+                &iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: link_pt }),
+                sel_lay,
+                iced::mouse::Cursor::Available(link_pt),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            sel_el.update(
+                &mut sel_tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                sel_lay,
+                iced::mouse::Cursor::Available(link_pt),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            sel_el.update(
+                &mut sel_tree,
+                &iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                    position: jitter_link_end,
+                }),
+                sel_lay,
+                iced::mouse::Cursor::Available(jitter_link_end),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            sel_el.update(
+                &mut sel_tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+                sel_lay,
+                iced::mouse::Cursor::Available(jitter_link_end),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+        }
+        let msgs3: Vec<TestMsg> = bus3.drain().map(|(m, _)| m).collect();
+        assert_eq!(
+            msgs3,
+            vec![TestMsg::Link(TestLink::Mention("alice".to_string()))],
+            "Jittered (~6px) click on selectable @alice link must still fire Link click"
+        );
+
+        // Jittered click (~6.5px) on card padding/prose -> fires QuotedCardClicked!
+        let jitter_pad_end = iced::Point::new(pad_pt.x - 6.0, pad_pt.y + 2.0);
+        let mut bus4 = iced::advanced::shell::Bus::new();
+        {
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus4,
+            );
+            sel_el.update(
+                &mut sel_tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                sel_lay,
+                iced::mouse::Cursor::Available(pad_pt),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            sel_el.update(
+                &mut sel_tree,
+                &iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                    position: jitter_pad_end,
+                }),
+                sel_lay,
+                iced::mouse::Cursor::Available(jitter_pad_end),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            sel_el.update(
+                &mut sel_tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+                sel_lay,
+                iced::mouse::Cursor::Available(jitter_pad_end),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+        }
+        let msgs4: Vec<TestMsg> = bus4.drain().map(|(m, _)| m).collect();
+        assert_eq!(
+            msgs4,
+            vec![TestMsg::QuotedCardClicked],
+            "Sub-8px jitter on LinkYieldingClickArea must still fire QuotedCardClicked"
+        );
+
+        // Intentional drag (+45px) starting on @alice -> selects text and suppresses Link click!
+        let drag_link_end = iced::Point::new(link_pt.x + 45.0, link_pt.y);
+        let mut bus5 = iced::advanced::shell::Bus::new();
+        {
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus5,
+            );
+            sel_el.update(
+                &mut sel_tree,
+                &iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: link_pt }),
+                sel_lay,
+                iced::mouse::Cursor::Available(link_pt),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            sel_el.update(
+                &mut sel_tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                sel_lay,
+                iced::mouse::Cursor::Available(link_pt),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            sel_el.update(
+                &mut sel_tree,
+                &iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                    position: drag_link_end,
+                }),
+                sel_lay,
+                iced::mouse::Cursor::Available(drag_link_end),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            sel_el.update(
+                &mut sel_tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+                sel_lay,
+                iced::mouse::Cursor::Available(drag_link_end),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+        }
+        let msgs5: Vec<TestMsg> = bus5.drain().map(|(m, _)| m).collect();
+        assert!(
+            msgs5.is_empty(),
+            "Intentional multi-character drag starting on a link must select text instead of firing click"
+        );
+        let copied = {
+            use iced::advanced::widget::Operation;
+            let mut copy = iced::advanced::widget::operation::text::copy();
+            sel_el.operate(
+                &mut sel_tree,
+                sel_lay,
+                &viewport,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut copy),
+            );
+            match copy.finish() {
+                iced::advanced::widget::operation::Outcome::Some(s) => s,
+                _ => String::new(),
+            }
+        };
+        assert!(
+            !copied.is_empty(),
+            "Dragging +45px from @alice must produce a non-empty text selection"
+        );
     }
 }

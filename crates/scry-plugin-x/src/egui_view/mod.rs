@@ -2039,7 +2039,7 @@ fn render_egui_quoted_post(
         if !inner_link_consumed
             && let Some(orig) = prev
             && qrect.contains(cur)
-            && orig.distance(cur) <= 5.0
+            && orig.distance(cur) <= scry_egui::rich_text::EGUI_RICH_CLICK_SLOP_PX
         {
             mark_card_pointer_consumed(ctx);
             clicked = true;

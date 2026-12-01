@@ -291,6 +291,11 @@ pub enum SelectableBodyEvent {
     SecondaryPressed(Point),
 }
 
+/// Pointer movement deadzone (in logical pixels) tolerated during a primary mouse click on a
+/// read-only body before drag-selection begins. Below this distance (or whenever zero full
+/// characters are selected), releasing the primary button still registers as a token click.
+pub const CLICK_DRAG_SLOP_PX: f32 = 7.5;
+
 #[derive(Default)]
 struct ReadOnlyEditorGuardState {
     pending_press: Option<Point>,
@@ -413,6 +418,7 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
             return;
         };
 
+        let mut suppress_cursor_move_for_click_slop = false;
         match event {
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
                 if let Some(pt) = cursor.position_in(layout.bounds()) {
@@ -424,17 +430,24 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                 }
             }
             iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => {
-                if let Some(origin) = state.pending_press
-                    && let Some(cur) = cursor.position_from(layout.bounds().position())
-                    && (cur.x - origin.x).hypot(cur.y - origin.y) >= 3.0
-                {
-                    state.dragged = true;
+                if let Some(origin) = state.pending_press {
+                    if let Some(cur) = cursor.position_from(layout.bounds().position()) {
+                        if (cur.x - origin.x).hypot(cur.y - origin.y) >= CLICK_DRAG_SLOP_PX {
+                            state.dragged = true;
+                        } else if !state.dragged {
+                            suppress_cursor_move_for_click_slop = true;
+                        }
+                    } else if !state.dragged {
+                        suppress_cursor_move_for_click_slop = true;
+                    }
                 }
             }
             _ => {}
         }
 
-        if !matches!(event, iced::Event::Window(iced::window::Event::Focused)) {
+        if !matches!(event, iced::Event::Window(iced::window::Event::Focused))
+            && !suppress_cursor_move_for_click_slop
+        {
             self.children[0].update(
                 child_tree,
                 event,
@@ -467,9 +480,8 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
             iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
         ) {
             let had_press = state.pending_press.take().is_some();
-            let was_dragged = std::mem::replace(&mut state.dragged, false);
+            let _was_dragged = std::mem::replace(&mut state.dragged, false);
             if had_press
-                && !was_dragged
                 && cursor.is_over(layout.bounds())
                 && let Some(ref on_rel) = self.on_primary_release
             {
@@ -812,8 +824,10 @@ impl<SubKey: Clone + Eq + Hash> HydratedBodyPool<SubKey> {
             }
             SelectableBodyEvent::EditorAction(text_editor::Action::Drag(pos)) => {
                 if let Some(entry) = self.entries.get_mut(&key) {
-                    entry.pending_single_click = false;
                     entry.content.perform(text_editor::Action::Drag(pos));
+                    if entry.content.selection().is_some() {
+                        entry.pending_single_click = false;
+                    }
                 }
                 BodyInteractionOutcome::None
             }
@@ -902,5 +916,196 @@ impl<SubKey: Clone + Eq + Hash> HydratedBodyPool<SubKey> {
                 highlighter,
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::DARK_PALETTE;
+    use iced::advanced::Layout;
+    use iced::advanced::graphics::core::Widget as _;
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::Tree;
+
+    #[tokio::test]
+    async fn selectable_body_tolerates_click_jitter_and_zero_char_drag_while_preserving_multi_char_selection()
+     {
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            None,
+        )
+        .await
+        .expect("headless renderer");
+        let viewport = Rectangle::with_size(Size::new(480.0, 120.0));
+        let limits = Limits::new(Size::ZERO, viewport.size());
+        let body_text = "Check https://example.org/docs for details";
+
+        let mut pool: HydratedBodyPool<()> = HydratedBodyPool::new();
+        pool.ensure_entry(1, None, body_text);
+        let hl: Arc<dyn BodyLineHighlighter<()>> = Arc::new(UrlLineHighlighter);
+
+        fn build_el<'a>(
+            pool: &'a HydratedBodyPool<()>,
+            hl: &Arc<dyn BodyLineHighlighter<()>>,
+        ) -> Element<'a, SelectableBodyEvent> {
+            let entry = pool.get(1, None).expect("hydrated entry");
+            build_selectable_body::<SelectableBodyEvent, ()>(
+                &entry.content,
+                None,
+                Arc::clone(hl),
+                SelectableBodyStyle::new(&DARK_PALETTE, 1.0, 14.0),
+                std::convert::identity,
+            )
+        }
+
+        let mut tree = {
+            let el = build_el(&pool, &hl);
+            Tree::new(&el)
+        };
+        {
+            let mut el = build_el(&pool, &hl);
+            el.diff(&mut tree);
+            el.layout(&mut tree, &renderer, &limits);
+        }
+
+        // URL starts after "Check " (~52px from left on line 0)
+        let url_pt = Point::new(72.0, 9.0);
+        let jitter_pt = Point::new(url_pt.x + 6.0, url_pt.y + 2.0);
+
+        let mut events = Vec::new();
+        {
+            let mut el = build_el(&pool, &hl);
+            el.diff(&mut tree);
+            el.layout(&mut tree, &renderer, &limits);
+            let lay = Layout::new(tree.size);
+            let mut bus = iced::advanced::shell::Bus::new();
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                lay,
+                iced::mouse::Cursor::Available(url_pt),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                    position: jitter_pt,
+                }),
+                lay,
+                iced::mouse::Cursor::Available(jitter_pt),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+                lay,
+                iced::mouse::Cursor::Available(jitter_pt),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            drop(sh);
+            events.extend(bus.drain().map(|(m, _)| m));
+        }
+
+        let mut clicked_urls: Vec<BodyClickedToken<()>> = Vec::new();
+        for ev in events {
+            if let BodyInteractionOutcome::TokenClicked(u) =
+                pool.apply_event::<()>(1, None, Some(body_text), ev, &UrlLineHighlighter)
+            {
+                clicked_urls.push(u);
+            }
+        }
+        assert_eq!(
+            clicked_urls,
+            vec![BodyClickedToken::Url(
+                "https://example.org/docs".to_string()
+            )],
+            "Jittered (~6.3px) click on URL in SelectableBody must still fire TokenClicked"
+        );
+        assert!(
+            pool.get(1, None)
+                .and_then(|e| e.content.selection())
+                .is_none(),
+            "Jittered click must not leave any character selected"
+        );
+
+        // Intentional drag (+55px) across URL must select text and NOT fire TokenClicked!
+        let drag_pt = Point::new(url_pt.x + 55.0, url_pt.y);
+        let mut drag_events = Vec::new();
+        {
+            let mut el = build_el(&pool, &hl);
+            el.diff(&mut tree);
+            el.layout(&mut tree, &renderer, &limits);
+            let lay = Layout::new(tree.size);
+            let mut bus = iced::advanced::shell::Bus::new();
+            let mut sh = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                lay,
+                iced::mouse::Cursor::Available(url_pt),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: drag_pt }),
+                lay,
+                iced::mouse::Cursor::Available(drag_pt),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            el.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+                lay,
+                iced::mouse::Cursor::Available(drag_pt),
+                &renderer,
+                &mut sh,
+                &viewport,
+            );
+            drop(sh);
+            drag_events.extend(bus.drain().map(|(m, _)| m));
+        }
+        let mut drag_clicked: Vec<BodyClickedToken<()>> = Vec::new();
+        for ev in drag_events {
+            if let BodyInteractionOutcome::TokenClicked(u) =
+                pool.apply_event::<()>(1, None, Some(body_text), ev, &UrlLineHighlighter)
+            {
+                drag_clicked.push(u);
+            }
+        }
+        assert!(
+            drag_clicked.is_empty(),
+            "Intentional multi-character drag across URL must NOT fire TokenClicked"
+        );
+        assert!(
+            pool.get(1, None)
+                .and_then(|e| e.content.selection())
+                .is_some_and(|s| !s.is_empty()),
+            "Intentional drag across URL must leave selected text intact"
+        );
     }
 }
