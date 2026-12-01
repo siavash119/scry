@@ -6979,11 +6979,13 @@ impl SettingsController {
                 on_input: Arc::new(ShellSettingsMessage::SetKeybindSearchQuery),
                 on_submit: None,
                 trailing_button: None,
-                reset: (!self.keybind_filter_query.is_empty()).then(|| {
+                reset: Some(if !self.keybind_filter_query.is_empty() {
                     SettingsButtonSpec::chip(
                         "Clear",
                         ShellSettingsMessage::SetKeybindSearchQuery(String::new()),
                     )
+                } else {
+                    SettingsButtonSpec::disabled_chip("Clear")
                 }),
             },
             SettingsControlSpec::toggle_with_id(

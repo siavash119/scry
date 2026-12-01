@@ -1172,19 +1172,14 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     if let Some(sub) = on_submit {
                         ti = ti.on_submit(wrap_plugin(sub));
                     }
-                    let control: Element<'a, E> =
-                        if trailing_button.is_some() || reset.is_some() {
-                            let mut r = row![ti.boxed()].spacing(6).align_y(Alignment::Center);
-                            if let Some(tb) = trailing_button {
-                                r = r.push(render_settings_button_spec(tb, wrap_plugin, &p));
-                            }
-                            if let Some(rst) = reset {
-                                r = r.push(render_settings_button_spec(rst, wrap_plugin, &p));
-                            }
-                            r.wrap().boxed()
-                        } else {
-                            ti.boxed()
-                        };
+                    let mut r = row![ti.boxed()].spacing(6).align_y(Alignment::Center);
+                    if let Some(tb) = trailing_button {
+                        r = r.push(render_settings_button_spec(tb, wrap_plugin, &p));
+                    }
+                    if let Some(rst) = reset {
+                        r = r.push(render_settings_button_spec(rst, wrap_plugin, &p));
+                    }
+                    let control: Element<'a, E> = r.wrap().boxed();
                     settings_row(label, description.as_deref(), control, detail_width, &p)
                 }
                 SettingsControlSpec::InputRow {
@@ -2675,5 +2670,168 @@ mod tests {
                 modified_items[idx].x
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_text_input_and_keybind_filter_retain_focus_across_dynamic_reset_and_consecutive_keystrokes()
+    {
+        use iced::keyboard::{self, Key, Modifiers};
+        use iced::{Point, Rectangle};
+        use scry_runtime::{
+            SettingsButtonSpec, SettingsCardSpec, SettingsControlSpec, SettingsSectionSpec,
+        };
+
+        let Some(renderer) =
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+                .await
+        else {
+            panic!("headless renderer unavailable");
+        };
+
+        let viewport = Rectangle::with_size(Size::new(760.0, 1600.0));
+        let mut val = String::new();
+        let make_dynamic_reset_spec = |cur: &str| {
+            SettingsSectionSpec::new(vec![SettingsCardSpec::new(
+                "Filter",
+                vec![SettingsControlSpec::TextInput {
+                    label: "Filter Shortcuts".to_string(),
+                    description: Some("Filter actions by name or chord.".to_string()),
+                    value: cur.to_string(),
+                    placeholder: "Filter…".to_string(),
+                    is_password: false,
+                    input_width: Some(260.0),
+                    on_input: std::sync::Arc::new(TestFormMsg::Input),
+                    on_submit: None,
+                    trailing_button: None,
+                    reset: (!cur.is_empty())
+                        .then(|| SettingsButtonSpec::chip("Clear", TestFormMsg::Reset)),
+                }],
+            )])
+        };
+
+        let mut tree = Tree::empty();
+        let mut el = render_stateless_settings_section_spec(
+            make_dynamic_reset_spec(&val),
+            Size::new(760.0, 600.0),
+            &DARK_PALETTE,
+        );
+        tree.diff(&mut el);
+        el.layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(760.0, 1600.0)),
+        );
+
+        // Locate the TextInput inside Card 0 -> body_col -> row_node -> CappedShrinkBox -> Wrap -> TextInput
+        let card_node = &tree.children[0];
+        let body_col = &card_node.children[0].children[1];
+        let row_node = &body_col.children[0];
+        let capped_node = &row_node.children[1];
+        let wrap_node = &capped_node.children[0];
+        let ti_node = &wrap_node.children[0];
+        let click_pt = Point::new(
+            card_node.translation.x
+                + card_node.children[0].translation.x
+                + body_col.translation.x
+                + row_node.translation.x
+                + capped_node.translation.x
+                + wrap_node.translation.x
+                + ti_node.translation.x
+                + ti_node.size.width * 0.5,
+            card_node.translation.y
+                + card_node.children[0].translation.y
+                + body_col.translation.y
+                + row_node.translation.y
+                + capped_node.translation.y
+                + wrap_node.translation.y
+                + ti_node.translation.y
+                + ti_node.size.height * 0.5,
+        );
+
+        let send_ev = |el: &mut Element<'_, TestFormMsg>,
+                       tree: &mut Tree,
+                       ev: iced::Event,
+                       pt: Point|
+         -> Vec<TestFormMsg> {
+            let sz = tree.size;
+            let mut bus = iced::advanced::shell::Bus::new();
+            let mut shell = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus,
+            );
+            el.update(
+                tree,
+                &ev,
+                layout::Layout::new(sz),
+                iced::mouse::Cursor::Available(pt),
+                &renderer,
+                &mut shell,
+                &viewport,
+            );
+            drop(shell);
+            bus.into_iter().collect()
+        };
+
+        // Click ONCE to focus the input
+        let _ = send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+            click_pt,
+        );
+        let _ = send_ev(
+            &mut el,
+            &mut tree,
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+            click_pt,
+        );
+
+        // Type 'j', 'u', 'm', 'p' sequentially WITHOUT re-clicking, rebuilding and diffing the view after every char!
+        for ch in ["j", "u", "m", "p"] {
+            let msgs = send_ev(
+                &mut el,
+                &mut tree,
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Character(ch.into()),
+                    modified_key: Key::Character(ch.into()),
+                    physical_key: keyboard::key::Physical::Unidentified(
+                        keyboard::key::NativeCode::Unidentified,
+                    ),
+                    location: keyboard::Location::Standard,
+                    modifiers: Modifiers::empty(),
+                    text: Some(ch.into()),
+                    repeat: false,
+                }),
+                click_pt,
+            );
+            assert!(
+                !msgs.is_empty(),
+                "Typing '{ch}' must emit TestFormMsg::Input without losing focus (current val: '{val}')"
+            );
+            for m in msgs {
+                if let TestFormMsg::Input(next) = m {
+                    val = next;
+                }
+            }
+            el = render_stateless_settings_section_spec(
+                make_dynamic_reset_spec(&val),
+                Size::new(760.0, 600.0),
+                &DARK_PALETTE,
+            );
+            tree.diff(&mut el);
+            el.layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(760.0, 1600.0)),
+            );
+        }
+
+        assert_eq!(
+            val, "jump",
+            "TextInput must retain focus across first character ('None -> Some(reset)') and all subsequent characters"
+        );
     }
 }
