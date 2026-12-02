@@ -42,6 +42,10 @@ _Avoid_: TweetList, TimelineWidget
 An X specialization of scry's `UniversalCard` presenting author handle and avatar, `Repost` attribution, reply context, 1–4 attachment media grids, embedded `QuotePost`s or read-only polls, and Like/Repost/Bookmark actions.
 _Avoid_: TweetCard, StatusRow
 
+**XTabSession**:
+The per-tab X browsing session holding loaded `ConversationThread`, `Timeline`, or `TrendLocation` data, display and filter toggles, `XDraft` composition state, inline resolved posts, and revision-tracked `XStream` projections and reply indices.
+_Avoid_: XTabState, XViewModel, TabContext
+
 ### Composition & Persistence
 
 **XDraft**:

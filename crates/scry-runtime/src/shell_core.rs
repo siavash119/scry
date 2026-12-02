@@ -2087,46 +2087,72 @@ where
                 let step_fx = self.dispatch_inner(ShellAction::PluginMessage(msg));
                 self.queued_effects.merge(step_fx);
             }
-            for read_req in clip_reads {
-                let data = self.read_sandbox_clipboard(read_req.kind);
-                let msg = (read_req.on_read)(data);
-                let step_fx = self.dispatch_inner(ShellAction::PluginMessage(msg));
-                self.queued_effects.merge(step_fx);
-            }
-            for read_req in settings_clip_reads {
-                let data = self.read_sandbox_clipboard(read_req.kind);
-                let sev = (read_req.on_read)(data);
-                let step_fx = self.dispatch_inner(ShellAction::Settings(sev));
-                self.queued_effects.merge(step_fx);
-            }
-            for dlg in file_dialogs {
-                let msg = (dlg.on_picked)(None);
-                let step_fx = self.dispatch_inner(ShellAction::PluginMessage(msg));
-                self.queued_effects.merge(step_fx);
-            }
-            for picker in settings_pickers {
-                match picker {
-                    SettingsPickerKind::SaveScreenshotAs { tab_id, .. } => {
-                        let step_fx = self.dispatch_inner(ShellAction::SaveScreenshotAsPicked {
-                            tab_id,
-                            path: None,
-                        });
-                        self.queued_effects.merge(step_fx);
+
+            if !clip_reads.is_empty()
+                || !settings_clip_reads.is_empty()
+                || !file_dialogs.is_empty()
+                || !settings_pickers.is_empty()
+                || !screenshots.is_empty()
+            {
+                struct HeadlessSettleAdapter {
+                    actions: Vec<ShellAction>,
+                }
+                impl crate::host_effects::HostEffectAdapter for HeadlessSettleAdapter {
+                    fn read_os_clipboard(
+                        &mut self,
+                        _kind: ClipboardReadKind,
+                        fallback_image: Option<ClipboardReadData>,
+                        on_done: Box<dyn FnOnce(ClipboardReadData) -> ShellAction + Send>,
+                    ) {
+                        self.actions
+                            .push(on_done(fallback_image.unwrap_or_default()));
                     }
-                    other => {
-                        let sev = Self::cancelled_settings_picker_event(other);
-                        let step_fx = self.dispatch_inner(ShellAction::Settings(sev));
-                        self.queued_effects.merge(step_fx);
+
+                    fn run_os_file_dialog(
+                        &mut self,
+                        _spec: crate::settings_spec::FileDialogSpec,
+                        on_picked: Box<dyn FnOnce(Option<PathBuf>) -> ShellAction + Send>,
+                    ) {
+                        self.actions.push(on_picked(None));
+                    }
+
+                    fn resolve_screenshot_renderer(
+                        &mut self,
+                        _plugin_id: &str,
+                    ) -> Result<Option<crate::host_effects::ScreenshotRenderJob>, String> {
+                        Err(
+                            "Screenshot rasterizer not available on headless ShellCore"
+                                .to_string(),
+                        )
+                    }
+
+                    fn enqueue_immediate_action(&mut self, action: ShellAction) {
+                        self.actions.push(action);
                     }
                 }
+
+                let mut policy = self.host_effect_policy();
+                policy.is_sandboxed = true;
+                let mut adapter = HeadlessSettleAdapter {
+                    actions: Vec::new(),
+                };
+                crate::host_effects::HostEffectExecutor::execute_runtime_batch(
+                    &policy,
+                    crate::host_effects::RuntimeEffectBatch {
+                        clipboard_reads: clip_reads,
+                        settings_clipboard_reads: settings_clip_reads,
+                        file_dialogs,
+                        settings_pickers,
+                        screenshot_requests: screenshots,
+                    },
+                    &mut adapter,
+                );
+                for action in adapter.actions {
+                    let step_fx = self.dispatch_inner(action);
+                    self.queued_effects.merge(step_fx);
+                }
             }
-            for (_pid, shot_req) in screenshots {
-                let msg = (shot_req.on_complete)(Err(
-                    "Screenshot rasterizer not available on headless ShellCore".to_string(),
-                ));
-                let step_fx = self.dispatch_inner(ShellAction::PluginMessage(msg));
-                self.queued_effects.merge(step_fx);
-            }
+
             for fut in plugin_futs {
                 let msg = fut.await;
                 let step_fx = self.dispatch_inner(ShellAction::PluginMessage(msg));
@@ -2141,30 +2167,20 @@ where
         total
     }
 
-    // --- Internal Implementation ---
-
-    fn cancelled_settings_picker_event(picker: SettingsPickerKind) -> SettingsEvent {
-        match picker {
-            SettingsPickerKind::BackupFile { .. } => SettingsEvent::backup_file_picked(None),
-            SettingsPickerKind::ExportFile { .. } => SettingsEvent::export_file_picked(None),
-            SettingsPickerKind::ImportFile { .. } => SettingsEvent::import_file_picked(None),
-            SettingsPickerKind::CookieImportFile { .. } => {
-                SettingsEvent::cookie_import_file_picked(None)
-            }
-            SettingsPickerKind::CustomBrowserProfileDir { .. } => {
-                SettingsEvent::custom_browser_profile_dir_picked(None)
-            }
-            SettingsPickerKind::ProfilePath { kind, .. } => {
-                SettingsEvent::profile_path_picked(kind, None)
-            }
-            SettingsPickerKind::ScreenshotsDirectory { .. } => {
-                SettingsEvent::screenshots_dir_picked(None)
-            }
-            SettingsPickerKind::SaveScreenshotAs { .. } => {
-                SettingsEvent::screenshots_dir_picked(None)
-            }
+    /// Builds the toolkit-free [`crate::HostEffectPolicyInput`] snapshot used by
+    /// [`crate::HostEffectExecutor`] across `BrowserShell` adapters and headless tests.
+    pub fn host_effect_policy(&self) -> crate::host_effects::HostEffectPolicyInput<'_> {
+        crate::host_effects::HostEffectPolicyInput {
+            is_sandboxed: self.settings.profile().is_sandboxed,
+            capabilities: self.capabilities,
+            screenshot_pool: &self.screenshot_pool,
+            private_bytes: self.media.private_bytes(),
+            internal_text_clipboard: self.read_internal_clipboard(ClipboardReadKind::Text),
+            internal_image_clipboard: self.read_internal_clipboard(ClipboardReadKind::Image),
         }
     }
+
+    // --- Internal Implementation ---
 
     fn can_open_settings_window(&self) -> bool {
         self.capabilities.multi_window && self.capabilities.detached_auxiliary_windows
@@ -5310,9 +5326,15 @@ where
             if self.capabilities.native_file_dialogs {
                 fx.settings_pickers.push(picker);
             } else {
-                let sev = Self::cancelled_settings_picker_event(picker);
-                let follow = self.settings.handle(sev, &mut self.router);
-                fx.merge(self.apply_settings_outcome_internal(follow));
+                match crate::host_effects::settings_picker_followup_action(picker, None) {
+                    ShellAction::Settings(sev) => {
+                        let follow = self.settings.handle(sev, &mut self.router);
+                        fx.merge(self.apply_settings_outcome_internal(follow));
+                    }
+                    other => {
+                        fx.merge(self.dispatch_inner(other));
+                    }
+                }
             }
         }
         if out.close_window {

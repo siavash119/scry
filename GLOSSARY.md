@@ -194,6 +194,10 @@ _Avoid_: ScreenshotNamingRule, ImageFilenamePattern
 A cross-plugin keyboard shortcut owned by scry for universal stream navigation, edge alignment, inline reply nesting, media inspection, and draft initiation that applies uniformly across `UnifiedFeed` and every participating `ViewPlugin`.
 _Avoid_: DuplicatedStreamKey, GlobalPluginShortcut
 
+**StreamCommand**:
+A typed domain-neutral stream action (focus stepping, edge alignment, viewport scrolling, `StreamJumpList` traversal, `StreamSelection` toggling, filter-stub toggling, attachment cycling, and media zoom) executed directly by `VirtualStream` on behalf of `UnifiedFeed` and participating `PluginCore`s.
+_Avoid_: RawActionString, AppCommand, StreamKeyHandler
+
 **PanelKeybind**:
 A keyboard shortcut scoped either exclusively to a specific `DockablePanel` or to any open composer `DockablePanel` in the window so composer controls fire only while a matching panel is open without leaking stream shortcuts onto unrelated tabs.
 _Avoid_: RawKeyIntercept, GlobalComposerHook

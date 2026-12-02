@@ -18,8 +18,8 @@ use scry_runtime::{
     HostCapabilities, HostEffects, KeybindDraftKey, LogicalPanelUiAction, MediaStore, PluginCore,
     PluginHeaderContext, PluginRoute, PluginTask, RouterMessage, RuntimeCliOutcome,
     RuntimeWindowId, SYSTEM_PLUGIN_ID, ScrollSlot, SettingsController, SettingsEvent,
-    SettingsOutcome, SettingsPickerKind, ShellAction, ShellBoot, ShellCore, ShellFocusRequest,
-    ShellProfile, ShellSettingsMessage, ShellWorkspace, bind_ipc_listener_for_profile,
+    SettingsOutcome, ShellAction, ShellBoot, ShellCore, ShellFocusRequest, ShellProfile,
+    ShellSettingsMessage, ShellWorkspace, bind_ipc_listener_for_profile,
     resolve_and_dispatch_cli, resolve_target_window, try_forward_for_profile,
 };
 use egui::{CentralPanel, CornerRadius, Frame, Margin, Stroke, Vec2};
@@ -1118,62 +1118,20 @@ impl BrowserShell {
         }
 
         let live_private_tabs = self.core.workspace().all_private_live_tab_ids();
-        let mut per_tab_evicted: HashSet<MediaKey> = HashSet::new();
+        let per_tab_evicted = if let Ok(mut guard) = self.tab_private_media.write() {
+            scry_runtime::evict_closed_tab_private_media(
+                &mut guard,
+                &fx.view_events,
+                &live_private_tabs,
+                self.core.media_store_mut(),
+            )
+        } else {
+            HashSet::new()
+        };
         for step in &fx.view_events {
-            match step {
-                scry_runtime::ViewLifecycleStep::TabStashed {
-                    tab_id,
-                    is_private,
-                    ..
-                } => {
-                    if *is_private
-                        && let Ok(mut guard) = self.tab_private_media.write()
-                        && let Some(closed_keys) = guard.remove(tab_id)
-                    {
-                        guard.retain(|other_tid, _| live_private_tabs.contains(other_tid));
-                        for key in closed_keys {
-                            let still_used = guard.values().any(|set| set.contains(&key));
-                            if !still_used {
-                                if let MediaKey::Ephemeral(ref ephem) = key
-                                    && let Ok(mut pbytes) =
-                                        self.core.media_store().private_bytes().write()
-                                {
-                                    pbytes.remove(ephem);
-                                }
-                                self.core.media_store_mut().invalidate_key(key.clone());
-                                per_tab_evicted.insert(key);
-                            }
-                        }
-                    }
-                }
-                scry_runtime::ViewLifecycleStep::TabClosed { tab_id, .. } => {
-                    if let Ok(mut guard) = self.tab_private_media.write()
-                        && let Some(closed_keys) = guard.remove(tab_id)
-                    {
-                        guard.retain(|other_tid, _| live_private_tabs.contains(other_tid));
-                        for key in closed_keys {
-                            let still_used = guard.values().any(|set| set.contains(&key));
-                            if !still_used {
-                                if let MediaKey::Ephemeral(ref ephem) = key
-                                    && let Ok(mut pbytes) =
-                                        self.core.media_store().private_bytes().write()
-                                {
-                                    pbytes.remove(ephem);
-                                }
-                                self.core.media_store_mut().invalidate_key(key.clone());
-                                per_tab_evicted.insert(key);
-                            }
-                        }
-                    }
-                }
-                scry_runtime::ViewLifecycleStep::PurgeAllPrivate => {
-                    self.feed_ui.purge_all_private();
-                    self.folder_ui.purge_all_private();
-                    if let Ok(mut guard) = self.tab_private_media.write() {
-                        guard.clear();
-                    }
-                }
-                _ => {}
+            if matches!(step, scry_runtime::ViewLifecycleStep::PurgeAllPrivate) {
+                self.feed_ui.purge_all_private();
+                self.folder_ui.purge_all_private();
             }
             self.views.apply_view_lifecycle(step, self.core.workspace());
         }
@@ -1278,159 +1236,13 @@ impl BrowserShell {
             self.write_clipboard(payload);
         }
 
-        let mut immediate_plugin_followups: Vec<RouterMessage> = Vec::new();
-        let mut immediate_settings_followups: Vec<SettingsEvent> = Vec::new();
-        let is_sandboxed = self.core.settings().profile().is_sandboxed;
-
-        for read_req in fx.clipboard_reads {
-            if is_sandboxed {
-                let data = self.core.read_internal_clipboard(read_req.kind);
-                immediate_plugin_followups.push((read_req.on_read)(data));
-            } else if let Some(rt) = shared_tokio_runtime() {
-                let tx = self.async_tx.clone();
-                let repaint = Arc::clone(&self.repaint_ctx);
-                let fallback_img = (!self.core.capabilities().image_clipboard)
-                    .then(|| self.core.read_internal_clipboard(ClipboardReadKind::Image));
-                let handle = rt.spawn(async move {
-                    let kind = read_req.kind;
-                    let mut data = tokio::task::spawn_blocking(move || read_os_clipboard_blocking(kind))
-                        .await
-                        .unwrap_or_default();
-                    if data.text.is_none()
-                        && data.image_png.is_none()
-                        && let Some(fb) = fallback_img
-                    {
-                        data = fb;
-                    }
-                    let msg = (read_req.on_read)(data);
-                    let _ = tx.send(AsyncShellEvent::Plugin(msg));
-                    if let Ok(guard) = repaint.lock() {
-                        guard.request_all();
-                    }
-                });
-                self.task_aborts.push(handle.abort_handle());
-            }
-        }
-
-        for read_req in fx.settings_clipboard_reads {
-            if is_sandboxed {
-                let data = self.core.read_internal_clipboard(read_req.kind);
-                immediate_settings_followups.push((read_req.on_read)(data));
-            } else if let Some(rt) = shared_tokio_runtime() {
-                let tx = self.async_tx.clone();
-                let repaint = Arc::clone(&self.repaint_ctx);
-                let handle = rt.spawn(async move {
-                    let kind = read_req.kind;
-                    let data = tokio::task::spawn_blocking(move || read_os_clipboard_blocking(kind))
-                        .await
-                        .unwrap_or_default();
-                    let sev = (read_req.on_read)(data);
-                    let _ = tx.send(AsyncShellEvent::Settings(sev));
-                    if let Ok(guard) = repaint.lock() {
-                        guard.request_all();
-                    }
-                });
-                self.task_aborts.push(handle.abort_handle());
-            }
-        }
-
-        for dlg in fx.file_dialogs {
-            if is_sandboxed {
-                immediate_plugin_followups.push((dlg.on_picked)(None));
-            } else {
-                let on_picked = dlg.on_picked;
-                self.spawn_os_file_dialog(dlg.spec, move |picked| {
-                    AsyncShellEvent::Plugin(on_picked(picked))
-                });
-            }
-        }
-
-        let mut immediate_save_screenshot_followups: Vec<(TabId, Option<PathBuf>)> = Vec::new();
-        for picker in fx.settings_pickers {
-            if is_sandboxed {
-                match picker {
-                    SettingsPickerKind::BackupFile { .. } => {
-                        immediate_settings_followups.push(SettingsEvent::backup_file_picked(None));
-                    }
-                    SettingsPickerKind::ExportFile { .. } => {
-                        immediate_settings_followups.push(SettingsEvent::export_file_picked(None));
-                    }
-                    SettingsPickerKind::ImportFile { .. } => {
-                        immediate_settings_followups.push(SettingsEvent::import_file_picked(None));
-                    }
-                    SettingsPickerKind::CookieImportFile { .. } => {
-                        immediate_settings_followups
-                            .push(SettingsEvent::cookie_import_file_picked(None));
-                    }
-                    SettingsPickerKind::CustomBrowserProfileDir { .. } => {
-                        immediate_settings_followups
-                            .push(SettingsEvent::custom_browser_profile_dir_picked(None));
-                    }
-                    SettingsPickerKind::ProfilePath { kind, .. } => {
-                        immediate_settings_followups
-                            .push(SettingsEvent::profile_path_picked(kind, None));
-                    }
-                    SettingsPickerKind::ScreenshotsDirectory { .. } => {
-                        immediate_settings_followups
-                            .push(SettingsEvent::screenshots_dir_picked(None));
-                    }
-                    SettingsPickerKind::SaveScreenshotAs { tab_id, .. } => {
-                        immediate_save_screenshot_followups.push((tab_id, None));
-                    }
-                }
-            } else {
-                self.spawn_settings_picker_dialog(picker);
-            }
-        }
-
-        for (pid, shot_req) in fx.screenshot_requests {
-            let renderer_res: Result<Option<crate::plugin::OffscreenScreenshotRenderer>, String> =
-                if pid == scry_runtime::UNIFIED_FEED_SCREENSHOT_PLUGIN_ID {
-                    Ok(Some(Arc::new(
-                        crate::screenshot::render_unified_feed_screenshot,
-                    )))
-                } else {
-                    self.views.plugin_screenshot_renderer(&pid)
-                };
-            match renderer_res {
-                Ok(Some(renderer)) => {
-                    let private_snapshot = scry_runtime::snapshot_shared_private_bytes(
-                        self.core.media_store().private_bytes(),
-                    );
-                    let repaint = Arc::clone(&self.repaint_ctx);
-                    let payload = shot_req.payload;
-                    let on_complete = shot_req.on_complete;
-                    if let Err(fallback_reply) = self.core.screenshot_pool().submit(
-                        on_complete,
-                        move |cancel| {
-                            if cancel.is_aborted() {
-                                return None;
-                            }
-                            let res = renderer(payload.as_ref(), &private_snapshot);
-                            if cancel.is_aborted() {
-                                return None;
-                            }
-                            Some(res)
-                        },
-                        move || {
-                            if let Ok(guard) = repaint.lock() {
-                                guard.request_all();
-                            }
-                        },
-                    ) {
-                        immediate_plugin_followups.push(fallback_reply);
-                    }
-                }
-                Ok(None) => {
-                    immediate_plugin_followups.push((shot_req.on_complete)(Err(
-                        "Screenshot rasterizer not implemented for this view".to_string(),
-                    )));
-                }
-                Err(err) => {
-                    immediate_plugin_followups.push((shot_req.on_complete)(Err(err)));
-                }
-            }
-        }
+        let immediate_actions = self.execute_runtime_effect_batch(scry_runtime::RuntimeEffectBatch {
+            clipboard_reads: fx.clipboard_reads,
+            settings_clipboard_reads: fx.settings_clipboard_reads,
+            file_dialogs: fx.file_dialogs,
+            settings_pickers: fx.settings_pickers,
+            screenshot_requests: fx.screenshot_requests,
+        });
 
         self.spawn_plugin_task(fx.plugin_tasks);
 
@@ -1449,18 +1261,8 @@ impl BrowserShell {
             }
         }
 
-        for (tab_id, path) in immediate_save_screenshot_followups {
-            let next_fx = self
-                .core
-                .dispatch(ShellAction::SaveScreenshotAsPicked { tab_id, path });
-            self.apply_host_effects(next_fx);
-        }
-        for sev in immediate_settings_followups {
-            let next_fx = self.core.dispatch(ShellAction::Settings(sev));
-            self.apply_host_effects(next_fx);
-        }
-        for rmsg in immediate_plugin_followups {
-            let next_fx = self.core.dispatch(ShellAction::PluginMessage(rmsg));
+        for action in immediate_actions {
+            let next_fx = self.core.dispatch(action);
             self.apply_host_effects(next_fx);
         }
 
@@ -1744,47 +1546,10 @@ impl BrowserShell {
         let tx = self.async_tx.clone();
         let repaint = Arc::clone(&self.repaint_ctx);
         let handle = rt.spawn(async move {
-            let picked = tokio::task::spawn_blocking(move || {
-                let mut dlg = rfd::FileDialog::new().set_title(&spec.title);
-                if let Some(ref init) = spec.initial_path {
-                    if init.is_dir() {
-                        dlg = dlg.set_directory(init);
-                    } else {
-                        if let Some(parent) = init.parent() {
-                            dlg = dlg.set_directory(parent);
-                        }
-                        if let Some(fname) = init.file_name().and_then(|n| n.to_str()) {
-                            dlg = dlg.set_file_name(fname);
-                        }
-                    }
-                }
-                match spec.kind {
-                    FileDialogKind::PickDirectory => dlg.pick_folder(),
-                    FileDialogKind::PickFile {
-                        filter_name,
-                        extensions,
-                    } => {
-                        let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
-                        if !ext_refs.is_empty() {
-                            dlg = dlg.add_filter(&filter_name, &ext_refs);
-                        }
-                        dlg.pick_file()
-                    }
-                    FileDialogKind::PickSaveFile {
-                        filter_name,
-                        extensions,
-                    } => {
-                        let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
-                        if !ext_refs.is_empty() {
-                            dlg = dlg.add_filter(&filter_name, &ext_refs);
-                        }
-                        dlg.save_file()
-                    }
-                }
-            })
-            .await
-            .ok()
-            .flatten();
+            let picked = tokio::task::spawn_blocking(move || run_os_file_dialog_blocking(spec))
+                .await
+                .ok()
+                .flatten();
             let _ = tx.send(wrap(picked));
             if let Ok(guard) = repaint.lock() {
                 guard.request_all();
@@ -1793,110 +1558,145 @@ impl BrowserShell {
         self.task_aborts.push(handle.abort_handle());
     }
 
-    fn spawn_settings_picker_dialog(&mut self, picker: SettingsPickerKind) {
-        match picker {
-            SettingsPickerKind::BackupFile { default_path } => {
-                let spec = FileDialogSpec::save_file(
-                    "Select Settings Backup File",
-                    Some(default_path),
-                    "JSON",
-                    ["json"],
-                );
-                self.spawn_os_file_dialog(spec, |p| {
-                    AsyncShellEvent::Settings(SettingsEvent::backup_file_picked(p))
-                });
-            }
-            SettingsPickerKind::ExportFile { default_path } => {
-                let spec = FileDialogSpec::save_file(
-                    "Export Settings Bundle",
-                    Some(default_path),
-                    "JSON",
-                    ["json"],
-                );
-                self.spawn_os_file_dialog(spec, |p| {
-                    AsyncShellEvent::Settings(SettingsEvent::export_file_picked(p))
-                });
-            }
-            SettingsPickerKind::ImportFile { default_path } => {
-                let spec = FileDialogSpec::open_file(
-                    "Import Settings Bundle",
-                    Some(default_path),
-                    "JSON",
-                    ["json"],
-                );
-                self.spawn_os_file_dialog(spec, |p| {
-                    AsyncShellEvent::Settings(SettingsEvent::import_file_picked(p))
-                });
-            }
-            SettingsPickerKind::CookieImportFile { start_dir } => {
-                let spec = FileDialogSpec::open_file(
-                    "Import Cookies",
-                    Some(start_dir),
-                    "Cookie & Browser Files",
-                    ["txt", "json", "curl", "sqlite", "sqlite3", "db"],
-                );
-                self.spawn_os_file_dialog(spec, |p| {
-                    AsyncShellEvent::Settings(SettingsEvent::cookie_import_file_picked(p))
-                });
-            }
-            SettingsPickerKind::CustomBrowserProfileDir { start_dir } => {
-                let spec =
-                    FileDialogSpec::directory("Select Browser Profile Directory", Some(start_dir));
-                self.spawn_os_file_dialog(spec, |p| {
-                    AsyncShellEvent::Settings(SettingsEvent::custom_browser_profile_dir_picked(p))
-                });
-            }
-            SettingsPickerKind::ProfilePath { kind, start } => {
-                let spec = match kind {
-                    scry_runtime::ProfilePathKind::SessionFile => FileDialogSpec::save_file(
-                        "Select Session File",
-                        Some(start),
-                        "JSON",
-                        ["json"],
-                    ),
-                    _ => FileDialogSpec::directory("Select Profile Directory", Some(start)),
-                };
-                self.spawn_os_file_dialog(spec, move |p| {
-                    AsyncShellEvent::Settings(SettingsEvent::profile_path_picked(kind, p))
-                });
-            }
-            SettingsPickerKind::ScreenshotsDirectory { start } => {
-                let spec = FileDialogSpec::directory("Select Screenshots Directory", Some(start));
-                self.spawn_os_file_dialog(spec, |p| {
-                    AsyncShellEvent::Settings(SettingsEvent::screenshots_dir_picked(p))
-                });
-            }
-            SettingsPickerKind::SaveScreenshotAs {
-                tab_id,
-                default_path,
-            } => {
-                let spec = FileDialogSpec::save_file(
-                    "Save Screenshot As",
-                    Some(default_path),
-                    "PNG Images",
-                    ["png"],
-                );
-                self.spawn_os_file_dialog(spec, move |path| {
-                    AsyncShellEvent::SaveScreenshotAsPicked { tab_id, path }
-                });
+    fn execute_runtime_effect_batch(
+        &mut self,
+        batch: scry_runtime::RuntimeEffectBatch,
+    ) -> Vec<ShellAction> {
+        struct EguiHostEffectAdapter<'a> {
+            views: &'a crate::router::EguiViewTable,
+            async_tx: &'a tokio::sync::mpsc::UnboundedSender<AsyncShellEvent>,
+            repaint_ctx: &'a Arc<Mutex<RepaintBroadcast>>,
+            task_aborts: &'a mut Vec<tokio::task::AbortHandle>,
+            immediate_actions: Vec<ShellAction>,
+        }
+
+        fn action_to_async_event(action: ShellAction) -> Option<AsyncShellEvent> {
+            match action {
+                ShellAction::PluginMessage(m) => Some(AsyncShellEvent::Plugin(m)),
+                ShellAction::Settings(sev) => Some(AsyncShellEvent::Settings(sev)),
+                ShellAction::SaveScreenshotAsPicked { tab_id, path } => {
+                    Some(AsyncShellEvent::SaveScreenshotAsPicked { tab_id, path })
+                }
+                _ => None,
             }
         }
+
+        impl scry_runtime::HostEffectAdapter for EguiHostEffectAdapter<'_> {
+            fn read_os_clipboard(
+                &mut self,
+                kind: ClipboardReadKind,
+                fallback_image: Option<ClipboardReadData>,
+                on_done: Box<dyn FnOnce(ClipboardReadData) -> ShellAction + Send>,
+            ) {
+                let Some(rt) = shared_tokio_runtime() else {
+                    return;
+                };
+                let tx = self.async_tx.clone();
+                let repaint = Arc::clone(self.repaint_ctx);
+                let handle = rt.spawn(async move {
+                    let mut data =
+                        tokio::task::spawn_blocking(move || read_os_clipboard_blocking(kind))
+                            .await
+                            .unwrap_or_default();
+                    if data.text.is_none()
+                        && data.image_png.is_none()
+                        && let Some(fb) = fallback_image
+                    {
+                        data = fb;
+                    }
+                    if let Some(ev) = action_to_async_event(on_done(data)) {
+                        let _ = tx.send(ev);
+                    }
+                    if let Ok(guard) = repaint.lock() {
+                        guard.request_all();
+                    }
+                });
+                self.task_aborts.push(handle.abort_handle());
+            }
+
+            fn run_os_file_dialog(
+                &mut self,
+                spec: FileDialogSpec,
+                on_picked: Box<dyn FnOnce(Option<PathBuf>) -> ShellAction + Send>,
+            ) {
+                let Some(rt) = shared_tokio_runtime() else {
+                    return;
+                };
+                let tx = self.async_tx.clone();
+                let repaint = Arc::clone(self.repaint_ctx);
+                let handle = rt.spawn(async move {
+                    let picked =
+                        tokio::task::spawn_blocking(move || run_os_file_dialog_blocking(spec))
+                            .await
+                            .ok()
+                            .flatten();
+                    if let Some(ev) = action_to_async_event(on_picked(picked)) {
+                        let _ = tx.send(ev);
+                    }
+                    if let Ok(guard) = repaint.lock() {
+                        guard.request_all();
+                    }
+                });
+                self.task_aborts.push(handle.abort_handle());
+            }
+
+            fn resolve_screenshot_renderer(
+                &mut self,
+                plugin_id: &str,
+            ) -> Result<Option<scry_runtime::ScreenshotRenderJob>, String> {
+                let renderer_opt = if plugin_id == scry_runtime::UNIFIED_FEED_SCREENSHOT_PLUGIN_ID {
+                    Some(Arc::new(
+                        crate::screenshot::render_unified_feed_screenshot,
+                    ) as crate::plugin::OffscreenScreenshotRenderer)
+                } else {
+                    self.views.plugin_screenshot_renderer(plugin_id)?
+                };
+                Ok(renderer_opt.map(|renderer| {
+                    Box::new(
+                        move |payload: &(dyn std::any::Any + Send + Sync),
+                              private_snapshot: &scry_runtime::SharedPrivateBytes| {
+                            renderer(payload, private_snapshot)
+                        },
+                    ) as scry_runtime::ScreenshotRenderJob
+                }))
+            }
+
+            fn screenshot_wake_callback(&self) -> Box<dyn Fn() + Send + Sync> {
+                let repaint = Arc::clone(self.repaint_ctx);
+                Box::new(move || {
+                    if let Ok(guard) = repaint.lock() {
+                        guard.request_all();
+                    }
+                })
+            }
+
+            fn enqueue_immediate_action(&mut self, action: ShellAction) {
+                self.immediate_actions.push(action);
+            }
+        }
+
+        let policy = self.core.host_effect_policy();
+        let mut adapter = EguiHostEffectAdapter {
+            views: &self.views,
+            async_tx: &self.async_tx,
+            repaint_ctx: &self.repaint_ctx,
+            task_aborts: &mut self.task_aborts,
+            immediate_actions: Vec::new(),
+        };
+        scry_runtime::HostEffectExecutor::execute_runtime_batch(&policy, batch, &mut adapter);
+        adapter.immediate_actions
     }
 
     pub(crate) fn trigger_plugin_file_dialog(
         &mut self,
         dialog_req: FileDialogRequest<RouterMessage>,
     ) {
-        if !self.core.capabilities().native_file_dialogs
-            || self.core.settings().profile().is_sandboxed
-        {
-            let rmsg = (dialog_req.on_picked)(None);
-            let _ = self.dispatch_shell(ShellAction::PluginMessage(rmsg));
-        } else {
-            let on_picked = dialog_req.on_picked;
-            self.spawn_os_file_dialog(dialog_req.spec, move |picked| {
-                AsyncShellEvent::Plugin(on_picked(picked))
-            });
+        let immediate = self.execute_runtime_effect_batch(scry_runtime::RuntimeEffectBatch {
+            file_dialogs: vec![dialog_req],
+            ..Default::default()
+        });
+        for action in immediate {
+            let _ = self.dispatch_shell(action);
         }
     }
 
@@ -3452,6 +3252,45 @@ impl eframe::App for BrowserShell {
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         self.global_palette().bg_base.to_normalized_gamma_f32()
+    }
+}
+
+fn run_os_file_dialog_blocking(spec: FileDialogSpec) -> Option<PathBuf> {
+    let mut dlg = rfd::FileDialog::new().set_title(&spec.title);
+    if let Some(ref init) = spec.initial_path {
+        if init.is_dir() {
+            dlg = dlg.set_directory(init);
+        } else {
+            if let Some(parent) = init.parent() {
+                dlg = dlg.set_directory(parent);
+            }
+            if let Some(fname) = init.file_name().and_then(|n| n.to_str()) {
+                dlg = dlg.set_file_name(fname);
+            }
+        }
+    }
+    match spec.kind {
+        FileDialogKind::PickDirectory => dlg.pick_folder(),
+        FileDialogKind::PickFile {
+            filter_name,
+            extensions,
+        } => {
+            let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+            if !ext_refs.is_empty() {
+                dlg = dlg.add_filter(&filter_name, &ext_refs);
+            }
+            dlg.pick_file()
+        }
+        FileDialogKind::PickSaveFile {
+            filter_name,
+            extensions,
+        } => {
+            let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+            if !ext_refs.is_empty() {
+                dlg = dlg.add_filter(&filter_name, &ext_refs);
+            }
+            dlg.save_file()
+        }
     }
 }
 
