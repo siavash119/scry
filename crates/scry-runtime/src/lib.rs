@@ -2,6 +2,7 @@
 
 pub mod chrome_models;
 pub mod cookies;
+pub mod host_effects;
 pub mod ipc;
 pub mod media;
 pub mod player;
@@ -43,6 +44,11 @@ pub use cookies::{
     seed_sandbox_gecko_profile_with_timestamps,
 };
 
+pub use host_effects::{
+    HostEffectAdapter, HostEffectExecutor, HostEffectPolicyInput, RuntimeEffectBatch,
+    ScreenshotRenderJob, evict_closed_tab_private_media, settings_picker_dialog_spec,
+    settings_picker_followup_action,
+};
 pub use ipc::{
     IpcListener, bind_ipc_listener, bind_ipc_listener_for_profile, peek_cli_toolkit,
     resolve_launch_toolkit, resolve_process_launch_toolkit, send_external_open_if_running,

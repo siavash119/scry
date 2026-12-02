@@ -34,8 +34,8 @@ use crate::input_capture::{
 use crate::ipc::{ipc_listener_subscription, try_forward_for_profile};
 use crate::media::{MediaCache, MediaCacheEpoch, stream_media_id};
 use crate::plugin::{
-    ClipboardReadData, ClipboardReadKind, CrossUrlMode, CrossUrlRequest, FileDialogRequest,
-    PluginEvent, PluginHeaderContext, PluginRoute, PluginUpdateContext, PluginViewContext,
+    ClipboardReadData, ClipboardReadKind, CrossUrlMode, CrossUrlRequest, PluginEvent,
+    PluginHeaderContext, PluginRoute, PluginUpdateContext, PluginViewContext,
     RegisteredPluginTypes, SYSTEM_PLUGIN_ID, SettingsStatus, clipboard_payload_to_iced,
     modifiers_to_core,
 };
@@ -49,8 +49,8 @@ use crate::search_bar::{
     SearchBar, SearchBarMessage, SearchStatus, TabSearchState, bottom_search_input_id,
 };
 use crate::settings_controller::{
-    IcedSettingsChrome, SettingsController, SettingsEvent, SettingsOutcome, SettingsPickerKind,
-    SettingsSurface, ShellSettingsMessage, run_settings_picker_task,
+    IcedSettingsChrome, SettingsController, SettingsEvent, SettingsOutcome, SettingsSurface,
+    ShellSettingsMessage,
 };
 use crate::settings_view::PendingSettingsReset;
 use crate::sidebar::{
@@ -1557,163 +1557,15 @@ impl BrowserShell {
             self.last_clipboard_content = Some(clip);
         }
 
-        for read_req in fx.clipboard_reads {
-            if is_sandboxed {
-                let data = self
-                    .resolve_cached_clipboard_read(read_req.kind)
-                    .unwrap_or_default();
-                let msg = (read_req.on_read)(data);
-                tasks.push(self.update(ShellMessage::Plugin(msg)));
-            } else {
-                let on_read = read_req.on_read;
-                let fallback_img = (!self.core.capabilities().image_clipboard)
-                    .then(|| self.core.read_internal_clipboard(ClipboardReadKind::Image));
-                tasks.push(build_os_clipboard_read_task(
-                    read_req.kind,
-                    on_read,
-                    fallback_img,
-                ));
-            }
-        }
-
-        for read_req in fx.settings_clipboard_reads {
-            if is_sandboxed {
-                let data = self
-                    .resolve_cached_clipboard_read(read_req.kind)
-                    .unwrap_or_default();
-                let sev = (read_req.on_read)(data);
-                tasks.push(self.update(ShellMessage::Settings(sev)));
-            } else {
-                let on_read = read_req.on_read;
-                tasks.push(
-                    iced::clipboard::read(iced::clipboard::Kind::Text).map(move |res| {
-                        let data = res
-                            .ok()
-                            .map(|arc| clipboard_content_to_read_data(&arc))
-                            .unwrap_or_default();
-                        ShellMessage::Settings(on_read(data))
-                    }),
-                );
-            }
-        }
-
-        // 9. File dialogs & Settings pickers
-        for dialog_req in fx.file_dialogs {
-            tasks.push(self.run_plugin_file_dialog(dialog_req));
-        }
-        for picker_req in fx.settings_pickers {
-            if let SettingsPickerKind::SaveScreenshotAs {
-                tab_id,
-                default_path,
-            } = picker_req
-            {
-                if is_sandboxed {
-                    tasks.push(self.update(ShellMessage::SaveScreenshotAsPicked {
-                        tab_id,
-                        path: None,
-                    }));
-                } else {
-                    tasks.push(Task::perform(
-                        crate::profile::pick_save_file(
-                            "Save Screenshot As",
-                            default_path,
-                            "PNG Images",
-                            &["png"],
-                        ),
-                        move |path| ShellMessage::SaveScreenshotAsPicked { tab_id, path },
-                    ));
-                }
-            } else if is_sandboxed {
-                let sev = match picker_req {
-                    SettingsPickerKind::BackupFile { .. } => SettingsEvent::backup_file_picked(None),
-                    SettingsPickerKind::ExportFile { .. } => SettingsEvent::export_file_picked(None),
-                    SettingsPickerKind::ImportFile { .. } => SettingsEvent::import_file_picked(None),
-                    SettingsPickerKind::CookieImportFile { .. } => {
-                        SettingsEvent::cookie_import_file_picked(None)
-                    }
-                    SettingsPickerKind::CustomBrowserProfileDir { .. } => {
-                        SettingsEvent::custom_browser_profile_dir_picked(None)
-                    }
-                    SettingsPickerKind::ProfilePath { kind, .. } => {
-                        SettingsEvent::profile_path_picked(kind, None)
-                    }
-                    SettingsPickerKind::ScreenshotsDirectory { .. }
-                    | SettingsPickerKind::SaveScreenshotAs { .. } => {
-                        SettingsEvent::screenshots_dir_picked(None)
-                    }
-                };
-                tasks.push(self.update(ShellMessage::Settings(sev)));
-            } else {
-                tasks.push(run_settings_picker_task(picker_req).map(ShellMessage::Settings));
-            }
-        }
-
-        // 10. Offscreen screenshots via ShellCore's owned ScreenshotWorkerPool
-        for (pid, shot_req) in fx.screenshot_requests {
-            let renderer_res: Result<Option<crate::plugin::OffscreenScreenshotRenderer>, String> =
-                if pid == scry_runtime::UNIFIED_FEED_SCREENSHOT_PLUGIN_ID {
-                    Ok(Some(std::sync::Arc::new(
-                        crate::screenshot::render_unified_feed_screenshot,
-                    )))
-                } else {
-                    self.views
-                        .plugin_screenshot_renderer(self.core.router(), &pid)
-                };
-            match renderer_res {
-                Ok(Some(renderer)) => {
-                    let pal_plugin = (pid != scry_runtime::UNIFIED_FEED_SCREENSHOT_PLUGIN_ID)
-                        .then_some(pid.as_str());
-                    let pal = self.content_palette_for_plugin(pal_plugin);
-                    let private_snapshot = scry_runtime::snapshot_shared_private_bytes(
-                        self.media_cache.private_bytes(),
-                    );
-                    let renderer = std::sync::Arc::clone(&renderer);
-                    let payload = shot_req.payload;
-                    let on_complete = shot_req.on_complete;
-                    match self.core.screenshot_pool().submit(
-                        on_complete,
-                        move |cancel| {
-                            if cancel.is_aborted() {
-                                return None;
-                            }
-                            let res = renderer(payload.as_ref(), &private_snapshot, pal);
-                            if cancel.is_aborted() {
-                                return None;
-                            }
-                            Some(res)
-                        },
-                        || {},
-                    ) {
-                        Err(fallback_reply) => {
-                            tasks.push(self.update(ShellMessage::Plugin(fallback_reply)));
-                        }
-                        Ok(ticket) => {
-                            tasks.push(
-                                Task::future(ticket.wait_ready_batch::<RouterMessage>()).then(
-                                    |replies| {
-                                        Task::batch(
-                                            replies
-                                                .into_iter()
-                                                .map(|r| Task::done(ShellMessage::Plugin(r))),
-                                        )
-                                    },
-                                ),
-                            );
-                        }
-                    }
-                }
-                Ok(None) => {
-                    let reply = (shot_req.on_complete)(Err(
-                        "Screenshot rasterizer not implemented for this view".to_string(),
-                    ));
-                    tasks.push(self.update(ShellMessage::Plugin(reply)));
-                }
-                Err(err) => {
-                    let reply = (shot_req.on_complete)(Err(err));
-                    tasks.push(self.update(ShellMessage::Plugin(reply)));
-                }
-            }
-        }
+        // 8–10. Clipboard reads, file dialogs, settings pickers, and offscreen screenshots
+        // via `scry-runtime`'s shared `HostEffectExecutor`
+        tasks.push(self.execute_runtime_effect_batch(scry_runtime::RuntimeEffectBatch {
+            clipboard_reads: fx.clipboard_reads,
+            settings_clipboard_reads: fx.settings_clipboard_reads,
+            file_dialogs: fx.file_dialogs,
+            settings_pickers: fx.settings_pickers,
+            screenshot_requests: fx.screenshot_requests,
+        }));
 
         // 11. Async plugin & settings tasks
         if !fx.plugin_tasks.is_empty() {
@@ -1733,21 +1585,136 @@ impl BrowserShell {
         Task::batch(tasks)
     }
 
-    fn run_plugin_file_dialog(
+    fn execute_runtime_effect_batch(
         &mut self,
-        dialog_req: FileDialogRequest<RouterMessage>,
+        batch: scry_runtime::RuntimeEffectBatch,
     ) -> Task<ShellMessage> {
-        if !self.core.capabilities().native_file_dialogs
-            || self.core.settings().profile().is_sandboxed
-        {
-            let msg = (dialog_req.on_picked)(None);
-            self.update(ShellMessage::Plugin(msg))
-        } else {
-            let on_picked = dialog_req.on_picked;
-            Task::perform(execute_file_dialog_spec(dialog_req.spec), move |picked| {
-                ShellMessage::Plugin(on_picked(picked))
-            })
+        struct IcedHostEffectAdapter<'a> {
+            views: &'a crate::router::IcedViewTable,
+            router: &'a scry_runtime::RuntimeRouter,
+            settings: &'a SettingsController,
+            settings_chrome: &'a IcedSettingsChrome,
+            media_cache: &'a MediaCache,
+            cached_text_clip: Option<ClipboardReadData>,
+            cached_image_clip: Option<ClipboardReadData>,
+            tasks: Vec<Task<ShellMessage>>,
+            immediate_actions: Vec<ShellAction>,
         }
+
+        impl scry_runtime::HostEffectAdapter for IcedHostEffectAdapter<'_> {
+            fn read_sandbox_clipboard(
+                &mut self,
+                kind: ClipboardReadKind,
+            ) -> Option<ClipboardReadData> {
+                match kind {
+                    ClipboardReadKind::Text => self.cached_text_clip.clone(),
+                    ClipboardReadKind::Image => self.cached_image_clip.clone(),
+                    ClipboardReadKind::TextOrImage => self
+                        .cached_text_clip
+                        .clone()
+                        .filter(|d| d.text.is_some())
+                        .or_else(|| self.cached_image_clip.clone()),
+                }
+            }
+
+            fn read_os_clipboard(
+                &mut self,
+                kind: ClipboardReadKind,
+                fallback_image: Option<ClipboardReadData>,
+                on_done: Box<dyn FnOnce(ClipboardReadData) -> ShellAction + Send>,
+            ) {
+                self.tasks
+                    .push(build_os_clipboard_read_task(kind, on_done, fallback_image));
+            }
+
+            fn run_os_file_dialog(
+                &mut self,
+                spec: scry_runtime::FileDialogSpec,
+                on_picked: Box<dyn FnOnce(Option<PathBuf>) -> ShellAction + Send>,
+            ) {
+                let on_picked = std::sync::Arc::new(std::sync::Mutex::new(Some(on_picked)));
+                self.tasks.push(
+                    Task::perform(execute_file_dialog_spec(spec), move |picked| {
+                        on_picked
+                            .lock()
+                            .ok()
+                            .and_then(|mut g| g.take())
+                            .and_then(|cb| shell_action_to_iced_msg(cb(picked)))
+                    })
+                    .then(|opt| opt.map(Task::done).unwrap_or_else(Task::none)),
+                );
+            }
+
+            fn resolve_screenshot_renderer(
+                &mut self,
+                plugin_id: &str,
+            ) -> Result<Option<scry_runtime::ScreenshotRenderJob>, String> {
+                let renderer_opt = if plugin_id == scry_runtime::UNIFIED_FEED_SCREENSHOT_PLUGIN_ID {
+                    Some(std::sync::Arc::new(
+                        crate::screenshot::render_unified_feed_screenshot,
+                    ) as crate::plugin::OffscreenScreenshotRenderer)
+                } else {
+                    self.views
+                        .plugin_screenshot_renderer(self.router, plugin_id)?
+                };
+                let Some(renderer) = renderer_opt else {
+                    return Ok(None);
+                };
+                let pal_plugin = (plugin_id != scry_runtime::UNIFIED_FEED_SCREENSHOT_PLUGIN_ID)
+                    .then_some(plugin_id);
+                let pal = self
+                    .settings_chrome
+                    .content_palette(self.settings, pal_plugin);
+                Ok(Some(Box::new(move |payload, private_snapshot| {
+                    renderer(payload, private_snapshot, pal)
+                })))
+            }
+
+            fn screenshot_private_bytes(&self) -> Option<&scry_runtime::SharedPrivateBytes> {
+                Some(self.media_cache.private_bytes())
+            }
+
+            fn on_screenshot_ticket(&mut self, ticket: scry_runtime::ScreenshotJobTicket) {
+                self.tasks.push(
+                    Task::future(ticket.wait_ready_batch::<RouterMessage>()).then(|replies| {
+                        Task::batch(
+                            replies
+                                .into_iter()
+                                .map(|r| Task::done(ShellMessage::Plugin(r))),
+                        )
+                    }),
+                );
+            }
+
+            fn enqueue_immediate_action(&mut self, action: ShellAction) {
+                self.immediate_actions.push(action);
+            }
+        }
+
+        let cached_text_clip = self.resolve_cached_clipboard_read(ClipboardReadKind::Text);
+        let cached_image_clip = self.resolve_cached_clipboard_read(ClipboardReadKind::Image);
+        let (mut tasks, immediate_actions) = {
+            let policy = self.core.host_effect_policy();
+            let mut adapter = IcedHostEffectAdapter {
+                views: &self.views,
+                router: self.core.router(),
+                settings: self.core.settings(),
+                settings_chrome: &self.settings_chrome,
+                media_cache: &self.media_cache,
+                cached_text_clip,
+                cached_image_clip,
+                tasks: Vec::new(),
+                immediate_actions: Vec::new(),
+            };
+            scry_runtime::HostEffectExecutor::execute_runtime_batch(&policy, batch, &mut adapter);
+            (adapter.tasks, adapter.immediate_actions)
+        };
+        for action in immediate_actions {
+            if let Some(msg) = shell_action_to_iced_msg(action) {
+                tasks.push(self.update(msg));
+            }
+        }
+        Task::batch(tasks)
     }
 
     // --- DockablePanel OS Window Hosting & Pointer Drag/Resize ---
@@ -2966,7 +2933,10 @@ impl BrowserShell {
                         }
                     }
                     (_, IcedPreprocessedMessage::BrowseDialog(dlg)) => {
-                        self.run_plugin_file_dialog(dlg)
+                        self.execute_runtime_effect_batch(scry_runtime::RuntimeEffectBatch {
+                            file_dialogs: vec![dlg],
+                            ..Default::default()
+                        })
                     }
                     (_, IcedPreprocessedMessage::NoOp) => Task::none(),
                 }
@@ -4956,22 +4926,44 @@ impl BrowserShell {
     }
 }
 
+fn shell_action_to_iced_msg(action: ShellAction) -> Option<ShellMessage> {
+    match action {
+        ShellAction::PluginMessage(m) => Some(ShellMessage::Plugin(m)),
+        ShellAction::Settings(ev) => Some(ShellMessage::Settings(ev)),
+        ShellAction::SaveScreenshotAsPicked { tab_id, path } => {
+            Some(ShellMessage::SaveScreenshotAsPicked { tab_id, path })
+        }
+        _ => None,
+    }
+}
+
 fn build_os_clipboard_read_task(
     kind: ClipboardReadKind,
-    on_read: std::sync::Arc<dyn Fn(ClipboardReadData) -> RouterMessage + Send + Sync>,
+    on_done: Box<dyn FnOnce(ClipboardReadData) -> ShellAction + Send>,
     fallback_image: Option<ClipboardReadData>,
 ) -> Task<ShellMessage> {
+    let cb = std::sync::Arc::new(std::sync::Mutex::new(Some(on_done)));
+    let cb_finish = std::sync::Arc::clone(&cb);
+    let finish = move |data: ClipboardReadData| -> Task<ShellMessage> {
+        cb_finish
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .and_then(|f| shell_action_to_iced_msg(f(data)))
+            .map(Task::done)
+            .unwrap_or_else(Task::none)
+    };
     match kind {
-        ClipboardReadKind::Text => iced::clipboard::read(iced::clipboard::Kind::Text).map(
+        ClipboardReadKind::Text => iced::clipboard::read(iced::clipboard::Kind::Text).then(
             move |res| {
                 let data = res
                     .ok()
                     .map(|arc| clipboard_content_to_read_data(&arc))
                     .unwrap_or_default();
-                ShellMessage::Plugin(on_read(data))
+                finish(data)
             },
         ),
-        ClipboardReadKind::Image => iced::clipboard::read(iced::clipboard::Kind::Image).map(
+        ClipboardReadKind::Image => iced::clipboard::read(iced::clipboard::Kind::Image).then(
             move |res| {
                 let mut data = res
                     .ok()
@@ -4982,18 +4974,20 @@ fn build_os_clipboard_read_task(
                 {
                     data = fb.clone();
                 }
-                ShellMessage::Plugin(on_read(data))
+                finish(data)
             },
         ),
         ClipboardReadKind::TextOrImage => {
+            let cb_txt = std::sync::Arc::clone(&cb);
+            let cb_img = std::sync::Arc::clone(&cb);
             iced::clipboard::read(iced::clipboard::Kind::Text).then(move |res| {
-                let cb_img = std::sync::Arc::clone(&on_read);
-                let cb_txt = std::sync::Arc::clone(&on_read);
+                let cb_img_inner = std::sync::Arc::clone(&cb_img);
+                let cb_txt_inner = std::sync::Arc::clone(&cb_txt);
                 let fb_img = fallback_image.clone();
                 resolve_clipboard_text_or_fallback(
                     res.ok(),
                     move || {
-                        iced::clipboard::read(iced::clipboard::Kind::Image).map(move |img_res| {
+                        iced::clipboard::read(iced::clipboard::Kind::Image).then(move |img_res| {
                             let mut data = img_res
                                 .ok()
                                 .map(|arc| clipboard_content_to_read_data(&arc))
@@ -5003,10 +4997,24 @@ fn build_os_clipboard_read_task(
                             {
                                 data = fb.clone();
                             }
-                            ShellMessage::Plugin(cb_img(data))
+                            cb_img_inner
+                                .lock()
+                                .ok()
+                                .and_then(|mut g| g.take())
+                                .and_then(|f| shell_action_to_iced_msg(f(data)))
+                                .map(Task::done)
+                                .unwrap_or_else(Task::none)
                         })
                     },
-                    move |txt_data| Task::done(ShellMessage::Plugin(cb_txt(txt_data))),
+                    move |txt_data| {
+                        cb_txt_inner
+                            .lock()
+                            .ok()
+                            .and_then(|mut g| g.take())
+                            .and_then(|f| shell_action_to_iced_msg(f(txt_data)))
+                            .map(Task::done)
+                            .unwrap_or_else(Task::none)
+                    },
                 )
             })
         }

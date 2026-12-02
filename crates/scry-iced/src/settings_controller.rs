@@ -15,10 +15,6 @@ pub use scry_runtime::{
 };
 
 use crate::input_capture::capture_focused_keyboard;
-use crate::profile::{
-    pick_directory, pick_open_cookie_import_file, pick_open_settings_file, pick_save_file,
-    pick_save_settings_file,
-};
 use crate::router::{RouterMessage, ViewRouterMut, ViewRouterRef};
 use crate::settings_form::{
     DeclarativeSettingsEvent, render_settings_section_spec, render_stateless_settings_section_spec,
@@ -419,53 +415,6 @@ impl IcedSettingsChrome {
         self.window_id = None;
         ctrl.mark_window_closed();
         true
-    }
-}
-
-/// Converts a toolkit-free [`SettingsPickerKind`] into an asynchronous `rfd` [`Task<SettingsEvent>`].
-pub(crate) fn run_settings_picker_task(req: SettingsPickerKind) -> Task<SettingsEvent> {
-    match req {
-        SettingsPickerKind::BackupFile { default_path } => Task::perform(
-            pick_save_settings_file(default_path),
-            SettingsEvent::backup_file_picked,
-        ),
-        SettingsPickerKind::ExportFile { default_path } => Task::perform(
-            pick_save_settings_file(default_path),
-            SettingsEvent::export_file_picked,
-        ),
-        SettingsPickerKind::ImportFile { default_path } => Task::perform(
-            pick_open_settings_file(default_path),
-            SettingsEvent::import_file_picked,
-        ),
-        SettingsPickerKind::CookieImportFile { start_dir } => Task::perform(
-            pick_open_cookie_import_file(start_dir),
-            SettingsEvent::cookie_import_file_picked,
-        ),
-        SettingsPickerKind::CustomBrowserProfileDir { start_dir } => Task::perform(
-            pick_directory("Select Browser Profile Directory", start_dir),
-            SettingsEvent::custom_browser_profile_dir_picked,
-        ),
-        SettingsPickerKind::ProfilePath { kind, start } => match kind {
-            ProfilePathKind::ConfigDir => Task::perform(
-                pick_directory("Select Config Directory", start),
-                move |p| SettingsEvent::profile_path_picked(kind, p),
-            ),
-            ProfilePathKind::DataDir => Task::perform(
-                pick_directory("Select Data Directory", start),
-                move |p| SettingsEvent::profile_path_picked(kind, p),
-            ),
-            ProfilePathKind::SessionFile => Task::perform(
-                pick_save_file("Select Session File", start, "JSON Files", &["json"]),
-                move |p| SettingsEvent::profile_path_picked(kind, p),
-            ),
-        },
-        SettingsPickerKind::ScreenshotsDirectory { start } => Task::perform(
-            pick_directory("Select Screenshots Directory", start),
-            SettingsEvent::screenshots_dir_picked,
-        ),
-        SettingsPickerKind::SaveScreenshotAs { .. } => {
-            Task::done(SettingsEvent::screenshots_dir_picked(None))
-        }
     }
 }
 
