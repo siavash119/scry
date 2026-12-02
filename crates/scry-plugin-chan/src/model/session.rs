@@ -5090,7 +5090,7 @@ impl TabSession {
     /// Executes a canonical scroll/page [`scry_core::StreamCommand`] (`ScrollUp`, `ScrollDown`,
     /// `PageUp`, `PageDown`) via `self.stream.execute_command`, returning the signed pixel delta.
     pub fn execute_scroll_command(&mut self, cmd: scry_core::StreamCommand) -> Option<f32> {
-        self.stream.execute_command(cmd, &[0], 80.0).scroll_delta
+        self.stream.execute_command(cmd, &[], 80.0).scroll_delta
     }
 
     /// Resolves the ordered list of post numbers, target thread metadata, and output filename
