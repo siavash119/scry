@@ -474,9 +474,9 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
             .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
             .and_then(|t| t.get(tid))
             .expect("tstate");
-        assert!(tstate.hide_reposts);
-        assert!(tstate.media_only);
-        assert_eq!(tstate.display_mode, ConversationDisplayMode::FlatChronological);
+        assert!(tstate.hide_reposts());
+        assert!(tstate.media_only());
+        assert_eq!(tstate.display_mode(), ConversationDisplayMode::FlatChronological);
         assert!(tstate.auto_refresh);
     }
     // Toggle 'i' off so all 3 posts remain visible, focus #902
@@ -724,10 +724,10 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
         let est = egui_shell
             .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
             .and_then(|t| t.get(egui_tid))
-            .expect("egui XTabState");
-        assert!(est.hide_reposts);
+            .expect("egui XTabSession");
+        assert!(est.hide_reposts());
         assert!(est.auto_refresh);
-        assert_eq!(est.display_mode, ConversationDisplayMode::FlatChronological);
+        assert_eq!(est.display_mode(), ConversationDisplayMode::FlatChronological);
         assert_eq!(est.stream.focused_idx, 2);
     }
 }

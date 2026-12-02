@@ -7,7 +7,7 @@ use iced::widget::{Id, button, column, container, row, text, text_editor, text_i
 use iced::{Alignment, Element, Length, Widget};
 
 use crate::core::card_spec::{format_compact_count, post_has_playable_video_or_gif};
-use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabState};
+use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabSession};
 use crate::model::draft::{XDraftTarget, format_byte_size};
 use crate::model::post::{XMediaKind, XPost};
 use crate::model::route::XRoute;
@@ -69,7 +69,7 @@ impl XIcedComposerBuffers {
 
 pub fn is_iced_panel_private(
     target_tab: Option<TabId>,
-    snap: PluginSnapshot<'_, XRoute, XTabState>,
+    snap: PluginSnapshot<'_, XRoute, XTabSession>,
 ) -> bool {
     if let Some(tid) = target_tab.or(snap.active_tab)
         && snap.is_tab_private(tid)
@@ -87,7 +87,7 @@ pub fn view_composer_panel<'a>(
     core: &'a XCore,
     panel_key: &str,
     target_tab: Option<TabId>,
-    snap: PluginSnapshot<'a, XRoute, XTabState>,
+    snap: PluginSnapshot<'a, XRoute, XTabSession>,
     palette: AppPalette,
 ) -> Option<DockablePanelContent<'a, ViewEvent<XMessage, XIcedViewMsg>>> {
     if panel_key != X_COMPOSER_PANEL_KEY {
@@ -522,7 +522,7 @@ pub fn render_iced_post_footer<'a>(
 pub fn render_iced_inline_confirmations<'a>(
     tab_id: TabId,
     post: &XPost,
-    tab: &XTabState,
+    tab: &XTabSession,
     p: &AppPalette,
 ) -> Option<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> {
     let p_copy = *p;

@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::core::XTabState;
+use crate::core::XTabSession;
 use crate::model::post::{
     ConversationDisplayMode, ConversationThreadData, MAX_X_NESTED_DEPTH, XNestedPath, XPost,
     XSubKey,
@@ -63,18 +63,17 @@ pub fn collect_pre_op_hidden_ids(thread: &ConversationThreadData) -> HashSet<u64
 /// embedded `quoted_post`s) keyed by `status_id`, plus an ordered backlink map
 /// `target_status_id -> Vec<XReplyBacklink>`.
 pub fn build_tab_reply_index(
-    tab: &XTabState,
+    tab: &XTabSession,
 ) -> (HashMap<u64, XPost>, HashMap<u64, Vec<XReplyBacklink>>) {
     build_tab_reply_index_filtered(tab, false)
 }
 
 pub fn build_tab_reply_index_filtered(
-    tab: &XTabState,
+    tab: &XTabSession,
     hide_posts_before_op: bool,
 ) -> (HashMap<u64, XPost>, HashMap<u64, Vec<XReplyBacklink>>) {
     let pre_op_hidden = if hide_posts_before_op {
-        tab.thread
-            .as_ref()
+        tab.thread()
             .map(collect_pre_op_hidden_ids)
             .unwrap_or_default()
     } else {
@@ -102,7 +101,7 @@ pub fn build_tab_reply_index_filtered(
         }
     };
 
-    if let Some(ref th) = tab.thread {
+    if let Some(th) = tab.thread() {
         for anc in &th.ancestors {
             register(anc);
         }
@@ -113,15 +112,15 @@ pub fn build_tab_reply_index_filtered(
             register(rp);
         }
     }
-    if let Some(ref tl) = tab.timeline {
+    if let Some(tl) = tab.timeline() {
         for p in &tl.posts {
             register(p);
         }
     }
-    let mut extra_ids: Vec<u64> = tab.inline_resolved_posts.keys().copied().collect();
+    let mut extra_ids: Vec<u64> = tab.inline_resolved_posts().keys().copied().collect();
     extra_ids.sort_unstable();
     for sid in extra_ids {
-        if let Some(p) = tab.inline_resolved_posts.get(&sid) {
+        if let Some(p) = tab.inline_resolved_posts().get(&sid) {
             register(p);
         }
     }
@@ -204,7 +203,7 @@ pub fn direct_nestable_targets_for_post(
 
 /// Recursively projects the active inline nested reply tree rooted at `root_status_id`.
 pub fn project_x_nested_replies(
-    tab: &XTabState,
+    tab: &XTabSession,
     root_status_id: u64,
     by_id: &HashMap<u64, XPost>,
     backlinks_map: &HashMap<u64, Vec<XReplyBacklink>>,
@@ -214,7 +213,7 @@ pub fn project_x_nested_replies(
 }
 
 fn project_children_for_path(
-    tab: &XTabState,
+    tab: &XTabSession,
     parent_path: XNestedPath,
     by_id: &HashMap<u64, XPost>,
     backlinks_map: &HashMap<u64, Vec<XReplyBacklink>>,
@@ -249,7 +248,7 @@ fn project_children_for_path(
 
 /// Collects all expanded [`XNestedPath`]s under `root_status_id` in pre-order depth-first traversal
 /// order via [`scry_core::InlineReplyTree::dfs_paths`].
-pub fn collect_dfs_nested_paths(tab: &XTabState, root_status_id: u64) -> Vec<XNestedPath> {
+pub fn collect_dfs_nested_paths(tab: &XTabSession, root_status_id: u64) -> Vec<XNestedPath> {
     tab.stream
         .reply_tree
         .dfs_paths(root_status_id)
@@ -258,7 +257,7 @@ pub fn collect_dfs_nested_paths(tab: &XTabState, root_status_id: u64) -> Vec<XNe
         .collect()
 }
 
-fn prune_x_nested_prefix(tab: &mut XTabState, prefix: &[u64]) {
+fn prune_x_nested_prefix(tab: &mut XTabSession, prefix: &[u64]) {
     tab.stream.prune_nested_prefix_state(prefix, |sub| match sub {
         XSubKey::NestedPost { path, .. } => Some(path.as_slice()),
         _ => None,
@@ -268,7 +267,7 @@ fn prune_x_nested_prefix(tab: &mut XTabState, prefix: &[u64]) {
 /// Toggles a single `(parent_path, target_status_id)` inline nested post via
 /// [`scry_core::InlineReplyTree::toggle_single`].
 pub fn toggle_single_nested_target(
-    tab: &mut XTabState,
+    tab: &mut XTabSession,
     parent_path: XNestedPath,
     target_status_id: u64,
 ) -> bool {
@@ -297,7 +296,7 @@ pub fn toggle_single_nested_target(
 /// Toggles all direct nestable targets (`in_reply_to`, `quoted_post`, and incoming `Replies:`)
 /// beneath `target_path` via [`scry_core::InlineReplyTree`].
 pub fn toggle_all_nested_under_path(
-    tab: &mut XTabState,
+    tab: &mut XTabSession,
     target_path: XNestedPath,
 ) -> (bool, Option<u64>) {
     let target_slice = target_path.as_slice();
@@ -363,7 +362,7 @@ pub fn toggle_all_nested_under_path(
 /// Closes `target_path` (`target_path.len >= 2`) via [`scry_core::InlineReplyTree::dismiss_at_path`]
 /// and advances `tab.stream.sub_focus` to the next sibling, previous sibling, parent nested card,
 /// or `None` (`d` behavior).
-pub fn unnest_at_path_and_advance_focus(tab: &mut XTabState, target_path: XNestedPath) -> bool {
+pub fn unnest_at_path_and_advance_focus(tab: &mut XTabSession, target_path: XNestedPath) -> bool {
     let target_slice = target_path.as_slice();
     let Some(next_opt) = tab.stream.reply_tree.dismiss_at_path(target_slice) else {
         return false;
@@ -386,11 +385,11 @@ pub fn unnest_at_path_and_advance_focus(tab: &mut XTabState, target_path: XNeste
 /// Synchronizes automatic nested sub-reply expansions when a `ConversationThread` is displayed in
 /// `ConversationDisplayMode::ThreadedTree` ("Nested") vs `FlatChronological` ("Flat") using
 /// [`scry_core::InlineReplyTree`].
-pub fn sync_threaded_auto_nested_replies(tab: &mut XTabState, hide_posts_before_op: bool) {
-    let Some(ref th) = tab.thread else {
+pub fn sync_threaded_auto_nested_replies(tab: &mut XTabSession, hide_posts_before_op: bool) {
+    if tab.thread().is_none() {
         return;
-    };
-    if tab.display_mode == ConversationDisplayMode::FlatChronological {
+    }
+    if tab.display_mode() == ConversationDisplayMode::FlatChronological {
         if tab.stream.reply_tree.clear_auto_seeded()
             && let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus
         {
@@ -405,6 +404,9 @@ pub fn sync_threaded_auto_nested_replies(tab: &mut XTabState, hide_posts_before_
         }
         return;
     }
+    let Some(th) = tab.thread() else {
+        return;
+    };
 
     let hidden = if hide_posts_before_op {
         collect_pre_op_hidden_ids(th)

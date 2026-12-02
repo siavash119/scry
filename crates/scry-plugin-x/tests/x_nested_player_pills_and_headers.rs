@@ -16,7 +16,7 @@ use scry_plugin_x::core::nested_replies::build_tab_reply_index;
 use scry_plugin_x::model::post::{XNestedPath, XSubKey};
 use scry_plugin_x::{
     XAuthor, XDraftTarget, XExternalPlaybackMode, XMediaAttachment, XMediaKind, XMessage, XPlugin,
-    XPost, XSettings, XStreamItem, XTabState, X_PLUGIN_ID,
+    XPost, XSettings, XStreamItem, XTabSession, X_PLUGIN_ID,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -583,10 +583,10 @@ printf '\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isomMOCKVIDEO' > "$DEST"
             .and_then(|t| t.get(home_tid))
             .expect("home tab");
         assert!(
-            tstate.inline_resolved_posts.contains_key(&501)
+            tstate.inline_resolved_posts().contains_key(&501)
                 && tstate.is_nested_open(XNestedPath::root(500), 501),
             "Pressing `c` on timeline card 500 must fetch reply 501 and expand it inline, got resolved={:?} expansions={:?}",
-            tstate.inline_resolved_posts.keys().collect::<Vec<_>>(),
+            tstate.inline_resolved_posts().keys().collect::<Vec<_>>(),
             tstate.stream.reply_tree
         );
     }
@@ -640,7 +640,7 @@ fn tight_mode_x_post_expands_width_to_fit_all_footer_and_reply_pills() {
         deleted: false,
     };
 
-    let tab = XTabState::default();
+    let tab = XTabSession::default();
     let settings = XSettings {
         card_width_mode: CardWidthMode::Tight,
         ..Default::default()
@@ -1163,7 +1163,7 @@ async fn unindented_nested_vs_flat_load_more_keybinds_pre_op_ad_filter_and_iced_
             .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
             .and_then(|t| t.get(tid))
             .expect("tab");
-        assert_eq!(tab.display_mode, ConversationDisplayMode::ThreadedTree);
+        assert_eq!(tab.display_mode(), ConversationDisplayMode::ThreadedTree);
         let root_ids: Vec<u64> = core
             .projected_items_for_tab(tab)
             .iter()
@@ -1314,7 +1314,7 @@ async fn unindented_nested_vs_flat_load_more_keybinds_pre_op_ad_filter_and_iced_
         shell
             .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
             .and_then(|t| t.get(tid))
-            .and_then(|s| s.thread.as_ref())
+            .and_then(|s| s.thread())
             .is_some_and(|th| th.contains_status(350)),
         "Pressing `m` (`load_more_focal`) must expand bottom_cursor and append reply 350"
     );
@@ -1329,7 +1329,7 @@ async fn unindented_nested_vs_flat_load_more_keybinds_pre_op_ad_filter_and_iced_
             .and_then(|t| t.get(tid))
             .expect("tab");
         assert!(
-            tab.inline_resolved_posts.contains_key(&450)
+            tab.inline_resolved_posts().contains_key(&450)
                 && tab.is_nested_open(XNestedPath::root(300), 450),
             "Pressing `M` (`load_more_selected`) on reply 300 must fetch & expand sub-reply 450 inline"
         );
@@ -1343,7 +1343,7 @@ async fn unindented_nested_vs_flat_load_more_keybinds_pre_op_ad_filter_and_iced_
             .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
             .and_then(|t| t.get(tid))
             .expect("tab");
-        assert_eq!(tab.display_mode, ConversationDisplayMode::FlatChronological);
+        assert_eq!(tab.display_mode(), ConversationDisplayMode::FlatChronological);
         let flat_ids: Vec<u64> = core
             .projected_items_for_tab(tab)
             .iter()

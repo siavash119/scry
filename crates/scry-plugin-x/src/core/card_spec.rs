@@ -8,9 +8,9 @@ use scry_core::{
 };
 
 use crate::core::nested_replies::{
-    ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index_filtered, project_x_nested_replies,
+    ProjectedXNestedNode, XReplyBacklink, project_x_nested_replies,
 };
-use crate::core::XTabState;
+use crate::core::XTabSession;
 use crate::model::post::{XMediaKind, XNestedPath, XPost, XStreamItem, XSubKey};
 use crate::model::settings::XSettings;
 
@@ -48,10 +48,10 @@ pub fn card_padding_for_depth(_depth: u8) -> CardPadding {
 pub fn unloaded_reply_count_for_post(
     post: &XPost,
     backlinks: &[XReplyBacklink],
-    tab: &XTabState,
+    tab: &XTabSession,
 ) -> (u64, Option<String>) {
     let direct_reply_backlinks = backlinks.iter().filter(|b| !b.is_quote).count() as u64;
-    if let Some(ref th) = tab.thread {
+    if let Some(th) = tab.thread() {
         if let Some(cur) = th
             .reply_cursors
             .iter()
@@ -206,7 +206,7 @@ pub fn compute_reply_pills_natural_width(
 
 pub fn build_post_media_grid_spec(
     post: &XPost,
-    tab: &XTabState,
+    tab: &XTabSession,
     settings: &XSettings,
     is_full_available: impl Fn(&str) -> bool,
 ) -> CardMediaSpec {
@@ -216,7 +216,7 @@ pub fn build_post_media_grid_spec(
 pub fn build_post_media_grid_spec_for_path(
     post: &XPost,
     nested_path: Option<XNestedPath>,
-    tab: &XTabState,
+    tab: &XTabSession,
     settings: &XSettings,
     is_full_available: impl Fn(&str) -> bool,
 ) -> CardMediaSpec {
@@ -343,7 +343,7 @@ pub fn build_post_header_specs(
     (left, right)
 }
 
-pub fn estimate_extra_children_height(post: &XPost, tab: &XTabState, font_scale: f32) -> f32 {
+pub fn estimate_extra_children_height(post: &XPost, tab: &XTabSession, font_scale: f32) -> f32 {
     let scale = font_scale.clamp(0.5, 3.0);
     let mut extra_h = 0.0;
     if let Some(ref poll) = post.poll {
@@ -364,7 +364,7 @@ pub fn estimate_extra_children_height(post: &XPost, tab: &XTabState, font_scale:
 
 pub fn build_nested_node_card_spec(
     node: &ProjectedXNestedNode,
-    tab: &XTabState,
+    tab: &XTabSession,
     settings: &XSettings,
     font_scale: f32,
     is_full_available: &dyn Fn(&str) -> bool,
@@ -433,7 +433,7 @@ pub fn build_nested_node_card_spec(
 
 fn estimate_nested_nodes_metrics(
     nodes: &[ProjectedXNestedNode],
-    tab: &XTabState,
+    tab: &XTabSession,
     settings: &XSettings,
     scale: f32,
     is_full_available: &dyn Fn(&str) -> bool,
@@ -466,28 +466,21 @@ fn estimate_nested_nodes_metrics(
 
 pub fn build_stream_item_card_spec(
     item: &XStreamItem,
-    tab: &XTabState,
+    tab: &XTabSession,
     settings: &XSettings,
     font_scale: f32,
     is_matched: bool,
     is_full_available: impl Fn(&str) -> bool,
 ) -> UniversalCardSpec<'static> {
-    let (by_id, backlinks_map) = if !tab.stream.reply_tree.is_empty()
-        || tab.thread.is_some()
-        || tab.timeline.is_some()
-    {
-        build_tab_reply_index_filtered(tab, settings.hide_posts_before_op)
-    } else {
-        (HashMap::new(), HashMap::new())
-    };
+    let proj = tab.projection(settings);
     build_stream_item_card_spec_with_index(
         item,
         tab,
         settings,
         font_scale,
         is_matched,
-        &by_id,
-        &backlinks_map,
+        &proj.by_id,
+        &proj.backlinks,
         &HashSet::new(),
         false,
         &is_full_available,
@@ -497,7 +490,7 @@ pub fn build_stream_item_card_spec(
 #[allow(clippy::too_many_arguments)]
 pub fn build_stream_item_card_spec_with_index(
     item: &XStreamItem,
-    tab: &XTabState,
+    tab: &XTabSession,
     settings: &XSettings,
     font_scale: f32,
     is_matched: bool,

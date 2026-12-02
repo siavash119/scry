@@ -1212,8 +1212,7 @@ async fn x_core_persists_normal_draft_keeps_private_ram_only_preserves_draft_on_
         let p200 = tabs
             .get(tab_id)
             .unwrap()
-            .thread
-            .as_ref()
+            .thread()
             .unwrap()
             .find_post(200)
             .unwrap();
@@ -1227,8 +1226,7 @@ async fn x_core_persists_normal_draft_keeps_private_ram_only_preserves_draft_on_
         let p200 = tabs
             .get(tab_id)
             .unwrap()
-            .thread
-            .as_ref()
+            .thread()
             .unwrap()
             .find_post(200)
             .unwrap();
@@ -1247,8 +1245,7 @@ async fn x_core_persists_normal_draft_keeps_private_ram_only_preserves_draft_on_
     assert!(
         tabs.get(tab_id)
             .unwrap()
-            .thread
-            .as_ref()
+            .thread()
             .unwrap()
             .find_post(200)
             .unwrap()
@@ -1261,8 +1258,7 @@ async fn x_core_persists_normal_draft_keeps_private_ram_only_preserves_draft_on_
         !tabs
             .get(tab_id)
             .unwrap()
-            .thread
-            .as_ref()
+            .thread()
             .unwrap()
             .find_post(200)
             .unwrap()
@@ -1362,8 +1358,7 @@ async fn x_core_persists_normal_draft_keeps_private_ram_only_preserves_draft_on_
         !tabs
             .get(tab_id)
             .unwrap()
-            .thread
-            .as_ref()
+            .thread()
             .unwrap()
             .contains_status(201),
         "Confirmed DeleteTweet must remove own post 201 from local thread"

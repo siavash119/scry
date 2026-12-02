@@ -10,7 +10,7 @@ use scry_core::{
 use scry_plugin_x::client::XEndpoints;
 use scry_plugin_x::{
     ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XMessage, XPlugin, XRoute,
-    XStreamItem, XTabState, X_PLUGIN_ID,
+    XStreamItem, XTabSession, X_PLUGIN_ID,
 };
 use scry_runtime::{
     MediaStore, PluginCore, PluginEvent, PluginOutcome, PluginRoute, PluginStateRef, PluginTask,
@@ -174,7 +174,7 @@ struct CoreHarness {
     pub plugin: XPlugin,
     pub ws: ShellWorkspace,
     pub wid: RuntimeWindowId,
-    pub tabs: PluginTabStore<XTabState>,
+    pub tabs: PluginTabStore<XTabSession>,
     pub media: MediaStore,
     pub last_nav_actions: Vec<(Option<TabId>, scry_core::NavAction<XRoute>)>,
 }

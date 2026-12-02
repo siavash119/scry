@@ -7,7 +7,7 @@ use scry_runtime::{FocusTarget, MediaStore, PluginInputRole};
 use egui::{CornerRadius, Frame, Id, Margin, RichText, Stroke, TextEdit};
 
 use crate::core::card_spec::{format_compact_count, post_has_playable_video_or_gif};
-use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabState};
+use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabSession};
 use crate::model::draft::{XDraftTarget, format_byte_size};
 use crate::model::post::{XMediaKind, XPost};
 use crate::model::route::XRoute;
@@ -16,7 +16,7 @@ pub const X_EGUI_COMPOSER_BODY_ID: &str = "x_egui_composer_body_input";
 
 pub fn is_egui_panel_private(
     target_tab: Option<TabId>,
-    snap: PluginSnapshot<'_, XRoute, XTabState, MediaStore>,
+    snap: PluginSnapshot<'_, XRoute, XTabSession, MediaStore>,
 ) -> bool {
     if let Some(tid) = target_tab.or(snap.active_tab)
         && snap.is_tab_private(tid)
@@ -48,7 +48,7 @@ pub fn composer_panel_meta(
     core: &XCore,
     panel_key: &str,
     target_tab: Option<TabId>,
-    snap: PluginSnapshot<'_, XRoute, XTabState, MediaStore>,
+    snap: PluginSnapshot<'_, XRoute, XTabSession, MediaStore>,
 ) -> Option<EguiPanelMeta> {
     if panel_key != X_COMPOSER_PANEL_KEY {
         return None;
@@ -67,7 +67,7 @@ pub fn ui_composer_panel(
     core: &XCore,
     panel_key: &str,
     target_tab: Option<TabId>,
-    snap: PluginSnapshot<'_, XRoute, XTabState, MediaStore>,
+    snap: PluginSnapshot<'_, XRoute, XTabSession, MediaStore>,
     palette: &AppPalette,
     emit: &mut dyn FnMut(XMessage),
 ) -> Option<EguiPanelMeta> {
@@ -457,7 +457,7 @@ pub fn render_egui_inline_confirmations(
     ui: &mut egui::Ui,
     tab_id: TabId,
     post: &XPost,
-    tab: &XTabState,
+    tab: &XTabSession,
     p: &AppPalette,
     out_msgs: &mut Vec<XMessage>,
 ) {

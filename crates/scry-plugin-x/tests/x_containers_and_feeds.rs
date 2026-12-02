@@ -334,7 +334,7 @@ async fn homogeneous_x_container_renders_deduplicated_chronological_merged_strea
         let ctab = iced_shell
             .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
             .and_then(|t| t.get(container_id))
-            .expect("container XTabState");
+            .expect("container XTabSession");
         let items = core.projected_items_for_tab(ctab);
         let ids: Vec<u64> = items
             .iter()

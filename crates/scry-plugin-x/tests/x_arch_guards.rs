@@ -516,14 +516,14 @@ fn shared_keybind_single_rebind_propagates_across_x_and_peer_plugins_and_open_x_
             is_tombstone: false,
             deleted: false,
         };
-        tab.thread = Some(ConversationThreadData {
+        tab.set_thread(Some(ConversationThreadData {
             focal_status_id: 200,
             ancestors: vec![mk_post(100, "anc", "Ancestor")],
             focal_post: Some(mk_post(200, "rustlang", "Focal")),
             replies: Vec::new(),
             reply_cursors: Vec::new(),
             bottom_cursor: None,
-        });
+        }));
         tab.loading = false;
         tab.stream.focused_idx = 1;
     }
@@ -641,7 +641,7 @@ fn shared_keybind_single_rebind_propagates_across_x_and_peer_plugins_and_open_x_
             "`s` leaked onto X tab while viewing {label}"
         );
         assert_eq!(
-            x_tab.display_mode,
+            x_tab.display_mode(),
             ConversationDisplayMode::ThreadedTree,
             "`v` leaked onto X tab while viewing {label}"
         );

@@ -6,7 +6,9 @@ pub mod nested_replies;
 mod settings_spec;
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use scry_core::{
@@ -107,10 +109,90 @@ pub const ACTION_LOAD_MORE_SELECTED: &str = "load_more_selected";
 pub const ACTION_TOGGLE_HIDE_BEFORE_OP: &str = "toggle_hide_before_op";
 
 #[derive(Debug, Clone)]
-pub struct XTabState {
-    pub display_mode: ConversationDisplayMode,
-    pub thread: Option<ConversationThreadData>,
-    pub timeline: Option<TimelineData>,
+pub struct XStreamProjection {
+    pub revision: u64,
+    pub items: Arc<[XStreamItem]>,
+    pub by_id: Arc<HashMap<u64, XPost>>,
+    pub backlinks: Arc<HashMap<u64, Vec<nested_replies::XReplyBacklink>>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct XProjectionCacheKey {
+    content_rev: u64,
+    display_mode: ConversationDisplayMode,
+    hide_reposts: bool,
+    media_only: bool,
+    selected_only: bool,
+    selection_hash: u64,
+    expanded_stubs_hash: u64,
+    settings_filter_hash: u64,
+}
+
+#[derive(Debug, Clone)]
+struct CachedXProjection {
+    key: XProjectionCacheKey,
+    projection: XStreamProjection,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ProjectionCacheState {
+    next_rev: u64,
+    cached: Option<CachedXProjection>,
+}
+
+#[derive(Default)]
+struct ProjectionCacheCell(RwLock<ProjectionCacheState>);
+
+impl std::fmt::Debug for ProjectionCacheCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let rev = self.0.read().ok().map(|g| g.next_rev);
+        f.debug_struct("ProjectionCacheCell")
+            .field("next_rev", &rev)
+            .finish()
+    }
+}
+
+impl Clone for ProjectionCacheCell {
+    fn clone(&self) -> Self {
+        let state = self
+            .0
+            .read()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        Self(RwLock::new(state))
+    }
+}
+
+impl ProjectionCacheCell {
+    fn clear(&self) {
+        if let Ok(mut guard) = self.0.write() {
+            guard.cached = None;
+        }
+    }
+}
+
+fn hash_u64_set(set: &std::collections::BTreeSet<u64>) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    set.len().hash(&mut h);
+    for &sid in set {
+        sid.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn settings_filter_hash(settings: &XSettings) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    settings.hide_posts_before_op.hash(&mut h);
+    settings.filter_rules.hash(&mut h);
+    h.finish()
+}
+
+#[derive(Debug, Clone)]
+pub struct XTabSession {
+    display_mode: ConversationDisplayMode,
+    thread: Option<ConversationThreadData>,
+    timeline: Option<TimelineData>,
     pub user_profile: Option<XUserProfile>,
     pub trend_locations: Vec<TrendLocation>,
     pub location_picker_open: bool,
@@ -131,9 +213,9 @@ pub struct XTabState {
     pub search_highlight_enabled: bool,
     pub pending_repost_confirm: Option<u64>,
     pub pending_delete_confirm: Option<u64>,
-    pub hide_reposts: bool,
-    pub media_only: bool,
-    pub inline_resolved_posts: HashMap<u64, XPost>,
+    hide_reposts: bool,
+    media_only: bool,
+    inline_resolved_posts: HashMap<u64, XPost>,
     pub loading_inline_threads: HashSet<u64>,
     pub downloading_player_posts: HashSet<u64>,
     pub is_merged_container: bool,
@@ -144,9 +226,11 @@ pub struct XTabState {
     pub unread_status_ids: HashSet<u64>,
     pub highlighted_status_ids: HashSet<u64>,
     pub pending_background_poll: bool,
+    content_rev: u64,
+    projection_cache: ProjectionCacheCell,
 }
 
-impl Default for XTabState {
+impl Default for XTabSession {
     fn default() -> Self {
         let mut stream = VirtualStream::new();
         stream.reply_tree =
@@ -188,11 +272,186 @@ impl Default for XTabState {
             unread_status_ids: HashSet::new(),
             highlighted_status_ids: HashSet::new(),
             pending_background_poll: false,
+            content_rev: 0,
+            projection_cache: ProjectionCacheCell::default(),
         }
     }
 }
 
-impl XTabState {
+impl XTabSession {
+    fn bump_content_revision(&mut self) {
+        self.content_rev = self.content_rev.wrapping_add(1);
+        self.projection_cache.clear();
+    }
+
+    pub fn thread(&self) -> Option<&ConversationThreadData> {
+        self.thread.as_ref()
+    }
+
+    pub fn timeline(&self) -> Option<&TimelineData> {
+        self.timeline.as_ref()
+    }
+
+    pub fn display_mode(&self) -> ConversationDisplayMode {
+        self.display_mode
+    }
+
+    pub fn hide_reposts(&self) -> bool {
+        self.hide_reposts
+    }
+
+    pub fn media_only(&self) -> bool {
+        self.media_only
+    }
+
+    pub fn inline_resolved_posts(&self) -> &HashMap<u64, XPost> {
+        &self.inline_resolved_posts
+    }
+
+    pub fn set_thread(&mut self, thread: Option<ConversationThreadData>) {
+        self.thread = thread;
+        self.bump_content_revision();
+    }
+
+    pub fn thread_mut(&mut self) -> Option<&mut ConversationThreadData> {
+        if self.thread.is_some() {
+            self.bump_content_revision();
+        }
+        self.thread.as_mut()
+    }
+
+    pub fn take_thread(&mut self) -> Option<ConversationThreadData> {
+        let taken = self.thread.take();
+        if taken.is_some() {
+            self.bump_content_revision();
+        }
+        taken
+    }
+
+    pub fn set_timeline(&mut self, timeline: Option<TimelineData>) {
+        self.timeline = timeline;
+        self.bump_content_revision();
+    }
+
+    pub fn timeline_mut(&mut self) -> Option<&mut TimelineData> {
+        if self.timeline.is_some() {
+            self.bump_content_revision();
+        }
+        self.timeline.as_mut()
+    }
+
+    pub fn set_display_mode(&mut self, mode: ConversationDisplayMode) {
+        if self.display_mode != mode {
+            self.display_mode = mode;
+            self.bump_content_revision();
+        }
+    }
+
+    pub fn set_hide_reposts(&mut self, hide_reposts: bool) {
+        if self.hide_reposts != hide_reposts {
+            self.hide_reposts = hide_reposts;
+            self.bump_content_revision();
+        }
+    }
+
+    pub fn set_media_only(&mut self, media_only: bool) {
+        if self.media_only != media_only {
+            self.media_only = media_only;
+            self.bump_content_revision();
+        }
+    }
+
+    pub fn inline_resolved_posts_mut(&mut self) -> &mut HashMap<u64, XPost> {
+        self.bump_content_revision();
+        &mut self.inline_resolved_posts
+    }
+
+    pub fn insert_inline_resolved_post(&mut self, status_id: u64, post: XPost) {
+        self.inline_resolved_posts.insert(status_id, post);
+        self.bump_content_revision();
+    }
+
+    pub fn clear_inline_resolved_posts(&mut self) {
+        if !self.inline_resolved_posts.is_empty() {
+            self.inline_resolved_posts.clear();
+            self.bump_content_revision();
+        }
+    }
+
+    fn projection_cache_key(&self, settings: &XSettings) -> XProjectionCacheKey {
+        let selected_only = self.stream.is_selected_only();
+        XProjectionCacheKey {
+            content_rev: self.content_rev,
+            display_mode: self.display_mode,
+            hide_reposts: self.hide_reposts,
+            media_only: self.media_only,
+            selected_only,
+            selection_hash: if selected_only {
+                self.stream.selection.state_hash()
+            } else {
+                0
+            },
+            expanded_stubs_hash: hash_u64_set(&self.stream.expanded_filter_stubs),
+            settings_filter_hash: settings_filter_hash(settings),
+        }
+    }
+
+    pub fn projection(&self, settings: &XSettings) -> XStreamProjection {
+        let key = self.projection_cache_key(settings);
+        if let Ok(guard) = self.projection_cache.0.read()
+            && let Some(ref cached) = guard.cached
+            && cached.key == key
+        {
+            return cached.projection.clone();
+        }
+        let base = self.projected_items_unfiltered_by_selection(settings);
+        let items_vec = if !self.stream.is_selected_only() {
+            base
+        } else {
+            base.into_iter()
+                .filter(|item| match item {
+                    XStreamItem::Post { post, .. }
+                    | XStreamItem::CollapsedFilterStub { post, .. } => {
+                        self.stream.is_card_selected(post.status_id)
+                    }
+                    XStreamItem::Trend { .. } => self.stream.is_card_selected(item.stream_key()),
+                    XStreamItem::ShowMoreReplies { .. } | XStreamItem::LoadMoreTimeline { .. } => {
+                        false
+                    }
+                })
+                .collect()
+        };
+        let items: Arc<[XStreamItem]> = items_vec.into();
+        let (b, bl) =
+            nested_replies::build_tab_reply_index_filtered(self, settings.hide_posts_before_op);
+        let by_id = Arc::new(b);
+        let backlinks = Arc::new(bl);
+        if let Ok(mut guard) = self.projection_cache.0.write() {
+            if let Some(ref cached) = guard.cached
+                && cached.key == key
+            {
+                return cached.projection.clone();
+            }
+            guard.next_rev = guard.next_rev.wrapping_add(1);
+            let projection = XStreamProjection {
+                revision: guard.next_rev,
+                items,
+                by_id,
+                backlinks,
+            };
+            guard.cached = Some(CachedXProjection {
+                key,
+                projection: projection.clone(),
+            });
+            return projection;
+        }
+        XStreamProjection {
+            revision: self.content_rev,
+            items,
+            by_id,
+            backlinks,
+        }
+    }
     pub fn is_nested_open(&self, parent_path: XNestedPath, target_sid: u64) -> bool {
         self.stream
             .reply_tree
@@ -364,21 +623,8 @@ impl XTabState {
         out
     }
 
-    pub fn projected_items_with_settings(&self, settings: &XSettings) -> Vec<XStreamItem> {
-        let base = self.projected_items_unfiltered_by_selection(settings);
-        if !self.stream.is_selected_only() {
-            return base;
-        }
-        base.into_iter()
-            .filter(|item| match item {
-                XStreamItem::Post { post, .. }
-                | XStreamItem::CollapsedFilterStub { post, .. } => {
-                    self.stream.is_card_selected(post.status_id)
-                }
-                XStreamItem::Trend { .. } => self.stream.is_card_selected(item.stream_key()),
-                XStreamItem::ShowMoreReplies { .. } | XStreamItem::LoadMoreTimeline { .. } => false,
-            })
-            .collect()
+    pub fn projected_items_with_settings(&self, settings: &XSettings) -> Arc<[XStreamItem]> {
+        self.projection(settings).items
     }
 
     pub fn has_loaded_content(&self) -> bool {
@@ -440,14 +686,20 @@ impl XTabState {
         if let Some(ref mut th) = self.thread
             && let Some(p) = th.find_post_mut(status_id)
         {
+            self.content_rev = self.content_rev.wrapping_add(1);
+            self.projection_cache.clear();
             return Some(p);
         }
         if let Some(ref mut tl) = self.timeline
             && let Some(p) = tl.posts.iter_mut().find(|p| p.status_id == status_id)
         {
+            self.content_rev = self.content_rev.wrapping_add(1);
+            self.projection_cache.clear();
             return Some(p);
         }
         if let Some(p) = self.inline_resolved_posts.get_mut(&status_id) {
+            self.content_rev = self.content_rev.wrapping_add(1);
+            self.projection_cache.clear();
             return Some(p);
         }
         None
@@ -469,6 +721,7 @@ impl XTabState {
         {
             self.stream.selection.selected_only = false;
         }
+        self.bump_content_revision();
     }
 }
 
@@ -476,7 +729,7 @@ impl XTabState {
 #[derive(Debug, Clone)]
 pub struct XScreenshotJob {
     pub tab_id: TabId,
-    pub tab_state: XTabState,
+    pub tab_state: XTabSession,
     pub captured_items: Vec<XStreamItem>,
     pub settings: XSettings,
     pub own_author_ids: HashSet<String>,
@@ -1161,14 +1414,14 @@ impl XCore {
             .map(|d| XStore::from_settings(d, &self.settings));
     }
 
-    pub fn projected_items_for_tab(&self, tab: &XTabState) -> Vec<XStreamItem> {
-        tab.projected_items_with_settings(&self.settings)
+    pub fn projected_items_for_tab(&self, tab: &XTabSession) -> Arc<[XStreamItem]> {
+        tab.projection(&self.settings).items
     }
 
     pub(crate) fn related_tab_ids(
         &self,
         tab_id: TabId,
-        state: &PluginStateRef<'_, XRoute, XTabState>,
+        state: &PluginStateRef<'_, XRoute, XTabSession>,
     ) -> Vec<TabId> {
         state
             .tabs
@@ -1198,7 +1451,7 @@ impl XCore {
         tab_id: TabId,
         route: &XRoute,
         is_private: bool,
-        tab: &mut XTabState,
+        tab: &mut XTabSession,
     ) -> PluginTask<XMessage> {
         self.spawn_route_load_with_priority(
             tab_id,
@@ -1215,7 +1468,7 @@ impl XCore {
         route: &XRoute,
         priority: RequestPriority,
         is_private: bool,
-        tab: &mut XTabState,
+        tab: &mut XTabSession,
     ) -> PluginTask<XMessage> {
         // Offline-first hydration from isolated SQLite WAL store (`x_store.db`) for normal tabs
         if !is_private
@@ -1232,7 +1485,7 @@ impl XCore {
             }
             tab.media_thumbs.extend(cached.media_thumbs);
             tab.media_origs.extend(cached.media_origs);
-            tab.thread = Some(cached.thread);
+            tab.set_thread(Some(cached.thread));
             nested_replies::sync_threaded_auto_nested_replies(
                 tab,
                 self.settings.hide_posts_before_op,
@@ -1241,15 +1494,14 @@ impl XCore {
             if !tab.focal_focused_once && !items.is_empty() {
                 tab.focal_focused_once = true;
                 let focal_idx = tab
-                    .thread
-                    .as_ref()
+                    .thread()
                     .and_then(|t| t.focal_index_in(&items))
                     .unwrap_or(0);
                 let _ = tab.stream.set_focus(focal_idx, None);
             }
         } else if !is_private
             && let Some(feed_key) = feed_cache_key_for_route(route)
-            && tab.timeline.is_none()
+            && tab.timeline().is_none()
             && let Some(ref store) = self.store
             && let Ok(Some(cached_feed)) = store.load_feed_view(&feed_key)
         {
@@ -1259,7 +1511,7 @@ impl XCore {
             tab.media_thumbs.extend(cached_feed.media_thumbs);
             tab.media_origs.extend(cached_feed.media_origs);
             tab.pinned_post_ids.extend(cached_feed.pinned_post_ids);
-            tab.timeline = Some(TimelineData::from_page(cached_feed.page));
+            tab.set_timeline(Some(TimelineData::from_page(cached_feed.page)));
         }
 
         if route_requires_session_immediately(route)
@@ -1607,7 +1859,7 @@ impl XCore {
         }
     }
 
-    pub fn matching_indices_for_tab(&self, tab: &XTabState, query: &str) -> Vec<usize> {
+    pub fn matching_indices_for_tab(&self, tab: &XTabSession, query: &str) -> Vec<usize> {
         let matcher = scry_runtime::CompiledTextMatcher::compile_search(query);
         if matcher.is_empty() {
             return Vec::new();
@@ -1655,7 +1907,7 @@ impl XCore {
         tab_id: TabId,
         status_id: u64,
         tile_idx: u8,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> PluginOutcome<XRoute, XMessage> {
         let is_priv = state.is_tab_private(tab_id);
         let blur_pref = self.settings.blur_sensitive_media;
@@ -1747,7 +1999,7 @@ impl XCore {
         tab_id: TabId,
         status_id: u64,
         tile_idx: u8,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> PluginOutcome<XRoute, XMessage> {
         let is_priv = state.is_tab_private(tab_id);
         let Some(tab) = state.tab_mut(tab_id) else {
@@ -1821,7 +2073,7 @@ impl XCore {
         &self,
         tab_id: TabId,
         is_priv: bool,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> PluginTask<XMessage> {
         let media_ref = state.media.shallow_static_clone();
         let Some(tab) = state.tab(tab_id) else {
@@ -1890,7 +2142,7 @@ impl XCore {
         tab_id: TabId,
         post: XPost,
         tile_idx: Option<usize>,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> PluginOutcome<XRoute, XMessage> {
         let is_private = state.is_tab_private(tab_id);
         let player = self.build_media_player();
@@ -2096,7 +2348,7 @@ impl XCore {
         focal_status_id: u64,
         auto_expand_replies: bool,
         is_private: bool,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> PluginTask<XMessage> {
         if let Some(tab) = state.tab_mut(tab_id)
             && !tab.loading_inline_threads.insert(focal_status_id)
@@ -2130,7 +2382,7 @@ impl XCore {
         tab_id: TabId,
         path: XNestedPath,
         tile_idx: u8,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> PluginOutcome<XRoute, XMessage> {
         let is_priv = state.is_tab_private(tab_id);
         let blur_pref = self.settings.blur_sensitive_media;
@@ -2218,7 +2470,7 @@ impl XCore {
         tab_id: TabId,
         path: XNestedPath,
         tile_idx: u8,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> PluginOutcome<XRoute, XMessage> {
         let is_priv = state.is_tab_private(tab_id);
         let root_sid = path.root_id();
@@ -2280,7 +2532,7 @@ impl XCore {
     fn handle_toggle_post_media_expand(
         &mut self,
         tab_id: TabId,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> PluginOutcome<XRoute, XMessage> {
         let is_priv = state.is_tab_private(tab_id);
         let media_ref = state.media.shallow_static_clone();
@@ -2445,7 +2697,7 @@ impl XCore {
     fn handle_toggle_all_media_expand(
         &mut self,
         tab_id: TabId,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> PluginOutcome<XRoute, XMessage> {
         let is_priv = state.is_tab_private(tab_id);
         let media_ref = state.media.shallow_static_clone();
@@ -2462,7 +2714,7 @@ impl XCore {
         tab.stream.clamp_focus_index(items.len());
 
         let mut targets: Vec<(u64, u64, XSubKey, XMediaAttachment)> = Vec::new();
-        for item in &items {
+        for item in items.iter() {
             if let XStreamItem::Post { post, .. } = item {
                 for (i, att) in post.media.iter().take(4).enumerate() {
                     if matches!(att.kind, XMediaKind::Image) {
@@ -2560,7 +2812,7 @@ impl XCore {
         &mut self,
         tab_id: TabId,
         forward: bool,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> PluginOutcome<XRoute, XMessage> {
         let is_priv = state.is_tab_private(tab_id);
         let settings_snap = self.settings.clone();
@@ -2730,7 +2982,7 @@ impl XCore {
     fn cycle_route_subtab(
         &mut self,
         ctx: PluginUpdateContext,
-        state: PluginStateRef<'_, XRoute, XTabState>,
+        state: PluginStateRef<'_, XRoute, XTabSession>,
         tab_id: TabId,
         forward: bool,
     ) -> PluginOutcome<XRoute, XMessage> {
@@ -2821,7 +3073,7 @@ impl PluginCore for XCore {
     type Route = XRoute;
     type Settings = XSettings;
     type Message = XMessage;
-    type TabState = XTabState;
+    type TabState = XTabSession;
 
     fn id(&self) -> &'static str {
         X_PLUGIN_ID
@@ -3158,7 +3410,7 @@ impl PluginCore for XCore {
                         .get(tab.stream.focused_idx)
                         .map(XStreamItem::stream_key),
                 };
-                tab.display_mode = tab.display_mode.toggle();
+                tab.set_display_mode(tab.display_mode().toggle());
                 nested_replies::sync_threaded_auto_nested_replies(
                     tab,
                     settings_snap.hide_posts_before_op,
@@ -3332,7 +3584,7 @@ impl PluginCore for XCore {
                         }
                         tab.media_thumbs.extend(cached_thumbs);
                         tab.media_origs.extend(cached_origs);
-                        tab.thread = Some(effective_thread);
+                        tab.set_thread(Some(effective_thread));
                         nested_replies::sync_threaded_auto_nested_replies(
                             tab,
                             self.settings.hide_posts_before_op,
@@ -3406,7 +3658,7 @@ impl PluginCore for XCore {
                             tab.is_pinned = true;
                             tab.media_thumbs.extend(preserved.media_thumbs);
                             tab.media_origs.extend(preserved.media_origs);
-                            tab.thread = Some(preserved.thread);
+                            tab.set_thread(Some(preserved.thread));
                             return PluginOutcome::none();
                         }
                         let tab = state.tab_or_default(tab_id, is_priv);
@@ -3497,21 +3749,25 @@ impl PluginCore for XCore {
                         tab.media_origs.extend(cached_origs);
                         tab.pinned_post_ids.extend(pinned_ids);
                         if append_cursor.is_some() {
-                            if let Some(ref mut tl) = tab.timeline {
+                            if tab.timeline().is_some() {
                                 let prev_focused = tab.stream.focused_idx;
                                 let prev_scroll = tab.stream.scroll_y;
-                                tl.append_page(page);
-                                let new_len = tl.project_stream_items().len();
+                                let new_len = if let Some(tl) = tab.timeline_mut() {
+                                    tl.append_page(page);
+                                    tl.project_stream_items().len()
+                                } else {
+                                    0
+                                };
                                 if new_len > 0 {
                                     tab.stream.focused_idx = prev_focused.min(new_len - 1);
                                 }
                                 tab.stream.scroll_y = prev_scroll;
                             } else {
-                                tab.timeline = Some(TimelineData::from_page(page));
+                                tab.set_timeline(Some(TimelineData::from_page(page)));
                             }
                         } else {
-                            tab.thread = None;
-                            tab.timeline = Some(TimelineData::from_page(page));
+                            tab.set_thread(None);
+                            tab.set_timeline(Some(TimelineData::from_page(page)));
                         }
                         let is_active = ctx.active_tab == Some(tab_id);
                         let badge_opt =
@@ -3679,21 +3935,25 @@ impl PluginCore for XCore {
                         tab.pinned_post_ids.extend(pinned_ids);
                         tab.user_profile = Some(outcome.profile);
                         if append_cursor.is_some() {
-                            if let Some(ref mut tl) = tab.timeline {
+                            if tab.timeline().is_some() {
                                 let prev_focused = tab.stream.focused_idx;
                                 let prev_scroll = tab.stream.scroll_y;
-                                tl.append_page(outcome.page);
-                                let new_len = tl.project_stream_items().len();
+                                let new_len = if let Some(tl) = tab.timeline_mut() {
+                                    tl.append_page(outcome.page);
+                                    tl.project_stream_items().len()
+                                } else {
+                                    0
+                                };
                                 if new_len > 0 {
                                     tab.stream.focused_idx = prev_focused.min(new_len - 1);
                                 }
                                 tab.stream.scroll_y = prev_scroll;
                             } else {
-                                tab.timeline = Some(TimelineData::from_page(outcome.page));
+                                tab.set_timeline(Some(TimelineData::from_page(outcome.page)));
                             }
                         } else {
-                            tab.thread = None;
-                            tab.timeline = Some(TimelineData::from_page(outcome.page));
+                            tab.set_thread(None);
+                            tab.set_timeline(Some(TimelineData::from_page(outcome.page)));
                         }
                         let is_active = ctx.active_tab == Some(tab_id);
                         let badge_opt =
@@ -3735,8 +3995,8 @@ impl PluginCore for XCore {
                 };
                 let title = new_route.default_title();
                 let tab = state.tab_or_default(tab_id, is_priv);
-                tab.timeline = None;
-                tab.thread = None;
+                tab.set_timeline(None);
+                tab.set_thread(None);
                 tab.auth_recovery = None;
                 tab.error_message = None;
                 tab.stream.focused_idx = 0;
@@ -3774,11 +4034,11 @@ impl PluginCore for XCore {
                         tab.loading_more = false;
                         tab.error_message = None;
                         tab.auth_recovery = None;
-                        tab.thread = None;
+                        tab.set_thread(None);
                         if !outcome.locations.is_empty() {
                             tab.trend_locations = outcome.locations;
                         }
-                        tab.timeline = Some(TimelineData::from_page(outcome.page));
+                        tab.set_timeline(Some(TimelineData::from_page(outcome.page)));
                         let mut out = PluginOutcome::none();
                         if let Some(t) = new_title {
                             out = out.with_title(tab_id, t);
@@ -3828,8 +4088,8 @@ impl PluginCore for XCore {
                     .unwrap_or_else(|| new_route.default_title());
                 let tab = state.tab_or_default(tab_id, is_priv);
                 tab.location_picker_open = false;
-                tab.timeline = None;
-                tab.thread = None;
+                tab.set_timeline(None);
+                tab.set_thread(None);
                 tab.auth_recovery = None;
                 tab.error_message = None;
                 tab.stream.focused_idx = 0;
@@ -3855,8 +4115,8 @@ impl PluginCore for XCore {
                 let title = new_route.default_title();
                 let tab = state.tab_or_default(tab_id, is_priv);
                 tab.location_picker_open = false;
-                tab.timeline = None;
-                tab.thread = None;
+                tab.set_timeline(None);
+                tab.set_thread(None);
                 tab.auth_recovery = None;
                 tab.error_message = None;
                 tab.stream.focused_idx = 0;
@@ -3895,8 +4155,8 @@ impl PluginCore for XCore {
                 let new_route = XRoute::HomeTimeline { mode };
                 let title = new_route.default_title();
                 let tab = state.tab_or_default(tab_id, is_priv);
-                tab.timeline = None;
-                tab.thread = None;
+                tab.set_timeline(None);
+                tab.set_thread(None);
                 tab.stream.focused_idx = 0;
                 tab.stream.scroll_y = 0.0;
                 let task = self.spawn_route_load(tab_id, &new_route, is_priv, tab);
@@ -3915,8 +4175,8 @@ impl PluginCore for XCore {
                 let new_route = XRoute::Search { query, tab: stab };
                 let title = new_route.default_title();
                 let tab = state.tab_or_default(tab_id, is_priv);
-                tab.timeline = None;
-                tab.thread = None;
+                tab.set_timeline(None);
+                tab.set_thread(None);
                 tab.stream.focused_idx = 0;
                 tab.stream.scroll_y = 0.0;
                 let task = self.spawn_route_load(tab_id, &new_route, is_priv, tab);
@@ -3980,7 +4240,8 @@ impl PluginCore for XCore {
                             let pinned = tab.is_pinned;
                             let persist = !is_priv
                                 && (pinned || self.settings.retention_policy.persists_unpinned());
-                            if let Some(ref mut thread) = tab.thread {
+                            let existing = tab.media_thumbs.clone();
+                            if let Some(thread) = tab.thread_mut() {
                                 merge_cursor_expansion_into_thread(
                                     thread,
                                     &cursor,
@@ -3995,7 +4256,6 @@ impl PluginCore for XCore {
                                         now_unix_secs(),
                                     );
                                 }
-                                let existing = tab.media_thumbs.clone();
                                 thumb_task = self.spawn_thumbnail_downloads_for_thread(
                                     tab_id,
                                     thread,
@@ -4790,14 +5050,14 @@ impl PluginCore for XCore {
             }
             XMessage::ToggleHideReposts(tab_id) => {
                 if let Some(tab) = state.tab_mut(tab_id) {
-                    tab.hide_reposts = !tab.hide_reposts;
+                    tab.set_hide_reposts(!tab.hide_reposts());
                     self.clamp_tab_focus_after_filter_change(tab);
                 }
                 PluginOutcome::none()
             }
             XMessage::ToggleMediaOnly(tab_id) => {
                 if let Some(tab) = state.tab_mut(tab_id) {
-                    tab.media_only = !tab.media_only;
+                    tab.set_media_only(!tab.media_only());
                     self.clamp_tab_focus_after_filter_change(tab);
                 }
                 PluginOutcome::none()
@@ -5186,8 +5446,7 @@ impl PluginCore for XCore {
                         let mut new_posts = Vec::new();
                         for anc in &fetched.ancestors {
                             if anc.status_id != 0 && !anc.is_tombstone {
-                                tab.inline_resolved_posts
-                                    .insert(anc.status_id, anc.clone());
+                                tab.insert_inline_resolved_post(anc.status_id, anc.clone());
                                 new_posts.push(anc.clone());
                             }
                         }
@@ -5195,24 +5454,24 @@ impl PluginCore for XCore {
                             && fp.status_id != 0
                             && !fp.is_tombstone
                         {
-                            tab.inline_resolved_posts.insert(fp.status_id, fp.clone());
+                            tab.insert_inline_resolved_post(fp.status_id, fp.clone());
                             new_posts.push(fp.clone());
                         }
                         for (rp, _) in &fetched.replies {
                             if rp.status_id != 0 && !rp.is_tombstone {
-                                tab.inline_resolved_posts.insert(rp.status_id, rp.clone());
+                                tab.insert_inline_resolved_post(rp.status_id, rp.clone());
                                 new_posts.push(rp.clone());
                             }
                         }
                         if auto_expand_replies
                             && let Some(p_path) = trigger_path
                         {
-                            let (_, backlinks_map) = nested_replies::build_tab_reply_index(tab);
+                            let proj = tab.projection(&self.settings);
                             if let Some(post) = tab.find_post(p_path.leaf_id()).cloned() {
                                 let targets = nested_replies::direct_nestable_targets_for_post(
                                     &post,
                                     &p_path,
-                                    &backlinks_map,
+                                    &proj.backlinks,
                                 );
                                 let _ = tab
                                     .stream
@@ -5314,7 +5573,7 @@ impl PluginCore for XCore {
                 let mut tasks = Vec::new();
                 for (tid, route, _badge, is_priv) in tabs {
                     let tab = state.tab_or_default(tid, is_priv);
-                    tab.display_mode = default_mode;
+                    tab.set_display_mode(default_mode);
                     if tid == ctx.active_tab.unwrap_or(tid) {
                         tasks.push(self.spawn_route_load(tid, &route, is_priv, tab));
                     }
@@ -5345,7 +5604,7 @@ impl PluginCore for XCore {
                     out = out.with_badge(tab_id, TabBadge::default());
                 }
                 if !tab.has_loaded_content() && !tab.loading {
-                    tab.display_mode = default_mode;
+                    tab.set_display_mode(default_mode);
                     let task = self.spawn_route_load(tab_id, &route, is_private, tab);
                     out = out.with_task(task);
                 }
@@ -5365,7 +5624,7 @@ impl PluginCore for XCore {
                 let default_mode = self.settings.default_conversation_mode;
                 let tab = state.tab_or_default(tab_id, eff_priv);
                 if !tab.has_loaded_content() && !tab.loading {
-                    tab.display_mode = default_mode;
+                    tab.set_display_mode(default_mode);
                     let task = self.spawn_route_load(tab_id, &route, eff_priv, tab);
                     return PluginOutcome::from_task(task);
                 }
@@ -5401,7 +5660,7 @@ impl PluginCore for XCore {
                     let child_priv = is_private || state.is_tab_private(*child_id);
                     let child_tab = state.tab_or_default(*child_id, child_priv);
                     if !child_tab.has_loaded_content() && !child_tab.loading {
-                        child_tab.display_mode = default_mode;
+                        child_tab.set_display_mode(default_mode);
                         tasks.push(self.spawn_route_load(
                             *child_id,
                             child_route,
@@ -5568,17 +5827,7 @@ impl PluginCore for XCore {
                         tab.stream.suppress_next_scroll_focus_clamp = false;
                         let vp_w = tab.stream.viewport_width.max(320.0);
                         let vp_h = tab.stream.viewport_height.max(240.0);
-                        let (by_id, backlinks_map) = if !tab.stream.reply_tree.is_empty()
-                            || tab.thread.is_some()
-                            || tab.timeline.is_some()
-                        {
-                            nested_replies::build_tab_reply_index_filtered(
-                                tab,
-                                settings_snap.hide_posts_before_op,
-                            )
-                        } else {
-                            (HashMap::new(), HashMap::new())
-                        };
+                        let proj = tab.projection(&settings_snap);
                         let empty_own = HashSet::new();
                         let est_heights: Vec<f32> = items
                             .iter()
@@ -5589,8 +5838,8 @@ impl PluginCore for XCore {
                                     &settings_snap,
                                     1.0,
                                     false,
-                                    &by_id,
-                                    &backlinks_map,
+                                    &proj.by_id,
+                                    &proj.backlinks,
                                     &empty_own,
                                     ctx.is_private,
                                     &|_| false,
@@ -6795,8 +7044,9 @@ impl PluginCore for XCore {
                 }
             }
             ScreenshotCaptureScope::FullStream => visible_items
-                .into_iter()
+                .iter()
                 .filter(|item| matches!(item, XStreamItem::Post { .. } | XStreamItem::Trend { .. }))
+                .cloned()
                 .collect(),
         };
 
@@ -7022,4 +7272,151 @@ impl PluginCore for XCore {
 
 const fn is_private_flag(is_priv: bool) -> bool {
     is_priv
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::filter::{XFilterKind, XFilterRule};
+    use crate::model::post::{XAuthor, XMediaAttachment, XMediaKind};
+
+    fn mk_post(id: u64, text: &str, in_reply_to: Option<u64>) -> XPost {
+        XPost {
+            status_id: id,
+            author: XAuthor {
+                rest_id: format!("u{id}"),
+                handle: format!("user{id}"),
+                name: format!("User {id}"),
+                ..Default::default()
+            },
+            text: text.to_string(),
+            in_reply_to_status_id: in_reply_to,
+            created_at_unix: id as i64,
+            ..Default::default()
+        }
+    }
+
+    fn mk_photo(id: &str) -> XMediaAttachment {
+        XMediaAttachment {
+            media_id: id.to_string(),
+            kind: XMediaKind::Image,
+            thumb_url: format!("https://example.invalid/{id}_thumb.jpg"),
+            full_urls: vec![format!("https://example.invalid/{id}_orig.jpg")],
+            video_mp4_url: None,
+            alt_text: None,
+            width: Some(800),
+            height: Some(600),
+            thumb_key: None,
+            full_key: None,
+        }
+    }
+
+    #[test]
+    fn tab_session_projection_cache_hits_and_invalidates_on_every_mutation() {
+        let mut settings = XSettings::default();
+        let mut tab = XTabSession::default();
+
+        let focal = mk_post(100, "Focal post", None);
+        let mut repost = mk_post(101, "Repost reply", Some(100));
+        repost.reposted_by = Some(XAuthor {
+            handle: "booster".to_string(),
+            name: "Booster".to_string(),
+            ..Default::default()
+        });
+        let mut media_reply = mk_post(102, "Media reply with spamword", Some(100));
+        media_reply.media.push(mk_photo("m102"));
+        let nested_sub = mk_post(103, "Nested sub-reply", Some(102));
+
+        tab.set_thread(Some(ConversationThreadData {
+            focal_status_id: 100,
+            ancestors: Vec::new(),
+            focal_post: Some(focal),
+            replies: vec![(repost, 1), (media_reply, 1), (nested_sub, 2)],
+            reply_cursors: Vec::new(),
+            bottom_cursor: None,
+        }));
+
+        // 1. Repeated calls hit the O(1) cache and return identical Arc allocations.
+        let p1 = tab.projection(&settings);
+        let p2 = tab.projection(&settings);
+        assert_eq!(p1.revision, p2.revision);
+        assert!(Arc::ptr_eq(&p1.items, &p2.items));
+        assert!(Arc::ptr_eq(&p1.by_id, &p2.by_id));
+        assert!(Arc::ptr_eq(&p1.backlinks, &p2.backlinks));
+        assert_eq!(p1.items.len(), 3); // ThreadedTree hides depth >= 2 sub-reply (103)
+
+        // 2. set_hide_reposts invalidates and removes the repost (101).
+        tab.set_hide_reposts(true);
+        let p3 = tab.projection(&settings);
+        assert_ne!(p3.revision, p1.revision);
+        assert!(!Arc::ptr_eq(&p3.items, &p1.items));
+        assert_eq!(p3.items.len(), 2);
+        tab.set_hide_reposts(false);
+
+        // 3. set_media_only invalidates and keeps only the media post (102).
+        tab.set_media_only(true);
+        let p4 = tab.projection(&settings);
+        assert_ne!(p4.revision, p3.revision);
+        assert_eq!(p4.items.len(), 1);
+        assert_eq!(p4.items[0].stream_key(), 102);
+        tab.set_media_only(false);
+
+        // 4. set_display_mode invalidates and exposes depth-2 reply (103) in FlatChronological.
+        tab.set_display_mode(ConversationDisplayMode::FlatChronological);
+        let p5 = tab.projection(&settings);
+        assert_ne!(p5.revision, p4.revision);
+        assert_eq!(p5.items.len(), 4);
+
+        // 5. thread_mut invalidates and reflects newly appended reply (104).
+        if let Some(th) = tab.thread_mut() {
+            th.replies.push((mk_post(104, "Appended reply", Some(100)), 1));
+        }
+        let p6 = tab.projection(&settings);
+        assert_ne!(p6.revision, p5.revision);
+        assert_eq!(p6.items.len(), 5);
+        assert!(p6.by_id.contains_key(&104));
+
+        // 6. insert_inline_resolved_post invalidates and updates by_id/backlinks.
+        tab.insert_inline_resolved_post(200, mk_post(200, "Inline resolved", Some(100)));
+        let p7 = tab.projection(&settings);
+        assert_ne!(p7.revision, p6.revision);
+        assert!(p7.by_id.contains_key(&200));
+
+        // 7. remove_post invalidates and removes post 104.
+        tab.remove_post(104);
+        let p8 = tab.projection(&settings);
+        assert_ne!(p8.revision, p7.revision);
+        assert_eq!(p8.items.len(), 4);
+        assert!(!p8.by_id.contains_key(&104));
+
+        // 8. Changing settings.filter_rules invalidates and collapses post 102 into a stub.
+        settings.filter_rules.push(XFilterRule::new(
+            XFilterKind::Keyword,
+            "spamword",
+            XFilterAction::CollapseStub,
+        ));
+        let p9 = tab.projection(&settings);
+        assert_ne!(p9.revision, p8.revision);
+        assert!(p9.items.iter().any(|it| matches!(
+            it,
+            XStreamItem::CollapsedFilterStub { post, .. } if post.status_id == 102
+        )));
+
+        // 9. Changing stream.expanded_filter_stubs invalidates and expands stub 102.
+        tab.stream.toggle_filter_stub_expanded(102);
+        let p10 = tab.projection(&settings);
+        assert_ne!(p10.revision, p9.revision);
+        assert!(p10.items.iter().any(|it| matches!(
+            it,
+            XStreamItem::Post { post, .. } if post.status_id == 102
+        )));
+
+        // 10. Changing stream.selection in selected-only mode invalidates and filters items.
+        tab.stream.selection.selected_keys.insert(100);
+        tab.stream.selection.selected_only = true;
+        let p11 = tab.projection(&settings);
+        assert_ne!(p11.revision, p10.revision);
+        assert_eq!(p11.items.len(), 1);
+        assert_eq!(p11.items[0].stream_key(), 100);
+    }
 }
