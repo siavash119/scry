@@ -2165,6 +2165,30 @@ impl<SubKey> VirtualStream<SubKey> {
                     ..Default::default()
                 };
             }
+            StreamCommand::ScrollUp
+            | StreamCommand::ScrollDown
+            | StreamCommand::PageUp
+            | StreamCommand::PageDown => {
+                let step = if scroll_step_px.is_finite() && scroll_step_px > 0.0 {
+                    scroll_step_px
+                } else {
+                    80.0
+                };
+                let delta = match cmd {
+                    StreamCommand::ScrollUp => -step,
+                    StreamCommand::ScrollDown => step,
+                    StreamCommand::PageUp => -stream_page_scroll_delta(self.viewport_height),
+                    StreamCommand::PageDown => stream_page_scroll_delta(self.viewport_height),
+                    _ => 0.0,
+                };
+                self.scroll_y = (self.scroll_y + delta).max(0.0);
+                self.suppress_next_scroll_focus_clamp = false;
+                return StreamCommandResult {
+                    handled: true,
+                    scroll_delta: Some(delta),
+                    ..Default::default()
+                };
+            }
             _ => {}
         }
 
@@ -2260,32 +2284,6 @@ impl<SubKey> VirtualStream<SubKey> {
                     ..Default::default()
                 }
             }
-            StreamCommand::ScrollUp
-            | StreamCommand::ScrollDown
-            | StreamCommand::PageUp
-            | StreamCommand::PageDown => {
-                let step = if scroll_step_px.is_finite() && scroll_step_px > 0.0 {
-                    scroll_step_px
-                } else {
-                    80.0
-                };
-                let delta = match cmd {
-                    StreamCommand::ScrollUp => -step,
-                    StreamCommand::ScrollDown => step,
-                    StreamCommand::PageUp => -stream_page_scroll_delta(self.viewport_height),
-                    StreamCommand::PageDown => stream_page_scroll_delta(self.viewport_height),
-                    _ => 0.0,
-                };
-                self.scroll_y = (self.scroll_y + delta).max(0.0);
-                self.suppress_next_scroll_focus_clamp = false;
-                let focus_changed = self.focused_idx != prev_idx || self.sub_focus != prev_sub;
-                StreamCommandResult {
-                    handled: true,
-                    scroll_delta: Some(delta),
-                    focus_changed,
-                    ..Default::default()
-                }
-            }
             StreamCommand::JumpBack | StreamCommand::JumpForward => {
                 let cur_key = item_keys[self.focused_idx];
                 let cur_entry =
@@ -2328,12 +2326,15 @@ impl<SubKey> VirtualStream<SubKey> {
                     ..Default::default()
                 }
             }
-            StreamCommand::ClearSelection | StreamCommand::ToggleSelectedOnly => {
-                StreamCommandResult {
-                    handled: true,
-                    ..Default::default()
-                }
-            }
+            StreamCommand::ClearSelection
+            | StreamCommand::ToggleSelectedOnly
+            | StreamCommand::ScrollUp
+            | StreamCommand::ScrollDown
+            | StreamCommand::PageUp
+            | StreamCommand::PageDown => StreamCommandResult {
+                handled: true,
+                ..Default::default()
+            },
         }
     }
 
