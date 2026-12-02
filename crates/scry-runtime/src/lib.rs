@@ -15,6 +15,7 @@ pub mod settings_controller;
 pub mod settings_spec;
 pub mod shell_core;
 pub mod text_matcher;
+pub mod unified_feed_spec;
 pub mod verified_io;
 pub mod workspace;
 
@@ -126,6 +127,11 @@ pub use shell_core::{
 pub use text_matcher::{
     CompiledTextMatcher, DEFAULT_REGEX_SIZE_LIMIT, feed_item_matches_matcher,
     matching_feed_item_indices,
+};
+pub use unified_feed_spec::{
+    UnifiedFeedMediaKind, project_unified_feed_card_spec, unified_feed_attachment_media_kind,
+    unified_feed_est_inner_width, unified_feed_header_text, unified_feed_state_hash,
+    unified_feed_stub_subject, unified_feed_sub_header_lines, unified_feed_tile_sub_key,
 };
 pub use verified_io::{
     ExpectedMediaDigest, SniffedMediaFormat, check_magic_bytes_on_disk,
