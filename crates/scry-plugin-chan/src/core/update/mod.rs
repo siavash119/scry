@@ -22,7 +22,7 @@ use crate::core::tasks::{
     rescan_archive_filtered_task,
 };
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
-use crate::model::command::AppCommand;
+use crate::model::command::ChanCommand;
 use crate::model::repository::ChanRepository;
 use crate::model::tab::{ChanRoute, TabId, TabKind};
 
@@ -1106,7 +1106,7 @@ impl ChanCore {
                 media,
                 topo,
                 out,
-                Message::CommandTriggered(AppCommand::ToggleQuickReply),
+                Message::CommandTriggered(ChanCommand::ToggleQuickReply),
             ),
         }
     }

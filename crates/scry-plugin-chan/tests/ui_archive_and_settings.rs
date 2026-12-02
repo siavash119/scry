@@ -15,10 +15,10 @@ use scry_plugin_chan::gui::components::PostStreamMessage;
 use scry_plugin_chan::gui::components::board_view::BoardMessage;
 use scry_plugin_chan::model::settings::{SettingsMessage, SettingsNumericField};
 use scry_plugin_chan::gui::components::thread_view::ThreadViewMode;
-use scry_plugin_chan::model::command::AppCommand;
+use scry_plugin_chan::model::command::ChanCommand;
 use scry_plugin_chan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
 
-fn parse_key_command(input: &KeyPressInput, is_input_focused: bool) -> Option<AppCommand> {
+fn parse_key_command(input: &KeyPressInput, is_input_focused: bool) -> Option<ChanCommand> {
     use scry_core::{
         CompiledPluginKeybinds, KeySequenceState, SequenceMatchOutcome,
         default_stream_keybind_specs,
@@ -33,7 +33,7 @@ fn parse_key_command(input: &KeyPressInput, is_input_focused: bool) -> Option<Ap
     if let SequenceMatchOutcome::Matched(act) =
         chan_compiled.match_input("chan", input, is_input_focused, &mut seq)
     {
-        return AppCommand::from_action_name(&act);
+        return ChanCommand::from_action_name(&act);
     }
     let shared_specs = default_stream_keybind_specs();
     let shared_compiled = CompiledPluginKeybinds::compile(&shared_specs, &empty);
@@ -41,7 +41,7 @@ fn parse_key_command(input: &KeyPressInput, is_input_focused: bool) -> Option<Ap
     if let SequenceMatchOutcome::Matched(act) =
         shared_compiled.match_input("shared", input, is_input_focused, &mut s_seq)
     {
-        return AppCommand::from_action_name(&act);
+        return ChanCommand::from_action_name(&act);
     }
     None
 }
@@ -102,7 +102,7 @@ fn test_keyboard_command_shortcuts_all_functional() {
             &key_press_input_from_iced(&Key::Character("f".into()), &Code::KeyF, &ctrl_mod),
             false,
         ),
-        Some(AppCommand::FocusFilterInput)
+        Some(ChanCommand::FocusFilterInput)
     );
 
     // Vim navigation
@@ -111,14 +111,14 @@ fn test_keyboard_command_shortcuts_all_functional() {
             &key_press_input_from_iced(&Key::Character("j".into()), &Code::KeyJ, &empty_mod),
             false,
         ),
-        Some(AppCommand::NavigateNext)
+        Some(ChanCommand::NavigateNext)
     );
     assert_eq!(
         parse_key_command(
             &key_press_input_from_iced(&Key::Character("k".into()), &Code::KeyK, &empty_mod),
             false,
         ),
-        Some(AppCommand::NavigatePrev)
+        Some(ChanCommand::NavigatePrev)
     );
 
     // Media controls
@@ -127,14 +127,14 @@ fn test_keyboard_command_shortcuts_all_functional() {
             &key_press_input_from_iced(&Key::Character(" ".into()), &Code::Space, &empty_mod),
             false,
         ),
-        Some(AppCommand::ToggleVideoPlayback)
+        Some(ChanCommand::ToggleVideoPlayback)
     );
     assert_eq!(
         parse_key_command(
             &key_press_input_from_iced(&Key::Character("m".into()), &Code::KeyM, &empty_mod),
             false,
         ),
-        Some(AppCommand::ToggleVideoMute)
+        Some(ChanCommand::ToggleVideoMute)
     );
 
     // Tab renaming
@@ -165,13 +165,13 @@ fn test_keyboard_commands_dispatch_in_iced_app() {
     assert_eq!(app.active_tab_id(), Some(board_tab_id));
 
     // 3. View toggling (i, v)
-    let _ = app.cmd(AppCommand::ToggleImagesOnly);
+    let _ = app.cmd(ChanCommand::ToggleImagesOnly);
     assert_eq!(app.tab(board_tab_id).view_mode(), ThreadViewMode::ImagesOnly);
 
-    let _ = app.cmd(AppCommand::ToggleGallery);
+    let _ = app.cmd(ChanCommand::ToggleGallery);
     assert_eq!(app.tab(board_tab_id).view_mode(), ThreadViewMode::Gallery);
 
-    let _ = app.cmd(AppCommand::ToggleGallery);
+    let _ = app.cmd(ChanCommand::ToggleGallery);
     assert_eq!(app.tab(board_tab_id).view_mode(), ThreadViewMode::All);
 
     // 4. Sidebar toggle (Ctrl+b)
@@ -188,7 +188,7 @@ fn test_keyboard_commands_dispatch_in_iced_app() {
     // 5b. Focus filter posts input (f / Ctrl+f) and close search overlay (Esc)
     let _ = app.shell_cmd(scry_core::ShellCommand::OpenSearch);
     assert!(app.is_search_open());
-    let _ = app.cmd(AppCommand::FocusFilterInput);
+    let _ = app.cmd(ChanCommand::FocusFilterInput);
     let _ = app.shell_cmd(scry_core::ShellCommand::CloseOverlay);
     assert!(!app.is_search_open());
 
@@ -213,15 +213,15 @@ fn test_keyboard_commands_dispatch_in_iced_app() {
         }));
 
     assert_eq!(app.tab(board_tab_id).focused_idx(), 0);
-    let _ = app.cmd(AppCommand::NavigateNext);
+    let _ = app.cmd(ChanCommand::NavigateNext);
     assert_eq!(app.tab(board_tab_id).focused_idx(), 1);
-    let _ = app.cmd(AppCommand::NavigateNext);
+    let _ = app.cmd(ChanCommand::NavigateNext);
     assert_eq!(app.tab(board_tab_id).focused_idx(), 2);
-    let _ = app.cmd(AppCommand::NavigatePrev);
+    let _ = app.cmd(ChanCommand::NavigatePrev);
     assert_eq!(app.tab(board_tab_id).focused_idx(), 1);
-    let _ = app.cmd(AppCommand::NavigateBottom);
+    let _ = app.cmd(ChanCommand::NavigateBottom);
     assert_eq!(app.tab(board_tab_id).focused_idx(), 2);
-    let _ = app.cmd(AppCommand::NavigateTop);
+    let _ = app.cmd(ChanCommand::NavigateTop);
     assert_eq!(app.tab(board_tab_id).focused_idx(), 0);
 }
 
@@ -306,11 +306,11 @@ fn test_jk_navigation_skips_hidden_posts_when_filtering_images_only() {
     app.tab_mut(t1).focus_item(0);
 
     // Toggle Images Only view mode
-    let _ = app.cmd(AppCommand::ToggleImagesOnly);
+    let _ = app.cmd(ChanCommand::ToggleImagesOnly);
     assert_eq!(app.tab(t1).view_mode(), ThreadViewMode::ImagesOnly);
 
     // Press 'j' (NavigateNext): must skip post 1 and 2, jumping straight to visible post 3!
-    let _ = app.cmd(AppCommand::NavigateNext);
+    let _ = app.cmd(ChanCommand::NavigateNext);
     assert_eq!(
         app.tab(t1).focused_idx(),
         3,
@@ -318,7 +318,7 @@ fn test_jk_navigation_skips_hidden_posts_when_filtering_images_only() {
     );
 
     // Press 'j' again: must skip post 4, jumping straight to visible post 5!
-    let _ = app.cmd(AppCommand::NavigateNext);
+    let _ = app.cmd(ChanCommand::NavigateNext);
     assert_eq!(
         app.tab(t1).focused_idx(),
         5,
@@ -326,7 +326,7 @@ fn test_jk_navigation_skips_hidden_posts_when_filtering_images_only() {
     );
 
     // Press 'k' (NavigatePrev): must skip post 4, jumping straight back to visible post 3!
-    let _ = app.cmd(AppCommand::NavigatePrev);
+    let _ = app.cmd(ChanCommand::NavigatePrev);
     assert_eq!(
         app.tab(t1).focused_idx(),
         3,
@@ -334,7 +334,7 @@ fn test_jk_navigation_skips_hidden_posts_when_filtering_images_only() {
     );
 
     // Press 'k' again: jumps back to visible post 0!
-    let _ = app.cmd(AppCommand::NavigatePrev);
+    let _ = app.cmd(ChanCommand::NavigatePrev);
     assert_eq!(app.tab(t1).focused_idx(), 0, "k must land on image post 0");
 }
 
@@ -594,22 +594,22 @@ fn test_arrows_and_page_up_down_scroll_view_not_change_tabs() {
     app.tab_mut(t1).set_scroll_y(100.0);
 
     // 1. Pressing Down Arrow (ScrollViewDown) scrolls view down and does NOT change tabs
-    let _ = app.cmd(AppCommand::ScrollViewDown);
+    let _ = app.cmd(ChanCommand::ScrollViewDown);
     assert_eq!(app.active_tab_id(), Some(t1), "Down Arrow must not change tab");
     assert_eq!(app.tab(t1).scroll_y(), 180.0, "Down Arrow must scroll view down");
 
     // 2. Pressing Up Arrow (ScrollViewUp) scrolls view up and does NOT change tabs
-    let _ = app.cmd(AppCommand::ScrollViewUp);
+    let _ = app.cmd(ChanCommand::ScrollViewUp);
     assert_eq!(app.active_tab_id(), Some(t1), "Up Arrow must not change tab");
     assert_eq!(app.tab(t1).scroll_y(), 100.0, "Up Arrow must scroll view up");
 
     // 3. Pressing Page Down (ScrollViewPageDown) scrolls by page and does NOT change tabs
-    let _ = app.cmd(AppCommand::ScrollViewPageDown);
+    let _ = app.cmd(ChanCommand::ScrollViewPageDown);
     assert_eq!(app.active_tab_id(), Some(t1), "Page Down must not change tab");
     assert!(app.tab(t1).scroll_y() > 100.0, "Page Down must scroll view down");
 
     // 4. Pressing Page Up (ScrollViewPageUp) scrolls by page up and does NOT change tabs
-    let _ = app.cmd(AppCommand::ScrollViewPageUp);
+    let _ = app.cmd(ChanCommand::ScrollViewPageUp);
     assert_eq!(app.active_tab_id(), Some(t1), "Page Up must not change tab");
 
     // 5. Verify keyboard parsing: ArrowUp / ArrowDown / PageUp / PageDown parse to scroll commands
@@ -622,7 +622,7 @@ fn test_arrows_and_page_up_down_scroll_view_not_change_tabs() {
             ),
             false,
         ),
-        Some(AppCommand::ScrollViewDown)
+        Some(ChanCommand::ScrollViewDown)
     );
     assert_eq!(
         parse_key_command(
@@ -633,7 +633,7 @@ fn test_arrows_and_page_up_down_scroll_view_not_change_tabs() {
             ),
             false,
         ),
-        Some(AppCommand::ScrollViewUp)
+        Some(ChanCommand::ScrollViewUp)
     );
     assert_eq!(
         parse_key_command(
@@ -644,14 +644,14 @@ fn test_arrows_and_page_up_down_scroll_view_not_change_tabs() {
             ),
             false,
         ),
-        Some(AppCommand::ScrollViewPageDown)
+        Some(ChanCommand::ScrollViewPageDown)
     );
     assert_eq!(
         parse_key_command(
             &key_press_input_from_iced(&Key::Character("d".into()), &Code::KeyD, &Modifiers::CTRL),
             false,
         ),
-        Some(AppCommand::ScrollViewPageDown)
+        Some(ChanCommand::ScrollViewPageDown)
     );
     assert_eq!(
         parse_key_command(
@@ -662,14 +662,14 @@ fn test_arrows_and_page_up_down_scroll_view_not_change_tabs() {
             ),
             false,
         ),
-        Some(AppCommand::ScrollViewPageUp)
+        Some(ChanCommand::ScrollViewPageUp)
     );
     assert_eq!(
         parse_key_command(
             &key_press_input_from_iced(&Key::Character("u".into()), &Code::KeyU, &Modifiers::CTRL),
             false,
         ),
-        Some(AppCommand::ScrollViewPageUp)
+        Some(ChanCommand::ScrollViewPageUp)
     );
 
     // 6. Ctrl+Tab still cycles tabs
@@ -1398,7 +1398,7 @@ fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
     assert_eq!(app.tab(t1).focused_idx(), 0);
 
     // 3. Press 'j' (NavigateNext): skips post 1 and lands directly on post 2!
-    let _ = app.cmd(AppCommand::NavigateNext);
+    let _ = app.cmd(ChanCommand::NavigateNext);
     assert_eq!(
         app.tab(t1).focused_idx(),
         2,
@@ -1406,7 +1406,7 @@ fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
     );
 
     // 4. Press 'j' (NavigateNext): skips post 3 and lands directly on post 4!
-    let _ = app.cmd(AppCommand::NavigateNext);
+    let _ = app.cmd(ChanCommand::NavigateNext);
     assert_eq!(
         app.tab(t1).focused_idx(),
         4,
@@ -1414,7 +1414,7 @@ fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
     );
 
     // 5. Press 'k' (NavigatePrev): skips post 3 and lands back on post 2!
-    let _ = app.cmd(AppCommand::NavigatePrev);
+    let _ = app.cmd(ChanCommand::NavigatePrev);
     assert_eq!(
         app.tab(t1).focused_idx(),
         2,
@@ -1422,7 +1422,7 @@ fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
     );
 
     // 6. Press 'k' (NavigatePrev): skips post 1 and lands back on post 0!
-    let _ = app.cmd(AppCommand::NavigatePrev);
+    let _ = app.cmd(ChanCommand::NavigatePrev);
     assert_eq!(
         app.tab(t1).focused_idx(),
         0,
@@ -1510,7 +1510,7 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
     );
 
     // 4. Pressing OpenSelected must open thread 1 (#105076685), NOT the filtered thread 0
-    let _ = app.cmd(AppCommand::OpenSelected);
+    let _ = app.cmd(ChanCommand::OpenSelected);
     if let Some(ChanRoute::Thread { thread_no, .. }) = app.active_chan_route() {
         assert_eq!(
             thread_no, 105076685,
@@ -2045,10 +2045,10 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
     assert_eq!(app.tab(tab_id).focused_idx(), 0);
 
     // 2. Keyboard toggle expand media ('e')
-    let _ = app.cmd(AppCommand::ToggleInlineExpand);
+    let _ = app.cmd(ChanCommand::ToggleInlineExpand);
     assert!(app.tab(tab_id).is_media_path_expanded(&[3001]));
 
-    let _ = app.cmd(AppCommand::ToggleInlineExpand);
+    let _ = app.cmd(ChanCommand::ToggleInlineExpand);
     assert!(!app.tab(tab_id).is_media_path_expanded(&[3001]));
 }
 
@@ -2494,7 +2494,7 @@ fn test_background_thread_open_and_blink_in_archive_view() {
     app.tab_mut(archive_tab_id).focus_item(0);
 
     // 1. Ctrl+g keybind in archive view: opens thread 3001 in background
-    let _ = app.cmd(AppCommand::OpenThreadBackground);
+    let _ = app.cmd(ChanCommand::OpenThreadBackground);
     assert_eq!(
         app.active_tab_id(),
         Some(archive_tab_id),
@@ -2521,7 +2521,7 @@ fn test_background_thread_open_and_blink_in_archive_view() {
     );
 
     // Ctrl+g again: thread 3001 is already open -> tab blinks in tree!
-    let _ = app.cmd(AppCommand::OpenThreadBackground);
+    let _ = app.cmd(ChanCommand::OpenThreadBackground);
     assert_eq!(app.active_tab_id(), Some(archive_tab_id));
     assert!(app.tab_blink().is_some(), "Tab blink must be triggered");
     assert_eq!(app.tab_blink().unwrap().tab_id, thread_3001_id);
@@ -2600,7 +2600,7 @@ fn test_archive_view_configurable_keybinds() {
     assert!(matches!(app.active_chan_route(), Some(ChanRoute::Board { .. })));
 
     // 1. OpenArchive command opens the local archive tab
-    let _ = app.cmd(AppCommand::OpenArchive);
+    let _ = app.cmd(ChanCommand::OpenArchive);
     let archive_id = app.active_tab_id().expect("Must switch to archive tab");
     if let Some(ChanRoute::Archive { board_code, .. }) = app.active_chan_route() {
         assert_eq!(
@@ -2620,13 +2620,13 @@ fn test_archive_view_configurable_keybinds() {
     }
 
     // 2. ArchiveToggleFullMedia command toggles full media filter
-    let _ = app.cmd(AppCommand::ArchiveToggleFullMedia);
+    let _ = app.cmd(ChanCommand::ArchiveToggleFullMedia);
     assert!(
         app.tab(archive_id).archive_full_media_only(),
         "Full media only must be toggled on"
     );
 
-    let _ = app.cmd(AppCommand::ArchiveToggleFullMedia);
+    let _ = app.cmd(ChanCommand::ArchiveToggleFullMedia);
     assert!(
         !app.tab(archive_id).archive_full_media_only(),
         "Full media only must be toggled off"
@@ -2634,7 +2634,7 @@ fn test_archive_view_configurable_keybinds() {
 
     // 3. ArchiveCycleBoard ('B') expands and focuses the board dropdown selection
     assert!(!app.tab(archive_id).archive_board_picker_open());
-    let _ = app.cmd(AppCommand::ArchiveCycleBoard);
+    let _ = app.cmd(ChanCommand::ArchiveCycleBoard);
     assert!(
         app.tab(archive_id).archive_board_picker_open(),
         "'B' must expand the board dropdown"
@@ -2646,7 +2646,7 @@ fn test_archive_view_configurable_keybinds() {
     );
 
     // Navigate to next board in dropdown ('j')
-    let _ = app.cmd(AppCommand::NavigateNext);
+    let _ = app.cmd(ChanCommand::NavigateNext);
     assert_eq!(
         app.tab(archive_id).archive_board_picker_idx(),
         2,
@@ -2654,7 +2654,7 @@ fn test_archive_view_configurable_keybinds() {
     );
 
     // Select focused board ('Enter')
-    let _ = app.cmd(AppCommand::OpenSelected);
+    let _ = app.cmd(ChanCommand::OpenSelected);
     assert!(
         !app.tab(archive_id).archive_board_picker_open(),
         "Selecting board must close dropdown"
@@ -2666,7 +2666,7 @@ fn test_archive_view_configurable_keybinds() {
     }
 
     // Expand dropdown again with 'B' and close with Escape
-    let _ = app.cmd(AppCommand::ArchiveCycleBoard);
+    let _ = app.cmd(ChanCommand::ArchiveCycleBoard);
     assert!(app.tab(archive_id).archive_board_picker_open());
     let _ = app.shell_cmd(scry_core::ShellCommand::CloseOverlay);
     assert!(
@@ -2675,7 +2675,7 @@ fn test_archive_view_configurable_keybinds() {
     );
 
     // 4. ArchiveRescan triggers archive rescanning task
-    let rescan_task = app.cmd(AppCommand::ArchiveRescan);
+    let rescan_task = app.cmd(ChanCommand::ArchiveRescan);
     let _ = rescan_task;
 }
 
@@ -2739,28 +2739,28 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
             &key_press_input_from_iced(&Key::Character("f".into()), &Code::KeyF, &Modifiers::empty()),
             false,
         ),
-        Some(AppCommand::FocusFilterInput)
+        Some(ChanCommand::FocusFilterInput)
     );
     assert_eq!(
         parse_key_command(
             &key_press_input_from_iced(&Key::Character("V".into()), &Code::KeyV, &Modifiers::SHIFT),
             false,
         ),
-        Some(AppCommand::ToggleCatalog)
+        Some(ChanCommand::ToggleCatalog)
     );
     assert_eq!(
         parse_key_command(
             &key_press_input_from_iced(&Key::Character("L".into()), &Code::KeyL, &Modifiers::SHIFT),
             false,
         ),
-        Some(AppCommand::NextPage)
+        Some(ChanCommand::NextPage)
     );
     assert_eq!(
         parse_key_command(
             &key_press_input_from_iced(&Key::Character("H".into()), &Code::KeyH, &Modifiers::SHIFT),
             false,
         ),
-        Some(AppCommand::PrevPage)
+        Some(ChanCommand::PrevPage)
     );
     assert_eq!(
         common::parse_shell_key_command(
@@ -2790,13 +2790,13 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
     let board_tab_id = app.active_tab_id().unwrap();
     assert!(matches!(app.active_chan_route(), Some(ChanRoute::Board { .. })));
 
-    let _ = app.cmd(AppCommand::ToggleCatalog);
+    let _ = app.cmd(ChanCommand::ToggleCatalog);
     assert!(matches!(
         app.active_chan_route(),
         Some(ChanRoute::Catalog { ref board_code, .. }) if board_code == "g"
     ));
 
-    let _ = app.cmd(AppCommand::ToggleCatalog);
+    let _ = app.cmd(ChanCommand::ToggleCatalog);
     assert!(matches!(
         app.active_chan_route(),
         Some(ChanRoute::Board { ref board_code, .. }) if board_code == "g"
@@ -2813,7 +2813,7 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
         ),
     );
     let _ = app.select_tab(thread_tab_id);
-    let _ = app.cmd(AppCommand::ToggleCatalog);
+    let _ = app.cmd(ChanCommand::ToggleCatalog);
     assert!(matches!(
         app.active_chan_route(),
         Some(ChanRoute::Board { ref board_code, .. }) if board_code == "g"
@@ -2862,7 +2862,7 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
     assert!(!app.is_settings_window_open());
 
     // 4. Quick Reply Alt+g / Alt+u / Alt+f / Alt+i PanelKeybind toggles
-    let _ = app.cmd(AppCommand::ToggleQuickReply);
+    let _ = app.cmd(ChanCommand::ToggleQuickReply);
     assert!(app.tab(thread_tab_id).draft().is_open);
     assert!(app.is_quick_reply_panel_open());
     assert!(!app.tab(thread_tab_id).draft().spoiler);
@@ -2882,12 +2882,12 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
     assert!(app.tab(thread_tab_id).draft().keep_open);
 
     // Close Quick Reply
-    let _ = app.cmd(AppCommand::ToggleQuickReply);
+    let _ = app.cmd(ChanCommand::ToggleQuickReply);
     assert!(!app.tab(thread_tab_id).draft().is_open);
     assert!(!app.is_quick_reply_panel_open());
 
     // 5. DeleteSelectedPost ('D' / 'Delete') in ArchiveView deletes the focused archived thread
-    let _ = app.cmd(AppCommand::OpenArchive);
+    let _ = app.cmd(ChanCommand::OpenArchive);
     let archive_id = app.active_tab_id().unwrap();
     app.tab_mut(archive_id).set_archive_threads(Some(vec![
         ArchivedThreadRecord {
@@ -2949,7 +2949,7 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
     ]));
     app.tab_mut(archive_id).focus_item(0);
 
-    let _ = app.cmd(AppCommand::DeleteSelectedPost);
+    let _ = app.cmd(ChanCommand::DeleteSelectedPost);
     let remaining = app.tab(archive_id).archive_threads().unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].thread_no, 4002);
@@ -3037,14 +3037,14 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
     let _ = app.view();
 
     // Pressing 'c' (TogglePostNesting) in Board view toggles the focused OP comment back to collapsed
-    let _ = app.cmd(AppCommand::TogglePostNesting);
+    let _ = app.cmd(ChanCommand::TogglePostNesting);
     assert!(
         !app.tab(board_tab_id).is_comment_expanded(5002),
         "Pressing 'c' must collapse the focused OP comment"
     );
 
     // Pressing 'C' (ToggleSubNesting) in Board view expands all visible OP comments
-    let _ = app.cmd(AppCommand::ToggleSubNesting);
+    let _ = app.cmd(ChanCommand::ToggleSubNesting);
     assert!(app.tab(board_tab_id).is_comment_expanded(5001));
     assert!(app.tab(board_tab_id).is_comment_expanded(5002));
     let _ = app.view();
@@ -3054,7 +3054,7 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
     assert!(app.tab(board_tab_id).stream().expanded_bodies.is_empty());
 
     // 3. Verify ArchiveView OP comment max height and expansion
-    let _ = app.cmd(AppCommand::OpenArchive);
+    let _ = app.cmd(ChanCommand::OpenArchive);
     let archive_id = app.active_tab_id().unwrap();
     {
         let arch_state = app.tab_mut(archive_id);
@@ -3096,11 +3096,11 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
     let _ = app.view();
 
     // Pressing 'c' in ArchiveView collapses focused OP comment
-    let _ = app.cmd(AppCommand::TogglePostNesting);
+    let _ = app.cmd(ChanCommand::TogglePostNesting);
     assert!(!app.tab(archive_id).is_comment_expanded(6001));
 
     // Pressing 'C' in ArchiveView expands all visible OP comments
-    let _ = app.cmd(AppCommand::ToggleSubNesting);
+    let _ = app.cmd(ChanCommand::ToggleSubNesting);
     assert!(app.tab(archive_id).is_comment_expanded(6001));
 
     // 4. Verify Settings OP Post Max Height configuration
@@ -3319,7 +3319,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     }
 
     // Press 'c' to nest replies under root #8001 -> sets pending_expand_check_path = Some(vec![8001])
-    let _ = app.cmd(AppCommand::TogglePostNesting);
+    let _ = app.cmd(ChanCommand::TogglePostNesting);
     assert_eq!(
         app.tab(thread_tab_id).nested_quotes(),
         &[(vec![8001], 8002)]
@@ -3355,7 +3355,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     let _ = app.send(Message::PostStream(PostStreamMessage::NestedPostFocused(
         vec![8001, 8002],
     )));
-    let _ = app.cmd(AppCommand::ToggleSubNesting);
+    let _ = app.cmd(ChanCommand::ToggleSubNesting);
     assert!(
         app.tab(thread_tab_id)
             .nested_quotes()
@@ -3386,7 +3386,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     );
 
     // Press 'c' to collapse root post #8001's nested replies
-    let _ = app.cmd(AppCommand::TogglePostNesting);
+    let _ = app.cmd(ChanCommand::TogglePostNesting);
     assert!(app.tab(thread_tab_id).nested_quotes().is_empty());
     assert_eq!(
         app.tab(thread_tab_id).pending_collapse_check_path(),
@@ -3406,7 +3406,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     );
 
     // 4. Verify Archive comment expansion/collapse and 't'/'b' alignment targets
-    let _ = app.cmd(AppCommand::OpenArchive);
+    let _ = app.cmd(ChanCommand::OpenArchive);
     let arch_id = app.active_tab_id().unwrap();
     {
         let arch_state = app.tab_mut(arch_id);
@@ -3537,7 +3537,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     );
 
     // Press J -> focuses first preview reply [7001, 7002]
-    let _ = app.cmd(AppCommand::NavigateNextNested);
+    let _ = app.cmd(ChanCommand::NavigateNextNested);
     assert_eq!(
         app.tab(board_tab_id).focused_nested_path(),
         Some(&[7001, 7002][..])
@@ -3561,21 +3561,21 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     );
 
     // Press J -> focuses second preview reply [7001, 7003]
-    let _ = app.cmd(AppCommand::NavigateNextNested);
+    let _ = app.cmd(ChanCommand::NavigateNextNested);
     assert_eq!(
         app.tab(board_tab_id).focused_nested_path(),
         Some(&[7001, 7003][..])
     );
 
     // Press K -> steps back to first preview reply [7001, 7002]
-    let _ = app.cmd(AppCommand::NavigatePrevNested);
+    let _ = app.cmd(ChanCommand::NavigatePrevNested);
     assert_eq!(
         app.tab(board_tab_id).focused_nested_path(),
         Some(&[7001, 7002][..])
     );
 
     // Press j -> steps to next thread #7010 and clears focused_nested_path
-    let _ = app.cmd(AppCommand::NavigateNext);
+    let _ = app.cmd(ChanCommand::NavigateNext);
     assert_eq!(app.tab(board_tab_id).focused_idx(), 1);
     assert_eq!(app.tab(board_tab_id).focused_nested_path(), None);
 
@@ -3620,22 +3620,22 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     }
 
     // Pressing `B` opens the board picker without changing threads, focused_idx, or scroll_y
-    let _ = app.cmd(AppCommand::ArchiveCycleBoard);
+    let _ = app.cmd(ChanCommand::ArchiveCycleBoard);
     assert!(app.tab(arch_id).archive_board_picker_open());
     assert!(app.tab(arch_id).archive_threads().is_some());
     assert_eq!(app.tab(arch_id).scroll_y(), 420.0);
 
     // Selecting the already-active board ("g") closes the picker without refreshing or scrolling
-    let _ = app.cmd(AppCommand::OpenSelected);
+    let _ = app.cmd(ChanCommand::OpenSelected);
     assert!(!app.tab(arch_id).archive_board_picker_open());
     assert!(app.tab(arch_id).archive_threads().is_some());
     assert_eq!(app.tab(arch_id).scroll_y(), 420.0);
     assert!(!app.chan().is_refreshing);
 
     // Selecting a new board ("v") refreshes and resets scroll_y to 0.0
-    let _ = app.cmd(AppCommand::ArchiveCycleBoard);
-    let _ = app.cmd(AppCommand::NavigateNext);
-    let _ = app.cmd(AppCommand::OpenSelected);
+    let _ = app.cmd(ChanCommand::ArchiveCycleBoard);
+    let _ = app.cmd(ChanCommand::NavigateNext);
+    let _ = app.cmd(ChanCommand::OpenSelected);
     assert!(!app.tab(arch_id).archive_board_picker_open());
     assert!(app.tab(arch_id).archive_threads().is_none());
     assert_eq!(app.tab(arch_id).scroll_y(), 0.0);
@@ -3672,7 +3672,7 @@ fn test_settings_dedicated_window_lifecycle_and_resize_persistence() {
     assert!(app.settings_window_id().is_none());
     assert!(!app.is_settings_window_open());
 
-    // 5. Re-open via AppCommand::OpenSettings and close via Escape on the settings window
+    // 5. Re-open via ChanCommand::OpenSettings and close via Escape on the settings window
     let _ = app.shell_cmd(scry_core::ShellCommand::OpenSettings);
     assert!(app.is_settings_window_open());
     let reopened_win_id = app.settings_window_id().expect("Re-opened settings window");
@@ -3788,7 +3788,7 @@ fn test_archive_view_large_thread_list_virtualization_and_fast_jk_navigation() {
     // Measure 8 j/k steps with full layout + find_bounds on 300 archived threads
     let t_start = std::time::Instant::now();
     for step in 1..=6u64 {
-        let _ = app.cmd(AppCommand::NavigateNext);
+        let _ = app.cmd(ChanCommand::NavigateNext);
         let mut root = app.view();
         tree.diff(&mut root);
         root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
@@ -3799,7 +3799,7 @@ fn test_archive_view_large_thread_list_virtualization_and_fast_jk_navigation() {
         );
     }
     for step in (4..=5u64).rev() {
-        let _ = app.cmd(AppCommand::NavigatePrev);
+        let _ = app.cmd(ChanCommand::NavigatePrev);
         let mut root = app.view();
         tree.diff(&mut root);
         root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
@@ -3812,7 +3812,7 @@ fn test_archive_view_large_thread_list_virtualization_and_fast_jk_navigation() {
     );
 
     // Jumping to bottom (`G`) on virtualized ArchiveView must mount the final card for find_bounds
-    let _ = app.cmd(AppCommand::NavigateBottom);
+    let _ = app.cmd(ChanCommand::NavigateBottom);
     assert_eq!(app.tab(archive_tab).focused_idx(), 299);
     {
         let mut root = app.view();
@@ -4073,14 +4073,14 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
     // 2. Single-digit-millisecond j/k step times across 320 archived threads
     let step_start = std::time::Instant::now();
     for step in 1..=6u64 {
-        let _ = app.cmd(AppCommand::NavigateNext);
+        let _ = app.cmd(ChanCommand::NavigateNext);
         let mut root = app.view();
         tree.diff(&mut root);
         root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
         assert!(resolve_id(&mut root, &mut tree, &renderer, archive_thread_card_id(610_000 + step)).is_some());
     }
     for step in (0..=5u64).rev() {
-        let _ = app.cmd(AppCommand::NavigatePrev);
+        let _ = app.cmd(ChanCommand::NavigatePrev);
         let mut root = app.view();
         tree.diff(&mut root);
         root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
@@ -4121,7 +4121,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
     let _ = app.send(Message::Archive(ArchiveMessage::ToggleExpandComment(610_000)));
 
     // 4. Crisp ImageScalingMode (TiledCpu & DirectGpu) + Fit <-> 1:1 FullResolution zoom on archived OP media
-    let _ = app.cmd(AppCommand::ToggleInlineExpand);
+    let _ = app.cmd(ChanCommand::ToggleInlineExpand);
     assert_eq!(
         app.tab(archive_tab)
             .stream()
@@ -4198,8 +4198,8 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
         let _ = renderer.screenshot(Size::new(1280, 840), 1.0, iced::Color::BLACK);
     }
 
-    // Toggle Fit -> 1:1 FullResolution via 'z' (AppCommand::ToggleMediaZoom)
-    let _ = app.cmd(AppCommand::ToggleMediaZoom);
+    // Toggle Fit -> 1:1 FullResolution via 'z' (ChanCommand::ToggleMediaZoom)
+    let _ = app.cmd(ChanCommand::ToggleMediaZoom);
     assert_eq!(
         app.tab(archive_tab)
             .stream()
@@ -4266,7 +4266,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
         Some(archive_tab),
         "Middle-click OpenThreadBackground must keep Archive tab focused"
     );
-    let _ = app.cmd(AppCommand::OpenSelected);
+    let _ = app.cmd(ChanCommand::OpenSelected);
     assert_ne!(
         app.active_tab_id(),
         Some(archive_tab),

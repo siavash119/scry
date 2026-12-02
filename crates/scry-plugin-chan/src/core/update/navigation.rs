@@ -95,12 +95,12 @@ impl ChanCore {
         self.apply_session_transition_for_tab(tabs, topo, out, Some(tab_id), &tab_kind, transition)
     }
 
-    pub(crate) fn scroll_active_view(
+    pub(crate) fn scroll_active_view_command(
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
-        delta: f32,
+        cmd: scry_core::StreamCommand,
     ) -> PluginTask<Message> {
         let Some((active_id, tab_kind)) = Self::active_tab_kind(topo) else {
             return PluginTask::none();
@@ -109,20 +109,22 @@ impl ChanCore {
             return PluginTask::none();
         };
 
+        let is_priv = self.is_tab_private(tabs, topo, active_id);
         let font_scale = self.settings.effective_post_font_scale();
         let width_mode = self.settings.post_card_width_mode;
         let max_card_width = self.settings.effective_post_card_max_width();
-        if let Some(state) = tabs.get_mut(active_id) {
-            state.scroll_by_delta(delta);
-            clamp_focus_to_viewport_headless(
-                state,
-                &tab_kind,
-                &self.compiled_filters,
-                font_scale,
-                width_mode,
-                max_card_width,
-            );
-        }
+        let state = tabs.entry_or_default(active_id, is_priv);
+        let Some(delta) = state.execute_scroll_command(cmd) else {
+            return PluginTask::none();
+        };
+        clamp_focus_to_viewport_headless(
+            state,
+            &tab_kind,
+            &self.compiled_filters,
+            font_scale,
+            width_mode,
+            max_card_width,
+        );
         self.update_thread_unread_count(tabs, topo, out, active_id);
         self.update_container_unread_counts(tabs, topo, out, active_id);
         out.scroll_intents.push(ScrollIntent {

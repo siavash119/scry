@@ -8,7 +8,7 @@ use crate::core::message::{
     ArchiveMessage, BoardMessage, CatalogMessage, Message, PostStreamMessage, QuickReplyMessage,
 };
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, QUICK_REPLY_PANEL_KEY, TabSession};
-use crate::model::command::AppCommand;
+use crate::model::command::ChanCommand;
 use crate::model::session::{
     CatalogSort, ExternalAction, ScreenshotScope, SelectionAction, ThreadViewMode,
 };
@@ -21,13 +21,13 @@ impl ChanCore {
         media: &mut MediaStore,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
-        cmd: AppCommand,
+        cmd: ChanCommand,
     ) -> PluginTask<Message> {
         let active_id = topo.active_tab;
         let active_kind = active_id.and_then(|id| Self::tab_kind(topo, id));
 
         match cmd {
-            AppCommand::NavigateNext => {
+            ChanCommand::NavigateNext => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let tr = tabs
@@ -39,7 +39,7 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
-            AppCommand::NavigatePrev => {
+            ChanCommand::NavigatePrev => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let tr = tabs
@@ -48,7 +48,7 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
-            AppCommand::NavigateTop => {
+            ChanCommand::NavigateTop => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let tr = tabs
@@ -57,7 +57,7 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
-            AppCommand::NavigateBottom => {
+            ChanCommand::NavigateBottom => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let tr = tabs
@@ -69,7 +69,7 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
-            AppCommand::ScrollSelectedToTop => {
+            ChanCommand::ScrollSelectedToTop => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let tr = tabs.entry_or_default(id, is_priv).align_selected_card(
@@ -80,7 +80,7 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
-            AppCommand::ScrollSelectedToBottom => {
+            ChanCommand::ScrollSelectedToBottom => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let tr = tabs.entry_or_default(id, is_priv).align_selected_card(
@@ -91,7 +91,7 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
-            AppCommand::OpenSelected => {
+            ChanCommand::OpenSelected => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let (view_mode, gallery_target, action) = {
@@ -183,7 +183,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::OpenThreadBackground => {
+            ChanCommand::OpenThreadBackground => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let target = tabs
@@ -213,8 +213,8 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::OpenThreadPrivate | AppCommand::OpenThreadPrivateBackground => {
-                let focus = matches!(cmd, AppCommand::OpenThreadPrivate);
+            ChanCommand::OpenThreadPrivate | ChanCommand::OpenThreadPrivateBackground => {
+                let focus = matches!(cmd, ChanCommand::OpenThreadPrivate);
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let target = tabs
@@ -249,7 +249,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::OpenImageExternal => {
+            ChanCommand::OpenImageExternal => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let nested_jump = {
@@ -409,7 +409,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::OpenFileExplorer => {
+            ChanCommand::OpenFileExplorer => {
                 if !self.is_active_context_private(tabs, topo) {
                     let target_dir = self.active_target_archive_dir(tabs, topo);
                     let _ = std::fs::create_dir_all(&target_dir);
@@ -418,7 +418,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::ToggleImagesOnly => {
+            ChanCommand::ToggleImagesOnly => {
                 if let (Some(id), Some(_)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let new_mode = match tabs.entry_or_default(id, is_priv).view_mode() {
@@ -434,7 +434,7 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::ToggleGallery => {
+            ChanCommand::ToggleGallery => {
                 if let (Some(id), Some(_)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let new_mode = match tabs.entry_or_default(id, is_priv).view_mode() {
@@ -450,23 +450,24 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::ToggleSelectedOnly => {
+            ChanCommand::ToggleSelectedOnly => {
                 if let (Some(id), Some(_)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let new_mode = match tabs.entry_or_default(id, is_priv).view_mode() {
-                        ThreadViewMode::SelectedOnly => ThreadViewMode::All,
-                        _ => ThreadViewMode::SelectedOnly,
-                    };
-                    return self.update_inner(
-                        tabs,
-                        media,
-                        topo,
-                        out,
-                        Message::PostStream(PostStreamMessage::ViewModeChanged(new_mode)),
-                    );
+                    if let Some(new_mode) = tabs
+                        .entry_or_default(id, is_priv)
+                        .toggle_selected_only_command()
+                    {
+                        return self.update_inner(
+                            tabs,
+                            media,
+                            topo,
+                            out,
+                            Message::PostStream(PostStreamMessage::ViewModeChanged(new_mode)),
+                        );
+                    }
                 }
             }
-            AppCommand::ToggleInlineExpand => {
+            ChanCommand::ToggleInlineExpand => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind)
                     && matches!(
                         tab_kind,
@@ -538,7 +539,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::ToggleMediaZoom => {
+            ChanCommand::ToggleMediaZoom => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind)
                     && matches!(
                         tab_kind,
@@ -566,17 +567,17 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::NavigateNextAttachment | AppCommand::NavigatePrevAttachment => {
+            ChanCommand::NavigateNextAttachment | ChanCommand::NavigatePrevAttachment => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let forward = cmd == AppCommand::NavigateNextAttachment;
+                    let forward = cmd == ChanCommand::NavigateNextAttachment;
                     let tr = tabs
                         .entry_or_default(id, is_priv)
                         .cycle_active_attachment(&tab_kind, &self.compiled_filters, forward);
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
-            AppCommand::TogglePostAttachmentsExpand => {
+            ChanCommand::TogglePostAttachmentsExpand => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let to_download = tabs
@@ -627,7 +628,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::ToggleAllInlineExpand => {
+            ChanCommand::ToggleAllInlineExpand => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let to_download = tabs
@@ -678,7 +679,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::ToggleCatalog => {
+            ChanCommand::ToggleCatalog => {
                 if let Some(tab_kind) = active_kind {
                     match tab_kind {
                         TabKind::View(ChanRoute::Board { board_code, .. }) => {
@@ -712,16 +713,16 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::ToggleVideoPlayback | AppCommand::ToggleVideoMute => {
+            ChanCommand::ToggleVideoPlayback | ChanCommand::ToggleVideoMute => {
                 tracing::debug!("external OS media player manages playback state");
             }
-            AppCommand::RefreshView => {
+            ChanCommand::RefreshView => {
                 return self.manual_refresh_active_tab(tabs, topo, out);
             }
-            AppCommand::RefreshAllThreads => {
+            ChanCommand::RefreshAllThreads => {
                 return self.refresh_all_threads(tabs, topo);
             }
-            AppCommand::ToggleAutoUpdate => {
+            ChanCommand::ToggleAutoUpdate => {
                 if let Some(id) = active_id
                     && matches!(active_kind, Some(TabKind::View(ChanRoute::Thread { .. })))
                 {
@@ -734,18 +735,18 @@ impl ChanCore {
                     out.save_settings = true;
                 }
             }
-            AppCommand::NextPage => {
+            ChanCommand::NextPage => {
                 return self.handle_board_message(tabs, media, topo, out, BoardMessage::NextPage);
             }
-            AppCommand::PrevPage => {
+            ChanCommand::PrevPage => {
                 return self.handle_board_message(tabs, media, topo, out, BoardMessage::PrevPage);
             }
-            AppCommand::FocusFilterInput => {
+            ChanCommand::FocusFilterInput => {
                 if let Some(tid) = active_id {
                     out.focus_target = Some(FocusTarget::FilterPostsInput(tid));
                 }
             }
-            AppCommand::OpenArchive => {
+            ChanCommand::OpenArchive => {
                 let current_board = active_kind.and_then(|k| match k {
                     TabKind::View(ChanRoute::Board { board_code, .. })
                     | TabKind::View(ChanRoute::Catalog { board_code, .. })
@@ -762,7 +763,7 @@ impl ChanCore {
                     },
                 );
             }
-            AppCommand::ArchiveCycleBoard => {
+            ChanCommand::ArchiveCycleBoard => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     if let TabKind::View(ChanRoute::Archive { board_code, .. }) = &tab_kind {
@@ -779,7 +780,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::ArchiveRescan => {
+            ChanCommand::ArchiveRescan => {
                 if matches!(active_kind, Some(TabKind::View(ChanRoute::Archive { .. }))) {
                     return self.handle_archive_message(
                         tabs,
@@ -789,7 +790,7 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::ArchiveToggleFullMedia => {
+            ChanCommand::ArchiveToggleFullMedia => {
                 if matches!(active_kind, Some(TabKind::View(ChanRoute::Archive { .. }))) {
                     return self.handle_archive_message(
                         tabs,
@@ -799,7 +800,7 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::TogglePostNesting => {
+            ChanCommand::TogglePostNesting => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     if matches!(
@@ -819,7 +820,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::NavigateNextNested => {
+            ChanCommand::NavigateNextNested => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let tr = tabs
@@ -828,7 +829,7 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
-            AppCommand::NavigatePrevNested => {
+            ChanCommand::NavigatePrevNested => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let tr = tabs
@@ -837,7 +838,7 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
-            AppCommand::ToggleSubNesting => {
+            ChanCommand::ToggleSubNesting => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     if matches!(
@@ -854,7 +855,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::CloseFocusedNestedPost => {
+            ChanCommand::CloseFocusedNestedPost => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let closed = tabs
@@ -865,7 +866,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::JumpToFocusedNestedPost => {
+            ChanCommand::JumpToFocusedNestedPost => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let Some(path) = tabs
@@ -940,33 +941,15 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::ScrollViewUp => {
-                return self.scroll_active_view(tabs, topo, out, -80.0);
+            ChanCommand::ScrollViewUp
+            | ChanCommand::ScrollViewDown
+            | ChanCommand::ScrollViewPageUp
+            | ChanCommand::ScrollViewPageDown => {
+                if let Some(stream_cmd) = cmd.as_stream_command() {
+                    return self.scroll_active_view_command(tabs, topo, out, stream_cmd);
+                }
             }
-            AppCommand::ScrollViewDown => {
-                return self.scroll_active_view(tabs, topo, out, 80.0);
-            }
-            AppCommand::ScrollViewPageUp => {
-                let page_delta = if let Some(id) = active_id {
-                    let is_priv = self.is_tab_private(tabs, topo, id);
-                    let state = tabs.entry_or_default(id, is_priv);
-                    -(state.viewport_height() * 0.85).max(200.0)
-                } else {
-                    -500.0
-                };
-                return self.scroll_active_view(tabs, topo, out, page_delta);
-            }
-            AppCommand::ScrollViewPageDown => {
-                let page_delta = if let Some(id) = active_id {
-                    let is_priv = self.is_tab_private(tabs, topo, id);
-                    let state = tabs.entry_or_default(id, is_priv);
-                    (state.viewport_height() * 0.85).max(200.0)
-                } else {
-                    500.0
-                };
-                return self.scroll_active_view(tabs, topo, out, page_delta);
-            }
-            AppCommand::CycleCatalogSort => {
+            ChanCommand::CycleCatalogSort => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     match tab_kind {
@@ -995,7 +978,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::JumpBackward => {
+            ChanCommand::JumpBackward => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let tr = tabs
@@ -1004,7 +987,7 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
-            AppCommand::JumpForward => {
+            ChanCommand::JumpForward => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let tr = tabs
@@ -1013,7 +996,7 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
-            AppCommand::CopyPostText => {
+            ChanCommand::CopyPostText => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let state = tabs.entry_or_default(id, is_priv);
@@ -1029,7 +1012,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::CopyPostMedia => {
+            ChanCommand::CopyPostMedia => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let target = {
@@ -1093,7 +1076,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::QuoteSelectedPost => {
+            ChanCommand::QuoteSelectedPost => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let target_ctx = {
@@ -1118,7 +1101,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::OpenQuickReply => {
+            ChanCommand::OpenQuickReply => {
                 if Self::quick_reply_target_tab_id(topo).is_some() {
                     return self.handle_quick_reply_message(
                         tabs,
@@ -1128,7 +1111,7 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::ToggleQuickReply => {
+            ChanCommand::ToggleQuickReply => {
                 if let Some(target_id) = Self::quick_reply_target_tab_id(topo) {
                     let is_currently_open = tabs
                         .get(target_id)
@@ -1151,7 +1134,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::LoadCaptcha => {
+            ChanCommand::LoadCaptcha => {
                 if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
                     return self.handle_quick_reply_message_for_tab(
                         tabs,
@@ -1162,7 +1145,7 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::SubmitPost => {
+            ChanCommand::SubmitPost => {
                 if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
                     return self.handle_quick_reply_message_for_tab(
                         tabs,
@@ -1173,7 +1156,7 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::PasteComposerClipboard => {
+            ChanCommand::PasteComposerClipboard => {
                 if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
                     return self.handle_quick_reply_message_for_tab(
                         tabs,
@@ -1184,7 +1167,7 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::AttachComposerFile => {
+            ChanCommand::AttachComposerFile => {
                 if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
                     return self.handle_quick_reply_message_for_tab(
                         tabs,
@@ -1195,7 +1178,7 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::DeleteSelectedPost => {
+            ChanCommand::DeleteSelectedPost => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     if matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. })) {
@@ -1240,7 +1223,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::TogglePostYou => {
+            ChanCommand::TogglePostYou => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let target_post_no = {
@@ -1254,7 +1237,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::TogglePostPreview => {
+            ChanCommand::TogglePostPreview => {
                 if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
                     return self.handle_quick_reply_message_for_tab(
                         tabs,
@@ -1265,7 +1248,7 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::ToggleCaptchaFocus => {
+            ChanCommand::ToggleCaptchaFocus => {
                 if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
                     return self.handle_quick_reply_message_for_tab(
                         tabs,
@@ -1276,7 +1259,7 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::NavigateNextYouReply => {
+            ChanCommand::NavigateNextYouReply => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let tr = tabs.entry_or_default(id, is_priv).jump_to_you_reply(
@@ -1287,7 +1270,7 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
-            AppCommand::NavigatePrevYouReply => {
+            ChanCommand::NavigatePrevYouReply => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let tr = tabs.entry_or_default(id, is_priv).jump_to_you_reply(
@@ -1298,7 +1281,7 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
-            AppCommand::JumpToNewPosts => {
+            ChanCommand::JumpToNewPosts => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let node_unread = Self::tab_unread_count(topo, id);
                     let node_unread_you = Self::tab_unread_you_count(topo, id);
@@ -1312,7 +1295,7 @@ impl ChanCore {
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
-            AppCommand::TogglePostSelection => {
+            ChanCommand::TogglePostSelection => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let state = tabs.entry_or_default(id, is_priv);
@@ -1320,7 +1303,7 @@ impl ChanCore {
                     state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
                 }
             }
-            AppCommand::ClearPostSelection => {
+            ChanCommand::ClearPostSelection => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let state = tabs.entry_or_default(id, is_priv);
@@ -1328,7 +1311,7 @@ impl ChanCore {
                     state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
                 }
             }
-            AppCommand::ScreenshotSelectedPosts => {
+            ChanCommand::ScreenshotSelectedPosts => {
                 return self.trigger_active_screenshot(
                     tabs,
                     topo,
@@ -1336,7 +1319,7 @@ impl ChanCore {
                     ScreenshotScope::SelectedOrFocused,
                 );
             }
-            AppCommand::ScreenshotThread => {
+            ChanCommand::ScreenshotThread => {
                 return self.trigger_active_screenshot(
                     tabs,
                     topo,
@@ -1344,10 +1327,10 @@ impl ChanCore {
                     ScreenshotScope::EntireThread,
                 );
             }
-            AppCommand::ScreenshotSaveAs => {
+            ChanCommand::ScreenshotSaveAs => {
                 return self.trigger_active_screenshot_save_as(tabs, topo, out);
             }
-            AppCommand::OpenInBrowser => {
+            ChanCommand::OpenInBrowser => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let url_opt = {
@@ -1391,7 +1374,7 @@ impl ChanCore {
                     }
                 }
             }
-            AppCommand::QrToggleSage => {
+            ChanCommand::QrToggleSage => {
                 if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
                     return self.handle_quick_reply_message_for_tab(
                         tabs,
@@ -1402,7 +1385,7 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::QrToggleSpoiler => {
+            ChanCommand::QrToggleSpoiler => {
                 if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
                     let cur = tabs
                         .get(target_id)
@@ -1417,7 +1400,7 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::QrToggleRandomizeFilename => {
+            ChanCommand::QrToggleRandomizeFilename => {
                 if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
                     let cur = tabs
                         .get(target_id)
@@ -1432,7 +1415,7 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::QrTogglePin => {
+            ChanCommand::QrTogglePin => {
                 if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
                     return self.handle_quick_reply_message_for_tab(
                         tabs,
@@ -1443,7 +1426,7 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::QrToggleDetach => {
+            ChanCommand::QrToggleDetach => {
                 if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
                     out.panel_actions.push(PluginPanelAction::ToggleDetach {
                         panel_key: QUICK_REPLY_PANEL_KEY.to_string(),

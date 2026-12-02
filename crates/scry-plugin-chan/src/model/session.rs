@@ -5018,9 +5018,13 @@ impl TabSession {
 
     /// Clears all marked posts in `StreamSelection`.
     pub fn clear_post_selection(&mut self) {
-        if self.stream.selected_count() > 0 || self.view_mode == ThreadViewMode::SelectedOnly {
-            let _ = self.stream.clear_selection();
-            if self.view_mode == ThreadViewMode::SelectedOnly {
+        let was_selected_only = self.view_mode == ThreadViewMode::SelectedOnly;
+        self.stream.set_selected_only(was_selected_only);
+        let res = self
+            .stream
+            .execute_command(scry_core::StreamCommand::ClearSelection, &[], 80.0);
+        if res.selection_changed || was_selected_only {
+            if was_selected_only {
                 self.view_mode = ThreadViewMode::All;
             }
             self.bump_stream_items_epoch();
@@ -5043,8 +5047,50 @@ impl TabSession {
         } else {
             self.focused_post_with_context(tab_kind, filters)?.0.no
         };
-        let selected = self.toggle_post_selection(root_no);
+        let saved_idx = self.stream.focused_idx;
+        let saved_sub = self.stream.sub_focus.clone();
+        self.stream.focused_idx = 0;
+        let _ = self.stream.execute_command(
+            scry_core::StreamCommand::ToggleSelection,
+            &[root_no],
+            80.0,
+        );
+        self.stream.focused_idx = saved_idx;
+        self.stream.sub_focus = saved_sub;
+        let selected = self.stream.is_card_selected(root_no);
+        if self.stream.selected_count() == 0 && self.view_mode == ThreadViewMode::SelectedOnly {
+            self.view_mode = ThreadViewMode::All;
+        }
+        self.bump_stream_items_epoch();
+        self.invalidate_post_layout(root_no);
         Some((root_no, selected))
+    }
+
+    /// Toggles `SelectedOnly` filter mode via [`scry_core::VirtualStream::execute_command`],
+    /// returning the new [`ThreadViewMode`] when the mode changed.
+    pub fn toggle_selected_only_command(&mut self) -> Option<ThreadViewMode> {
+        self.stream
+            .set_selected_only(self.view_mode == ThreadViewMode::SelectedOnly);
+        let res = self.stream.execute_command(
+            scry_core::StreamCommand::ToggleSelectedOnly,
+            &[],
+            80.0,
+        );
+        if res.selection_changed {
+            Some(if self.stream.is_selected_only() {
+                ThreadViewMode::SelectedOnly
+            } else {
+                ThreadViewMode::All
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Executes a canonical scroll/page [`scry_core::StreamCommand`] (`ScrollUp`, `ScrollDown`,
+    /// `PageUp`, `PageDown`) via `self.stream.execute_command`, returning the signed pixel delta.
+    pub fn execute_scroll_command(&mut self, cmd: scry_core::StreamCommand) -> Option<f32> {
+        self.stream.execute_command(cmd, &[0], 80.0).scroll_delta
     }
 
     /// Resolves the ordered list of post numbers, target thread metadata, and output filename
@@ -6060,6 +6106,8 @@ impl TabSession {
     ) {
         let is_toggling_filtered_mode = mode != ThreadViewMode::All;
         self.view_mode = mode;
+        self.stream
+            .set_selected_only(mode == ThreadViewMode::SelectedOnly);
         let nested_focus_no = self.focused_nested_path().and_then(|p| p.last().copied());
         let vis = self.stream_visibility(board_code, filters);
 
@@ -6382,6 +6430,40 @@ impl TabSession {
         tiles
     }
 
+    fn visible_stream_indices_and_keys(
+        &self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> (Vec<usize>, Vec<u64>) {
+        if matches!(
+            tab_kind,
+            TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
+        ) {
+            let default_board = match tab_kind {
+                TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
+                _ => "",
+            };
+            let vis = self.stream_visibility(default_board, filters);
+            let indices = vis.visible_indices.clone();
+            let keys = indices
+                .iter()
+                .map(|&i| self.stream_item_id_at(i, tab_kind, filters).unwrap_or(i as u64))
+                .collect();
+            (indices, keys)
+        } else {
+            let total_items = self.stream_item_len(tab_kind, filters);
+            let mut indices = Vec::new();
+            let mut keys = Vec::new();
+            for i in 0..total_items {
+                if self.is_stream_item_visible(i, tab_kind, filters) {
+                    indices.push(i);
+                    keys.push(self.stream_item_id_at(i, tab_kind, filters).unwrap_or(i as u64));
+                }
+            }
+            (indices, keys)
+        }
+    }
+
     /// Advances focus to the next visible item in the active `PostStream` or `Catalog` (`j`).
     pub fn navigate_next(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> SessionTransition {
         if self.archive_site_picker_open() {
@@ -6411,65 +6493,59 @@ impl TabSession {
             };
         }
         let cur_i = self.stream.focused_idx.min(total_items - 1);
+        let (vis_indices, vis_keys) = self.visible_stream_indices_and_keys(tab_kind, filters);
         if self.view_mode == ThreadViewMode::Gallery
             && matches!(
                 tab_kind,
                 TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
             )
+            && vis_indices.binary_search(&cur_i).is_ok()
+            && let Some((pk, count)) = self
+                .post_stream(tab_kind)
+                .and_then(|s| s.get(cur_i))
+                .map(|it| (it.post.stream_key(), it.post.attachment_count()))
         {
-            let default_board = match tab_kind {
-                TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
-                _ => "",
-            };
-            let vis = self.stream_visibility(default_board, filters);
-            let cur_vis = vis.visible_indices.binary_search(&cur_i).is_ok();
-            if cur_vis
-                && let Some((pk, count)) = self
-                    .post_stream(tab_kind)
-                    .and_then(|s| s.get(cur_i))
-                    .map(|it| (it.post.stream_key(), it.post.attachment_count()))
-            {
-                let cur_att = self.active_attachment_at_path(&[pk], count);
-                if cur_att + 1 < count {
-                    let next_att = cur_att + 1;
-                    self.set_active_attachment_at_path(vec![pk], next_att);
-                    let tile_key = Self::gallery_tile_item_key(pk, next_att);
-                    return self.apply_scroll_target_transition(
-                        tab_kind,
-                        scry_core::StreamScrollTarget::FocusStep {
-                            index: tile_key as usize,
-                            sub_key: None,
-                            is_down: true,
-                        },
-                    );
-                }
+            let cur_att = self.active_attachment_at_path(&[pk], count);
+            if cur_att + 1 < count {
+                let next_att = cur_att + 1;
+                self.set_active_attachment_at_path(vec![pk], next_att);
+                let tile_key = Self::gallery_tile_item_key(pk, next_att);
+                return self.apply_scroll_target_transition(
+                    tab_kind,
+                    scry_core::StreamScrollTarget::FocusStep {
+                        index: tile_key as usize,
+                        sub_key: None,
+                        is_down: true,
+                    },
+                );
             }
         }
-        let next_idx = if matches!(
+
+        let preserve_sub = matches!(
             tab_kind,
-            TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
-        ) {
-            let default_board = match tab_kind {
-                TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
-                _ => "",
-            };
-            let vis = self.stream_visibility(default_board, filters);
-            let cur_vis = vis.visible_indices.binary_search(&cur_i).is_ok();
-            let start_idx = if cur_vis {
-                self.stream.focused_idx + 1
-            } else {
-                self.stream.focused_idx
-            };
-            let pos = vis.visible_indices.partition_point(|&i| i < start_idx);
-            vis.visible_indices.get(pos).copied()
-        } else {
-            let start_idx = if self.is_stream_item_visible(cur_i, tab_kind, filters) {
-                self.stream.focused_idx + 1
-            } else {
-                self.stream.focused_idx
-            };
-            (start_idx..total_items).find(|&i| self.is_stream_item_visible(i, tab_kind, filters))
+            TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })
+        );
+        let next_idx = match vis_indices.binary_search(&cur_i) {
+            Ok(vis_pos) => {
+                let saved_sub = self.stream.sub_focus.clone();
+                self.stream.focused_idx = vis_pos;
+                let res = self
+                    .stream
+                    .execute_command(scry_core::StreamCommand::Next, &vis_keys, 80.0);
+                let resolved_raw = vis_indices.get(self.stream.focused_idx).copied().unwrap_or(cur_i);
+                self.stream.focused_idx = resolved_raw;
+                if preserve_sub {
+                    self.stream.sub_focus = saved_sub;
+                }
+                if matches!(res.scroll_target, Some(scry_core::StreamScrollTarget::SnapEnd)) {
+                    None
+                } else {
+                    Some(resolved_raw)
+                }
+            }
+            Err(insert_pos) => vis_indices.get(insert_pos).copied(),
         };
+
         if let Some(idx) = next_idx {
             self.stream.focused_idx = idx;
             if self.view_mode == ThreadViewMode::Gallery
@@ -6480,10 +6556,7 @@ impl TabSession {
             {
                 self.set_active_attachment_at_path(vec![pk], 0);
             }
-            if !matches!(
-                tab_kind,
-                TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })
-            ) {
+            if !preserve_sub {
                 self.set_focused_nested_path(None);
             }
             if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
@@ -6557,6 +6630,7 @@ impl TabSession {
             return SessionTransition::default();
         }
         let total_items = self.stream_item_len(tab_kind, filters);
+        let (vis_indices, vis_keys) = self.visible_stream_indices_and_keys(tab_kind, filters);
         if total_items > 0
             && self.view_mode == ThreadViewMode::Gallery
             && matches!(
@@ -6565,12 +6639,7 @@ impl TabSession {
             )
         {
             let cur_i = self.stream.focused_idx.min(total_items - 1);
-            let default_board = match tab_kind {
-                TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
-                _ => "",
-            };
-            let vis = self.stream_visibility(default_board, filters);
-            if vis.visible_indices.binary_search(&cur_i).is_ok()
+            if vis_indices.binary_search(&cur_i).is_ok()
                 && let Some((pk, count)) = self
                     .post_stream(tab_kind)
                     .and_then(|s| s.get(cur_i))
@@ -6592,22 +6661,35 @@ impl TabSession {
                 }
             }
         }
+
+        let preserve_sub = matches!(
+            tab_kind,
+            TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })
+        );
         let bound = self.stream.focused_idx.min(total_items);
         let prev_idx = if total_items > 0 && self.stream.focused_idx > 0 {
-            if matches!(
-                tab_kind,
-                TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
-            ) {
-                let default_board = match tab_kind {
-                    TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
-                    _ => "",
-                };
-                let vis = self.stream_visibility(default_board, filters);
-                let pos = vis.visible_indices.partition_point(|&i| i < bound);
-                pos.checked_sub(1)
-                    .and_then(|p| vis.visible_indices.get(p).copied())
-            } else {
-                (0..bound).rfind(|&i| self.is_stream_item_visible(i, tab_kind, filters))
+            match vis_indices.binary_search(&bound) {
+                Ok(vis_pos) => {
+                    let saved_sub = self.stream.sub_focus.clone();
+                    self.stream.focused_idx = vis_pos;
+                    let res = self
+                        .stream
+                        .execute_command(scry_core::StreamCommand::Prev, &vis_keys, 80.0);
+                    let resolved_raw =
+                        vis_indices.get(self.stream.focused_idx).copied().unwrap_or(bound);
+                    self.stream.focused_idx = resolved_raw;
+                    if preserve_sub {
+                        self.stream.sub_focus = saved_sub;
+                    }
+                    if matches!(res.scroll_target, Some(scry_core::StreamScrollTarget::SnapStart)) {
+                        None
+                    } else {
+                        Some(resolved_raw)
+                    }
+                }
+                Err(insert_pos) => insert_pos
+                    .checked_sub(1)
+                    .and_then(|p| vis_indices.get(p).copied()),
             }
         } else {
             None
@@ -6624,10 +6706,7 @@ impl TabSession {
                 gallery_last_att = count.saturating_sub(1);
                 self.set_active_attachment_at_path(vec![pk], gallery_last_att);
             }
-            if !matches!(
-                tab_kind,
-                TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })
-            ) {
+            if !preserve_sub {
                 self.set_focused_nested_path(None);
             }
             if let Some(item_no) = self.stream_item_id_at(idx, tab_kind, filters) {
@@ -6658,7 +6737,6 @@ impl TabSession {
         let prev_scroll_y = self.stream.scroll_y;
         let prev_sub = self.stream.sub_focus.clone();
         let prev_item_id = self.stream_item_id_at(prev_idx, tab_kind, filters);
-        self.stream.scroll_y = 0.0;
         if !matches!(
             tab_kind,
             TabKind::View(ChanRoute::Thread { .. })
@@ -6667,30 +6745,36 @@ impl TabSession {
                 | TabKind::View(ChanRoute::Catalog { .. })
                 | TabKind::View(ChanRoute::Archive { .. })
         ) {
+            self.stream.scroll_y = 0.0;
             return SessionTransition::default();
         }
         if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
             self.set_focused_nested_path(None);
         }
-        if let Some(first_idx) = self.first_visible_stream_idx(tab_kind, filters) {
-            if matches!(
-                tab_kind,
-                TabKind::View(ChanRoute::Thread { .. })
-                    | TabKind::Container
-                    | TabKind::View(ChanRoute::Board { .. })
-                    | TabKind::View(ChanRoute::Archive { .. })
-            ) && (prev_idx != first_idx || prev_sub.is_some())
-                && let Some(orig_id) = prev_item_id
-            {
-                self.stream
-                    .jump_list
-                    .record_jump(scry_core::StreamJumpEntry::new(
-                        orig_id,
-                        prev_sub,
-                        prev_scroll_y,
-                    ));
+        let (vis_indices, vis_keys) = self.visible_stream_indices_and_keys(tab_kind, filters);
+        if let Some(&first_idx) = vis_indices.first() {
+            if let Ok(vis_pos) = vis_indices.binary_search(&prev_idx) {
+                self.stream.focused_idx = vis_pos;
+                let _ = self
+                    .stream
+                    .execute_command(scry_core::StreamCommand::Top, &vis_keys, 80.0);
+                self.stream.focused_idx = first_idx;
+            } else {
+                if (prev_idx != first_idx || prev_sub.is_some())
+                    && let Some(orig_id) = prev_item_id
+                {
+                    self.stream
+                        .jump_list
+                        .record_jump(scry_core::StreamJumpEntry::new(
+                            orig_id,
+                            prev_sub,
+                            prev_scroll_y,
+                        ));
+                }
+                self.stream.focused_idx = first_idx;
+                self.stream.sub_focus = None;
+                self.stream.scroll_y = 0.0;
             }
-            self.stream.focused_idx = first_idx;
             if self.view_mode == ThreadViewMode::Gallery
                 && let Some(pk) = self
                     .post_stream(tab_kind)
@@ -6699,13 +6783,16 @@ impl TabSession {
             {
                 self.set_active_attachment_at_path(vec![pk], 0);
             }
-        } else if matches!(
-            tab_kind,
-            TabKind::Container
-                | TabKind::View(ChanRoute::Catalog { .. })
-                | TabKind::View(ChanRoute::Archive { .. })
-        ) {
-            self.stream.focused_idx = 0;
+        } else {
+            self.stream.scroll_y = 0.0;
+            if matches!(
+                tab_kind,
+                TabKind::Container
+                    | TabKind::View(ChanRoute::Catalog { .. })
+                    | TabKind::View(ChanRoute::Archive { .. })
+            ) {
+                self.stream.focused_idx = 0;
+            }
         }
         self.apply_scroll_target_transition(tab_kind, scry_core::StreamScrollTarget::SnapStart)
     }
@@ -6734,94 +6821,70 @@ impl TabSession {
                     ));
             }
         };
-        match tab_kind {
-            TabKind::View(ChanRoute::Thread { .. }) => {
-                if self.post_stream(tab_kind).is_none() {
-                    return SessionTransition::default();
-                }
-                if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
-                    record_if_moved(self, idx);
-                    self.stream.focused_idx = idx;
-                    if self.view_mode == ThreadViewMode::Gallery
-                        && let Some((pk, count)) = self
-                            .post_stream(tab_kind)
-                            .and_then(|s| s.get(idx))
-                            .map(|it| (it.post.stream_key(), it.post.attachment_count()))
-                    {
-                        self.set_active_attachment_at_path(vec![pk], count.saturating_sub(1));
-                    }
-                }
-                self.unread_count = 0;
-                self.unread_you_count = 0;
-                self.apply_scroll_target_transition(
-                    tab_kind,
-                    scry_core::StreamScrollTarget::SnapEnd,
-                )
+        if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
+            self.set_focused_nested_path(None);
+            if self.board_data().is_none() {
+                return SessionTransition::default();
             }
-            TabKind::Container => {
-                if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
-                    record_if_moved(self, idx);
-                    self.stream.focused_idx = idx;
-                    if self.view_mode == ThreadViewMode::Gallery
-                        && let Some((pk, count)) = self
-                            .post_stream(tab_kind)
-                            .and_then(|s| s.get(idx))
-                            .map(|it| (it.post.stream_key(), it.post.attachment_count()))
-                    {
-                        self.set_active_attachment_at_path(vec![pk], count.saturating_sub(1));
-                    }
-                } else if !self.merged_posts().is_empty() {
-                    let idx = self.merged_posts().len() - 1;
-                    record_if_moved(self, idx);
-                    self.stream.focused_idx = idx;
-                }
-                self.apply_scroll_target_transition(
-                    tab_kind,
-                    scry_core::StreamScrollTarget::SnapEnd,
-                )
-            }
-            TabKind::View(ChanRoute::Board { .. }) => {
-                self.set_focused_nested_path(None);
-                if self.board_data().is_none() {
-                    return SessionTransition::default();
-                }
-                if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
-                    record_if_moved(self, idx);
-                    self.stream.focused_idx = idx;
-                }
-                self.apply_scroll_target_transition(
-                    tab_kind,
-                    scry_core::StreamScrollTarget::SnapEnd,
-                )
-            }
-            TabKind::View(ChanRoute::Catalog { .. }) => {
-                if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
-                    self.stream.focused_idx = idx;
-                }
-                self.apply_scroll_target_transition(
-                    tab_kind,
-                    scry_core::StreamScrollTarget::SnapEnd,
-                )
-            }
-            TabKind::View(ChanRoute::Archive { .. }) => {
-                if let Some(len) = self
-                    .archive_threads()
-                    .filter(|t| !t.is_empty())
-                    .map(|t| t.len())
-                {
-                    let idx = self
-                        .last_visible_stream_idx(tab_kind, filters)
-                        .unwrap_or(len - 1);
-                    record_if_moved(self, idx);
-                    self.stream.focused_idx = idx;
-                }
-                self.apply_scroll_target_transition(
-                    tab_kind,
-                    scry_core::StreamScrollTarget::SnapEnd,
-                )
-            }
-            _ => SessionTransition::default(),
         }
+        if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }))
+            && self.post_stream(tab_kind).is_none()
+        {
+            return SessionTransition::default();
+        }
+        if !matches!(
+            tab_kind,
+            TabKind::View(ChanRoute::Thread { .. })
+                | TabKind::Container
+                | TabKind::View(ChanRoute::Board { .. })
+                | TabKind::View(ChanRoute::Catalog { .. })
+                | TabKind::View(ChanRoute::Archive { .. })
+        ) {
+            return SessionTransition::default();
+        }
+        let (vis_indices, vis_keys) = self.visible_stream_indices_and_keys(tab_kind, filters);
+        if let Some(&last_idx) = vis_indices.last() {
+            if let Ok(vis_pos) = vis_indices.binary_search(&prev_idx) {
+                self.stream.focused_idx = vis_pos;
+                let _ = self
+                    .stream
+                    .execute_command(scry_core::StreamCommand::Bottom, &vis_keys, 80.0);
+                self.stream.focused_idx = last_idx;
+            } else {
+                record_if_moved(self, last_idx);
+                self.stream.focused_idx = last_idx;
+                self.stream.sub_focus = None;
+            }
+            if matches!(
+                tab_kind,
+                TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
+            ) && self.view_mode == ThreadViewMode::Gallery
+                && let Some((pk, count)) = self
+                    .post_stream(tab_kind)
+                    .and_then(|s| s.get(last_idx))
+                    .map(|it| (it.post.stream_key(), it.post.attachment_count()))
+            {
+                self.set_active_attachment_at_path(vec![pk], count.saturating_sub(1));
+            }
+        } else if matches!(tab_kind, TabKind::Container) && !self.merged_posts().is_empty() {
+            let idx = self.merged_posts().len() - 1;
+            record_if_moved(self, idx);
+            self.stream.focused_idx = idx;
+        } else if matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. }))
+            && let Some(len) = self
+                .archive_threads()
+                .filter(|t| !t.is_empty())
+                .map(|t| t.len())
+        {
+            let idx = len - 1;
+            record_if_moved(self, idx);
+            self.stream.focused_idx = idx;
+        }
+        if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
+            self.unread_count = 0;
+            self.unread_you_count = 0;
+        }
+        self.apply_scroll_target_transition(tab_kind, scry_core::StreamScrollTarget::SnapEnd)
     }
 
     fn resolve_selected_align_stream_target(
@@ -6897,6 +6960,44 @@ impl TabSession {
         filters: &[FilterRule],
         align_top: bool,
     ) -> SessionTransition {
+        let cmd = if align_top {
+            scry_core::StreamCommand::AlignTop
+        } else {
+            scry_core::StreamCommand::AlignBottom
+        };
+        let (vis_indices, vis_keys) = self.visible_stream_indices_and_keys(tab_kind, filters);
+        if let Ok(vis_pos) = vis_indices.binary_search(&self.stream.focused_idx) {
+            let saved_idx = self.stream.focused_idx;
+            self.stream.focused_idx = vis_pos;
+            let res = self.stream.execute_command(cmd, &vis_keys, 80.0);
+            self.stream.focused_idx = saved_idx;
+            if let Some(scry_core::StreamScrollTarget::AlignEdge {
+                index,
+                sub_key,
+                align_top,
+            }) = res.scroll_target
+                && let Some(&item_no) = vis_keys.get(index)
+            {
+                let nested_path = if matches!(
+                    tab_kind,
+                    TabKind::View(ChanRoute::Thread { .. })
+                        | TabKind::Container
+                        | TabKind::View(ChanRoute::Board { .. })
+                ) {
+                    sub_key
+                } else {
+                    None
+                };
+                return self.apply_scroll_target_transition(
+                    tab_kind,
+                    scry_core::StreamScrollTarget::AlignEdge {
+                        index: item_no as usize,
+                        sub_key: nested_path,
+                        align_top,
+                    },
+                );
+            }
+        }
         let Some(target) =
             self.resolve_selected_align_stream_target(tab_kind, filters, align_top, false)
         else {
@@ -7567,31 +7668,38 @@ impl TabSession {
     /// Steps backward in `stream.jump_list` (`Ctrl+o` or Mouse Back) and restores both the prior
     /// focused post/nested-reply path and exact vertical `scroll_y` offset.
     pub fn jump_backward_in_tab(&mut self, tab_kind: &TabKind) -> SessionTransition {
-        let Some(cur_id) = self.stream_item_id_at(self.stream.focused_idx, tab_kind, &[]) else {
-            return SessionTransition::default();
-        };
-        let cur_entry = scry_core::StreamJumpEntry::new(
-            cur_id,
-            self.stream.sub_focus.clone(),
-            self.stream.scroll_y,
-        );
-        let mut stepped = self.stream.jump_list.jump_backward(cur_entry);
-        while let Some(entry) = stepped {
-            if let Some(tr) = self.apply_jump_entry(tab_kind, entry) {
-                return tr;
-            }
-            stepped = self.stream.jump_list.step_backward_from_cursor();
-        }
-        SessionTransition::default()
+        self.execute_jump_command(tab_kind, scry_core::StreamCommand::JumpBack)
     }
 
     /// Steps forward in `stream.jump_list` (`Ctrl+i` or Mouse Forward) and restores both the target
     /// focused post/nested-reply path and exact vertical `scroll_y` offset.
     pub fn jump_forward_in_tab(&mut self, tab_kind: &TabKind) -> SessionTransition {
-        while let Some(entry) = self.stream.jump_list.jump_forward() {
-            if let Some(tr) = self.apply_jump_entry(tab_kind, entry) {
-                return tr;
-            }
+        self.execute_jump_command(tab_kind, scry_core::StreamCommand::JumpForward)
+    }
+
+    fn execute_jump_command(
+        &mut self,
+        tab_kind: &TabKind,
+        cmd: scry_core::StreamCommand,
+    ) -> SessionTransition {
+        let len = self.stream_item_len(tab_kind, &[]);
+        if len == 0
+            || self
+                .stream_item_id_at(self.stream.focused_idx, tab_kind, &[])
+                .is_none()
+        {
+            return SessionTransition::default();
+        }
+        let item_keys: Vec<u64> = (0..len)
+            .map(|i| self.stream_item_id_at(i, tab_kind, &[]).unwrap_or(u64::MAX))
+            .collect();
+        let res = self.stream.execute_command(cmd, &item_keys, 80.0);
+        if res.jump_restored {
+            self.bump_focus_epoch();
+            return SessionTransition {
+                scroll: res.scroll_to_y.map(scry_runtime::ScrollOp::ScrollToY),
+                ..Default::default()
+            };
         }
         SessionTransition::default()
     }

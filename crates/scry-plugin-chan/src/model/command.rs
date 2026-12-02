@@ -26,17 +26,17 @@ use scry_core::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Grouping of `ChanPlugin`-unique [`AppCommand`] items for UI presentation in the Keybindings settings tab.
+/// Grouping of `ChanPlugin`-unique [`ChanCommand`] items for UI presentation in the Keybindings settings tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeybindSection {
     pub title: &'static str,
-    pub commands: &'static [AppCommand],
+    pub commands: &'static [ChanCommand],
 }
 
 /// Domain commands executed by `ChanPlugin` (spanning both universal `SharedKeybind` actions routed via
 /// `PluginEvent::KeybindAction` and imageboard-specific `Tab` / `QuickReply` `PanelKeybind` actions).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum AppCommand {
+pub enum ChanCommand {
     NavigateNext,
     NavigatePrev,
     NavigateTop,
@@ -113,136 +113,136 @@ pub enum AppCommand {
     ScreenshotSaveAs,
 }
 
-impl AppCommand {
+impl ChanCommand {
     pub const KEYBIND_SECTIONS: &'static [KeybindSection] = &[
         KeybindSection {
             title: "Post & Thread Navigation",
             commands: &[
-                AppCommand::JumpToNewPosts,
-                AppCommand::NextPage,
-                AppCommand::PrevPage,
-                AppCommand::NavigateNextYouReply,
-                AppCommand::NavigatePrevYouReply,
+                ChanCommand::JumpToNewPosts,
+                ChanCommand::NextPage,
+                ChanCommand::PrevPage,
+                ChanCommand::NavigateNextYouReply,
+                ChanCommand::NavigatePrevYouReply,
             ],
         },
         KeybindSection {
             title: "View Modes, Media & Appearance",
             commands: &[
-                AppCommand::ToggleCatalog,
-                AppCommand::CycleCatalogSort,
-                AppCommand::ToggleGallery,
-                AppCommand::ToggleVideoPlayback,
-                AppCommand::ToggleVideoMute,
-                AppCommand::CopyPostMedia,
+                ChanCommand::ToggleCatalog,
+                ChanCommand::CycleCatalogSort,
+                ChanCommand::ToggleGallery,
+                ChanCommand::ToggleVideoPlayback,
+                ChanCommand::ToggleVideoMute,
+                ChanCommand::CopyPostMedia,
             ],
         },
         KeybindSection {
             title: "Posting & (You)",
-            commands: &[AppCommand::ToggleQuickReply, AppCommand::TogglePostYou],
+            commands: &[ChanCommand::ToggleQuickReply, ChanCommand::TogglePostYou],
         },
         KeybindSection {
             title: "Quick Reply Panel",
             commands: &[
-                AppCommand::TogglePostPreview,
-                AppCommand::LoadCaptcha,
-                AppCommand::ToggleCaptchaFocus,
-                AppCommand::QrToggleSage,
-                AppCommand::QrToggleSpoiler,
-                AppCommand::QrToggleRandomizeFilename,
-                AppCommand::QrTogglePin,
-                AppCommand::QrToggleDetach,
+                ChanCommand::TogglePostPreview,
+                ChanCommand::LoadCaptcha,
+                ChanCommand::ToggleCaptchaFocus,
+                ChanCommand::QrToggleSage,
+                ChanCommand::QrToggleSpoiler,
+                ChanCommand::QrToggleRandomizeFilename,
+                ChanCommand::QrTogglePin,
+                ChanCommand::QrToggleDetach,
             ],
         },
         KeybindSection {
             title: "Filter, Archive & Refresh",
             commands: &[
-                AppCommand::FocusFilterInput,
-                AppCommand::RefreshAllThreads,
-                AppCommand::OpenArchive,
-                AppCommand::ArchiveCycleBoard,
-                AppCommand::ArchiveRescan,
-                AppCommand::ArchiveToggleFullMedia,
-                AppCommand::OpenFileExplorer,
+                ChanCommand::FocusFilterInput,
+                ChanCommand::RefreshAllThreads,
+                ChanCommand::OpenArchive,
+                ChanCommand::ArchiveCycleBoard,
+                ChanCommand::ArchiveRescan,
+                ChanCommand::ArchiveToggleFullMedia,
+                ChanCommand::OpenFileExplorer,
             ],
         },
     ];
 
-    pub fn all() -> &'static [AppCommand] {
+    pub fn all() -> &'static [ChanCommand] {
         &[
-            AppCommand::NavigateNext,
-            AppCommand::NavigatePrev,
-            AppCommand::NavigateTop,
-            AppCommand::NavigateBottom,
-            AppCommand::ScrollSelectedToTop,
-            AppCommand::ScrollSelectedToBottom,
-            AppCommand::OpenSelected,
-            AppCommand::OpenThreadBackground,
-            AppCommand::OpenThreadPrivate,
-            AppCommand::OpenThreadPrivateBackground,
-            AppCommand::OpenImageExternal,
-            AppCommand::OpenInBrowser,
-            AppCommand::OpenFileExplorer,
-            AppCommand::ToggleImagesOnly,
-            AppCommand::ToggleGallery,
-            AppCommand::ToggleSelectedOnly,
-            AppCommand::ToggleCatalog,
-            AppCommand::RefreshView,
-            AppCommand::RefreshAllThreads,
-            AppCommand::ToggleInlineExpand,
-            AppCommand::TogglePostAttachmentsExpand,
-            AppCommand::ToggleAllInlineExpand,
-            AppCommand::ToggleMediaZoom,
-            AppCommand::NavigateNextAttachment,
-            AppCommand::NavigatePrevAttachment,
-            AppCommand::ToggleVideoPlayback,
-            AppCommand::ToggleVideoMute,
-            AppCommand::NextPage,
-            AppCommand::PrevPage,
-            AppCommand::ToggleAutoUpdate,
-            AppCommand::TogglePostNesting,
-            AppCommand::NavigateNextNested,
-            AppCommand::NavigatePrevNested,
-            AppCommand::ToggleSubNesting,
-            AppCommand::CloseFocusedNestedPost,
-            AppCommand::JumpToFocusedNestedPost,
-            AppCommand::JumpBackward,
-            AppCommand::JumpForward,
-            AppCommand::ScrollViewUp,
-            AppCommand::ScrollViewDown,
-            AppCommand::ScrollViewPageUp,
-            AppCommand::ScrollViewPageDown,
-            AppCommand::FocusFilterInput,
-            AppCommand::OpenArchive,
-            AppCommand::ArchiveCycleBoard,
-            AppCommand::ArchiveRescan,
-            AppCommand::ArchiveToggleFullMedia,
-            AppCommand::CycleCatalogSort,
-            AppCommand::CopyPostText,
-            AppCommand::CopyPostMedia,
-            AppCommand::QuoteSelectedPost,
-            AppCommand::OpenQuickReply,
-            AppCommand::ToggleQuickReply,
-            AppCommand::TogglePostPreview,
-            AppCommand::LoadCaptcha,
-            AppCommand::ToggleCaptchaFocus,
-            AppCommand::SubmitPost,
-            AppCommand::PasteComposerClipboard,
-            AppCommand::AttachComposerFile,
-            AppCommand::QrToggleSage,
-            AppCommand::QrToggleSpoiler,
-            AppCommand::QrToggleRandomizeFilename,
-            AppCommand::QrTogglePin,
-            AppCommand::QrToggleDetach,
-            AppCommand::DeleteSelectedPost,
-            AppCommand::TogglePostYou,
-            AppCommand::NavigateNextYouReply,
-            AppCommand::NavigatePrevYouReply,
-            AppCommand::JumpToNewPosts,
-            AppCommand::TogglePostSelection,
-            AppCommand::ClearPostSelection,
-            AppCommand::ScreenshotSelectedPosts,
-            AppCommand::ScreenshotThread,
-            AppCommand::ScreenshotSaveAs,
+            ChanCommand::NavigateNext,
+            ChanCommand::NavigatePrev,
+            ChanCommand::NavigateTop,
+            ChanCommand::NavigateBottom,
+            ChanCommand::ScrollSelectedToTop,
+            ChanCommand::ScrollSelectedToBottom,
+            ChanCommand::OpenSelected,
+            ChanCommand::OpenThreadBackground,
+            ChanCommand::OpenThreadPrivate,
+            ChanCommand::OpenThreadPrivateBackground,
+            ChanCommand::OpenImageExternal,
+            ChanCommand::OpenInBrowser,
+            ChanCommand::OpenFileExplorer,
+            ChanCommand::ToggleImagesOnly,
+            ChanCommand::ToggleGallery,
+            ChanCommand::ToggleSelectedOnly,
+            ChanCommand::ToggleCatalog,
+            ChanCommand::RefreshView,
+            ChanCommand::RefreshAllThreads,
+            ChanCommand::ToggleInlineExpand,
+            ChanCommand::TogglePostAttachmentsExpand,
+            ChanCommand::ToggleAllInlineExpand,
+            ChanCommand::ToggleMediaZoom,
+            ChanCommand::NavigateNextAttachment,
+            ChanCommand::NavigatePrevAttachment,
+            ChanCommand::ToggleVideoPlayback,
+            ChanCommand::ToggleVideoMute,
+            ChanCommand::NextPage,
+            ChanCommand::PrevPage,
+            ChanCommand::ToggleAutoUpdate,
+            ChanCommand::TogglePostNesting,
+            ChanCommand::NavigateNextNested,
+            ChanCommand::NavigatePrevNested,
+            ChanCommand::ToggleSubNesting,
+            ChanCommand::CloseFocusedNestedPost,
+            ChanCommand::JumpToFocusedNestedPost,
+            ChanCommand::JumpBackward,
+            ChanCommand::JumpForward,
+            ChanCommand::ScrollViewUp,
+            ChanCommand::ScrollViewDown,
+            ChanCommand::ScrollViewPageUp,
+            ChanCommand::ScrollViewPageDown,
+            ChanCommand::FocusFilterInput,
+            ChanCommand::OpenArchive,
+            ChanCommand::ArchiveCycleBoard,
+            ChanCommand::ArchiveRescan,
+            ChanCommand::ArchiveToggleFullMedia,
+            ChanCommand::CycleCatalogSort,
+            ChanCommand::CopyPostText,
+            ChanCommand::CopyPostMedia,
+            ChanCommand::QuoteSelectedPost,
+            ChanCommand::OpenQuickReply,
+            ChanCommand::ToggleQuickReply,
+            ChanCommand::TogglePostPreview,
+            ChanCommand::LoadCaptcha,
+            ChanCommand::ToggleCaptchaFocus,
+            ChanCommand::SubmitPost,
+            ChanCommand::PasteComposerClipboard,
+            ChanCommand::AttachComposerFile,
+            ChanCommand::QrToggleSage,
+            ChanCommand::QrToggleSpoiler,
+            ChanCommand::QrToggleRandomizeFilename,
+            ChanCommand::QrTogglePin,
+            ChanCommand::QrToggleDetach,
+            ChanCommand::DeleteSelectedPost,
+            ChanCommand::TogglePostYou,
+            ChanCommand::NavigateNextYouReply,
+            ChanCommand::NavigatePrevYouReply,
+            ChanCommand::JumpToNewPosts,
+            ChanCommand::TogglePostSelection,
+            ChanCommand::ClearPostSelection,
+            ChanCommand::ScreenshotSelectedPosts,
+            ChanCommand::ScreenshotThread,
+            ChanCommand::ScreenshotSaveAs,
         ]
     }
 
@@ -251,341 +251,363 @@ impl AppCommand {
     pub fn is_shared_stream_command(self) -> bool {
         matches!(
             self,
-            AppCommand::NavigateNext
-                | AppCommand::NavigatePrev
-                | AppCommand::NavigateTop
-                | AppCommand::NavigateBottom
-                | AppCommand::ScrollSelectedToTop
-                | AppCommand::ScrollSelectedToBottom
-                | AppCommand::ScrollViewUp
-                | AppCommand::ScrollViewDown
-                | AppCommand::ScrollViewPageUp
-                | AppCommand::ScrollViewPageDown
-                | AppCommand::JumpBackward
-                | AppCommand::JumpForward
-                | AppCommand::TogglePostNesting
-                | AppCommand::ToggleSubNesting
-                | AppCommand::NavigateNextNested
-                | AppCommand::NavigatePrevNested
-                | AppCommand::CloseFocusedNestedPost
-                | AppCommand::JumpToFocusedNestedPost
-                | AppCommand::OpenSelected
-                | AppCommand::OpenThreadBackground
-                | AppCommand::OpenThreadPrivate
-                | AppCommand::OpenThreadPrivateBackground
-                | AppCommand::ToggleInlineExpand
-                | AppCommand::TogglePostAttachmentsExpand
-                | AppCommand::ToggleAllInlineExpand
-                | AppCommand::ToggleMediaZoom
-                | AppCommand::NavigatePrevAttachment
-                | AppCommand::NavigateNextAttachment
-                | AppCommand::OpenImageExternal
-                | AppCommand::OpenInBrowser
-                | AppCommand::RefreshView
-                | AppCommand::ToggleAutoUpdate
-                | AppCommand::ToggleImagesOnly
-                | AppCommand::CopyPostText
-                | AppCommand::DeleteSelectedPost
-                | AppCommand::TogglePostSelection
-                | AppCommand::ClearPostSelection
-                | AppCommand::ToggleSelectedOnly
-                | AppCommand::ScreenshotSelectedPosts
-                | AppCommand::ScreenshotThread
-                | AppCommand::ScreenshotSaveAs
-                | AppCommand::OpenQuickReply
-                | AppCommand::QuoteSelectedPost
-                | AppCommand::SubmitPost
-                | AppCommand::PasteComposerClipboard
-                | AppCommand::AttachComposerFile
+            ChanCommand::NavigateNext
+                | ChanCommand::NavigatePrev
+                | ChanCommand::NavigateTop
+                | ChanCommand::NavigateBottom
+                | ChanCommand::ScrollSelectedToTop
+                | ChanCommand::ScrollSelectedToBottom
+                | ChanCommand::ScrollViewUp
+                | ChanCommand::ScrollViewDown
+                | ChanCommand::ScrollViewPageUp
+                | ChanCommand::ScrollViewPageDown
+                | ChanCommand::JumpBackward
+                | ChanCommand::JumpForward
+                | ChanCommand::TogglePostNesting
+                | ChanCommand::ToggleSubNesting
+                | ChanCommand::NavigateNextNested
+                | ChanCommand::NavigatePrevNested
+                | ChanCommand::CloseFocusedNestedPost
+                | ChanCommand::JumpToFocusedNestedPost
+                | ChanCommand::OpenSelected
+                | ChanCommand::OpenThreadBackground
+                | ChanCommand::OpenThreadPrivate
+                | ChanCommand::OpenThreadPrivateBackground
+                | ChanCommand::ToggleInlineExpand
+                | ChanCommand::TogglePostAttachmentsExpand
+                | ChanCommand::ToggleAllInlineExpand
+                | ChanCommand::ToggleMediaZoom
+                | ChanCommand::NavigatePrevAttachment
+                | ChanCommand::NavigateNextAttachment
+                | ChanCommand::OpenImageExternal
+                | ChanCommand::OpenInBrowser
+                | ChanCommand::RefreshView
+                | ChanCommand::ToggleAutoUpdate
+                | ChanCommand::ToggleImagesOnly
+                | ChanCommand::CopyPostText
+                | ChanCommand::DeleteSelectedPost
+                | ChanCommand::TogglePostSelection
+                | ChanCommand::ClearPostSelection
+                | ChanCommand::ToggleSelectedOnly
+                | ChanCommand::ScreenshotSelectedPosts
+                | ChanCommand::ScreenshotThread
+                | ChanCommand::ScreenshotSaveAs
+                | ChanCommand::OpenQuickReply
+                | ChanCommand::QuoteSelectedPost
+                | ChanCommand::SubmitPost
+                | ChanCommand::PasteComposerClipboard
+                | ChanCommand::AttachComposerFile
         )
     }
 
     pub fn keybind_scope(self, quick_reply_panel_key: &str) -> KeybindScope {
         match self {
-            AppCommand::TogglePostPreview
-            | AppCommand::LoadCaptcha
-            | AppCommand::ToggleCaptchaFocus
-            | AppCommand::QrToggleSage
-            | AppCommand::QrToggleSpoiler
-            | AppCommand::QrToggleRandomizeFilename
-            | AppCommand::QrTogglePin
-            | AppCommand::QrToggleDetach => KeybindScope::Panel(quick_reply_panel_key.to_string()),
-            AppCommand::SubmitPost
-            | AppCommand::PasteComposerClipboard
-            | AppCommand::AttachComposerFile => KeybindScope::AnyOpenPanel,
+            ChanCommand::TogglePostPreview
+            | ChanCommand::LoadCaptcha
+            | ChanCommand::ToggleCaptchaFocus
+            | ChanCommand::QrToggleSage
+            | ChanCommand::QrToggleSpoiler
+            | ChanCommand::QrToggleRandomizeFilename
+            | ChanCommand::QrTogglePin
+            | ChanCommand::QrToggleDetach => KeybindScope::Panel(quick_reply_panel_key.to_string()),
+            ChanCommand::SubmitPost
+            | ChanCommand::PasteComposerClipboard
+            | ChanCommand::AttachComposerFile => KeybindScope::AnyOpenPanel,
             _ => KeybindScope::Tab,
+        }
+    }
+
+    /// Maps canonical domain-neutral stream commands onto [`scry_core::StreamCommand`].
+    pub const fn as_stream_command(self) -> Option<scry_core::StreamCommand> {
+        match self {
+            ChanCommand::NavigateNext => Some(scry_core::StreamCommand::Next),
+            ChanCommand::NavigatePrev => Some(scry_core::StreamCommand::Prev),
+            ChanCommand::NavigateTop => Some(scry_core::StreamCommand::Top),
+            ChanCommand::NavigateBottom => Some(scry_core::StreamCommand::Bottom),
+            ChanCommand::ScrollSelectedToTop => Some(scry_core::StreamCommand::AlignTop),
+            ChanCommand::ScrollSelectedToBottom => Some(scry_core::StreamCommand::AlignBottom),
+            ChanCommand::ScrollViewUp => Some(scry_core::StreamCommand::ScrollUp),
+            ChanCommand::ScrollViewDown => Some(scry_core::StreamCommand::ScrollDown),
+            ChanCommand::ScrollViewPageUp => Some(scry_core::StreamCommand::PageUp),
+            ChanCommand::ScrollViewPageDown => Some(scry_core::StreamCommand::PageDown),
+            ChanCommand::JumpBackward => Some(scry_core::StreamCommand::JumpBack),
+            ChanCommand::JumpForward => Some(scry_core::StreamCommand::JumpForward),
+            ChanCommand::TogglePostSelection => Some(scry_core::StreamCommand::ToggleSelection),
+            ChanCommand::ClearPostSelection => Some(scry_core::StreamCommand::ClearSelection),
+            ChanCommand::ToggleSelectedOnly => Some(scry_core::StreamCommand::ToggleSelectedOnly),
+            _ => None,
         }
     }
 
     pub fn action_name(&self) -> &'static str {
         match self {
-            AppCommand::NavigateNext => STREAM_ACTION_NEXT,
-            AppCommand::NavigatePrev => STREAM_ACTION_PREV,
-            AppCommand::NavigateTop => STREAM_ACTION_TOP,
-            AppCommand::NavigateBottom => STREAM_ACTION_BOTTOM,
-            AppCommand::ScrollSelectedToTop => STREAM_ACTION_ALIGN_TOP,
-            AppCommand::ScrollSelectedToBottom => STREAM_ACTION_ALIGN_BOTTOM,
-            AppCommand::OpenSelected => STREAM_ACTION_ACTIVATE,
-            AppCommand::OpenThreadBackground => STREAM_ACTION_OPEN_BACKGROUND,
-            AppCommand::OpenThreadPrivate => STREAM_ACTION_OPEN_PRIVATE,
-            AppCommand::OpenThreadPrivateBackground => STREAM_ACTION_OPEN_PRIVATE_BACKGROUND,
-            AppCommand::OpenImageExternal => STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
-            AppCommand::OpenInBrowser => STREAM_ACTION_OPEN_IN_BROWSER,
-            AppCommand::OpenFileExplorer => "open_file_explorer",
-            AppCommand::ToggleImagesOnly => STREAM_ACTION_TOGGLE_MEDIA_ONLY,
-            AppCommand::ToggleGallery => "toggle_gallery",
-            AppCommand::ToggleSelectedOnly => STREAM_ACTION_TOGGLE_SELECTED_ONLY,
-            AppCommand::ToggleCatalog => "toggle_catalog",
-            AppCommand::RefreshView => STREAM_ACTION_REFRESH,
-            AppCommand::RefreshAllThreads => "refresh_all_threads",
-            AppCommand::ToggleInlineExpand => STREAM_ACTION_TOGGLE_INLINE_EXPAND,
-            AppCommand::TogglePostAttachmentsExpand => STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
-            AppCommand::ToggleAllInlineExpand => STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
-            AppCommand::ToggleMediaZoom => STREAM_ACTION_ZOOM_MEDIA,
-            AppCommand::NavigateNextAttachment => STREAM_ACTION_NEXT_ATTACHMENT,
-            AppCommand::NavigatePrevAttachment => STREAM_ACTION_PREV_ATTACHMENT,
-            AppCommand::ToggleVideoPlayback => "toggle_video_playback",
-            AppCommand::ToggleVideoMute => "toggle_video_mute",
-            AppCommand::NextPage => "next_page",
-            AppCommand::PrevPage => "prev_page",
-            AppCommand::ToggleAutoUpdate => STREAM_ACTION_TOGGLE_AUTO_REFRESH,
-            AppCommand::TogglePostNesting => STREAM_ACTION_TOGGLE_POST_NESTING,
-            AppCommand::NavigateNextNested => STREAM_ACTION_NEXT_NESTED,
-            AppCommand::NavigatePrevNested => STREAM_ACTION_PREV_NESTED,
-            AppCommand::ToggleSubNesting => STREAM_ACTION_TOGGLE_SUB_NESTING,
-            AppCommand::CloseFocusedNestedPost => STREAM_ACTION_CLOSE_NESTED,
-            AppCommand::JumpToFocusedNestedPost => STREAM_ACTION_JUMP_TO_NESTED_POST,
-            AppCommand::JumpBackward => STREAM_ACTION_JUMP_BACK,
-            AppCommand::JumpForward => STREAM_ACTION_JUMP_FORWARD,
-            AppCommand::ScrollViewUp => STREAM_ACTION_SCROLL_UP,
-            AppCommand::ScrollViewDown => STREAM_ACTION_SCROLL_DOWN,
-            AppCommand::ScrollViewPageUp => STREAM_ACTION_PAGE_UP,
-            AppCommand::ScrollViewPageDown => STREAM_ACTION_PAGE_DOWN,
-            AppCommand::FocusFilterInput => "focus_filter_input",
-            AppCommand::OpenArchive => "open_archive",
-            AppCommand::ArchiveCycleBoard => "archive_cycle_board",
-            AppCommand::ArchiveRescan => "archive_rescan",
-            AppCommand::ArchiveToggleFullMedia => "archive_toggle_full_media",
-            AppCommand::CycleCatalogSort => "cycle_catalog_sort",
-            AppCommand::CopyPostText => STREAM_ACTION_COPY_TEXT,
-            AppCommand::CopyPostMedia => "copy_post_media",
-            AppCommand::QuoteSelectedPost => STREAM_ACTION_REPLY_POST,
-            AppCommand::OpenQuickReply => STREAM_ACTION_OPEN_COMPOSER,
-            AppCommand::ToggleQuickReply => "toggle_quick_reply",
-            AppCommand::TogglePostPreview => "toggle_post_preview",
-            AppCommand::LoadCaptcha => "load_captcha",
-            AppCommand::ToggleCaptchaFocus => "toggle_captcha_focus",
-            AppCommand::SubmitPost => STREAM_ACTION_SUBMIT_COMPOSER,
-            AppCommand::PasteComposerClipboard => STREAM_ACTION_PASTE_COMPOSER,
-            AppCommand::AttachComposerFile => STREAM_ACTION_ATTACH_COMPOSER,
-            AppCommand::QrToggleSage => "qr_toggle_sage",
-            AppCommand::QrToggleSpoiler => "qr_toggle_spoiler",
-            AppCommand::QrToggleRandomizeFilename => "qr_toggle_randomize_filename",
-            AppCommand::QrTogglePin => "qr_toggle_pin",
-            AppCommand::QrToggleDetach => "qr_toggle_detach",
-            AppCommand::DeleteSelectedPost => STREAM_ACTION_DELETE_POST,
-            AppCommand::TogglePostYou => "toggle_post_you",
-            AppCommand::NavigateNextYouReply => "navigate_next_you_reply",
-            AppCommand::NavigatePrevYouReply => "navigate_prev_you_reply",
-            AppCommand::JumpToNewPosts => "jump_to_new_posts",
-            AppCommand::TogglePostSelection => STREAM_ACTION_TOGGLE_SELECTION,
-            AppCommand::ClearPostSelection => STREAM_ACTION_CLEAR_SELECTION,
-            AppCommand::ScreenshotSelectedPosts => STREAM_ACTION_SCREENSHOT_SELECTED,
-            AppCommand::ScreenshotThread => STREAM_ACTION_SCREENSHOT_STREAM,
-            AppCommand::ScreenshotSaveAs => STREAM_ACTION_SCREENSHOT_SAVE_AS,
+            ChanCommand::NavigateNext => STREAM_ACTION_NEXT,
+            ChanCommand::NavigatePrev => STREAM_ACTION_PREV,
+            ChanCommand::NavigateTop => STREAM_ACTION_TOP,
+            ChanCommand::NavigateBottom => STREAM_ACTION_BOTTOM,
+            ChanCommand::ScrollSelectedToTop => STREAM_ACTION_ALIGN_TOP,
+            ChanCommand::ScrollSelectedToBottom => STREAM_ACTION_ALIGN_BOTTOM,
+            ChanCommand::OpenSelected => STREAM_ACTION_ACTIVATE,
+            ChanCommand::OpenThreadBackground => STREAM_ACTION_OPEN_BACKGROUND,
+            ChanCommand::OpenThreadPrivate => STREAM_ACTION_OPEN_PRIVATE,
+            ChanCommand::OpenThreadPrivateBackground => STREAM_ACTION_OPEN_PRIVATE_BACKGROUND,
+            ChanCommand::OpenImageExternal => STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
+            ChanCommand::OpenInBrowser => STREAM_ACTION_OPEN_IN_BROWSER,
+            ChanCommand::OpenFileExplorer => "open_file_explorer",
+            ChanCommand::ToggleImagesOnly => STREAM_ACTION_TOGGLE_MEDIA_ONLY,
+            ChanCommand::ToggleGallery => "toggle_gallery",
+            ChanCommand::ToggleSelectedOnly => STREAM_ACTION_TOGGLE_SELECTED_ONLY,
+            ChanCommand::ToggleCatalog => "toggle_catalog",
+            ChanCommand::RefreshView => STREAM_ACTION_REFRESH,
+            ChanCommand::RefreshAllThreads => "refresh_all_threads",
+            ChanCommand::ToggleInlineExpand => STREAM_ACTION_TOGGLE_INLINE_EXPAND,
+            ChanCommand::TogglePostAttachmentsExpand => STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
+            ChanCommand::ToggleAllInlineExpand => STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
+            ChanCommand::ToggleMediaZoom => STREAM_ACTION_ZOOM_MEDIA,
+            ChanCommand::NavigateNextAttachment => STREAM_ACTION_NEXT_ATTACHMENT,
+            ChanCommand::NavigatePrevAttachment => STREAM_ACTION_PREV_ATTACHMENT,
+            ChanCommand::ToggleVideoPlayback => "toggle_video_playback",
+            ChanCommand::ToggleVideoMute => "toggle_video_mute",
+            ChanCommand::NextPage => "next_page",
+            ChanCommand::PrevPage => "prev_page",
+            ChanCommand::ToggleAutoUpdate => STREAM_ACTION_TOGGLE_AUTO_REFRESH,
+            ChanCommand::TogglePostNesting => STREAM_ACTION_TOGGLE_POST_NESTING,
+            ChanCommand::NavigateNextNested => STREAM_ACTION_NEXT_NESTED,
+            ChanCommand::NavigatePrevNested => STREAM_ACTION_PREV_NESTED,
+            ChanCommand::ToggleSubNesting => STREAM_ACTION_TOGGLE_SUB_NESTING,
+            ChanCommand::CloseFocusedNestedPost => STREAM_ACTION_CLOSE_NESTED,
+            ChanCommand::JumpToFocusedNestedPost => STREAM_ACTION_JUMP_TO_NESTED_POST,
+            ChanCommand::JumpBackward => STREAM_ACTION_JUMP_BACK,
+            ChanCommand::JumpForward => STREAM_ACTION_JUMP_FORWARD,
+            ChanCommand::ScrollViewUp => STREAM_ACTION_SCROLL_UP,
+            ChanCommand::ScrollViewDown => STREAM_ACTION_SCROLL_DOWN,
+            ChanCommand::ScrollViewPageUp => STREAM_ACTION_PAGE_UP,
+            ChanCommand::ScrollViewPageDown => STREAM_ACTION_PAGE_DOWN,
+            ChanCommand::FocusFilterInput => "focus_filter_input",
+            ChanCommand::OpenArchive => "open_archive",
+            ChanCommand::ArchiveCycleBoard => "archive_cycle_board",
+            ChanCommand::ArchiveRescan => "archive_rescan",
+            ChanCommand::ArchiveToggleFullMedia => "archive_toggle_full_media",
+            ChanCommand::CycleCatalogSort => "cycle_catalog_sort",
+            ChanCommand::CopyPostText => STREAM_ACTION_COPY_TEXT,
+            ChanCommand::CopyPostMedia => "copy_post_media",
+            ChanCommand::QuoteSelectedPost => STREAM_ACTION_REPLY_POST,
+            ChanCommand::OpenQuickReply => STREAM_ACTION_OPEN_COMPOSER,
+            ChanCommand::ToggleQuickReply => "toggle_quick_reply",
+            ChanCommand::TogglePostPreview => "toggle_post_preview",
+            ChanCommand::LoadCaptcha => "load_captcha",
+            ChanCommand::ToggleCaptchaFocus => "toggle_captcha_focus",
+            ChanCommand::SubmitPost => STREAM_ACTION_SUBMIT_COMPOSER,
+            ChanCommand::PasteComposerClipboard => STREAM_ACTION_PASTE_COMPOSER,
+            ChanCommand::AttachComposerFile => STREAM_ACTION_ATTACH_COMPOSER,
+            ChanCommand::QrToggleSage => "qr_toggle_sage",
+            ChanCommand::QrToggleSpoiler => "qr_toggle_spoiler",
+            ChanCommand::QrToggleRandomizeFilename => "qr_toggle_randomize_filename",
+            ChanCommand::QrTogglePin => "qr_toggle_pin",
+            ChanCommand::QrToggleDetach => "qr_toggle_detach",
+            ChanCommand::DeleteSelectedPost => STREAM_ACTION_DELETE_POST,
+            ChanCommand::TogglePostYou => "toggle_post_you",
+            ChanCommand::NavigateNextYouReply => "navigate_next_you_reply",
+            ChanCommand::NavigatePrevYouReply => "navigate_prev_you_reply",
+            ChanCommand::JumpToNewPosts => "jump_to_new_posts",
+            ChanCommand::TogglePostSelection => STREAM_ACTION_TOGGLE_SELECTION,
+            ChanCommand::ClearPostSelection => STREAM_ACTION_CLEAR_SELECTION,
+            ChanCommand::ScreenshotSelectedPosts => STREAM_ACTION_SCREENSHOT_SELECTED,
+            ChanCommand::ScreenshotThread => STREAM_ACTION_SCREENSHOT_STREAM,
+            ChanCommand::ScreenshotSaveAs => STREAM_ACTION_SCREENSHOT_SAVE_AS,
         }
     }
 
     pub fn label(&self) -> &'static str {
         match self {
-            AppCommand::NavigateNext => "Next Item",
-            AppCommand::NavigatePrev => "Previous Item",
-            AppCommand::NavigateTop => "Jump to Top",
-            AppCommand::NavigateBottom => "Jump to Bottom",
-            AppCommand::ScrollSelectedToTop => "Align Focused Item to Top",
-            AppCommand::ScrollSelectedToBottom => "Align Focused Item to Bottom",
-            AppCommand::OpenSelected => "Open Focused Item",
-            AppCommand::OpenThreadBackground => "Open Focused Item in Background",
-            AppCommand::OpenThreadPrivate => "Open Focused Item in Private Tab",
-            AppCommand::OpenThreadPrivateBackground => {
+            ChanCommand::NavigateNext => "Next Item",
+            ChanCommand::NavigatePrev => "Previous Item",
+            ChanCommand::NavigateTop => "Jump to Top",
+            ChanCommand::NavigateBottom => "Jump to Bottom",
+            ChanCommand::ScrollSelectedToTop => "Align Focused Item to Top",
+            ChanCommand::ScrollSelectedToBottom => "Align Focused Item to Bottom",
+            ChanCommand::OpenSelected => "Open Focused Item",
+            ChanCommand::OpenThreadBackground => "Open Focused Item in Background",
+            ChanCommand::OpenThreadPrivate => "Open Focused Item in Private Tab",
+            ChanCommand::OpenThreadPrivateBackground => {
                 "Open Focused Item in Private Tab (Background)"
             }
-            AppCommand::OpenImageExternal => "Open Media in External Player / Viewer",
-            AppCommand::OpenInBrowser => "Open in External Web Browser",
-            AppCommand::OpenFileExplorer => "Open Archive Folder in File Manager",
-            AppCommand::ToggleImagesOnly => "Toggle Media-Only Filter",
-            AppCommand::ToggleGallery => "Toggle Gallery Mode",
-            AppCommand::ToggleSelectedOnly => "Toggle Selected Cards Filter",
-            AppCommand::ToggleCatalog => "Toggle Board Index / Catalog",
-            AppCommand::RefreshView => "Refresh Stream",
-            AppCommand::RefreshAllThreads => "Refresh All Threads",
-            AppCommand::ToggleInlineExpand => "Expand Focused Media",
-            AppCommand::TogglePostAttachmentsExpand => "Expand All Post Media",
-            AppCommand::ToggleAllInlineExpand => "Expand All Stream Media",
-            AppCommand::ToggleMediaZoom => "Toggle 1:1 Media Zoom",
-            AppCommand::NavigateNextAttachment => "Next Media Attachment",
-            AppCommand::NavigatePrevAttachment => "Previous Media Attachment",
-            AppCommand::ToggleVideoPlayback => "Play / Pause Video",
-            AppCommand::ToggleVideoMute => "Toggle Video Mute",
-            AppCommand::NextPage => "Next Board Index Page",
-            AppCommand::PrevPage => "Previous Board Index Page",
-            AppCommand::ToggleAutoUpdate => "Toggle Auto-Refresh",
-            AppCommand::TogglePostNesting => "Toggle Inline Replies",
-            AppCommand::NavigateNextNested => "Next Inline Nested Reply",
-            AppCommand::NavigatePrevNested => "Previous Inline Nested Reply",
-            AppCommand::ToggleSubNesting => "Toggle Focused Sub-Replies",
-            AppCommand::CloseFocusedNestedPost => "Close Focused Nested Reply",
-            AppCommand::JumpToFocusedNestedPost => "Jump to Focused Nested Post",
-            AppCommand::JumpBackward => "Jump Backward in Stream",
-            AppCommand::JumpForward => "Jump Forward in Stream",
-            AppCommand::ScrollViewUp => "Scroll View Up",
-            AppCommand::ScrollViewDown => "Scroll View Down",
-            AppCommand::ScrollViewPageUp => "Scroll Page Up",
-            AppCommand::ScrollViewPageDown => "Scroll Page Down",
-            AppCommand::FocusFilterInput => "Focus Filter Posts Input",
-            AppCommand::OpenArchive => "Open Local Archive",
-            AppCommand::ArchiveCycleBoard => "Scroll Post Body to Bottom / Archive: Cycle Board",
-            AppCommand::ArchiveRescan => "Archive: Rescan Local Archive",
-            AppCommand::ArchiveToggleFullMedia => "Archive: Toggle Full Media Filter",
-            AppCommand::CycleCatalogSort => "Cycle Catalog Sort Mode",
-            AppCommand::CopyPostText => "Copy Focused Post Text",
-            AppCommand::CopyPostMedia => "Copy Post Media (Original)",
-            AppCommand::QuoteSelectedPost => "Reply / Quote Focused Post",
-            AppCommand::OpenQuickReply => "Open Composer / New Post",
-            AppCommand::ToggleQuickReply => "Toggle Quick Reply / New Thread",
-            AppCommand::TogglePostPreview => "Toggle Post Edit / Preview",
-            AppCommand::LoadCaptcha => "Load / Reload CAPTCHA",
-            AppCommand::ToggleCaptchaFocus => "Toggle Editor / CAPTCHA Focus",
-            AppCommand::SubmitPost => "Submit Composer Draft",
-            AppCommand::PasteComposerClipboard => "Paste Clipboard into Composer",
-            AppCommand::AttachComposerFile => "Attach File to Composer",
-            AppCommand::QrToggleSage => "Toggle Sage",
-            AppCommand::QrToggleSpoiler => "Toggle Spoiler Attachment",
-            AppCommand::QrToggleRandomizeFilename => "Toggle Randomize Filename",
-            AppCommand::QrTogglePin => "Toggle Keep Quick Reply Open (Pin)",
-            AppCommand::QrToggleDetach => "Detach / Dock Quick Reply Window",
-            AppCommand::DeleteSelectedPost => "Delete Focused Post",
-            AppCommand::TogglePostYou => "Toggle (You) on Selected Post",
-            AppCommand::NavigateNextYouReply => "Jump to Next (You) Post / Reply",
-            AppCommand::NavigatePrevYouReply => "Jump to Prev (You) Post / Reply",
-            AppCommand::JumpToNewPosts => "Jump to First New Post",
-            AppCommand::TogglePostSelection => "Mark / Unmark Focused Card",
-            AppCommand::ClearPostSelection => "Clear Marked Cards",
-            AppCommand::ScreenshotSelectedPosts => "Screenshot Focused / Selected Card(s)",
-            AppCommand::ScreenshotThread => "Screenshot Entire Stream",
-            AppCommand::ScreenshotSaveAs => "Save Screenshot As…",
+            ChanCommand::OpenImageExternal => "Open Media in External Player / Viewer",
+            ChanCommand::OpenInBrowser => "Open in External Web Browser",
+            ChanCommand::OpenFileExplorer => "Open Archive Folder in File Manager",
+            ChanCommand::ToggleImagesOnly => "Toggle Media-Only Filter",
+            ChanCommand::ToggleGallery => "Toggle Gallery Mode",
+            ChanCommand::ToggleSelectedOnly => "Toggle Selected Cards Filter",
+            ChanCommand::ToggleCatalog => "Toggle Board Index / Catalog",
+            ChanCommand::RefreshView => "Refresh Stream",
+            ChanCommand::RefreshAllThreads => "Refresh All Threads",
+            ChanCommand::ToggleInlineExpand => "Expand Focused Media",
+            ChanCommand::TogglePostAttachmentsExpand => "Expand All Post Media",
+            ChanCommand::ToggleAllInlineExpand => "Expand All Stream Media",
+            ChanCommand::ToggleMediaZoom => "Toggle 1:1 Media Zoom",
+            ChanCommand::NavigateNextAttachment => "Next Media Attachment",
+            ChanCommand::NavigatePrevAttachment => "Previous Media Attachment",
+            ChanCommand::ToggleVideoPlayback => "Play / Pause Video",
+            ChanCommand::ToggleVideoMute => "Toggle Video Mute",
+            ChanCommand::NextPage => "Next Board Index Page",
+            ChanCommand::PrevPage => "Previous Board Index Page",
+            ChanCommand::ToggleAutoUpdate => "Toggle Auto-Refresh",
+            ChanCommand::TogglePostNesting => "Toggle Inline Replies",
+            ChanCommand::NavigateNextNested => "Next Inline Nested Reply",
+            ChanCommand::NavigatePrevNested => "Previous Inline Nested Reply",
+            ChanCommand::ToggleSubNesting => "Toggle Focused Sub-Replies",
+            ChanCommand::CloseFocusedNestedPost => "Close Focused Nested Reply",
+            ChanCommand::JumpToFocusedNestedPost => "Jump to Focused Nested Post",
+            ChanCommand::JumpBackward => "Jump Backward in Stream",
+            ChanCommand::JumpForward => "Jump Forward in Stream",
+            ChanCommand::ScrollViewUp => "Scroll View Up",
+            ChanCommand::ScrollViewDown => "Scroll View Down",
+            ChanCommand::ScrollViewPageUp => "Scroll Page Up",
+            ChanCommand::ScrollViewPageDown => "Scroll Page Down",
+            ChanCommand::FocusFilterInput => "Focus Filter Posts Input",
+            ChanCommand::OpenArchive => "Open Local Archive",
+            ChanCommand::ArchiveCycleBoard => "Scroll Post Body to Bottom / Archive: Cycle Board",
+            ChanCommand::ArchiveRescan => "Archive: Rescan Local Archive",
+            ChanCommand::ArchiveToggleFullMedia => "Archive: Toggle Full Media Filter",
+            ChanCommand::CycleCatalogSort => "Cycle Catalog Sort Mode",
+            ChanCommand::CopyPostText => "Copy Focused Post Text",
+            ChanCommand::CopyPostMedia => "Copy Post Media (Original)",
+            ChanCommand::QuoteSelectedPost => "Reply / Quote Focused Post",
+            ChanCommand::OpenQuickReply => "Open Composer / New Post",
+            ChanCommand::ToggleQuickReply => "Toggle Quick Reply / New Thread",
+            ChanCommand::TogglePostPreview => "Toggle Post Edit / Preview",
+            ChanCommand::LoadCaptcha => "Load / Reload CAPTCHA",
+            ChanCommand::ToggleCaptchaFocus => "Toggle Editor / CAPTCHA Focus",
+            ChanCommand::SubmitPost => "Submit Composer Draft",
+            ChanCommand::PasteComposerClipboard => "Paste Clipboard into Composer",
+            ChanCommand::AttachComposerFile => "Attach File to Composer",
+            ChanCommand::QrToggleSage => "Toggle Sage",
+            ChanCommand::QrToggleSpoiler => "Toggle Spoiler Attachment",
+            ChanCommand::QrToggleRandomizeFilename => "Toggle Randomize Filename",
+            ChanCommand::QrTogglePin => "Toggle Keep Quick Reply Open (Pin)",
+            ChanCommand::QrToggleDetach => "Detach / Dock Quick Reply Window",
+            ChanCommand::DeleteSelectedPost => "Delete Focused Post",
+            ChanCommand::TogglePostYou => "Toggle (You) on Selected Post",
+            ChanCommand::NavigateNextYouReply => "Jump to Next (You) Post / Reply",
+            ChanCommand::NavigatePrevYouReply => "Jump to Prev (You) Post / Reply",
+            ChanCommand::JumpToNewPosts => "Jump to First New Post",
+            ChanCommand::TogglePostSelection => "Mark / Unmark Focused Card",
+            ChanCommand::ClearPostSelection => "Clear Marked Cards",
+            ChanCommand::ScreenshotSelectedPosts => "Screenshot Focused / Selected Card(s)",
+            ChanCommand::ScreenshotThread => "Screenshot Entire Stream",
+            ChanCommand::ScreenshotSaveAs => "Save Screenshot As…",
         }
     }
 
     pub fn from_action_name(name: &str) -> Option<Self> {
         match name {
-            STREAM_ACTION_NEXT | "navigate_next" => Some(AppCommand::NavigateNext),
-            STREAM_ACTION_PREV | "navigate_prev" => Some(AppCommand::NavigatePrev),
-            STREAM_ACTION_TOP | "navigate_top" => Some(AppCommand::NavigateTop),
-            STREAM_ACTION_BOTTOM | "navigate_bottom" => Some(AppCommand::NavigateBottom),
+            STREAM_ACTION_NEXT | "navigate_next" => Some(ChanCommand::NavigateNext),
+            STREAM_ACTION_PREV | "navigate_prev" => Some(ChanCommand::NavigatePrev),
+            STREAM_ACTION_TOP | "navigate_top" => Some(ChanCommand::NavigateTop),
+            STREAM_ACTION_BOTTOM | "navigate_bottom" => Some(ChanCommand::NavigateBottom),
             STREAM_ACTION_ALIGN_TOP | "scroll_selected_to_top" => {
-                Some(AppCommand::ScrollSelectedToTop)
+                Some(ChanCommand::ScrollSelectedToTop)
             }
             STREAM_ACTION_ALIGN_BOTTOM | "scroll_selected_to_bottom" => {
-                Some(AppCommand::ScrollSelectedToBottom)
+                Some(ChanCommand::ScrollSelectedToBottom)
             }
-            STREAM_ACTION_ACTIVATE | "open_selected" => Some(AppCommand::OpenSelected),
+            STREAM_ACTION_ACTIVATE | "open_selected" => Some(ChanCommand::OpenSelected),
             STREAM_ACTION_OPEN_BACKGROUND | "open_thread_background" => {
-                Some(AppCommand::OpenThreadBackground)
+                Some(ChanCommand::OpenThreadBackground)
             }
             STREAM_ACTION_OPEN_PRIVATE | "open_thread_private" => {
-                Some(AppCommand::OpenThreadPrivate)
+                Some(ChanCommand::OpenThreadPrivate)
             }
             STREAM_ACTION_OPEN_PRIVATE_BACKGROUND | "open_thread_private_background" => {
-                Some(AppCommand::OpenThreadPrivateBackground)
+                Some(ChanCommand::OpenThreadPrivateBackground)
             }
             STREAM_ACTION_OPEN_EXTERNAL_MEDIA | "open_image_external" => {
-                Some(AppCommand::OpenImageExternal)
+                Some(ChanCommand::OpenImageExternal)
             }
-            STREAM_ACTION_OPEN_IN_BROWSER => Some(AppCommand::OpenInBrowser),
-            "open_file_explorer" => Some(AppCommand::OpenFileExplorer),
+            STREAM_ACTION_OPEN_IN_BROWSER => Some(ChanCommand::OpenInBrowser),
+            "open_file_explorer" => Some(ChanCommand::OpenFileExplorer),
             STREAM_ACTION_TOGGLE_MEDIA_ONLY | "toggle_images_only" => {
-                Some(AppCommand::ToggleImagesOnly)
+                Some(ChanCommand::ToggleImagesOnly)
             }
-            "toggle_gallery" => Some(AppCommand::ToggleGallery),
-            STREAM_ACTION_TOGGLE_SELECTED_ONLY => Some(AppCommand::ToggleSelectedOnly),
-            "toggle_catalog" => Some(AppCommand::ToggleCatalog),
-            STREAM_ACTION_REFRESH | "refresh_view" => Some(AppCommand::RefreshView),
-            "refresh_all_threads" => Some(AppCommand::RefreshAllThreads),
+            "toggle_gallery" => Some(ChanCommand::ToggleGallery),
+            STREAM_ACTION_TOGGLE_SELECTED_ONLY => Some(ChanCommand::ToggleSelectedOnly),
+            "toggle_catalog" => Some(ChanCommand::ToggleCatalog),
+            STREAM_ACTION_REFRESH | "refresh_view" => Some(ChanCommand::RefreshView),
+            "refresh_all_threads" => Some(ChanCommand::RefreshAllThreads),
             STREAM_ACTION_TOGGLE_INLINE_EXPAND | "expand_image" => {
-                Some(AppCommand::ToggleInlineExpand)
+                Some(ChanCommand::ToggleInlineExpand)
             }
             STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND => {
-                Some(AppCommand::TogglePostAttachmentsExpand)
+                Some(ChanCommand::TogglePostAttachmentsExpand)
             }
-            STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND => Some(AppCommand::ToggleAllInlineExpand),
-            STREAM_ACTION_ZOOM_MEDIA | "toggle_media_zoom" => Some(AppCommand::ToggleMediaZoom),
-            STREAM_ACTION_NEXT_ATTACHMENT => Some(AppCommand::NavigateNextAttachment),
-            STREAM_ACTION_PREV_ATTACHMENT => Some(AppCommand::NavigatePrevAttachment),
-            "toggle_video_playback" => Some(AppCommand::ToggleVideoPlayback),
-            "toggle_video_mute" => Some(AppCommand::ToggleVideoMute),
-            "next_page" => Some(AppCommand::NextPage),
-            "prev_page" => Some(AppCommand::PrevPage),
+            STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND => Some(ChanCommand::ToggleAllInlineExpand),
+            STREAM_ACTION_ZOOM_MEDIA | "toggle_media_zoom" => Some(ChanCommand::ToggleMediaZoom),
+            STREAM_ACTION_NEXT_ATTACHMENT => Some(ChanCommand::NavigateNextAttachment),
+            STREAM_ACTION_PREV_ATTACHMENT => Some(ChanCommand::NavigatePrevAttachment),
+            "toggle_video_playback" => Some(ChanCommand::ToggleVideoPlayback),
+            "toggle_video_mute" => Some(ChanCommand::ToggleVideoMute),
+            "next_page" => Some(ChanCommand::NextPage),
+            "prev_page" => Some(ChanCommand::PrevPage),
             STREAM_ACTION_TOGGLE_AUTO_REFRESH | "toggle_auto_update" => {
-                Some(AppCommand::ToggleAutoUpdate)
+                Some(ChanCommand::ToggleAutoUpdate)
             }
-            STREAM_ACTION_TOGGLE_POST_NESTING => Some(AppCommand::TogglePostNesting),
-            STREAM_ACTION_NEXT_NESTED => Some(AppCommand::NavigateNextNested),
-            STREAM_ACTION_PREV_NESTED => Some(AppCommand::NavigatePrevNested),
-            STREAM_ACTION_TOGGLE_SUB_NESTING => Some(AppCommand::ToggleSubNesting),
-            STREAM_ACTION_CLOSE_NESTED => Some(AppCommand::CloseFocusedNestedPost),
-            STREAM_ACTION_JUMP_TO_NESTED_POST => Some(AppCommand::JumpToFocusedNestedPost),
-            STREAM_ACTION_JUMP_BACK | "jump_backward" => Some(AppCommand::JumpBackward),
-            STREAM_ACTION_JUMP_FORWARD | "jump_forward" => Some(AppCommand::JumpForward),
-            STREAM_ACTION_SCROLL_UP | "scroll_view_up" => Some(AppCommand::ScrollViewUp),
-            STREAM_ACTION_SCROLL_DOWN | "scroll_view_down" => Some(AppCommand::ScrollViewDown),
-            STREAM_ACTION_PAGE_UP | "scroll_view_page_up" => Some(AppCommand::ScrollViewPageUp),
+            STREAM_ACTION_TOGGLE_POST_NESTING => Some(ChanCommand::TogglePostNesting),
+            STREAM_ACTION_NEXT_NESTED => Some(ChanCommand::NavigateNextNested),
+            STREAM_ACTION_PREV_NESTED => Some(ChanCommand::NavigatePrevNested),
+            STREAM_ACTION_TOGGLE_SUB_NESTING => Some(ChanCommand::ToggleSubNesting),
+            STREAM_ACTION_CLOSE_NESTED => Some(ChanCommand::CloseFocusedNestedPost),
+            STREAM_ACTION_JUMP_TO_NESTED_POST => Some(ChanCommand::JumpToFocusedNestedPost),
+            STREAM_ACTION_JUMP_BACK | "jump_backward" => Some(ChanCommand::JumpBackward),
+            STREAM_ACTION_JUMP_FORWARD | "jump_forward" => Some(ChanCommand::JumpForward),
+            STREAM_ACTION_SCROLL_UP | "scroll_view_up" => Some(ChanCommand::ScrollViewUp),
+            STREAM_ACTION_SCROLL_DOWN | "scroll_view_down" => Some(ChanCommand::ScrollViewDown),
+            STREAM_ACTION_PAGE_UP | "scroll_view_page_up" => Some(ChanCommand::ScrollViewPageUp),
             STREAM_ACTION_PAGE_DOWN | "scroll_view_page_down" => {
-                Some(AppCommand::ScrollViewPageDown)
+                Some(ChanCommand::ScrollViewPageDown)
             }
-            "focus_filter_input" => Some(AppCommand::FocusFilterInput),
-            "open_archive" => Some(AppCommand::OpenArchive),
-            "archive_cycle_board" => Some(AppCommand::ArchiveCycleBoard),
-            "archive_rescan" => Some(AppCommand::ArchiveRescan),
-            "archive_toggle_full_media" => Some(AppCommand::ArchiveToggleFullMedia),
-            "cycle_catalog_sort" => Some(AppCommand::CycleCatalogSort),
-            STREAM_ACTION_COPY_TEXT => Some(AppCommand::CopyPostText),
-            "copy_post_media" => Some(AppCommand::CopyPostMedia),
-            STREAM_ACTION_REPLY_POST | "quote_selected_post" => Some(AppCommand::QuoteSelectedPost),
-            STREAM_ACTION_OPEN_COMPOSER => Some(AppCommand::OpenQuickReply),
-            "toggle_quick_reply" => Some(AppCommand::ToggleQuickReply),
-            "toggle_post_preview" => Some(AppCommand::TogglePostPreview),
-            "load_captcha" => Some(AppCommand::LoadCaptcha),
-            "toggle_captcha_focus" => Some(AppCommand::ToggleCaptchaFocus),
-            STREAM_ACTION_SUBMIT_COMPOSER | "submit_post" => Some(AppCommand::SubmitPost),
-            STREAM_ACTION_PASTE_COMPOSER => Some(AppCommand::PasteComposerClipboard),
-            STREAM_ACTION_ATTACH_COMPOSER => Some(AppCommand::AttachComposerFile),
-            "qr_toggle_sage" => Some(AppCommand::QrToggleSage),
-            "qr_toggle_spoiler" => Some(AppCommand::QrToggleSpoiler),
-            "qr_toggle_randomize_filename" => Some(AppCommand::QrToggleRandomizeFilename),
-            "qr_toggle_pin" => Some(AppCommand::QrTogglePin),
-            "qr_toggle_detach" => Some(AppCommand::QrToggleDetach),
+            "focus_filter_input" => Some(ChanCommand::FocusFilterInput),
+            "open_archive" => Some(ChanCommand::OpenArchive),
+            "archive_cycle_board" => Some(ChanCommand::ArchiveCycleBoard),
+            "archive_rescan" => Some(ChanCommand::ArchiveRescan),
+            "archive_toggle_full_media" => Some(ChanCommand::ArchiveToggleFullMedia),
+            "cycle_catalog_sort" => Some(ChanCommand::CycleCatalogSort),
+            STREAM_ACTION_COPY_TEXT => Some(ChanCommand::CopyPostText),
+            "copy_post_media" => Some(ChanCommand::CopyPostMedia),
+            STREAM_ACTION_REPLY_POST | "quote_selected_post" => Some(ChanCommand::QuoteSelectedPost),
+            STREAM_ACTION_OPEN_COMPOSER => Some(ChanCommand::OpenQuickReply),
+            "toggle_quick_reply" => Some(ChanCommand::ToggleQuickReply),
+            "toggle_post_preview" => Some(ChanCommand::TogglePostPreview),
+            "load_captcha" => Some(ChanCommand::LoadCaptcha),
+            "toggle_captcha_focus" => Some(ChanCommand::ToggleCaptchaFocus),
+            STREAM_ACTION_SUBMIT_COMPOSER | "submit_post" => Some(ChanCommand::SubmitPost),
+            STREAM_ACTION_PASTE_COMPOSER => Some(ChanCommand::PasteComposerClipboard),
+            STREAM_ACTION_ATTACH_COMPOSER => Some(ChanCommand::AttachComposerFile),
+            "qr_toggle_sage" => Some(ChanCommand::QrToggleSage),
+            "qr_toggle_spoiler" => Some(ChanCommand::QrToggleSpoiler),
+            "qr_toggle_randomize_filename" => Some(ChanCommand::QrToggleRandomizeFilename),
+            "qr_toggle_pin" => Some(ChanCommand::QrTogglePin),
+            "qr_toggle_detach" => Some(ChanCommand::QrToggleDetach),
             STREAM_ACTION_DELETE_POST | "delete_selected_post" => {
-                Some(AppCommand::DeleteSelectedPost)
+                Some(ChanCommand::DeleteSelectedPost)
             }
-            "toggle_post_you" => Some(AppCommand::TogglePostYou),
-            "navigate_next_you_reply" => Some(AppCommand::NavigateNextYouReply),
-            "navigate_prev_you_reply" => Some(AppCommand::NavigatePrevYouReply),
-            "jump_to_new_posts" => Some(AppCommand::JumpToNewPosts),
+            "toggle_post_you" => Some(ChanCommand::TogglePostYou),
+            "navigate_next_you_reply" => Some(ChanCommand::NavigateNextYouReply),
+            "navigate_prev_you_reply" => Some(ChanCommand::NavigatePrevYouReply),
+            "jump_to_new_posts" => Some(ChanCommand::JumpToNewPosts),
             STREAM_ACTION_TOGGLE_SELECTION | "toggle_post_selection" => {
-                Some(AppCommand::TogglePostSelection)
+                Some(ChanCommand::TogglePostSelection)
             }
             STREAM_ACTION_CLEAR_SELECTION | "clear_post_selection" => {
-                Some(AppCommand::ClearPostSelection)
+                Some(ChanCommand::ClearPostSelection)
             }
             STREAM_ACTION_SCREENSHOT_SELECTED | "screenshot_selected_posts" => {
-                Some(AppCommand::ScreenshotSelectedPosts)
+                Some(ChanCommand::ScreenshotSelectedPosts)
             }
             STREAM_ACTION_SCREENSHOT_STREAM | "screenshot_thread" => {
-                Some(AppCommand::ScreenshotThread)
+                Some(ChanCommand::ScreenshotThread)
             }
             STREAM_ACTION_SCREENSHOT_SAVE_AS | "save_screenshot_as" => {
-                Some(AppCommand::ScreenshotSaveAs)
+                Some(ChanCommand::ScreenshotSaveAs)
             }
             _ => None,
         }
@@ -597,25 +619,25 @@ impl AppCommand {
     pub fn is_allowed_while_input_focused(self) -> bool {
         matches!(
             self,
-            AppCommand::SubmitPost
-                | AppCommand::PasteComposerClipboard
-                | AppCommand::AttachComposerFile
-                | AppCommand::LoadCaptcha
-                | AppCommand::ToggleCaptchaFocus
-                | AppCommand::TogglePostPreview
-                | AppCommand::QrToggleSage
-                | AppCommand::QrToggleSpoiler
-                | AppCommand::QrToggleRandomizeFilename
-                | AppCommand::QrTogglePin
-                | AppCommand::QrToggleDetach
-                | AppCommand::FocusFilterInput
-                | AppCommand::OpenArchive
-                | AppCommand::ScreenshotThread
-                | AppCommand::ScreenshotSaveAs
-                | AppCommand::TogglePostSelection
-                | AppCommand::ClearPostSelection
-                | AppCommand::ToggleSelectedOnly
-                | AppCommand::ToggleQuickReply
+            ChanCommand::SubmitPost
+                | ChanCommand::PasteComposerClipboard
+                | ChanCommand::AttachComposerFile
+                | ChanCommand::LoadCaptcha
+                | ChanCommand::ToggleCaptchaFocus
+                | ChanCommand::TogglePostPreview
+                | ChanCommand::QrToggleSage
+                | ChanCommand::QrToggleSpoiler
+                | ChanCommand::QrToggleRandomizeFilename
+                | ChanCommand::QrTogglePin
+                | ChanCommand::QrToggleDetach
+                | ChanCommand::FocusFilterInput
+                | ChanCommand::OpenArchive
+                | ChanCommand::ScreenshotThread
+                | ChanCommand::ScreenshotSaveAs
+                | ChanCommand::TogglePostSelection
+                | ChanCommand::ClearPostSelection
+                | ChanCommand::ToggleSelectedOnly
+                | ChanCommand::ToggleQuickReply
         )
     }
 }
@@ -625,11 +647,11 @@ impl AppCommand {
 pub struct CommandEvent {
     pub id: u64,
     pub target_tab_id: Option<TabId>,
-    pub command: AppCommand,
+    pub command: ChanCommand,
 }
 
 impl CommandEvent {
-    pub fn new(id: u64, target_tab_id: Option<TabId>, command: AppCommand) -> Self {
+    pub fn new(id: u64, target_tab_id: Option<TabId>, command: ChanCommand) -> Self {
         Self {
             id,
             target_tab_id,
@@ -727,7 +749,7 @@ pub enum KeyPressAction {
 
 /// Arbitrates a key press across active `ChanPlugin` modal layers (inline delete confirmation,
 /// `QuickReply` composer focus cycling, and mouseless CAPTCHA wizard), returning [`KeyPressAction::None`]
-/// for all non-modal keys so `BrowserShell` and `ViewRouter` handle `ShellCommand` and `AppCommand` sequences.
+/// for all non-modal keys so `BrowserShell` and `ViewRouter` handle `ShellCommand` and `ChanCommand` sequences.
 pub fn resolve_key_press(input: &KeyPressInput, ctx: KeyPressContext) -> KeyPressAction {
     let key = &input.key;
     let code = &input.code;
@@ -826,7 +848,7 @@ mod tests {
     fn build_chan_unique_specs() -> Vec<PluginKeybindSpec> {
         let defaults = default_keybinds();
         let mut out = Vec::new();
-        for section in AppCommand::KEYBIND_SECTIONS {
+        for section in ChanCommand::KEYBIND_SECTIONS {
             for &cmd in section.commands {
                 let name = cmd.action_name();
                 let seqs = defaults.get(name).cloned().unwrap_or_default();
@@ -848,7 +870,7 @@ mod tests {
         is_input_focused: bool,
         chan_overrides: &HashMap<String, Vec<String>>,
         shared_overrides: &HashMap<String, Vec<String>>,
-    ) -> Option<AppCommand> {
+    ) -> Option<ChanCommand> {
         let chan_specs = build_chan_unique_specs();
         let shared_specs = default_stream_keybind_specs();
         let chan_compiled = CompiledPluginKeybinds::compile(&chan_specs, chan_overrides);
@@ -857,13 +879,13 @@ mod tests {
         if let SequenceMatchOutcome::Matched(act) =
             chan_compiled.match_input("chan", input, is_input_focused, &mut seq)
         {
-            return AppCommand::from_action_name(&act);
+            return ChanCommand::from_action_name(&act);
         }
         let mut s_seq = KeySequenceState::default();
         if let SequenceMatchOutcome::Matched(act) =
             shared_compiled.match_input("shared", input, is_input_focused, &mut s_seq)
         {
-            return AppCommand::from_action_name(&act);
+            return ChanCommand::from_action_name(&act);
         }
         None
     }
@@ -873,15 +895,15 @@ mod tests {
         let shared = default_stream_keybind_specs();
         assert_eq!(shared.len(), 46);
         for spec in &shared {
-            let cmd = AppCommand::from_action_name(&spec.action_id).unwrap_or_else(|| {
+            let cmd = ChanCommand::from_action_name(&spec.action_id).unwrap_or_else(|| {
                 panic!(
-                    "Shared stream action '{}' must map to an AppCommand",
+                    "Shared stream action '{}' must map to an ChanCommand",
                     spec.action_id
                 )
             });
             assert!(
                 cmd.is_shared_stream_command(),
-                "AppCommand::{cmd:?} for '{}' must report is_shared_stream_command() == true",
+                "ChanCommand::{cmd:?} for '{}' must report is_shared_stream_command() == true",
                 spec.action_id
             );
             assert_eq!(cmd.action_name(), spec.action_id);
@@ -894,7 +916,7 @@ mod tests {
         let j_key = KeyPressInput::char("j", DomainKeyCode::KeyJ);
         assert_eq!(
             match_chan_or_shared(&j_key, false, &empty, &empty),
-            Some(AppCommand::NavigateNext)
+            Some(ChanCommand::NavigateNext)
         );
         assert_eq!(match_chan_or_shared(&j_key, true, &empty, &empty), None);
 
@@ -902,24 +924,24 @@ mod tests {
         let enter_key = KeyPressInput::named(DomainNamedKey::Enter, DomainKeyCode::Enter);
         assert_eq!(
             match_chan_or_shared(&o_key, false, &empty, &empty),
-            Some(AppCommand::OpenSelected)
+            Some(ChanCommand::OpenSelected)
         );
         assert_eq!(
             match_chan_or_shared(&enter_key, false, &empty, &empty),
-            Some(AppCommand::OpenSelected)
+            Some(ChanCommand::OpenSelected)
         );
         assert_eq!(match_chan_or_shared(&o_key, true, &empty, &empty), None);
 
         let cap_o_key = KeyPressInput::char("O", DomainKeyCode::KeyO);
         assert_eq!(
             match_chan_or_shared(&cap_o_key, false, &empty, &empty),
-            Some(AppCommand::OpenImageExternal)
+            Some(ChanCommand::OpenImageExternal)
         );
 
         let w_key = KeyPressInput::char("w", DomainKeyCode::KeyW);
         assert_eq!(
             match_chan_or_shared(&w_key, false, &empty, &empty),
-            Some(AppCommand::OpenInBrowser)
+            Some(ChanCommand::OpenInBrowser)
         );
     }
 
@@ -946,7 +968,7 @@ mod tests {
                 &empty,
                 &empty
             ),
-            Some(AppCommand::OpenFileExplorer)
+            Some(ChanCommand::OpenFileExplorer)
         );
         assert_eq!(
             match_chan_or_shared(
@@ -955,7 +977,7 @@ mod tests {
                 &empty,
                 &empty
             ),
-            Some(AppCommand::ToggleVideoPlayback)
+            Some(ChanCommand::ToggleVideoPlayback)
         );
         assert_eq!(
             match_chan_or_shared(
@@ -964,7 +986,7 @@ mod tests {
                 &empty,
                 &empty
             ),
-            Some(AppCommand::ToggleVideoMute)
+            Some(ChanCommand::ToggleVideoMute)
         );
         assert_eq!(
             match_chan_or_shared(
@@ -973,12 +995,12 @@ mod tests {
                 &empty,
                 &empty
             ),
-            Some(AppCommand::CopyPostMedia)
+            Some(ChanCommand::CopyPostMedia)
         );
         let ctrl_f = KeyPressInput::char("f", DomainKeyCode::KeyF).with_ctrl();
         assert_eq!(
             match_chan_or_shared(&ctrl_f, true, &empty, &empty),
-            Some(AppCommand::FocusFilterInput)
+            Some(ChanCommand::FocusFilterInput)
         );
 
         let mut shared_custom = HashMap::new();
@@ -990,7 +1012,7 @@ mod tests {
         );
         assert_eq!(
             match_chan_or_shared(&j_key.with_ctrl(), false, &empty, &shared_custom),
-            Some(AppCommand::NavigateNext)
+            Some(ChanCommand::NavigateNext)
         );
     }
 
@@ -1001,12 +1023,12 @@ mod tests {
         assert_eq!(match_chan_or_shared(&enter, true, &empty, &empty), None);
         assert_eq!(
             match_chan_or_shared(&enter.with_ctrl(), true, &empty, &empty),
-            Some(AppCommand::SubmitPost)
+            Some(ChanCommand::SubmitPost)
         );
         let alt_o = KeyPressInput::char("o", DomainKeyCode::KeyO).with_alt();
         assert_eq!(
             match_chan_or_shared(&alt_o, false, &empty, &empty),
-            Some(AppCommand::OpenThreadBackground)
+            Some(ChanCommand::OpenThreadBackground)
         );
         assert_eq!(match_chan_or_shared(&alt_o, true, &empty, &empty), None);
     }
@@ -1066,7 +1088,7 @@ mod tests {
                 &empty,
                 &empty
             ),
-            Some(AppCommand::TogglePostSelection)
+            Some(ChanCommand::TogglePostSelection)
         );
         assert_eq!(
             match_chan_or_shared(
@@ -1075,7 +1097,7 @@ mod tests {
                 &empty,
                 &empty
             ),
-            Some(AppCommand::ScreenshotSelectedPosts)
+            Some(ChanCommand::ScreenshotSelectedPosts)
         );
         assert_eq!(
             match_chan_or_shared(
@@ -1086,7 +1108,7 @@ mod tests {
                 &empty,
                 &empty
             ),
-            Some(AppCommand::ScreenshotThread)
+            Some(ChanCommand::ScreenshotThread)
         );
     }
 
@@ -1094,7 +1116,7 @@ mod tests {
     fn test_keybind_sections_partition_all_chan_unique_commands_exactly() {
         let defaults = default_keybinds();
         let mut seen = Vec::new();
-        for section in AppCommand::KEYBIND_SECTIONS {
+        for section in ChanCommand::KEYBIND_SECTIONS {
             assert_ne!(
                 section.title,
                 section.title.to_ascii_uppercase(),
@@ -1109,7 +1131,7 @@ mod tests {
                 );
                 assert!(
                     !seen.contains(&cmd),
-                    "Duplicate command {:?} in AppCommand::KEYBIND_SECTIONS",
+                    "Duplicate command {:?} in ChanCommand::KEYBIND_SECTIONS",
                     cmd
                 );
                 assert!(!cmd.label().is_empty());
@@ -1121,7 +1143,7 @@ mod tests {
                 seen.push(cmd);
             }
         }
-        let expected_unique: Vec<AppCommand> = AppCommand::all()
+        let expected_unique: Vec<ChanCommand> = ChanCommand::all()
             .iter()
             .copied()
             .filter(|c| !c.is_shared_stream_command())
@@ -1129,7 +1151,7 @@ mod tests {
         for &cmd in &expected_unique {
             assert!(
                 seen.contains(&cmd),
-                "Unique AppCommand::{:?} ({}) is missing from AppCommand::KEYBIND_SECTIONS",
+                "Unique ChanCommand::{:?} ({}) is missing from ChanCommand::KEYBIND_SECTIONS",
                 cmd,
                 cmd.action_name()
             );

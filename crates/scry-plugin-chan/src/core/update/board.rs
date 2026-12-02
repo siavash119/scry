@@ -6,7 +6,7 @@ use scry_runtime::{
 use crate::core::geometry::clamp_focus_to_viewport_headless;
 use crate::core::message::{BoardMessage, Message, QuickReplyMessage};
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
-use crate::model::command::AppCommand;
+use crate::model::command::ChanCommand;
 use crate::model::tab::{ChanRoute, TabKind};
 
 impl ChanCore {
@@ -253,7 +253,7 @@ impl ChanCore {
                 media,
                 topo,
                 out,
-                Message::CommandTriggered(AppCommand::ToggleQuickReply),
+                Message::CommandTriggered(ChanCommand::ToggleQuickReply),
             ),
             BoardMessage::QuotePost { thread_no, post_no } => {
                 let board_code = Self::active_tab_kind(topo)

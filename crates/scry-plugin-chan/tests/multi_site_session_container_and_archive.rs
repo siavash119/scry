@@ -11,7 +11,7 @@ use scry_plugin_chan::model::api::endpoint::{ChanSite, SiteId};
 use scry_plugin_chan::model::api::post::Post;
 use scry_plugin_chan::model::api::{ChanTaskError, Thread};
 use scry_plugin_chan::model::archive_store::ArchiveStore;
-use scry_plugin_chan::model::command::AppCommand;
+use scry_plugin_chan::model::command::ChanCommand;
 use scry_plugin_chan::model::repository::ChanRepository;
 use scry_plugin_chan::model::session::{TabSession, ThreadIngestParams};
 use scry_plugin_chan::model::settings::{AppSettings, TestSandbox};
@@ -498,7 +498,7 @@ fn test_local_archive_explorer_filters_by_site_and_board_and_opens_record_site()
             topology: topo,
             media: &mut media,
         },
-        Message::CommandTriggered(AppCommand::OpenSelected),
+        Message::CommandTriggered(ChanCommand::OpenSelected),
     );
     let opened = out
         .nav_actions
@@ -821,7 +821,7 @@ async fn test_mixed_site_container_you_loading_quote_reply_media_and_8chan_scree
             topology: topo,
             media: &mut media,
         },
-        Message::CommandTriggered(AppCommand::QuoteSelectedPost),
+        Message::CommandTriggered(ChanCommand::QuoteSelectedPost),
     );
     {
         let draft = tabs.get(cid).unwrap().draft();
@@ -925,7 +925,7 @@ async fn test_mixed_site_container_you_loading_quote_reply_media_and_8chan_scree
             topology: topo,
             media: &mut media,
         },
-        Message::CommandTriggered(AppCommand::ToggleInlineExpand),
+        Message::CommandTriggered(ChanCommand::ToggleInlineExpand),
     );
     for dl_msg in media_out.tasks.collect_all().await {
         let topo2 = PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(cid), &[]);

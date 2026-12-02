@@ -44,7 +44,7 @@ impl IntoChanTestEvent for ChanIcedEvent {
         self
     }
 }
-use scry_plugin_chan::model::command::AppCommand;
+use scry_plugin_chan::model::command::ChanCommand;
 use scry_plugin_chan::model::settings::TestSandbox;
 use scry_plugin_chan::model::tab::{ChanRoute, TabKind};
 
@@ -630,7 +630,7 @@ impl TestApp {
                 scry_plugin_chan::core::Message::ScreenshotCompleted { .. }
                     | scry_plugin_chan::core::Message::SequenceScreenshotCompleted(_)
                     | scry_plugin_chan::core::Message::CommandTriggered(
-                        AppCommand::ScreenshotSelectedPosts | AppCommand::ScreenshotThread
+                        ChanCommand::ScreenshotSelectedPosts | ChanCommand::ScreenshotThread
                     )
                     | scry_plugin_chan::core::Message::QuickReply(
                         scry_plugin_chan::core::QuickReplyMessage::CaptchaLoaded { .. }
@@ -662,7 +662,7 @@ impl TestApp {
                             scry_plugin_chan::core::QuickReplyMessage::ToggleYouPost { .. }
                         )
                         | scry_plugin_chan::core::Message::CommandTriggered(
-                            AppCommand::TogglePostYou | AppCommand::OpenArchive
+                            ChanCommand::TogglePostYou | ChanCommand::OpenArchive
                         )
                 )
             );
@@ -834,7 +834,7 @@ impl TestApp {
         task
     }
 
-    pub fn cmd(&mut self, cmd: AppCommand) -> iced::Task<ShellMessage> {
+    pub fn cmd(&mut self, cmd: ChanCommand) -> iced::Task<ShellMessage> {
         self.send(Message::CommandTriggered(cmd))
     }
 

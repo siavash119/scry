@@ -2966,7 +2966,7 @@ fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_sel
     // Focus #870000 at top first, then wheel-scroll Gallery to the very bottom
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(scry_plugin_chan::model::command::AppCommand::NavigateTop),
+        Message::CommandTriggered(scry_plugin_chan::model::command::ChanCommand::NavigateTop),
     );
     for _ in 0..3 {
         shell.run_headless_frame(&ctx, frame_input());
@@ -8699,7 +8699,7 @@ fn test_egui_container_child_refresh_never_flashes_blank_or_loses_selected_post_
 #[test]
 fn test_active_only_bottom_autoscroll_and_egui_mouse_post_and_text_selection_parity() {
     use scry_egui::ShellCommand;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_active_autoscroll_and_mouse_selection");
@@ -8745,7 +8745,7 @@ fn test_active_only_bottom_autoscroll_and_egui_mouse_post_and_text_selection_par
     // Jump Tab A to bottom (`G`) while it is active
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::NavigateBottom),
+        Message::CommandTriggered(ChanCommand::NavigateBottom),
     );
     settle_frames(&mut shell, &ctx, 4);
     let (a_bottom_idx, a_bottom_scroll_y) = shell
@@ -8777,7 +8777,7 @@ fn test_active_only_bottom_autoscroll_and_egui_mouse_post_and_text_selection_par
     // Jump active Tab B to bottom (`G`)
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::NavigateBottom),
+        Message::CommandTriggered(ChanCommand::NavigateBottom),
     );
     settle_frames(&mut shell, &ctx, 4);
     let (b_bottom_idx, b_bottom_scroll_y) = shell
@@ -8846,7 +8846,7 @@ fn test_active_only_bottom_autoscroll_and_egui_mouse_post_and_text_selection_par
     // refresh background Tab A with +10 more posts (80 total), then switch back to Tab A -> now follows to #79!
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::NavigateBottom),
+        Message::CommandTriggered(ChanCommand::NavigateBottom),
     );
     settle_frames(&mut shell, &ctx, 4);
     let a_scroll_at_69 = shell
@@ -8940,7 +8940,7 @@ fn test_active_only_bottom_autoscroll_and_egui_mouse_post_and_text_selection_par
     // --- Part 2: egui Mouse Post Focus, Drag Text Selection & Checkbox Paint Selection ---
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::NavigateTop),
+        Message::CommandTriggered(ChanCommand::NavigateTop),
     );
     settle_frames(&mut shell, &ctx, 3);
 
@@ -9317,7 +9317,7 @@ fn test_egui_multi_attachment_cards_keybinds_gallery_archive_filters_and_8chan_m
     use scry_plugin_chan::model::api::endpoint::SiteId;
     use scry_plugin_chan::model::api::post::{PostAttachment, QuoteTarget, clean_html_comment};
     use scry_plugin_chan::model::archive_store::ArchiveStore;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::session::{TabSession, ThreadViewMode};
 
     // 1. Verify `build_comment_layout_job` styles all 8chan.moe rich comment constructs with exact spans
@@ -9443,15 +9443,15 @@ fn test_egui_multi_attachment_cards_keybinds_gallery_archive_filters_and_8chan_m
     // Cycle active attachment with `NavigateNextAttachment` (`}`), expand (`e`), zoom (`z`), and `Alt+e`
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::NavigateNextAttachment),
+        Message::CommandTriggered(ChanCommand::NavigateNextAttachment),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::ToggleInlineExpand),
+        Message::CommandTriggered(ChanCommand::ToggleInlineExpand),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::ToggleMediaZoom),
+        Message::CommandTriggered(ChanCommand::ToggleMediaZoom),
     );
     let _ = shell.run_headless_frame(&ctx, raw());
     {
@@ -9472,7 +9472,7 @@ fn test_egui_multi_attachment_cards_keybinds_gallery_archive_filters_and_8chan_m
 
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::TogglePostAttachmentsExpand),
+        Message::CommandTriggered(ChanCommand::TogglePostAttachmentsExpand),
     );
     let _ = shell.run_headless_frame(&ctx, raw());
     {
@@ -9574,7 +9574,7 @@ fn test_egui_multi_attachment_expand_scrolls_selected_image_focused_and_unfocuse
     use scry_plugin_chan::egui_view::ChanEguiView;
     use scry_plugin_chan::model::api::post::{Post, PostAttachment};
     use scry_plugin_chan::model::api::{LynxChanAttachmentSpec, SiteId, Thread};
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_multi_att_scroll_selected");
@@ -9671,7 +9671,7 @@ fn test_egui_multi_attachment_expand_scrolls_selected_image_focused_and_unfocuse
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::ToggleInlineExpand),
+        Message::CommandTriggered(ChanCommand::ToggleInlineExpand),
     );
     for _ in 0..5 {
         let _ = shell.run_headless_frame(&ctx, raw());
@@ -9679,15 +9679,15 @@ fn test_egui_multi_attachment_expand_scrolls_selected_image_focused_and_unfocuse
 
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::NavigateNextAttachment),
+        Message::CommandTriggered(ChanCommand::NavigateNextAttachment),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::NavigateNextAttachment),
+        Message::CommandTriggered(ChanCommand::NavigateNextAttachment),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::ToggleInlineExpand),
+        Message::CommandTriggered(ChanCommand::ToggleInlineExpand),
     );
     for _ in 0..6 {
         let _ = shell.run_headless_frame(&ctx, raw());
@@ -9714,7 +9714,7 @@ fn test_egui_multi_attachment_expand_scrolls_selected_image_focused_and_unfocuse
     // --- Scenario B: Unfocused post (`focused_idx == 0`), expand att 0 & att 1, then click att 2 at scroll_y = 0 ---
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::NavigateTop),
+        Message::CommandTriggered(ChanCommand::NavigateTop),
     );
     for _ in 0..5 {
         let _ = shell.run_headless_frame(&ctx, raw());
@@ -9736,7 +9736,7 @@ fn test_egui_multi_attachment_expand_scrolls_selected_image_focused_and_unfocuse
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::NavigateTop),
+        Message::CommandTriggered(ChanCommand::NavigateTop),
     );
     for _ in 0..5 {
         let _ = shell.run_headless_frame(&ctx, raw());

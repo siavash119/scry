@@ -15,23 +15,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use scry_core::{
     AuthRecoveryAction, ContainerViewMode, CustomColors, DomainKey, DomainKeyCode, DomainNamedKey,
-    ExternalOpenRequest, FeedItem, HistoryDirection, HistoryPruneOp, KeyModifiers, KeyPressInput, KeySequenceScope,
-    KeySequenceState, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, MediaKey, NavAction,
-    PluginTabStore, RouteMeta, STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM,
-    STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLEAR_SELECTION,
+    ExternalOpenRequest, FeedItem, HistoryDirection, HistoryPruneOp, KeyModifiers, KeyPressInput,
+    KeySequenceScope, KeySequenceState, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH,
+    MediaKey, NavAction, PluginTabStore, RouteMeta, STREAM_ACTION_ACTIVATE,
     STREAM_ACTION_COPY_TEXT, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD,
-    STREAM_ACTION_NEXT, STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
-    STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP, STREAM_ACTION_PREV, STREAM_ACTION_REFRESH,
+    STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_REFRESH,
     STREAM_ACTION_SCREENSHOT_SAVE_AS, STREAM_ACTION_SCREENSHOT_SELECTED,
-    STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP,
-    STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_INLINE_EXPAND,
-    STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_SELECTED_ONLY,
-    STREAM_ACTION_TOGGLE_SELECTION, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
-    ScreenshotCaptureScope, ScreenshotFilenameContext, ScreenshotStorageMode,
-    SequenceMatchOutcome, ShellCommand, ShellTabKind, Size2D, SubtreeDropPos, TabId, TabModifyOp,
-    TabStep, TabTree, TestSandbox, TreeArrange, UI_SCALE_STEP, VirtualStream, WindowGeometry,
-    WorkspaceEffects, sort_feed_items_chronologically,
-    stream_page_scroll_delta,
+    STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
+    STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
+    STREAM_ACTION_ZOOM_MEDIA, ScreenshotCaptureScope, ScreenshotFilenameContext,
+    ScreenshotStorageMode, SequenceMatchOutcome, ShellCommand, ShellTabKind, Size2D, StreamCommand,
+    SubtreeDropPos, TabId, TabModifyOp, TabStep, TabTree, TestSandbox, TreeArrange, UI_SCALE_STEP,
+    VirtualStream, WindowGeometry, WorkspaceEffects, sort_feed_items_chronologically,
 };
 
 use crate::chrome_models::{
@@ -6111,14 +6106,114 @@ where
             return fx;
         }
 
-        if action_id == STREAM_ACTION_CLEAR_SELECTION {
-            self.clear_unified_feed_selection_internal(container_id);
+        if let Some(stream_cmd) = StreamCommand::from_action_name(action_id) {
+            if matches!(
+                stream_cmd,
+                StreamCommand::ToggleSelection
+                    | StreamCommand::ClearSelection
+                    | StreamCommand::ToggleSelectedOnly
+            ) {
+                let Some((all_items, is_priv)) = self.workspace.window(wid).map(|win| {
+                    let tree = win.tab_tree();
+                    let priv_flag = tree.is_private_window
+                        || tree.nodes.get(&container_id).is_some_and(|n| n.is_private);
+                    (
+                        self.collect_unfiltered_sorted_unified_feed_items(tree, container_id),
+                        priv_flag,
+                    )
+                }) else {
+                    return fx;
+                };
+                let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+                let vis_keys: Vec<u64> = if uf.is_selected_only() {
+                    all_items
+                        .iter()
+                        .map(FeedItem::stable_u64_key)
+                        .filter(|&k| uf.is_card_selected(k))
+                        .collect()
+                } else {
+                    all_items.iter().map(FeedItem::stable_u64_key).collect()
+                };
+                let prev_key = vis_keys.get(uf.focused_idx).copied();
+                let res = uf.execute_command(stream_cmd, &vis_keys, 80.0);
+                if res.selection_changed {
+                    let new_vis_keys: Vec<u64> = if uf.is_selected_only() {
+                        all_items
+                            .iter()
+                            .map(FeedItem::stable_u64_key)
+                            .filter(|&k| uf.is_card_selected(k))
+                            .collect()
+                    } else {
+                        all_items.iter().map(FeedItem::stable_u64_key).collect()
+                    };
+                    if let Some(pk) = prev_key
+                        && let Some(pos) = new_vis_keys.iter().position(|&k| k == pk)
+                    {
+                        uf.focused_idx = pos;
+                    } else {
+                        uf.clamp_focus_index(new_vis_keys.len());
+                    }
+                }
+                return fx;
+            }
+
+            let Some((feed_items, is_priv)) = self.workspace.window(wid).map(|win| {
+                let tree = win.tab_tree();
+                let priv_flag = tree.is_private_window
+                    || tree.nodes.get(&container_id).is_some_and(|n| n.is_private);
+                (
+                    self.collect_sorted_unified_feed_items(tree, container_id),
+                    priv_flag,
+                )
+            }) else {
+                return fx;
+            };
+            if feed_items.is_empty() {
+                return fx;
+            }
+            let item_keys: Vec<u64> = feed_items.iter().map(FeedItem::stable_u64_key).collect();
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            let res = uf.execute_command(stream_cmd, &item_keys, 80.0);
+            if let Some(y) = res.scroll_to_y {
+                fx.unified_feed_scroll_ops
+                    .push((container_id, ScrollOp::ScrollToY(y)));
+            } else if let Some(dy) = res.scroll_delta {
+                fx.unified_feed_scroll_ops
+                    .push((container_id, ScrollOp::ScrollBy(dy)));
+            } else if let Some(target) = res.scroll_target {
+                let op = match target {
+                    scry_core::StreamScrollTarget::SnapStart => ScrollOp::SnapTop,
+                    scry_core::StreamScrollTarget::SnapEnd => ScrollOp::SnapBottom,
+                    scry_core::StreamScrollTarget::FocusStep { index, is_down, .. }
+                    | scry_core::StreamScrollTarget::FocusBody { index, is_down, .. } => {
+                        let item_key = item_keys.get(index).copied().unwrap_or(index as u64);
+                        ScrollOp::AlignItem {
+                            item_key,
+                            sub_path: None,
+                            slot: ScrollSlot::Card,
+                            mode: ScrollAlignMode::FocusStep { is_down },
+                        }
+                    }
+                    scry_core::StreamScrollTarget::AlignEdge {
+                        index, align_top, ..
+                    }
+                    | scry_core::StreamScrollTarget::AlignBody {
+                        index, align_top, ..
+                    } => {
+                        let item_key = item_keys.get(index).copied().unwrap_or(index as u64);
+                        ScrollOp::AlignItem {
+                            item_key,
+                            sub_path: None,
+                            slot: ScrollSlot::Card,
+                            mode: ScrollAlignMode::AlignEdge { align_top },
+                        }
+                    }
+                };
+                fx.unified_feed_scroll_ops.push((container_id, op));
+            }
             return fx;
         }
-        if action_id == STREAM_ACTION_TOGGLE_SELECTED_ONLY {
-            self.toggle_unified_feed_selected_only_internal(container_id);
-            return fx;
-        }
+
         if action_id == STREAM_ACTION_SCREENSHOT_SELECTED {
             return self.start_tab_screenshot_internal(
                 container_id,
@@ -6152,18 +6247,6 @@ where
         };
         let len = feed_items.len();
         if len == 0 {
-            return fx;
-        }
-
-        if action_id == STREAM_ACTION_TOGGLE_SELECTION {
-            let cur_key = {
-                let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
-                uf.clamp_focus_index(len);
-                feed_items.get(uf.focused_idx).map(FeedItem::stable_u64_key)
-            };
-            if let Some(key) = cur_key {
-                self.toggle_unified_feed_card_selection_internal(container_id, key);
-            }
             return fx;
         }
 
@@ -6527,133 +6610,6 @@ where
             return fx;
         }
 
-        if action_id == STREAM_ACTION_JUMP_BACK || action_id == STREAM_ACTION_JUMP_FORWARD {
-            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
-            uf.clamp_focus_index(len);
-            let cur_key = feed_items
-                .get(uf.focused_idx)
-                .map_or(uf.focused_idx as u64, FeedItem::stable_u64_key);
-            let cur_entry = scry_core::StreamJumpEntry::root(cur_key, uf.scroll_y);
-            let mut stepped = if action_id == STREAM_ACTION_JUMP_BACK {
-                uf.jump_list.jump_backward(cur_entry)
-            } else {
-                uf.jump_list.jump_forward()
-            };
-            while let Some(target_entry) = stepped {
-                if let Some(idx) = feed_items.iter().position(|it| {
-                    scry_core::clamp_stream_item_key(it.stable_u64_key()) == target_entry.item_key
-                }) {
-                    let _ = uf.set_focus(idx, None);
-                    uf.scroll_y = target_entry.scroll_y;
-                    uf.suppress_next_scroll_focus_clamp = true;
-                    fx.unified_feed_scroll_ops
-                        .push((container_id, ScrollOp::ScrollToY(target_entry.scroll_y)));
-                    break;
-                }
-                stepped = if action_id == STREAM_ACTION_JUMP_BACK {
-                    uf.jump_list.step_backward_from_cursor()
-                } else {
-                    uf.jump_list.jump_forward()
-                };
-            }
-            return fx;
-        }
-
-        let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
-        uf.clamp_focus_index(len);
-
-        match action_id {
-            STREAM_ACTION_SCROLL_UP => {
-                uf.scroll_y = (uf.scroll_y - 80.0).max(0.0);
-                fx.unified_feed_scroll_ops
-                    .push((container_id, ScrollOp::ScrollBy(-80.0)));
-                return fx;
-            }
-            STREAM_ACTION_SCROLL_DOWN => {
-                uf.scroll_y = (uf.scroll_y + 80.0).max(0.0);
-                fx.unified_feed_scroll_ops
-                    .push((container_id, ScrollOp::ScrollBy(80.0)));
-                return fx;
-            }
-            STREAM_ACTION_PAGE_UP => {
-                let dy = stream_page_scroll_delta(uf.viewport_height);
-                uf.scroll_y = (uf.scroll_y - dy).max(0.0);
-                fx.unified_feed_scroll_ops
-                    .push((container_id, ScrollOp::ScrollBy(-dy)));
-                return fx;
-            }
-            STREAM_ACTION_PAGE_DOWN => {
-                let dy = stream_page_scroll_delta(uf.viewport_height);
-                uf.scroll_y = (uf.scroll_y + dy).max(0.0);
-                fx.unified_feed_scroll_ops
-                    .push((container_id, ScrollOp::ScrollBy(dy)));
-                return fx;
-            }
-            _ => {}
-        }
-
-        if action_id == STREAM_ACTION_TOP && uf.focused_idx > 0
-            && let Some(cur_item) = feed_items.get(uf.focused_idx)
-        {
-            uf.jump_list
-                .record_jump(scry_core::StreamJumpEntry::root(
-                    cur_item.stable_u64_key(),
-                    uf.scroll_y,
-                ));
-        } else if action_id == STREAM_ACTION_BOTTOM && uf.focused_idx + 1 < len
-            && let Some(cur_item) = feed_items.get(uf.focused_idx)
-        {
-            uf.jump_list
-                .record_jump(scry_core::StreamJumpEntry::root(
-                    cur_item.stable_u64_key(),
-                    uf.scroll_y,
-                ));
-        }
-
-        let maybe_target = match action_id {
-            STREAM_ACTION_NEXT => uf.navigate_next(len, None),
-            STREAM_ACTION_PREV => uf.navigate_prev(len, None),
-            STREAM_ACTION_TOP => uf.navigate_top(len),
-            STREAM_ACTION_BOTTOM => uf.navigate_bottom(len),
-            STREAM_ACTION_ALIGN_TOP => Some(uf.align_focused(true)),
-            STREAM_ACTION_ALIGN_BOTTOM => Some(uf.align_focused(false)),
-            _ => None,
-        };
-        if let Some(target) = maybe_target {
-            let op = match target {
-                scry_core::StreamScrollTarget::SnapStart => ScrollOp::SnapTop,
-                scry_core::StreamScrollTarget::SnapEnd => ScrollOp::SnapBottom,
-                scry_core::StreamScrollTarget::FocusStep { index, is_down, .. }
-                | scry_core::StreamScrollTarget::FocusBody { index, is_down, .. } => {
-                    let item_key = feed_items
-                        .get(index)
-                        .map_or(index as u64, FeedItem::stable_u64_key);
-                    ScrollOp::AlignItem {
-                        item_key,
-                        sub_path: None,
-                        slot: ScrollSlot::Card,
-                        mode: ScrollAlignMode::FocusStep { is_down },
-                    }
-                }
-                scry_core::StreamScrollTarget::AlignEdge {
-                    index, align_top, ..
-                }
-                | scry_core::StreamScrollTarget::AlignBody {
-                    index, align_top, ..
-                } => {
-                    let item_key = feed_items
-                        .get(index)
-                        .map_or(index as u64, FeedItem::stable_u64_key);
-                    ScrollOp::AlignItem {
-                        item_key,
-                        sub_path: None,
-                        slot: ScrollSlot::Card,
-                        mode: ScrollAlignMode::AlignEdge { align_top },
-                    }
-                }
-            };
-            fx.unified_feed_scroll_ops.push((container_id, op));
-        }
         fx
     }
 

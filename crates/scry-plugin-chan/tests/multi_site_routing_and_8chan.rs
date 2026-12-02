@@ -1089,7 +1089,7 @@ async fn test_multiboard_4chan_and_8chan_moe_progressive_fanout_sorting_pills_an
     use scry_plugin_chan::core::geometry::origin_board_badge;
     use scry_plugin_chan::core::Message;
     use scry_plugin_chan::model::api::RateLimitConfig;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::cookie_store::ChanCookieStore;
     use scry_plugin_chan::model::repository::ChanRepository;
     use scry_plugin_chan::model::session::{CatalogSort, TabSession};
@@ -1523,7 +1523,7 @@ async fn test_multiboard_4chan_and_8chan_moe_progressive_fanout_sorting_pills_an
             media: &mut media,
             topology: PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(board_tab_id), &[]),
         },
-        Message::CommandTriggered(AppCommand::OpenSelected),
+        Message::CommandTriggered(ChanCommand::OpenSelected),
     );
     assert_eq!(board_open_out.nav_actions.len(), 1);
     match &board_open_out.nav_actions[0].1 {
@@ -1624,7 +1624,7 @@ async fn test_multiboard_4chan_and_8chan_moe_progressive_fanout_sorting_pills_an
     assert_eq!(moe_multi_cat.threads[1].no, 880);
     assert_eq!(moe_multi_cat.threads[1].effective_board("v+tech"), "tech");
 
-    // Mount in ChanCore tab & cycle `s` (`AppCommand::CycleCatalogSort`) + `Enter` (`AppCommand::OpenSelected`)
+    // Mount in ChanCore tab & cycle `s` (`ChanCommand::CycleCatalogSort`) + `Enter` (`ChanCommand::OpenSelected`)
     tabs.entry_or_default(cat_tab_id, false)
         .set_catalog_data(Some(moe_multi_cat.threads));
 
@@ -1637,7 +1637,7 @@ async fn test_multiboard_4chan_and_8chan_moe_progressive_fanout_sorting_pills_an
             media: &mut media,
             topology: PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(cat_tab_id), &[]),
         },
-        Message::CommandTriggered(AppCommand::CycleCatalogSort),
+        Message::CommandTriggered(ChanCommand::CycleCatalogSort),
     );
     assert_eq!(tabs.get(cat_tab_id).unwrap().catalog_sort(), CatalogSort::Date);
     {
@@ -1658,7 +1658,7 @@ async fn test_multiboard_4chan_and_8chan_moe_progressive_fanout_sorting_pills_an
             media: &mut media,
             topology: PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(cat_tab_id), &[]),
         },
-        Message::CommandTriggered(AppCommand::CycleCatalogSort),
+        Message::CommandTriggered(ChanCommand::CycleCatalogSort),
     );
     assert_eq!(tabs.get(cat_tab_id).unwrap().catalog_sort(), CatalogSort::Replies);
     {
@@ -1675,7 +1675,7 @@ async fn test_multiboard_4chan_and_8chan_moe_progressive_fanout_sorting_pills_an
             media: &mut media,
             topology: PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(cat_tab_id), &[]),
         },
-        Message::CommandTriggered(AppCommand::CycleCatalogSort),
+        Message::CommandTriggered(ChanCommand::CycleCatalogSort),
     );
     assert_eq!(tabs.get(cat_tab_id).unwrap().catalog_sort(), CatalogSort::Images);
     {
@@ -1683,7 +1683,7 @@ async fn test_multiboard_4chan_and_8chan_moe_progressive_fanout_sorting_pills_an
         assert_eq!(vis.iter().map(|t| t.no).collect::<Vec<_>>(), vec![880, 410]);
     }
 
-    // Pressing `Enter` (`AppCommand::OpenSelected`) on focused #880 in `[8chan.moe] /v+tech/ - Catalog`
+    // Pressing `Enter` (`ChanCommand::OpenSelected`) on focused #880 in `[8chan.moe] /v+tech/ - Catalog`
     // MUST emit `ChanRoute::Thread { board_code: "tech", thread_no: 880, site: "8chan.moe", .. }`!
     let open_out = PluginCore::update(
         &mut core,
@@ -1693,7 +1693,7 @@ async fn test_multiboard_4chan_and_8chan_moe_progressive_fanout_sorting_pills_an
             media: &mut media,
             topology: PluginTopology::new(&ws, CHAN_PLUGIN_ID, Some(cat_tab_id), &[]),
         },
-        Message::CommandTriggered(AppCommand::OpenSelected),
+        Message::CommandTriggered(ChanCommand::OpenSelected),
     );
     assert_eq!(open_out.nav_actions.len(), 1);
     match &open_out.nav_actions[0].1 {

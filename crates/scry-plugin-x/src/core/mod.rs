@@ -16,7 +16,7 @@ use scry_core::{
     FeedItem, MediaKey,
     NavAction, PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, STREAM_ACTION_ACTIVATE,
     STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM,
-    STREAM_ACTION_CLEAR_SELECTION, STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT,
+    STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT,
     STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_JUMP_TO_NESTED_POST,
     STREAM_ACTION_NEXT,
     STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
@@ -27,10 +27,9 @@ use scry_core::{
     STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_AUTO_REFRESH,
     STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_MEDIA_ONLY,
     STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_POST_NESTING,
-    STREAM_ACTION_TOGGLE_SELECTED_ONLY, STREAM_ACTION_TOGGLE_SELECTION,
     STREAM_ACTION_TOGGLE_SUB_NESTING, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
-    ScreenshotCaptureScope, ScreenshotFilenameContext, StreamJumpEntry, StreamScrollTarget, TabBadge,
-    TabId, VirtualStream, clamp_stream_item_key,
+    ScreenshotCaptureScope, ScreenshotFilenameContext, StreamCommand, StreamJumpEntry,
+    StreamScrollTarget, TabBadge, TabId, VirtualStream, clamp_stream_item_key,
 };
 use scry_runtime::{
     AuthRecoveryRequest, ClipboardPayload, ClipboardReadData, CrossUrlMode,
@@ -5700,131 +5699,48 @@ impl PluginCore for XCore {
                 let Some(tab_id) = ctx.active_tab else {
                     return PluginOutcome::none();
                 };
-                match action_id.as_str() {
-                    STREAM_ACTION_NEXT => {
-                        let settings_snap = self.settings.clone();
-                        let Some(tab) = state.tab_mut(tab_id) else {
-                            return PluginOutcome::none();
-                        };
-                        let items = tab.projected_items_with_settings(&settings_snap);
-                        if let Some(target) = tab.stream.navigate_next(items.len(), None)
-                            && let Some(intent) = scroll_intent_from_target(tab_id, &items, target)
-                        {
-                            return PluginOutcome::none().with_scroll_intent(intent);
-                        }
-                        PluginOutcome::none()
-                    }
-                    STREAM_ACTION_PREV => {
-                        let settings_snap = self.settings.clone();
-                        let Some(tab) = state.tab_mut(tab_id) else {
-                            return PluginOutcome::none();
-                        };
-                        let items = tab.projected_items_with_settings(&settings_snap);
-                        if let Some(target) = tab.stream.navigate_prev(items.len(), None)
-                            && let Some(intent) = scroll_intent_from_target(tab_id, &items, target)
-                        {
-                            return PluginOutcome::none().with_scroll_intent(intent);
-                        }
-                        PluginOutcome::none()
-                    }
-                    STREAM_ACTION_TOP => {
-                        let settings_snap = self.settings.clone();
-                        let Some(tab) = state.tab_mut(tab_id) else {
-                            return PluginOutcome::none();
-                        };
-                        let items = tab.projected_items_with_settings(&settings_snap);
-                        if tab.stream.focused_idx > 0
-                            && let Some(cur_item) = items.get(tab.stream.focused_idx)
-                        {
-                            tab.stream.jump_list.record_jump(StreamJumpEntry::new(
-                                cur_item.stream_key(),
-                                tab.stream.sub_focus,
-                                tab.stream.scroll_y,
-                            ));
-                        }
-                        if let Some(target) = tab.stream.navigate_top(items.len())
-                            && let Some(intent) = scroll_intent_from_target(tab_id, &items, target)
-                        {
-                            return PluginOutcome::none().with_scroll_intent(intent);
-                        }
-                        PluginOutcome::none()
-                    }
-                    STREAM_ACTION_BOTTOM => {
-                        let settings_snap = self.settings.clone();
-                        let Some(tab) = state.tab_mut(tab_id) else {
-                            return PluginOutcome::none();
-                        };
-                        let items = tab.projected_items_with_settings(&settings_snap);
-                        if tab.stream.focused_idx + 1 < items.len()
-                            && let Some(cur_item) = items.get(tab.stream.focused_idx)
-                        {
-                            tab.stream.jump_list.record_jump(StreamJumpEntry::new(
-                                cur_item.stream_key(),
-                                tab.stream.sub_focus,
-                                tab.stream.scroll_y,
-                            ));
-                        }
-                        if let Some(target) = tab.stream.navigate_bottom(items.len())
-                            && let Some(intent) = scroll_intent_from_target(tab_id, &items, target)
-                        {
-                            return PluginOutcome::none().with_scroll_intent(intent);
-                        }
-                        PluginOutcome::none()
-                    }
-                    STREAM_ACTION_ALIGN_TOP | STREAM_ACTION_ALIGN_BOTTOM => {
-                        let align_top = action_id == STREAM_ACTION_ALIGN_TOP;
-                        let settings_snap = self.settings.clone();
-                        let Some(tab) = state.tab_mut(tab_id) else {
-                            return PluginOutcome::none();
-                        };
-                        let items = tab.projected_items_with_settings(&settings_snap);
+                if let Some(stream_cmd) = StreamCommand::from_action_name(action_id.as_str()) {
+                    let settings_snap = self.settings.clone();
+                    let Some(tab) = state.tab_mut(tab_id) else {
+                        return PluginOutcome::none();
+                    };
+                    let items = tab.projected_items_with_settings(&settings_snap);
+                    if stream_cmd == StreamCommand::ToggleSelection {
                         if items.is_empty() {
                             return PluginOutcome::none();
                         }
                         tab.stream.clamp_focus_index(items.len());
-                        if let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus
-                            && path.len >= 2
-                        {
-                            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                                tab_id,
-                                scroller: StreamScrollerKind::Primary,
-                                op: ScrollOp::AlignItem {
-                                    item_key: clamp_stream_item_key(path.root_id()),
-                                    sub_path: Some(path.as_slice().to_vec()),
-                                    slot: ScrollSlot::Card,
-                                    mode: ScrollAlignMode::AlignEdge { align_top },
-                                },
-                            });
+                        if matches!(
+                            items.get(tab.stream.focused_idx),
+                            Some(
+                                XStreamItem::ShowMoreReplies { .. }
+                                    | XStreamItem::LoadMoreTimeline { .. }
+                            ) | None
+                        ) {
+                            return PluginOutcome::none();
                         }
-                        let target = tab.stream.align_focused(align_top);
-                        if let Some(intent) = scroll_intent_from_target(tab_id, &items, target) {
-                            return PluginOutcome::none().with_scroll_intent(intent);
-                        }
-                        PluginOutcome::none()
                     }
-                    STREAM_ACTION_SCROLL_UP
-                    | STREAM_ACTION_SCROLL_DOWN
-                    | STREAM_ACTION_PAGE_UP
-                    | STREAM_ACTION_PAGE_DOWN => {
-                        let settings_snap = self.settings.clone();
-                        let Some(tab) = state.tab_mut(tab_id) else {
-                            return PluginOutcome::none();
-                        };
-                        let items = tab.projected_items_with_settings(&settings_snap);
-                        if items.is_empty() {
-                            return PluginOutcome::none();
+                    let item_keys: Vec<u64> = items.iter().map(XStreamItem::stream_key).collect();
+                    let res = tab.stream.execute_command(stream_cmd, &item_keys, 80.0);
+                    if matches!(
+                        stream_cmd,
+                        StreamCommand::ToggleSelection
+                            | StreamCommand::ClearSelection
+                            | StreamCommand::ToggleSelectedOnly
+                    ) {
+                        if res.selection_changed {
+                            self.clamp_tab_focus_after_filter_change(tab);
                         }
-                        tab.stream.clamp_focus_index(items.len());
-                        let delta = match action_id.as_str() {
-                            STREAM_ACTION_SCROLL_UP => -80.0,
-                            STREAM_ACTION_SCROLL_DOWN => 80.0,
-                            STREAM_ACTION_PAGE_UP => {
-                                -scry_core::stream_page_scroll_delta(tab.stream.viewport_height)
-                            }
-                            _ => scry_core::stream_page_scroll_delta(tab.stream.viewport_height),
-                        };
-                        tab.stream.scroll_y = (tab.stream.scroll_y + delta).max(0.0);
-                        tab.stream.suppress_next_scroll_focus_clamp = false;
+                        return PluginOutcome::none();
+                    }
+                    if let Some(y) = res.scroll_to_y {
+                        return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::ScrollToY(y),
+                        });
+                    }
+                    if let Some(delta) = res.scroll_delta {
                         let vp_w = tab.stream.viewport_width.max(320.0);
                         let vp_h = tab.stream.viewport_height.max(240.0);
                         let proj = tab.projection(&settings_snap);
@@ -5863,12 +5779,40 @@ impl PluginCore for XCore {
                             scry_core::VIRTUAL_STREAM_CARD_SPACING,
                             16.0,
                         );
-                        PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                        return PluginOutcome::none().with_scroll_intent(ScrollIntent {
                             tab_id,
                             scroller: StreamScrollerKind::Primary,
                             op: ScrollOp::ScrollBy(delta),
-                        })
+                        });
                     }
+                    if let Some(target) = res.scroll_target {
+                        if let StreamScrollTarget::AlignEdge {
+                            sub_key: Some(XSubKey::NestedPost { path, .. }),
+                            align_top,
+                            ..
+                        } = &target
+                            && path.len >= 2
+                        {
+                            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::AlignItem {
+                                    item_key: clamp_stream_item_key(path.root_id()),
+                                    sub_path: Some(path.as_slice().to_vec()),
+                                    slot: ScrollSlot::Card,
+                                    mode: ScrollAlignMode::AlignEdge {
+                                        align_top: *align_top,
+                                    },
+                                },
+                            });
+                        }
+                        if let Some(intent) = scroll_intent_from_target(tab_id, &items, target) {
+                            return PluginOutcome::none().with_scroll_intent(intent);
+                        }
+                    }
+                    return PluginOutcome::none();
+                }
+                match action_id.as_str() {
                     STREAM_ACTION_ACTIVATE
                     | scry_core::STREAM_ACTION_OPEN_BACKGROUND
                     | scry_core::STREAM_ACTION_OPEN_PRIVATE
@@ -6034,56 +5978,6 @@ impl PluginCore for XCore {
                                 tile_idx,
                                 &mut state,
                             );
-                        }
-                        PluginOutcome::none()
-                    }
-                    STREAM_ACTION_JUMP_BACK => {
-                        let settings_snap = self.settings.clone();
-                        let Some(tab) = state.tab_mut(tab_id) else {
-                            return PluginOutcome::none();
-                        };
-                        let items = tab.projected_items_with_settings(&settings_snap);
-                        let Some(cur_item) = items.get(tab.stream.focused_idx) else {
-                            return PluginOutcome::none();
-                        };
-                        let cur_entry = StreamJumpEntry::new(
-                            cur_item.stream_key(),
-                            tab.stream.sub_focus,
-                            tab.stream.scroll_y,
-                        );
-                        if let Some(prev_entry) = tab.stream.jump_list.jump_backward(cur_entry)
-                            && let Some(idx) = items
-                                .iter()
-                                .position(|it| it.stream_key() == prev_entry.item_key)
-                        {
-                            let _ = tab.stream.set_focus(idx, prev_entry.sub_key);
-                            tab.stream.scroll_y = prev_entry.scroll_y;
-                            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                                tab_id,
-                                scroller: StreamScrollerKind::Primary,
-                                op: ScrollOp::ScrollToY(prev_entry.scroll_y),
-                            });
-                        }
-                        PluginOutcome::none()
-                    }
-                    STREAM_ACTION_JUMP_FORWARD => {
-                        let settings_snap = self.settings.clone();
-                        let Some(tab) = state.tab_mut(tab_id) else {
-                            return PluginOutcome::none();
-                        };
-                        let items = tab.projected_items_with_settings(&settings_snap);
-                        if let Some(next_entry) = tab.stream.jump_list.jump_forward()
-                            && let Some(idx) = items
-                                .iter()
-                                .position(|it| it.stream_key() == next_entry.item_key)
-                        {
-                            let _ = tab.stream.set_focus(idx, next_entry.sub_key);
-                            tab.stream.scroll_y = next_entry.scroll_y;
-                            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                                tab_id,
-                                scroller: StreamScrollerKind::Primary,
-                                op: ScrollOp::ScrollToY(next_entry.scroll_y),
-                            });
                         }
                         PluginOutcome::none()
                     }
@@ -6620,36 +6514,6 @@ impl PluginCore for XCore {
                     STREAM_ACTION_REFRESH => self.update(ctx, state, XMessage::RefreshTab(tab_id)),
                     ACTION_TOGGLE_PIN_THREAD => {
                         self.update(ctx, state, XMessage::TogglePinThread(tab_id))
-                    }
-                    STREAM_ACTION_TOGGLE_SELECTION => {
-                        let focused_key = state.tab(tab_id).and_then(|t| {
-                            let items = self.projected_items_for_tab(t);
-                            match items.get(t.stream.focused_idx)? {
-                                XStreamItem::Post { post, .. }
-                                | XStreamItem::CollapsedFilterStub { post, .. } => {
-                                    Some(post.status_id)
-                                }
-                                XStreamItem::Trend { .. } => {
-                                    items.get(t.stream.focused_idx).map(XStreamItem::stream_key)
-                                }
-                                XStreamItem::ShowMoreReplies { .. }
-                                | XStreamItem::LoadMoreTimeline { .. } => None,
-                            }
-                        });
-                        if let Some(status_id) = focused_key {
-                            return self.update(
-                                ctx,
-                                state,
-                                XMessage::TogglePostSelection { tab_id, status_id },
-                            );
-                        }
-                        PluginOutcome::none()
-                    }
-                    STREAM_ACTION_CLEAR_SELECTION => {
-                        self.update(ctx, state, XMessage::ClearPostSelection(tab_id))
-                    }
-                    STREAM_ACTION_TOGGLE_SELECTED_ONLY => {
-                        self.update(ctx, state, XMessage::ToggleSelectedOnly(tab_id))
                     }
                     STREAM_ACTION_SCREENSHOT_SELECTED => {
                         PluginOutcome::none().with_stream_screenshot(

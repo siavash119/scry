@@ -189,7 +189,7 @@ fn test_egui_screenshot_without_wgpu_feature_returns_capability_diagnostic_witho
     // 2. GUI screenshot command drains cleanly and reports the capability diagnostic
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(scry_plugin_chan::model::command::AppCommand::ScreenshotSelectedPosts),
+        Message::CommandTriggered(scry_plugin_chan::model::command::ChanCommand::ScreenshotSelectedPosts),
     );
     assert!(shell.wait_for_pending_screenshots(std::time::Duration::from_secs(5)));
     let status = shell
@@ -298,7 +298,7 @@ fn test_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_
     // Trigger PostScreenshot (`Shift+S` / ScreenshotSelectedPosts) without draining background completion yet!
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(scry_plugin_chan::model::command::AppCommand::ScreenshotSelectedPosts),
+        Message::CommandTriggered(scry_plugin_chan::model::command::ChanCommand::ScreenshotSelectedPosts),
     );
 
     assert_eq!(
@@ -505,11 +505,11 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
     // Dispatch seq 1 (full thread -> 24x48, waits for seq 2) then seq 2 (single post -> 10x12, finishes first)
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(scry_plugin_chan::model::command::AppCommand::ScreenshotThread),
+        Message::CommandTriggered(scry_plugin_chan::model::command::ChanCommand::ScreenshotThread),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(scry_plugin_chan::model::command::AppCommand::ScreenshotSelectedPosts),
+        Message::CommandTriggered(scry_plugin_chan::model::command::ChanCommand::ScreenshotSelectedPosts),
     );
     assert!(shell.wait_for_pending_screenshots(std::time::Duration::from_secs(10)));
 
@@ -638,7 +638,7 @@ fn test_egui_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
     // Trigger PrivateTab screenshot onto background wgpu worker
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(scry_plugin_chan::model::command::AppCommand::ScreenshotSelectedPosts),
+        Message::CommandTriggered(scry_plugin_chan::model::command::ChanCommand::ScreenshotSelectedPosts),
     );
 
     // Immediately close the PrivateWindow (`AllPrivateClosed`) BEFORE draining background completion!
@@ -1692,7 +1692,7 @@ fn test_egui_offscreen_screenshot_renders_multi_attachment_post_and_gallery_tile
     };
     use scry_plugin_chan::model::api::endpoint::{ChanSite, SiteId};
     use scry_plugin_chan::model::api::post::PostAttachment;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::repository::ChanRepository;
     use scry_plugin_chan::model::session::{ScreenshotPlan, TabSession};
     use scry_plugin_chan::model::settings::{AppSettings, GalleryLayoutMode};
@@ -1798,7 +1798,7 @@ fn test_egui_offscreen_screenshot_renders_multi_attachment_post_and_gallery_tile
     let tab_kind = TabKind::thread("tech", 790_100, "Two Attachments Offscreen", "8chan.moe");
     let mut session = TabSession::with_thread(thread);
     let _ = session.toggle_focused_post_all_attachments(&tab_kind, &[]);
-    let _ = AppCommand::TogglePostAttachmentsExpand;
+    let _ = ChanCommand::TogglePostAttachmentsExpand;
 
     let mut job_all = ChanScreenshotJob {
         tab_id: 1,

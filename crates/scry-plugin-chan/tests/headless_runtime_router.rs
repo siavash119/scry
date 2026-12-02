@@ -342,7 +342,7 @@ async fn test_headless_chan_core_url_routing_async_loads_badges_container_and_fe
 #[tokio::test]
 async fn test_headless_chan_core_scroll_intents_focus_cycle_and_pending_frame_scroll() {
     use scry_plugin_chan::core::QuickReplyMessage;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_runtime::{PluginInputRole, ScrollAlignMode, ScrollOp, StreamScrollerKind};
 
     let router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
@@ -414,7 +414,7 @@ async fn test_headless_chan_core_scroll_intents_focus_cycle_and_pending_frame_sc
 
     // 1. NavigateNext ('j') -> AlignItem(FocusStep { is_down: true }) on Thread scroller
     let down_fx = core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(AppCommand::NavigateNext),
+        Message::CommandTriggered(ChanCommand::NavigateNext),
     )));
     assert_eq!(down_fx.scroll_intents.len(), 1);
     assert_eq!(down_fx.scroll_intents[0].0, CHAN_PLUGIN_ID);
@@ -433,7 +433,7 @@ async fn test_headless_chan_core_scroll_intents_focus_cycle_and_pending_frame_sc
 
     // 2. NavigateBottom ('G') -> SnapBottom; JumpToPost records JumpList entry, then JumpBackward restores previous post
     let bot_fx = core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(AppCommand::NavigateBottom),
+        Message::CommandTriggered(ChanCommand::NavigateBottom),
     )));
     assert!(
         bot_fx
@@ -451,13 +451,13 @@ async fn test_headless_chan_core_scroll_intents_focus_cycle_and_pending_frame_sc
     assert_eq!(jump_fx.scroll_intents.len(), 1);
 
     let back_fx = core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(AppCommand::JumpBackward),
+        Message::CommandTriggered(ChanCommand::JumpBackward),
     )));
     assert_eq!(back_fx.scroll_intents.len(), 1);
 
     // 3. NavigateTop ('g g'), TogglePostNesting ('c'), NavigateNextNested ('J')
     let top_fx = core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(AppCommand::NavigateTop),
+        Message::CommandTriggered(ChanCommand::NavigateTop),
     )));
     assert!(
         top_fx
@@ -468,19 +468,19 @@ async fn test_headless_chan_core_scroll_intents_focus_cycle_and_pending_frame_sc
     );
 
     let _ = core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(AppCommand::TogglePostNesting),
+        Message::CommandTriggered(ChanCommand::TogglePostNesting),
     )));
     let nested_fx = core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(AppCommand::NavigateNextNested),
+        Message::CommandTriggered(ChanCommand::NavigateNextNested),
     )));
     assert_eq!(nested_fx.scroll_intents.len(), 1);
 
     // 4. ToggleInlineExpand on OP queues PendingFrameRequest -> take_pending_frame_scroll_intent resolves it
     let _ = core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(AppCommand::NavigateTop),
+        Message::CommandTriggered(ChanCommand::NavigateTop),
     )));
     let _ = core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(AppCommand::ToggleInlineExpand),
+        Message::CommandTriggered(ChanCommand::ToggleInlineExpand),
     )));
     let pending_intent = {
         let (chan, tabs) = core
@@ -551,7 +551,7 @@ async fn test_headless_chan_core_scroll_intents_focus_cycle_and_pending_frame_sc
 #[tokio::test]
 async fn test_headless_chan_core_clipboard_file_dialogs_and_subscriptions() {
     use scry_plugin_chan::core::{QuickReplyMessage, SettingsMessage};
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_runtime::{ClipboardPayload, ClipboardReadData, ClipboardReadKind, FileDialogKind};
 
     let router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
@@ -618,7 +618,7 @@ async fn test_headless_chan_core_clipboard_file_dialogs_and_subscriptions() {
 
     // 1. CopyPostText -> ClipboardPayload::Text
     let text_fx = core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(AppCommand::CopyPostText),
+        Message::CommandTriggered(ChanCommand::CopyPostText),
     )));
     assert!(
         text_fx
@@ -629,7 +629,7 @@ async fn test_headless_chan_core_clipboard_file_dialogs_and_subscriptions() {
 
     // 2. CopyPostMedia -> decodes locally cached PNG into ClipboardPayload::RgbaImage
     let media_fx = core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(AppCommand::CopyPostMedia),
+        Message::CommandTriggered(ChanCommand::CopyPostMedia),
     )));
     assert!(
         media_fx
@@ -815,7 +815,7 @@ async fn test_headless_chan_core_private_tab_isolation_and_purge() {
     core.settle().await;
 
     core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(scry_plugin_chan::model::command::AppCommand::CopyPostText),
+        Message::CommandTriggered(scry_plugin_chan::model::command::ChanCommand::CopyPostText),
     )));
     core.settle().await;
     assert!(
@@ -869,7 +869,7 @@ async fn test_headless_chan_core_private_tab_isolation_and_purge() {
     ))));
     core.settle().await;
     core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(scry_plugin_chan::model::command::AppCommand::CopyPostText),
+        Message::CommandTriggered(scry_plugin_chan::model::command::ChanCommand::CopyPostText),
     )));
     core.settle().await;
     assert!(core.sandbox_clipboard().is_some());
@@ -942,7 +942,7 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
     use std::sync::Arc;
 
     use scry_plugin_chan::core::{ChanScreenshotJob, SettingsMessage, SettingsNumericField};
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_runtime::{ClipboardPayload, RenderedScreenshot};
 
     let router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
@@ -1038,7 +1038,7 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
     // Turn 1: ScreenshotThread immediately sets screenshot_status "⏳ Capturing screenshot..." and emits PluginScreenshotRequest
     core.set_settle_capture(false);
     let turn1_fx = core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(AppCommand::ScreenshotThread),
+        Message::CommandTriggered(ChanCommand::ScreenshotThread),
     )));
     assert_eq!(
         core.router()
@@ -1164,7 +1164,7 @@ async fn test_zero_gui_non_iced_plugin_view_harness_with_chan_and_notes_cores() 
 
     use scry_core::{ContainerViewMode, FeedItem};
     use scry_plugin_chan::core::QuickReplyMessage;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::settings::TestSandbox;
     use scry_plugin_notes::{NOTES_PLUGIN_ID, NoteTabState, NotesCore, NotesMessage, NotesRoute};
     use scry_runtime::{PluginCore, PluginRouteMeta, PluginSnapshot, PluginTopology, RenderedScreenshot};
@@ -1647,7 +1647,7 @@ async fn test_zero_gui_non_iced_plugin_view_harness_with_chan_and_notes_cores() 
     let shot_turn1 = shell
         .core
         .dispatch(ShellAction::PluginMessage(chan_msg(Message::CommandTriggered(
-            AppCommand::ScreenshotThread,
+            ChanCommand::ScreenshotThread,
         ))));
     let (_, shot_req) = shot_turn1
         .screenshot_requests
@@ -1766,7 +1766,7 @@ async fn test_zero_gui_non_iced_plugin_view_harness_with_chan_and_notes_cores() 
 #[tokio::test]
 async fn test_out_of_order_screenshot_completions_save_both_files_while_newer_wins_clipboard_and_status() {
     use scry_plugin_chan::core::screenshot::ChanScreenshotJob;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::settings::SettingsMessage;
     use scry_runtime::{ClipboardPayload, RenderedScreenshot};
     use std::sync::Arc;
@@ -1838,7 +1838,7 @@ async fn test_out_of_order_screenshot_completions_save_both_files_while_newer_wi
 
     // 1. Trigger seq 1 (slower full-thread ScreenshotThread -> `-all.png`)
     let req1_fx = core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(AppCommand::ScreenshotThread),
+        Message::CommandTriggered(ChanCommand::ScreenshotThread),
     )));
     let (_, req1) = req1_fx
         .screenshot_requests
@@ -1855,7 +1855,7 @@ async fn test_out_of_order_screenshot_completions_save_both_files_while_newer_wi
 
     // 2. Immediately trigger seq 2 (faster single-post ScreenshotSelectedPosts -> `-p777000.png`)
     let req2_fx = core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts),
+        Message::CommandTriggered(ChanCommand::ScreenshotSelectedPosts),
     )));
     let (_, req2) = req2_fx
         .screenshot_requests
@@ -1936,7 +1936,7 @@ async fn test_out_of_order_screenshot_completions_save_both_files_while_newer_wi
 
 #[tokio::test]
 async fn test_private_tab_in_flight_screenshot_discarded_after_all_private_closed() {
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::settings::SettingsMessage;
     use scry_runtime::RenderedScreenshot;
     use std::sync::Arc;
@@ -1997,7 +1997,7 @@ async fn test_private_tab_in_flight_screenshot_discarded_after_all_private_close
     // Trigger screenshot in PrivateTab
     core.set_settle_capture(false);
     let shot_fx = core.dispatch(ShellAction::PluginMessage(chan_msg(
-        Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts),
+        Message::CommandTriggered(ChanCommand::ScreenshotSelectedPosts),
     )));
     let (_, req) = shot_fx
         .screenshot_requests
@@ -2052,7 +2052,7 @@ async fn test_private_tab_in_flight_screenshot_discarded_after_all_private_close
 
 #[tokio::test]
 async fn test_open_private_tab_screenshot_seq_blocks_older_public_screenshot_from_clobbering_clipboard_on_ok_and_err() {
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::settings::SettingsMessage;
     use scry_runtime::{ClipboardPayload, RenderedScreenshot};
     use std::sync::Arc;
@@ -2177,7 +2177,7 @@ async fn test_open_private_tab_screenshot_seq_blocks_older_public_screenshot_fro
     });
     let (_, req1) = core
         .dispatch(ShellAction::PluginMessage(chan_msg(Message::CommandTriggered(
-            AppCommand::ScreenshotThread,
+            ChanCommand::ScreenshotThread,
         ))))
         .screenshot_requests
         .into_iter()
@@ -2190,7 +2190,7 @@ async fn test_open_private_tab_screenshot_seq_blocks_older_public_screenshot_fro
     });
     let (_, req2) = core
         .dispatch(ShellAction::PluginMessage(chan_msg(Message::CommandTriggered(
-            AppCommand::ScreenshotSelectedPosts,
+            ChanCommand::ScreenshotSelectedPosts,
         ))))
         .screenshot_requests
         .into_iter()
@@ -2229,7 +2229,7 @@ async fn test_open_private_tab_screenshot_seq_blocks_older_public_screenshot_fro
     });
     let (_, req3) = core
         .dispatch(ShellAction::PluginMessage(chan_msg(Message::CommandTriggered(
-            AppCommand::ScreenshotThread,
+            ChanCommand::ScreenshotThread,
         ))))
         .screenshot_requests
         .into_iter()
@@ -2242,7 +2242,7 @@ async fn test_open_private_tab_screenshot_seq_blocks_older_public_screenshot_fro
     });
     let (_, req4) = core
         .dispatch(ShellAction::PluginMessage(chan_msg(Message::CommandTriggered(
-            AppCommand::ScreenshotSelectedPosts,
+            ChanCommand::ScreenshotSelectedPosts,
         ))))
         .screenshot_requests
         .into_iter()

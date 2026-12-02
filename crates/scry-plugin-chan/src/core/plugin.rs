@@ -24,7 +24,7 @@ use crate::core::{
 };
 use crate::model::api::endpoint::SiteParsedTarget;
 use crate::model::command::{
-    AppCommand, KeyPressAction, KeyPressContext, default_keybinds, resolve_key_press,
+    ChanCommand, KeyPressAction, KeyPressContext, default_keybinds, resolve_key_press,
 };
 use crate::model::cookie_store::ChanCookieStore;
 use crate::model::session::ThreadViewMode;
@@ -920,7 +920,7 @@ impl PluginCore for ChanCore {
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
         let defaults = default_keybinds();
         let mut out = Vec::new();
-        for section in AppCommand::KEYBIND_SECTIONS {
+        for section in ChanCommand::KEYBIND_SECTIONS {
             for &cmd in section.commands {
                 let name = cmd.action_name();
                 let seqs = defaults.get(name).cloned().unwrap_or_default();
@@ -1167,7 +1167,7 @@ impl PluginCore for ChanCore {
                 }
             }
             PluginEvent::KeybindAction(action_id) => {
-                if let Some(cmd) = AppCommand::from_action_name(&action_id) {
+                if let Some(cmd) = ChanCommand::from_action_name(&action_id) {
                     let mut out = ChanOutcome::none();
                     let task = self.handle_command(tabs, media, topo, &mut out, cmd);
                     out.with_task(task)
@@ -1326,9 +1326,9 @@ impl PluginCore for ChanCore {
             }
             PluginInputEvent::MouseNav { forward } => {
                 let cmd = if forward {
-                    AppCommand::JumpForward
+                    ChanCommand::JumpForward
                 } else {
-                    AppCommand::JumpBackward
+                    ChanCommand::JumpBackward
                 };
                 let mut out = ChanOutcome::none();
                 let task = self.handle_command(tabs, state.media, topo, &mut out, cmd);

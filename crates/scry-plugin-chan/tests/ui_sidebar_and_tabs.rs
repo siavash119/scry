@@ -11,7 +11,7 @@ use scry_iced::{
 };
 use scry_plugin_chan::gui::app::{CHAN_PLUGIN_ID, ChanPlugin, Message};
 use scry_plugin_chan::gui::components::thread_view::ThreadViewMode;
-use scry_plugin_chan::model::command::AppCommand;
+use scry_plugin_chan::model::command::ChanCommand;
 use scry_plugin_chan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
 
 #[test]
@@ -460,16 +460,16 @@ fn test_new_posts_badge_counter_lifecycle() {
     assert_eq!(app.tree().get_node(t1).unwrap().badge.primary_count, 1);
     assert_eq!(app.tab(t1).unread_count(), 1);
 
-    // 4. Triggering AppCommand::JumpToNewPosts keybind advances to the remaining unread post (index 4) and clears unread_count
-    let _ = app.cmd(AppCommand::JumpToNewPosts);
+    // 4. Triggering ChanCommand::JumpToNewPosts keybind advances to the remaining unread post (index 4) and clears unread_count
+    let _ = app.cmd(ChanCommand::JumpToNewPosts);
     assert_eq!(app.tab(t1).focused_idx(), 4);
     assert_eq!(app.tree().get_node(t1).unwrap().badge.primary_count, 0);
     assert_eq!(app.tab(t1).unread_count(), 0);
 
     // 5. Ctrl+o (JumpBackward) returns through jump_list back to index 3 and then index 0
-    let _ = app.cmd(AppCommand::JumpBackward);
+    let _ = app.cmd(ChanCommand::JumpBackward);
     assert_eq!(app.tab(t1).focused_idx(), 3);
-    let _ = app.cmd(AppCommand::JumpBackward);
+    let _ = app.cmd(ChanCommand::JumpBackward);
     assert_eq!(app.tab(t1).focused_idx(), 0);
 }
 
@@ -672,7 +672,7 @@ fn test_tab_rename_via_keybind_and_context_menu_workflow() {
         TabKind::thread("g", 10, "", "4chan"),
     );
 
-    // 1. Rename via F2 keybind (AppCommand::RenameActiveTab)
+    // 1. Rename via F2 keybind (ChanCommand::RenameActiveTab)
     let _ = app.shell_cmd(ShellCommand::RenameActiveTab);
     assert_eq!(app.focused_chrome().unwrap().renaming_tab, Some(t1));
     assert_eq!(
@@ -1041,14 +1041,14 @@ fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
     // Scrolling down using NavigateNext ('j'):
     // Indices 0..9 are old posts. Index 10 is first new post.
     app.tab_mut(t1).focus_item(9);
-    let _ = app.cmd(AppCommand::NavigateNext);
+    let _ = app.cmd(ChanCommand::NavigateNext);
     // Focused index 10 (post 11) -> 3 remaining unread
     assert_eq!(app.tab(t1).focused_idx(), 10);
     assert_eq!(app.tab(t1).unread_count(), 3);
     assert_eq!(app.tree().get_node(t1).unwrap().badge.primary_count, 3);
 
     // NavigateNext to index 11 (post 12) -> 2 remaining unread
-    let _ = app.cmd(AppCommand::NavigateNext);
+    let _ = app.cmd(ChanCommand::NavigateNext);
     assert_eq!(app.tab(t1).focused_idx(), 11);
     assert_eq!(app.tab(t1).unread_count(), 2);
 
@@ -1058,7 +1058,7 @@ fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
     assert_eq!(app.tab(t1).unread_count(), 2);
 
     // Scrolling to the bottom clears all unread
-    let _ = app.cmd(AppCommand::NavigateBottom);
+    let _ = app.cmd(ChanCommand::NavigateBottom);
     assert_eq!(app.tab(t1).unread_count(), 0);
     assert_eq!(app.tree().get_node(t1).unwrap().badge.primary_count, 0);
 }
@@ -1506,7 +1506,7 @@ fn test_multi_window_new_window_tear_off_cross_window_drag_and_closed_history() 
         Some(TabKind::View(ChanRoute::Board { ref board_code, .. })) if board_code == "v"
     ));
 
-    // 3. Spawn a new window via Ctrl+n (AppCommand::NewWindow)
+    // 3. Spawn a new window via Ctrl+n (ChanCommand::NewWindow)
     let win1_id = app.primary_window_id().unwrap();
     let _ = app.shell_cmd(ShellCommand::NewWindow);
     assert_eq!(app.window_ids().len(), 2);
@@ -1911,7 +1911,7 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
     assert!(app.workspace().closed_tabs().is_empty());
     assert_eq!(app.workspace().private_closed_tabs().len(), 1);
 
-    // 5. Open a Private Window via Ctrl+Alt+n (AppCommand::NewPrivateWindow)
+    // 5. Open a Private Window via Ctrl+Alt+n (ChanCommand::NewPrivateWindow)
     let _ = app.shell_cmd(ShellCommand::NewPrivateWindow);
     let priv_win1_id = app.focused_window_id().unwrap();
     assert_ne!(reg_win_id, priv_win1_id);
@@ -2027,7 +2027,7 @@ fn test_per_tab_route_history_back_and_forward_via_sidebar_and_commands() {
     ));
 
     // 4. Toggle Catalog -> replaces in-place with /g/ Catalog, pushing Page 2 onto back_stack
-    let _ = app.cmd(AppCommand::ToggleCatalog);
+    let _ = app.cmd(ChanCommand::ToggleCatalog);
     assert!(matches!(
         app.chan_kind_of(tab_id),
         Some(TabKind::View(ChanRoute::Catalog { ref board_code, .. })) if board_code == "g"
@@ -2051,7 +2051,7 @@ fn test_per_tab_route_history_back_and_forward_via_sidebar_and_commands() {
             .can_go_forward()
     );
 
-    // 6. AppCommand::NavigateBack (Alt+[) -> steps back to /g/ Board Page 1
+    // 6. ChanCommand::NavigateBack (Alt+[) -> steps back to /g/ Board Page 1
     let _ = app.shell_cmd(ShellCommand::NavigateBack);
     assert!(matches!(
         app.chan_kind_of(tab_id),
@@ -2073,7 +2073,7 @@ fn test_per_tab_route_history_back_and_forward_via_sidebar_and_commands() {
     // Render Blank view and sidebar with forward enabled
     let _ = app.view();
 
-    // 8. Sidebar NavigateForward + AppCommand::NavigateForward (Alt+]) -> steps forward to Page 1 then Page 2
+    // 8. Sidebar NavigateForward + ChanCommand::NavigateForward (Alt+]) -> steps forward to Page 1 then Page 2
     let _ = app.sidebar(SidebarMessage::NavigateForward);
     assert!(matches!(
         app.chan_kind_of(tab_id),
