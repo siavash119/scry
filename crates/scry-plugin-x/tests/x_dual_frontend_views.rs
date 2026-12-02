@@ -394,7 +394,7 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
         let tabs = shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("x tabs");
         let tstate = tabs.get(tab_id).expect("tab state");
         assert_eq!(tstate.stream.focused_idx, 1, "focal XPost must be auto-focused");
-        assert_eq!(tstate.display_mode, ConversationDisplayMode::ThreadedTree);
+        assert_eq!(tstate.display_mode(), ConversationDisplayMode::ThreadedTree);
     }
 
     // 2. Press '1' to expand image tile 0 inline (`Fit`), then 'z' to toggle `1:1` (`FullResolution`) zoom,
@@ -538,11 +538,10 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
     {
         let tabs = shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).unwrap();
         let tstate = tabs.get(tab_id).unwrap();
-        assert_eq!(tstate.display_mode, ConversationDisplayMode::FlatChronological);
+        assert_eq!(tstate.display_mode(), ConversationDisplayMode::FlatChronological);
         assert!(
             tstate
-                .thread
-                .as_ref()
+                .thread()
                 .unwrap()
                 .contains_status(305),
             "inline reply cursor expansion must insert reply 305"
@@ -610,7 +609,7 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
             pstate.auth_recovery.as_ref().map(|r| r.kind),
             Some(AuthRecoveryKind::GuestPartialReplies)
         );
-        assert_eq!(pstate.thread.as_ref().unwrap().replies.len(), 3);
+        assert_eq!(pstate.thread().unwrap().replies.len(), 3);
     }
     let _ = shell.send_plugin_message::<XPlugin>(
         X_PLUGIN_ID,
@@ -719,7 +718,7 @@ async fn egui_browser_shell_renders_authenticated_and_guest_conversation_threads
     {
         let tabs = shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("x tabs");
         let tstate = tabs.get(tab_id).expect("tab state");
-        assert!(tstate.thread.is_some(), "egui thread must finish loading");
+        assert!(tstate.thread().is_some(), "egui thread must finish loading");
         assert_eq!(tstate.stream.focused_idx, 1, "egui focal post must be auto-focused");
     }
 
@@ -762,7 +761,7 @@ async fn egui_browser_shell_renders_authenticated_and_guest_conversation_threads
                 .media_expansion_mode(200, Some(&XSubKey::MediaTile(0))),
             MediaExpansionMode::FullResolution
         );
-        assert_eq!(tstate.display_mode, ConversationDisplayMode::FlatChronological);
+        assert_eq!(tstate.display_mode(), ConversationDisplayMode::FlatChronological);
     }
 
     // 3. Logged-out session on egui renders Syndication + SSR + AuthRecoveryBanner

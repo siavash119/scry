@@ -22,7 +22,7 @@ use crate::model::draft::{
 use crate::model::post::{XPost, XStreamItem, XSubKey};
 use crate::model::route::XRoute;
 
-use super::{XCore, XMessage, XTabState};
+use super::{XCore, XMessage, XTabSession};
 
 pub const X_COMPOSER_PANEL_KEY: &str = "x_composer";
 
@@ -233,7 +233,7 @@ impl XCore {
 
     pub(crate) fn focused_post_in_tab(
         &self,
-        state: &PluginStateRef<'_, XRoute, XTabState>,
+        state: &PluginStateRef<'_, XRoute, XTabSession>,
         tab_id: TabId,
     ) -> Option<XPost> {
         let tab = state.tab(tab_id)?;
@@ -258,7 +258,7 @@ impl XCore {
         action_id: &str,
         active_tab: Option<TabId>,
         ctx_is_private: bool,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> Option<PluginOutcome<XRoute, XMessage>> {
         let is_priv =
             ctx_is_private || active_tab.is_some_and(|tid| state.is_tab_private(tid));
@@ -383,7 +383,7 @@ impl XCore {
         &mut self,
         tab_id: TabId,
         status_id: u64,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> PluginOutcome<XRoute, XMessage> {
         let is_priv = state.is_tab_private(tab_id);
         let Some((prev_liked, prev_count, target_liked)) = state
@@ -438,7 +438,7 @@ impl XCore {
         &mut self,
         tab_id: TabId,
         status_id: u64,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) -> PluginOutcome<XRoute, XMessage> {
         let is_priv = state.is_tab_private(tab_id);
         let Some((prev_bookmarked, prev_count, target_bookmarked)) = state
@@ -492,7 +492,7 @@ impl XCore {
     pub(crate) fn handle_composer_message(
         &mut self,
         ctx_is_private: bool,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
         msg: XMessage,
     ) -> Option<PluginOutcome<XRoute, XMessage>> {
         match msg {
@@ -674,7 +674,7 @@ impl XCore {
 
                         if let Some(tid) = active_tab
                             && let Some(tab) = state.tab_mut(tid)
-                            && let Some(ref mut th) = tab.thread
+                            && let Some(th) = tab.thread_mut()
                             && created
                                 .in_reply_to_status_id
                                 .is_some_and(|parent_id| th.contains_status(parent_id))

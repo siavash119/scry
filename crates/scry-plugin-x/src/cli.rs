@@ -24,7 +24,7 @@ use crate::client::trends::{
     fetch_regional_trends_with_locations_with_priority,
 };
 use crate::client::{XClient, XEndpoints};
-use crate::core::{X_PLUGIN_ID, XScreenshotJob, XTabState};
+use crate::core::{X_PLUGIN_ID, XScreenshotJob, XTabSession};
 use crate::model::cookie_store::XCookieStore;
 use crate::model::draft::{
     XDraft, XDraftAttachment, XDraftTarget, validate_draft_for_submission,
@@ -656,7 +656,7 @@ fn parse_cli_screenshot_route(raw: &str, default_woeid: u32) -> Result<XRoute, S
 
 fn apply_cli_feed_result<E: std::fmt::Debug>(
     store: &XStore,
-    tab_state: &mut XTabState,
+    tab_state: &mut XTabSession,
     cached: Option<crate::model::store::CachedFeedRecord>,
     fetched: Result<(TimelinePage, Option<XUserProfile>), E>,
     collect_media: bool,
@@ -674,7 +674,7 @@ fn apply_cli_feed_result<E: std::fmt::Debug>(
             if let Some(prof) = profile_opt {
                 tab_state.user_profile = Some(prof);
             }
-            tab_state.timeline = Some(TimelineData::from_page(page));
+            tab_state.set_timeline(Some(TimelineData::from_page(page)));
             Ok(())
         }
         Err(err) => {
@@ -687,7 +687,7 @@ fn apply_cli_feed_result<E: std::fmt::Debug>(
                     tab_state.media_origs.extend(rec.media_origs);
                     tab_state.pinned_post_ids.extend(rec.pinned_post_ids);
                 }
-                tab_state.timeline = Some(TimelineData::from_page(rec.page));
+                tab_state.set_timeline(Some(TimelineData::from_page(rec.page)));
                 Ok(())
             } else {
                 Err(format!("Failed to load {err_label}: {err:?}"))
@@ -725,7 +725,7 @@ pub fn prepare_x_cli_screenshot(
     let expand_images = parsed.expand_images;
 
     let worker_res = std::thread::spawn(
-        move || -> Result<(XTabState, Vec<XStreamItem>, SharedPrivateBytes, HashSet<String>), String> {
+        move || -> Result<(XTabSession, Vec<XStreamItem>, SharedPrivateBytes, HashSet<String>), String> {
             let cookies = XCookieStore::load_from_path(data_dir.join("cookies.json"));
             cookies.shared().set_default_user_agent(default_ua);
             let mut own_author_ids = HashSet::new();
@@ -749,10 +749,8 @@ pub fn prepare_x_cli_screenshot(
                 .build()
                 .map_err(|e| format!("Failed to initialize async runtime: {e}"))?;
 
-            let mut tab_state = XTabState {
-                display_mode: settings_cloned.default_conversation_mode,
-                ..Default::default()
-            };
+            let mut tab_state = XTabSession::default();
+            tab_state.set_display_mode(settings_cloned.default_conversation_mode);
 
             rt.block_on(async {
                 match &route_cloned {
@@ -782,14 +780,14 @@ pub fn prepare_x_cli_screenshot(
                                     tab_state.media_thumbs.extend(rec.media_thumbs);
                                     tab_state.media_origs.extend(rec.media_origs);
                                 }
-                                tab_state.thread = Some(eff_thread);
+                                tab_state.set_thread(Some(eff_thread));
                             }
                             Err(err) => {
                                 if let Some(rec) = cached {
                                     tab_state.is_pinned = rec.pinned;
                                     tab_state.media_thumbs.extend(rec.media_thumbs);
                                     tab_state.media_origs.extend(rec.media_origs);
-                                    tab_state.thread = Some(rec.thread);
+                                    tab_state.set_thread(Some(rec.thread));
                                 } else {
                                     return Err(format!(
                                         "Failed to load X conversation #{status_id}: {err:?}"
@@ -937,12 +935,12 @@ pub fn prepare_x_cli_screenshot(
                             )
                             .await
                             .map_err(|err| format!("Failed to load X trends: {err:?}"))?;
-                            tab_state.timeline = Some(TimelineData::from_page(outcome.page));
+                            tab_state.set_timeline(Some(TimelineData::from_page(outcome.page)));
                         }
                     }
                 }
 
-                if tab_state.thread.is_some() {
+                if tab_state.thread().is_some() {
                     crate::core::nested_replies::sync_threaded_auto_nested_replies(
                         &mut tab_state,
                         settings_cloned.hide_posts_before_op,
@@ -951,10 +949,9 @@ pub fn prepare_x_cli_screenshot(
 
                 let captured_items: Vec<XStreamItem> = if !post_ids_cloned.is_empty() {
                     let wanted: HashSet<u64> = post_ids_cloned.iter().copied().collect();
-                    let focal_sid = tab_state.thread.as_ref().map(|t| t.focal_status_id);
+                    let focal_sid = tab_state.thread().map(|t| t.focal_status_id);
                     let anc_ids: HashSet<u64> = tab_state
-                        .thread
-                        .as_ref()
+                        .thread()
                         .map(|t| t.ancestors.iter().map(|a| a.status_id).collect())
                         .unwrap_or_default();
                     let all_posts = tab_state.collect_all_posts();
@@ -1078,8 +1075,7 @@ pub fn prepare_x_cli_screenshot(
                 .clone()
                 .or_else(|| {
                     tab_state
-                        .thread
-                        .as_ref()
+                        .thread()
                         .and_then(|t| t.focal_post.as_ref().map(|fp| fp.author.handle.clone()))
                 })
                 .filter(|h| !h.is_empty())
@@ -1119,7 +1115,7 @@ pub fn prepare_x_cli_screenshot(
         ),
     };
 
-    let mode_slug = match tab_state.display_mode {
+    let mode_slug = match tab_state.display_mode() {
         ConversationDisplayMode::ThreadedTree => "nested",
         ConversationDisplayMode::FlatChronological => "flat",
     };

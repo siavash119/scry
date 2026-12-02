@@ -31,7 +31,9 @@ use crate::core::card_spec::{
 use crate::core::nested_replies::{
     ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index_filtered, project_x_nested_replies,
 };
-use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XScreenshotJob, XTabState};
+use crate::core::{
+    X_COMPOSER_PANEL_KEY, XCore, XMessage, XScreenshotJob, XStreamProjection, XTabSession,
+};
 use crate::model::post::{
     ConversationDisplayMode, XNestedPath, XPoll, XPost, XRichLink, XStreamItem, XSubKey,
     build_x_rich_spans,
@@ -132,19 +134,10 @@ fn x_nested_media_tile_hscroll_id(tab_id: TabId, path_slice: &[u64], tile_idx: u
     Id::from(s)
 }
 
-#[derive(Debug, Clone)]
-struct CachedIcedProjection {
-    key: u64,
-    items: std::sync::Arc<[XStreamItem]>,
-    by_id: std::sync::Arc<HashMap<u64, XPost>>,
-    backlinks: std::sync::Arc<HashMap<u64, Vec<XReplyBacklink>>>,
-}
-
 #[derive(Debug, Default)]
 pub struct XIcedView {
     controllers: HashMap<TabId, VirtualStreamController<XSubKey>>,
     stashed_controllers: HashMap<TabId, (VirtualStreamController<XSubKey>, bool)>,
-    projections: std::sync::Mutex<HashMap<TabId, CachedIcedProjection>>,
     composer_buffers: XIcedComposerBuffers,
     smooth_wheel_scrolling: bool,
     smooth_keyboard_scrolling: bool,
@@ -174,108 +167,8 @@ impl XIcedView {
             .or_insert_with(|| stashed.remove(&tab_id).map(|(c, _)| c).unwrap_or_default())
     }
 
-    fn compute_projection_key(core: &XCore, tab: &XTabState) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        tab.display_mode.hash(&mut h);
-        tab.hide_reposts.hash(&mut h);
-        tab.media_only.hash(&mut h);
-        tab.stream.is_selected_only().hash(&mut h);
-        if tab.stream.is_selected_only() {
-            tab.stream.selection.state_hash().hash(&mut h);
-        }
-        tab.stream.expanded_filter_stubs.len().hash(&mut h);
-        for &sid in &tab.stream.expanded_filter_stubs {
-            sid.hash(&mut h);
-        }
-        core.settings.hide_posts_before_op.hash(&mut h);
-        core.settings.filter_rules.hash(&mut h);
-        tab.inline_resolved_posts.len().hash(&mut h);
-        let mut post_mix = 0u64;
-        let mix_post = |p: &XPost, idx: usize| -> u64 {
-            let flags = u64::from(p.liked)
-                | (u64::from(p.reposted) << 1)
-                | (u64::from(p.bookmarked) << 2)
-                | (u64::from(p.deleted) << 3)
-                | (u64::from(p.is_tombstone) << 4);
-            (p.status_id ^ (flags << 56) ^ p.reply_count.wrapping_shl(13))
-                .rotate_left((idx & 63) as u32)
-        };
-        if let Some(ref th) = tab.thread {
-            th.ancestors.len().hash(&mut h);
-            th.replies.len().hash(&mut h);
-            th.reply_cursors.len().hash(&mut h);
-            th.bottom_cursor.hash(&mut h);
-            for (i, p) in th.ancestors.iter().enumerate() {
-                post_mix = post_mix.wrapping_add(mix_post(p, i));
-            }
-            if let Some(ref fp) = th.focal_post {
-                post_mix = post_mix.wrapping_add(mix_post(fp, 17));
-            }
-            for (i, (p, depth)) in th.replies.iter().enumerate() {
-                post_mix = post_mix
-                    .wrapping_add(mix_post(p, i).wrapping_add((*depth as u64) << 32));
-            }
-        }
-        if let Some(ref tl) = tab.timeline {
-            tl.posts.len().hash(&mut h);
-            tl.trends.len().hash(&mut h);
-            tl.bottom_cursor.hash(&mut h);
-            for (i, p) in tl.posts.iter().enumerate() {
-                post_mix = post_mix.wrapping_add(mix_post(p, i));
-            }
-            for (i, tr) in tl.trends.iter().enumerate() {
-                let mut th_h = std::collections::hash_map::DefaultHasher::new();
-                tr.rank.hash(&mut th_h);
-                tr.name.hash(&mut th_h);
-                tr.tweet_volume.hash(&mut th_h);
-                post_mix = post_mix.wrapping_add(th_h.finish().rotate_left((i & 63) as u32));
-            }
-        }
-        for (&sid, p) in &tab.inline_resolved_posts {
-            post_mix ^= mix_post(p, (sid & 63) as usize);
-        }
-        post_mix.hash(&mut h);
-        h.finish()
-    }
-
-    #[allow(clippy::type_complexity)]
-    fn resolve_projection(
-        &self,
-        tab_id: TabId,
-        core: &XCore,
-        tab: &XTabState,
-    ) -> (
-        std::sync::Arc<[XStreamItem]>,
-        std::sync::Arc<HashMap<u64, XPost>>,
-        std::sync::Arc<HashMap<u64, Vec<XReplyBacklink>>>,
-    ) {
-        let key = Self::compute_projection_key(core, tab);
-        if let Ok(guard) = self.projections.lock()
-            && let Some(cached) = guard.get(&tab_id)
-            && cached.key == key
-        {
-            return (
-                std::sync::Arc::clone(&cached.items),
-                std::sync::Arc::clone(&cached.by_id),
-                std::sync::Arc::clone(&cached.backlinks),
-            );
-        }
-        let items: std::sync::Arc<[XStreamItem]> = core.projected_items_for_tab(tab).into();
-        let (b, bl) = build_tab_reply_index_filtered(tab, core.settings.hide_posts_before_op);
-        let by_id = std::sync::Arc::new(b);
-        let backlinks = std::sync::Arc::new(bl);
-        if let Ok(mut guard) = self.projections.lock() {
-            guard.insert(
-                tab_id,
-                CachedIcedProjection {
-                    key,
-                    items: std::sync::Arc::clone(&items),
-                    by_id: std::sync::Arc::clone(&by_id),
-                    backlinks: std::sync::Arc::clone(&backlinks),
-                },
-            );
-        }
-        (items, by_id, backlinks)
+    fn resolve_projection(core: &XCore, tab: &XTabSession) -> XStreamProjection {
+        tab.projection(&core.settings)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -283,8 +176,8 @@ impl XIcedView {
         &'a self,
         core: &'a XCore,
         tab_id: TabId,
-        tab_opt: Option<&'a XTabState>,
-        snap: PluginSnapshot<'a, XRoute, XTabState>,
+        tab_opt: Option<&'a XTabSession>,
+        snap: PluginSnapshot<'a, XRoute, XTabSession>,
         ctx: PluginViewContext<'a>,
         toolbar: Toolbar<'a, ViewEvent<XMessage, XIcedViewMsg>>,
         mut outer_col: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>>,
@@ -336,7 +229,12 @@ impl XIcedView {
             );
         };
 
-        let (items, by_id_rc, backlinks_rc) = self.resolve_projection(tab_id, core, tab);
+        let XStreamProjection {
+            items,
+            by_id: by_id_rc,
+            backlinks: backlinks_rc,
+            ..
+        } = Self::resolve_projection(core, tab);
         if items.is_empty() {
             let status_msg = if tab.loading {
                 "Loading conversation…"
@@ -870,11 +768,11 @@ impl XIcedView {
 
     fn compute_state_hash_with_search(
         core: &XCore,
-        tab: &XTabState,
+        tab: &XTabSession,
         active_highlight_query: Option<&str>,
     ) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        Self::compute_projection_key(core, tab).hash(&mut h);
+        tab.projection(&core.settings).revision.hash(&mut h);
         tab.loading_more.hash(&mut h);
         tab.location_picker_open.hash(&mut h);
         tab.is_pinned.hash(&mut h);
@@ -1074,7 +972,7 @@ fn render_iced_reply_pills_row<'a>(
     parent_path: XNestedPath,
     backlinks: &[XReplyBacklink],
     unloaded_replies: u64,
-    tab: &XTabState,
+    tab: &XTabSession,
     scale: f32,
     p: &AppPalette,
 ) -> Option<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> {
@@ -1241,7 +1139,7 @@ fn render_iced_nested_nodes<'a>(
     tab_id: TabId,
     nodes: &[ProjectedXNestedNode],
     core: &'a XCore,
-    tab: &'a XTabState,
+    tab: &'a XTabSession,
     ctx: &PluginViewContext<'a>,
     media_cache: &'a MediaCache,
     search_matcher: Option<&CompiledTextMatcher>,
@@ -1639,7 +1537,7 @@ fn render_quoted_post_element<'a>(
 fn render_user_profile_header<'a>(
     tab_id: TabId,
     prof: &XUserProfile,
-    tab: &XTabState,
+    tab: &XTabSession,
     media_cache: &MediaCache,
     scale: f32,
     p: &AppPalette,
@@ -1792,7 +1690,7 @@ fn render_user_profile_header<'a>(
 fn render_trend_location_picker<'a>(
     tab_id: TabId,
     active_woeid: u32,
-    tab: &'a XTabState,
+    tab: &'a XTabSession,
     scale: f32,
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
@@ -1880,7 +1778,7 @@ impl PluginView<XCore> for XIcedView {
     fn sync_before_view(
         &mut self,
         core: &XCore,
-        tabs: &PluginTabStore<XTabState>,
+        tabs: &PluginTabStore<XTabSession>,
         _media: &mut MediaCache,
     ) {
         self.composer_buffers.sync_from_core(core);
@@ -1904,23 +1802,23 @@ impl PluginView<XCore> for XIcedView {
         core: &'a XCore,
         tab_id: TabId,
         route: &XRoute,
-        snap: PluginSnapshot<'a, XRoute, XTabState>,
+        snap: PluginSnapshot<'a, XRoute, XTabSession>,
         ctx: PluginViewContext<'a>,
     ) -> Element<'a, ViewEvent<XMessage, Self::ViewMessage>> {
         let p = ctx.palette;
         let scale: f32 = 1.0;
         let tab_opt = snap.tab(tab_id);
         let mode = tab_opt
-            .map(|t| t.display_mode)
+            .map(XTabSession::display_mode)
             .unwrap_or(core.settings.default_conversation_mode);
 
         let mut toolbar = Toolbar::new(&p).title(format!("𝕏 {}", route.default_title()));
         if let Some(tab) = tab_opt {
-            if let Some(ref th) = tab.thread {
+            if let Some(th) = tab.thread() {
                 let total_posts =
                     th.ancestors.len() + usize::from(th.focal_post.is_some()) + th.replies.len();
                 toolbar = toolbar.push_pill(format!("{total_posts} posts"));
-            } else if let Some(ref tl) = tab.timeline {
+            } else if let Some(tl) = tab.timeline() {
                 if !tl.trends.is_empty() && tl.posts.is_empty() {
                     toolbar = toolbar.push_pill(format!("{} trends", tl.trends.len()));
                 } else {
@@ -2018,8 +1916,7 @@ impl PluginView<XCore> for XIcedView {
                 if explore_tab.is_none() {
                     let loc_name = tab_opt
                         .and_then(|t| {
-                            t.timeline
-                                .as_ref()
+                            t.timeline()
                                 .and_then(|tl| tl.resolved_location_name.clone())
                                 .or_else(|| {
                                     t.trend_locations
@@ -2066,16 +1963,16 @@ impl PluginView<XCore> for XIcedView {
             toolbar = toolbar
                 .push_toggle_button(
                     "🔁 Hide Reposts",
-                    tab_opt.is_some_and(|t| t.hide_reposts),
+                    tab_opt.is_some_and(XTabSession::hide_reposts),
                     ViewEvent::Core(XMessage::ToggleHideReposts(tab_id)),
                 )
                 .push_toggle_button(
                     "🖼 Media Only",
-                    tab_opt.is_some_and(|t| t.media_only),
+                    tab_opt.is_some_and(XTabSession::media_only),
                     ViewEvent::Core(XMessage::ToggleMediaOnly(tab_id)),
                 );
         }
-        if tab_opt.is_some_and(XTabState::has_more_focal_posts) {
+        if tab_opt.is_some_and(XTabSession::has_more_focal_posts) {
             let loading_more = tab_opt
                 .is_some_and(|t| t.loading_more || !t.expanding_cursors.is_empty());
             toolbar = toolbar.push_toggle_button(
@@ -2153,7 +2050,7 @@ impl PluginView<XCore> for XIcedView {
         core: &'a XCore,
         container_id: TabId,
         descendants: &[(TabId, XRoute)],
-        snap: PluginSnapshot<'a, XRoute, XTabState>,
+        snap: PluginSnapshot<'a, XRoute, XTabSession>,
         ctx: PluginViewContext<'a>,
     ) -> Option<Element<'a, ViewEvent<XMessage, Self::ViewMessage>>> {
         let p = ctx.palette;
@@ -2161,7 +2058,7 @@ impl PluginView<XCore> for XIcedView {
         let mut toolbar = Toolbar::new(&p)
             .title(format!("𝕏 Merged Stream ({} tabs)", descendants.len()));
         if let Some(tab) = tab_opt
-            && let Some(ref tl) = tab.timeline
+            && let Some(tl) = tab.timeline()
         {
             toolbar = toolbar.push_pill(format!("{} posts", tl.posts.len()));
         }
@@ -2183,12 +2080,12 @@ impl PluginView<XCore> for XIcedView {
         toolbar = toolbar
             .push_toggle_button(
                 "🔁 Hide Reposts",
-                tab_opt.is_some_and(|t| t.hide_reposts),
+                tab_opt.is_some_and(XTabSession::hide_reposts),
                 ViewEvent::Core(XMessage::ToggleHideReposts(container_id)),
             )
             .push_toggle_button(
                 "🖼 Media Only",
-                tab_opt.is_some_and(|t| t.media_only),
+                tab_opt.is_some_and(XTabSession::media_only),
                 ViewEvent::Core(XMessage::ToggleMediaOnly(container_id)),
             )
             .push_toggle_button(
@@ -2222,7 +2119,7 @@ impl PluginView<XCore> for XIcedView {
         core: &'a XCore,
         panel_key: &str,
         target_tab: Option<TabId>,
-        snap: PluginSnapshot<'a, XRoute, XTabState>,
+        snap: PluginSnapshot<'a, XRoute, XTabSession>,
         _window_size: iced::Size,
         _is_detached: bool,
         palette: AppPalette,
@@ -2241,7 +2138,7 @@ impl PluginView<XCore> for XIcedView {
         &mut self,
         core: &mut XCore,
         _ctx: PluginUpdateContext,
-        mut state: PluginStateRef<'_, XRoute, XTabState>,
+        mut state: PluginStateRef<'_, XRoute, XTabSession>,
         msg: Self::ViewMessage,
     ) -> PluginViewUpdateResult<XCore, Self::ViewMessage> {
         match msg {
@@ -2259,7 +2156,12 @@ impl PluginView<XCore> for XIcedView {
                     let Some(tab) = state.tab(tab_id) else {
                         return (None, Task::none());
                     };
-                    let (items, by_id, backlinks) = self.resolve_projection(tab_id, core, tab);
+                    let XStreamProjection {
+                        items,
+                        by_id,
+                        backlinks,
+                        ..
+                    } = Self::resolve_projection(core, tab);
                     if items.is_empty() {
                         return (None, Task::none());
                     }
@@ -2393,7 +2295,7 @@ impl PluginView<XCore> for XIcedView {
         &mut self,
         core: &XCore,
         _ctx: PluginUpdateContext,
-        state: PluginStateRef<'_, XRoute, XTabState>,
+        state: PluginStateRef<'_, XRoute, XTabSession>,
         scroll_intents: &[ScrollIntent],
     ) -> Task<ViewEvent<XMessage, Self::ViewMessage>> {
         if scroll_intents.is_empty() {
@@ -2576,7 +2478,7 @@ impl PluginView<XCore> for XIcedView {
         &mut self,
         core: &XCore,
         ctx: PluginUpdateContext,
-        state: PluginStateRef<'_, XRoute, XTabState>,
+        state: PluginStateRef<'_, XRoute, XTabSession>,
         event: &scry_iced::PluginEvent<XRoute>,
         scroll_intents: &[ScrollIntent],
     ) -> Task<ViewEvent<XMessage, Self::ViewMessage>> {
@@ -2611,9 +2513,6 @@ impl PluginView<XCore> for XIcedView {
     }
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
-        if let Ok(mut g) = self.projections.lock() {
-            g.remove(&tab_id);
-        }
         if let Some(ctrl) = self.controllers.remove(&tab_id) {
             self.stashed_controllers.insert(tab_id, (ctrl, is_private));
         } else if let Some(entry) = self.stashed_controllers.get_mut(&tab_id) {
@@ -2622,17 +2521,11 @@ impl PluginView<XCore> for XIcedView {
     }
 
     fn on_tab_closed(&mut self, tab_id: TabId) {
-        if let Ok(mut g) = self.projections.lock() {
-            g.remove(&tab_id);
-        }
         self.controllers.remove(&tab_id);
         self.stashed_controllers.remove(&tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
-        if let Ok(mut g) = self.projections.lock() {
-            g.remove(&tab_id);
-        }
         self.controllers.remove(&tab_id);
     }
 
@@ -2642,9 +2535,6 @@ impl PluginView<XCore> for XIcedView {
     }
 
     fn on_all_private_closed(&mut self) {
-        if let Ok(mut g) = self.projections.lock() {
-            g.clear();
-        }
         self.stashed_controllers.retain(|_, (_, is_priv)| !*is_priv);
         self.composer_buffers.private_content = text_editor::Content::new();
         self.composer_buffers.private_synced.clear();

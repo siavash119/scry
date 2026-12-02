@@ -33,7 +33,9 @@ use crate::core::card_spec::{
 use crate::core::nested_replies::{
     ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index_filtered, project_x_nested_replies,
 };
-use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XScreenshotJob, XTabState};
+use crate::core::{
+    X_COMPOSER_PANEL_KEY, XCore, XMessage, XScreenshotJob, XStreamProjection, XTabSession,
+};
 use crate::model::post::{
     ConversationDisplayMode, XNestedPath, XPoll, XPost, XRichLink, XStreamItem, XSubKey,
     build_x_rich_spans,
@@ -83,7 +85,7 @@ fn hash_rich_item_key(val: impl Hash) -> u64 {
 
 fn resolve_x_search_highlight_matcher(
     search: Option<&scry_runtime::TabSearchState>,
-    tab: &XTabState,
+    tab: &XTabSession,
 ) -> Option<(String, CompiledTextMatcher)> {
     let q = if let Some(s) = search {
         (s.highlight_enabled && !s.query.trim().is_empty()).then_some(s.query.trim())
@@ -196,11 +198,8 @@ fn render_egui_static_reply_to(ui: &mut egui::Ui, handle: &str, font_size: f32, 
 
 #[derive(Clone)]
 struct CachedEguiProjection {
-    key: u64,
+    projection_rev: u64,
     origs_len: usize,
-    items: Arc<[XStreamItem]>,
-    by_id: Arc<HashMap<u64, XPost>>,
-    backlinks: Arc<HashMap<u64, Vec<XReplyBacklink>>>,
     available_origs: Arc<HashSet<String>>,
 }
 
@@ -272,109 +271,21 @@ impl XEguiView {
         })
     }
 
-    fn compute_projection_key(core: &XCore, tab: &XTabState) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        tab.display_mode.hash(&mut h);
-        tab.hide_reposts.hash(&mut h);
-        tab.media_only.hash(&mut h);
-        tab.stream.is_selected_only().hash(&mut h);
-        if tab.stream.is_selected_only() {
-            tab.stream.selection.state_hash().hash(&mut h);
-        }
-        tab.stream.expanded_filter_stubs.len().hash(&mut h);
-        for &sid in &tab.stream.expanded_filter_stubs {
-            sid.hash(&mut h);
-        }
-        core.settings.hide_posts_before_op.hash(&mut h);
-        core.settings.filter_rules.hash(&mut h);
-        tab.inline_resolved_posts.len().hash(&mut h);
-        let mut post_mix = 0u64;
-        let mix_post = |p: &XPost, idx: usize| -> u64 {
-            let flags = u64::from(p.liked)
-                | (u64::from(p.reposted) << 1)
-                | (u64::from(p.bookmarked) << 2)
-                | (u64::from(p.deleted) << 3)
-                | (u64::from(p.is_tombstone) << 4);
-            (p.status_id ^ (flags << 56) ^ p.reply_count.wrapping_shl(13))
-                .rotate_left((idx & 63) as u32)
-        };
-        if let Some(ref th) = tab.thread {
-            th.ancestors.len().hash(&mut h);
-            th.replies.len().hash(&mut h);
-            th.reply_cursors.len().hash(&mut h);
-            th.bottom_cursor.hash(&mut h);
-            for (i, p) in th.ancestors.iter().enumerate() {
-                post_mix = post_mix.wrapping_add(mix_post(p, i));
-            }
-            if let Some(ref fp) = th.focal_post {
-                post_mix = post_mix.wrapping_add(mix_post(fp, 17));
-            }
-            for (i, (p, depth)) in th.replies.iter().enumerate() {
-                post_mix = post_mix
-                    .wrapping_add(mix_post(p, i).wrapping_add((*depth as u64) << 32));
-            }
-        }
-        if let Some(ref tl) = tab.timeline {
-            tl.posts.len().hash(&mut h);
-            tl.trends.len().hash(&mut h);
-            tl.bottom_cursor.hash(&mut h);
-            for (i, p) in tl.posts.iter().enumerate() {
-                post_mix = post_mix.wrapping_add(mix_post(p, i));
-            }
-            for (i, tr) in tl.trends.iter().enumerate() {
-                let mut th_h = std::collections::hash_map::DefaultHasher::new();
-                tr.rank.hash(&mut th_h);
-                tr.name.hash(&mut th_h);
-                tr.tweet_volume.hash(&mut th_h);
-                post_mix = post_mix.wrapping_add(th_h.finish().rotate_left((i & 63) as u32));
-            }
-        }
-        for (&sid, p) in &tab.inline_resolved_posts {
-            post_mix ^= mix_post(p, (sid & 63) as usize);
-        }
-        post_mix.hash(&mut h);
-        h.finish()
-    }
-
-    #[allow(clippy::type_complexity)]
     fn resolve_projection(
         &mut self,
         tab_id: TabId,
         core: &XCore,
-        tab: &XTabState,
+        tab: &XTabSession,
         store: &MediaStore,
-    ) -> (
-        Arc<[XStreamItem]>,
-        Arc<HashMap<u64, XPost>>,
-        Arc<HashMap<u64, Vec<XReplyBacklink>>>,
-        Arc<HashSet<String>>,
-    ) {
-        let key = Self::compute_projection_key(core, tab);
+    ) -> (XStreamProjection, Arc<HashSet<String>>) {
+        let projection = tab.projection(&core.settings);
         let origs_len = tab.media_origs.len();
-        if let Some(cached) = self.projections.get_mut(&tab_id)
-            && cached.key == key
+        if let Some(cached) = self.projections.get(&tab_id)
+            && cached.projection_rev == projection.revision
+            && cached.origs_len == origs_len
         {
-            if cached.origs_len != origs_len {
-                let avail: HashSet<String> = tab
-                    .media_origs
-                    .iter()
-                    .filter(|(_, fk)| store.is_media_available((*fk).clone()))
-                    .map(|(mid, _)| mid.clone())
-                    .collect();
-                cached.available_origs = Arc::new(avail);
-                cached.origs_len = origs_len;
-            }
-            return (
-                Arc::clone(&cached.items),
-                Arc::clone(&cached.by_id),
-                Arc::clone(&cached.backlinks),
-                Arc::clone(&cached.available_origs),
-            );
+            return (projection, Arc::clone(&cached.available_origs));
         }
-        let items: Arc<[XStreamItem]> = core.projected_items_for_tab(tab).into();
-        let (b, bl) = build_tab_reply_index_filtered(tab, core.settings.hide_posts_before_op);
-        let by_id = Arc::new(b);
-        let backlinks = Arc::new(bl);
         let avail: HashSet<String> = tab
             .media_origs
             .iter()
@@ -385,15 +296,12 @@ impl XEguiView {
         self.projections.insert(
             tab_id,
             CachedEguiProjection {
-                key,
+                projection_rev: projection.revision,
                 origs_len,
-                items: Arc::clone(&items),
-                by_id: Arc::clone(&by_id),
-                backlinks: Arc::clone(&backlinks),
                 available_origs: Arc::clone(&available_origs),
             },
         );
-        (items, by_id, backlinks, available_origs)
+        (projection, available_origs)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -402,8 +310,8 @@ impl XEguiView {
         ui: &mut egui::Ui,
         core: &XCore,
         tab_id: TabId,
-        tab_opt: Option<&XTabState>,
-        snap: PluginSnapshot<'_, XRoute, XTabState, MediaStore>,
+        tab_opt: Option<&XTabSession>,
+        snap: PluginSnapshot<'_, XRoute, XTabSession, MediaStore>,
         ctx: &EguiViewContext<'_>,
         emit: &mut dyn FnMut(XMessage),
     ) {
@@ -441,8 +349,15 @@ impl XEguiView {
         };
 
         let store = snap.media;
-        let (items, by_id, backlinks_map, available_origs) =
-            self.resolve_projection(tab_id, core, tab, store);
+        let (
+            XStreamProjection {
+                items,
+                by_id,
+                backlinks: backlinks_map,
+                ..
+            },
+            available_origs,
+        ) = self.resolve_projection(tab_id, core, tab, store);
         if items.is_empty() {
             let msg = if tab.loading {
                 "Loading conversation…"
@@ -1229,9 +1144,9 @@ impl XEguiView {
         }
     }
 
-    fn compute_filter_hash(core: &XCore, tab: &XTabState) -> u64 {
+    fn compute_filter_hash(core: &XCore, tab: &XTabSession) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        Self::compute_projection_key(core, tab).hash(&mut h);
+        tab.projection(&core.settings).revision.hash(&mut h);
         tab.loading_more.hash(&mut h);
         tab.location_picker_open.hash(&mut h);
         tab.is_pinned.hash(&mut h);
@@ -1272,7 +1187,7 @@ fn render_egui_reply_pills_row(
     parent_path: XNestedPath,
     backlinks: &[XReplyBacklink],
     unloaded_replies: u64,
-    tab: &XTabState,
+    tab: &XTabSession,
     scale: f32,
     p: &AppPalette,
     row_emits_ref: &std::cell::RefCell<Vec<XMessage>>,
@@ -1363,7 +1278,7 @@ fn render_egui_nested_nodes(
     tab_id: TabId,
     nodes: &[ProjectedXNestedNode],
     core: &XCore,
-    tab: &XTabState,
+    tab: &XTabSession,
     store: &MediaStore,
     is_private: bool,
     scale: f32,
@@ -2056,7 +1971,7 @@ fn render_egui_user_profile_header(
     ui: &mut egui::Ui,
     tab_id: TabId,
     prof: &XUserProfile,
-    tab: &XTabState,
+    tab: &XTabSession,
     rich_cache: &RichTextCache<u64, XRichLink>,
     scale: f32,
     p: &AppPalette,
@@ -2185,7 +2100,7 @@ fn render_egui_trend_location_picker(
     ui: &mut egui::Ui,
     tab_id: TabId,
     active_woeid: u32,
-    tab: &XTabState,
+    tab: &XTabSession,
     scale: f32,
     p: &AppPalette,
     emit: &mut dyn FnMut(XMessage),
@@ -2255,7 +2170,7 @@ impl PluginView<XCore> for XEguiView {
         core: &XCore,
         tab_id: TabId,
         route: &XRoute,
-        snap: PluginSnapshot<'_, XRoute, XTabState, MediaStore>,
+        snap: PluginSnapshot<'_, XRoute, XTabSession, MediaStore>,
         ctx: &EguiViewContext<'_>,
         emit: &mut dyn FnMut(XMessage),
     ) {
@@ -2263,15 +2178,15 @@ impl PluginView<XCore> for XEguiView {
         let scale: f32 = 1.0;
         let tab_opt = snap.tab(tab_id);
         let mode = tab_opt
-            .map(|t| t.display_mode)
+            .map(XTabSession::display_mode)
             .unwrap_or(core.settings.default_conversation_mode);
 
         let pill_txt = tab_opt.and_then(|tab| {
-            if let Some(ref th) = tab.thread {
+            if let Some(th) = tab.thread() {
                 let total_posts =
                     th.ancestors.len() + usize::from(th.focal_post.is_some()) + th.replies.len();
                 Some(format!("{total_posts} posts"))
-            } else if let Some(ref tl) = tab.timeline {
+            } else if let Some(tl) = tab.timeline() {
                 if !tl.trends.is_empty() && tl.posts.is_empty() {
                     Some(format!("{} trends", tl.trends.len()))
                 } else {
@@ -2382,8 +2297,7 @@ impl PluginView<XCore> for XEguiView {
                         if reg_active {
                             let loc_name = tab_opt
                                 .and_then(|t| {
-                                    t.timeline
-                                        .as_ref()
+                                    t.timeline()
                                         .and_then(|tl| tl.resolved_location_name.clone())
                                         .or_else(|| {
                                             t.trend_locations
@@ -2433,13 +2347,13 @@ impl PluginView<XCore> for XEguiView {
                 }
 
                 if !matches!(route, XRoute::Trends { explore_tab: None, .. }) {
-                    let hr = tab_opt.is_some_and(|t| t.hide_reposts);
+                    let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
                     let r_hr = ui.selectable_label(hr, "🔁 Hide Reposts");
                     record_w(&r_hr);
                     if r_hr.clicked() {
                         emit(XMessage::ToggleHideReposts(tab_id));
                     }
-                    let mo = tab_opt.is_some_and(|t| t.media_only);
+                    let mo = tab_opt.is_some_and(XTabSession::media_only);
                     let r_mo = ui.selectable_label(mo, "🖼 Media Only");
                     record_w(&r_mo);
                     if r_mo.clicked() {
@@ -2447,7 +2361,7 @@ impl PluginView<XCore> for XEguiView {
                     }
                 }
 
-                if tab_opt.is_some_and(XTabState::has_more_focal_posts) {
+                if tab_opt.is_some_and(XTabSession::has_more_focal_posts) {
                     let loading_more = tab_opt
                         .is_some_and(|t| t.loading_more || !t.expanding_cursors.is_empty());
                     let more_lbl = if loading_more { "⏳ More…" } else { "⬇ More" };
@@ -2549,7 +2463,7 @@ impl PluginView<XCore> for XEguiView {
         core: &XCore,
         container_id: TabId,
         descendants: &[(TabId, XRoute)],
-        snap: PluginSnapshot<'_, XRoute, XTabState, MediaStore>,
+        snap: PluginSnapshot<'_, XRoute, XTabSession, MediaStore>,
         ctx: &EguiViewContext<'_>,
         emit: &mut dyn FnMut(XMessage),
     ) -> bool {
@@ -2557,7 +2471,7 @@ impl PluginView<XCore> for XEguiView {
         let tab_opt = snap.tab(container_id);
 
         let container_pill = tab_opt
-            .and_then(|t| t.timeline.as_ref())
+            .and_then(XTabSession::timeline)
             .map(|tl| format!("{} posts", tl.posts.len()));
 
         ui_x_responsive_toolbar(
@@ -2585,13 +2499,13 @@ impl PluginView<XCore> for XEguiView {
                         emit(XMessage::ClearPostSelection(container_id));
                     }
                 }
-                let hr = tab_opt.is_some_and(|t| t.hide_reposts);
+                let hr = tab_opt.is_some_and(XTabSession::hide_reposts);
                 let r_hr = ui.selectable_label(hr, "🔁 Hide Reposts");
                 record_w(&r_hr);
                 if r_hr.clicked() {
                     emit(XMessage::ToggleHideReposts(container_id));
                 }
-                let mo = tab_opt.is_some_and(|t| t.media_only);
+                let mo = tab_opt.is_some_and(XTabSession::media_only);
                 let r_mo = ui.selectable_label(mo, "🖼 Media Only");
                 record_w(&r_mo);
                 if r_mo.clicked() {
@@ -2637,7 +2551,7 @@ impl PluginView<XCore> for XEguiView {
         core: &XCore,
         panel_key: &str,
         target_tab: Option<TabId>,
-        snap: PluginSnapshot<'_, XRoute, XTabState, MediaStore>,
+        snap: PluginSnapshot<'_, XRoute, XTabSession, MediaStore>,
     ) -> Option<EguiPanelMeta> {
         composer_panel_meta(core, panel_key, target_tab, snap)
     }
@@ -2648,7 +2562,7 @@ impl PluginView<XCore> for XEguiView {
         core: &XCore,
         panel_key: &str,
         target_tab: Option<TabId>,
-        snap: PluginSnapshot<'_, XRoute, XTabState, MediaStore>,
+        snap: PluginSnapshot<'_, XRoute, XTabSession, MediaStore>,
         palette: &AppPalette,
         _is_detached: bool,
         emit: &mut dyn FnMut(XMessage),

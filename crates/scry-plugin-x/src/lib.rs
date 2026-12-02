@@ -20,7 +20,7 @@ pub use self::egui_view::{XEguiView, egui_x_post_body_id, egui_x_quoted_body_id}
 
 pub use self::core::{
     X_COMPOSER_PANEL_KEY, X_PLUGIN_ID, XComposerLane, XComposerState, XCore, XMessage, XPlugin,
-    XScreenshotJob, XTabState,
+    XScreenshotJob, XStreamProjection, XTabSession,
 };
 pub use self::model::cookie_store::{XCookieStore, x_cookie_domain_specs};
 pub use self::model::draft::{

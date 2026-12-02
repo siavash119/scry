@@ -915,8 +915,7 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
             let tabs = shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs");
             let tstate = tabs.get(tid).expect("tstate");
             let r801 = tstate
-                .thread
-                .as_ref()
+                .thread()
                 .and_then(|th| th.find_post(801))
                 .expect("reply 801 preserved");
             assert!(r801.deleted, "remotely deleted reply must carry deleted = true");
@@ -965,8 +964,7 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
             let tabs = egui_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("egui tabs");
             let tstate = tabs.get(egui_tid).expect("hydrated offline tab");
             let th = tstate
-                .thread
-                .as_ref()
+                .thread()
                 .expect("offline-first SQLite WAL cache must hydrate thread immediately before network refresh");
             assert!(tstate.is_pinned);
             let r801 = th.find_post(801).expect("cached ghost post 801");
@@ -989,7 +987,7 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
             let tabs = egui_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("egui tabs");
             let tstate = tabs.get(egui_tid).expect("tstate after offline refresh");
             assert!(
-                tstate.thread.is_some(),
+                tstate.thread().is_some(),
                 "offline network error must preserve cached SQLite thread in tab state"
             );
         }
@@ -1327,8 +1325,7 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
             let tabs = egui_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs");
             let tstate = tabs.get(home_tid).expect("home tab");
             let tl = tstate
-                .timeline
-                .as_ref()
+                .timeline()
                 .expect("offline HomeTimeline must hydrate from SQLite feed_views before network refresh");
             assert_eq!(tl.posts.len(), 1);
             assert_eq!(tl.posts[0].status_id, 9101);
@@ -1349,7 +1346,7 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
                 "offline UserProfile must hydrate cached XUserProfile header"
             );
             assert_eq!(
-                tstate.timeline.as_ref().map(|tl| tl.posts.len()),
+                tstate.timeline().map(|tl| tl.posts.len()),
                 Some(1)
             );
         }

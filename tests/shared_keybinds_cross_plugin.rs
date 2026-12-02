@@ -729,7 +729,7 @@ async fn test_single_rebind_propagates_across_unified_feed_chan_x_and_notes_via_
         core.router()
             .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
             .and_then(|t| t.get(x_tid))
-            .map(|s| s.display_mode),
+            .map(|s| s.display_mode()),
         Some(ConversationDisplayMode::FlatChronological),
         "X-unique 'v' must toggle ConversationDisplayMode to FlatChronological"
     );
@@ -1192,7 +1192,7 @@ async fn test_strict_panel_keybind_isolation_across_quick_reply_x_composer_and_q
             .and_then(|t| t.get(x_tid))
             .expect("x state");
         assert_eq!(
-            x_state.display_mode,
+            x_state.display_mode(),
             ConversationDisplayMode::ThreadedTree,
             "X Tab key 'v' must never leak through open XComposer over unrelated tab {unrelated_tid:?}"
         );
@@ -2707,7 +2707,7 @@ async fn test_x_jump_to_focused_nested_post_and_jump_back_restores_nested_path_a
     if let Some(tabs) = core.router_mut().plugin_tabs_mut::<XPlugin>(X_PLUGIN_ID)
         && let Some(t) = tabs.get_mut(tl_tid)
     {
-        t.timeline = Some(TimelineData {
+        t.set_timeline(Some(TimelineData {
             posts: vec![make_x_post(
                 89000,
                 "dana",
@@ -2720,8 +2720,8 @@ async fn test_x_jump_to_focused_nested_post_and_jump_back_restores_nested_path_a
             top_cursor: None,
             bottom_cursor: None,
             resolved_location_name: None,
-        });
-        t.inline_resolved_posts.insert(
+        }));
+        t.insert_inline_resolved_post(
             89555,
             make_x_post(
                 89555,

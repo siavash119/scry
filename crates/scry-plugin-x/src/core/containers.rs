@@ -12,14 +12,14 @@ use crate::model::post::{ConversationDisplayMode, XPost, XStreamItem, XSubKey};
 use crate::model::route::{HomeTimelineMode, UserProfileTab, XRoute};
 use crate::model::timeline::TimelineData;
 
-use super::{X_PLUGIN_ID, XCore, XTabState};
+use super::{X_PLUGIN_ID, XCore, XTabSession};
 
 impl XCore {
     pub(crate) fn rebuild_merged_container_tab(
         &self,
         container_id: TabId,
         descendants: &[(TabId, XRoute)],
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
     ) {
         let is_priv = state.is_tab_private(container_id);
         let mut seen_ids = HashSet::new();
@@ -71,7 +71,7 @@ impl XCore {
                 }
             }
 
-            if let Some(ref th) = child_tab.thread {
+            if let Some(th) = child_tab.thread() {
                 for anc in &th.ancestors {
                     if anc.status_id != 0 && seen_ids.insert(anc.status_id) {
                         merged_posts.push(anc.clone());
@@ -89,7 +89,7 @@ impl XCore {
                     }
                 }
             }
-            if let Some(ref tl) = child_tab.timeline {
+            if let Some(tl) = child_tab.timeline() {
                 for p in &tl.posts {
                     if p.status_id != 0 && seen_ids.insert(p.status_id) {
                         merged_posts.push(p.clone());
@@ -122,18 +122,18 @@ impl XCore {
         ctab.media_origs.extend(merged_origs);
         ctab.stream.revealed_sensitive_media.extend(merged_revealed);
         ctab.pinned_post_ids = merged_pins;
-        ctab.thread = None;
-        ctab.timeline = Some(TimelineData {
+        ctab.set_thread(None);
+        ctab.set_timeline(Some(TimelineData {
             posts: merged_posts,
             trends: Vec::new(),
             top_cursor: None,
             bottom_cursor: None,
             resolved_location_name: None,
-        });
+        }));
         self.clamp_tab_focus_after_filter_change(ctab);
     }
 
-    pub(crate) fn clamp_tab_focus_after_filter_change(&self, tab: &mut XTabState) {
+    pub(crate) fn clamp_tab_focus_after_filter_change(&self, tab: &mut XTabSession) {
         let len = tab.projected_items_with_settings(&self.settings).len();
         if len == 0 {
             tab.stream.focused_idx = 0;
@@ -209,7 +209,7 @@ impl XCore {
         }
     }
 
-    fn post_targets_logged_in_twid(&self, post: &XPost, is_private: bool, tab: &XTabState) -> bool {
+    fn post_targets_logged_in_twid(&self, post: &XPost, is_private: bool, tab: &XTabSession) -> bool {
         let Some(twid) = self.cookie_store.logged_in_twid(is_private) else {
             return false;
         };
@@ -235,7 +235,7 @@ impl XCore {
         &self,
         is_active: bool,
         is_private: bool,
-        tab: &mut XTabState,
+        tab: &mut XTabSession,
     ) -> Option<TabBadge> {
         let all_posts = tab.collect_all_posts();
         if !tab.initial_seen_seeded {
@@ -274,7 +274,7 @@ impl XCore {
     pub(crate) fn tab_has_feed_items(
         &self,
         tab_id: TabId,
-        snap: PluginSnapshot<'_, XRoute, XTabState>,
+        snap: PluginSnapshot<'_, XRoute, XTabSession>,
     ) -> bool {
         let Some(tab) = snap.tab(tab_id) else {
             return false;
@@ -283,10 +283,10 @@ impl XCore {
             if post.status_id == 0 || post.is_tombstone {
                 return false;
             }
-            if tab.hide_reposts && post.reposted_by.is_some() {
+            if tab.hide_reposts() && post.reposted_by.is_some() {
                 return false;
             }
-            if tab.media_only && post.media.is_empty() {
+            if tab.media_only() && post.media.is_empty() {
                 return false;
             }
             !matches!(
@@ -294,12 +294,12 @@ impl XCore {
                 Some((XFilterAction::Hide, _))
             )
         };
-        if let Some(ref th) = tab.thread {
+        if let Some(th) = tab.thread() {
             return th.ancestors.iter().any(is_post_visible)
                 || th.focal_post.as_ref().is_some_and(is_post_visible)
                 || th.replies.iter().any(|(p, _)| is_post_visible(p));
         }
-        if let Some(ref tl) = tab.timeline {
+        if let Some(tl) = tab.timeline() {
             return tl.posts.iter().any(is_post_visible);
         }
         false
@@ -308,14 +308,14 @@ impl XCore {
     pub(crate) fn build_feed_items(
         &self,
         tab_id: TabId,
-        snap: PluginSnapshot<'_, XRoute, XTabState>,
+        snap: PluginSnapshot<'_, XRoute, XTabSession>,
     ) -> Vec<FeedItem> {
         let Some(tab) = snap.tab(tab_id) else {
             return Vec::new();
         };
-        let source_items = if let Some(ref thread) = tab.thread {
+        let source_items = if let Some(thread) = tab.thread() {
             thread.project_stream_items(ConversationDisplayMode::FlatChronological)
-        } else if let Some(ref tl) = tab.timeline {
+        } else if let Some(tl) = tab.timeline() {
             tl.project_stream_items()
         } else {
             return Vec::new();
@@ -323,10 +323,10 @@ impl XCore {
         let mut out = Vec::new();
         for item in source_items {
             if let XStreamItem::Post { post, .. } = item {
-                if tab.hide_reposts && post.reposted_by.is_some() {
+                if tab.hide_reposts() && post.reposted_by.is_some() {
                     continue;
                 }
-                if tab.media_only && post.media.is_empty() {
+                if tab.media_only() && post.media.is_empty() {
                     continue;
                 }
                 if matches!(

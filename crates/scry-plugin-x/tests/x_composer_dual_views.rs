@@ -434,8 +434,7 @@ async fn iced_and_egui_composer_dockable_panel_target_chips_media_publish_and_ca
             .unwrap()
             .get(tab_id)
             .unwrap()
-            .thread
-            .as_ref()
+            .thread()
             .unwrap()
             .contains_status(999_202)
     );
