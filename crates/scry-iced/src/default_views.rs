@@ -2,10 +2,9 @@ use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 use scry_core::{
-    CARD_MEDIA_GRID_GAP, CardMediaGridSpec, CardMediaTileKind, CardMediaTileSpec, CardWidthMode,
-    CollapsedCardStubSpec, ContainerViewMode, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT, FeedItem,
-    FeedMediaAttachment, FeedMediaLayout, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, ImageScalingMode,
-    MAX_CARD_MEDIA_GRID_TILES, RouteMeta, TabId, TabTree, UNIFIED_FEED_THUMB_MAX_BOX,
+    CardMediaTileKind, CardWidthMode, CollapsedCardStubSpec, ContainerViewMode, FeedItem,
+    FeedMediaAttachment, FeedMediaLayout, ImageScalingMode, MAX_CARD_MEDIA_GRID_TILES, RouteMeta,
+    TabId, TabTree, UNIFIED_FEED_THUMB_MAX_BOX,
 };
 use scry_runtime::{
     BlankTabViewModel, ContainerModeBarViewModel, DormantPluginViewModel, FolderOverviewChildModel,
@@ -24,8 +23,8 @@ use crate::selectable_text::SelectableBodyStyle;
 use crate::theme::AppPalette;
 use crate::toolbar::{Toolbar, toolbar_button, toolbar_toggle_button};
 use crate::universal_card::{
-    CardMediaSpec, HeaderItemSpec, UniversalCard, UniversalCardSpec, universal_card_action_button,
-    universal_card_clickable_pill, universal_card_pill,
+    UniversalCard, UniversalCardSpec, universal_card_action_button, universal_card_clickable_pill,
+    universal_card_pill,
 };
 use crate::virtual_stream::{
     VirtualStreamConfig, VirtualStreamController, VirtualStreamMessage,
@@ -366,34 +365,18 @@ pub fn build_container_mode_bar<'a>(
     build_container_mode_bar_from_model(&model, palette)
 }
 
-const fn uf_tile_sub_key(tile_idx: u8) -> Option<u8> {
-    if tile_idx == 0 { None } else { Some(tile_idx) }
-}
+use scry_runtime::{
+    UnifiedFeedMediaKind, project_unified_feed_card_spec, unified_feed_attachment_media_kind,
+    unified_feed_est_inner_width as runtime_unified_feed_est_inner_width,
+    unified_feed_header_text, unified_feed_state_hash, unified_feed_stub_subject,
+    unified_feed_sub_header_lines, unified_feed_tile_sub_key as uf_tile_sub_key,
+};
 
 fn uf_attachment_card_media_kind(att: &FeedMediaAttachment) -> CardMediaKind {
-    match att.kind {
-        CardMediaTileKind::Video => CardMediaKind::Video {
-            badge_label: att
-                .full_media
-                .as_ref()
-                .and_then(|k| k.extension())
-                .map(str::to_ascii_uppercase)
-                .unwrap_or_else(|| "VIDEO".to_string()),
-        },
-        CardMediaTileKind::Gif => CardMediaKind::AnimatedGif,
-        CardMediaTileKind::Image => {
-            let is_gif = att
-                .full_media
-                .as_ref()
-                .or(att.thumbnail.as_ref())
-                .and_then(|k| k.extension())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"));
-            if is_gif {
-                CardMediaKind::AnimatedGif
-            } else {
-                CardMediaKind::StaticImage
-            }
-        }
+    match unified_feed_attachment_media_kind(att) {
+        UnifiedFeedMediaKind::StaticImage => CardMediaKind::StaticImage,
+        UnifiedFeedMediaKind::AnimatedGif => CardMediaKind::AnimatedGif,
+        UnifiedFeedMediaKind::Video { badge_label } => CardMediaKind::Video { badge_label },
     }
 }
 
@@ -402,49 +385,7 @@ fn unified_feed_est_inner_width(
     card_width_mode: CardWidthMode,
     max_card_width: f32,
 ) -> f32 {
-    let max_outer = if matches!(card_width_mode, CardWidthMode::Expand) || max_card_width <= 0.0 {
-        (vp_w - 32.0).max(188.0)
-    } else {
-        (vp_w - 32.0).min(max_card_width).max(188.0)
-    };
-    (max_outer - 28.0).max(160.0)
-}
-
-fn unified_feed_header_text(item: &FeedItem) -> String {
-    match (&item.author, &item.title) {
-        (Some(a), Some(t)) if !t.is_empty() => format!("{a} — {t}"),
-        (None, Some(t)) if !t.is_empty() => t.clone(),
-        (Some(a), _) => a.clone(),
-        _ => item.source_label.clone(),
-    }
-}
-
-fn unified_feed_sub_header_lines(item: &FeedItem) -> Vec<String> {
-    let mut lines = item.sub_headers.clone();
-    if item.media_layout == FeedMediaLayout::SideBySideThumbs {
-        for att in &item.media {
-            if let Some(ref info) = att.file_info
-                && !info.trim().is_empty()
-            {
-                lines.push(info.clone());
-            }
-        }
-    }
-    lines
-}
-
-fn unified_feed_stub_subject(item: &FeedItem) -> String {
-    if let Some(ref handle) = item.handle_or_subtitle
-        && !handle.is_empty()
-    {
-        format!("{} {} · {handle}", item.plugin_badge, item.source_label)
-    } else if let Some(ref author) = item.author
-        && !author.is_empty()
-    {
-        format!("{} {} · {author}", item.plugin_badge, item.source_label)
-    } else {
-        format!("{} {}", item.plugin_badge, item.source_label)
-    }
+    runtime_unified_feed_est_inner_width(vp_w, 16.0, card_width_mode, max_card_width)
 }
 
 fn unified_feed_card_spec<'a>(
@@ -453,274 +394,17 @@ fn unified_feed_card_spec<'a>(
     is_matched: bool,
     stream_ctrl: &VirtualStreamController<u8>,
     media_cache: Option<&MediaCache>,
-    est_inner_w: f32,
+    _est_inner_w: f32,
     max_exp_h: f32,
 ) -> UniversalCardSpec<'a> {
-    let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
-    let item_key = item.stable_u64_key();
-    if let Some(reason) = stub_reason
-        && !stream_ctrl.stream.is_filter_stub_expanded(item_key)
-    {
-        let stub_spec = CollapsedCardStubSpec::new(
-            unified_feed_stub_subject(item),
-            Some(Cow::Borrowed(reason)),
-        );
-        return UniversalCardSpec::from_collapsed_stub(&stub_spec, 1.0, 12.0.into(), is_matched);
-    }
-
-    let mut header_items = vec![
-        HeaderItemSpec {
-            label: Cow::Borrowed("☐"),
-            font_size: 11.0,
-            horizontal_padding: 8.0,
-        },
-        HeaderItemSpec {
-            label: Cow::Owned(badge_str),
-            font_size: 11.0,
-            horizontal_padding: 12.0,
-        },
-    ];
-    if let Some(ref handle) = item.handle_or_subtitle {
-        if let Some(ref a) = item.author
-            && !a.is_empty()
-        {
-            header_items.push(HeaderItemSpec {
-                label: Cow::Borrowed(a.as_str()),
-                font_size: 13.5,
-                horizontal_padding: 0.0,
-            });
-        }
-        if !handle.is_empty() {
-            header_items.push(HeaderItemSpec {
-                label: Cow::Borrowed(handle.as_str()),
-                font_size: 12.5,
-                horizontal_padding: 0.0,
-            });
-        }
-        if let Some(ref t) = item.title
-            && !t.is_empty()
-        {
-            header_items.push(HeaderItemSpec {
-                label: Cow::Borrowed(t.as_str()),
-                font_size: 13.5,
-                horizontal_padding: 0.0,
-            });
-        }
-    } else {
-        header_items.push(HeaderItemSpec {
-            label: Cow::Owned(unified_feed_header_text(item)),
-            font_size: 13.5,
-            horizontal_padding: 0.0,
-        });
-    }
-    if !item.timestamp_display.is_empty() {
-        header_items.push(HeaderItemSpec {
-            label: Cow::Borrowed(&item.timestamp_display),
-            font_size: 11.5,
-            horizontal_padding: 0.0,
-        });
-    }
-    for hb in &item.header_badges {
-        header_items.push(HeaderItemSpec {
-            label: Cow::Borrowed(hb.as_str()),
-            font_size: 11.0,
-            horizontal_padding: 12.0,
-        });
-    }
-
-    let sub_lines = unified_feed_sub_header_lines(item);
-    let sub_header_texts: Vec<Cow<'a, str>> = sub_lines.into_iter().map(Cow::Owned).collect();
-
-    let eff_media = item.effective_media();
-    let media_items: Vec<CardMediaSpec> = if eff_media.is_empty() {
-        Vec::new()
-    } else if item.media_layout == FeedMediaLayout::PostBodyGrid {
-        let grid_spec = if let Some(cache) = media_cache {
-            let mut grid = CardMediaGrid::<()>::for_item(item_key)
-                .layout_bounds(est_inner_w, max_exp_h)
-                .after_body(true);
-            for (t_idx, att) in eff_media.iter().take(MAX_CARD_MEDIA_GRID_TILES).enumerate() {
-                let ti = t_idx as u8;
-                let exp = stream_ctrl
-                    .stream
-                    .media_expansion_mode(item_key, uf_tile_sub_key(ti).as_ref());
-                let blurred = att.sensitive_blurred
-                    && !stream_ctrl.stream.is_sensitive_revealed(item_key, Some(&ti));
-                grid = grid.push_tile(
-                    CardMediaGridTile::for_item_tile(item_key, t_idx)
-                        .thumbnail_maybe(att.thumbnail.clone())
-                        .full_media_maybe(att.full_media.clone())
-                        .thumbnail_dims(att.thumb_dims)
-                        .natural_dims(att.natural_dims)
-                        .kind(att.kind)
-                        .expansion_mode(exp)
-                        .sensitive_blurred(blurred),
-                );
-            }
-            grid.resolve_spec(cache)
-        } else {
-            let tile_specs: Vec<CardMediaTileSpec> = eff_media
-                .iter()
-                .take(MAX_CARD_MEDIA_GRID_TILES)
-                .enumerate()
-                .map(|(t_idx, att)| {
-                    let ti = t_idx as u8;
-                    let exp = stream_ctrl
-                        .stream
-                        .media_expansion_mode(item_key, uf_tile_sub_key(ti).as_ref());
-                    let blurred = att.sensitive_blurred
-                        && !stream_ctrl.stream.is_sensitive_revealed(item_key, Some(&ti));
-                    CardMediaTileSpec {
-                        kind: att.kind,
-                        thumb_dims: att.thumb_dims,
-                        natural_dims: att.natural_dims.or(att.thumb_dims),
-                        expansion_mode: exp,
-                        full_ready: false,
-                        sensitive_blurred: blurred,
-                    }
-                })
-                .collect();
-            CardMediaSpec::Grid(
-                CardMediaGridSpec::from_slice(&tile_specs)
-                    .with_gap(CARD_MEDIA_GRID_GAP)
-                    .with_max_grid_height(DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT)
-                    .with_max_expanded_height(max_exp_h)
-                    .with_scrollbar_allowance(HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE)
-                    .with_after_body(true),
-            )
-        };
-        UniversalCardSpec::media_items_from_single(grid_spec)
-    } else {
-        eff_media
-            .iter()
-            .enumerate()
-            .map(|(att_idx, att)| {
-                let ti = att_idx.min(u8::MAX as usize) as u8;
-                let exp = stream_ctrl
-                    .stream
-                    .media_expansion_mode(item_key, uf_tile_sub_key(ti).as_ref());
-                let full_or_thumb = att.full_media.clone().or_else(|| att.thumbnail.clone());
-                if let Some(cache) = media_cache {
-                    CardMedia::<()>::for_item_attachment(item_key, att_idx)
-                        .thumbnail_maybe(att.thumbnail.clone())
-                        .full_media_maybe(full_or_thumb)
-                        .thumbnail_dims(att.thumb_dims)
-                        .natural_dims(att.natural_dims)
-                        .kind(uf_attachment_card_media_kind(att))
-                        .max_thumbnail_box(UNIFIED_FEED_THUMB_MAX_BOX)
-                        .expansion_mode(exp)
-                        .layout_bounds(est_inner_w, max_exp_h)
-                        .resolve_spec(cache)
-                } else if exp.is_expanded() && att.kind != CardMediaTileKind::Video {
-                    let (ow, oh) = att
-                        .natural_dims
-                        .or(att.thumb_dims)
-                        .unwrap_or((150, 150));
-                    CardMediaSpec::ExpandedImage {
-                        orig_w: ow,
-                        orig_h: oh,
-                        max_expanded_height: max_exp_h,
-                    }
-                } else {
-                    let (tn_w, tn_h) = match att.thumb_dims {
-                        Some((w, h)) => (Some(w), Some(h)),
-                        None => (None, None),
-                    };
-                    let (orig_w, orig_h) = match att.natural_dims {
-                        Some((w, h)) => (Some(w), Some(h)),
-                        None => (None, None),
-                    };
-                    CardMediaSpec::Thumbnail {
-                        tn_w,
-                        tn_h,
-                        orig_w,
-                        orig_h,
-                        max_box: UNIFIED_FEED_THUMB_MAX_BOX,
-                        extra_height: if att.kind == CardMediaTileKind::Video {
-                            24.0
-                        } else {
-                            0.0
-                        },
-                    }
-                }
-            })
-            .collect()
-    };
-
-    let mut extra_children_height = 0.0_f32;
-    let mut min_inner_width = 0.0_f32;
-    if let Some(ref qc) = item.quoted_card {
-        let lines = (qc.body_text.chars().count() / 68).clamp(1, 6) as f32;
-        extra_children_height += 36.0 + lines * 18.0;
-        min_inner_width = min_inner_width.max(300.0);
-    }
-
-    let (footer_min_width, footer_height) = if item.footer_badges.is_empty() {
-        (0.0, 0.0)
-    } else {
-        let pills_w: f32 = item
-            .footer_badges
-            .iter()
-            .map(|s| (s.chars().count() as f32) * 6.8 + 16.0)
-            .sum::<f32>()
-            + (item.footer_badges.len().saturating_sub(1) as f32) * 8.0;
-        (pills_w.min(360.0), 22.0)
-    };
-
-    UniversalCardSpec {
-        header_items,
-        right_header_items: vec![HeaderItemSpec {
-            label: Cow::Borrowed("Open →"),
-            font_size: 12.0,
-            horizontal_padding: 16.0,
-        }],
+    project_unified_feed_card_spec(
+        item,
+        stub_reason,
         is_matched,
-        sub_header_texts,
-        media_items,
-        body_text: (!item.body_summary.is_empty()).then_some(Cow::Borrowed(&item.body_summary)),
-        extra_children_height,
-        footer_min_width,
-        footer_height,
-        min_inner_width,
-        ..UniversalCardSpec::default()
-    }
-}
-
-fn unified_feed_state_hash(
-    newest_first: bool,
-    media_only: bool,
-    items: &[FeedItem],
-    highlight_query: Option<&str>,
-    expansion_hash: u64,
-    sub_focus: Option<u8>,
-) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    newest_first.hash(&mut hasher);
-    media_only.hash(&mut hasher);
-    items.len().hash(&mut hasher);
-    highlight_query.hash(&mut hasher);
-    expansion_hash.hash(&mut hasher);
-    sub_focus.hash(&mut hasher);
-    let mut content_mix: u64 = 0;
-    for (i, it) in items.iter().enumerate() {
-        let media_ready_bits: u64 = it
-            .media
-            .iter()
-            .enumerate()
-            .fold(0u64, |acc, (mi, m)| {
-                let t_bit = u64::from(m.thumbnail.is_some()) << ((mi * 2) & 62);
-                let f_bit = u64::from(m.full_media.is_some()) << (((mi * 2) + 1) & 62);
-                acc ^ t_bit ^ f_bit
-            });
-        let len_sig = (it.body_summary.len() as u64)
-            ^ ((it.title.as_deref().map_or(0, str::len) as u64) << 16)
-            ^ ((u64::from(it.thumbnail_path.is_some())) << 32)
-            ^ ((it.media.len() as u64) << 36)
-            ^ media_ready_bits.rotate_left(7);
-        content_mix = content_mix.wrapping_add(len_sig.rotate_left((i & 63) as u32));
-    }
-    content_mix.hash(&mut hasher);
-    hasher.finish()
+        &stream_ctrl.stream,
+        media_cache.map(MediaCache::store),
+        max_exp_h,
+    )
 }
 
 /// Computes per-item heights (preferring cached exact measurements from `stream_ctrl`) for
