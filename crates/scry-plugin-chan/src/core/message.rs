@@ -13,7 +13,7 @@ use crate::model::api::{
     BypassRenewOutcome, CaptchaChallenge, ChanTaskError, ImageTextCaptcha, PostSubmissionOutcome,
     PostWriteError, SiteId, Thread,
 };
-use crate::model::command::AppCommand;
+use crate::model::command::ChanCommand;
 use crate::model::db::{ArchivedThreadRecord, ScanReport};
 use crate::model::repository::ChanRepository;
 pub use crate::model::repository::{
@@ -446,7 +446,7 @@ pub enum Message {
     },
     SequenceScreenshotCompleted(ScreenshotCompletion),
     ExpireScreenshotStatus(TabId),
-    CommandTriggered(AppCommand),
+    CommandTriggered(ChanCommand),
     Board(BoardMessage),
     Catalog(CatalogMessage),
     Archive(ArchiveMessage),

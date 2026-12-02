@@ -246,7 +246,7 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
     use scry_runtime::{SettingsEvent, ShellSettingsMessage};
     use scry_plugin_chan::cli::{CliArgs, CliCommand};
     use scry_plugin_chan::core::{PostStreamMessage, QuickReplyMessage};
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::session::{PostDestination, ThreadViewMode};
     use scry_plugin_chan::model::settings::{AppSettings, SettingsMessage};
     use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
@@ -456,11 +456,11 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::TogglePostNesting),
+        Message::CommandTriggered(ChanCommand::TogglePostNesting),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::NavigateNextNested),
+        Message::CommandTriggered(ChanCommand::NavigateNextNested),
     );
     let _ = shell.run_headless_frame(&ctx, frame_input());
     let nested_after_j = shell
@@ -474,11 +474,11 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::NavigatePrevNested),
+        Message::CommandTriggered(ChanCommand::NavigatePrevNested),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::QuoteSelectedPost),
+        Message::CommandTriggered(ChanCommand::QuoteSelectedPost),
     );
     let _ = shell.run_headless_frame(&ctx, frame_input());
     let (nested_after_k, quoted_via_q) = shell
@@ -590,7 +590,7 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
     use scry_plugin_chan::cli::{CliArgs, CliCommand};
     use scry_plugin_chan::core::{PostStreamMessage, QuickReplyMessage};
     use scry_plugin_chan::model::settings::SettingsMessage;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::gui::components::thread_view::post_card_id;
     use scry_plugin_chan::model::session::{PostDestination, ThreadViewMode};
     use scry_plugin_chan::model::settings::{AppSettings, TestSandbox};
@@ -726,20 +726,20 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
         String::new(),
     )));
     let _ = app.send(Message::PostStream(PostStreamMessage::PostFocused(2)));
-    let _ = app.send(Message::CommandTriggered(AppCommand::TogglePostNesting));
-    let _ = app.send(Message::CommandTriggered(AppCommand::NavigateNextNested));
+    let _ = app.send(Message::CommandTriggered(ChanCommand::TogglePostNesting));
+    let _ = app.send(Message::CommandTriggered(ChanCommand::NavigateNextNested));
     assert_eq!(
         app.tab(tab_id).focused_nested_path(),
         Some(&[subpost_key, 77702][..]),
         "NavigateNextNested (J) on root ArchiveSubpost #77702,1 must step into [subpost_key, 77702]"
     );
-    let _ = app.send(Message::CommandTriggered(AppCommand::NavigatePrevNested));
+    let _ = app.send(Message::CommandTriggered(ChanCommand::NavigatePrevNested));
     assert_eq!(
         app.tab(tab_id).focused_nested_path(),
         None,
         "NavigatePrevNested (K) must step back to root ArchiveSubpost #77702,1"
     );
-    let _ = app.send(Message::CommandTriggered(AppCommand::QuoteSelectedPost));
+    let _ = app.send(Message::CommandTriggered(ChanCommand::QuoteSelectedPost));
     assert!(
         app.tab(tab_id).draft().comment.contains(">>77702,1"),
         "QuoteSelectedPost (q) on root ArchiveSubpost #77702,1 must insert >>77702,1, got: {:?}",

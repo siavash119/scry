@@ -4,6 +4,14 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
+use crate::keybind::{
+    STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM,
+    STREAM_ACTION_CLEAR_SELECTION, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD,
+    STREAM_ACTION_NEXT, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP, STREAM_ACTION_PREV,
+    STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP, STREAM_ACTION_TOGGLE_SELECTED_ONLY,
+    STREAM_ACTION_TOGGLE_SELECTION, STREAM_ACTION_TOP,
+};
+
 /// Default pixel width cap (`760`px) when using [`CardWidthMode::Tight`] or [`CardWidthMode::Fixed`].
 pub const DEFAULT_CARD_MAX_WIDTH: u32 = 760;
 
@@ -410,6 +418,120 @@ pub fn is_within_geometry_lookahead(
     let approx_scroll_idx = ((ratio * (len as f32)).round() as usize).min(len.saturating_sub(1));
     let s_chunk = (approx_scroll_idx / VIRTUAL_STREAM_CHUNK_SIZE) * VIRTUAL_STREAM_CHUNK_SIZE;
     index.abs_diff(s_chunk) <= 64
+}
+
+/// Canonical domain-neutral navigation, scroll, jump-list, and selection commands shared across
+/// every [`VirtualStream`]-backed view (`UnifiedFeed`, `XCore`, `ChanCore`/`TabSession`, etc.).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamCommand {
+    Next,
+    Prev,
+    Top,
+    Bottom,
+    AlignTop,
+    AlignBottom,
+    ScrollUp,
+    ScrollDown,
+    PageUp,
+    PageDown,
+    JumpBack,
+    JumpForward,
+    ToggleSelection,
+    ClearSelection,
+    ToggleSelectedOnly,
+}
+
+impl StreamCommand {
+    /// All 15 canonical domain-neutral stream commands in stable order.
+    pub const ALL: [Self; 15] = [
+        Self::Next,
+        Self::Prev,
+        Self::Top,
+        Self::Bottom,
+        Self::AlignTop,
+        Self::AlignBottom,
+        Self::ScrollUp,
+        Self::ScrollDown,
+        Self::PageUp,
+        Self::PageDown,
+        Self::JumpBack,
+        Self::JumpForward,
+        Self::ToggleSelection,
+        Self::ClearSelection,
+        Self::ToggleSelectedOnly,
+    ];
+
+    /// Parses a canonical `STREAM_ACTION_*` identifier into a [`StreamCommand`].
+    pub fn from_action_name(action: &str) -> Option<Self> {
+        match action {
+            STREAM_ACTION_NEXT => Some(Self::Next),
+            STREAM_ACTION_PREV => Some(Self::Prev),
+            STREAM_ACTION_TOP => Some(Self::Top),
+            STREAM_ACTION_BOTTOM => Some(Self::Bottom),
+            STREAM_ACTION_ALIGN_TOP => Some(Self::AlignTop),
+            STREAM_ACTION_ALIGN_BOTTOM => Some(Self::AlignBottom),
+            STREAM_ACTION_SCROLL_UP => Some(Self::ScrollUp),
+            STREAM_ACTION_SCROLL_DOWN => Some(Self::ScrollDown),
+            STREAM_ACTION_PAGE_UP => Some(Self::PageUp),
+            STREAM_ACTION_PAGE_DOWN => Some(Self::PageDown),
+            STREAM_ACTION_JUMP_BACK => Some(Self::JumpBack),
+            STREAM_ACTION_JUMP_FORWARD => Some(Self::JumpForward),
+            STREAM_ACTION_TOGGLE_SELECTION => Some(Self::ToggleSelection),
+            STREAM_ACTION_CLEAR_SELECTION => Some(Self::ClearSelection),
+            STREAM_ACTION_TOGGLE_SELECTED_ONLY => Some(Self::ToggleSelectedOnly),
+            _ => None,
+        }
+    }
+
+    /// Returns the canonical `STREAM_ACTION_*` identifier for this command.
+    pub const fn action_name(&self) -> &'static str {
+        match self {
+            Self::Next => STREAM_ACTION_NEXT,
+            Self::Prev => STREAM_ACTION_PREV,
+            Self::Top => STREAM_ACTION_TOP,
+            Self::Bottom => STREAM_ACTION_BOTTOM,
+            Self::AlignTop => STREAM_ACTION_ALIGN_TOP,
+            Self::AlignBottom => STREAM_ACTION_ALIGN_BOTTOM,
+            Self::ScrollUp => STREAM_ACTION_SCROLL_UP,
+            Self::ScrollDown => STREAM_ACTION_SCROLL_DOWN,
+            Self::PageUp => STREAM_ACTION_PAGE_UP,
+            Self::PageDown => STREAM_ACTION_PAGE_DOWN,
+            Self::JumpBack => STREAM_ACTION_JUMP_BACK,
+            Self::JumpForward => STREAM_ACTION_JUMP_FORWARD,
+            Self::ToggleSelection => STREAM_ACTION_TOGGLE_SELECTION,
+            Self::ClearSelection => STREAM_ACTION_CLEAR_SELECTION,
+            Self::ToggleSelectedOnly => STREAM_ACTION_TOGGLE_SELECTED_ONLY,
+        }
+    }
+}
+
+/// Outcome returned by [`VirtualStream::execute_command`], describing whether the command was
+/// handled, any resulting scroll target / relative scroll delta / absolute scroll offset, and
+/// which stream state slices mutated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamCommandResult<SubKey = ()> {
+    pub handled: bool,
+    pub scroll_target: Option<StreamScrollTarget<SubKey>>,
+    pub scroll_delta: Option<f32>,
+    pub scroll_to_y: Option<f32>,
+    pub focus_changed: bool,
+    pub selection_changed: bool,
+    pub jump_restored: bool,
+}
+
+impl<SubKey> Default for StreamCommandResult<SubKey> {
+    fn default() -> Self {
+        Self {
+            handled: false,
+            scroll_target: None,
+            scroll_delta: None,
+            scroll_to_y: None,
+            focus_changed: false,
+            selection_changed: false,
+            jump_restored: false,
+        }
+    }
 }
 
 /// Pending post-layout scroll alignment or boundary-snap target tracked across two-phase
@@ -2009,6 +2131,212 @@ impl<SubKey> VirtualStream<SubKey> {
         Some(StreamScrollTarget::SnapEnd)
     }
 
+    /// Executes a canonical [`StreamCommand`] against this stream's current `item_keys` slice
+    /// (with `scroll_step_px` used for `ScrollUp`/`ScrollDown`), updating focus, jump history,
+    /// scroll offset, and selection state consistently across all stream hosts.
+    pub fn execute_command(
+        &mut self,
+        cmd: StreamCommand,
+        item_keys: &[u64],
+        scroll_step_px: f32,
+    ) -> StreamCommandResult<SubKey>
+    where
+        SubKey: Clone + PartialEq,
+    {
+        match cmd {
+            StreamCommand::ClearSelection => {
+                let selection_changed = self.clear_selection();
+                return StreamCommandResult {
+                    handled: true,
+                    selection_changed,
+                    ..Default::default()
+                };
+            }
+            StreamCommand::ToggleSelectedOnly => {
+                let selection_changed = if !self.is_selected_only() && self.selected_count() == 0 {
+                    false
+                } else {
+                    let _ = self.toggle_selected_only();
+                    true
+                };
+                return StreamCommandResult {
+                    handled: true,
+                    selection_changed,
+                    ..Default::default()
+                };
+            }
+            _ => {}
+        }
+
+        let len = item_keys.len();
+        if len == 0 {
+            return StreamCommandResult {
+                handled: true,
+                ..Default::default()
+            };
+        }
+
+        let prev_idx = self.focused_idx;
+        let prev_sub = self.sub_focus.clone();
+        self.clamp_focus_index(len);
+
+        match cmd {
+            StreamCommand::ToggleSelection => {
+                let selection_changed = self.toggle_focused_card_selected(item_keys).is_some();
+                let focus_changed = self.focused_idx != prev_idx || self.sub_focus != prev_sub;
+                StreamCommandResult {
+                    handled: true,
+                    focus_changed,
+                    selection_changed,
+                    ..Default::default()
+                }
+            }
+            StreamCommand::Next => {
+                let scroll_target = self.navigate_next(len, None);
+                let focus_changed = self.focused_idx != prev_idx || self.sub_focus != prev_sub;
+                StreamCommandResult {
+                    handled: true,
+                    scroll_target,
+                    focus_changed,
+                    ..Default::default()
+                }
+            }
+            StreamCommand::Prev => {
+                let scroll_target = self.navigate_prev(len, None);
+                let focus_changed = self.focused_idx != prev_idx || self.sub_focus != prev_sub;
+                StreamCommandResult {
+                    handled: true,
+                    scroll_target,
+                    focus_changed,
+                    ..Default::default()
+                }
+            }
+            StreamCommand::Top => {
+                if (self.focused_idx > 0 || self.sub_focus.is_some())
+                    && let Some(&cur_key) = item_keys.get(self.focused_idx)
+                {
+                    self.jump_list.record_jump(StreamJumpEntry::new(
+                        cur_key,
+                        self.sub_focus.clone(),
+                        self.scroll_y,
+                    ));
+                }
+                let scroll_target = self.navigate_top(len);
+                let focus_changed = self.focused_idx != prev_idx || self.sub_focus != prev_sub;
+                StreamCommandResult {
+                    handled: true,
+                    scroll_target,
+                    focus_changed,
+                    ..Default::default()
+                }
+            }
+            StreamCommand::Bottom => {
+                if (self.focused_idx + 1 < len || self.sub_focus.is_some())
+                    && let Some(&cur_key) = item_keys.get(self.focused_idx)
+                {
+                    self.jump_list.record_jump(StreamJumpEntry::new(
+                        cur_key,
+                        self.sub_focus.clone(),
+                        self.scroll_y,
+                    ));
+                }
+                let scroll_target = self.navigate_bottom(len);
+                let focus_changed = self.focused_idx != prev_idx || self.sub_focus != prev_sub;
+                StreamCommandResult {
+                    handled: true,
+                    scroll_target,
+                    focus_changed,
+                    ..Default::default()
+                }
+            }
+            StreamCommand::AlignTop | StreamCommand::AlignBottom => {
+                let align_top = matches!(cmd, StreamCommand::AlignTop);
+                let scroll_target = Some(self.align_focused(align_top));
+                let focus_changed = self.focused_idx != prev_idx || self.sub_focus != prev_sub;
+                StreamCommandResult {
+                    handled: true,
+                    scroll_target,
+                    focus_changed,
+                    ..Default::default()
+                }
+            }
+            StreamCommand::ScrollUp
+            | StreamCommand::ScrollDown
+            | StreamCommand::PageUp
+            | StreamCommand::PageDown => {
+                let step = if scroll_step_px.is_finite() && scroll_step_px > 0.0 {
+                    scroll_step_px
+                } else {
+                    80.0
+                };
+                let delta = match cmd {
+                    StreamCommand::ScrollUp => -step,
+                    StreamCommand::ScrollDown => step,
+                    StreamCommand::PageUp => -stream_page_scroll_delta(self.viewport_height),
+                    StreamCommand::PageDown => stream_page_scroll_delta(self.viewport_height),
+                    _ => 0.0,
+                };
+                self.scroll_y = (self.scroll_y + delta).max(0.0);
+                self.suppress_next_scroll_focus_clamp = false;
+                let focus_changed = self.focused_idx != prev_idx || self.sub_focus != prev_sub;
+                StreamCommandResult {
+                    handled: true,
+                    scroll_delta: Some(delta),
+                    focus_changed,
+                    ..Default::default()
+                }
+            }
+            StreamCommand::JumpBack | StreamCommand::JumpForward => {
+                let cur_key = item_keys[self.focused_idx];
+                let cur_entry =
+                    StreamJumpEntry::new(cur_key, self.sub_focus.clone(), self.scroll_y);
+                let is_back = matches!(cmd, StreamCommand::JumpBack);
+                let mut stepped = if is_back {
+                    self.jump_list.jump_backward(cur_entry)
+                } else {
+                    self.jump_list.jump_forward()
+                };
+                while let Some(target_entry) = stepped {
+                    if let Some(idx) = item_keys
+                        .iter()
+                        .position(|&k| clamp_stream_item_key(k) == target_entry.item_key)
+                    {
+                        let _ = self.set_focus(idx, target_entry.sub_key);
+                        self.scroll_y = target_entry.scroll_y;
+                        self.pending_scroll_realign = None;
+                        self.suppress_next_scroll_focus_clamp = true;
+                        let focus_changed =
+                            self.focused_idx != prev_idx || self.sub_focus != prev_sub;
+                        return StreamCommandResult {
+                            handled: true,
+                            scroll_to_y: Some(target_entry.scroll_y),
+                            focus_changed,
+                            jump_restored: true,
+                            ..Default::default()
+                        };
+                    }
+                    stepped = if is_back {
+                        self.jump_list.step_backward_from_cursor()
+                    } else {
+                        self.jump_list.jump_forward()
+                    };
+                }
+                let focus_changed = self.focused_idx != prev_idx || self.sub_focus != prev_sub;
+                StreamCommandResult {
+                    handled: true,
+                    focus_changed,
+                    ..Default::default()
+                }
+            }
+            StreamCommand::ClearSelection | StreamCommand::ToggleSelectedOnly => {
+                StreamCommandResult {
+                    handled: true,
+                    ..Default::default()
+                }
+            }
+        }
+    }
+
     /// Steps focus to the next (`forward == true`) or previous (`forward == false`) index in
     /// ascending `matching_indices` with wrap-around, clearing `sub_focus`.
     pub fn step_search_match(
@@ -2522,5 +2850,237 @@ impl UniformGridLayout {
             (c as f32) * (self.card_outer_width + self.h_gap),
             self.row_y[r],
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_stream_command_action_name_round_trip_all_15_variants() {
+        assert_eq!(StreamCommand::ALL.len(), 15);
+        for cmd in StreamCommand::ALL {
+            let name = cmd.action_name();
+            assert_eq!(
+                StreamCommand::from_action_name(name),
+                Some(cmd),
+                "round-trip failed for {cmd:?} ({name})"
+            );
+        }
+        assert_eq!(StreamCommand::from_action_name("unknown_stream_action"), None);
+        assert_eq!(StreamCommand::from_action_name(""), None);
+    }
+
+    #[test]
+    fn test_execute_command_next_prev_top_bottom_and_empty_stream() {
+        let mut empty = VirtualStream::<()>::new();
+        let empty_res = empty.execute_command(StreamCommand::Next, &[], 80.0);
+        assert!(empty_res.handled);
+        assert_eq!(empty_res.scroll_target, None);
+        assert!(!empty_res.focus_changed);
+
+        let keys = [100_u64, 200, 300, 400];
+        let mut stream = VirtualStream::<()>::new();
+        assert_eq!(stream.focused_idx, 0);
+
+        // Next steps forward
+        let r1 = stream.execute_command(StreamCommand::Next, &keys, 80.0);
+        assert!(r1.handled);
+        assert!(r1.focus_changed);
+        assert_eq!(stream.focused_idx, 1);
+        assert_eq!(
+            r1.scroll_target,
+            Some(StreamScrollTarget::FocusStep {
+                index: 1,
+                sub_key: None,
+                is_down: true,
+            })
+        );
+
+        // Prev steps backward
+        let r2 = stream.execute_command(StreamCommand::Prev, &keys, 80.0);
+        assert!(r2.handled);
+        assert!(r2.focus_changed);
+        assert_eq!(stream.focused_idx, 0);
+        assert_eq!(
+            r2.scroll_target,
+            Some(StreamScrollTarget::FocusStep {
+                index: 0,
+                sub_key: None,
+                is_down: false,
+            })
+        );
+
+        // Prev at index 0 snaps to start without changing focus
+        let r3 = stream.execute_command(StreamCommand::Prev, &keys, 80.0);
+        assert!(r3.handled);
+        assert!(!r3.focus_changed);
+        assert_eq!(r3.scroll_target, Some(StreamScrollTarget::SnapStart));
+
+        // Bottom records jump origin and snaps to end
+        stream.scroll_y = 140.0;
+        let r4 = stream.execute_command(StreamCommand::Bottom, &keys, 80.0);
+        assert!(r4.handled);
+        assert!(r4.focus_changed);
+        assert_eq!(stream.focused_idx, 3);
+        assert_eq!(r4.scroll_target, Some(StreamScrollTarget::SnapEnd));
+        assert_eq!(stream.jump_list.len(), 1);
+        assert_eq!(stream.jump_list.entries()[0].item_key, 100);
+        assert!((stream.jump_list.entries()[0].scroll_y - 140.0).abs() < f32::EPSILON);
+
+        // Next at last item snaps to end without changing focus
+        let r5 = stream.execute_command(StreamCommand::Next, &keys, 80.0);
+        assert!(r5.handled);
+        assert!(!r5.focus_changed);
+        assert_eq!(r5.scroll_target, Some(StreamScrollTarget::SnapEnd));
+
+        // Top records jump origin and snaps to start
+        stream.scroll_y = 820.0;
+        let r6 = stream.execute_command(StreamCommand::Top, &keys, 80.0);
+        assert!(r6.handled);
+        assert!(r6.focus_changed);
+        assert_eq!(stream.focused_idx, 0);
+        assert_eq!(r6.scroll_target, Some(StreamScrollTarget::SnapStart));
+        assert_eq!(stream.scroll_y, 0.0);
+        assert_eq!(stream.jump_list.len(), 2);
+        assert_eq!(stream.jump_list.entries()[1].item_key, 400);
+        assert!((stream.jump_list.entries()[1].scroll_y - 820.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_execute_command_jump_back_and_forward_restores_scroll_y_and_sub_key() {
+        let keys = [10_u64, 20, 30];
+        let mut stream = VirtualStream::<NestedPath>::new();
+        stream.focused_idx = 1;
+        stream.sub_focus = Some(vec![20, 99]);
+        stream.scroll_y = 312.5;
+
+        // Top from nested sub-focus records (20, Some([20, 99]), 312.5)
+        let top_res = stream.execute_command(StreamCommand::Top, &keys, 80.0);
+        assert!(top_res.focus_changed);
+        assert_eq!(stream.focused_idx, 0);
+        assert_eq!(stream.sub_focus, None);
+        assert_eq!(stream.scroll_y, 0.0);
+
+        // Move slightly before jumping back
+        stream.scroll_y = 45.0;
+        let back_res = stream.execute_command(StreamCommand::JumpBack, &keys, 80.0);
+        assert!(back_res.handled);
+        assert!(back_res.jump_restored);
+        assert!(back_res.focus_changed);
+        assert_eq!(stream.focused_idx, 1);
+        assert_eq!(stream.sub_focus, Some(vec![20, 99]));
+        assert!((stream.scroll_y - 312.5).abs() < f32::EPSILON);
+        assert_eq!(back_res.scroll_to_y, Some(312.5));
+        assert!(stream.suppress_next_scroll_focus_clamp);
+
+        // JumpForward restores the saved live tip (item 10, None, 45.0)
+        let fwd_res = stream.execute_command(StreamCommand::JumpForward, &keys, 80.0);
+        assert!(fwd_res.handled);
+        assert!(fwd_res.jump_restored);
+        assert!(fwd_res.focus_changed);
+        assert_eq!(stream.focused_idx, 0);
+        assert_eq!(stream.sub_focus, None);
+        assert!((stream.scroll_y - 45.0).abs() < f32::EPSILON);
+        assert_eq!(fwd_res.scroll_to_y, Some(45.0));
+
+        // JumpForward past end is a clean no-op
+        let end_res = stream.execute_command(StreamCommand::JumpForward, &keys, 80.0);
+        assert!(end_res.handled);
+        assert!(!end_res.jump_restored);
+        assert_eq!(end_res.scroll_to_y, None);
+    }
+
+    #[test]
+    fn test_execute_command_align_top_bottom_and_scroll_page_deltas() {
+        let keys = [1_u64, 2, 3];
+        let mut stream = VirtualStream::<u8>::new();
+        stream.focused_idx = 2;
+        stream.sub_focus = Some(1);
+        stream.viewport_height = 600.0;
+        stream.scroll_y = 200.0;
+
+        let align_top = stream.execute_command(StreamCommand::AlignTop, &keys, 80.0);
+        assert!(align_top.handled);
+        assert_eq!(
+            align_top.scroll_target,
+            Some(StreamScrollTarget::AlignEdge {
+                index: 2,
+                sub_key: Some(1),
+                align_top: true,
+            })
+        );
+
+        let align_bottom = stream.execute_command(StreamCommand::AlignBottom, &keys, 80.0);
+        assert!(align_bottom.handled);
+        assert_eq!(
+            align_bottom.scroll_target,
+            Some(StreamScrollTarget::AlignEdge {
+                index: 2,
+                sub_key: Some(1),
+                align_top: false,
+            })
+        );
+
+        let down = stream.execute_command(StreamCommand::ScrollDown, &keys, 75.0);
+        assert_eq!(down.scroll_delta, Some(75.0));
+        assert!((stream.scroll_y - 275.0).abs() < f32::EPSILON);
+
+        let up = stream.execute_command(StreamCommand::ScrollUp, &keys, 75.0);
+        assert_eq!(up.scroll_delta, Some(-75.0));
+        assert!((stream.scroll_y - 200.0).abs() < f32::EPSILON);
+
+        let expected_page = stream_page_scroll_delta(600.0);
+        let pg_down = stream.execute_command(StreamCommand::PageDown, &keys, 80.0);
+        assert_eq!(pg_down.scroll_delta, Some(expected_page));
+        assert!((stream.scroll_y - (200.0 + expected_page)).abs() < f32::EPSILON);
+
+        let pg_up = stream.execute_command(StreamCommand::PageUp, &keys, 80.0);
+        assert_eq!(pg_up.scroll_delta, Some(-expected_page));
+        assert!((stream.scroll_y - 200.0).abs() < f32::EPSILON);
+
+        // Scrolling above 0.0 clamps scroll_y at 0.0
+        let clamp_up = stream.execute_command(StreamCommand::PageUp, &keys, 80.0);
+        assert_eq!(clamp_up.scroll_delta, Some(-expected_page));
+        assert_eq!(stream.scroll_y, 0.0);
+    }
+
+    #[test]
+    fn test_execute_command_selection_lifecycle() {
+        let keys = [50_u64, 60, 70];
+        let mut stream = VirtualStream::<()>::new();
+        stream.focused_idx = 1;
+
+        // ToggleSelectedOnly is a no-op when no items are selected
+        let noop_filter = stream.execute_command(StreamCommand::ToggleSelectedOnly, &keys, 80.0);
+        assert!(noop_filter.handled);
+        assert!(!noop_filter.selection_changed);
+        assert!(!stream.is_selected_only());
+
+        // ToggleSelection marks focused key (60)
+        let sel = stream.execute_command(StreamCommand::ToggleSelection, &keys, 80.0);
+        assert!(sel.handled);
+        assert!(sel.selection_changed);
+        assert!(stream.is_card_selected(60));
+        assert_eq!(stream.selected_count(), 1);
+
+        // ToggleSelectedOnly now enables filter
+        let on_filter = stream.execute_command(StreamCommand::ToggleSelectedOnly, &keys, 80.0);
+        assert!(on_filter.handled);
+        assert!(on_filter.selection_changed);
+        assert!(stream.is_selected_only());
+
+        // ClearSelection resets both selected_keys and selected_only
+        let cleared = stream.execute_command(StreamCommand::ClearSelection, &keys, 80.0);
+        assert!(cleared.handled);
+        assert!(cleared.selection_changed);
+        assert_eq!(stream.selected_count(), 0);
+        assert!(!stream.is_selected_only());
+
+        // Second ClearSelection reports selection_changed = false
+        let cleared_again = stream.execute_command(StreamCommand::ClearSelection, &keys, 80.0);
+        assert!(cleared_again.handled);
+        assert!(!cleared_again.selection_changed);
     }
 }

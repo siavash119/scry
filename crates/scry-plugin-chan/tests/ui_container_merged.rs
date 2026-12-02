@@ -82,23 +82,23 @@ fn test_container_tab_jk_navigation_and_images() {
     let _ = app.view();
 
     // 3. Test 'j' navigation (NavigateNext) moves from index 0 -> 1
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNext);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateNext);
     assert_eq!(app.tab(c1).focused_idx(), 1);
 
     // 4. Test 'j' navigation moves from index 1 -> 2
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNext);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateNext);
     assert_eq!(app.tab(c1).focused_idx(), 2);
 
     // 5. Test 'k' navigation (NavigatePrev) moves from index 2 -> 1
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigatePrev);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigatePrev);
     assert_eq!(app.tab(c1).focused_idx(), 1);
 
     // 6. Test 'G' navigation (NavigateBottom) moves to last post (index 2)
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateBottom);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateBottom);
     assert_eq!(app.tab(c1).focused_idx(), 2);
 
     // 7. Test 'g' navigation (NavigateTop) moves to first post (index 0)
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateTop);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateTop);
     assert_eq!(app.tab(c1).focused_idx(), 0);
 
     // 8. Test clicking a post card in container selects it
@@ -119,22 +119,22 @@ fn test_container_tab_jk_navigation_and_images() {
 
     // 10. Test 'e' keybind (ToggleInlineExpand) expands selected post media in container tab
     app.tab_mut(c1).focus_item(0); // Post 100
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleInlineExpand);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::ToggleInlineExpand);
     assert!(
         app.tab(c1).is_media_path_expanded(&[100]),
         "'e' key must expand selected post media in container tab"
     );
     // Pressing 'e' again collapses it
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleInlineExpand);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::ToggleInlineExpand);
     assert!(
         !app.tab(c1).is_media_path_expanded(&[100]),
         "'e' key must collapse expanded post media in container tab"
     );
 
     // 11. Test 'E' keybind (ToggleAllInlineExpand) expands all images in container tab
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleAllInlineExpand);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::ToggleAllInlineExpand);
     assert!(app.tab(c1).is_media_path_expanded(&[100]));
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleAllInlineExpand);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::ToggleAllInlineExpand);
     assert!(app.tab(c1).is_media_expansion_empty());
 
     // 12. Test GIF playback on container tab
@@ -327,14 +327,14 @@ fn test_container_reply_nesting_and_actions() {
 
     // 5. Test 'c' keybind (TogglePostNesting) on post 500 in container view
     app.tab_mut(c1).focus_item(0); // Post 500
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::TogglePostNesting);
     assert!(
         app.tab(c1).nested_quotes().contains(&(vec![500], 501)),
         "'c' keybind must toggle nesting of replies for selected post in container"
     );
 
     // 6. Test 'c' keybind again collapses nested replies
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::TogglePostNesting);
     assert!(
         !app.tab(c1).nested_quotes().contains(&(vec![500], 501)),
         "'c' keybind must collapse nested replies when toggled again"
@@ -621,7 +621,7 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
     }
 
     // 4. Press 'Shift+o' (OpenImageExternal) from container view to visit original post/thread
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenImageExternal);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::OpenImageExternal);
 
     // 5. Active tab must now be t1
     assert_eq!(app.active_tab_id(), Some(t1));
@@ -813,7 +813,7 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
     assert_eq!(app.tree().total_primary_count(c1), 2);
 
     // 5. Press 'G' to go to the bottom of the container
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateBottom);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateBottom);
     app.recompute_container_unread_counts(c1);
 
     // All unreads must be 0
@@ -894,20 +894,20 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
 
     // 2. Keybind 'o' (OpenSelected) expands inline
     assert!(app.tab(c1).is_media_expansion_empty());
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::OpenSelected);
     assert!(
         app.tab(c1).is_media_path_expanded(&[100]),
         "'o' key must expand selected post media inline in container"
     );
     // Pressing 'o' again collapses it
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::OpenSelected);
     assert!(
         !app.tab(c1).is_media_path_expanded(&[100]),
         "'o' key must collapse expanded media inline in container"
     );
 
     // 3. Keybind 'Shift+o' (OpenImageExternal) visits original post/thread
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenImageExternal);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::OpenImageExternal);
     assert_eq!(
         app.active_tab_id(),
         Some(t1),
@@ -923,25 +923,25 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
     let _ = app.select_tab(c1);
 
     // 4. Toggle Images Only ('i')
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleImagesOnly);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::ToggleImagesOnly);
     assert_eq!(app.tab(c1).view_mode(), ThreadViewMode::ImagesOnly);
 
     // NavigateNext ('j') skips post 101 (text only) and steps directly to post 200 (index 2)
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNext);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateNext);
     assert_eq!(app.tab(c1).focused_idx(), 2);
 
     // 5. Toggle Gallery Mode ('v')
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleGallery);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::ToggleGallery);
     assert_eq!(app.tab(c1).view_mode(), ThreadViewMode::Gallery);
 
     // Gallery renders cleanly
     drop(app.view());
 
     // In Gallery mode, 'o' (OpenSelected) opens media in external application
-    let _task = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
+    let _task = app.cmd(scry_plugin_chan::model::command::ChanCommand::OpenSelected);
 
     // In Gallery mode, 'Shift+o' visits original thread tab
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenImageExternal);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::OpenImageExternal);
     let active_now = app.tree().get_active_tab().unwrap();
     assert_eq!(active_now.title, "/v/ - #200");
 }
@@ -950,7 +950,7 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
 fn test_container_shift_o_jumps_in_same_merged_view() {
     use scry_plugin_chan::gui::components::container_merged_view::MergedPostItem;
     use scry_plugin_chan::model::api::post::Post;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let mut app = create_test_app();
     let c_id = app.add_container(None, "Merged Container");
@@ -1025,7 +1025,7 @@ fn test_container_shift_o_jumps_in_same_merged_view() {
 
     // When nested reply [200, 205] is selected in merged view, Shift+o (OpenImageExternal)
     // should jump to post 205 directly in the same merged view without switching tabs!
-    let _ = app.cmd(AppCommand::OpenImageExternal);
+    let _ = app.cmd(ChanCommand::OpenImageExternal);
 
     assert_eq!(
         app.active_tab_id(),
@@ -1044,7 +1044,7 @@ fn test_container_shift_o_jumps_in_same_merged_view() {
     );
 
     // Jump list recorded the jump, so JumpBackward (Ctrl+o) returns to post 200 with nested path
-    let _ = app.cmd(AppCommand::JumpBackward);
+    let _ = app.cmd(ChanCommand::JumpBackward);
     let state = app.tab(c_id);
     assert_eq!(state.focused_idx(), 0, "Must jump back to post 200");
     assert_eq!(
@@ -1054,7 +1054,7 @@ fn test_container_shift_o_jumps_in_same_merged_view() {
     );
 
     // JumpForward (Ctrl+i) moves forward to post 205 again
-    let _ = app.cmd(AppCommand::JumpForward);
+    let _ = app.cmd(ChanCommand::JumpForward);
     let state = app.tab(c_id);
     assert_eq!(state.focused_idx(), 1, "Must jump forward to post 205");
 }

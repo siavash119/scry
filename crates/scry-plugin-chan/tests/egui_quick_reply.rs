@@ -393,7 +393,7 @@ fn make_solid_png_bytes(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
 #[test]
 fn test_quick_reply_ctrl_v_clipboard_text_and_png_paste() {
     use scry_plugin_chan::model::archive_store::ArchiveStore;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_qr_ctrl_v_text_and_png_paste");
@@ -447,7 +447,7 @@ fn test_quick_reply_ctrl_v_clipboard_text_and_png_paste() {
     // 1. Copy post text -> open Quick Reply -> press Ctrl+v while comment TextEdit is focused
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::CopyPostText),
+        Message::CommandTriggered(ChanCommand::CopyPostText),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
@@ -480,7 +480,7 @@ fn test_quick_reply_ctrl_v_clipboard_text_and_png_paste() {
     //    ClipboardReadRequest(Text -> Image) pipeline runs -> press Ctrl+v while focused!
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::CopyPostMedia),
+        Message::CommandTriggered(ChanCommand::CopyPostMedia),
     );
     shell
         .router_mut()
@@ -1537,7 +1537,7 @@ fn test_quick_reply_trilinear_mipmap_textures_and_custom_site_signin_label() {
 #[test]
 fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_quick_reply() {
     use scry_core::ShellCommand;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_multi_viewport_key_routing");
@@ -1591,7 +1591,7 @@ fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_q
     // Copy post media to populate clipboard with an RGBA image, then open & detach QuickReply for g_tid
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::CopyPostMedia),
+        Message::CommandTriggered(ChanCommand::CopyPostMedia),
     );
     shell
         .router_mut()

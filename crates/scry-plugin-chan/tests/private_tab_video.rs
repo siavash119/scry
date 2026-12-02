@@ -7,7 +7,7 @@ use scry_core::{
     KeyModifiers, NavAction, ShellSettings, ShellTabKind, Size2D, TabModifyOp, WindowGeometry,
 };
 use scry_plugin_chan::core::PostStreamMessage;
-use scry_plugin_chan::model::command::AppCommand;
+use scry_plugin_chan::model::command::ChanCommand;
 use scry_plugin_chan::model::settings::{SettingsMessage, TestSandbox};
 use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanCore, Message};
 use scry_runtime::{
@@ -255,14 +255,14 @@ async fn test_open_video_in_private_tab_stages_ephemeral_media_and_purges_on_clo
 
     // Exercise all 4 video/external-media player entrypoints in a PrivateTab:
     // 1. Left-click thumbnail (`PostStreamMessage::ToggleExpandMedia`)
-    // 2. `e` keybind (`AppCommand::ToggleInlineExpand`)
+    // 2. `e` keybind (`ChanCommand::ToggleInlineExpand`)
     // 3. Gallery click / right-click external open (`PostStreamMessage::OpenMediaExternal`)
-    // 4. `i` keybind (`AppCommand::OpenImageExternal`)
+    // 4. `i` keybind (`ChanCommand::OpenImageExternal`)
     let entrypoints = [
         Message::PostStream(PostStreamMessage::ToggleExpandMedia(vec![700])),
-        Message::CommandTriggered(AppCommand::ToggleInlineExpand),
+        Message::CommandTriggered(ChanCommand::ToggleInlineExpand),
         Message::PostStream(PostStreamMessage::OpenMediaExternal(700)),
-        Message::CommandTriggered(AppCommand::OpenImageExternal),
+        Message::CommandTriggered(ChanCommand::OpenImageExternal),
     ];
 
     for (idx, msg) in entrypoints.into_iter().enumerate() {

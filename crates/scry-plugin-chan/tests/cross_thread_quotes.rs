@@ -431,7 +431,7 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
         ChanSite, ExternalArchiveKind, ExternalArchiveProvider, Thread,
     };
     use scry_plugin_chan::model::archive_store::VALID_1X1_JPEG;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::session::CrossQuoteState;
     use scry_plugin_chan::model::settings::AppSettings;
     use scry_plugin_chan::model::tab::ChanRoute;
@@ -859,7 +859,7 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
         pub_tab,
         false,
         win_id,
-        Message::CommandTriggered(AppCommand::TogglePostNesting),
+        Message::CommandTriggered(ChanCommand::TogglePostNesting),
     )
     .await;
 
@@ -908,7 +908,7 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
         pub_tab,
         false,
         win_id,
-        Message::CommandTriggered(AppCommand::TogglePostNesting),
+        Message::CommandTriggered(ChanCommand::TogglePostNesting),
     )
     .await;
     assert!(
@@ -927,7 +927,7 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
         pub_tab,
         false,
         win_id,
-        Message::CommandTriggered(AppCommand::TogglePostNesting),
+        Message::CommandTriggered(ChanCommand::TogglePostNesting),
     )
     .await;
     assert_eq!(

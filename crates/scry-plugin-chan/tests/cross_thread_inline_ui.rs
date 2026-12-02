@@ -288,7 +288,7 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
     use scry_plugin_chan::model::api::post::{
         QuoteTarget, encode_cross_thread_child_key, parse_quote_target,
     };
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::tab::ChanRoute;
     use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
 
@@ -440,11 +440,11 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::NavigateNextNested),
+        Message::CommandTriggered(ChanCommand::NavigateNextNested),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::ToggleSubNesting),
+        Message::CommandTriggered(ChanCommand::ToggleSubNesting),
     );
     let mut out_recursive = shell.run_headless_frame(&ctx, frame_input());
     for _ in 0..5 {
@@ -524,12 +524,12 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
     //    (including same-board `>>201` and missing `>>>/v/404999` Not-Found card), then dismiss Not-Found via `"✕"`!
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::TogglePostNesting),
+        Message::CommandTriggered(ChanCommand::TogglePostNesting),
     );
     let _ = shell.run_headless_frame(&ctx, frame_input());
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(AppCommand::TogglePostNesting),
+        Message::CommandTriggered(ChanCommand::TogglePostNesting),
     );
     let mut out_bulk = shell.run_headless_frame(&ctx, frame_input());
     for _ in 0..80 {
@@ -617,7 +617,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     use scry_plugin_chan::model::api::post::{
         QuoteTarget, encode_cross_thread_child_key, parse_quote_target,
     };
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::session::CrossQuoteState;
     use scry_plugin_chan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
     use scry_plugin_chan::Message;
@@ -823,12 +823,12 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     // 2. Focus #101 (idx 1), step `J` onto `[101, key_v_999]`, and press `C` (`ToggleSubNesting`):
     //    mounts deeper recursive cross-board cards `[101, key_v_999, key_v_888]` and `[101, key_v_999, key_v_1002]`!
     let _ = app.send(Message::PostStream(PostStreamMessage::PostFocused(1)));
-    let _ = app.cmd(AppCommand::NavigateNextNested);
+    let _ = app.cmd(ChanCommand::NavigateNextNested);
     assert_eq!(
         app.tab(tab_id).focused_nested_path(),
         Some(&[101, key_v_999][..])
     );
-    let _ = app.cmd(AppCommand::ToggleSubNesting);
+    let _ = app.cmd(ChanCommand::ToggleSubNesting);
     resolve_pending_cross_quotes(&mut app, tab_id).await;
 
     let key_v_888 = encode_cross_thread_child_key("v", 888);
@@ -944,8 +944,8 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     );
 
     // 4. Bulk `c` (`TogglePostNesting`) mounts Not-Found card at `[101, key_v_404999]` and `"✕"` dismisses it!
-    let _ = app.cmd(AppCommand::TogglePostNesting);
-    let _ = app.cmd(AppCommand::TogglePostNesting);
+    let _ = app.cmd(ChanCommand::TogglePostNesting);
+    let _ = app.cmd(ChanCommand::TogglePostNesting);
     resolve_pending_cross_quotes(&mut app, tab_id).await;
 
     let key_v_404999 = encode_cross_thread_child_key("v", 404999);

@@ -92,7 +92,7 @@ fn test_e_keybind_downloads_and_expands_images_gifs_not_videos() {
     assert!(app.tab(t1).is_media_expansion_empty());
 
     // 2. Press 'E' (ToggleAllInlineExpand)
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleAllInlineExpand);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::ToggleAllInlineExpand);
 
     // Images and gifs (101, 102) must be expanded
     assert!(app.tab(t1).is_media_path_expanded(&[101]));
@@ -104,7 +104,7 @@ fn test_e_keybind_downloads_and_expands_images_gifs_not_videos() {
     assert_eq!(app.tab(t1).expanded_media_paths().len(), 2);
 
     // 3. Press 'E' again -> collapses all
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleAllInlineExpand);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::ToggleAllInlineExpand);
     assert!(app.tab(t1).is_media_expansion_empty());
 }
 
@@ -206,10 +206,10 @@ fn test_expanding_video_triggers_local_download_and_save() {
     ));
 
     // 2. Expanding the video via OpenSelected ('o') triggers local download
-    let _task_o = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
+    let _task_o = app.cmd(scry_plugin_chan::model::command::ChanCommand::OpenSelected);
 
     // 3. Expanding the video via ToggleInlineExpand ('e') triggers local download
-    let _task_e = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleInlineExpand);
+    let _task_e = app.cmd(scry_plugin_chan::model::command::ChanCommand::ToggleInlineExpand);
 }
 
 #[test]
@@ -235,7 +235,7 @@ fn test_o_keybind_image_expansion_does_not_double_request() {
     assert!(app.tab(t1).is_media_expansion_empty());
 
     // 2. Press 'o' (OpenSelected) -> expands image
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::OpenSelected);
     assert!(app.tab(t1).is_media_path_expanded(&[1001]));
 
     // 3. View renders expanded post card: uses get_existing_thread_media without spawning duplicate background download
@@ -243,7 +243,7 @@ fn test_o_keybind_image_expansion_does_not_double_request() {
     drop(_view);
 
     // 4. Press 'o' again -> collapses image
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::OpenSelected);
     assert!(!app.tab(t1).is_media_path_expanded(&[1001]));
 }
 
@@ -480,7 +480,7 @@ fn test_toggle_images_only_navigation_and_scroll_preservation() {
     use scry_plugin_chan::gui::components::thread_view::ThreadViewMode;
     use scry_plugin_chan::model::api::Thread;
     use scry_plugin_chan::model::api::post::Post;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let mut app = create_test_app();
     app.reset_empty_tree();
@@ -538,7 +538,7 @@ fn test_toggle_images_only_navigation_and_scroll_preservation() {
 
     // 1. Toggling ON Images Only via command (or 'i' keybind):
     // Must advance focused_idx to the next image post (Post 3, idx 3) and ensure it in view
-    let _ = app.cmd(AppCommand::ToggleImagesOnly);
+    let _ = app.cmd(ChanCommand::ToggleImagesOnly);
     assert_eq!(app.tab(t1).view_mode(), ThreadViewMode::ImagesOnly);
     assert_eq!(
         app.tab(t1).focused_idx(),
@@ -550,7 +550,7 @@ fn test_toggle_images_only_navigation_and_scroll_preservation() {
 
     // 2. Toggling OFF Images Only via command:
     // Must KEEP currently selected post (idx 3) and keep it in view
-    let _ = app.cmd(AppCommand::ToggleImagesOnly);
+    let _ = app.cmd(ChanCommand::ToggleImagesOnly);
     assert_eq!(app.tab(t1).view_mode(), ThreadViewMode::All);
     assert_eq!(
         app.tab(t1).focused_idx(),
@@ -744,7 +744,7 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
     use scry_plugin_chan::gui::components::PostStreamMessage;
     use scry_plugin_chan::gui::components::thread_view::ThreadViewMode;
     use scry_plugin_chan::model::api::post::Post;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let mut app = create_test_app();
     let thread_id = app.add_tab(
@@ -842,26 +842,26 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
 
     // 2. Navigation with j/k skips non-media post (index 1)
     // From index 2, NavigatePrev ('k') skips post 1 and goes directly to post 0
-    let _ = app.cmd(AppCommand::NavigatePrev);
+    let _ = app.cmd(ChanCommand::NavigatePrev);
     assert_eq!(app.tab(thread_id).focused_idx(), 0);
 
     // From index 0, NavigateNext ('j') skips post 1 and goes directly to post 2
-    let _ = app.cmd(AppCommand::NavigateNext);
+    let _ = app.cmd(ChanCommand::NavigateNext);
     assert_eq!(app.tab(thread_id).focused_idx(), 2);
 
     // NavigateTop ('g') snaps to post 0
-    let _ = app.cmd(AppCommand::NavigateTop);
+    let _ = app.cmd(ChanCommand::NavigateTop);
     assert_eq!(app.tab(thread_id).focused_idx(), 0);
 
     // NavigateBottom ('G') snaps to post 2
-    let _ = app.cmd(AppCommand::NavigateBottom);
+    let _ = app.cmd(ChanCommand::NavigateBottom);
     assert_eq!(app.tab(thread_id).focused_idx(), 2);
 
     // 3. OpenSelected ('o' / Enter) in gallery mode triggers external open
-    let _task = app.cmd(AppCommand::OpenSelected);
+    let _task = app.cmd(ChanCommand::OpenSelected);
 
     // 4. OpenImageExternal ('Shift+o') in gallery mode switches back to linear thread view and visits post
-    let _ = app.cmd(AppCommand::OpenImageExternal);
+    let _ = app.cmd(ChanCommand::OpenImageExternal);
     assert_eq!(app.tab(thread_id).view_mode(), ThreadViewMode::All);
     assert_eq!(app.tab(thread_id).focused_idx(), 2);
 
@@ -880,7 +880,7 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
     assert_eq!(app.tab(thread_id).view_mode(), ThreadViewMode::All);
     assert_eq!(app.tab(thread_id).focused_idx(), 0);
 
-    // 6. Test 'v' keybind (AppCommand::ToggleGallery) to switch back to linear post view from gallery
+    // 6. Test 'v' keybind (ChanCommand::ToggleGallery) to switch back to linear post view from gallery
     let _ = app.send(Message::PostStream(PostStreamMessage::ViewModeChanged(
         ThreadViewMode::Gallery,
     )));
@@ -888,7 +888,7 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
     let _ = app.send(Message::PostStream(PostStreamMessage::PostFocused(2)));
     assert_eq!(app.tab(thread_id).focused_idx(), 2);
 
-    let _ = app.cmd(AppCommand::ToggleGallery);
+    let _ = app.cmd(ChanCommand::ToggleGallery);
     assert_eq!(app.tab(thread_id).view_mode(), ThreadViewMode::All);
     assert_eq!(app.tab(thread_id).focused_idx(), 2);
     assert_eq!(app.tab(thread_id).pending_scroll_target(), Some(1002));
@@ -945,7 +945,7 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
     use scry_iced::scroll_ops::find_expanded_media_bounds;
     use scry_plugin_chan::model::api::Thread;
     use scry_plugin_chan::model::api::post::Post;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let mut app = create_test_app();
     let _ = app.set_focused_sidebar_visible(false);
@@ -1089,7 +1089,7 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
         win_bottom
     );
 
-    let _ = app.cmd(AppCommand::OpenSelected);
+    let _ = app.cmd(ChanCommand::OpenSelected);
     assert!(app.tab(tab_id).is_media_path_expanded(&[501]));
     let _ = app.send(Message::ProcessPendingFrameLifecycle);
 
@@ -1132,7 +1132,7 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
     // --- Case 2: Collapse #501, focus #502 near top of viewport, and expand #502 (45-line comment) ---
     // #502's expanded image is already fully inside [win_top, win_bottom], while matching #502's
     // bottom edge to win_bottom would push #502's expanded image above win_top -> must NOT scroll!
-    let _ = app.cmd(AppCommand::OpenSelected);
+    let _ = app.cmd(ChanCommand::OpenSelected);
     let _ = app.send(Message::PostStream(PostStreamMessage::PostFocused(2)));
     {
         let state = app.tab_mut(tab_id);
@@ -1143,7 +1143,7 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
     let align_502_top = (unexp_502.post_screen_bounds.unwrap().y - win_top).max(0.0);
     app.tab_mut(tab_id).set_scroll_y(align_502_top);
 
-    let _ = app.cmd(AppCommand::OpenSelected);
+    let _ = app.cmd(ChanCommand::OpenSelected);
     let _ = app.send(Message::ProcessPendingFrameLifecycle);
     let mut expanded_502 = resolve_bounds(&app, 502);
     // Simulate scrolled screen coordinates at `scroll_y = align_502_top`
@@ -2076,7 +2076,7 @@ fn test_multi_attachment_expand_scrolls_selected_attachment_not_first() {
     };
     use scry_plugin_chan::model::api::post::{Post, PostAttachment};
     use scry_plugin_chan::model::api::{LynxChanAttachmentSpec, SiteId, Thread};
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::session::PendingFrameRequest;
     use scry_core::MediaKey;
 
@@ -2202,7 +2202,7 @@ fn test_multi_attachment_expand_scrolls_selected_attachment_not_first() {
         state.set_viewport_size(1000.0, 620.0);
         state.set_scroll_y(0.0);
     }
-    let _ = app.cmd(AppCommand::ToggleInlineExpand);
+    let _ = app.cmd(ChanCommand::ToggleInlineExpand);
     assert!(
         app.tab(tab_id)
             .attachment_expansion_mode_at_path(&[701], 0)
@@ -2210,8 +2210,8 @@ fn test_multi_attachment_expand_scrolls_selected_attachment_not_first() {
     );
 
     // 2. Cycle `}` twice to attachment 2 (`third_diagram`) and expand it via `e`
-    let _ = app.cmd(AppCommand::NavigateNextAttachment);
-    let _ = app.cmd(AppCommand::NavigateNextAttachment);
+    let _ = app.cmd(ChanCommand::NavigateNextAttachment);
+    let _ = app.cmd(ChanCommand::NavigateNextAttachment);
     assert_eq!(app.tab(tab_id).active_attachment_at_path(&[701], 3), 2);
 
     // Verify `TabSession::set_pending_attachment_media_check` preserves `attachment_idx: 2`
@@ -2229,7 +2229,7 @@ fn test_multi_attachment_expand_scrolls_selected_attachment_not_first() {
         );
     }
 
-    let _ = app.cmd(AppCommand::ToggleInlineExpand);
+    let _ = app.cmd(ChanCommand::ToggleInlineExpand);
     assert!(
         app.tab(tab_id)
             .attachment_expansion_mode_at_path(&[701], 2)

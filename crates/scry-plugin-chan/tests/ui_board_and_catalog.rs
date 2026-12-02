@@ -5,7 +5,7 @@ use common::create_test_app;
 
 use scry_iced::{SearchBarMessage, ShellMessage, SidebarMessage};
 use scry_plugin_chan::gui::app::Message;
-use scry_plugin_chan::model::command::AppCommand;
+use scry_plugin_chan::model::command::ChanCommand;
 use scry_plugin_chan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
 
 #[test]
@@ -39,7 +39,7 @@ fn test_o_keybind_from_board_view_opens_thread_not_expand_image() {
     app.tab_mut(board_tab_id).focus_item(0);
 
     // 3. Press 'o' (OpenSelected) from board view
-    let _ = app.cmd(AppCommand::OpenSelected);
+    let _ = app.cmd(ChanCommand::OpenSelected);
 
     // 4. Verify thread was opened as active tab
     let active_id = app.active_tab_id().unwrap();
@@ -91,18 +91,18 @@ fn test_e_keybind_from_board_view_expands_image_and_toggles() {
 
     // 3. Initially not expanded; ToggleMediaZoom ('z') is strictly a no-op on BoardView!
     assert!(app.tab(board_tab_id).is_media_expansion_empty());
-    let _ = app.cmd(AppCommand::ToggleMediaZoom);
+    let _ = app.cmd(ChanCommand::ToggleMediaZoom);
     assert!(
         app.tab(board_tab_id).is_media_expansion_empty(),
         "ToggleMediaZoom ('z') must be a no-op on BoardView"
     );
 
     // 4. Press 'e' (ToggleInlineExpand) from board view
-    let _ = app.cmd(AppCommand::ToggleInlineExpand);
+    let _ = app.cmd(ChanCommand::ToggleInlineExpand);
 
     // 5. Verify image 123456 is expanded!
     assert!(app.tab(board_tab_id).is_media_path_expanded(&[123456]));
-    let _ = app.cmd(AppCommand::ToggleMediaZoom);
+    let _ = app.cmd(ChanCommand::ToggleMediaZoom);
     assert_eq!(
         app.tab(board_tab_id).media_expansion_mode_at_path(&[123456]),
         scry_core::MediaExpansionMode::Fit,
@@ -113,7 +113,7 @@ fn test_e_keybind_from_board_view_expands_image_and_toggles() {
     let _ = app.view();
 
     // 7. Press 'e' again -> collapses it
-    let _ = app.cmd(AppCommand::ToggleInlineExpand);
+    let _ = app.cmd(ChanCommand::ToggleInlineExpand);
     assert!(app.tab(board_tab_id).is_media_expansion_empty());
 
     // 8. Test clicking thumbnail via BoardMessage::ToggleExpandMedia
@@ -172,7 +172,7 @@ fn test_e_keybind_from_board_view_opens_video() {
     app.tab_mut(board_tab_id).focus_item(0);
 
     // Press 'e' on video -> dispatches download_and_open_video task without panicking
-    let _ = app.cmd(AppCommand::ToggleInlineExpand);
+    let _ = app.cmd(ChanCommand::ToggleInlineExpand);
 
     // Videos are opened externally, so they are not kept in inline expanded_media
     assert!(!app.tab(board_tab_id).is_media_path_expanded(&[888888]));
@@ -380,13 +380,13 @@ fn test_board_index_next_and_prev_page_navigation() {
         "Must remain on Page 1"
     );
 
-    // 6. Test keyboard commands AppCommand::NextPage and AppCommand::PrevPage
-    let _ = app.cmd(AppCommand::NextPage);
+    // 6. Test keyboard commands ChanCommand::NextPage and ChanCommand::PrevPage
+    let _ = app.cmd(ChanCommand::NextPage);
     assert!(matches!(
         app.chan_route_of(t1),
         Some(ChanRoute::Board { page: 2, .. })
     ));
-    let _ = app.cmd(AppCommand::PrevPage);
+    let _ = app.cmd(ChanCommand::PrevPage);
     assert!(matches!(
         app.chan_route_of(t1),
         Some(ChanRoute::Board { page: 1, .. })
@@ -664,7 +664,7 @@ fn test_catalog_keyboard_navigation_and_open_selected() {
     let initial_count = app.tree().nodes.len();
 
     // OpenSelected ('o' / Enter) opens the focused thread
-    let _ = app.cmd(AppCommand::OpenSelected);
+    let _ = app.cmd(ChanCommand::OpenSelected);
 
     // A new thread tab should now be created and selected as a child of the catalog tab
     assert_eq!(app.tree().nodes.len(), initial_count + 1);
@@ -796,7 +796,7 @@ fn test_catalog_view_only_selects_single_post() {
     }
 
     // 2. Step forward with j: focused_idx should increment by 1
-    let _ = app.cmd(AppCommand::NavigateNext);
+    let _ = app.cmd(ChanCommand::NavigateNext);
     assert_eq!(app.tab(tab_id).focused_idx(), 1);
 
     // Verify view renders cleanly with single selection
@@ -810,11 +810,11 @@ fn test_catalog_view_only_selects_single_post() {
     assert_eq!(app.tab(tab_id).focused_idx(), 0);
 
     // 4. Step forward again with j
-    let _ = app.cmd(AppCommand::NavigateNext);
+    let _ = app.cmd(ChanCommand::NavigateNext);
     assert_eq!(app.tab(tab_id).focused_idx(), 1);
 
     // 5. Step backward with k
-    let _ = app.cmd(AppCommand::NavigatePrev);
+    let _ = app.cmd(ChanCommand::NavigatePrev);
     assert_eq!(app.tab(tab_id).focused_idx(), 0);
 }
 
@@ -843,28 +843,28 @@ fn test_catalog_view_s_keybind_cycles_sort_options() {
     );
 
     // 1. Press 's' (CycleCatalogSort) -> Date
-    let _ = app.cmd(AppCommand::CycleCatalogSort);
+    let _ = app.cmd(ChanCommand::CycleCatalogSort);
     assert_eq!(
         app.tab(tab_id).catalog_sort(),
         scry_plugin_chan::gui::app::state::CatalogSort::Date
     );
 
     // 2. Press 's' -> Replies
-    let _ = app.cmd(AppCommand::CycleCatalogSort);
+    let _ = app.cmd(ChanCommand::CycleCatalogSort);
     assert_eq!(
         app.tab(tab_id).catalog_sort(),
         scry_plugin_chan::gui::app::state::CatalogSort::Replies
     );
 
     // 3. Press 's' -> Images
-    let _ = app.cmd(AppCommand::CycleCatalogSort);
+    let _ = app.cmd(ChanCommand::CycleCatalogSort);
     assert_eq!(
         app.tab(tab_id).catalog_sort(),
         scry_plugin_chan::gui::app::state::CatalogSort::Images
     );
 
     // 4. Press 's' -> BumpOrder (full cycle)
-    let _ = app.cmd(AppCommand::CycleCatalogSort);
+    let _ = app.cmd(ChanCommand::CycleCatalogSort);
     assert_eq!(
         app.tab(tab_id).catalog_sort(),
         scry_plugin_chan::gui::app::state::CatalogSort::BumpOrder
@@ -905,7 +905,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
     app.tab_mut(board_tab_id).focus_item(0);
 
     // 1. Test Ctrl+g keybind in board view: opens thread 1001 in background
-    let _ = app.cmd(AppCommand::OpenThreadBackground);
+    let _ = app.cmd(ChanCommand::OpenThreadBackground);
     assert_eq!(
         app.active_tab_id(),
         Some(board_tab_id),
@@ -933,7 +933,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
     assert!(app.tab_blink().is_none());
 
     // 2. Trigger Ctrl+g AGAIN when thread is already open: must trigger tab blinking!
-    let _ = app.cmd(AppCommand::OpenThreadBackground);
+    let _ = app.cmd(ChanCommand::OpenThreadBackground);
     assert_eq!(
         app.active_tab_id(),
         Some(board_tab_id),
@@ -1046,7 +1046,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
     app.tab_mut(catalog_tab_id).focus_item(0);
 
     // Ctrl+g in catalog view
-    let _ = app.cmd(AppCommand::OpenThreadBackground);
+    let _ = app.cmd(ChanCommand::OpenThreadBackground);
     assert_eq!(app.active_tab_id(), Some(catalog_tab_id));
     let thread_2001_id = app
         .tree()
@@ -1065,7 +1065,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
         .expect("Thread 2001 must be opened from catalog");
 
     // Ctrl+g again in catalog view: blinks tab!
-    let _ = app.cmd(AppCommand::OpenThreadBackground);
+    let _ = app.cmd(ChanCommand::OpenThreadBackground);
     let blink_t1 = app.tab_blink().expect("tab blink after repeat Ctrl+g");
     assert_eq!(blink_t1.tab_id, thread_2001_id);
     let prev_blink_time = blink_t1.start_time;

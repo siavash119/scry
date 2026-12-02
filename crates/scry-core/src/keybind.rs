@@ -643,7 +643,7 @@ struct CompiledSequenceEntry<A> {
 }
 
 /// Unified multi-stroke [`KeybindSequence`] lookup and prefix-matching table shared by both
-/// [`CompiledKeybinds`] (`ShellCommand`, `AppCommand`) and [`CompiledPluginKeybinds`].
+/// [`CompiledKeybinds`] (`ShellCommand`, `ChanCommand`) and [`CompiledPluginKeybinds`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledSequenceMap<A> {
     entries: Vec<CompiledSequenceEntry<A>>,

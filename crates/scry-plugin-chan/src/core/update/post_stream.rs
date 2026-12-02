@@ -13,7 +13,7 @@ use crate::core::tasks::fetch_thread_with_existing;
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
 use crate::model::api::Thread;
 use crate::model::api::post::QuoteTarget;
-use crate::model::command::AppCommand;
+use crate::model::command::ChanCommand;
 use crate::model::repository::ChanRepository;
 use crate::model::session::ScreenshotScope;
 use crate::model::tab::{ChanRoute, TabId, TabKind};
@@ -573,14 +573,14 @@ impl ChanCore {
                 media,
                 topo,
                 out,
-                Message::CommandTriggered(AppCommand::JumpToNewPosts),
+                Message::CommandTriggered(ChanCommand::JumpToNewPosts),
             ),
             PostStreamMessage::JumpToNextYouReply => self.update_inner(
                 tabs,
                 media,
                 topo,
                 out,
-                Message::CommandTriggered(AppCommand::NavigateNextYouReply),
+                Message::CommandTriggered(ChanCommand::NavigateNextYouReply),
             ),
             PostStreamMessage::Refresh => self.manual_refresh_active_tab(tabs, topo, out),
             PostStreamMessage::ToggleAutoUpdate => {
@@ -983,7 +983,7 @@ impl ChanCore {
                 media,
                 topo,
                 out,
-                Message::CommandTriggered(AppCommand::ToggleQuickReply),
+                Message::CommandTriggered(ChanCommand::ToggleQuickReply),
             ),
             PostStreamMessage::QuotePost(post_no) => self.handle_quick_reply_message(
                 tabs,

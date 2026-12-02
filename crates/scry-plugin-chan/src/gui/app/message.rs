@@ -17,7 +17,7 @@ use crate::gui::components::quick_reply::QuickReplyMessage;
 use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage};
 use crate::model::api::index::IndexPage;
 use crate::model::api::{ChanTaskError, Thread};
-use crate::model::command::AppCommand;
+use crate::model::command::ChanCommand;
 use crate::model::repository::ChanRepository;
 use crate::model::tab::{ChildThreadInfo, TabId};
 
@@ -73,7 +73,7 @@ pub enum Message {
         result: Result<crate::gui::screenshot::RenderedScreenshot, String>,
     },
     ExpireScreenshotStatus(TabId),
-    CommandTriggered(AppCommand),
+    CommandTriggered(ChanCommand),
     Board(BoardMessage),
     Catalog(CatalogMessage),
     Archive(ArchiveMessage),

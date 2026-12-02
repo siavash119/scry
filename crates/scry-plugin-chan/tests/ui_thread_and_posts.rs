@@ -10,13 +10,13 @@ use scry_plugin_chan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
 fn parse_chan_key_command(
     input: &scry_core::KeyPressInput,
     is_input_focused: bool,
-) -> Option<scry_plugin_chan::model::command::AppCommand> {
+) -> Option<scry_plugin_chan::model::command::ChanCommand> {
     use scry_core::{
         CompiledPluginKeybinds, KeySequenceState, SequenceMatchOutcome,
         default_stream_keybind_specs,
     };
     use scry_runtime::PluginCore;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use std::collections::HashMap;
 
     let empty = HashMap::new();
@@ -26,7 +26,7 @@ fn parse_chan_key_command(
     if let SequenceMatchOutcome::Matched(act) =
         chan_compiled.match_input("chan", input, is_input_focused, &mut seq)
     {
-        return AppCommand::from_action_name(&act);
+        return ChanCommand::from_action_name(&act);
     }
     let shared_specs = default_stream_keybind_specs();
     let shared_compiled = CompiledPluginKeybinds::compile(&shared_specs, &empty);
@@ -34,7 +34,7 @@ fn parse_chan_key_command(
     if let SequenceMatchOutcome::Matched(act) =
         shared_compiled.match_input("shared", input, is_input_focused, &mut s_seq)
     {
-        return AppCommand::from_action_name(&act);
+        return ChanCommand::from_action_name(&act);
     }
     None
 }
@@ -779,7 +779,7 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
     assert!(app.tab(t1).is_media_path_expanded(&[10]));
 
     // 2. Press 'c' keybind: nests all replies (20, 30) and quotes (5) for selected post 10 (just 1 level)
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::TogglePostNesting);
 
     // Verify sorted ascending by post number: 5, then 20, then 30!
     assert_eq!(
@@ -794,7 +794,7 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
     let _ = app.view();
 
     // 4. Press 'c' keybind again: closes all nested posts since some were already nested under post 10
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::TogglePostNesting);
     assert!(
         app.tab(t1).nested_quotes().is_empty(),
         "Pressing 'c' again must close all nested posts under selected post"
@@ -846,7 +846,7 @@ fn test_k_on_top_post_scrolls_to_top_and_j_on_bottom_post_scrolls_to_bottom() {
     app.ensure_comment_contents(t1);
 
     // 1. Pressing 'k' on top post when scrolled down resets scroll_y to 0.0 and scrolls to top
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigatePrev);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigatePrev);
     assert_eq!(app.tab(t1).focused_idx(), 0);
     assert_eq!(
         app.tab(t1).scroll_y(), 0.0,
@@ -858,7 +858,7 @@ fn test_k_on_top_post_scrolls_to_top_and_j_on_bottom_post_scrolls_to_bottom() {
     app.tab_mut(t1).set_unread_counts(5, 0);
 
     // 3. Pressing 'j' on bottom post scrolls all the way down and clears unread counter
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNext);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateNext);
     assert_eq!(app.tab(t1).focused_idx(), 1);
     assert_eq!(
         app.tab(t1).unread_count(), 0,
@@ -1126,16 +1126,16 @@ fn test_large_thread_virtualization_and_performance() {
 
     // 3. Navigation with 'j' steps through posts with exact heights (zero jitter)
     for _ in 0..15 {
-        let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNext);
+        let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateNext);
     }
     assert_eq!(app.tab(thread_tab).focused_idx(), 15);
 
     // 4. Jump to bottom 'G' jumps to post 349 smoothly with exact bounds
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateBottom);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateBottom);
     assert_eq!(app.tab(thread_tab).focused_idx(), 349);
 
     // 5. Jump back to top 'g'
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateTop);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateTop);
     assert_eq!(app.tab(thread_tab).focused_idx(), 0);
     let _ = app.view();
 }
@@ -1291,7 +1291,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
     app.tab_mut(t_id).focus_item(0);
 
     // 1. Keybind 'c' (TogglePostNesting) nests direct replies to root post 100
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::TogglePostNesting);
     {
         let state = app.tab(t_id);
         assert!(state.nested_quotes().contains(&(vec![100], 105)));
@@ -1300,48 +1300,48 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
     }
 
     // 2. Keybind 'J' (NavigateNextNested) selects the first nested reply: [100, 105]
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNextNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateNextNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // 3. Keybind 'C' (ToggleSubNesting) nests replies to the selected nested reply 105
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleSubNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::ToggleSubNesting);
     assert!(app.tab(t_id).nested_quotes().contains(&(vec![100, 105], 108)));
 
     // 4. Keybind 'J' navigates recursively down into [100, 105, 108]
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNextNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateNextNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105, 108][..]));
 
     // 5. Next 'J' moves to sibling branch [100, 110]
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNextNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateNextNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 110][..]));
 
     // 6. Next 'J' reaches the end and loops back to root post (None)
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNextNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateNextNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), None);
 
     // 7. Keybind 'K' (NavigatePrevNested) loops backwards to last nested reply: [100, 110]
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigatePrevNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigatePrevNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 110][..]));
 
     // 8. Keybind 'K' moves back to [100, 105, 108]
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigatePrevNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigatePrevNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105, 108][..]));
 
     // 9. Keybind 'K' moves back to [100, 105]
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigatePrevNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigatePrevNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // 10. When nested reply is selected, 'o' (OpenSelected) expands image inline
     assert!(!app.tab(t_id).is_media_path_expanded(&[100, 105]));
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::OpenSelected);
     assert!(app.tab(t_id).is_media_path_expanded(&[100, 105]));
 
     // Pressing 'o' again collapses the nested reply image
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenSelected);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::OpenSelected);
     assert!(!app.tab(t_id).is_media_path_expanded(&[100, 105]));
 
     // 11. When nested reply 105 is selected, 'O' (OpenImageExternal) visits the reply in the thread
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::OpenImageExternal);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::OpenImageExternal);
     assert_eq!(
         app.tab(t_id).focused_idx(), 1,
         "'O' must visit the reply post (index 1 for post 105) in the thread"
@@ -1353,11 +1353,11 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
 
     // 12. Move focus back to post 100, select nested reply [100, 105], then press 'c'
     app.tab_mut(t_id).focus_item(0);
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNextNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateNextNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // 'c' always un-nests at the root level:
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::TogglePostNesting);
     assert!(
         app.tab(t_id).nested_quotes().is_empty(),
         "'c' must always un-nest all replies at root level"
@@ -1369,12 +1369,12 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
 
     // 12b. Test 'd' (`CloseFocusedNestedPost`):
     //      Re-nest root 100 (`[100, 105]`, `[100, 110]`) and sub-nest `[100, 105, 108]`.
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNextNested); // [100, 105]
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleSubNesting); // adds [100, 105, 108]
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateNextNested); // [100, 105]
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::ToggleSubNesting); // adds [100, 105, 108]
     // Pressing 'd' on root post (`sub_focus == None`) is a clean no-op:
     app.tab_mut(t_id).set_focused_nested_path(None);
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::CloseFocusedNestedPost);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::CloseFocusedNestedPost);
     assert!(app.tab(t_id).nested_quotes().contains(&(vec![100], 105)));
     assert!(app.tab(t_id).nested_quotes().contains(&(vec![100, 105], 108)));
     assert!(app.tab(t_id).nested_quotes().contains(&(vec![100], 110)));
@@ -1383,18 +1383,18 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
     // closes `[100, 105, 108]` and steps `sub_focus` up to parent nested card `[100, 105]`!
     app.tab_mut(t_id)
         .set_focused_nested_path(Some(vec![100, 105, 108]));
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::CloseFocusedNestedPost);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::CloseFocusedNestedPost);
     assert!(!app.tab(t_id).nested_quotes().contains(&(vec![100, 105], 108)));
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // Now press 'd' on `[100, 105]`: closes `[100, 105]` and advances `sub_focus` to next sibling `[100, 110]`!
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::CloseFocusedNestedPost);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::CloseFocusedNestedPost);
     assert!(!app.tab(t_id).nested_quotes().contains(&(vec![100], 105)));
     assert!(app.tab(t_id).nested_quotes().contains(&(vec![100], 110)));
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 110][..]));
 
     // Now press 'd' on last remaining nested reply `[100, 110]`: closes it and returns `sub_focus` to `None` (root post)!
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::CloseFocusedNestedPost);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::CloseFocusedNestedPost);
     assert!(app.tab(t_id).nested_quotes().is_empty());
     assert_eq!(app.tab(t_id).focused_nested_path(), None);
 
@@ -1409,7 +1409,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
             ),
             false,
         ),
-        Some(scry_plugin_chan::model::command::AppCommand::CloseFocusedNestedPost)
+        Some(scry_plugin_chan::model::command::ChanCommand::CloseFocusedNestedPost)
     );
     assert_eq!(
         parse_chan_key_command(
@@ -1420,7 +1420,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
             ),
             false,
         ),
-        Some(scry_plugin_chan::model::command::AppCommand::NavigateNextNested)
+        Some(scry_plugin_chan::model::command::ChanCommand::NavigateNextNested)
     );
     assert_eq!(
         parse_chan_key_command(
@@ -1431,7 +1431,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
             ),
             false,
         ),
-        Some(scry_plugin_chan::model::command::AppCommand::NavigatePrevNested)
+        Some(scry_plugin_chan::model::command::ChanCommand::NavigatePrevNested)
     );
     assert_eq!(
         parse_chan_key_command(
@@ -1442,7 +1442,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
             ),
             false,
         ),
-        Some(scry_plugin_chan::model::command::AppCommand::ToggleSubNesting)
+        Some(scry_plugin_chan::model::command::ChanCommand::ToggleSubNesting)
     );
     assert_eq!(
         parse_chan_key_command(
@@ -1453,7 +1453,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
             ),
             false,
         ),
-        Some(scry_plugin_chan::model::command::AppCommand::TogglePostNesting)
+        Some(scry_plugin_chan::model::command::ChanCommand::TogglePostNesting)
     );
 }
 
@@ -1461,7 +1461,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
 fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     use scry_core::{StreamJumpEntry, StreamJumpList};
     use scry_plugin_chan::model::api::post::{Post, QuoteTarget};
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     // 1. Test StreamJumpList unit semantics (cap at 100 entries, scroll_y preservation, backward and forward traversal)
     let mut jl = StreamJumpList::<Vec<u64>>::new();
@@ -1495,12 +1495,12 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     app.tab_mut(t_id).set_scroll_y(175.0);
 
     // Nest 105 under 100
-    let _ = app.cmd(AppCommand::TogglePostNesting);
-    let _ = app.cmd(AppCommand::NavigateNextNested);
+    let _ = app.cmd(ChanCommand::TogglePostNesting);
+    let _ = app.cmd(ChanCommand::NavigateNextNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // Step A: Visit reply 105 in thread via 'O' (OpenImageExternal)
-    let _ = app.cmd(AppCommand::OpenImageExternal);
+    let _ = app.cmd(ChanCommand::OpenImageExternal);
     assert_eq!(app.tab(t_id).focused_idx(), 1); // Post 105
     assert_eq!(app.tab(t_id).focused_nested_path(), None);
 
@@ -1520,24 +1520,24 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     assert_eq!(app.tab(t_id).focused_idx(), 3); // Post 120
 
     // Step C: Press Ctrl+o (JumpBackward) -> jumps back to post 105 (index 1) AND restores scroll_y 420.0!
-    let _ = app.cmd(AppCommand::JumpBackward);
+    let _ = app.cmd(ChanCommand::JumpBackward);
     assert_eq!(app.tab(t_id).focused_idx(), 1);
     assert_eq!(app.tab(t_id).focused_nested_path(), None);
     assert_eq!(app.tab(t_id).scroll_y(), 420.0);
 
     // Step D: Press Ctrl+o again -> jumps back to post 100 with nested path [100, 105] AND scroll_y 175.0!
-    let _ = app.cmd(AppCommand::JumpBackward);
+    let _ = app.cmd(ChanCommand::JumpBackward);
     assert_eq!(app.tab(t_id).focused_idx(), 0);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
     assert_eq!(app.tab(t_id).scroll_y(), 175.0);
 
     // Step E: Press Ctrl+i (JumpForward) -> jumps forward to post 105 (scroll_y 420.0)
-    let _ = app.cmd(AppCommand::JumpForward);
+    let _ = app.cmd(ChanCommand::JumpForward);
     assert_eq!(app.tab(t_id).focused_idx(), 1);
     assert_eq!(app.tab(t_id).scroll_y(), 420.0);
 
     // Step F: Press Ctrl+i again -> jumps forward to post 120 (scroll_y 890.0)
-    let _ = app.cmd(AppCommand::JumpForward);
+    let _ = app.cmd(ChanCommand::JumpForward);
     assert_eq!(app.tab(t_id).focused_idx(), 3);
     assert_eq!(app.tab(t_id).scroll_y(), 890.0);
 
@@ -1575,7 +1575,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
             ),
             false,
         ),
-        Some(AppCommand::JumpBackward)
+        Some(ChanCommand::JumpBackward)
     );
     assert_eq!(
         parse_chan_key_command(
@@ -1586,7 +1586,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
             ),
             false,
         ),
-        Some(AppCommand::JumpForward)
+        Some(ChanCommand::JumpForward)
     );
 }
 
@@ -1933,7 +1933,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
     use scry_plugin_chan::gui::components::quick_reply::QuickReplyMessage;
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::{CaptchaChallenge, PostSubmissionOutcome};
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let mut app = create_test_app();
     let temp_dir = app.chan().settings.storage_directory.clone();
@@ -2082,24 +2082,24 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
 
     // 5. Manual toggle (You) via 'Y' (TogglePostYou) on post 700
     app.tab_mut(t_id).focus_item(0);
-    let _ = app.cmd(AppCommand::TogglePostYou);
+    let _ = app.cmd(ChanCommand::TogglePostYou);
     assert!(app.tab(t_id).is_you_post(700));
-    let _ = app.cmd(AppCommand::TogglePostYou);
+    let _ = app.cmd(ChanCommand::TogglePostYou);
     assert!(!app.tab(t_id).is_you_post(700));
 
     // 6. Delete post 701 via 'D' (DeleteSelectedPost) -> must only work when post is marked (You)
     app.tab_mut(t_id).focus_item(1);
     assert!(!app.tab(t_id).is_you_post(701));
-    let _ = app.cmd(AppCommand::DeleteSelectedPost);
+    let _ = app.cmd(ChanCommand::DeleteSelectedPost);
     assert!(
         app.tab(t_id).delete_confirm().is_none(),
         "DeleteSelectedPost must not open confirmation on non-(You) posts"
     );
 
     // Mark post 701 as (You) via 'Y', then press 'D' -> opens inline confirmation bar
-    let _ = app.cmd(AppCommand::TogglePostYou);
+    let _ = app.cmd(ChanCommand::TogglePostYou);
     assert!(app.tab(t_id).is_you_post(701));
-    let _ = app.cmd(AppCommand::DeleteSelectedPost);
+    let _ = app.cmd(ChanCommand::DeleteSelectedPost);
     {
         let del_confirm = app
             .tab(t_id)
@@ -2516,7 +2516,7 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::posting::parse_captcha_json;
     use scry_plugin_chan::model::api::{PostSubmissionOutcome, Thread};
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let mut app = create_test_app();
     let t_id = app.add_tab(
@@ -2607,7 +2607,7 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
     assert_eq!(app.tab(t_id).focused_idx(), 1); // back to post 1201 ((You))
 
     // JumpBackward (Ctrl+o) returns to origin before the last (You) jump
-    let _ = app.cmd(AppCommand::JumpBackward);
+    let _ = app.cmd(ChanCommand::JumpBackward);
     assert_eq!(app.tab(t_id).focused_idx(), 3);
 
     // 2. Detach Quick Reply -> persists is_detached = true across close/reopen
@@ -2819,7 +2819,7 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
 fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realigns() {
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let mut app = create_test_app();
     let t_id = app.add_tab(
@@ -2861,11 +2861,11 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
     assert!(!app.view_cache(t_id).comment_contents.contains_key(&[2200]));
 
     // First time pressing `]` (`NavigateNextYouReply`) jumps to idx 5 (post #2005 `(You)`)
-    let _ = app.cmd(AppCommand::NavigateNextYouReply);
+    let _ = app.cmd(ChanCommand::NavigateNextYouReply);
     assert_eq!(app.tab(t_id).focused_idx(), 5);
 
     // Second press of `]` jumps far down the thread to idx 200 (post #2200 quoting `>>2005`)
-    let _ = app.cmd(AppCommand::NavigateNextYouReply);
+    let _ = app.cmd(ChanCommand::NavigateNextYouReply);
     assert_eq!(app.tab(t_id).focused_idx(), 200);
     // `scroll_to_nav_target` must pre-populate `comment_contents` around idx 200 before `find_bounds`
     assert!(
@@ -3146,14 +3146,14 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
     use scry_iced::key_press_input_from_iced;
     use scry_plugin_chan::model::settings::SettingsMessage;
     use scry_plugin_chan::gui::components::PostStreamMessage;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use std::time::{Duration, Instant};
 
     let mut app = create_test_app();
     app.chan_mut().settings.auto_update_threads = true;
     app.chan_mut().settings.auto_update_interval_secs = 30;
 
-    // 1. Verify 'R' / 'Shift+r' maps to AppCommand::RefreshAllThreads and 'Alt+r' maps to ArchiveRescan
+    // 1. Verify 'R' / 'Shift+r' maps to ChanCommand::RefreshAllThreads and 'Alt+r' maps to ArchiveRescan
     assert_eq!(
         parse_chan_key_command(
             &key_press_input_from_iced(
@@ -3163,7 +3163,7 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
             ),
             false
         ),
-        Some(AppCommand::RefreshAllThreads)
+        Some(ChanCommand::RefreshAllThreads)
     );
     assert_eq!(
         parse_chan_key_command(
@@ -3174,7 +3174,7 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
             ),
             false
         ),
-        Some(AppCommand::ArchiveRescan)
+        Some(ChanCommand::ArchiveRescan)
     );
 
     // 2. Open two independent thread tabs t1 and t2
@@ -3191,7 +3191,7 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
     let _ = app.select_tab(t1);
 
     // 3. Per-thread ToggleAutoUpdate ('u') toggles only t1 without changing t2 or global setting
-    let _ = app.cmd(AppCommand::ToggleAutoUpdate);
+    let _ = app.cmd(ChanCommand::ToggleAutoUpdate);
     let global_auto = app.chan().settings.auto_update_threads;
     assert!(
         !app.tab(t1).is_auto_update_enabled(global_auto),
@@ -3227,7 +3227,7 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
     let _ = app.select_tab(t2);
     let old_t2_refresh = Instant::now() - Duration::from_secs(25);
     app.tab_mut(t2).set_last_refresh_at(old_t2_refresh);
-    let _ = app.cmd(AppCommand::RefreshView);
+    let _ = app.cmd(ChanCommand::RefreshView);
     assert!(
         app.tab(t2).thread_session().unwrap().last_refresh_at
             > old_t2_refresh + Duration::from_secs(20),
@@ -3241,7 +3241,7 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
     app.tab_mut(t2).set_is_auto_updating(false);
     app.tab_mut(t2).set_last_refresh_at(past);
 
-    let _ = app.cmd(AppCommand::RefreshAllThreads);
+    let _ = app.cmd(ChanCommand::RefreshAllThreads);
     assert!(app.tab(t1).is_auto_updating());
     assert!(app.tab(t2).is_auto_updating());
     assert!(app.tab(t1).thread_session().unwrap().last_refresh_at > past + Duration::from_secs(15));
@@ -3283,7 +3283,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
     use scry_plugin_chan::model::archive_store::ArchiveStore;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::settings::{ScreenshotStorageMode, TestSandbox};
 
     let sandbox = TestSandbox::new("screenshot_gui");
@@ -3359,7 +3359,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     let run_async_screenshot =
         |app: &mut TestApp,
           tab_id: scry_plugin_chan::model::tab::TabId,
-          cmd: AppCommand,
+          cmd: ChanCommand,
           scope: scry_plugin_chan::gui::app::state::ScreenshotScope|
           -> String {
              let job = {
@@ -3392,11 +3392,11 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
          };
 
     // 1. Default HardPath mode: Focused post screenshot saves to configured `screenshots_directory`
-    let _ = app.cmd(AppCommand::TogglePostNesting);
+    let _ = app.cmd(ChanCommand::TogglePostNesting);
     let single_filename = run_async_screenshot(
         &mut app,
         t_id,
-        AppCommand::ScreenshotSelectedPosts,
+        ChanCommand::ScreenshotSelectedPosts,
         scry_plugin_chan::gui::app::state::ScreenshotScope::SelectedOrFocused,
     );
     assert!(
@@ -3438,7 +3438,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     );
 
     // Multi-post selection via 's' (`CycleCatalogSort` in Thread view) and `TogglePostSelection`
-    let _ = app.cmd(AppCommand::CycleCatalogSort); // marks #5000
+    let _ = app.cmd(ChanCommand::CycleCatalogSort); // marks #5000
     assert!(app.tab(t_id).is_post_selected(5000));
     let _ = app.send(Message::PostStream(PostStreamMessage::ToggleSelectPost(5002)));
     assert!(app.tab(t_id).is_post_selected(5002));
@@ -3446,7 +3446,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     let multi_filename = run_async_screenshot(
         &mut app,
         t_id,
-        AppCommand::ScreenshotSelectedPosts,
+        ChanCommand::ScreenshotSelectedPosts,
         scry_plugin_chan::gui::app::state::ScreenshotScope::SelectedOrFocused,
     );
     assert!(multi_filename.ends_with("-g-5000-selected-5000-5002.png"));
@@ -3462,11 +3462,11 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     );
 
     // 3. Entire thread screenshot in Gallery mode (RelativeToData -> {thread_folder}/screenshots/)
-    let _ = app.cmd(AppCommand::ToggleGallery);
+    let _ = app.cmd(ChanCommand::ToggleGallery);
     let gallery_filename = run_async_screenshot(
         &mut app,
         t_id,
-        AppCommand::ScreenshotThread,
+        ChanCommand::ScreenshotThread,
         scry_plugin_chan::gui::app::state::ScreenshotScope::EntireThread,
     );
     assert!(gallery_filename.ends_with("-g-5000-gallery.png"));
@@ -3516,7 +3516,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     let container_filename = run_async_screenshot(
         &mut app,
         c_id,
-        AppCommand::ScreenshotThread,
+        ChanCommand::ScreenshotThread,
         scry_plugin_chan::gui::app::state::ScreenshotScope::EntireThread,
     );
     assert!(container_filename.ends_with("-container-rust-go-all.png"));
@@ -3541,7 +3541,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     let custom_container_filename = run_async_screenshot(
         &mut app,
         c_id,
-        AppCommand::ScreenshotThread,
+        ChanCommand::ScreenshotThread,
         scry_plugin_chan::gui::app::state::ScreenshotScope::EntireThread,
     );
     assert_eq!(custom_container_filename, "custom-box-rust-go-view-all.png");
@@ -3575,7 +3575,7 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
     use scry_iced::theme::DARK_PALETTE;
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
@@ -3616,7 +3616,7 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
         }));
     let _ = app.send(Message::PostStream(PostStreamMessage::ToggleSelectPost(5000)));
     let _ = app.send(Message::PostStream(PostStreamMessage::ToggleSelectPost(5002)));
-    let _ = app.cmd(AppCommand::ToggleSelectedOnly);
+    let _ = app.cmd(ChanCommand::ToggleSelectedOnly);
     assert_eq!(app.tab(t_id).view_mode(), ThreadViewMode::SelectedOnly);
 
     {
@@ -3732,7 +3732,7 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
     use scry_plugin_chan::model::archive_store::{ArchiveStore, VALID_1X1_JPEG};
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::session::compute_virtual_stream_plan;
 
     // 1. Unit-verify `compute_virtual_stream_plan` 2-slice union (scroll_range ∪ focus_range)
@@ -3827,11 +3827,11 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
     let t_render = std::time::Instant::now();
     let _ = app.view();
     for _ in 0..15 {
-        let _ = app.cmd(AppCommand::NavigateNext);
+        let _ = app.cmd(ChanCommand::NavigateNext);
         let _ = app.view();
     }
     for _ in 0..5 {
-        let _ = app.cmd(AppCommand::NavigatePrev);
+        let _ = app.cmd(ChanCommand::NavigatePrev);
         let _ = app.view();
     }
     let jk_elapsed = t_render.elapsed();
@@ -3880,7 +3880,7 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
 fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let mut app = create_test_app();
     let thread_tab = app.add_tab(
@@ -3909,7 +3909,7 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
     assert_eq!(app.tab(thread_tab).focused_idx(), 0);
 
     // 1. Small ArrowDown scroll (+80px): post 0 remains substantially visible in the 700px viewport.
-    let _ = app.cmd(AppCommand::ScrollViewDown);
+    let _ = app.cmd(ChanCommand::ScrollViewDown);
     assert_eq!(app.tab(thread_tab).scroll_y(), 80.0);
     assert_eq!(
         app.tab(thread_tab).focused_idx(), 0,
@@ -3918,7 +3918,7 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
 
     // 2. PageDown (Ctrl+d / PageDown): scrolls down by 0.8 * 700 = 560px (scroll_y = 620px).
     // Post 0 is now above the viewport -> focused_idx clamps to the topmost visible post in [620, 1320].
-    let _ = app.cmd(AppCommand::ScrollViewPageDown);
+    let _ = app.cmd(ChanCommand::ScrollViewPageDown);
     let after_pagedown_idx = app.tab(thread_tab).focused_idx();
     assert!(
         after_pagedown_idx >= 2,
@@ -3927,7 +3927,7 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
     );
 
     // 3. Pressing 'j' (NavigateNext) after PageDown advances smoothly from `after_pagedown_idx` to `after_pagedown_idx + 1`
-    let _ = app.cmd(AppCommand::NavigateNext);
+    let _ = app.cmd(ChanCommand::NavigateNext);
     assert_eq!(
         app.tab(thread_tab).focused_idx(),
         after_pagedown_idx + 1,
@@ -3936,7 +3936,7 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
 
     // 4. Scroll down several more pages: focused_idx advances with the viewport
     for _ in 0..3 {
-        let _ = app.cmd(AppCommand::ScrollViewPageDown);
+        let _ = app.cmd(ChanCommand::ScrollViewPageDown);
     }
     let deep_idx = app.tab(thread_tab).focused_idx();
     assert!(
@@ -3947,7 +3947,7 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
 
     // 5. PageUp back to the top: clamps focused_idx to the bottommost substantially visible post in the upper viewport
     for _ in 0..5 {
-        let _ = app.cmd(AppCommand::ScrollViewPageUp);
+        let _ = app.cmd(ChanCommand::ScrollViewPageUp);
     }
     let after_pageup_idx = app.tab(thread_tab).focused_idx();
     assert!(
@@ -3961,7 +3961,7 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
 fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass() {
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::session::compute_virtual_stream_plan;
 
     let mut app = create_test_app();
@@ -3991,7 +3991,7 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
     }
 
     // 1. User presses 'G' (NavigateBottom) while scrolled at the top (scroll_y = 0.0).
-    let _ = app.cmd(AppCommand::NavigateBottom);
+    let _ = app.cmd(ChanCommand::NavigateBottom);
 
     let (comment_count_before_scroll, vplan_before_scroll) = {
         let state = app.tab(thread_tab);
@@ -4101,7 +4101,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
     use iced::Size;
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
@@ -4146,7 +4146,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
     }
 
     // 1. Jump to bottom via G (`NavigateBottom`) and run a full layout pass
-    let _ = app.cmd(AppCommand::NavigateBottom);
+    let _ = app.cmd(ChanCommand::NavigateBottom);
     {
         let mut elem = app.view();
         let mut tree = Tree::empty();
@@ -4171,7 +4171,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
 
     // 2. Immediately hold down `k` (`NavigatePrev`) before any `Scrolled` event arrives:
     // `scroll_y` is still at the `1_000_000.0` sentinel from `NavigateBottom`.
-    let _ = app.cmd(AppCommand::NavigatePrev);
+    let _ = app.cmd(ChanCommand::NavigatePrev);
     let _ = app.send(Message::ProcessPendingFrameLifecycle);
     let _ = app.send(Message::PostBoundsResolved {
         placement: Some(scry_iced::scroll_ops::WidgetPlacement {
@@ -5035,7 +5035,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::posting::{PostSubmissionOutcome, parse_captcha_json};
     use scry_plugin_chan::model::api::{IndexPage, PageThread, Thread};
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::session::{CatalogSort, PostDestination};
 
     let mut app = create_test_app();
@@ -5270,7 +5270,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
     }
     // Pressing `q` (`QuoteSelectedPost`) on Catalog auto-sets `Reply` to the focused catalog thread (#7200)
     let _ = app.select_tab(catalog_tab);
-    let _ = app.cmd(AppCommand::QuoteSelectedPost);
+    let _ = app.cmd(ChanCommand::QuoteSelectedPost);
     assert_eq!(
         app.tab(catalog_tab).draft().destination,
         Some(PostDestination::Reply {
@@ -5423,8 +5423,8 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
     );
 
     // Scrolling with `k` (`NavigatePrev`) moves focus without silently mutating `draft.destination`!
-    let _ = app.cmd(AppCommand::NavigatePrev);
-    let _ = app.cmd(AppCommand::NavigatePrev);
+    let _ = app.cmd(ChanCommand::NavigatePrev);
+    let _ = app.cmd(ChanCommand::NavigatePrev);
     assert_eq!(app.tab(container_tab).focused_idx(), 1);
     assert_eq!(
         app.tab(container_tab).draft().destination,
@@ -5631,7 +5631,7 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
     use scry_plugin_chan::model::api::catalog::{CatalogPage, CatalogThread};
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::settings::PostCardWidthMode;
 
     let mut renderer = iced::futures::executor::block_on(
@@ -5698,7 +5698,7 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
                 Post { no: 101, resto: 100, com: Some("&gt;&gt;999999 reply".into()), ..Default::default() },
             ])));
         let _ = draw_blue_px(&app, &mut tree);
-        let _ = app.cmd(AppCommand::NavigateNext);
+        let _ = app.cmd(ChanCommand::NavigateNext);
         let reused = draw_blue_px(&app, &mut tree);
         let fresh = draw_blue_px(&app, &mut iced::advanced::widget::Tree::empty());
         assert_eq!(
@@ -5722,7 +5722,7 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
             ])));
         let _ = draw_blue_px(&app, &mut tree);
         app.tab_mut(t).focus_item(0);
-        let _ = app.cmd(AppCommand::TogglePostYou);
+        let _ = app.cmd(ChanCommand::TogglePostYou);
         let reused = draw_blue_px(&app, &mut tree);
         let fresh = draw_blue_px(&app, &mut iced::advanced::widget::Tree::empty());
         assert_eq!(
@@ -5794,7 +5794,7 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
     use scry_plugin_chan::gui::components::thread_view::{post_card_id, THREAD_SCROLLABLE_ID};
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::settings::PostCardWidthMode;
 
     let renderer = iced::futures::executor::block_on(
@@ -6039,7 +6039,7 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
             .unwrap()
             .card_heights
             .clear();
-        let _ = app.cmd(AppCommand::NavigateBottom);
+        let _ = app.cmd(ChanCommand::NavigateBottom);
         {
             let mut root = app.view();
             tree.diff(&mut root);
@@ -6049,7 +6049,7 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
         pump_redraw(&mut app, &mut tree, win_size);
 
         for _ in 0..16 {
-            let _ = app.cmd(AppCommand::NavigatePrev);
+            let _ = app.cmd(ChanCommand::NavigatePrev);
             let _ = app.send(Message::ProcessPendingFrameLifecycle);
             let idx = app.tab(active_tab).focused_idx();
             let post_no = if is_container {
@@ -6309,7 +6309,7 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
     use scry_plugin_chan::gui::components::thread_view::post_card_id;
     use scry_plugin_chan::model::api::Thread;
     use scry_plugin_chan::model::api::post::Post;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -6482,7 +6482,7 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
         let mut tree = iced::advanced::widget::Tree::empty();
 
         // 1. Expand OP #960000 ('e') -> Fit mode with [1:1] button visible!
-        let _ = app.cmd(AppCommand::ToggleInlineExpand);
+        let _ = app.cmd(ChanCommand::ToggleInlineExpand);
         assert_eq!(
             app.tab(active_tab).media_expansion_mode_at_path(&[960_000]),
             MediaExpansionMode::Fit
@@ -6582,7 +6582,7 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
             app.tab(active_tab).media_expansion_mode_at_path(&[960_000]),
             MediaExpansionMode::Fit
         );
-        let _ = app.cmd(AppCommand::ToggleMediaZoom);
+        let _ = app.cmd(ChanCommand::ToggleMediaZoom);
         assert_eq!(
             app.tab(active_tab).media_expansion_mode_at_path(&[960_000]),
             MediaExpansionMode::FullResolution
@@ -6604,13 +6604,13 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
         );
 
         // 4. Inline nested reply ([960000, 960001]): 'c' -> 'J' -> 'e' -> click [1:1] button!
-        let _ = app.cmd(AppCommand::TogglePostNesting);
-        let _ = app.cmd(AppCommand::NavigateNextNested);
+        let _ = app.cmd(ChanCommand::TogglePostNesting);
+        let _ = app.cmd(ChanCommand::NavigateNextNested);
         assert_eq!(
             app.tab(active_tab).focused_nested_path(),
             Some(&[960_000, 960_001][..])
         );
-        let _ = app.cmd(AppCommand::ToggleInlineExpand);
+        let _ = app.cmd(ChanCommand::ToggleInlineExpand);
         assert_eq!(
             app.tab(active_tab)
                 .media_expansion_mode_at_path(&[960_000, 960_001]),
@@ -6649,7 +6649,7 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
     use scry_plugin_chan::gui::components::thread_view::post_card_id;
     use scry_plugin_chan::model::api::Thread;
     use scry_plugin_chan::model::api::post::{Post, QuoteTarget};
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     // 1. ChanLineHighlighter plugs >>quote, >>>/board/thread, URL, and >greentext into BodyLineHighlighter<QuoteTarget>
     let hl = ChanLineHighlighter;
@@ -6854,7 +6854,7 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
     );
 
     // Jumping to bottom ('G') hydrates tail post #970139 and prunes unmounted top root comments
-    let _ = app.cmd(AppCommand::NavigateBottom);
+    let _ = app.cmd(ChanCommand::NavigateBottom);
     assert!(app.view_cache(tab_id).comment_contents.contains_key(&[970_139]));
     assert!(!app.view_cache(tab_id).comment_contents.contains_key(&[970_002]));
     assert!(
@@ -6874,7 +6874,7 @@ async fn test_post_stream_projects_virtual_stream_subkey_and_mounts_keyed_virtua
     use iced::Size;
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let renderer = <iced::Renderer as Headless>::new(
         iced::advanced::renderer::Settings::default(),
@@ -6914,14 +6914,14 @@ async fn test_post_stream_projects_virtual_stream_subkey_and_mounts_keyed_virtua
     let _ = app.send_thread_loaded(thread_id, Ok(Thread::new(posts)));
 
     // Nest replies under OP (`c`), step onto first nested reply (`J`), expand & 1:1 zoom nested media (`e`, `z`)
-    let _ = app.cmd(AppCommand::TogglePostNesting);
-    let _ = app.cmd(AppCommand::NavigateNextNested);
+    let _ = app.cmd(ChanCommand::TogglePostNesting);
+    let _ = app.cmd(ChanCommand::NavigateNextNested);
     assert_eq!(
         app.tab(thread_id).focused_nested_path(),
         Some(&[880_000, 880_001][..])
     );
-    let _ = app.cmd(AppCommand::ToggleInlineExpand);
-    let _ = app.cmd(AppCommand::ToggleMediaZoom);
+    let _ = app.cmd(ChanCommand::ToggleInlineExpand);
+    let _ = app.cmd(ChanCommand::ToggleMediaZoom);
 
     // Verify `TabSession::stream()` directly owns root + `NestedReplyPath` sub_focus & FullResolution media
     let vs = app.tab(thread_id).stream();
@@ -7580,7 +7580,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
     // Populate private clipboard & CAPTCHA GPU handle cache on priv_1
     let _ = app.select_tab(priv_1);
     let _ = app.send(Message::CommandTriggered(
-        scry_plugin_chan::model::command::AppCommand::CopyPostText,
+        scry_plugin_chan::model::command::ChanCommand::CopyPostText,
     ));
     assert!(app.last_clipboard_content().is_some());
     assert!(app.chan().last_clipboard_payload.is_some());
@@ -7664,7 +7664,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
             ..Default::default()
         }));
     let _ = app.send(Message::CommandTriggered(
-        scry_plugin_chan::model::command::AppCommand::CopyPostText,
+        scry_plugin_chan::model::command::ChanCommand::CopyPostText,
     ));
     let _ = app.send(Message::QuickReply(
         scry_plugin_chan::gui::components::quick_reply::QuickReplyMessage::Open,
@@ -7721,7 +7721,7 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
     use scry_plugin_chan::gui::components::thread_view::post_card_id;
     use scry_plugin_chan::model::api::Thread;
     use scry_plugin_chan::model::api::post::Post;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
 
     let mut renderer = <iced::Renderer as Headless>::new(
         iced::advanced::renderer::Settings::default(),
@@ -7861,7 +7861,7 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
 
     // 2. Scroll to bottom of 120-post thread -> post #700001 is evicted from HydratedBodyPool
     // while KeyedVirtualColumn caches its laid-out Widget::Tree.
-    let _ = app.cmd(AppCommand::NavigateBottom);
+    let _ = app.cmd(ChanCommand::NavigateBottom);
     let _ = app.send(scry_plugin_chan::ChanViewMessage::PostStreamScrolled(mk_iced_vp(
         16_000.0,
     )));
@@ -7881,7 +7881,7 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
 
     // 3. Scroll back to top -> post #700001 gets a brand-new text_editor::Content while
     // KeyedVirtualColumn recycles its cached Widget::Tree at the SAME geometry_key!
-    let _ = app.cmd(AppCommand::NavigateTop);
+    let _ = app.cmd(ChanCommand::NavigateTop);
     let _ = app.send(scry_plugin_chan::ChanViewMessage::PostStreamScrolled(mk_iced_vp(0.0)));
     app.ensure_comment_contents(thread_tab);
 
@@ -7952,7 +7952,7 @@ async fn test_iced_returning_to_main_post_from_many_nested_posts_targets_main_po
     app.tab_mut(tab_id).set_viewport_size(1000.0, 680.0);
 
     // Expand all 16 nested replies under #940000 via `c`
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::TogglePostNesting);
     assert_eq!(app.tab(tab_id).nested_quotes().len(), 16);
     app.ensure_comment_contents(tab_id);
 
@@ -8004,12 +8004,12 @@ async fn test_iced_returning_to_main_post_from_many_nested_posts_targets_main_po
     );
 
     // Step `J` into first nested post `[940000, 940001]`, then `K` back to main post (`None`):
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigateNextNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateNextNested);
     assert_eq!(
         app.tab(tab_id).focused_nested_path(),
         Some(&[thread_no, thread_no + 1][..])
     );
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::NavigatePrevNested);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigatePrevNested);
     assert_eq!(app.tab(tab_id).focused_nested_path(), None);
 
     // `pending_scroll_realign` must record `FocusBody` (not `FocusStep` on the 1,500px outer card!)
@@ -8151,7 +8151,7 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
     }
 
     app.tab_mut(tab_id).set_thread_data(Some(thread));
-    let _ = app.cmd(scry_plugin_chan::model::command::AppCommand::ToggleMediaZoom);
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::ToggleMediaZoom);
     assert_eq!(
         app.tab(tab_id).media_expansion_mode_at_path(&[thread_no]),
         MediaExpansionMode::FullResolution
@@ -8399,7 +8399,7 @@ fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png
     use scry_plugin_chan::model::settings::SettingsMessage;
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::tab::ChanTabKindExt;
 
     let mut app = common::create_test_app();
@@ -8477,7 +8477,7 @@ fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png
         app.last_clipboard_content(),
         Some(iced::clipboard::Content::Image(_))
     ));
-    let _ = AppCommand::ScreenshotSelectedPosts;
+    let _ = ChanCommand::ScreenshotSelectedPosts;
 
     let saved_entries: Vec<_> = std::fs::read_dir(&shots_dir)
         .expect("read shots_dir")
@@ -8500,7 +8500,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
     use scry_plugin_chan::model::settings::SettingsMessage;
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::settings::TestSandbox;
     use scry_plugin_chan::model::tab::ChanRoute;
     use std::sync::{Arc, Condvar, Mutex};
@@ -8656,11 +8656,11 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
     // Trigger seq 1 (full thread -> 28x52, finishes second) then seq 2 (single post -> 14x16, finishes first)
     let _ = shell.send_plugin_message::<ChanCore>(
         CHAN_PLUGIN_ID,
-        scry_plugin_chan::core::Message::CommandTriggered(AppCommand::ScreenshotThread),
+        scry_plugin_chan::core::Message::CommandTriggered(ChanCommand::ScreenshotThread),
     );
     let _ = shell.send_plugin_message::<ChanCore>(
         CHAN_PLUGIN_ID,
-        scry_plugin_chan::core::Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts),
+        scry_plugin_chan::core::Message::CommandTriggered(ChanCommand::ScreenshotSelectedPosts),
     );
     assert!(shell.wait_for_pending_screenshots(std::time::Duration::from_secs(10)));
 
@@ -8899,7 +8899,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
     use scry_plugin_chan::model::api::endpoint::SiteId;
     use scry_plugin_chan::model::api::post::{Post, PostAttachment};
     use scry_plugin_chan::model::archive_store::ArchiveStore;
-    use scry_plugin_chan::model::command::AppCommand;
+    use scry_plugin_chan::model::command::ChanCommand;
     use scry_plugin_chan::model::session::{ScreenshotScope, TabSession, ThreadViewMode};
 
     // 1. Verify multi-attachment keybinds exist in SharedKeybind and have ZERO chord collisions with ShellCommand
@@ -8939,8 +8939,8 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
         "toggle_post_attachments_expand",
     ] {
         assert!(
-            AppCommand::from_action_name(action_key).is_some(),
-            "AppCommand must handle shared action '{action_key}'"
+            ChanCommand::from_action_name(action_key).is_some(),
+            "ChanCommand must handle shared action '{action_key}'"
         );
         for seq_str in find_stream_seqs(action_key) {
             let chord = scry_core::KeybindChord::parse(&seq_str)
@@ -9140,19 +9140,19 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
 
     // 3. Cycle active attachment via `NavigateNextAttachment` (`}`) and `NavigatePrevAttachment` (`{`)
     assert_eq!(app.tab(tid).active_attachment_at_path(&[4400], 3), 0);
-    let _ = app.send(Message::CommandTriggered(AppCommand::NavigateNextAttachment));
+    let _ = app.send(Message::CommandTriggered(ChanCommand::NavigateNextAttachment));
     assert_eq!(app.tab(tid).active_attachment_at_path(&[4400], 3), 1);
-    let _ = app.send(Message::CommandTriggered(AppCommand::NavigateNextAttachment));
+    let _ = app.send(Message::CommandTriggered(ChanCommand::NavigateNextAttachment));
     assert_eq!(app.tab(tid).active_attachment_at_path(&[4400], 3), 2);
-    let _ = app.send(Message::CommandTriggered(AppCommand::NavigateNextAttachment));
+    let _ = app.send(Message::CommandTriggered(ChanCommand::NavigateNextAttachment));
     assert_eq!(app.tab(tid).active_attachment_at_path(&[4400], 3), 0);
-    let _ = app.send(Message::CommandTriggered(AppCommand::NavigatePrevAttachment));
+    let _ = app.send(Message::CommandTriggered(ChanCommand::NavigatePrevAttachment));
     assert_eq!(app.tab(tid).active_attachment_at_path(&[4400], 3), 2);
-    let _ = app.send(Message::CommandTriggered(AppCommand::NavigatePrevAttachment));
+    let _ = app.send(Message::CommandTriggered(ChanCommand::NavigatePrevAttachment));
     assert_eq!(app.tab(tid).active_attachment_at_path(&[4400], 3), 1);
 
     // 4. `e` (`ToggleInlineExpand`) expands ONLY active attachment `1`, leaving `0` and `2` as `Thumbnail`
-    let _ = app.send(Message::CommandTriggered(AppCommand::ToggleInlineExpand));
+    let _ = app.send(Message::CommandTriggered(ChanCommand::ToggleInlineExpand));
     assert_eq!(
         app.tab(tid).attachment_expansion_mode_at_path(&[4400], 0),
         MediaExpansionMode::Thumbnail
@@ -9167,14 +9167,14 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
     );
 
     // 5. `z` (`ToggleMediaZoom`) switches ONLY active attachment `1` to `1:1` `FullResolution`
-    let _ = app.send(Message::CommandTriggered(AppCommand::ToggleMediaZoom));
+    let _ = app.send(Message::CommandTriggered(ChanCommand::ToggleMediaZoom));
     assert_eq!(
         app.tab(tid).attachment_expansion_mode_at_path(&[4400], 1),
         MediaExpansionMode::FullResolution
     );
 
     // 6. `p` (`CopyPostMedia`) copies active attachment `1` (`1600x1200` green), NOT attachment `0` (`1800x1200` red)!
-    let _ = app.send(Message::CommandTriggered(AppCommand::CopyPostMedia));
+    let _ = app.send(Message::CommandTriggered(ChanCommand::CopyPostMedia));
     match app.chan().last_clipboard_payload.as_ref() {
         Some(ClipboardPayload::RgbaImage { width, height, .. }) => {
             assert_eq!((*width, *height), (1600, 1200));
@@ -9258,7 +9258,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
 
     // 7. `Alt+e` (`TogglePostAttachmentsExpand`) expands all 3 attachments on #4400 (leaving #4401 unexpanded), then collapses all 3
     let _ = app.send(Message::CommandTriggered(
-        AppCommand::TogglePostAttachmentsExpand,
+        ChanCommand::TogglePostAttachmentsExpand,
     ));
     for idx in 0..3 {
         assert!(
@@ -9274,7 +9274,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
     );
 
     let _ = app.send(Message::CommandTriggered(
-        AppCommand::TogglePostAttachmentsExpand,
+        ChanCommand::TogglePostAttachmentsExpand,
     ));
     for idx in 0..3 {
         assert_eq!(
@@ -9285,7 +9285,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
 
     // 8. `E` (`ToggleAllInlineExpand`) expands all attachments across both #4400 (3) and #4401 (2);
     //    `c` (`TogglePostNesting`) nests #4401 under #4400 with both nested attachments mounted!
-    let _ = app.send(Message::CommandTriggered(AppCommand::ToggleAllInlineExpand));
+    let _ = app.send(Message::CommandTriggered(ChanCommand::ToggleAllInlineExpand));
     assert_eq!(
         app.tab(tid).attachment_expansion_mode_at_path(&[4400], 2),
         MediaExpansionMode::Fit
@@ -9294,7 +9294,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
         app.tab(tid).attachment_expansion_mode_at_path(&[4401], 1),
         MediaExpansionMode::Fit
     );
-    let _ = app.send(Message::CommandTriggered(AppCommand::TogglePostNesting));
+    let _ = app.send(Message::CommandTriggered(ChanCommand::TogglePostNesting));
     assert!(has_widget_id(
         app.view(),
         post_attachment_media_id(&[4400, 4401], 0)
@@ -9319,7 +9319,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
     assert!(!all_shot.png_bytes.is_empty());
 
     // Switch to `Gallery` mode -> 5 distinct gallery tile IDs (3 for #4400 + 2 for #4401)
-    let _ = app.send(Message::CommandTriggered(AppCommand::ToggleGallery));
+    let _ = app.send(Message::CommandTriggered(ChanCommand::ToggleGallery));
     for att_idx in 0..3 {
         let tile_key = TabSession::gallery_tile_item_key(4400, att_idx);
         assert!(
