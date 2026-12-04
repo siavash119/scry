@@ -290,29 +290,21 @@ pub fn is_x_cache_stale(cached_at_unix: i64, stale_after_mins: u32, now_unix: i6
     now_unix.saturating_sub(cached_at_unix) >= i64::from(stale_after_mins) * 60
 }
 
-/// Formats `last_refreshed_unix` into a compact toolbar pill label relative to `now_local`:
-/// - Same local date: `"Refreshed HH:MM"`
-/// - Same local year, different date: `"Refreshed %b %d %H:%M"`
-/// - Earlier/different year: `"Refreshed %Y-%m-%d %H:%M"`
+/// Formats `last_refreshed_unix` into a compact toolbar pill label honoring
+/// [`scry_core::TimestampDisplayMode`] relative to `now_local`.
 pub fn format_x_last_refreshed_pill_at(
     unix_ts: Option<i64>,
+    mode: scry_core::TimestampDisplayMode,
     now_local: chrono::DateTime<chrono::Local>,
 ) -> Option<String> {
-    use chrono::Datelike;
-    let ts = unix_ts.filter(|&t| t > 0)?;
-    let dt_utc = chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0)?;
-    let dt_local = dt_utc.with_timezone(&chrono::Local);
-    if dt_local.date_naive() == now_local.date_naive() {
-        Some(format!("Refreshed {}", dt_local.format("%H:%M")))
-    } else if dt_local.year() == now_local.year() {
-        Some(format!("Refreshed {}", dt_local.format("%b %d %H:%M")))
-    } else {
-        Some(format!("Refreshed {}", dt_local.format("%Y-%m-%d %H:%M")))
-    }
+    scry_runtime::format_last_refreshed_pill_at(unix_ts, mode, now_local)
 }
 
-pub fn format_x_last_refreshed_pill(unix_ts: Option<i64>) -> Option<String> {
-    format_x_last_refreshed_pill_at(unix_ts, chrono::Local::now())
+pub fn format_x_last_refreshed_pill(
+    unix_ts: Option<i64>,
+    mode: scry_core::TimestampDisplayMode,
+) -> Option<String> {
+    scry_runtime::format_last_refreshed_pill(unix_ts, mode)
 }
 
 impl XTabSession {
@@ -7449,27 +7441,68 @@ mod tests {
             .with_ymd_and_hms(2026, 6, 15, 14, 30, 0)
             .single()
             .expect("valid local datetime");
-        assert_eq!(format_x_last_refreshed_pill_at(None, now_local), None);
-        assert_eq!(format_x_last_refreshed_pill_at(Some(0), now_local), None);
-        assert_eq!(format_x_last_refreshed_pill_at(Some(-5), now_local), None);
+        assert_eq!(
+            format_x_last_refreshed_pill_at(None, scry_core::TimestampDisplayMode::SystemTime, now_local),
+            None
+        );
+        assert_eq!(
+            format_x_last_refreshed_pill_at(Some(0), scry_core::TimestampDisplayMode::Relative, now_local),
+            None
+        );
+        assert_eq!(
+            format_x_last_refreshed_pill_at(Some(-5), scry_core::TimestampDisplayMode::RelativeRecent, now_local),
+            None
+        );
 
-        // Same local date => "Refreshed HH:MM"
+        // Same local date => "Refreshed HH:MM" in SystemTime, relative in Relative / RelativeRecent
         let same_day = chrono::Local
             .with_ymd_and_hms(2026, 6, 15, 9, 5, 0)
             .single()
             .expect("valid same-day datetime");
         assert_eq!(
-            format_x_last_refreshed_pill_at(Some(same_day.timestamp()), now_local),
+            format_x_last_refreshed_pill_at(
+                Some(same_day.timestamp()),
+                scry_core::TimestampDisplayMode::SystemTime,
+                now_local,
+            ),
             Some("Refreshed 09:05".to_string())
         );
+        assert_eq!(
+            format_x_last_refreshed_pill_at(
+                Some(same_day.timestamp()),
+                scry_core::TimestampDisplayMode::Relative,
+                now_local,
+            ),
+            Some("Refreshed 5h ago".to_string())
+        );
+        assert_eq!(
+            format_x_last_refreshed_pill_at(
+                Some(same_day.timestamp()),
+                scry_core::TimestampDisplayMode::RelativeRecent,
+                now_local,
+            ),
+            Some("Refreshed 5h ago".to_string())
+        );
 
-        // Same local year, different date => "Refreshed %b %d %H:%M"
+        // Same local year, different date => "Refreshed %b %d %H:%M" in SystemTime & RelativeRecent
         let earlier_this_year = chrono::Local
             .with_ymd_and_hms(2026, 3, 4, 21, 15, 0)
             .single()
             .expect("valid same-year datetime");
         assert_eq!(
-            format_x_last_refreshed_pill_at(Some(earlier_this_year.timestamp()), now_local),
+            format_x_last_refreshed_pill_at(
+                Some(earlier_this_year.timestamp()),
+                scry_core::TimestampDisplayMode::SystemTime,
+                now_local,
+            ),
+            Some("Refreshed Mar 04 21:15".to_string())
+        );
+        assert_eq!(
+            format_x_last_refreshed_pill_at(
+                Some(earlier_this_year.timestamp()),
+                scry_core::TimestampDisplayMode::RelativeRecent,
+                now_local,
+            ),
             Some("Refreshed Mar 04 21:15".to_string())
         );
 
@@ -7479,7 +7512,11 @@ mod tests {
             .single()
             .expect("valid previous-year datetime");
         assert_eq!(
-            format_x_last_refreshed_pill_at(Some(prev_year.timestamp()), now_local),
+            format_x_last_refreshed_pill_at(
+                Some(prev_year.timestamp()),
+                scry_core::TimestampDisplayMode::SystemTime,
+                now_local,
+            ),
             Some("Refreshed 2025-12-31 23:59".to_string())
         );
     }

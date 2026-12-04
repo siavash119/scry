@@ -2234,7 +2234,9 @@ impl PluginView<XCore> for XEguiView {
                     toolbar_pills.push(format!("{} posts", tl.posts.len()));
                 }
             }
-            if let Some(refreshed_lbl) = format_x_last_refreshed_pill(tab.last_refreshed_unix) {
+            if let Some(refreshed_lbl) =
+                format_x_last_refreshed_pill(tab.last_refreshed_unix, ctx.timestamp_display_mode)
+            {
                 toolbar_pills.push(refreshed_lbl);
             }
         }

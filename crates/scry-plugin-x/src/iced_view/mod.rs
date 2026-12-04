@@ -1852,7 +1852,9 @@ impl PluginView<XCore> for XIcedView {
                     toolbar = toolbar.push_pill(format!("{} posts", tl.posts.len()));
                 }
             }
-            if let Some(refreshed_lbl) = format_x_last_refreshed_pill(tab.last_refreshed_unix) {
+            if let Some(refreshed_lbl) =
+                format_x_last_refreshed_pill(tab.last_refreshed_unix, ctx.timestamp_display_mode)
+            {
                 toolbar = toolbar.push_pill(refreshed_lbl);
             }
         }
