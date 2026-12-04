@@ -235,9 +235,11 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
             self.max_width.min(limits.max.width)
         }
         .max(limits.min.width);
-        let capped = iced::advanced::layout::Limits::new(
+        let capped = iced::advanced::layout::Limits::with_flags(
             limits.min,
             iced::Size::new(max_w, limits.max.height),
+            limits.compression,
+            iced::Size::new(false, limits.infinite.height),
         );
         self.content.layout(tree, renderer, &capped);
     }
@@ -2953,5 +2955,64 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn test_settings_row_below_scrollable_fold_preserves_infinite_height_limits() {
+        use iced::advanced::Widget as _;
+        use iced::advanced::layout;
+        use iced::advanced::renderer::{self, Headless};
+        use iced::advanced::widget::tree::Tree;
+        use iced::widget::{Space, column, scrollable, text_input};
+        use iced::{Length, Size};
+
+        let renderer = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("headless renderer");
+
+        // Push a wide settings_row (using CappedShrinkBox) well below the 300px viewport fold
+        // inside a Scrollable so outer Column decrements limits.max.height to 0.0 while keeping
+        // limits.infinite.height = true.
+        let ti: Element<'_, ()> = text_input("placeholder", "value")
+            .size(12)
+            .padding([6, 10])
+            .width(Length::Fixed(240.0))
+            .boxed();
+        let row_below_fold = settings_row(
+            "Below-fold input",
+            Some("Must keep full height even when y > viewport.height"),
+            ti,
+            760.0,
+            &DARK_PALETTE,
+        );
+        let mut el: Element<'_, ()> = scrollable(
+            column![Space::new().height(Length::Fixed(600.0)), row_below_fold]
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .boxed();
+
+        let mut tree = Tree::empty();
+        tree.diff(&mut el);
+        el.layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(760.0, 300.0)),
+        );
+
+        // scrollable -> column -> [Space(600), row_below_fold] -> [label_col, CappedShrinkBox] -> container -> text_input
+        let col_node = &tree.children[0];
+        let row_node = &col_node.children[1];
+        let capped_box = &row_node.children[1];
+        let ti_node = &capped_box.children[0];
+        assert!(
+            ti_node.size.width >= 200.0 && ti_node.size.height >= 24.0,
+            "Below-fold TextInput inside CappedShrinkBox must not collapse vertically: {:?}",
+            ti_node.size
+        );
     }
 }
