@@ -129,7 +129,10 @@ pub use text_matcher::{
     CompiledTextMatcher, DEFAULT_REGEX_SIZE_LIMIT, feed_item_matches_matcher,
     matching_feed_item_indices,
 };
-pub use timestamp::{format_post_timestamp, format_post_timestamp_at, format_relative_elapsed};
+pub use timestamp::{
+    format_last_refreshed_pill, format_last_refreshed_pill_at, format_post_timestamp,
+    format_post_timestamp_at, format_relative_elapsed,
+};
 pub use unified_feed_spec::{
     UnifiedFeedMediaKind, project_unified_feed_card_spec, unified_feed_attachment_media_kind,
     unified_feed_est_inner_width, unified_feed_header_text, unified_feed_state_hash,

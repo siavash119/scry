@@ -449,9 +449,10 @@ impl CatalogView {
         let mut toolbar_builder = Toolbar::new(palette)
             .title(format!("/{}/ - Catalog", board_code))
             .push_pill(format!("{} threads", total_count));
-        if let Some(refreshed_lbl) =
-            crate::model::session::format_last_refreshed_pill(ctx.tab_state.last_refreshed_unix())
-        {
+        if let Some(refreshed_lbl) = crate::model::session::format_last_refreshed_pill(
+            ctx.tab_state.last_refreshed_unix(),
+            ctx.timestamp_display_mode,
+        ) {
             toolbar_builder = toolbar_builder.push_pill(refreshed_lbl);
         }
         let toolbar = toolbar_builder
@@ -541,9 +542,10 @@ impl CatalogView {
         let mut toolbar_builder = Toolbar::new(palette)
             .title(format!("/{}/ - Catalog", board_code))
             .push_pill(format!("{} threads", total_count));
-        if let Some(refreshed_lbl) =
-            crate::model::session::format_last_refreshed_pill(ctx.tab_state.last_refreshed_unix())
-        {
+        if let Some(refreshed_lbl) = crate::model::session::format_last_refreshed_pill(
+            ctx.tab_state.last_refreshed_unix(),
+            ctx.timestamp_display_mode,
+        ) {
             toolbar_builder = toolbar_builder.push_pill(refreshed_lbl);
         }
         let toolbar = toolbar_builder

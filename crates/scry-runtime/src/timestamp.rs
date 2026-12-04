@@ -2,7 +2,7 @@
 //! [`TimestampDisplayMode`] (`SystemTime`, `RelativeRecent`, and `Relative`) in the user's system
 //! local time zone.
 
-use chrono::{DateTime, Local, TimeZone as _};
+use chrono::{DateTime, Datelike as _, Local, TimeZone as _};
 use scry_core::TimestampDisplayMode;
 
 const RECENT_RELATIVE_CUTOFF_SECS: i64 = 24 * 60 * 60;
@@ -68,6 +68,53 @@ pub fn format_post_timestamp(
     fallback: Option<&str>,
 ) -> String {
     format_post_timestamp_at(unix_secs, mode, Local::now(), fallback)
+}
+
+fn format_static_refreshed_time(dt_local: DateTime<Local>, now_local: DateTime<Local>) -> String {
+    if dt_local.date_naive() == now_local.date_naive() {
+        format!("Refreshed {}", dt_local.format("%H:%M"))
+    } else if dt_local.year() == now_local.year() {
+        format!("Refreshed {}", dt_local.format("%b %d %H:%M"))
+    } else {
+        format!("Refreshed {}", dt_local.format("%Y-%m-%d %H:%M"))
+    }
+}
+
+/// Deterministic formatter for the toolbar `"Refreshed …"` pill, honoring [`TimestampDisplayMode`]:
+/// - [`TimestampDisplayMode::SystemTime`]: compact local static time (`Refreshed HH:MM`,
+///   `Refreshed %b %d %H:%M`, or `Refreshed %Y-%m-%d %H:%M`).
+/// - [`TimestampDisplayMode::Relative`]: elapsed relative label (`Refreshed just now`,
+///   `Refreshed 5m ago`, `Refreshed 3d ago`).
+/// - [`TimestampDisplayMode::RelativeRecent`]: relative when `< 24h`, compact local static time
+///   when `>= 24h`.
+pub fn format_last_refreshed_pill_at(
+    unix_ts: Option<i64>,
+    mode: TimestampDisplayMode,
+    now_local: DateTime<Local>,
+) -> Option<String> {
+    let ts = unix_ts.filter(|&t| t > 0)?;
+    let dt_local = Local.timestamp_opt(ts, 0).single()?;
+    let elapsed = now_local.timestamp().saturating_sub(ts);
+    let label = match mode {
+        TimestampDisplayMode::SystemTime => format_static_refreshed_time(dt_local, now_local),
+        TimestampDisplayMode::Relative => format!("Refreshed {}", format_relative_elapsed(elapsed)),
+        TimestampDisplayMode::RelativeRecent => {
+            if elapsed < RECENT_RELATIVE_CUTOFF_SECS {
+                format!("Refreshed {}", format_relative_elapsed(elapsed))
+            } else {
+                format_static_refreshed_time(dt_local, now_local)
+            }
+        }
+    };
+    Some(label)
+}
+
+/// Formats `unix_ts` for the toolbar `"Refreshed …"` pill using `chrono::Local::now()` and `mode`.
+pub fn format_last_refreshed_pill(
+    unix_ts: Option<i64>,
+    mode: TimestampDisplayMode,
+) -> Option<String> {
+    format_last_refreshed_pill_at(unix_ts, mode, Local::now())
 }
 
 #[cfg(test)]
@@ -140,6 +187,122 @@ mod tests {
         assert_eq!(
             format_post_timestamp_at(old_ts, TimestampDisplayMode::RelativeRecent, now_local, None),
             expected_old_local
+        );
+    }
+
+    #[test]
+    fn test_format_last_refreshed_pill_honors_timestamp_display_mode() {
+        let now_local = Local
+            .with_ymd_and_hms(2026, 12, 4, 15, 30, 0)
+            .single()
+            .expect("valid local datetime");
+        let same_day = Local
+            .with_ymd_and_hms(2026, 12, 4, 15, 25, 0)
+            .single()
+            .expect("same day");
+        let earlier_this_year = Local
+            .with_ymd_and_hms(2026, 3, 4, 18, 42, 0)
+            .single()
+            .expect("earlier this year");
+        let prev_year = Local
+            .with_ymd_and_hms(2025, 12, 31, 23, 59, 0)
+            .single()
+            .expect("previous year");
+
+        assert_eq!(
+            format_last_refreshed_pill_at(None, TimestampDisplayMode::SystemTime, now_local),
+            None
+        );
+        assert_eq!(
+            format_last_refreshed_pill_at(Some(0), TimestampDisplayMode::Relative, now_local),
+            None
+        );
+
+        // SystemTime => compact static local dates
+        assert_eq!(
+            format_last_refreshed_pill_at(
+                Some(same_day.timestamp()),
+                TimestampDisplayMode::SystemTime,
+                now_local,
+            )
+            .as_deref(),
+            Some("Refreshed 15:25")
+        );
+        assert_eq!(
+            format_last_refreshed_pill_at(
+                Some(earlier_this_year.timestamp()),
+                TimestampDisplayMode::SystemTime,
+                now_local,
+            )
+            .as_deref(),
+            Some("Refreshed Mar 04 18:42")
+        );
+        assert_eq!(
+            format_last_refreshed_pill_at(
+                Some(prev_year.timestamp()),
+                TimestampDisplayMode::SystemTime,
+                now_local,
+            )
+            .as_deref(),
+            Some("Refreshed 2025-12-31 23:59")
+        );
+
+        // Relative => always relative elapsed
+        assert_eq!(
+            format_last_refreshed_pill_at(
+                Some(now_local.timestamp() - 15),
+                TimestampDisplayMode::Relative,
+                now_local,
+            )
+            .as_deref(),
+            Some("Refreshed just now")
+        );
+        assert_eq!(
+            format_last_refreshed_pill_at(
+                Some(same_day.timestamp()),
+                TimestampDisplayMode::Relative,
+                now_local,
+            )
+            .as_deref(),
+            Some("Refreshed 5m ago")
+        );
+        assert_eq!(
+            format_last_refreshed_pill_at(
+                Some(now_local.timestamp() - 3 * 86_400),
+                TimestampDisplayMode::Relative,
+                now_local,
+            )
+            .as_deref(),
+            Some("Refreshed 3d ago")
+        );
+
+        // RelativeRecent => relative < 24h, static >= 24h
+        assert_eq!(
+            format_last_refreshed_pill_at(
+                Some(same_day.timestamp()),
+                TimestampDisplayMode::RelativeRecent,
+                now_local,
+            )
+            .as_deref(),
+            Some("Refreshed 5m ago")
+        );
+        assert_eq!(
+            format_last_refreshed_pill_at(
+                Some(earlier_this_year.timestamp()),
+                TimestampDisplayMode::RelativeRecent,
+                now_local,
+            )
+            .as_deref(),
+            Some("Refreshed Mar 04 18:42")
+        );
+        assert_eq!(
+            format_last_refreshed_pill_at(
+                Some(prev_year.timestamp()),
+                TimestampDisplayMode::RelativeRecent,
+                now_local,
+            )
+            .as_deref(),
+            Some("Refreshed 2025-12-31 23:59")
         );
     }
 }
