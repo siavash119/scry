@@ -1,11 +1,11 @@
 use scry_core::{ImageScalingMode, SidebarTabStyle};
-use iced::widget::{Space, button, column, container, row, scrollable, text};
+use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Size, Widget};
 
 use crate::page_layout::PageLayout;
 pub use crate::plugin::SettingsStatus;
 use crate::settings_form::settings_danger_button;
-use crate::theme::AppPalette;
+use crate::theme::{AppPalette, text_input_style};
 use crate::toolbar::{Toolbar, toolbar_button, toolbar_toggle_button};
 
 /// Settings surface width threshold below which the `210px` left rail collapses into a wrapping top bar.
@@ -19,6 +19,21 @@ pub const SETTINGS_DETAIL_PANE_ID: &str = "scry_settings_detail_pane";
 
 /// Stable widget identifier for the fixed-height persistent bottom status footer.
 pub const SETTINGS_STATUS_FOOTER_ID: &str = "scry_settings_status_footer";
+
+/// Stable widget identifier for the `SettingsWindow` toolbar `SettingsSearch` input.
+pub const SETTINGS_WINDOW_SEARCH_ID: &str = "scry_settings_window_search";
+
+/// Stable widget identifier for the `SettingsTab` toolbar `SettingsSearch` input.
+pub const SETTINGS_TAB_SEARCH_ID: &str = "scry_settings_tab_search";
+
+/// Returns the stable `iced::widget::Id` for the `SettingsSearch` toolbar input on either surface.
+pub fn settings_search_input_id(is_window: bool) -> iced::widget::Id {
+    iced::widget::Id::new(if is_window {
+        SETTINGS_WINDOW_SEARCH_ID
+    } else {
+        SETTINGS_TAB_SEARCH_ID
+    })
+}
 
 /// Stable widget identifier for an [`ImageScalingMode`] selector button inside `SettingsWindow` / `SettingsTab`.
 pub fn settings_image_scaling_button_id(mode: ImageScalingMode) -> iced::widget::Id {
@@ -103,6 +118,8 @@ pub(crate) struct SettingsViewContext<'a> {
     pub smooth_wheel_scrolling: bool,
     pub ui_font_size: u16,
     pub plugins: &'a [PluginSettingsSummary],
+    pub search_query: &'a str,
+    pub search_results_active: bool,
 }
 
 /// Computes the available detail-pane size inside `SettingsWindow` / `SettingsTab` after
@@ -131,9 +148,33 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
     let p = *palette;
     let use_top_nav = ctx.surface_size.width < SETTINGS_TOP_NAV_BREAKPOINT;
 
+    let header_pill = if ctx.search_results_active {
+        "Search".to_string()
+    } else {
+        active_section_title(ctx.active_section, ctx.plugins)
+    };
     let mut tb = Toolbar::new(palette)
         .title("⚙ Settings")
-        .push_pill(active_section_title(ctx.active_section, ctx.plugins));
+        .push_pill(header_pill);
+
+    let search_w = if use_top_nav { 148.0 } else { 196.0 };
+    let search_input = text_input("Search settings…", ctx.search_query.to_string())
+        .id(settings_search_input_id(ctx.is_standalone_window))
+        .size(12)
+        .padding([4, 8])
+        .width(Length::Fixed(search_w))
+        .style(move |_theme, status| text_input_style(&p, status))
+        .on_input(move |q| map_shell_msg(ShellSettingsMessage::SetSettingsSearchQuery(q)))
+        .on_submit(map_shell_msg(ShellSettingsMessage::ShowSettingsSearchResults));
+    let mut search_group = row![search_input].spacing(4).align_y(Alignment::Center);
+    if !ctx.search_query.is_empty() {
+        search_group = search_group.push(toolbar_button(
+            "×",
+            &p,
+            map_shell_msg(ShellSettingsMessage::ClearSettingsSearch),
+        ));
+    }
+    tb = tb.push_right(search_group.boxed());
 
     if let Some((pid, pname)) = ctx.active_plugin {
         tb = tb.push_right(toolbar_button(
@@ -187,9 +228,50 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
         _ => None,
     };
 
+    let body_content: Element<'a, M> = if !ctx.search_results_active && !ctx.search_query.trim().is_empty() {
+        let back_banner = container(
+            row![
+                toolbar_button(
+                    "↩ Back to search results",
+                    &p,
+                    map_shell_msg(ShellSettingsMessage::ShowSettingsSearchResults),
+                ),
+                text(format!("Query: \"{}\"", ctx.search_query.trim()))
+                    .size(12)
+                    .color(p.text_muted),
+                Space::new().width(Length::Fill),
+                toolbar_button(
+                    "Clear",
+                    &p,
+                    map_shell_msg(ShellSettingsMessage::ClearSettingsSearch),
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .padding([8, 12])
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(p.bg_card.into()),
+            border: iced::Border {
+                color: p.accent,
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        });
+        column![back_banner, section_body]
+            .spacing(12)
+            .width(Length::Fill)
+            .boxed()
+    } else {
+        section_body
+    };
+
     let smooth_wheel = ctx.smooth_wheel_scrolling;
     let right_pane: Element<'a, M> = crate::scroll_ops::autoscroll_scrollable(
-        scrollable(container(section_body).width(Length::Fill).padding(20))
+        scrollable(container(body_content).width(Length::Fill).padding(20))
             .smooth_scroll(smooth_wheel)
             .width(Length::Fill)
             .height(Length::Fill),

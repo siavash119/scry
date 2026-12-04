@@ -27,6 +27,7 @@ mod display_media;
 mod keybinds;
 mod privacy_cookies;
 mod profile_backup;
+mod search;
 
 use display_media::ColorDraftKey;
 use privacy_cookies::{load_browser_cookies_sync, load_cookie_import_file_sync};
@@ -37,6 +38,10 @@ pub use keybinds::{
 };
 pub use privacy_cookies::ALL_PLUGINS_COOKIE_SCOPE;
 pub use profile_backup::{PluginSettingsSummary, ProfilePathKind};
+pub use search::{
+    SettingsSearchAction, SettingsSearchGroup, SettingsSearchResults, SettingsSearchState,
+    ordered_search_sections, settings_section_display_title,
+};
 
 /// Typed status outcome for Settings operations (alias of [`SettingsStatus`]).
 pub type SettingsBackupStatus = SettingsStatus;
@@ -97,6 +102,9 @@ pub fn ordered_settings_sections(
 #[derive(Debug, Clone)]
 pub enum ShellSettingsMessage {
     SelectSection(String),
+    SetSettingsSearchQuery(String),
+    ShowSettingsSearchResults,
+    ClearSettingsSearch,
     CloseSettingsWindow,
     DismissSettingsStatus,
     IncreaseUiScale,
@@ -997,6 +1005,8 @@ pub struct SettingsController {
     cached_plugin_colors: HashMap<String, CustomColors>,
     is_window_open: bool,
     window_section: String,
+    window_search: SettingsSearchState,
+    tab_search: SettingsSearchState,
     backup_path_draft: String,
     status: Option<SettingsStatus>,
     profile_config_dir_draft: String,
@@ -1194,6 +1204,8 @@ impl SettingsController {
             cached_plugin_colors,
             is_window_open: false,
             window_section: "appearance".to_string(),
+            window_search: SettingsSearchState::default(),
+            tab_search: SettingsSearchState::default(),
             backup_path_draft,
             status: None,
             profile_config_dir_draft,
@@ -1524,6 +1536,7 @@ impl SettingsController {
             self.window_section = sec.clone();
             self.pending_reset = None;
             let _ = self.cancel_keybind_recording_for_surface(true);
+            self.window_search.hide_results_keeping_query();
         }
     }
 
@@ -1816,6 +1829,8 @@ impl SettingsController {
                 let norm = normalize_settings_section_id(&sec);
                 self.pending_reset = None;
                 let _ = self.cancel_keybind_recording_for_surface(from_window);
+                self.search_state_mut(from_window)
+                    .hide_results_keeping_query();
                 if from_window {
                     self.window_section = norm;
                     SettingsOutcome::none()
@@ -1824,6 +1839,18 @@ impl SettingsController {
                     out.select_tab_section = Some(norm);
                     out
                 }
+            }
+            ShellSettingsMessage::SetSettingsSearchQuery(query) => {
+                self.search_state_mut(from_window).set_query(query);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ShowSettingsSearchResults => {
+                self.search_state_mut(from_window).show_results();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ClearSettingsSearch => {
+                self.search_state_mut(from_window).clear();
+                SettingsOutcome::none()
             }
             ShellSettingsMessage::CloseSettingsWindow => {
                 self.is_window_open = false;

@@ -102,6 +102,10 @@ _Avoid_: InlineSettingsModal, PreferencesPane
 A portable snapshot combining global shell preferences and every registered plugin's configuration into a single exportable and importable archive while excluding credentials, open tab sessions, and downloaded media archives.
 _Avoid_: ProfileDump, ConfigBackup
 
+**SettingsSearch**:
+A live multi-token query across global shell and enabled plugin declarative settings sections inside `SettingsWindow` and `SettingsTab`, presenting directly interactive matching controls grouped by section and card with navigation back to each control's full section.
+_Avoid_: SettingsFilter, GlobalSearch
+
 **ViewPlugin**:
 A self-contained site or domain module registered with `ViewRouter` that pairs a toolkit-independent `PluginCore` with a `PluginView` for the active browser shell frontend.
 _Avoid_: TabApplet, SubApp, HostDelegate

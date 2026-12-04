@@ -74,6 +74,10 @@ pub enum ShellMessage {
         event: crate::settings_form::DeclarativeSettingsEvent<ShellSettingsMessage>,
         is_standalone_window: bool,
     },
+    SettingsSearchDeclarative {
+        event: crate::settings_form::DeclarativeSettingsEvent<scry_runtime::SettingsSearchAction>,
+        is_standalone_window: bool,
+    },
     SettingsWindowOpened(iced::window::Id),
     Plugin(RouterMessage),
     ShellCmd(ShellCommand),
@@ -1338,7 +1342,8 @@ impl BrowserShell {
 
         self.sync_smooth_scrolling_prefs();
         self.settings_chrome.sync_palettes(self.core.settings());
-        self.settings_chrome.sync_text_areas(self.core.settings());
+        self.settings_chrome
+            .sync_text_areas(self.core.settings(), Some(self.core.router()));
 
         // 1. Closed OS browser windows
         for wid in &fx.closed_windows {
@@ -1494,6 +1499,11 @@ impl BrowserShell {
                 ShellFocusRequest::BottomSearchInput(rid) => {
                     let iid = self.to_iced_wid(rid).or_else(|| self.focused_window_id());
                     tasks.push(focus_and_select_all(bottom_search_input_id(iid)));
+                }
+                ShellFocusRequest::SettingsSearchInput { is_window } => {
+                    tasks.push(focus_and_select_all(
+                        crate::settings_view::settings_search_input_id(is_window),
+                    ));
                 }
                 ShellFocusRequest::TabRenameInput(rid) => {
                     tasks.push(focus_and_select_all(tab_rename_input_id(
@@ -2995,6 +3005,10 @@ impl BrowserShell {
                     }
                 }
             },
+            ShellMessage::SettingsSearchDeclarative {
+                event,
+                is_standalone_window,
+            } => self.handle_settings_search_declarative(event, is_standalone_window),
             ShellMessage::DefaultView(dmsg) => self.handle_default_view_message(dmsg),
             ShellMessage::SearchBar(smsg) => self.handle_search_bar_message(smsg),
             ShellMessage::Sidebar(smsg) => self.handle_sidebar_message(smsg),
@@ -3137,6 +3151,71 @@ impl BrowserShell {
             iced::window::close(window_id)
         } else {
             Task::none()
+        }
+    }
+
+    fn dispatch_settings_search_action(
+        &mut self,
+        action: scry_runtime::SettingsSearchAction,
+        is_standalone_window: bool,
+    ) -> Task<ShellMessage> {
+        match action {
+            scry_runtime::SettingsSearchAction::Shell(smsg) => self.dispatch_core(
+                ShellAction::Settings(SettingsEvent::ui(smsg, is_standalone_window)),
+            ),
+            scry_runtime::SettingsSearchAction::Plugin(rmsg) => {
+                self.update(ShellMessage::Plugin(rmsg))
+            }
+        }
+    }
+
+    fn handle_settings_search_declarative(
+        &mut self,
+        event: crate::settings_form::DeclarativeSettingsEvent<scry_runtime::SettingsSearchAction>,
+        is_standalone_window: bool,
+    ) -> Task<ShellMessage> {
+        match event {
+            crate::settings_form::DeclarativeSettingsEvent::Plugin(act) => {
+                self.dispatch_settings_search_action(act, is_standalone_window)
+            }
+            crate::settings_form::DeclarativeSettingsEvent::TextAreaAction {
+                id,
+                action,
+                on_change,
+            } => {
+                let is_edit = action.is_edit();
+                let entry = self
+                    .settings_chrome
+                    .shell_settings_text_areas
+                    .entry(id)
+                    .or_insert_with(|| (String::new(), iced::widget::text_editor::Content::new()));
+                entry.1.perform(action);
+                if is_edit {
+                    let new_text = entry.1.text();
+                    entry.0 = new_text.clone();
+                    self.dispatch_settings_search_action(on_change(new_text), is_standalone_window)
+                } else {
+                    Task::none()
+                }
+            }
+            crate::settings_form::DeclarativeSettingsEvent::BrowseDialog(dlg) => {
+                if !self.core.capabilities().native_file_dialogs
+                    || self.core.settings().profile().is_sandboxed
+                {
+                    let act = (dlg.on_picked)(None);
+                    self.dispatch_settings_search_action(act, is_standalone_window)
+                } else {
+                    let on_picked = dlg.on_picked;
+                    Task::perform(execute_file_dialog_spec(dlg.spec), move |picked| {
+                        ShellMessage::SettingsSearchDeclarative {
+                            event: crate::settings_form::DeclarativeSettingsEvent::Plugin(
+                                on_picked(picked),
+                            ),
+                            is_standalone_window,
+                        }
+                    })
+                }
+            }
         }
     }
 
@@ -4159,6 +4238,10 @@ impl BrowserShell {
                 event,
                 is_standalone_window,
             },
+            |event, is_standalone_window| ShellMessage::SettingsSearchDeclarative {
+                event,
+                is_standalone_window,
+            },
             ShellMessage::Plugin,
         )
     }
@@ -4352,6 +4435,12 @@ impl BrowserShell {
                                 ShellMessage::Settings,
                                 |event, is_standalone_window| {
                                     ShellMessage::ShellSettingsDeclarative {
+                                        event,
+                                        is_standalone_window,
+                                    }
+                                },
+                                |event, is_standalone_window| {
+                                    ShellMessage::SettingsSearchDeclarative {
                                         event,
                                         is_standalone_window,
                                     }

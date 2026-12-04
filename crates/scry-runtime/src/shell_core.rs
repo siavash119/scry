@@ -377,6 +377,9 @@ impl RuntimeWindowChrome {
 pub enum ShellFocusRequest {
     SidebarUrlInput(RuntimeWindowId),
     BottomSearchInput(RuntimeWindowId),
+    SettingsSearchInput {
+        is_window: bool,
+    },
     TabRenameInput(RuntimeWindowId),
     FilterPostsInput(TabId),
     PluginInput {
@@ -3591,11 +3594,21 @@ where
             }
             ShellCommand::OpenSearch => {
                 if let Some(wid) = eff_wid {
-                    let ch = self.chrome.entry(wid).or_default();
-                    ch.is_search_open = true;
-                    ch.pending_focus_search = true;
-                    fx.focus_requests
-                        .push(ShellFocusRequest::BottomSearchInput(wid));
+                    let is_settings_tab = self
+                        .workspace
+                        .window(wid)
+                        .and_then(|w| w.active_tab())
+                        .is_some_and(|t| matches!(&t.kind, ShellTabKind::View(r) if r.is_settings()));
+                    if is_settings_tab {
+                        fx.focus_requests
+                            .push(ShellFocusRequest::SettingsSearchInput { is_window: false });
+                    } else {
+                        let ch = self.chrome.entry(wid).or_default();
+                        ch.is_search_open = true;
+                        ch.pending_focus_search = true;
+                        fx.focus_requests
+                            .push(ShellFocusRequest::BottomSearchInput(wid));
+                    }
                 }
             }
             ShellCommand::FindNext => return self.step_search_internal(eff_wid, true),
@@ -3680,7 +3693,19 @@ where
                 return self.close_search_internal(wid);
             }
         }
-        if self.settings.cancel_pending_reset() {
+        let is_settings_tab = target_wid
+            .and_then(|w| self.workspace.window(w))
+            .or_else(|| self.workspace.focused_window())
+            .and_then(|w| w.active_tab())
+            .is_some_and(|t| matches!(&t.kind, ShellTabKind::View(r) if r.is_settings()));
+        if is_settings_tab && self.settings.handle_settings_escape(false) {
+            let mut fx = HostEffects::none();
+            if is_input_focused {
+                fx.focus_requests.push(ShellFocusRequest::Unfocus);
+            }
+            return fx;
+        }
+        if !is_settings_tab && self.settings.cancel_pending_reset() {
             return HostEffects::none();
         }
 
@@ -3938,6 +3963,20 @@ where
         }
 
         let eff_wid = resolve_target_window(&self.workspace, window_id);
+        let is_settings_tab = eff_wid
+            .and_then(|w| self.workspace.window(w))
+            .and_then(|w| w.active_tab())
+            .is_some_and(|t| matches!(&t.kind, ShellTabKind::View(r) if r.is_settings()));
+        let is_f = matches!(&input.key, DomainKey::Character(s) if s.eq_ignore_ascii_case("f"))
+            || input.code == DomainKeyCode::KeyF;
+        if is_settings_tab && (input.ctrl || input.command) && !input.alt && !input.shift && is_f {
+            self.settings.clear_key_sequence();
+            self.key_seq_state.clear();
+            fx.focus_requests
+                .push(ShellFocusRequest::SettingsSearchInput { is_window: false });
+            fx.key_consumed = true;
+            return fx;
+        }
         let ctx = self.make_plugin_update_ctx(eff_wid);
 
         let active_pid = eff_wid
@@ -4527,6 +4566,25 @@ where
                 return fx;
             }
         }
+        let is_f = matches!(&input.key, DomainKey::Character(s) if s.eq_ignore_ascii_case("f"))
+            || input.code == DomainKeyCode::KeyF;
+        let is_slash = matches!(&input.key, DomainKey::Character(s) if s == "/")
+            || input.code == DomainKeyCode::Slash;
+        if ((input.ctrl || input.command) && !input.alt && !input.shift && is_f)
+            || (!is_input_focused
+                && !input.ctrl
+                && !input.alt
+                && !input.shift
+                && !input.command
+                && is_slash)
+        {
+            self.settings.clear_key_sequence();
+            self.key_seq_state.clear();
+            fx.focus_requests
+                .push(ShellFocusRequest::SettingsSearchInput { is_window: true });
+            fx.key_consumed = true;
+            return fx;
+        }
         let is_plain_escape = !input.ctrl
             && !input.alt
             && !input.shift
@@ -4552,6 +4610,12 @@ where
                 fx.key_consumed = true;
                 return fx;
             }
+            SequenceMatchOutcome::Matched(ShellCommand::OpenSearch) => {
+                fx.focus_requests
+                    .push(ShellFocusRequest::SettingsSearchInput { is_window: true });
+                fx.key_consumed = true;
+                return fx;
+            }
             _ => {}
         }
         if is_plain_escape
@@ -4560,7 +4624,10 @@ where
                 SequenceMatchOutcome::Matched(ShellCommand::CloseOverlay)
             )
         {
-            if self.settings.cancel_pending_reset() {
+            if self.settings.handle_settings_escape(true) {
+                if is_input_focused {
+                    fx.focus_requests.push(ShellFocusRequest::Unfocus);
+                }
                 fx.key_consumed = true;
                 return fx;
             }

@@ -4,13 +4,15 @@ use std::path::Path;
 use scry_core::{MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH};
 #[cfg(test)]
 use scry_core::{DomainKeyCode, KeyPressInput};
-use iced::{Element, Size, Task, Widget};
+use iced::widget::{Space, column, container, row, text};
+use iced::{Alignment, Element, Length, Size, Task, Widget};
 
 pub use scry_runtime::{
     ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, DEFAULT_KEYBIND_RECORD_TIMEOUT,
     KeybindDraftKey, PendingSettingsReset, PluginSettingsSummary, ProfilePathKind, RecordingTarget,
     SettingsAsyncFuture, SettingsBackupStatus, SettingsController, SettingsEvent, SettingsOutcome,
-    SettingsPickerKind, SettingsPluginHost, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
+    SettingsPickerKind, SettingsPluginHost, SettingsSearchAction, SettingsSearchResults,
+    SettingsSearchState, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
     ordered_settings_sections,
 };
 
@@ -21,6 +23,7 @@ use crate::settings_form::{
 };
 use crate::settings_view::{SettingsViewContext, settings_detail_pane_size, view_settings_tab};
 use crate::theme::{AppPalette, CustomColorsExt};
+use crate::toolbar::{toolbar_button, toolbar_pill};
 
 /// Identifies which settings surface [`SettingsControllerIcedExt::view`] is rendering.
 #[derive(Debug, Clone, Copy)]
@@ -99,14 +102,24 @@ impl SettingsControllerIcedExt for SettingsController {
             self.shell_settings(),
             self.profile().is_standalone,
         );
-        let section_body: Element<'a, M> = if let Some(plugin_el) = router
-            .view_plugin_settings_section(
-                sec,
+        let search_state = self.search_state(is_standalone_window);
+        let section_body: Element<'a, M> = if search_state.is_showing_results() {
+            let results = self.search_settings(&search_state.query, runtime_host);
+            capture_focused_keyboard(render_stateless_search_results(
+                results,
                 detail_size,
-                p,
-                self.shell_settings(),
-                self.profile().is_standalone,
-            ) {
+                &p,
+                is_standalone_window,
+                map_event,
+                map_plugin,
+            ))
+        } else if let Some(plugin_el) = router.view_plugin_settings_section(
+            sec,
+            detail_size,
+            p,
+            self.shell_settings(),
+            self.profile().is_standalone,
+        ) {
             capture_focused_keyboard(plugin_el.map(map_plugin).boxed())
         } else {
             let global_spec = self.global_section_spec(sec, runtime_host);
@@ -127,6 +140,8 @@ impl SettingsControllerIcedExt for SettingsController {
             smooth_wheel_scrolling: self.shell_settings().smooth_wheel_scrolling,
             ui_font_size: self.shell_settings().ui_font_size,
             plugins: &summaries,
+            search_query: &search_state.query,
+            search_results_active: search_state.is_showing_results(),
         };
         view_settings_tab(
             settings_ctx,
@@ -135,6 +150,165 @@ impl SettingsControllerIcedExt for SettingsController {
             &p,
         )
     }
+}
+
+fn render_search_results_common<'a, M: Clone + 'static>(
+    results: SettingsSearchResults,
+    palette: &AppPalette,
+    is_standalone_window: bool,
+    map_event: fn(SettingsEvent) -> M,
+    mut render_group_spec: impl FnMut(scry_runtime::SettingsSectionSpec<SettingsSearchAction>) -> Element<'a, M>,
+) -> Element<'a, M> {
+    let p = *palette;
+    let query_trimmed = results.query.trim().to_string();
+
+    if results.is_empty() {
+        let empty_card = container(
+            column![
+                text(format!("No settings match \"{query_trimmed}\"."))
+                    .size(14)
+                    .color(p.text_primary),
+                text("Try a shorter or different keyword, or clear the search to browse sections.")
+                    .size(12)
+                    .color(p.text_muted),
+                toolbar_button(
+                    "Clear search",
+                    &p,
+                    map_event(SettingsEvent::ui(
+                        ShellSettingsMessage::ClearSettingsSearch,
+                        is_standalone_window,
+                    )),
+                ),
+            ]
+            .spacing(10),
+        )
+        .padding(16)
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(p.bg_card.into()),
+            border: iced::Border {
+                color: p.border_subtle,
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        });
+        return empty_card.boxed();
+    }
+
+    let summary_bar = container(
+        row![
+            text(results.summary_label())
+                .size(12)
+                .color(p.text_secondary),
+            Space::new().width(Length::Fill),
+            toolbar_button(
+                "Clear",
+                &p,
+                map_event(SettingsEvent::ui(
+                    ShellSettingsMessage::ClearSettingsSearch,
+                    is_standalone_window,
+                )),
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+    )
+    .padding([8, 12])
+    .width(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(p.bg_card.into()),
+        border: iced::Border {
+            color: p.border_subtle,
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        ..Default::default()
+    });
+
+    let mut col = column![summary_bar].spacing(14).width(Length::Fill);
+
+    for group in results.groups {
+        let count_lbl = group.match_count_label();
+        let jump_lbl = format!("Open {} →", group.section_title);
+        let group_hdr = row![
+            text(group.section_title).size(14).color(p.text_primary),
+            toolbar_pill(count_lbl, &p),
+            Space::new().width(Length::Fill),
+            toolbar_button(
+                jump_lbl,
+                &p,
+                map_event(SettingsEvent::ui(
+                    ShellSettingsMessage::SelectSection(group.section_id),
+                    is_standalone_window,
+                )),
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+        let group_body = render_group_spec(group.spec);
+        col = col.push(
+            column![group_hdr, group_body]
+                .spacing(8)
+                .width(Length::Fill)
+                .boxed(),
+        );
+    }
+
+    col.boxed()
+}
+
+fn render_stateless_search_results<'a, M: Clone + 'static>(
+    results: SettingsSearchResults,
+    detail_size: Size,
+    palette: &AppPalette,
+    is_standalone_window: bool,
+    map_event: fn(SettingsEvent) -> M,
+    map_plugin: fn(RouterMessage) -> M,
+) -> Element<'a, M> {
+    render_search_results_common(
+        results,
+        palette,
+        is_standalone_window,
+        map_event,
+        move |spec| {
+            render_stateless_settings_section_spec(spec, detail_size, palette)
+                .map(move |act| match act {
+                    SettingsSearchAction::Shell(smsg) => {
+                        map_event(SettingsEvent::ui(smsg, is_standalone_window))
+                    }
+                    SettingsSearchAction::Plugin(rmsg) => map_plugin(rmsg),
+                })
+                .boxed()
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_interactive_search_results<'a, M: Clone + 'static>(
+    results: SettingsSearchResults,
+    text_areas: &'a HashMap<String, (String, iced::widget::text_editor::Content)>,
+    fallback_editor: &'a iced::widget::text_editor::Content,
+    detail_size: Size,
+    palette: &AppPalette,
+    is_standalone_window: bool,
+    map_event: fn(SettingsEvent) -> M,
+    map_search_declarative: fn(DeclarativeSettingsEvent<SettingsSearchAction>, bool) -> M,
+) -> Element<'a, M> {
+    render_search_results_common(
+        results,
+        palette,
+        is_standalone_window,
+        map_event,
+        move |spec| {
+            render_settings_section_spec(spec, text_areas, fallback_editor, detail_size, palette)
+                .map(move |dev| map_search_declarative(dev, is_standalone_window))
+                .boxed()
+        },
+    )
 }
 
 /// Pre-parsed [`AppPalette`] cache, global settings `TextArea` editor buffers, and singleton OS
@@ -192,13 +366,42 @@ impl IcedSettingsChrome {
             empty_editor_content: iced::widget::text_editor::Content::new(),
         };
         s.sync_palettes(ctrl);
-        s.sync_text_areas(ctrl);
+        s.sync_text_areas(ctrl, None);
         s
     }
 
-    pub fn sync_text_areas(&mut self, ctrl: &SettingsController) {
+    pub fn sync_text_areas(
+        &mut self,
+        ctrl: &SettingsController,
+        router: Option<&scry_runtime::RuntimeRouter>,
+    ) {
         let id = "unified_feed_filter_rules_text";
         let val = ctrl.unified_feed_filter_rules_text();
+        self.sync_single_text_area(id, val);
+
+        if let Some(rt) = router {
+            for is_window in [true, false] {
+                let st = ctrl.search_state(is_window);
+                if st.is_showing_results() {
+                    let res = ctrl.search_settings(&st.query, rt);
+                    for group in &res.groups {
+                        for ctrl_spec in group.spec.iter_controls() {
+                            if let scry_runtime::SettingsControlSpec::TextArea {
+                                id: area_id,
+                                value,
+                                ..
+                            } = ctrl_spec
+                            {
+                                self.sync_single_text_area(area_id, value);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn sync_single_text_area(&mut self, id: &str, val: &str) {
         let needs_reset = match self.shell_settings_text_areas.get(id) {
             Some((last_val, _)) => last_val != val,
             None => true,
@@ -214,6 +417,7 @@ impl IcedSettingsChrome {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn view_settings<'a, M: Clone + 'static>(
         &'a self,
         ctrl: &'a SettingsController,
@@ -221,6 +425,7 @@ impl IcedSettingsChrome {
         router: ViewRouterRef<'a>,
         map_event: fn(SettingsEvent) -> M,
         map_declarative: fn(DeclarativeSettingsEvent<ShellSettingsMessage>, bool) -> M,
+        map_search_declarative: fn(DeclarativeSettingsEvent<SettingsSearchAction>, bool) -> M,
         map_plugin: fn(RouterMessage) -> M,
     ) -> Element<'a, M> {
         let p = self.global_palette(ctrl);
@@ -252,14 +457,26 @@ impl IcedSettingsChrome {
             ctrl.shell_settings(),
             ctrl.profile().is_standalone,
         );
-        let section_body: Element<'a, M> = if let Some(plugin_el) = router
-            .view_plugin_settings_section(
-                sec,
+        let search_state = ctrl.search_state(is_standalone_window);
+        let section_body: Element<'a, M> = if search_state.is_showing_results() {
+            let results = ctrl.search_settings(&search_state.query, runtime_host);
+            capture_focused_keyboard(render_interactive_search_results(
+                results,
+                &self.shell_settings_text_areas,
+                &self.empty_editor_content,
                 detail_size,
-                p,
-                ctrl.shell_settings(),
-                ctrl.profile().is_standalone,
-            ) {
+                &p,
+                is_standalone_window,
+                map_event,
+                map_search_declarative,
+            ))
+        } else if let Some(plugin_el) = router.view_plugin_settings_section(
+            sec,
+            detail_size,
+            p,
+            ctrl.shell_settings(),
+            ctrl.profile().is_standalone,
+        ) {
             capture_focused_keyboard(plugin_el.map(map_plugin).boxed())
         } else {
             let global_spec = ctrl.global_section_spec(sec, runtime_host);
@@ -286,6 +503,8 @@ impl IcedSettingsChrome {
             smooth_wheel_scrolling: ctrl.shell_settings().smooth_wheel_scrolling,
             ui_font_size: ctrl.shell_settings().ui_font_size,
             plugins: &summaries,
+            search_query: &search_state.query,
+            search_results_active: search_state.is_showing_results(),
         };
         view_settings_tab(
             settings_ctx,
