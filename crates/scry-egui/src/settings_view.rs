@@ -528,6 +528,13 @@ pub fn ui_settings_surface(
     let mut shell_dialogs: Vec<scry_runtime::FileDialogRequest<ShellSettingsMessage>> = Vec::new();
     let mut plugin_msgs = Vec::new();
     let mut plugin_dialogs = Vec::new();
+    let mut search_msgs: Vec<scry_runtime::SettingsSearchAction> = Vec::new();
+    let mut search_dialogs: Vec<
+        scry_runtime::FileDialogRequest<scry_runtime::SettingsSearchAction>,
+    > = Vec::new();
+
+    let search_state = shell.core.settings().search_state(from_window).clone();
+    let search_results_active = search_state.is_showing_results();
 
     // 1. Top Toolbar
     egui::Panel::top(egui::Id::unique(("scry_settings_toolbar", from_window)))
@@ -545,11 +552,12 @@ pub fn ui_settings_surface(
                         .strong()
                         .color(p.text_primary),
                 );
-                ui_settings_pill(
-                    ui,
-                    &active_section_title(&resolved_section, &summaries),
-                    &p,
-                );
+                let header_pill = if search_results_active {
+                    "Search".to_string()
+                } else {
+                    active_section_title(&resolved_section, &summaries)
+                };
+                ui_settings_pill(ui, &header_pill, &p);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if from_window && ui_settings_button(ui, "✕ Close", &p).clicked() {
                         shell_msgs.push(ShellSettingsMessage::CloseSettingsWindow);
@@ -564,6 +572,41 @@ pub fn ui_settings_surface(
                             plugin_id: pid.clone(),
                             plugin_name: pname.clone(),
                         });
+                    }
+                    if !search_state.query.is_empty()
+                        && ui_settings_button(ui, "×", &p).clicked()
+                    {
+                        shell_msgs.push(ShellSettingsMessage::ClearSettingsSearch);
+                    }
+                    let mut search_draft = search_state.query.clone();
+                    let search_w = if use_top_nav { 140.0 } else { 190.0 };
+                    let search_id = egui::Id::unique(("scry_settings_search_input", from_window));
+                    let search_resp = ui.add(
+                        egui::TextEdit::singleline(&mut search_draft)
+                            .id(search_id)
+                            .hint_text("Search settings…")
+                            .desired_width(search_w),
+                    );
+                    if shell.pending_focus_settings_search == Some(from_window) {
+                        shell.pending_focus_settings_search = None;
+                        search_resp.request_focus();
+                        if let Some(mut state) =
+                            egui::TextEdit::load_state(ui.ctx(), search_resp.id)
+                        {
+                            let end = egui::text::CCursor::new(search_draft.chars().count());
+                            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                end,
+                            )));
+                            state.store(ui.ctx(), search_resp.id);
+                        }
+                    }
+                    if search_resp.changed() {
+                        shell_msgs.push(ShellSettingsMessage::SetSettingsSearchQuery(search_draft));
+                    } else if search_resp.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    {
+                        shell_msgs.push(ShellSettingsMessage::ShowSettingsSearchResults);
                     }
                 });
             });
@@ -704,55 +747,220 @@ pub fn ui_settings_surface(
         .show(ui, |body_ui| {
             let detail_width = (body_ui.available_width() - 40.0).max(220.0);
             ScrollArea::vertical()
-                .id_salt(("scry_settings_body", from_window, &resolved_section))
+                .id_salt((
+                    "scry_settings_body",
+                    from_window,
+                    search_results_active,
+                    &resolved_section,
+                ))
                 .auto_shrink([false, false])
                 .show(body_ui, |ui| {
                     Frame::NONE
                         .inner_margin(Margin::same(20))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            if let Some(spec) = shell.core.router().plugin_settings_section_spec(
-                                &resolved_section,
-                                shell.core.settings(),
-                                is_standalone,
-                            ) {
-                                render_settings_section_spec(
-                                    ui,
-                                    &spec,
-                                    detail_width,
-                                    &p,
-                                    &mut plugin_msgs,
-                                    &mut plugin_dialogs,
+                            if search_results_active {
+                                let results = shell.core.settings().search_settings(
+                                    &search_state.query,
+                                    shell.core.router(),
                                 );
-                            } else {
-                                let global_spec = shell
-                                    .core
-                                    .settings()
-                                    .global_section_spec(&resolved_section, shell.core.router());
-                                render_settings_section_spec(
+                                render_egui_search_results(
                                     ui,
-                                    &global_spec,
+                                    &results,
                                     detail_width,
                                     &p,
                                     &mut shell_msgs,
-                                    &mut shell_dialogs,
+                                    &mut search_msgs,
+                                    &mut search_dialogs,
                                 );
+                            } else {
+                                if search_state.has_query() {
+                                    Frame::NONE
+                                        .fill(p.bg_card)
+                                        .stroke(Stroke::new(1.0, p.accent))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(Margin::symmetric(12, 8))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                if ui_settings_button(
+                                                    ui,
+                                                    "↩ Back to search results",
+                                                    &p,
+                                                )
+                                                .clicked()
+                                                {
+                                                    shell_msgs.push(
+                                                        ShellSettingsMessage::ShowSettingsSearchResults,
+                                                    );
+                                                }
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Query: \"{}\"",
+                                                        search_state.query.trim()
+                                                    ))
+                                                    .size(12.0)
+                                                    .color(p.text_muted),
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        if ui_settings_button(ui, "Clear", &p)
+                                                            .clicked()
+                                                        {
+                                                            shell_msgs.push(
+                                                                ShellSettingsMessage::ClearSettingsSearch,
+                                                            );
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        });
+                                    ui.add_space(12.0);
+                                }
+                                if let Some(spec) = shell.core.router().plugin_settings_section_spec(
+                                    &resolved_section,
+                                    shell.core.settings(),
+                                    is_standalone,
+                                ) {
+                                    render_settings_section_spec(
+                                        ui,
+                                        &spec,
+                                        detail_width,
+                                        &p,
+                                        &mut plugin_msgs,
+                                        &mut plugin_dialogs,
+                                    );
+                                } else {
+                                    let global_spec = shell
+                                        .core
+                                        .settings()
+                                        .global_section_spec(&resolved_section, shell.core.router());
+                                    render_settings_section_spec(
+                                        ui,
+                                        &global_spec,
+                                        detail_width,
+                                        &p,
+                                        &mut shell_msgs,
+                                        &mut shell_dialogs,
+                                    );
+                                }
                             }
                         });
                 });
         });
 
+    for act in search_msgs {
+        match act {
+            scry_runtime::SettingsSearchAction::Shell(smsg) => shell_msgs.push(smsg),
+            scry_runtime::SettingsSearchAction::Plugin(rmsg) => plugin_msgs.push(rmsg),
+        }
+    }
     for msg in shell_msgs {
         shell.apply_settings_event(SettingsEvent::ui(msg, from_window));
     }
     for dlg in shell_dialogs {
         shell.trigger_shell_settings_file_dialog(dlg, from_window);
     }
+    for dlg in search_dialogs {
+        shell.trigger_search_settings_file_dialog(dlg, from_window);
+    }
     for rmsg in plugin_msgs {
         let _ = shell.dispatch_shell(scry_runtime::ShellAction::PluginMessage(rmsg));
     }
     for dlg in plugin_dialogs {
         shell.trigger_plugin_file_dialog(dlg);
+    }
+}
+
+fn render_egui_search_results(
+    ui: &mut egui::Ui,
+    results: &scry_runtime::SettingsSearchResults,
+    detail_width: f32,
+    p: &AppPalette,
+    shell_msgs: &mut Vec<ShellSettingsMessage>,
+    search_msgs: &mut Vec<scry_runtime::SettingsSearchAction>,
+    search_dialogs: &mut Vec<scry_runtime::FileDialogRequest<scry_runtime::SettingsSearchAction>>,
+) {
+    let query_trimmed = results.query.trim();
+    if results.is_empty() {
+        Frame::NONE
+            .fill(p.bg_card)
+            .stroke(Stroke::new(1.0, p.border_subtle))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::same(16))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new(format!("No settings match \"{query_trimmed}\"."))
+                        .size(14.0)
+                        .strong()
+                        .color(p.text_primary),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Try a shorter or different keyword, or clear the search to browse sections.",
+                    )
+                    .size(12.0)
+                    .color(p.text_muted),
+                );
+                ui.add_space(8.0);
+                if ui_settings_button(ui, "Clear search", p).clicked() {
+                    shell_msgs.push(ShellSettingsMessage::ClearSettingsSearch);
+                }
+            });
+        return;
+    }
+
+    Frame::NONE
+        .fill(p.bg_card)
+        .stroke(Stroke::new(1.0, p.border_subtle))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(results.summary_label())
+                        .size(12.0)
+                        .color(p.text_secondary),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui_settings_button(ui, "Clear", p).clicked() {
+                        shell_msgs.push(ShellSettingsMessage::ClearSettingsSearch);
+                    }
+                });
+            });
+        });
+
+    for group in &results.groups {
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(&group.section_title)
+                    .size(14.0)
+                    .strong()
+                    .color(p.text_primary),
+            );
+            ui_settings_pill(ui, &group.match_count_label(), p);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui_settings_button(ui, &format!("Open {} →", group.section_title), p).clicked() {
+                    shell_msgs.push(ShellSettingsMessage::SelectSection(
+                        group.section_id.clone(),
+                    ));
+                }
+            });
+        });
+        ui.add_space(6.0);
+        ui.push_id(&group.section_id, |ui| {
+            render_settings_section_spec(
+                ui,
+                &group.spec,
+                detail_width,
+                p,
+                search_msgs,
+                search_dialogs,
+            );
+        });
     }
 }
 

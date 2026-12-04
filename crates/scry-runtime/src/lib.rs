@@ -108,8 +108,10 @@ pub use settings_controller::{
     ExternalLaunchRecord, KeybindDraftKey, KeybindScopeFilter, KeybindTarget, PendingSettingsReset,
     PluginSettingsSummary, ProfilePathKind, RecordingTarget, SettingsAsyncFuture,
     SettingsBackupStatus, SettingsController, SettingsEvent, SettingsOutcome, SettingsPickerKind,
-    SettingsPluginHost, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
-    normalize_settings_section_id, ordered_settings_sections,
+    SettingsPluginHost, SettingsSearchAction, SettingsSearchGroup, SettingsSearchResults,
+    SettingsSearchState, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
+    normalize_settings_section_id, ordered_search_sections, ordered_settings_sections,
+    settings_section_display_title,
 };
 pub use settings_spec::{
     FileDialogKind, FileDialogRequest, FileDialogSpec, SETTINGS_ROW_STACK_BREAKPOINT,

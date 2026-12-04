@@ -212,6 +212,7 @@ pub struct BrowserShell {
     pub(crate) sidebar_width_dirty: bool,
     pub(crate) drag_state: Option<TabDragState>,
     pub(crate) pending_unfocus: bool,
+    pub(crate) pending_focus_settings_search: Option<bool>,
     pub(crate) pending_focus_cycle: Option<FocusCycleIntent>,
     pub(crate) pending_plugin_focus: Vec<(String, FocusTarget)>,
     pub(crate) pending_purged_private_keys: HashSet<MediaKey>,
@@ -474,6 +475,7 @@ impl BrowserShell {
             sidebar_width_dirty: false,
             drag_state: None,
             pending_unfocus: false,
+            pending_focus_settings_search: None,
             pending_focus_cycle: None,
             pending_plugin_focus: Vec::new(),
             pending_purged_private_keys: HashSet::new(),
@@ -1202,6 +1204,9 @@ impl BrowserShell {
                         FocusTarget::PluginInput { role, select_all },
                     ));
                 }
+                ShellFocusRequest::SettingsSearchInput { is_window } => {
+                    self.pending_focus_settings_search = Some(is_window);
+                }
                 ShellFocusRequest::SidebarUrlInput(_)
                 | ShellFocusRequest::BottomSearchInput(_)
                 | ShellFocusRequest::TabRenameInput(_) => {}
@@ -1714,6 +1719,36 @@ impl BrowserShell {
             let on_picked = dialog_req.on_picked;
             self.spawn_os_file_dialog(dialog_req.spec, move |picked| {
                 AsyncShellEvent::Settings(SettingsEvent::ui(on_picked(picked), from_window))
+            });
+        }
+    }
+
+    pub(crate) fn trigger_search_settings_file_dialog(
+        &mut self,
+        dialog_req: FileDialogRequest<scry_runtime::SettingsSearchAction>,
+        from_window: bool,
+    ) {
+        if !self.core.capabilities().native_file_dialogs
+            || self.core.settings().profile().is_sandboxed
+        {
+            let act = (dialog_req.on_picked)(None);
+            match act {
+                scry_runtime::SettingsSearchAction::Shell(smsg) => {
+                    self.apply_settings_event(SettingsEvent::ui(smsg, from_window));
+                }
+                scry_runtime::SettingsSearchAction::Plugin(rmsg) => {
+                    let _ = self.dispatch_shell(ShellAction::PluginMessage(rmsg));
+                }
+            }
+        } else {
+            let on_picked = dialog_req.on_picked;
+            self.spawn_os_file_dialog(dialog_req.spec, move |picked| match on_picked(picked) {
+                scry_runtime::SettingsSearchAction::Shell(smsg) => {
+                    AsyncShellEvent::Settings(SettingsEvent::ui(smsg, from_window))
+                }
+                scry_runtime::SettingsSearchAction::Plugin(rmsg) => {
+                    AsyncShellEvent::Plugin(rmsg)
+                }
             });
         }
     }

@@ -161,13 +161,14 @@ pub use settings_form::{
 };
 pub use settings_view::{
     PendingSettingsReset, PluginSettingsSummary, SETTINGS_DETAIL_PANE_ID,
-    SETTINGS_STATUS_FOOTER_HEIGHT, SETTINGS_STATUS_FOOTER_ID, SETTINGS_TOP_NAV_BREAKPOINT,
-    SettingsBackupStatus, ordered_settings_sections, settings_detail_pane_size,
-    settings_image_scaling_button_id, settings_privacy_account_in_private_toggle_id,
-    settings_privacy_clear_domain_button_id, settings_privacy_cookie_class_button_id,
-    settings_privacy_import_card_id, settings_privacy_inspector_card_id,
-    settings_privacy_local_browser_import_button_id, settings_privacy_paste_import_button_id,
-    settings_privacy_policy_card_id, settings_privacy_unmatched_ua_warning_id,
+    SETTINGS_STATUS_FOOTER_HEIGHT, SETTINGS_STATUS_FOOTER_ID, SETTINGS_TAB_SEARCH_ID,
+    SETTINGS_TOP_NAV_BREAKPOINT, SETTINGS_WINDOW_SEARCH_ID, SettingsBackupStatus,
+    ordered_settings_sections, settings_detail_pane_size, settings_image_scaling_button_id,
+    settings_privacy_account_in_private_toggle_id, settings_privacy_clear_domain_button_id,
+    settings_privacy_cookie_class_button_id, settings_privacy_import_card_id,
+    settings_privacy_inspector_card_id, settings_privacy_local_browser_import_button_id,
+    settings_privacy_paste_import_button_id, settings_privacy_policy_card_id,
+    settings_privacy_unmatched_ua_warning_id, settings_search_input_id,
     settings_sidebar_tab_style_button_id, settings_smooth_keyboard_scrolling_id,
     settings_smooth_wheel_scrolling_id,
 };
@@ -7936,9 +7937,11 @@ mod tests {
                 .sidebar_visible
         );
 
+        // On a SettingsTab (`scry://settings/privacy`), OpenSearch focuses SettingsSearch rather
+        // than opening the bottom page-search bar.
         let _ = shell.execute_shell_command(Some(secondary_iid), ShellCommand::OpenSearch);
         assert!(
-            shell
+            !shell
                 .chrome(secondary_iid)
                 .is_some_and(|c| c.is_search_open)
         );
@@ -7959,6 +7962,15 @@ mod tests {
         );
 
         let _ = shell.execute_shell_command(Some(secondary_iid), ShellCommand::NewTab);
+        // On a non-settings tab in `secondary_iid`, OpenSearch opens the bottom page-search bar
+        // scoped strictly to `secondary_iid`.
+        let _ = shell.execute_shell_command(Some(secondary_iid), ShellCommand::OpenSearch);
+        assert!(
+            shell
+                .chrome(secondary_iid)
+                .is_some_and(|c| c.is_search_open)
+        );
+        assert!(!shell.chrome(primary_iid).is_some_and(|c| c.is_search_open));
         let _ = shell.execute_shell_command(Some(secondary_iid), ShellCommand::NewPrivateTab);
         let _ = shell.execute_shell_command(Some(secondary_iid), ShellCommand::NewContainer);
         assert_eq!(

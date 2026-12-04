@@ -921,6 +921,7 @@ impl SettingsController {
     fn keybind_row_matches_filters(
         &self,
         filter_lower: &str,
+        modified_only: bool,
         draft_key: &KeybindDraftKey,
         action_id: &str,
         label: &str,
@@ -944,7 +945,7 @@ impl SettingsController {
             .as_ref()
             .is_some_and(|r| &r.target == draft_key);
 
-        if self.keybind_modified_only && !is_modified && !has_dirty_draft && !is_recording {
+        if modified_only && !is_modified && !has_dirty_draft && !is_recording {
             return false;
         }
 
@@ -967,9 +968,29 @@ impl SettingsController {
         &self,
         plugins: &[PluginSettingsSummary],
     ) -> SettingsSectionSpec<ShellSettingsMessage> {
+        self.build_keybindings_spec_inner(plugins, false)
+    }
+
+    pub(super) fn build_keybindings_spec_for_search(
+        &self,
+        plugins: &[PluginSettingsSummary],
+    ) -> SettingsSectionSpec<ShellSettingsMessage> {
+        self.build_keybindings_spec_inner(plugins, true)
+    }
+
+    fn build_keybindings_spec_inner(
+        &self,
+        plugins: &[PluginSettingsSummary],
+        ignore_local_filters: bool,
+    ) -> SettingsSectionSpec<ShellSettingsMessage> {
         let mut cards = Vec::new();
-        let filter_lower = self.keybind_filter_query.trim().to_lowercase();
-        let is_filtering = !filter_lower.is_empty() || self.keybind_modified_only;
+        let filter_lower = if ignore_local_filters {
+            String::new()
+        } else {
+            self.keybind_filter_query.trim().to_lowercase()
+        };
+        let modified_only = !ignore_local_filters && self.keybind_modified_only;
+        let is_filtering = !filter_lower.is_empty() || modified_only;
         let defaults = default_shell_keybinds();
         let overlap_badges = self.collect_cross_scope_overlap_badges(plugins);
 
@@ -978,13 +999,17 @@ impl SettingsController {
             .filter(|p| (self.profile.is_standalone || p.enabled) && !p.keybind_specs.is_empty())
             .collect();
 
-        let eff_scope = match &self.keybind_scope_filter {
-            KeybindScopeFilter::Plugin(pid)
-                if !visible_plugins.iter().any(|p| &p.plugin_id == pid) =>
-            {
-                KeybindScopeFilter::All
+        let eff_scope = if ignore_local_filters {
+            KeybindScopeFilter::All
+        } else {
+            match &self.keybind_scope_filter {
+                KeybindScopeFilter::Plugin(pid)
+                    if !visible_plugins.iter().any(|p| &p.plugin_id == pid) =>
+                {
+                    KeybindScopeFilter::All
+                }
+                other => other.clone(),
             }
-            other => other.clone(),
         };
 
         // 0. Search, Modified Only & Scope Filter Header Card
@@ -1114,6 +1139,7 @@ impl SettingsController {
                     let draft_key = KeybindDraftKey::Stream(spec.action_id.clone());
                     if !self.keybind_row_matches_filters(
                         &filter_lower,
+                        modified_only,
                         &draft_key,
                         &spec.action_id,
                         &spec.label,
@@ -1183,6 +1209,7 @@ impl SettingsController {
                     let draft_key = KeybindDraftKey::Shell(act_name.to_string());
                     if !self.keybind_row_matches_filters(
                         &filter_lower,
+                        modified_only,
                         &draft_key,
                         act_name,
                         desc,
@@ -1271,6 +1298,7 @@ impl SettingsController {
                     };
                     if !self.keybind_row_matches_filters(
                         &filter_lower,
+                        modified_only,
                         &draft_key,
                         &spec.action_id,
                         &spec.label,
@@ -1322,11 +1350,13 @@ impl SettingsController {
             });
         }
 
-        cards.push(
-            SettingsCardSpec::new("Keyboard Shortcuts", header_controls).with_subtitle(
-                "Type chord names directly (Enter or unfocus to save) or click Record to capture live key sequences.",
-            ),
-        );
+        if !ignore_local_filters {
+            cards.push(
+                SettingsCardSpec::new("Keyboard Shortcuts", header_controls).with_subtitle(
+                    "Type chord names directly (Enter or unfocus to save) or click Record to capture live key sequences.",
+                ),
+            );
+        }
         cards.extend(scope_cards);
 
         SettingsSectionSpec::new(cards)
