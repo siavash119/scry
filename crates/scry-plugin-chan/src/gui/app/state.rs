@@ -601,6 +601,7 @@ impl ChanTabViewCache {
             font_scale,
             PostCardWidthMode::Expand,
             0.0,
+            scry_core::TimestampDisplayMode::SystemTime,
         )
     }
 
@@ -649,6 +650,7 @@ impl ChanTabViewCache {
                 viewport_height: session.viewport_height(),
                 width_mode,
                 max_card_width,
+                timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
             },
         )
     }
@@ -701,6 +703,7 @@ impl ChanTabViewCache {
             font_scale,
             width_mode,
             max_card_width,
+            scry_core::TimestampDisplayMode::SystemTime,
         );
         let cache = Arc::clone(&self.measured_layout_cache);
         let new_est: std::cell::RefCell<Vec<(u64, f32)>> = std::cell::RefCell::new(Vec::new());
@@ -726,6 +729,7 @@ impl ChanTabViewCache {
                         viewport_height: vh,
                         width_mode,
                         max_card_width,
+                        timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
                     },
                     false,
                     false,

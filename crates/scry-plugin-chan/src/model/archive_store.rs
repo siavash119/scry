@@ -1086,6 +1086,21 @@ impl ArchiveStore {
         std::fs::read_to_string(path).ok()
     }
 
+    pub fn load_cached_file_with_mtime(
+        &self,
+        board: &str,
+        filename: &str,
+    ) -> Option<(String, Option<i64>)> {
+        let path = self.cached_file_path(board, filename);
+        let content = std::fs::read_to_string(&path).ok()?;
+        let mtime_unix = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64);
+        Some((content, mtime_unix))
+    }
+
     fn is_cached_media_file(&self, path: &Path) -> bool {
         self.caches
             .valid_media

@@ -3,7 +3,7 @@ pub mod composer;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
-use scry_core::{PluginTabStore, TabId, clamp_stream_item_key};
+use scry_core::{PluginTabStore, TabId, TimestampDisplayMode, clamp_stream_item_key};
 use scry_iced::{
     AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CustomColorsExt,
     DockablePanelContent, IntoRegisteredPlugin, MediaCache, OffscreenScreenshotRenderer,
@@ -26,13 +26,15 @@ use iced::{Alignment, Element, Length, Padding, Task, Widget};
 
 use crate::core::card_spec::{
     build_stream_item_card_spec_with_index, card_padding_for_depth, format_compact_count,
-    format_poll_option_line, to_core_tile_kind, unloaded_reply_count_for_post,
+    format_poll_option_line, format_x_post_timestamp, to_core_tile_kind,
+    unloaded_reply_count_for_post,
 };
 use crate::core::nested_replies::{
     ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index_filtered, project_x_nested_replies,
 };
 use crate::core::{
     X_COMPOSER_PANEL_KEY, XCore, XMessage, XScreenshotJob, XStreamProjection, XTabSession,
+    format_x_last_refreshed_pill,
 };
 use crate::model::post::{
     ConversationDisplayMode, XNestedPath, XPoll, XPost, XRichLink, XStreamItem, XSubKey,
@@ -278,7 +280,13 @@ impl XIcedView {
         config.width_mode = core.settings.card_width_mode;
         config.max_card_width = core.settings.max_card_width as f32;
         config.font_scale = scale;
-        config.state_hash = Self::compute_state_hash_with_search(core, tab, active_highlight_q);
+        let timestamp_display_mode = ctx.timestamp_display_mode;
+        config.state_hash = Self::compute_state_hash_with_search(
+            core,
+            tab,
+            active_highlight_q,
+            timestamp_display_mode,
+        );
         config.cache_item_layouts = true;
 
         let items_for_keys = std::sync::Arc::clone(&items);
@@ -308,6 +316,7 @@ impl XIcedView {
                     &core.settings,
                     scale,
                     is_hit,
+                    timestamp_display_mode,
                     &by_id_for_specs,
                     &backlinks_for_specs,
                     &own_for_specs,
@@ -549,9 +558,10 @@ impl XIcedView {
                                     .boxed(),
                             );
 
-                        if !post.created_at_display.is_empty() {
+                        let ts_display = format_x_post_timestamp(post, timestamp_display_mode);
+                        if !ts_display.is_empty() {
                             card = card.push_header_item(
-                                text(post.created_at_display.clone())
+                                text(ts_display)
                                     .size((11.5 * scale).round())
                                     .color(p.text_muted)
                                     .boxed(),
@@ -700,6 +710,7 @@ impl XIcedView {
                                 qp,
                                 search_matcher.as_ref(),
                                 scale,
+                                timestamp_display_mode,
                                 &p,
                                 false,
                             ));
@@ -770,6 +781,7 @@ impl XIcedView {
         core: &XCore,
         tab: &XTabSession,
         active_highlight_query: Option<&str>,
+        timestamp_display_mode: TimestampDisplayMode,
     ) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         tab.projection(&core.settings).revision.hash(&mut h);
@@ -796,6 +808,7 @@ impl XIcedView {
         tab.loading_inline_threads.len().hash(&mut h);
         tab.downloading_player_posts.len().hash(&mut h);
         active_highlight_query.hash(&mut h);
+        timestamp_display_mode.hash(&mut h);
         h.finish()
     }
 }
@@ -1263,9 +1276,10 @@ fn render_iced_nested_nodes<'a>(
                 scroll_y: tab.stream.scroll_y,
             }));
 
-        if !post.created_at_display.is_empty() {
+        let ts_display = format_x_post_timestamp(post, ctx.timestamp_display_mode);
+        if !ts_display.is_empty() {
             card = card.push_header_item(
-                text(post.created_at_display.clone())
+                text(ts_display)
                     .size((11.0 * scale).round())
                     .color(p.text_muted)
                     .boxed(),
@@ -1402,6 +1416,7 @@ fn render_iced_nested_nodes<'a>(
                 qp,
                 search_matcher,
                 scale,
+                ctx.timestamp_display_mode,
                 p,
                 false,
             ));
@@ -1459,12 +1474,14 @@ fn render_iced_nested_nodes<'a>(
         .boxed()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_quoted_post_element<'a>(
     tab_id: TabId,
     origin_status_id: u64,
     qp: &XPost,
     search_matcher: Option<&CompiledTextMatcher>,
     scale: f32,
+    timestamp_display_mode: TimestampDisplayMode,
     p: &AppPalette,
     for_screenshot: bool,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
@@ -1482,21 +1499,31 @@ fn render_quoted_post_element<'a>(
         for_screenshot,
         move |lnk| dispatch_iced_x_link(tab_id, lnk),
     );
+    let mut header_items = vec![
+        text(qp.author.name.clone())
+            .size((12.0 * scale).round())
+            .color(p.text_primary)
+            .boxed(),
+        text(format!("@{}", qp.author.handle))
+            .size((11.5 * scale).round())
+            .color(p.text_secondary)
+            .boxed(),
+    ];
+    let qp_ts = format_x_post_timestamp(qp, timestamp_display_mode);
+    if !qp_ts.is_empty() {
+        header_items.push(
+            text(qp_ts)
+                .size((11.0 * scale).round())
+                .color(p.text_muted)
+                .boxed(),
+        );
+    }
     let inner = column![
-        row![
-            text(qp.author.name.clone())
-                .size((12.0 * scale).round())
-                .color(p.text_primary)
-                .boxed(),
-            text(format!("@{}", qp.author.handle))
-                .size((11.5 * scale).round())
-                .color(p.text_secondary)
-                .boxed(),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .wrap()
-        .boxed(),
+        row(header_items)
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .wrap()
+            .boxed(),
         qp_body,
     ]
     .spacing(4)
@@ -1824,6 +1851,9 @@ impl PluginView<XCore> for XIcedView {
                 } else {
                     toolbar = toolbar.push_pill(format!("{} posts", tl.posts.len()));
                 }
+            }
+            if let Some(refreshed_lbl) = format_x_last_refreshed_pill(tab.last_refreshed_unix) {
+                toolbar = toolbar.push_pill(refreshed_lbl);
             }
         }
         match route {
@@ -2171,7 +2201,12 @@ impl PluginView<XCore> for XIcedView {
                         backlinks,
                         core.settings.card_width_mode,
                         core.settings.max_card_width as f32,
-                        Self::compute_state_hash_with_search(core, tab, None),
+                        Self::compute_state_hash_with_search(
+                            core,
+                            tab,
+                            None,
+                            TimestampDisplayMode::SystemTime,
+                        ),
                     )
                 };
                 let scroller_id = x_scroller_id(tab_id);
@@ -2207,6 +2242,7 @@ impl PluginView<XCore> for XIcedView {
                                 &core.settings,
                                 1.0,
                                 false,
+                                TimestampDisplayMode::SystemTime,
                                 &by_id,
                                 &backlinks,
                                 own_ids,
@@ -2613,9 +2649,10 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
                     .boxed(),
             );
 
-        if !post.created_at_display.is_empty() {
+        let ts_display = format_x_post_timestamp(post, ctx.timestamp_display_mode);
+        if !ts_display.is_empty() {
             card = card.push_header_item(
-                text(post.created_at_display.clone())
+                text(ts_display)
                     .size((11.0 * scale).round())
                     .color(p.text_muted)
                     .boxed(),
@@ -2688,6 +2725,7 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
                 qp,
                 None,
                 scale,
+                ctx.timestamp_display_mode,
                 p,
                 true,
             ));
@@ -2770,6 +2808,7 @@ pub fn render_x_screenshot_job(
         sidebar_width: 0.0,
         scale_factor: 1.0,
         image_scaling_mode: scry_core::ImageScalingMode::default(),
+        timestamp_display_mode: TimestampDisplayMode::SystemTime,
         scroll: scry_core::ScrollPrefs::default(),
         smooth_wheel_scrolling: false,
         smooth_keyboard_scrolling: false,
@@ -2787,6 +2826,7 @@ pub fn render_x_screenshot_job(
             &job.settings,
             scale,
             false,
+            ctx.timestamp_display_mode,
             &by_id,
             &backlinks_map,
             &job.own_author_ids,
@@ -2895,9 +2935,10 @@ pub fn render_x_screenshot_job(
                             .color(palette.text_secondary)
                             .boxed(),
                     );
-                if !post.created_at_display.is_empty() {
+                let ts_display = format_x_post_timestamp(post, ctx.timestamp_display_mode);
+                if !ts_display.is_empty() {
                     card = card.push_header_item(
-                        text(post.created_at_display.clone())
+                        text(ts_display)
                             .size((11.5 * scale).round())
                             .color(palette.text_muted)
                             .boxed(),
@@ -3003,6 +3044,7 @@ pub fn render_x_screenshot_job(
                         qp,
                         None,
                         scale,
+                        ctx.timestamp_display_mode,
                         &palette,
                         true,
                     ));

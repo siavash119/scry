@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
-use scry_core::{TabId, VIRTUAL_STREAM_CARD_SPACING};
+use scry_core::{TabId, TimestampDisplayMode, VIRTUAL_STREAM_CARD_SPACING};
 use scry_egui::{
     AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CardSlotRects,
     CustomColorsExt, EguiPanelMeta, EguiViewContext, EguiVirtualStreamState, IntoRegisteredPlugin,
@@ -28,13 +28,15 @@ use egui::{
 
 use crate::core::card_spec::{
     build_stream_item_card_spec_with_index, card_padding_for_depth, format_compact_count,
-    format_poll_option_line, to_core_tile_kind, unloaded_reply_count_for_post,
+    format_poll_option_line, format_x_post_timestamp, to_core_tile_kind,
+    unloaded_reply_count_for_post,
 };
 use crate::core::nested_replies::{
     ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index_filtered, project_x_nested_replies,
 };
 use crate::core::{
     X_COMPOSER_PANEL_KEY, XCore, XMessage, XScreenshotJob, XStreamProjection, XTabSession,
+    format_x_last_refreshed_pill,
 };
 use crate::model::post::{
     ConversationDisplayMode, XNestedPath, XPoll, XPost, XRichLink, XStreamItem, XSubKey,
@@ -382,7 +384,8 @@ impl XEguiView {
         let width_mode = core.settings.card_width_mode;
         let max_card_w = core.settings.max_card_width as f32;
 
-        let filter_hash = Self::compute_filter_hash(core, tab);
+        let timestamp_display_mode = ctx.timestamp_display_mode;
+        let filter_hash = Self::compute_filter_hash(core, tab, timestamp_display_mode);
         let width_key = compute_egui_stream_geometry_key(
             vp_w,
             vp_h,
@@ -465,6 +468,7 @@ impl XEguiView {
                     &core.settings,
                     scale,
                     is_hit,
+                    timestamp_display_mode,
                     &by_id,
                     &backlinks_map,
                     &own_author_ids,
@@ -498,6 +502,7 @@ impl XEguiView {
                     &core.settings,
                     scale,
                     is_matched,
+                    timestamp_display_mode,
                     &by_id,
                     &backlinks_map,
                     &own_author_ids,
@@ -731,9 +736,11 @@ impl XEguiView {
                                     .size((12.5 * scale).round())
                                     .color(p.text_secondary),
                             );
-                            if !post.created_at_display.is_empty() {
+                            let ts_display =
+                                format_x_post_timestamp(post, timestamp_display_mode);
+                            if !ts_display.is_empty() {
                                 ui.label(
-                                    RichText::new(&post.created_at_display)
+                                    RichText::new(ts_display)
                                         .size((11.5 * scale).round())
                                         .color(p.text_muted),
                                 );
@@ -1007,6 +1014,7 @@ impl XEguiView {
                                         qp,
                                         search_hl_ref,
                                         scale,
+                                        timestamp_display_mode,
                                         &p,
                                         false,
                                         Some((tab_id, &mut push_msg)),
@@ -1043,6 +1051,7 @@ impl XEguiView {
                                         store,
                                         is_priv_extra,
                                         scale,
+                                        timestamp_display_mode,
                                         &p,
                                         rich_cache_ref,
                                         search_hl_ref,
@@ -1144,7 +1153,11 @@ impl XEguiView {
         }
     }
 
-    fn compute_filter_hash(core: &XCore, tab: &XTabSession) -> u64 {
+    fn compute_filter_hash(
+        core: &XCore,
+        tab: &XTabSession,
+        timestamp_display_mode: TimestampDisplayMode,
+    ) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         tab.projection(&core.settings).revision.hash(&mut h);
         tab.loading_more.hash(&mut h);
@@ -1169,6 +1182,7 @@ impl XEguiView {
         tab.stream.expansion_state_hash().hash(&mut h);
         tab.stream.selection.state_hash().hash(&mut h);
         tab.stream.sub_focus.hash(&mut h);
+        timestamp_display_mode.hash(&mut h);
         h.finish()
     }
 }
@@ -1282,6 +1296,7 @@ fn render_egui_nested_nodes(
     store: &MediaStore,
     is_private: bool,
     scale: f32,
+    timestamp_display_mode: TimestampDisplayMode,
     p: &AppPalette,
     rich_cache: &RichTextCache<u64, XRichLink>,
     search_hl: Option<&(String, CompiledTextMatcher)>,
@@ -1387,9 +1402,11 @@ fn render_egui_nested_nodes(
                                     .size((12.0 * scale).round())
                                     .color(p.text_secondary),
                             );
-                            if !post.created_at_display.is_empty() {
+                            let ts_display =
+                                format_x_post_timestamp(post, timestamp_display_mode);
+                            if !ts_display.is_empty() {
                                 ui.label(
-                                    RichText::new(&post.created_at_display)
+                                    RichText::new(ts_display)
                                         .size((11.0 * scale).round())
                                         .color(p.text_muted),
                                 );
@@ -1611,6 +1628,7 @@ fn render_egui_nested_nodes(
                                     qp,
                                     search_hl,
                                     scale,
+                                    timestamp_display_mode,
                                     p,
                                     false,
                                     Some((tab_id, &mut push_msg)),
@@ -1645,6 +1663,7 @@ fn render_egui_nested_nodes(
                                     store,
                                     is_private,
                                     scale,
+                                    timestamp_display_mode,
                                     p,
                                     rich_cache,
                                     search_hl,
@@ -1726,6 +1745,18 @@ pub fn ui_x_responsive_toolbar(
     p: &AppPalette,
     render_controls: impl FnOnce(&mut egui::Ui, &mut dyn FnMut(&egui::Response)),
 ) -> egui::Rect {
+    let pills: Vec<&str> = pill_text.into_iter().collect();
+    ui_x_responsive_toolbar_with_pills(ui, id_salt, title, &pills, p, render_controls)
+}
+
+pub fn ui_x_responsive_toolbar_with_pills(
+    ui: &mut egui::Ui,
+    id_salt: impl Hash + std::fmt::Debug,
+    title: &str,
+    pills: &[&str],
+    p: &AppPalette,
+    render_controls: impl FnOnce(&mut egui::Ui, &mut dyn FnMut(&egui::Response)),
+) -> egui::Rect {
     let widths_id = ui.make_persistent_id(("x_egui_toolbar_widths", id_salt));
     let frame_resp = Frame::NONE
         .fill(p.bg_surface)
@@ -1759,7 +1790,7 @@ pub fn ui_x_responsive_toolbar(
                 )
                 .wrap(),
             );
-            if let Some(lbl) = pill_text {
+            for lbl in pills {
                 universal_card_colored_pill(
                     &mut row_ui,
                     lbl,
@@ -1870,6 +1901,7 @@ fn render_egui_quoted_post(
     qp: &XPost,
     search_hl: Option<&(String, CompiledTextMatcher)>,
     scale: f32,
+    timestamp_display_mode: TimestampDisplayMode,
     p: &AppPalette,
     for_screenshot: bool,
     on_emit: Option<(TabId, &mut dyn FnMut(XMessage))>,
@@ -1899,6 +1931,14 @@ fn render_egui_quoted_post(
                             .size((11.5 * scale).round())
                             .color(p.text_secondary),
                     );
+                    let qp_ts = format_x_post_timestamp(qp, timestamp_display_mode);
+                    if !qp_ts.is_empty() {
+                        ui.label(
+                            RichText::new(qp_ts)
+                                .size((11.0 * scale).round())
+                                .color(p.text_muted),
+                        );
+                    }
                 });
                 let qid = tab_id_opt
                     .map(|tid| egui_x_quoted_body_id(tid, origin_status_id, qp.status_id))
@@ -2181,27 +2221,30 @@ impl PluginView<XCore> for XEguiView {
             .map(XTabSession::display_mode)
             .unwrap_or(core.settings.default_conversation_mode);
 
-        let pill_txt = tab_opt.and_then(|tab| {
+        let mut toolbar_pills: Vec<String> = Vec::new();
+        if let Some(tab) = tab_opt {
             if let Some(th) = tab.thread() {
                 let total_posts =
                     th.ancestors.len() + usize::from(th.focal_post.is_some()) + th.replies.len();
-                Some(format!("{total_posts} posts"))
+                toolbar_pills.push(format!("{total_posts} posts"));
             } else if let Some(tl) = tab.timeline() {
                 if !tl.trends.is_empty() && tl.posts.is_empty() {
-                    Some(format!("{} trends", tl.trends.len()))
+                    toolbar_pills.push(format!("{} trends", tl.trends.len()));
                 } else {
-                    Some(format!("{} posts", tl.posts.len()))
+                    toolbar_pills.push(format!("{} posts", tl.posts.len()));
                 }
-            } else {
-                None
             }
-        });
+            if let Some(refreshed_lbl) = format_x_last_refreshed_pill(tab.last_refreshed_unix) {
+                toolbar_pills.push(refreshed_lbl);
+            }
+        }
+        let toolbar_pill_refs: Vec<&str> = toolbar_pills.iter().map(String::as_str).collect();
 
-        ui_x_responsive_toolbar(
+        ui_x_responsive_toolbar_with_pills(
             ui,
             ("x_route_toolbar", tab_id),
             &format!("𝕏 {}", route.default_title()),
-            pill_txt.as_deref(),
+            &toolbar_pill_refs,
             &p,
             |ui, record_w| {
                 match route {
@@ -2638,6 +2681,7 @@ fn render_egui_nested_nodes_for_screenshot(
 ) {
     let tab = &job.tab_state;
     let tab_id = job.tab_id;
+    let timestamp_display_mode = TimestampDisplayMode::SystemTime;
 
     Frame::NONE
         .inner_margin(Margin {
@@ -2707,9 +2751,11 @@ fn render_egui_nested_nodes_for_screenshot(
                                     .size((12.0 * scale).round())
                                     .color(p.text_secondary),
                             );
-                            if !post.created_at_display.is_empty() {
+                            let ts_display =
+                                format_x_post_timestamp(post, timestamp_display_mode);
+                            if !ts_display.is_empty() {
                                 ui.label(
-                                    RichText::new(&post.created_at_display)
+                                    RichText::new(ts_display)
                                         .size((11.0 * scale).round())
                                         .color(p.text_muted),
                                 );
@@ -2809,6 +2855,7 @@ fn render_egui_nested_nodes_for_screenshot(
                                     qp,
                                     None,
                                     scale,
+                                    timestamp_display_mode,
                                     p,
                                     true,
                                     None,
@@ -2865,6 +2912,7 @@ pub fn render_x_screenshot_job(
     let media_store = MediaStore::with_shared_private_bytes(private_bytes.clone());
     let tab = &job.tab_state;
     let tab_id = job.tab_id;
+    let timestamp_display_mode = TimestampDisplayMode::SystemTime;
     let scale = job.font_scale.clamp(0.5, 3.0);
     let width_mode = job.settings.card_width_mode;
     let max_card_w = job.settings.max_card_width as f32;
@@ -2892,6 +2940,7 @@ pub fn render_x_screenshot_job(
                             &job.settings,
                             scale,
                             false,
+                            timestamp_display_mode,
                             &by_id,
                             &backlinks_map,
                             &job.own_author_ids,
@@ -2990,9 +3039,11 @@ pub fn render_x_screenshot_job(
                                             .size((12.5 * scale).round())
                                             .color(palette.text_secondary),
                                     );
-                                    if !post.created_at_display.is_empty() {
+                                    let ts_display =
+                                        format_x_post_timestamp(post, timestamp_display_mode);
+                                    if !ts_display.is_empty() {
                                         ui.label(
-                                            RichText::new(&post.created_at_display)
+                                            RichText::new(ts_display)
                                                 .size((11.5 * scale).round())
                                                 .color(palette.text_muted),
                                         );
@@ -3180,6 +3231,7 @@ pub fn render_x_screenshot_job(
                                                 qp,
                                                 None,
                                                 scale,
+                                                timestamp_display_mode,
                                                 &palette,
                                                 true,
                                                 None,

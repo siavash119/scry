@@ -88,6 +88,7 @@ pub struct PluginViewContext<'a> {
     pub sidebar_width: f32,
     pub scale_factor: f32,
     pub image_scaling_mode: scry_core::ImageScalingMode,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
     pub scroll: scry_core::ScrollPrefs,
     pub smooth_wheel_scrolling: bool,
     pub smooth_keyboard_scrolling: bool,

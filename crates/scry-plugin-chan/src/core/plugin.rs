@@ -1036,10 +1036,19 @@ impl PluginCore for ChanCore {
                     }
                     ChanRoute::Board {
                         board_code, page, ..
-                    } => load_board_initial(scoped_repo, tab_id, board_code, *page),
-                    ChanRoute::Catalog { board_code, .. } => {
-                        load_catalog_initial(scoped_repo, tab_id, board_code)
-                    }
+                    } => load_board_initial(
+                        scoped_repo,
+                        tab_id,
+                        board_code,
+                        *page,
+                        self.settings.effective_auto_refresh_stale_boards_mins(),
+                    ),
+                    ChanRoute::Catalog { board_code, .. } => load_catalog_initial(
+                        scoped_repo,
+                        tab_id,
+                        board_code,
+                        self.settings.effective_auto_refresh_stale_boards_mins(),
+                    ),
                     ChanRoute::Archive { board_code, site } => {
                         crate::core::tasks::fetch_archive_threads_filtered(
                             self.repo.maintenance(),

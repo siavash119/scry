@@ -56,6 +56,8 @@ pub struct CachedThreadRecord {
     pub thread: ConversationThreadData,
     pub pinned: bool,
     pub deleted: bool,
+    pub is_full_thread: bool,
+    pub cached_at_unix: i64,
     pub media_thumbs: HashMap<String, MediaKey>,
     pub media_origs: HashMap<String, MediaKey>,
 }
@@ -64,6 +66,7 @@ pub struct CachedThreadRecord {
 pub struct CachedFeedRecord {
     pub profile: Option<XUserProfile>,
     pub page: TimelinePage,
+    pub cached_at_unix: i64,
     pub media_thumbs: HashMap<String, MediaKey>,
     pub media_origs: HashMap<String, MediaKey>,
     pub pinned_post_ids: HashSet<u64>,
@@ -1282,7 +1285,7 @@ impl XStore {
                 best = Some((upd, prof, page_j));
             }
         }
-        let Some((_, prof_json_opt, page_json)) = best else {
+        let Some((cached_at_unix, prof_json_opt, page_json)) = best else {
             return Ok(None);
         };
         let profile: Option<XUserProfile> = prof_json_opt
@@ -1308,6 +1311,7 @@ impl XStore {
         Ok(Some(CachedFeedRecord {
             profile,
             page,
+            cached_at_unix,
             media_thumbs,
             media_origs,
             pinned_post_ids,
@@ -1717,15 +1721,15 @@ impl XStore {
             let Some(conn) = tier.open_if_exists()? else {
                 continue;
             };
-            let row_opt: Option<(i64, i64, String)> = conn
+            let row_opt: Option<(i64, i64, String, i64)> = conn
                 .query_row(
-                    "SELECT pinned, deleted, thread_json FROM threads WHERE focal_status_id = ?1",
+                    "SELECT pinned, deleted, thread_json, ingested_at_unix FROM threads WHERE focal_status_id = ?1",
                     params![focal_status_id as i64],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()
                 .map_err(|e| format!("Failed to query thread {focal_status_id}: {e}"))?;
-            if let Some((pinned_int, del_int, thread_json)) = row_opt {
+            if let Some((pinned_int, del_int, thread_json, ingested_at_unix)) = row_opt {
                 let thread: ConversationThreadData = serde_json::from_str(&thread_json)
                     .map_err(|e| format!("Failed to decode cached thread {focal_status_id}: {e}"))?;
                 let (media_thumbs, media_origs) = self.collect_media_keys_for_thread(&thread)?;
@@ -1733,6 +1737,8 @@ impl XStore {
                     thread,
                     pinned: pinned_int != 0,
                     deleted: del_int != 0,
+                    is_full_thread: true,
+                    cached_at_unix: ingested_at_unix,
                     media_thumbs,
                     media_origs,
                 }));
@@ -1744,15 +1750,15 @@ impl XStore {
             let Some(conn) = tier.open_if_exists()? else {
                 continue;
             };
-            let post_row: Option<(i64, i64, String)> = conn
+            let post_row: Option<(i64, i64, String, i64)> = conn
                 .query_row(
-                    "SELECT pinned, deleted, post_json FROM posts WHERE status_id = ?1",
+                    "SELECT pinned, deleted, post_json, ingested_at_unix FROM posts WHERE status_id = ?1",
                     params![focal_status_id as i64],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()
                 .map_err(|e| format!("Failed to query post {focal_status_id}: {e}"))?;
-            let Some((pinned_int, del_int, post_json)) = post_row else {
+            let Some((pinned_int, del_int, post_json, ingested_at_unix)) = post_row else {
                 continue;
             };
             let focal_post: XPost = serde_json::from_str(&post_json)
@@ -1789,6 +1795,8 @@ impl XStore {
                 thread,
                 pinned: pinned_int != 0,
                 deleted: del_int != 0,
+                is_full_thread: false,
+                cached_at_unix: ingested_at_unix,
                 media_thumbs,
                 media_origs,
             }));

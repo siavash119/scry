@@ -446,9 +446,15 @@ impl CatalogView {
             CatalogMessage::ToggleQuickReply,
         );
 
-        let toolbar = Toolbar::new(palette)
+        let mut toolbar_builder = Toolbar::new(palette)
             .title(format!("/{}/ - Catalog", board_code))
-            .push_pill(format!("{} threads", total_count))
+            .push_pill(format!("{} threads", total_count));
+        if let Some(refreshed_lbl) =
+            crate::model::session::format_last_refreshed_pill(ctx.tab_state.last_refreshed_unix())
+        {
+            toolbar_builder = toolbar_builder.push_pill(refreshed_lbl);
+        }
+        let toolbar = toolbar_builder
             .push_left(toolbar_button("📌 Index", palette, CatalogMessage::BackToBoard))
             .push_left(new_thread_btn)
             .push_right(sort_btn(CatalogSort::BumpOrder, "Bump Order"))
@@ -532,9 +538,15 @@ impl CatalogView {
             cat_ev(CatalogMessage::ToggleQuickReply),
         );
 
-        let toolbar = Toolbar::new(palette)
+        let mut toolbar_builder = Toolbar::new(palette)
             .title(format!("/{}/ - Catalog", board_code))
-            .push_pill(format!("{} threads", total_count))
+            .push_pill(format!("{} threads", total_count));
+        if let Some(refreshed_lbl) =
+            crate::model::session::format_last_refreshed_pill(ctx.tab_state.last_refreshed_unix())
+        {
+            toolbar_builder = toolbar_builder.push_pill(refreshed_lbl);
+        }
+        let toolbar = toolbar_builder
             .push_left(toolbar_button(
                 "📌 Index",
                 palette,
@@ -766,6 +778,7 @@ mod tests {
                     filters: &[],
                     is_refreshing: false,
                     image_scaling_mode: scry_core::ImageScalingMode::TiledCpu,
+                    timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
                     smooth_wheel_scrolling: false,
                     scale_factor: 1.0,
                     modifiers: iced::keyboard::Modifiers::empty(),
@@ -943,6 +956,7 @@ mod tests {
                         filters: &[],
                         is_refreshing: false,
                         image_scaling_mode: scry_core::ImageScalingMode::TiledCpu,
+                        timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
                         smooth_wheel_scrolling: false,
                         scale_factor: 1.0,
                         modifiers: iced::keyboard::Modifiers::empty(),

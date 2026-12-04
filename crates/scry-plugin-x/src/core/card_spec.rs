@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use scry_core::{
     CARD_MEDIA_GRID_GAP, CardMediaGridSpec, CardMediaSpec, CardMediaTileKind, CardMediaTileSpec,
     CardPadding, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE,
-    HeaderItemSpec, MediaExpansionMode, UniversalCardSpec, WrappedPillsSpec,
+    HeaderItemSpec, MediaExpansionMode, TimestampDisplayMode, UniversalCardSpec, WrappedPillsSpec,
 };
 
 use crate::core::nested_replies::{
@@ -13,6 +13,14 @@ use crate::core::nested_replies::{
 use crate::core::XTabSession;
 use crate::model::post::{XMediaKind, XNestedPath, XPost, XStreamItem, XSubKey};
 use crate::model::settings::XSettings;
+
+pub fn format_x_post_timestamp(post: &XPost, mode: TimestampDisplayMode) -> String {
+    scry_runtime::format_post_timestamp(
+        post.created_at_unix,
+        mode,
+        Some(&post.created_at_display),
+    )
+}
 
 pub fn format_compact_count(count: u64) -> String {
     if count >= 1_000_000 {
@@ -270,6 +278,7 @@ pub fn build_post_header_specs(
     is_ancestor: bool,
     is_nested: bool,
     scale: f32,
+    timestamp_display_mode: TimestampDisplayMode,
 ) -> (Vec<HeaderItemSpec<'static>>, Vec<HeaderItemSpec<'static>>) {
     let author_lbl = if post.author.verified {
         format!("{} ✓", post.author.name)
@@ -296,9 +305,10 @@ pub fn build_post_header_specs(
         font_size: 12.5 * scale,
         horizontal_padding: 4.0,
     });
-    if !post.created_at_display.is_empty() {
+    let ts_display = format_x_post_timestamp(post, timestamp_display_mode);
+    if !ts_display.is_empty() {
         left.push(HeaderItemSpec {
-            label: Cow::Owned(post.created_at_display.clone()),
+            label: Cow::Owned(ts_display),
             font_size: 11.5 * scale,
             horizontal_padding: 4.0,
         });
@@ -367,6 +377,7 @@ pub fn build_nested_node_card_spec(
     tab: &XTabSession,
     settings: &XSettings,
     font_scale: f32,
+    timestamp_display_mode: TimestampDisplayMode,
     is_full_available: &dyn Fn(&str) -> bool,
 ) -> UniversalCardSpec<'static> {
     let scale = font_scale.clamp(0.5, 3.0);
@@ -396,7 +407,7 @@ pub fn build_nested_node_card_spec(
     };
 
     let (header_items, right_header_items) =
-        build_post_header_specs(post, false, false, true, scale);
+        build_post_header_specs(post, false, false, true, scale, timestamp_display_mode);
     let mut sub_headers = Vec::new();
     if let Some(ref r_handle) = post.in_reply_to_handle {
         sub_headers.push(Cow::Owned(format!("↩ Replying to @{r_handle}")));
@@ -408,8 +419,14 @@ pub fn build_nested_node_card_spec(
     let footer_w = compute_post_footer_natural_width(post, false, false, is_pinned, scale);
     let media_spec =
         build_post_media_grid_spec_for_path(post, Some(node.path), tab, settings, is_full_available);
-    let (children_h, children_max_w) =
-        estimate_nested_nodes_metrics(&node.children, tab, settings, scale, is_full_available);
+    let (children_h, children_max_w) = estimate_nested_nodes_metrics(
+        &node.children,
+        tab,
+        settings,
+        scale,
+        timestamp_display_mode,
+        is_full_available,
+    );
     let extra_h = estimate_extra_children_height(post, tab, scale) + children_h;
     let pills_min_w = footer_w.max(reply_pills_w);
 
@@ -436,6 +453,7 @@ fn estimate_nested_nodes_metrics(
     tab: &XTabSession,
     settings: &XSettings,
     scale: f32,
+    timestamp_display_mode: TimestampDisplayMode,
     is_full_available: &dyn Fn(&str) -> bool,
 ) -> (f32, f32) {
     if nodes.is_empty() {
@@ -447,7 +465,14 @@ fn estimate_nested_nodes_metrics(
         if idx > 0 {
             total_h += 6.0;
         }
-        let child_spec = build_nested_node_card_spec(node, tab, settings, scale, is_full_available);
+        let child_spec = build_nested_node_card_spec(
+            node,
+            tab,
+            settings,
+            scale,
+            timestamp_display_mode,
+            is_full_available,
+        );
         let (_, child_outer_w, child_outer_h) = scry_core::compute_universal_card_geometry(
             &child_spec,
             settings.card_width_mode,
@@ -470,6 +495,7 @@ pub fn build_stream_item_card_spec(
     settings: &XSettings,
     font_scale: f32,
     is_matched: bool,
+    timestamp_display_mode: TimestampDisplayMode,
     is_full_available: impl Fn(&str) -> bool,
 ) -> UniversalCardSpec<'static> {
     let proj = tab.projection(settings);
@@ -479,6 +505,7 @@ pub fn build_stream_item_card_spec(
         settings,
         font_scale,
         is_matched,
+        timestamp_display_mode,
         &proj.by_id,
         &proj.backlinks,
         &HashSet::new(),
@@ -494,6 +521,7 @@ pub fn build_stream_item_card_spec_with_index(
     settings: &XSettings,
     font_scale: f32,
     is_matched: bool,
+    timestamp_display_mode: TimestampDisplayMode,
     by_id: &HashMap<u64, XPost>,
     backlinks_map: &HashMap<u64, Vec<XReplyBacklink>>,
     own_author_ids: &HashSet<String>,
@@ -574,8 +602,14 @@ pub fn build_stream_item_card_spec_with_index(
             is_focal,
             is_ancestor,
         } => {
-            let (header_items, right_header_items) =
-                build_post_header_specs(post, *is_focal, *is_ancestor, false, scale);
+            let (header_items, right_header_items) = build_post_header_specs(
+                post,
+                *is_focal,
+                *is_ancestor,
+                false,
+                scale,
+                timestamp_display_mode,
+            );
 
             let mut sub_headers = Vec::new();
             if let Some(ref reposter) = post.reposted_by {
@@ -608,6 +642,7 @@ pub fn build_stream_item_card_spec_with_index(
                 tab,
                 settings,
                 scale,
+                timestamp_display_mode,
                 is_full_available,
             );
 

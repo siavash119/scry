@@ -10,8 +10,9 @@ use scry_runtime::{
 use crate::model::filter::{XFilterAction, XFilterKind};
 use crate::model::post::ConversationDisplayMode;
 use crate::model::settings::{
-    DEFAULT_AUTO_REFRESH_INTERVAL_SECS, DEFAULT_X_MEDIA_FILENAME_TEMPLATE,
-    DEFAULT_X_THREAD_FOLDER_TEMPLATE, XArchiveNamingConfig, XExternalPlaybackMode,
+    DEFAULT_AUTO_REFRESH_INTERVAL_SECS, DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS,
+    DEFAULT_X_MEDIA_FILENAME_TEMPLATE, DEFAULT_X_THREAD_FOLDER_TEMPLATE,
+    MAX_AUTO_REFRESH_STALE_PAGES_MINS, XArchiveNamingConfig, XExternalPlaybackMode,
 };
 use crate::model::store::{
     DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB, RetentionPolicy,
@@ -637,6 +638,40 @@ impl XCore {
                                 self.settings.auto_refresh_interval_secs
                                     != DEFAULT_AUTO_REFRESH_INTERVAL_SECS,
                                 XMessage::ResetAutoRefreshIntervalSecs,
+                            )),
+                        },
+                        SettingsControlSpec::Stepper {
+                            label: "Auto-Refresh Stale Pages".to_string(),
+                            description: Some(
+                                "Automatically refresh cached X timelines and threads on open when older than this many minutes (0 = Off, manual refresh only)."
+                                    .to_string(),
+                            ),
+                            value_display: if self.settings.auto_refresh_stale_pages_mins == 0 {
+                                "Off".to_string()
+                            } else {
+                                format!("{}m", self.settings.auto_refresh_stale_pages_mins)
+                            },
+                            inline_input: Some(
+                                SettingsInlineInput::new(
+                                    self.auto_refresh_stale_pages_mins_draft.clone(),
+                                    DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS.to_string(),
+                                    56.0,
+                                    XMessage::SetAutoRefreshStalePagesMinsInput,
+                                )
+                                .with_submit(XMessage::CommitAutoRefreshStalePagesMinsInput),
+                            ),
+                            decrement_label: "−5m".to_string(),
+                            on_decrement: (self.settings.auto_refresh_stale_pages_mins > 0)
+                                .then_some(XMessage::StepAutoRefreshStalePagesMins(-5)),
+                            increment_label: "+5m".to_string(),
+                            on_increment: (self.settings.auto_refresh_stale_pages_mins
+                                < MAX_AUTO_REFRESH_STALE_PAGES_MINS)
+                                .then_some(XMessage::StepAutoRefreshStalePagesMins(5)),
+                            extra_chips: Vec::new(),
+                            reset: Some(SettingsButtonSpec::reset_chip_if(
+                                self.settings.auto_refresh_stale_pages_mins
+                                    != DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS,
+                                XMessage::ResetAutoRefreshStalePagesMins,
                             )),
                         },
                     ],

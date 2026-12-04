@@ -82,6 +82,31 @@ pub fn chan_auth_recovery_for_challenge(
     }
 }
 
+/// Formats an optional Unix timestamp (seconds) as a compact toolbar pill label relative to `now_local`:
+/// - Same local calendar date as `now_local`: `"Refreshed HH:MM"`
+/// - Same local calendar year, different date: `"Refreshed %b %d %H:%M"`
+/// - Different calendar year: `"Refreshed %Y-%m-%d %H:%M"`
+pub fn format_last_refreshed_pill_at(
+    unix_ts: Option<i64>,
+    now_local: chrono::DateTime<chrono::Local>,
+) -> Option<String> {
+    use chrono::Datelike as _;
+    let ts = unix_ts?;
+    let dt_local = chrono::DateTime::from_timestamp(ts, 0)?.with_timezone(&chrono::Local);
+    if dt_local.date_naive() == now_local.date_naive() {
+        Some(format!("Refreshed {}", dt_local.format("%H:%M")))
+    } else if dt_local.year() == now_local.year() {
+        Some(format!("Refreshed {}", dt_local.format("%b %d %H:%M")))
+    } else {
+        Some(format!("Refreshed {}", dt_local.format("%Y-%m-%d %H:%M")))
+    }
+}
+
+/// Formats an optional Unix timestamp (seconds) as a compact toolbar pill label using the current local clock.
+pub fn format_last_refreshed_pill(unix_ts: Option<i64>) -> Option<String> {
+    format_last_refreshed_pill_at(unix_ts, chrono::Local::now())
+}
+
 /// Inline display and resolution state for a cross-thread or cross-board quote child
 /// keyed by [`crate::model::api::post::encode_cross_thread_child_key`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -606,6 +631,7 @@ pub struct TabSession {
     latest_screenshot_seq: u64,
     auth_recovery: Option<scry_core::AuthRecoveryState>,
     load_error: Option<String>,
+    last_refreshed_unix: Option<i64>,
     show_archive_subposts: bool,
     cross_quote_states: HashMap<u64, CrossQuoteState>,
     cross_threads: HashMap<(String, u64), std::sync::Arc<Thread>>,
@@ -648,6 +674,7 @@ impl Default for TabSession {
             latest_screenshot_seq: 0,
             auth_recovery: None,
             load_error: None,
+            last_refreshed_unix: None,
             show_archive_subposts: true,
             cross_quote_states: HashMap::new(),
             cross_threads: HashMap::new(),
@@ -748,6 +775,14 @@ impl TabSession {
 
     pub fn unread_you_count(&self) -> usize {
         self.unread_you_count
+    }
+
+    pub fn last_refreshed_unix(&self) -> Option<i64> {
+        self.last_refreshed_unix
+    }
+
+    pub fn set_last_refreshed_unix(&mut self, ts: Option<i64>) {
+        self.last_refreshed_unix = ts;
     }
 
     pub fn in_page_search_query(&self) -> &str {
@@ -9491,6 +9526,48 @@ mod tests {
             session.dirty_posts_since(mid_epoch),
             DirtyPosts::Posts(&[5065, 5066, 5067, 5068, 5069]),
             "recent seen_epoch within ring capacity must return exact dirty post slice"
+        );
+    }
+
+    #[test]
+    fn test_format_last_refreshed_pill_at_same_day_same_year_and_prior_year() {
+        use chrono::TimeZone as _;
+
+        let now_local = chrono::Local
+            .with_ymd_and_hms(2026, 6, 15, 14, 30, 0)
+            .single()
+            .unwrap();
+
+        assert_eq!(format_last_refreshed_pill_at(None, now_local), None);
+
+        // Same local date -> "Refreshed HH:MM"
+        let same_day = chrono::Local
+            .with_ymd_and_hms(2026, 6, 15, 9, 5, 0)
+            .single()
+            .unwrap();
+        assert_eq!(
+            format_last_refreshed_pill_at(Some(same_day.timestamp()), now_local).as_deref(),
+            Some("Refreshed 09:05")
+        );
+
+        // Same local year, different date -> "Refreshed %b %d %H:%M"
+        let same_year = chrono::Local
+            .with_ymd_and_hms(2026, 3, 4, 18, 42, 0)
+            .single()
+            .unwrap();
+        assert_eq!(
+            format_last_refreshed_pill_at(Some(same_year.timestamp()), now_local).as_deref(),
+            Some("Refreshed Mar 04 18:42")
+        );
+
+        // Earlier year -> "Refreshed %Y-%m-%d %H:%M"
+        let earlier_year = chrono::Local
+            .with_ymd_and_hms(2025, 12, 31, 23, 59, 0)
+            .single()
+            .unwrap();
+        assert_eq!(
+            format_last_refreshed_pill_at(Some(earlier_year.timestamp()), now_local).as_deref(),
+            Some("Refreshed 2025-12-31 23:59")
         );
     }
 }

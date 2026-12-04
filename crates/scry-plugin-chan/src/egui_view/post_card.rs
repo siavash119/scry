@@ -178,6 +178,7 @@ pub struct StreamCardEnv<'a> {
     pub viewport_width: f32,
     pub viewport_height: f32,
     pub image_scaling_mode: ImageScalingMode,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
     pub for_screenshot: bool,
 }
 
@@ -407,6 +408,7 @@ pub fn render_stream_post_card(
                 show_op_badge: true,
                 show_sticky_badge: true,
                 show_deleted_badge: true,
+                timestamp_display_mode: env.timestamp_display_mode,
                 leading_header_items: &leading,
                 trailing_header_items: &[],
                 right_header_items: &[],
@@ -773,6 +775,7 @@ fn compute_projected_nested_min_inner_width(
                     max_exp_h,
                     deeper_min_w,
                     0.0,
+                    env.timestamp_display_mode,
                 );
                 let spec = if media_specs.len() >= 2 {
                     spec.with_media_items(media_specs)
@@ -1104,6 +1107,7 @@ fn render_projected_nested_replies(
                                 max_exp_h,
                                 deeper_min_w,
                                 0.0,
+                                env.timestamp_display_mode,
                             );
                             let spec = if media_specs.len() >= 2 {
                                 spec.with_media_items(media_specs)
@@ -1601,7 +1605,9 @@ fn render_post_header_left(
     if let Some(ref trip) = post.trip {
         ui.label(RichText::new(trip).size(s_body).color(p.accent_green));
     }
-    if let Some(ref now) = post.now {
+    if let Some(now) =
+        crate::core::geometry::format_chan_post_timestamp(post, env.timestamp_display_mode)
+    {
         ui.label(RichText::new(now).size(s_meta).color(p.text_muted));
     }
 }

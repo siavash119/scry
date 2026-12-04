@@ -385,6 +385,7 @@ fn render_unified_feed(
 
     let p = view_ctx.palette;
     let is_private = view_ctx.is_private;
+    let timestamp_display_mode = view_ctx.timestamp_display_mode;
     let (body_pt, _, _, title_pt) = crate::theme::ui_chrome_font_sizes(ui);
     let ui_font_scale = body_pt / 13.0;
 
@@ -799,9 +800,13 @@ fn render_unified_feed(
                         let header_str = unified_feed_header_text(item);
                         ui.label(RichText::new(&header_str).size(13.5).color(p.accent).strong());
                     }
-                    if !item.timestamp_display.is_empty() {
+                    let ts_str = scry_runtime::unified_feed_timestamp_display(
+                        item,
+                        timestamp_display_mode,
+                    );
+                    if !ts_str.is_empty() {
                         ui.label(
-                            RichText::new(&item.timestamp_display)
+                            RichText::new(ts_str)
                                 .size(11.5)
                                 .color(p.text_muted),
                         );
@@ -1334,9 +1339,13 @@ pub fn render_unified_feed_screenshot_cards(
                                     .strong(),
                             );
                         }
-                        if !item.timestamp_display.is_empty() {
+                        let ts_str = scry_runtime::unified_feed_timestamp_display(
+                            item,
+                            scry_core::TimestampDisplayMode::SystemTime,
+                        );
+                        if !ts_str.is_empty() {
                             ui.label(
-                                RichText::new(&item.timestamp_display)
+                                RichText::new(ts_str)
                                     .size(11.5 * font_scale)
                                     .color(p.text_muted),
                             );

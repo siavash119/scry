@@ -516,6 +516,17 @@ pub fn post_media_items_spec_from_metadata(
         .collect()
 }
 
+/// Formats a chan [`Post`] timestamp in the user's system local time zone (or relative time)
+/// according to `mode`, falling back to `post.now` when `post.time == 0`.
+pub fn format_chan_post_timestamp(
+    post: &Post,
+    mode: scry_core::TimestampDisplayMode,
+) -> Option<String> {
+    let unix_secs = i64::try_from(post.time).unwrap_or(0);
+    let formatted = scry_runtime::format_post_timestamp(unix_secs, mode, post.now.as_deref());
+    (!formatted.is_empty()).then_some(formatted)
+}
+
 /// Parameters for [`build_post_header_specs`].
 #[derive(Debug, Clone)]
 pub struct PostHeaderSpecParams<'a, 's> {
@@ -531,6 +542,7 @@ pub struct PostHeaderSpecParams<'a, 's> {
     pub show_op_badge: bool,
     pub show_sticky_badge: bool,
     pub show_deleted_badge: bool,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
     pub leading_items: &'s [HeaderItemSpec<'a>],
     pub trailing_items: &'s [HeaderItemSpec<'a>],
     pub right_items: &'s [HeaderItemSpec<'a>],
@@ -600,9 +612,9 @@ pub fn build_post_header_specs<'a>(
         });
     }
 
-    if let Some(ref now) = params.post.now {
+    if let Some(ts) = format_chan_post_timestamp(params.post, params.timestamp_display_mode) {
         header.push(HeaderItemSpec {
-            label: Cow::Borrowed(now.as_str()),
+            label: Cow::Owned(ts),
             font_size: s_meta,
             horizontal_padding: 0.0,
         });
@@ -644,6 +656,7 @@ pub struct PostCardSpecParams<'a, 's> {
     pub show_op_badge: bool,
     pub show_sticky_badge: bool,
     pub show_deleted_badge: bool,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
     pub leading_header_items: &'s [HeaderItemSpec<'a>],
     pub trailing_header_items: &'s [HeaderItemSpec<'a>],
     pub right_header_items: &'s [HeaderItemSpec<'a>],
@@ -679,6 +692,7 @@ pub fn build_post_universal_card_spec<'a>(params: PostCardSpecParams<'a, '_>) ->
         show_op_badge: params.show_op_badge,
         show_sticky_badge: params.show_sticky_badge,
         show_deleted_badge: params.show_deleted_badge,
+        timestamp_display_mode: params.timestamp_display_mode,
         leading_items: params.leading_header_items,
         trailing_items: params.trailing_header_items,
         right_items: params.right_header_items,
@@ -1082,6 +1096,7 @@ pub fn build_projected_nested_post_spec<'a>(
     max_expanded_height: f32,
     deeper_min_inner_width: f32,
     extra_children_height: f32,
+    timestamp_display_mode: scry_core::TimestampDisplayMode,
 ) -> UniversalCardSpec<'a> {
     let scale = font_scale.clamp(0.5, 3.0);
     let (badge_font, badge_h_pad) = post_badge_metrics(scale);
@@ -1136,6 +1151,7 @@ pub fn build_projected_nested_post_spec<'a>(
         show_op_badge: false,
         show_sticky_badge: false,
         show_deleted_badge: false,
+        timestamp_display_mode,
         leading_header_items: &leading_items,
         trailing_header_items: &[],
         right_header_items: &right_items,
@@ -1217,6 +1233,7 @@ pub fn estimate_nested_replies_height_headless(
                     nested_max_exp_h,
                     0.0,
                     deeper_h,
+                    scry_core::TimestampDisplayMode::SystemTime,
                 );
                 let (_, _, h) = compute_universal_card_geometry(
                     &spec,
@@ -1245,6 +1262,7 @@ pub struct StreamPostGeometryParams {
     pub viewport_height: f32,
     pub width_mode: PostCardWidthMode,
     pub max_card_width: f32,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
 }
 
 /// Builds the canonical [`UniversalCardSpec`] for a root stream `PostCard` (`Thread` or
@@ -1405,6 +1423,7 @@ pub fn build_stream_post_universal_card_spec<'a>(
         show_op_badge: true,
         show_sticky_badge: true,
         show_deleted_badge: true,
+        timestamp_display_mode: params.timestamp_display_mode,
         leading_header_items: &leading_items,
         trailing_header_items: &[],
         right_header_items: &[],
@@ -1511,6 +1530,7 @@ pub fn estimate_stream_post_height_headless(
             viewport_height: session.viewport_height(),
             width_mode,
             max_card_width,
+            timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
         },
         false,
         false,
@@ -2319,6 +2339,47 @@ mod tests {
         assert!(
             h_expanded_nested > h_thumb + 250.0,
             "Expanding 1200x900 image inside nested reply [101, 102] must increase headless root height (thumb={h_thumb}, expanded={h_expanded_nested})"
+        );
+    }
+
+    #[test]
+    fn test_format_chan_post_timestamp_modes_and_fallback() {
+        let mut fallback_post = Post {
+            no: 1,
+            time: 0,
+            now: Some("01/01/25(Wed)00:00:00".to_string()),
+            ..Post::default()
+        };
+        assert_eq!(
+            format_chan_post_timestamp(&fallback_post, scry_core::TimestampDisplayMode::SystemTime)
+                .as_deref(),
+            Some("01/01/25(Wed)00:00:00")
+        );
+        fallback_post.now = Some(String::new());
+        assert_eq!(
+            format_chan_post_timestamp(&fallback_post, scry_core::TimestampDisplayMode::SystemTime),
+            None
+        );
+
+        let timed_post = Post {
+            no: 2,
+            time: 1_700_000_000,
+            now: Some("11/14/23(Tue)17:13:20".to_string()),
+            ..Post::default()
+        };
+        let expected_sys = scry_runtime::format_post_timestamp(
+            1_700_000_000,
+            scry_core::TimestampDisplayMode::SystemTime,
+            timed_post.now.as_deref(),
+        );
+        assert_eq!(
+            format_chan_post_timestamp(&timed_post, scry_core::TimestampDisplayMode::SystemTime),
+            Some(expected_sys)
+        );
+        let rel = format_chan_post_timestamp(&timed_post, scry_core::TimestampDisplayMode::Relative);
+        assert!(
+            rel.as_deref().is_some_and(|s| s.ends_with("ago") || s == "just now"),
+            "expected relative timestamp, got {rel:?}"
         );
     }
 }

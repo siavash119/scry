@@ -10,6 +10,8 @@ use super::store::{
 };
 
 pub const DEFAULT_AUTO_REFRESH_INTERVAL_SECS: u32 = 60;
+pub const DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS: u32 = 0;
+pub const MAX_AUTO_REFRESH_STALE_PAGES_MINS: u32 = 10_080;
 pub const DEFAULT_X_THREAD_FOLDER_TEMPLATE: &str = "threads/{handle}/{YYYY-MM}/{thread}";
 pub const DEFAULT_X_MEDIA_FILENAME_TEMPLATE: &str = "{post}_{index}_{media_id}";
 
@@ -321,6 +323,8 @@ pub struct XSettings {
     #[serde(default = "default_auto_refresh_interval_secs")]
     pub auto_refresh_interval_secs: u32,
     #[serde(default)]
+    pub auto_refresh_stale_pages_mins: u32,
+    #[serde(default)]
     pub external_playback_mode: XExternalPlaybackMode,
     #[serde(default = "default_true")]
     pub prefer_status_url_for_player: bool,
@@ -366,6 +370,7 @@ impl Default for XSettings {
             rolling_max_size_mib: DEFAULT_ROLLING_MAX_SIZE_MIB,
             filter_rules: Vec::new(),
             auto_refresh_interval_secs: DEFAULT_AUTO_REFRESH_INTERVAL_SECS,
+            auto_refresh_stale_pages_mins: DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS,
             external_playback_mode: XExternalPlaybackMode::DownloadArchiveThenPlay,
             prefer_status_url_for_player: true,
             hide_posts_before_op: false,

@@ -496,6 +496,7 @@ pub struct PostCard<'p, 'a, Message> {
     is_matched: bool,
     is_compact: bool,
     font_scale: f32,
+    timestamp_display_mode: scry_core::TimestampDisplayMode,
     number_prefix: Cow<'a, str>,
     number_color_override: Option<iced::Color>,
     subject_color_override: Option<iced::Color>,
@@ -547,6 +548,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             is_matched: false,
             is_compact: false,
             font_scale: 1.0,
+            timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
             number_prefix: Cow::Borrowed("#"),
             number_color_override: None,
             subject_color_override: None,
@@ -588,6 +590,12 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
 
     pub fn flag_from_ctx(mut self, ctx: ViewContext<'_, '_>) -> Self {
         self.flag_handle = ctx.resolve_post_flag_handle(self.post);
+        self.timestamp_display_mode = ctx.timestamp_display_mode;
+        self
+    }
+
+    pub fn timestamp_display_mode(mut self, mode: scry_core::TimestampDisplayMode) -> Self {
+        self.timestamp_display_mode = mode;
         self
     }
 
@@ -997,9 +1005,12 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             );
         }
 
-        if let Some(now) = &self.post.now {
+        if let Some(now) = crate::core::geometry::format_chan_post_timestamp(
+            self.post,
+            self.timestamp_display_mode,
+        ) {
             card = card.push_header_item(
-                text(now.clone())
+                text(now)
                     .size(s_meta)
                     .wrapping(Wrapping::None)
                     .color(p.text_muted)
@@ -1139,6 +1150,7 @@ pub struct PostCardWidthSpec<'a> {
     pub show_op_badge: bool,
     pub show_sticky_badge: bool,
     pub show_deleted_badge: bool,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
     pub leading_header_items: &'a [HeaderItemSpec<'a>],
     pub trailing_header_items: &'a [HeaderItemSpec<'a>],
     pub right_header_items: &'a [HeaderItemSpec<'a>],
@@ -1200,6 +1212,7 @@ impl<'a> PostCardWidthSpec<'a> {
             show_op_badge: self.show_op_badge,
             show_sticky_badge: self.show_sticky_badge,
             show_deleted_badge: self.show_deleted_badge,
+            timestamp_display_mode: self.timestamp_display_mode,
             leading_header_items: &leading_items,
             trailing_header_items: &trailing_items,
             right_header_items: &right_items,
@@ -1385,6 +1398,7 @@ pub fn build_stream_post_universal_card_spec<'a>(
 /// Computes the `u64` geometry cache key via [`scry_iced::compute_stream_geometry_key`]
 /// covering global stream parameters (single-post mutations evict individual items via
 /// [`ModelTabSession::dirty_posts_since`] without wiping unrelated cards' measured heights).
+#[allow(clippy::too_many_arguments)]
 pub fn layout_geometry_key_with_card_width(
     session: &ModelTabSession,
     viewport_width: f32,
@@ -1393,9 +1407,11 @@ pub fn layout_geometry_key_with_card_width(
     font_scale: f32,
     width_mode: PostCardWidthMode,
     max_card_width: f32,
+    timestamp_display_mode: scry_core::TimestampDisplayMode,
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     is_container.hash(&mut hasher);
+    timestamp_display_mode.hash(&mut hasher);
     session.show_archive_subposts().hash(&mut hasher);
     session.dirty_all_epoch().hash(&mut hasher);
     session.in_page_search_highlight().hash(&mut hasher);
@@ -1466,6 +1482,7 @@ pub fn estimate_post_card_height(
         params.font_scale,
         params.width_mode,
         params.max_card_width,
+        params.timestamp_display_mode,
     );
     let cache_key =
         stream_item_cache_key(params.is_container, item.board_code, item.post.stream_key());

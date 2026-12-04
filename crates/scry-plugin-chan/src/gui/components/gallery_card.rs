@@ -26,6 +26,7 @@ pub struct GalleryCard<'a, Message> {
     palette: AppPalette,
     font_scale: f32,
     layout_mode: GalleryLayoutMode,
+    timestamp_display_mode: scry_core::TimestampDisplayMode,
     is_focused: bool,
     is_selected: bool,
     card_id: Id,
@@ -56,6 +57,7 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
             palette: *ctx.palette,
             font_scale: 1.0,
             layout_mode: ctx.gallery_layout_mode,
+            timestamp_display_mode: ctx.timestamp_display_mode,
             is_focused: false,
             is_selected: false,
             card_id,
@@ -185,7 +187,10 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
 
         let header_row = if let Some(badge) = self.source_badge {
             let post_no_widget: Element<'a, Message> =
-                if let Some(date) = post.now.as_deref().filter(|d| !d.is_empty()) {
+                if let Some(date) = crate::core::geometry::format_chan_post_timestamp(
+                    post,
+                    self.timestamp_display_mode,
+                ) {
                     iced::widget::tooltip(
                         post_num_label,
                         container(text(date).size(10).color(p.text_primary))
@@ -587,6 +592,7 @@ mod tests {
                 filters: &[],
                 is_refreshing: false,
                 image_scaling_mode: scry_core::ImageScalingMode::TiledCpu,
+                timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
                 smooth_wheel_scrolling: false,
                 scale_factor: 1.0,
                 modifiers: iced::keyboard::Modifiers::empty(),

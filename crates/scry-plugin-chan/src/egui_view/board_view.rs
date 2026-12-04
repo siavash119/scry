@@ -55,6 +55,7 @@ pub fn ui_board_view(
     let width_mode = core.settings.post_card_width_mode;
     let max_card_width = core.settings.effective_post_card_max_width();
     let op_max_h_setting = core.settings.effective_op_comment_max_height();
+    let timestamp_display_mode = ctx.timestamp_display_mode;
 
     tab_cache.sync_session_frame_checks(session, &tab_kind, &core.compiled_filters);
 
@@ -71,6 +72,11 @@ pub fn ui_board_view(
                     .color(p.text_primary),
             );
             ui_toolbar_pill(left_ui, &format!("Page {page}"), &p);
+            if let Some(refreshed_lbl) =
+                crate::model::session::format_last_refreshed_pill(session.last_refreshed_unix())
+            {
+                ui_toolbar_pill(left_ui, &refreshed_lbl, &p);
+            }
 
             if ui_toolbar_button(left_ui, "📋 Catalog", &p).clicked() {
                 out_messages.push(Message::Board(BoardMessage::OpenCatalog(
@@ -439,6 +445,7 @@ pub fn ui_board_view(
                                 show_op_badge: false,
                                 show_sticky_badge: false,
                                 show_deleted_badge: false,
+                                timestamp_display_mode,
                                 leading_header_items: &[],
                                 trailing_header_items: &[],
                                 right_header_items: &[],
@@ -487,6 +494,7 @@ pub fn ui_board_view(
                             show_op_badge: false,
                             show_sticky_badge: true,
                             show_deleted_badge: false,
+                            timestamp_display_mode,
                             leading_header_items: &leading,
                             trailing_header_items: &trailing,
                             right_header_items: &right,
@@ -655,7 +663,10 @@ pub fn ui_board_view(
                         if let Some(ref trip) = op.trip {
                             ui.label(RichText::new(trip).size(s_body).color(p.accent_green));
                         }
-                        if let Some(ref now) = op.now {
+                        if let Some(now) = crate::core::geometry::format_chan_post_timestamp(
+                            op,
+                            timestamp_display_mode,
+                        ) {
                             ui.label(RichText::new(now).size(s_meta).color(p.text_muted));
                         }
                         ui.label(RichText::new(stats_owned).size(11.0).color(p.text_muted));
@@ -998,6 +1009,7 @@ fn render_board_preview_reply(
     let s_meta = (10.0 * scale).round();
     let width_mode = core.settings.post_card_width_mode;
     let max_card_width = core.settings.effective_post_card_max_width();
+    let timestamp_display_mode = ctx.timestamp_display_mode;
 
     let reply_card_path = vec![thread_no, reply.no];
     let reply_media_path = vec![reply.no];
@@ -1089,6 +1101,7 @@ fn render_board_preview_reply(
                     show_op_badge: false,
                     show_sticky_badge: false,
                     show_deleted_badge: false,
+                    timestamp_display_mode,
                     leading_header_items: &[],
                     trailing_header_items: &[],
                     right_header_items: &[],
@@ -1187,7 +1200,10 @@ fn render_board_preview_reply(
                 if let Some(ref trip) = reply.trip {
                     ui.label(RichText::new(trip).size(s_body).color(p.accent_green));
                 }
-                if let Some(ref now) = reply.now {
+                if let Some(now) = crate::core::geometry::format_chan_post_timestamp(
+                    reply,
+                    timestamp_display_mode,
+                ) {
                     ui.label(RichText::new(now).size(s_meta).color(p.text_muted));
                 }
             });

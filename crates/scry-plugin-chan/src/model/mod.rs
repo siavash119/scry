@@ -15,5 +15,5 @@ pub use api::{MediaRef, PostAttachment};
 pub use repository::{
     ChanRepository, CrossQuoteFetchOutcome, IngestionPhase, MaintenanceRepo,
     PreparedBoardData, PreparedCatalogData, PreparedMergedData, PreparedThreadData,
-    PreparedThreadError, ScopedChanRepo,
+    PreparedThreadError, ScopedChanRepo, is_cached_page_stale,
 };

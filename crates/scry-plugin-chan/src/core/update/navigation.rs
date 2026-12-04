@@ -263,7 +263,13 @@ impl ChanCore {
                     return you_task;
                 }
                 self.is_refreshing = true;
-                load_board_initial(scoped_repo, tab_id, board_code, *page)
+                load_board_initial(
+                    scoped_repo,
+                    tab_id,
+                    board_code,
+                    *page,
+                    self.settings.effective_auto_refresh_stale_boards_mins(),
+                )
             }
             TabKind::View(
                 route @ ChanRoute::Thread {
@@ -349,7 +355,12 @@ impl ChanCore {
                     return you_task;
                 }
                 self.is_refreshing = true;
-                load_catalog_initial(scoped_repo, tab_id, board_code)
+                load_catalog_initial(
+                    scoped_repo,
+                    tab_id,
+                    board_code,
+                    self.settings.effective_auto_refresh_stale_boards_mins(),
+                )
             }
             TabKind::Container => {
                 let all_loaded_in_memory =
