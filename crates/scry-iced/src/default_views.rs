@@ -502,6 +502,7 @@ pub struct UnifiedFeedViewContext<'a, 'b> {
     pub mode_bar: Option<Element<'a, DefaultViewMessage>>,
     pub media_cache: &'b MediaCache,
     pub image_scaling_mode: ImageScalingMode,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
     pub scale_factor: f32,
     pub smooth_wheel_scrolling: bool,
     pub card_width_mode: CardWidthMode,
@@ -529,6 +530,7 @@ pub fn view_container_unified_feed<'a>(
     let p = ctx.palette;
     let media_cache = ctx.media_cache;
     let image_scaling_mode = ctx.image_scaling_mode;
+    let timestamp_display_mode = ctx.timestamp_display_mode;
     let scale_factor = ctx.scale_factor;
     let smooth_wheel = ctx.smooth_wheel_scrolling;
     let card_width_mode = ctx.card_width_mode;
@@ -708,7 +710,8 @@ pub fn view_container_unified_feed<'a>(
                         .into_element();
                 }
                 let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
-                let time_str = item.timestamp_display.clone();
+                let time_str =
+                    scry_runtime::unified_feed_timestamp_display(item, timestamp_display_mode);
 
                 let semantic_border = if item.is_highlighted {
                     Some((p.accent_orange, 2.0))
@@ -1280,9 +1283,13 @@ pub fn build_unified_feed_screenshot_cards<'a>(
             );
         }
 
-        if !item.timestamp_display.is_empty() {
+        let time_str = scry_runtime::unified_feed_timestamp_display(
+            item,
+            scry_core::TimestampDisplayMode::SystemTime,
+        );
+        if !time_str.is_empty() {
             card = card.push_header_item(
-                text(item.timestamp_display.clone())
+                text(time_str)
                     .size(11.5 * font_scale)
                     .wrapping(iced::widget::text::Wrapping::None)
                     .color(p.text_muted)

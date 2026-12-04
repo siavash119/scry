@@ -65,6 +65,7 @@ pub struct AppSettings {
     pub auto_archive: bool,
     pub auto_update_threads: bool,
     pub auto_update_interval_secs: u64,
+    pub auto_refresh_stale_boards_mins: u32,
     pub auto_scroll_at_bottom: bool,
     pub auto_scroll_background_at_bottom: bool,
     pub post_font_size: u16,
@@ -108,6 +109,8 @@ struct AppSettingsWire {
     auto_update_threads: bool,
     #[serde(default = "default_auto_update_interval_secs")]
     auto_update_interval_secs: u64,
+    #[serde(default)]
+    auto_refresh_stale_boards_mins: u32,
     #[serde(default = "default_true")]
     auto_scroll_at_bottom: bool,
     #[serde(default)]
@@ -182,6 +185,9 @@ impl From<AppSettings> for AppSettingsWire {
             auto_archive: s.auto_archive,
             auto_update_threads: s.auto_update_threads,
             auto_update_interval_secs: s.auto_update_interval_secs,
+            auto_refresh_stale_boards_mins: AppSettings::clamp_auto_refresh_stale_boards_mins(
+                s.auto_refresh_stale_boards_mins,
+            ),
             auto_scroll_at_bottom: s.auto_scroll_at_bottom,
             auto_scroll_background_at_bottom: s.auto_scroll_background_at_bottom,
             post_font_size: Some(AppSettings::clamp_post_font_size(s.post_font_size)),
@@ -296,6 +302,9 @@ impl From<AppSettingsWire> for AppSettings {
             auto_archive: w.auto_archive,
             auto_update_threads: w.auto_update_threads,
             auto_update_interval_secs: w.auto_update_interval_secs,
+            auto_refresh_stale_boards_mins: AppSettings::clamp_auto_refresh_stale_boards_mins(
+                w.auto_refresh_stale_boards_mins,
+            ),
             auto_scroll_at_bottom: w.auto_scroll_at_bottom,
             auto_scroll_background_at_bottom: w.auto_scroll_background_at_bottom,
             post_font_size,
@@ -349,6 +358,9 @@ fn default_screenshots_dir() -> PathBuf {
 pub const DEFAULT_AUTO_UPDATE_INTERVAL_SECS: u64 = 30;
 pub const MIN_AUTO_UPDATE_INTERVAL_SECS: u64 = 10;
 pub const MAX_AUTO_UPDATE_INTERVAL_SECS: u64 = 3600;
+
+pub const DEFAULT_AUTO_REFRESH_STALE_BOARDS_MINS: u32 = 0;
+pub const MAX_AUTO_REFRESH_STALE_BOARDS_MINS: u32 = 10_080;
 
 pub const DEFAULT_POST_FONT_SIZE_PT: u16 = 13;
 pub const MIN_POST_FONT_SIZE_PT: u16 = 9;
@@ -428,6 +440,7 @@ impl Default for AppSettings {
             auto_archive: true,
             auto_update_threads: true,
             auto_update_interval_secs: DEFAULT_AUTO_UPDATE_INTERVAL_SECS,
+            auto_refresh_stale_boards_mins: DEFAULT_AUTO_REFRESH_STALE_BOARDS_MINS,
             auto_scroll_at_bottom: true,
             auto_scroll_background_at_bottom: false,
             post_font_size: DEFAULT_POST_FONT_SIZE_PT,
@@ -514,6 +527,16 @@ impl AppSettings {
     /// Returns the effective thread auto-update interval in seconds, clamped to `[10, 3600]`.
     pub fn effective_auto_update_interval_secs(&self) -> u64 {
         Self::clamp_auto_update_interval_secs(self.auto_update_interval_secs)
+    }
+
+    /// Clamps stale board/catalog auto-refresh threshold (in minutes) to `[0, 10080]` (`0` = Off).
+    pub fn clamp_auto_refresh_stale_boards_mins(mins: u32) -> u32 {
+        mins.min(MAX_AUTO_REFRESH_STALE_BOARDS_MINS)
+    }
+
+    /// Returns the effective stale board/catalog auto-refresh threshold in minutes (`0` = Off, `<= 10080`).
+    pub fn effective_auto_refresh_stale_boards_mins(&self) -> u32 {
+        Self::clamp_auto_refresh_stale_boards_mins(self.auto_refresh_stale_boards_mins)
     }
 
     /// Clamps a post base font size (in points) into `[MIN_POST_FONT_SIZE_PT, MAX_POST_FONT_SIZE_PT]`.
@@ -881,6 +904,7 @@ pub fn reconcile_settings_change(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingsNumericField {
     AutoUpdateIntervalSecs,
+    AutoRefreshStaleBoardsMins,
     PostFontSizePt,
     OpCommentMaxHeightPx,
     PostCardMaxWidthPx,
@@ -891,8 +915,9 @@ pub enum SettingsNumericField {
 }
 
 impl SettingsNumericField {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::AutoUpdateIntervalSecs,
+        Self::AutoRefreshStaleBoardsMins,
         Self::PostFontSizePt,
         Self::OpCommentMaxHeightPx,
         Self::PostCardMaxWidthPx,
@@ -906,6 +931,9 @@ impl SettingsNumericField {
         match self {
             Self::AutoUpdateIntervalSecs => {
                 settings.effective_auto_update_interval_secs().to_string()
+            }
+            Self::AutoRefreshStaleBoardsMins => {
+                settings.effective_auto_refresh_stale_boards_mins().to_string()
             }
             Self::PostFontSizePt => settings.effective_post_font_size().to_string(),
             Self::OpCommentMaxHeightPx => {
@@ -934,6 +962,15 @@ impl SettingsNumericField {
                 if let Ok(parsed) = trimmed.parse::<u64>() {
                     settings.auto_update_interval_secs =
                         AppSettings::clamp_auto_update_interval_secs(parsed);
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::AutoRefreshStaleBoardsMins => {
+                if let Ok(parsed) = trimmed.parse::<u32>() {
+                    settings.auto_refresh_stale_boards_mins =
+                        AppSettings::clamp_auto_refresh_stale_boards_mins(parsed);
                     true
                 } else {
                     false
@@ -1023,6 +1060,16 @@ impl SettingsNumericField {
                 settings.auto_update_interval_secs =
                     AppSettings::clamp_auto_update_interval_secs(raw);
             }
+            Self::AutoRefreshStaleBoardsMins => {
+                let delta = i64::from(steps).saturating_mul(5);
+                let cur = i64::from(settings.effective_auto_refresh_stale_boards_mins());
+                let raw = cur
+                    .saturating_add(delta)
+                    .clamp(0, i64::from(MAX_AUTO_REFRESH_STALE_BOARDS_MINS))
+                    as u32;
+                settings.auto_refresh_stale_boards_mins =
+                    AppSettings::clamp_auto_refresh_stale_boards_mins(raw);
+            }
             Self::PostFontSizePt => {
                 let cur = i32::from(settings.effective_post_font_size());
                 settings.post_font_size = cur
@@ -1110,6 +1157,7 @@ impl SettingsNumericField {
 
     fn apply_zero(self, settings: &mut AppSettings) {
         match self {
+            Self::AutoRefreshStaleBoardsMins => settings.auto_refresh_stale_boards_mins = 0,
             Self::OpCommentMaxHeightPx => settings.op_comment_max_height = 0.0,
             Self::PostCardMaxWidthPx => settings.post_card_max_width = 0.0,
             _ => {}
@@ -1121,6 +1169,10 @@ impl SettingsNumericField {
             Self::AutoUpdateIntervalSecs => {
                 settings.auto_update_interval_secs = DEFAULT_AUTO_UPDATE_INTERVAL_SECS;
                 "Reset auto-update interval to default."
+            }
+            Self::AutoRefreshStaleBoardsMins => {
+                settings.auto_refresh_stale_boards_mins = DEFAULT_AUTO_REFRESH_STALE_BOARDS_MINS;
+                "Reset stale board/catalog auto-refresh to Off."
             }
             Self::PostFontSizePt => {
                 settings.post_font_size = DEFAULT_POST_FONT_SIZE_PT;
@@ -3585,6 +3637,13 @@ fn build_general_section_spec(
     )
     .with_subtitle("Typography scale, post card horizontal width layout, and OP post preview height.");
 
+    let stale_board_mins = settings.effective_auto_refresh_stale_boards_mins();
+    let stale_board_value_display = if stale_board_mins == 0 {
+        "Off".to_string()
+    } else {
+        format!("{stale_board_mins}m")
+    };
+
     let updates_card = SettingsCardSpec::new(
         "Thread Auto-Updates",
         vec![
@@ -3610,6 +3669,23 @@ fn build_general_section_spec(
                     extra_chips: Vec::new(),
                     show_reset: settings.effective_auto_update_interval_secs()
                         != DEFAULT_AUTO_UPDATE_INTERVAL_SECS,
+                },
+            ),
+            numeric_stepper_control(
+                state,
+                NumericStepperUiSpec {
+                    field: SettingsNumericField::AutoRefreshStaleBoardsMins,
+                    label: "Auto-Refresh Stale Index/Catalog",
+                    description: "Automatically refresh cached board index and catalog pages on open when older than this many minutes (0 = Off, manual refresh only).",
+                    value_display: stale_board_value_display,
+                    placeholder: "0",
+                    input_width_px: 54.0,
+                    decrement_label: "−5m",
+                    can_decrement: stale_board_mins > 0,
+                    increment_label: "+5m",
+                    can_increment: stale_board_mins < MAX_AUTO_REFRESH_STALE_BOARDS_MINS,
+                    extra_chips: Vec::new(),
+                    show_reset: stale_board_mins != DEFAULT_AUTO_REFRESH_STALE_BOARDS_MINS,
                 },
             ),
             SettingsControlSpec::toggle_with_id(
@@ -5471,5 +5547,69 @@ mod tests {
                     if title == "Rule Syntax (4chan X Compatible)"
             )
         }));
+    }
+
+    #[test]
+    fn test_auto_refresh_stale_boards_mins_persistence_and_stepper() {
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.auto_refresh_stale_boards_mins, 0);
+        assert_eq!(settings.effective_auto_refresh_stale_boards_mins(), 0);
+
+        // Missing field in legacy JSON defaults to 0 (Off)
+        let from_legacy: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(from_legacy.auto_refresh_stale_boards_mins, 0);
+
+        // Persists and clamps to MAX_AUTO_REFRESH_STALE_BOARDS_MINS (10080)
+        settings.auto_refresh_stale_boards_mins = 45;
+        let json = serde_json::to_string(&settings).unwrap();
+        let reloaded: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(reloaded.auto_refresh_stale_boards_mins, 45);
+
+        let over_max: AppSettings =
+            serde_json::from_str(r#"{"auto_refresh_stale_boards_mins": 999999}"#).unwrap();
+        assert_eq!(
+            over_max.auto_refresh_stale_boards_mins,
+            MAX_AUTO_REFRESH_STALE_BOARDS_MINS
+        );
+
+        // Stepper + input parsing + reset via ChanSettingsState
+        let mut state = ChanSettingsState::new(&reloaded);
+        let mut cookies = ChanCookieStore::default();
+        let def_storage = PathBuf::from("/tmp/scry-storage");
+        let def_shots = PathBuf::from("/tmp/scry-shots");
+        let mut s = AppSettings::default();
+
+        let _ = state.apply_message(
+            &mut s,
+            &mut cookies,
+            &def_storage,
+            &def_shots,
+            SettingsMessage::StepNumeric {
+                field: SettingsNumericField::AutoRefreshStaleBoardsMins,
+                steps: 3,
+            },
+        );
+        assert_eq!(s.auto_refresh_stale_boards_mins, 15);
+
+        let _ = state.apply_message(
+            &mut s,
+            &mut cookies,
+            &def_storage,
+            &def_shots,
+            SettingsMessage::NumericInputChanged {
+                field: SettingsNumericField::AutoRefreshStaleBoardsMins,
+                value: "120".to_string(),
+            },
+        );
+        assert_eq!(s.auto_refresh_stale_boards_mins, 120);
+
+        let _ = state.apply_message(
+            &mut s,
+            &mut cookies,
+            &def_storage,
+            &def_shots,
+            SettingsMessage::ResetNumeric(SettingsNumericField::AutoRefreshStaleBoardsMins),
+        );
+        assert_eq!(s.auto_refresh_stale_boards_mins, 0);
     }
 }

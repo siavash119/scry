@@ -1436,7 +1436,7 @@ async fn test_multiboard_4chan_and_8chan_moe_progressive_fanout_sorting_pills_an
     // Synthesized Board Index for 4chan /g+v/ reuses cached catalog.json + conditional 304s and preserves last_replies
     let (phase_cached, cached_board_res) = repo
         .scoped_for_site(&SiteId::four_chan(), false)
-        .load_board_cached_or_remote("g+v", 1)
+        .load_board_cached_or_remote("g+v", 1, 0)
         .await;
     assert!(phase_cached.is_cached_disk());
     let synth_page = cached_board_res.expect("synthesized 4chan multiboard index").page;
@@ -1992,7 +1992,7 @@ fn test_eight_chan_moe_never_falls_back_to_bundled_fixtures_and_surfaces_board_c
 
     // 1. HTML gate (`disclaimer.html`) or non-JSON response on 8chan.moe must NEVER return
     //    FIXTURE_INDEX_PAGE (#100000000 "Official Rust Desktop Client Development") or FIXTURE_THREAD!
-    let (_, board_res_0) = rt.block_on(scoped.load_board_cached_or_remote("t", 1));
+    let (_, board_res_0) = rt.block_on(scoped.load_board_cached_or_remote("t", 1, 0));
     let board_err_0 = board_res_0.expect_err(
         "Non-fixture 8chan.moe board load on HTML disclaimer gate must NOT return bundled placeholder index!",
     );

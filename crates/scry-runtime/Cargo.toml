@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 aes = "0.9"
+chrono = "0.4"
 scry-core.workspace = true
 cipher = "0.5"
 dirs.workspace = true

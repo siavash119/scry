@@ -355,6 +355,7 @@ fn render_projected_nested_nodes<'a>(
                     available_h,
                     deeper_max_row_w,
                     0.0,
+                    ctx.timestamp_display_mode,
                 );
                 let (nested_card_len, nested_outer_w) = resolve_universal_post_card_width(
                     ctx,

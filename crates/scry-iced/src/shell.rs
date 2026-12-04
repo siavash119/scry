@@ -4310,6 +4310,11 @@ impl BrowserShell {
                     sidebar_width: if sidebar_visible { sidebar_width } else { 0.0 },
                     scale_factor: eff_scale_factor,
                     image_scaling_mode: self.core.settings().image_scaling_mode,
+                    timestamp_display_mode: self
+                        .core
+                        .settings()
+                        .shell_settings()
+                        .timestamp_display_mode,
                     scroll: self.core.settings().shell_settings().scroll_prefs(),
                     smooth_wheel_scrolling: self.core.settings().smooth_wheel_scrolling,
                     smooth_keyboard_scrolling: self.core.settings().smooth_keyboard_scrolling,
@@ -4711,6 +4716,7 @@ impl BrowserShell {
                         mode_bar: Some(mode_bar),
                         media_cache: &self.media_cache,
                         image_scaling_mode: view_ctx.image_scaling_mode,
+                        timestamp_display_mode: view_ctx.timestamp_display_mode,
                         scale_factor: view_ctx.scale_factor,
                         smooth_wheel_scrolling: view_ctx.smooth_wheel_scrolling,
                         card_width_mode: surface.card_width_mode,

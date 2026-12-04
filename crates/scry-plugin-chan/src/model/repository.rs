@@ -78,12 +78,31 @@ pub struct PreparedThreadError {
 pub struct PreparedBoardData {
     pub page: IndexPage,
     pub board_you_posts: Option<HashMap<u64, String>>,
+    pub refreshed_at_unix: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
 pub struct PreparedCatalogData {
     pub threads: Vec<CatalogThread>,
     pub board_you_posts: Option<HashMap<u64, String>>,
+    pub refreshed_at_unix: Option<i64>,
+}
+
+/// Returns whether a cached Board Index or Catalog page should trigger a background remote catch-up
+/// fetch given its disk `mtime` (`refreshed_at_unix`), the user's configured `stale_after_mins`
+/// (`0` = Off / manual refresh only), and `now_unix`.
+pub fn is_cached_page_stale(
+    refreshed_at_unix: Option<i64>,
+    stale_after_mins: u32,
+    now_unix: i64,
+) -> bool {
+    if stale_after_mins == 0 {
+        return false;
+    }
+    match refreshed_at_unix {
+        None => true,
+        Some(ts) => now_unix.saturating_sub(ts) >= i64::from(stale_after_mins) * 60,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1367,6 +1386,7 @@ impl ScopedChanRepo {
         PreparedBoardData {
             page: index,
             board_you_posts,
+            refreshed_at_unix: None,
         }
     }
 
@@ -1417,6 +1437,7 @@ impl ScopedChanRepo {
         PreparedCatalogData {
             threads,
             board_you_posts,
+            refreshed_at_unix: None,
         }
     }
 
@@ -1712,11 +1733,12 @@ impl ScopedChanRepo {
         (clean_b, resolved_thread_no, prepared)
     }
 
-    /// Two-phase initial board index load (`CachedDisk` -> `RemoteSynced`).
+    /// Two-phase initial board index load (`CachedDisk` -> optional `RemoteSynced` when stale).
     pub async fn load_board_cached_or_remote(
         &self,
         board_code: &str,
         page: u32,
+        stale_after_mins: u32,
     ) -> (IngestionPhase, Result<PreparedBoardData, String>) {
         let clean_b = ArchiveStore::clean_board(board_code);
         if self.client.site.dialect == ChanDialect::FourChan
@@ -1731,12 +1753,16 @@ impl ScopedChanRepo {
                 let disk_hit = tokio::task::spawn_blocking(move || {
                     archive_cloned.invalidate_negative_caches();
                     let mut per_board = Vec::new();
+                    let mut max_mtime: Option<i64> = None;
                     for b in &boards {
-                        if let Some(cached_text) =
-                            archive_cloned.load_cached_file(b.as_str(), "catalog.json")
+                        if let Some((cached_text, mtime)) =
+                            archive_cloned.load_cached_file_with_mtime(b.as_str(), "catalog.json")
                             && let Ok(cat) =
                                 parse_site_catalog(&cached_text, &client_cloned.site, b.as_str())
                         {
+                            if let Some(ts) = mtime {
+                                max_mtime = Some(max_mtime.map_or(ts, |prev| prev.max(ts)));
+                            }
                             client_cloned.download_catalog_thumbnails(
                                 Some(&archive_cloned),
                                 b.as_str(),
@@ -1757,8 +1783,15 @@ impl ScopedChanRepo {
                         &client_cloned.site.id,
                     );
                     let index = synthesize_multiboard_index_page(&merged, page);
-                    let prepared = scoped.prepare_board_data_blocking(&b_for_disk, index);
-                    Some((!client_cloned.is_fixture(), prepared))
+                    let mut prepared = scoped.prepare_board_data_blocking(&b_for_disk, index);
+                    prepared.refreshed_at_unix = max_mtime;
+                    let needs_remote_catchup = !client_cloned.is_fixture()
+                        && is_cached_page_stale(
+                            prepared.refreshed_at_unix,
+                            stale_after_mins,
+                            chrono::Utc::now().timestamp(),
+                        );
+                    Some((needs_remote_catchup, prepared))
                 })
                 .await
                 .ok()
@@ -1784,9 +1817,9 @@ impl ScopedChanRepo {
             let b_for_disk = clean_b.clone();
             let disk_hit = tokio::task::spawn_blocking(move || {
                 archive_cloned.invalidate_negative_caches();
-                let cached_text = archive_cloned
-                    .load_cached_file(&b_for_disk, &format!("index_page_{page}.json"))
-                    .filter(|c| {
+                let (cached_text, mtime_unix) = archive_cloned
+                    .load_cached_file_with_mtime(&b_for_disk, &format!("index_page_{page}.json"))
+                    .filter(|(c, _)| {
                         !(!client_cloned.is_fixture()
                             && client_cloned.site.dialect == ChanDialect::LynxChan
                             && ChanClient::is_poisoned_bundled_fixture_json(c))
@@ -1798,8 +1831,15 @@ impl ScopedChanRepo {
                     &b_for_disk,
                     &index,
                 );
-                let prepared = scoped.prepare_board_data_blocking(&b_for_disk, index);
-                Some((!client_cloned.is_fixture(), prepared))
+                let mut prepared = scoped.prepare_board_data_blocking(&b_for_disk, index);
+                prepared.refreshed_at_unix = mtime_unix;
+                let needs_remote_catchup = !client_cloned.is_fixture()
+                    && is_cached_page_stale(
+                        prepared.refreshed_at_unix,
+                        stale_after_mins,
+                        chrono::Utc::now().timestamp(),
+                    );
+                Some((needs_remote_catchup, prepared))
             })
             .await
             .ok()
@@ -1835,7 +1875,9 @@ impl ScopedChanRepo {
             let index = synthesize_multiboard_index_page(&cat.threads, page);
             let scoped = self.clone();
             return tokio::task::spawn_blocking(move || {
-                scoped.prepare_board_data_blocking(&clean_b, index)
+                let mut prepared = scoped.prepare_board_data_blocking(&clean_b, index);
+                prepared.refreshed_at_unix = Some(chrono::Utc::now().timestamp());
+                prepared
             })
             .await
             .map_err(|e| e.to_string());
@@ -1847,15 +1889,20 @@ impl ScopedChanRepo {
             .await
             .map_err(|e| e.to_string())?;
         let scoped = self.clone();
-        tokio::task::spawn_blocking(move || scoped.prepare_board_data_blocking(&clean_b, index))
-            .await
-            .map_err(|e| e.to_string())
+        tokio::task::spawn_blocking(move || {
+            let mut prepared = scoped.prepare_board_data_blocking(&clean_b, index);
+            prepared.refreshed_at_unix = Some(chrono::Utc::now().timestamp());
+            prepared
+        })
+        .await
+        .map_err(|e| e.to_string())
     }
 
-    /// Two-phase initial catalog load (`CachedDisk` -> `RemoteSynced`).
+    /// Two-phase initial catalog load (`CachedDisk` -> optional `RemoteSynced` when stale).
     pub async fn load_catalog_cached_or_remote(
         &self,
         board_code: &str,
+        stale_after_mins: u32,
     ) -> (IngestionPhase, Result<PreparedCatalogData, String>) {
         let clean_b = ArchiveStore::clean_board(board_code);
         if let Some(BoardSpec::Multi(boards)) =
@@ -1869,12 +1916,16 @@ impl ScopedChanRepo {
                 let disk_hit = tokio::task::spawn_blocking(move || {
                     archive_cloned.invalidate_negative_caches();
                     let mut per_board = Vec::new();
+                    let mut max_mtime: Option<i64> = None;
                     for b in &boards {
-                        if let Some(cached_text) =
-                            archive_cloned.load_cached_file(b.as_str(), "catalog.json")
+                        if let Some((cached_text, mtime)) =
+                            archive_cloned.load_cached_file_with_mtime(b.as_str(), "catalog.json")
                             && let Ok(cat) =
                                 parse_site_catalog(&cached_text, &client_cloned.site, b.as_str())
                         {
+                            if let Some(ts) = mtime {
+                                max_mtime = Some(max_mtime.map_or(ts, |prev| prev.max(ts)));
+                            }
                             client_cloned.download_catalog_thumbnails(
                                 Some(&archive_cloned),
                                 b.as_str(),
@@ -1894,8 +1945,15 @@ impl ScopedChanRepo {
                         per_board,
                         &client_cloned.site.id,
                     );
-                    let prepared = scoped.prepare_catalog_threads_blocking(&b_for_disk, merged);
-                    Some((!client_cloned.is_fixture(), prepared))
+                    let mut prepared = scoped.prepare_catalog_threads_blocking(&b_for_disk, merged);
+                    prepared.refreshed_at_unix = max_mtime;
+                    let needs_remote_catchup = !client_cloned.is_fixture()
+                        && is_cached_page_stale(
+                            prepared.refreshed_at_unix,
+                            stale_after_mins,
+                            chrono::Utc::now().timestamp(),
+                        );
+                    Some((needs_remote_catchup, prepared))
                 })
                 .await
                 .ok()
@@ -1921,9 +1979,9 @@ impl ScopedChanRepo {
             let b_for_disk = clean_b.clone();
             let disk_hit = tokio::task::spawn_blocking(move || {
                 archive_cloned.invalidate_negative_caches();
-                let cached_text = archive_cloned
-                    .load_cached_file(&b_for_disk, "catalog.json")
-                    .filter(|c| {
+                let (cached_text, mtime_unix) = archive_cloned
+                    .load_cached_file_with_mtime(&b_for_disk, "catalog.json")
+                    .filter(|(c, _)| {
                         !(!client_cloned.is_fixture()
                             && client_cloned.site.dialect == ChanDialect::LynxChan
                             && ChanClient::is_poisoned_bundled_fixture_json(c))
@@ -1935,8 +1993,15 @@ impl ScopedChanRepo {
                     &b_for_disk,
                     &catalog,
                 );
-                let prepared = scoped.prepare_catalog_data_blocking(&b_for_disk, catalog);
-                Some((!client_cloned.is_fixture(), prepared))
+                let mut prepared = scoped.prepare_catalog_data_blocking(&b_for_disk, catalog);
+                prepared.refreshed_at_unix = mtime_unix;
+                let needs_remote_catchup = !client_cloned.is_fixture()
+                    && is_cached_page_stale(
+                        prepared.refreshed_at_unix,
+                        stale_after_mins,
+                        chrono::Utc::now().timestamp(),
+                    );
+                Some((needs_remote_catchup, prepared))
             })
             .await
             .ok()
@@ -1967,9 +2032,13 @@ impl ScopedChanRepo {
             .map_err(|e| e.to_string())?;
         let scoped = self.clone();
         let board_owned = clean_b.to_string();
-        tokio::task::spawn_blocking(move || scoped.prepare_catalog_data_blocking(&board_owned, catalog))
-            .await
-            .map_err(|e| e.to_string())
+        tokio::task::spawn_blocking(move || {
+            let mut prepared = scoped.prepare_catalog_data_blocking(&board_owned, catalog);
+            prepared.refreshed_at_unix = Some(chrono::Utc::now().timestamp());
+            prepared
+        })
+        .await
+        .map_err(|e| e.to_string())
     }
 
     pub async fn fetch_catalog_prepared(
@@ -2051,6 +2120,7 @@ impl ScopedChanRepo {
                     let partial = PreparedCatalogData {
                         threads: merged_threads,
                         board_you_posts: merged_you.clone(),
+                        refreshed_at_unix: Some(chrono::Utc::now().timestamp()),
                     };
                     on_progress(&partial);
                 }
@@ -2072,6 +2142,7 @@ impl ScopedChanRepo {
         Ok(PreparedCatalogData {
             threads: final_threads,
             board_you_posts: merged_you,
+            refreshed_at_unix: Some(chrono::Utc::now().timestamp()),
         })
     }
 
@@ -3248,5 +3319,133 @@ impl MaintenanceRepo {
         }
         store.warm_thread_media_cache(clean_board, thread_no, &thread);
         Ok(thread)
+    }
+}
+
+#[cfg(test)]
+mod stale_refresh_tests {
+    use super::*;
+    use scry_core::TestSandbox;
+
+    #[test]
+    fn test_is_cached_page_stale_behavior() {
+        let now = 1_750_000_000_i64;
+        // 0 = Off / manual refresh only -> never stale, even if timestamp is None or ancient
+        assert!(!is_cached_page_stale(None, 0, now));
+        assert!(!is_cached_page_stale(Some(0), 0, now));
+        assert!(!is_cached_page_stale(Some(now - 999_999), 0, now));
+
+        // Non-zero threshold: None timestamp is treated as stale
+        assert!(is_cached_page_stale(None, 15, now));
+
+        // Fresh vs exact boundary vs stale
+        assert!(!is_cached_page_stale(Some(now - 14 * 60 - 59), 15, now));
+        assert!(is_cached_page_stale(Some(now - 15 * 60), 15, now));
+        assert!(is_cached_page_stale(Some(now - 30 * 60), 15, now));
+
+        // Future timestamp (clock skew) is not stale
+        assert!(!is_cached_page_stale(Some(now + 600), 15, now));
+    }
+
+    #[test]
+    fn test_cached_board_and_catalog_respect_stale_after_mins() {
+        let sandbox = TestSandbox::new("chan_stale_cache");
+        let archive = ArchiveStore::new(sandbox.path().to_path_buf());
+        let client = ChanClient::new(ChanSite::four_chan());
+        let repo = ChanRepository::new(client, archive.clone());
+        let scoped = repo.scoped_for_site(&SiteId::four_chan(), false);
+
+        let index_json = r#"{"threads":[{"posts":[{"no":1001,"now":"01/01/25(Wed)00:00:00","name":"Anonymous","sub":"Cached OP","com":"Hello cached index","time":1735689600,"resto":0}]}]}"#;
+        let catalog_json = r#"[{"page":1,"threads":[{"no":1001,"now":"01/01/25(Wed)00:00:00","name":"Anonymous","sub":"Cached Cat","com":"Hello cached catalog","time":1735689600,"replies":2,"images":1}]}]"#;
+
+        archive.save_cached_file("g", "index_page_1.json", index_json);
+        archive.save_cached_file("g", "catalog.json", catalog_json);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // 1. Default stale_after_mins == 0 -> CachedDisk with needs_remote_catchup: false
+        let (board_phase_off, board_res_off) =
+            rt.block_on(scoped.load_board_cached_or_remote("g", 1, 0));
+        assert_eq!(
+            board_phase_off,
+            IngestionPhase::CachedDisk {
+                needs_remote_catchup: false
+            }
+        );
+        let board_off = board_res_off.expect("cached board should load");
+        assert!(board_off.refreshed_at_unix.is_some());
+
+        let (cat_phase_off, cat_res_off) =
+            rt.block_on(scoped.load_catalog_cached_or_remote("g", 0));
+        assert_eq!(
+            cat_phase_off,
+            IngestionPhase::CachedDisk {
+                needs_remote_catchup: false
+            }
+        );
+        let cat_off = cat_res_off.expect("cached catalog should load");
+        assert!(cat_off.refreshed_at_unix.is_some());
+
+        // 2. Fresh file with stale_after_mins == 60 -> still needs_remote_catchup: false
+        let (board_phase_fresh, _) =
+            rt.block_on(scoped.load_board_cached_or_remote("g", 1, 60));
+        assert_eq!(
+            board_phase_fresh,
+            IngestionPhase::CachedDisk {
+                needs_remote_catchup: false
+            }
+        );
+        let (cat_phase_fresh, _) =
+            rt.block_on(scoped.load_catalog_cached_or_remote("g", 60));
+        assert_eq!(
+            cat_phase_fresh,
+            IngestionPhase::CachedDisk {
+                needs_remote_catchup: false
+            }
+        );
+
+        // 3. Backdate cached files by 2 hours -> stale_after_mins == 0 STILL false, stale_after_mins == 30 -> true!
+        let two_hours_ago =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+        for fname in ["index_page_1.json", "catalog.json"] {
+            let p = archive.cached_file_path("g", fname);
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(two_hours_ago)
+                .unwrap();
+        }
+
+        let (board_phase_old_off, _) =
+            rt.block_on(scoped.load_board_cached_or_remote("g", 1, 0));
+        assert_eq!(
+            board_phase_old_off,
+            IngestionPhase::CachedDisk {
+                needs_remote_catchup: false
+            }
+        );
+        let (board_phase_stale, board_res_stale) =
+            rt.block_on(scoped.load_board_cached_or_remote("g", 1, 30));
+        assert_eq!(
+            board_phase_stale,
+            IngestionPhase::CachedDisk {
+                needs_remote_catchup: true
+            }
+        );
+        assert!(board_res_stale.unwrap().refreshed_at_unix.is_some());
+
+        let (cat_phase_stale, cat_res_stale) =
+            rt.block_on(scoped.load_catalog_cached_or_remote("g", 30));
+        assert_eq!(
+            cat_phase_stale,
+            IngestionPhase::CachedDisk {
+                needs_remote_catchup: true
+            }
+        );
+        assert!(cat_res_stale.unwrap().refreshed_at_unix.is_some());
     }
 }

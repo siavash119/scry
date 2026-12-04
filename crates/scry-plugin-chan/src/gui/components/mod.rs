@@ -44,6 +44,7 @@ pub struct ViewContext<'a, 'h> {
     pub filters: &'a [FilterRule],
     pub is_refreshing: bool,
     pub image_scaling_mode: scry_core::ImageScalingMode,
+    pub timestamp_display_mode: scry_core::TimestampDisplayMode,
     pub smooth_wheel_scrolling: bool,
     pub scale_factor: f32,
     pub modifiers: iced::keyboard::Modifiers,

@@ -35,6 +35,7 @@ impl ContentArea {
         let media = snap.media;
         let p = plugin_ctx.palette;
         let image_scaling_mode = plugin_ctx.image_scaling_mode;
+        let timestamp_display_mode = plugin_ctx.timestamp_display_mode;
         let smooth_wheel_scrolling = plugin_ctx.smooth_wheel_scrolling;
         let scale_factor = plugin_ctx.scale_factor;
         let modifiers = plugin_ctx.modifiers;
@@ -103,6 +104,7 @@ impl ContentArea {
                 filters,
                 is_refreshing,
                 image_scaling_mode,
+                timestamp_display_mode,
                 smooth_wheel_scrolling,
                 scale_factor,
                 modifiers,
@@ -188,6 +190,7 @@ impl ContentArea {
         let media = snap.media;
         let p = plugin_ctx.palette;
         let image_scaling_mode = plugin_ctx.image_scaling_mode;
+        let timestamp_display_mode = plugin_ctx.timestamp_display_mode;
         let smooth_wheel_scrolling = plugin_ctx.smooth_wheel_scrolling;
         let scale_factor = plugin_ctx.scale_factor;
         let modifiers = plugin_ctx.modifiers;
@@ -231,6 +234,7 @@ impl ContentArea {
                 filters,
                 is_refreshing,
                 image_scaling_mode,
+                timestamp_display_mode,
                 smooth_wheel_scrolling,
                 scale_factor,
                 modifiers,

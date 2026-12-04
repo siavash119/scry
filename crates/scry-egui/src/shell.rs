@@ -2632,6 +2632,11 @@ impl BrowserShell {
             sidebar_width,
             scale_factor: ui.ctx().pixels_per_point(),
             image_scaling_mode: self.core.settings().image_scaling_mode,
+            timestamp_display_mode: self
+                .core
+                .settings()
+                .shell_settings()
+                .timestamp_display_mode,
             scroll: self.core.settings().shell_settings().scroll_prefs(),
             smooth_wheel_scrolling: self.core.settings().smooth_wheel_scrolling,
             smooth_keyboard_scrolling: self.core.settings().smooth_keyboard_scrolling,

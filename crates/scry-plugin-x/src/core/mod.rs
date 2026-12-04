@@ -70,7 +70,8 @@ use crate::model::post::{
 };
 use crate::model::route::{ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute};
 use crate::model::settings::{
-    DEFAULT_AUTO_REFRESH_INTERVAL_SECS, XArchiveNamingConfig, XExternalPlaybackMode, XSettings,
+    DEFAULT_AUTO_REFRESH_INTERVAL_SECS, DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS,
+    MAX_AUTO_REFRESH_STALE_PAGES_MINS, XArchiveNamingConfig, XExternalPlaybackMode, XSettings,
 };
 use crate::model::store::{
     DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB, RetentionPolicy, XStore,
@@ -225,6 +226,7 @@ pub struct XTabSession {
     pub unread_status_ids: HashSet<u64>,
     pub highlighted_status_ids: HashSet<u64>,
     pub pending_background_poll: bool,
+    pub last_refreshed_unix: Option<i64>,
     content_rev: u64,
     projection_cache: ProjectionCacheCell,
 }
@@ -271,10 +273,46 @@ impl Default for XTabSession {
             unread_status_ids: HashSet::new(),
             highlighted_status_ids: HashSet::new(),
             pending_background_poll: false,
+            last_refreshed_unix: None,
             content_rev: 0,
             projection_cache: ProjectionCacheCell::default(),
         }
     }
+}
+
+/// Returns `true` when a SQLite-cached X thread or timeline older than
+/// `stale_after_mins` minutes should automatically trigger a remote refresh on open.
+/// When `stale_after_mins == 0` (the default), automatic refresh on open is disabled.
+pub fn is_x_cache_stale(cached_at_unix: i64, stale_after_mins: u32, now_unix: i64) -> bool {
+    if stale_after_mins == 0 {
+        return false;
+    }
+    now_unix.saturating_sub(cached_at_unix) >= i64::from(stale_after_mins) * 60
+}
+
+/// Formats `last_refreshed_unix` into a compact toolbar pill label relative to `now_local`:
+/// - Same local date: `"Refreshed HH:MM"`
+/// - Same local year, different date: `"Refreshed %b %d %H:%M"`
+/// - Earlier/different year: `"Refreshed %Y-%m-%d %H:%M"`
+pub fn format_x_last_refreshed_pill_at(
+    unix_ts: Option<i64>,
+    now_local: chrono::DateTime<chrono::Local>,
+) -> Option<String> {
+    use chrono::Datelike;
+    let ts = unix_ts.filter(|&t| t > 0)?;
+    let dt_utc = chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0)?;
+    let dt_local = dt_utc.with_timezone(&chrono::Local);
+    if dt_local.date_naive() == now_local.date_naive() {
+        Some(format!("Refreshed {}", dt_local.format("%H:%M")))
+    } else if dt_local.year() == now_local.year() {
+        Some(format!("Refreshed {}", dt_local.format("%b %d %H:%M")))
+    } else {
+        Some(format!("Refreshed {}", dt_local.format("%Y-%m-%d %H:%M")))
+    }
+}
+
+pub fn format_x_last_refreshed_pill(unix_ts: Option<i64>) -> Option<String> {
+    format_x_last_refreshed_pill_at(unix_ts, chrono::Local::now())
 }
 
 impl XTabSession {
@@ -934,6 +972,10 @@ pub enum XMessage {
     SetAutoRefreshIntervalSecsInput(String),
     CommitAutoRefreshIntervalSecsInput,
     ResetAutoRefreshIntervalSecs,
+    StepAutoRefreshStalePagesMins(i32),
+    SetAutoRefreshStalePagesMinsInput(String),
+    CommitAutoRefreshStalePagesMinsInput,
+    ResetAutoRefreshStalePagesMins,
     ToggleComposerPanel,
     OpenComposerNewPost,
     OpenComposerReply {
@@ -1149,6 +1191,7 @@ pub struct XCore {
     pub rolling_max_age_days_draft: String,
     pub rolling_max_size_mib_draft: String,
     pub auto_refresh_interval_secs_draft: String,
+    pub auto_refresh_stale_pages_mins_draft: String,
     pub pinned_archive_dir_draft: String,
     pub rolling_cache_dir_draft: String,
     pub archive_naming_draft: XArchiveNamingConfig,
@@ -1324,6 +1367,7 @@ impl XCore {
             rolling_max_age_days_draft: DEFAULT_ROLLING_MAX_AGE_DAYS.to_string(),
             rolling_max_size_mib_draft: DEFAULT_ROLLING_MAX_SIZE_MIB.to_string(),
             auto_refresh_interval_secs_draft: DEFAULT_AUTO_REFRESH_INTERVAL_SECS.to_string(),
+            auto_refresh_stale_pages_mins_draft: DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS.to_string(),
             pinned_archive_dir_draft: String::new(),
             rolling_cache_dir_draft: String::new(),
             archive_naming_draft: XArchiveNamingConfig::default(),
@@ -1365,6 +1409,8 @@ impl XCore {
         self.rolling_max_age_days_draft = self.settings.rolling_max_age_days.to_string();
         self.rolling_max_size_mib_draft = self.settings.rolling_max_size_mib.to_string();
         self.auto_refresh_interval_secs_draft = self.settings.auto_refresh_interval_secs.to_string();
+        self.auto_refresh_stale_pages_mins_draft =
+            self.settings.auto_refresh_stale_pages_mins.to_string();
         self.pinned_archive_dir_draft = self
             .effective_pinned_archive_dir()
             .to_string_lossy()
@@ -1457,6 +1503,24 @@ impl XCore {
             route,
             RequestPriority::Interactive,
             is_private,
+            false,
+            tab,
+        )
+    }
+
+    fn spawn_route_load_force_remote(
+        &self,
+        tab_id: TabId,
+        route: &XRoute,
+        is_private: bool,
+        tab: &mut XTabSession,
+    ) -> PluginTask<XMessage> {
+        self.spawn_route_load_with_priority(
+            tab_id,
+            route,
+            RequestPriority::Interactive,
+            is_private,
+            true,
             tab,
         )
     }
@@ -1467,15 +1531,21 @@ impl XCore {
         route: &XRoute,
         priority: RequestPriority,
         is_private: bool,
+        force_remote: bool,
         tab: &mut XTabSession,
     ) -> PluginTask<XMessage> {
         // Offline-first hydration from isolated SQLite WAL store (`x_store.db`) for normal tabs
+        let mut hydrated_cached_at: Option<i64> = None;
         if !is_private
             && let XRoute::ConversationThread { status_id, .. } = route
             && tab.thread.is_none()
             && let Some(ref store) = self.store
             && let Ok(Some(cached)) = store.load_thread(*status_id)
         {
+            hydrated_cached_at = cached.is_full_thread.then_some(cached.cached_at_unix);
+            if cached.is_full_thread {
+                tab.last_refreshed_unix = Some(cached.cached_at_unix);
+            }
             tab.is_pinned = cached.pinned;
             if cached.pinned {
                 for p in cached.thread.ancestors.iter().chain(cached.thread.focal_post.iter()).chain(cached.thread.replies.iter().map(|(r, _)| r)) {
@@ -1504,6 +1574,8 @@ impl XCore {
             && let Some(ref store) = self.store
             && let Ok(Some(cached_feed)) = store.load_feed_view(&feed_key)
         {
+            hydrated_cached_at = Some(cached_feed.cached_at_unix);
+            tab.last_refreshed_unix = Some(cached_feed.cached_at_unix);
             if let Some(prof) = cached_feed.profile {
                 tab.user_profile = Some(prof);
             }
@@ -1511,6 +1583,19 @@ impl XCore {
             tab.media_origs.extend(cached_feed.media_origs);
             tab.pinned_post_ids.extend(cached_feed.pinned_post_ids);
             tab.set_timeline(Some(TimelineData::from_page(cached_feed.page)));
+        }
+
+        if !force_remote
+            && let Some(cached_at_unix) = hydrated_cached_at
+            && !is_x_cache_stale(
+                cached_at_unix,
+                self.settings.auto_refresh_stale_pages_mins,
+                chrono::Utc::now().timestamp(),
+            )
+        {
+            tab.loading = false;
+            tab.pending_background_poll = false;
+            return PluginTask::none();
         }
 
         if route_requires_session_immediately(route)
@@ -3379,7 +3464,7 @@ impl PluginCore for XCore {
                     for (child_id, child_route) in &descendants {
                         let child_priv = state.is_tab_private(*child_id);
                         let child_tab = state.tab_or_default(*child_id, child_priv);
-                        tasks.push(self.spawn_route_load(
+                        tasks.push(self.spawn_route_load_force_remote(
                             *child_id,
                             child_route,
                             child_priv,
@@ -3394,7 +3479,7 @@ impl PluginCore for XCore {
                     return PluginOutcome::none();
                 };
                 let tab = state.tab_or_default(tab_id, is_priv);
-                let task = self.spawn_route_load(tab_id, &route, is_priv, tab);
+                let task = self.spawn_route_load_force_remote(tab_id, &route, is_priv, tab);
                 PluginOutcome::from_task(task)
             }
             XMessage::ToggleConversationMode(tab_id) => {
@@ -3567,6 +3652,7 @@ impl PluginCore for XCore {
                         let was_bg = tab.pending_background_poll;
                         tab.pending_background_poll = false;
                         tab.loading = false;
+                        tab.last_refreshed_unix = Some(chrono::Utc::now().timestamp());
                         tab.error_message = None;
                         tab.auth_recovery = outcome.auth_recovery;
                         tab.is_pinned = effective_pin;
@@ -3742,6 +3828,7 @@ impl PluginCore for XCore {
                         tab.pending_background_poll = false;
                         tab.loading = false;
                         tab.loading_more = false;
+                        tab.last_refreshed_unix = Some(chrono::Utc::now().timestamp());
                         tab.error_message = None;
                         tab.auth_recovery = None;
                         tab.media_thumbs.extend(cached_thumbs);
@@ -3927,6 +4014,7 @@ impl PluginCore for XCore {
                         tab.pending_background_poll = false;
                         tab.loading = false;
                         tab.loading_more = false;
+                        tab.last_refreshed_unix = Some(chrono::Utc::now().timestamp());
                         tab.error_message = None;
                         tab.auth_recovery = outcome.auth_recovery;
                         tab.media_thumbs.extend(cached_thumbs);
@@ -3996,6 +4084,7 @@ impl PluginCore for XCore {
                 let tab = state.tab_or_default(tab_id, is_priv);
                 tab.set_timeline(None);
                 tab.set_thread(None);
+                tab.last_refreshed_unix = None;
                 tab.auth_recovery = None;
                 tab.error_message = None;
                 tab.stream.focused_idx = 0;
@@ -4031,6 +4120,7 @@ impl PluginCore for XCore {
                         let tab = state.tab_or_default(tab_id, is_priv);
                         tab.loading = false;
                         tab.loading_more = false;
+                        tab.last_refreshed_unix = Some(chrono::Utc::now().timestamp());
                         tab.error_message = None;
                         tab.auth_recovery = None;
                         tab.set_thread(None);
@@ -4089,6 +4179,7 @@ impl PluginCore for XCore {
                 tab.location_picker_open = false;
                 tab.set_timeline(None);
                 tab.set_thread(None);
+                tab.last_refreshed_unix = None;
                 tab.auth_recovery = None;
                 tab.error_message = None;
                 tab.stream.focused_idx = 0;
@@ -4116,6 +4207,7 @@ impl PluginCore for XCore {
                 tab.location_picker_open = false;
                 tab.set_timeline(None);
                 tab.set_thread(None);
+                tab.last_refreshed_unix = None;
                 tab.auth_recovery = None;
                 tab.error_message = None;
                 tab.stream.focused_idx = 0;
@@ -4156,6 +4248,7 @@ impl PluginCore for XCore {
                 let tab = state.tab_or_default(tab_id, is_priv);
                 tab.set_timeline(None);
                 tab.set_thread(None);
+                tab.last_refreshed_unix = None;
                 tab.stream.focused_idx = 0;
                 tab.stream.scroll_y = 0.0;
                 let task = self.spawn_route_load(tab_id, &new_route, is_priv, tab);
@@ -4176,6 +4269,7 @@ impl PluginCore for XCore {
                 let tab = state.tab_or_default(tab_id, is_priv);
                 tab.set_timeline(None);
                 tab.set_thread(None);
+                tab.last_refreshed_unix = None;
                 tab.stream.focused_idx = 0;
                 tab.stream.scroll_y = 0.0;
                 let task = self.spawn_route_load(tab_id, &new_route, is_priv, tab);
@@ -4503,7 +4597,9 @@ impl PluginCore for XCore {
                     return PluginOutcome::none();
                 };
                 let tab = state.tab_or_default(tab_id, is_priv);
-                PluginOutcome::from_task(self.spawn_route_load(tab_id, &route, is_priv, tab))
+                PluginOutcome::from_task(
+                    self.spawn_route_load_force_remote(tab_id, &route, is_priv, tab),
+                )
             }
             XMessage::StreamFocusSynced {
                 tab_id,
@@ -5113,6 +5209,7 @@ impl PluginCore for XCore {
                                 &child_route,
                                 RequestPriority::Background,
                                 child_priv,
+                                true,
                                 child_tab,
                             ));
                         }
@@ -5129,6 +5226,7 @@ impl PluginCore for XCore {
                             &route,
                             RequestPriority::Background,
                             is_priv,
+                            true,
                             tab,
                         ));
                     }
@@ -5174,6 +5272,54 @@ impl PluginCore for XCore {
                 self.settings.auto_refresh_interval_secs = DEFAULT_AUTO_REFRESH_INTERVAL_SECS;
                 self.auto_refresh_interval_secs_draft =
                     DEFAULT_AUTO_REFRESH_INTERVAL_SECS.to_string();
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::StepAutoRefreshStalePagesMins(delta) => {
+                let cur = i64::from(self.settings.auto_refresh_stale_pages_mins);
+                self.settings.auto_refresh_stale_pages_mins =
+                    (cur + i64::from(delta)).clamp(0, i64::from(MAX_AUTO_REFRESH_STALE_PAGES_MINS))
+                        as u32;
+                self.auto_refresh_stale_pages_mins_draft =
+                    self.settings.auto_refresh_stale_pages_mins.to_string();
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::SetAutoRefreshStalePagesMinsInput(raw) => {
+                let mut saved = false;
+                if let Ok(parsed) = raw.trim().parse::<u32>()
+                    && parsed <= MAX_AUTO_REFRESH_STALE_PAGES_MINS
+                {
+                    self.settings.auto_refresh_stale_pages_mins = parsed;
+                    saved = true;
+                }
+                self.auto_refresh_stale_pages_mins_draft = raw;
+                if saved {
+                    PluginOutcome::none().with_save_settings()
+                } else {
+                    PluginOutcome::none()
+                }
+            }
+            XMessage::CommitAutoRefreshStalePagesMinsInput => {
+                if let Ok(parsed) = self
+                    .auto_refresh_stale_pages_mins_draft
+                    .trim()
+                    .parse::<i64>()
+                {
+                    let clamped =
+                        parsed.clamp(0, i64::from(MAX_AUTO_REFRESH_STALE_PAGES_MINS)) as u32;
+                    self.settings.auto_refresh_stale_pages_mins = clamped;
+                    self.auto_refresh_stale_pages_mins_draft = clamped.to_string();
+                    PluginOutcome::none().with_save_settings()
+                } else {
+                    self.auto_refresh_stale_pages_mins_draft =
+                        self.settings.auto_refresh_stale_pages_mins.to_string();
+                    PluginOutcome::none()
+                }
+            }
+            XMessage::ResetAutoRefreshStalePagesMins => {
+                self.settings.auto_refresh_stale_pages_mins =
+                    DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS;
+                self.auto_refresh_stale_pages_mins_draft =
+                    DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS.to_string();
                 PluginOutcome::none().with_save_settings()
             }
             XMessage::SetExternalPlaybackMode(mode) => {
@@ -5754,6 +5900,7 @@ impl PluginCore for XCore {
                                     &settings_snap,
                                     1.0,
                                     false,
+                                    scry_core::TimestampDisplayMode::SystemTime,
                                     &proj.by_id,
                                     &proj.backlinks,
                                     &empty_own,
@@ -6609,7 +6756,7 @@ impl PluginCore for XCore {
                         };
                         let tab = state.tab_or_default(tid, eff_priv);
                         tab.auth_recovery = None;
-                        return PluginOutcome::from_task(self.spawn_route_load(
+                        return PluginOutcome::from_task(self.spawn_route_load_force_remote(
                             tid, &route, eff_priv, tab,
                         ));
                     }
@@ -6645,7 +6792,7 @@ impl PluginCore for XCore {
                         for (tid, route) in live_blocked {
                             let tab = state.tab_or_default(tid, false);
                             tab.auth_recovery = None;
-                            tasks.push(self.spawn_route_load(tid, &route, false, tab));
+                            tasks.push(self.spawn_route_load_force_remote(tid, &route, false, tab));
                         }
                         if !tasks.is_empty() {
                             return PluginOutcome::from_task(PluginTask::batch(tasks));
@@ -7282,5 +7429,231 @@ mod tests {
         assert_ne!(p11.revision, p10.revision);
         assert_eq!(p11.items.len(), 1);
         assert_eq!(p11.items[0].stream_key(), 100);
+    }
+
+    #[test]
+    fn test_is_x_cache_stale_and_last_refreshed_pill_formatting() {
+        use chrono::TimeZone;
+
+        // stale_after_mins == 0 => never stale (manual refresh only)
+        assert!(!is_x_cache_stale(1_700_000_000, 0, 1_700_000_000));
+        assert!(!is_x_cache_stale(1_000_000_000, 0, 1_800_000_000));
+
+        // stale_after_mins > 0 => stale iff age >= stale_after_mins * 60
+        assert!(!is_x_cache_stale(1_700_000_000, 15, 1_700_000_000 + 15 * 60 - 1));
+        assert!(is_x_cache_stale(1_700_000_000, 15, 1_700_000_000 + 15 * 60));
+        assert!(is_x_cache_stale(1_700_000_000, 15, 1_700_000_000 + 3600));
+
+        // None / non-positive timestamps produce None
+        let now_local = chrono::Local
+            .with_ymd_and_hms(2026, 6, 15, 14, 30, 0)
+            .single()
+            .expect("valid local datetime");
+        assert_eq!(format_x_last_refreshed_pill_at(None, now_local), None);
+        assert_eq!(format_x_last_refreshed_pill_at(Some(0), now_local), None);
+        assert_eq!(format_x_last_refreshed_pill_at(Some(-5), now_local), None);
+
+        // Same local date => "Refreshed HH:MM"
+        let same_day = chrono::Local
+            .with_ymd_and_hms(2026, 6, 15, 9, 5, 0)
+            .single()
+            .expect("valid same-day datetime");
+        assert_eq!(
+            format_x_last_refreshed_pill_at(Some(same_day.timestamp()), now_local),
+            Some("Refreshed 09:05".to_string())
+        );
+
+        // Same local year, different date => "Refreshed %b %d %H:%M"
+        let earlier_this_year = chrono::Local
+            .with_ymd_and_hms(2026, 3, 4, 21, 15, 0)
+            .single()
+            .expect("valid same-year datetime");
+        assert_eq!(
+            format_x_last_refreshed_pill_at(Some(earlier_this_year.timestamp()), now_local),
+            Some("Refreshed Mar 04 21:15".to_string())
+        );
+
+        // Earlier year => "Refreshed %Y-%m-%d %H:%M"
+        let prev_year = chrono::Local
+            .with_ymd_and_hms(2025, 12, 31, 23, 59, 0)
+            .single()
+            .expect("valid previous-year datetime");
+        assert_eq!(
+            format_x_last_refreshed_pill_at(Some(prev_year.timestamp()), now_local),
+            Some("Refreshed 2025-12-31 23:59".to_string())
+        );
+    }
+
+    #[test]
+    fn test_auto_refresh_stale_pages_setting_default_and_json_roundtrip() {
+        let default_settings = XSettings::default();
+        assert_eq!(default_settings.auto_refresh_stale_pages_mins, 0);
+
+        let custom = XSettings {
+            auto_refresh_stale_pages_mins: 45,
+            ..XSettings::default()
+        };
+        let json = serde_json::to_string(&custom).expect("serialize XSettings");
+        let parsed: XSettings = serde_json::from_str(&json).expect("deserialize XSettings");
+        assert_eq!(parsed.auto_refresh_stale_pages_mins, 45);
+
+        // Missing field in older settings JSON defaults to 0
+        let mut val: serde_json::Value = serde_json::from_str(&json).expect("parse Value");
+        val.as_object_mut()
+            .expect("object")
+            .remove("auto_refresh_stale_pages_mins");
+        let back: XSettings = serde_json::from_value(val).expect("deserialize legacy XSettings");
+        assert_eq!(back.auto_refresh_stale_pages_mins, 0);
+    }
+
+    #[test]
+    fn test_cached_sqlite_hydration_skips_remote_unless_stale_or_manual_refresh() {
+        use crate::model::post::XAuthor;
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "scry_x_stale_refresh_test_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let store = XStore::new(&tmp_dir);
+
+        let now = chrono::Utc::now().timestamp();
+        let cached_ts = now - 30 * 60; // 30 minutes ago
+
+        let focal = XPost {
+            status_id: 9001,
+            author: XAuthor {
+                name: "Rust".to_string(),
+                handle: "rustlang".to_string(),
+                ..XAuthor::default()
+            },
+            text: "Cached focal post".to_string(),
+            created_at_unix: cached_ts - 60,
+            ..XPost::default()
+        };
+        let thread = ConversationThreadData {
+            focal_status_id: 9001,
+            ancestors: Vec::new(),
+            focal_post: Some(focal.clone()),
+            replies: Vec::new(),
+            reply_cursors: Vec::new(),
+            bottom_cursor: None,
+        };
+        store
+            .ingest_thread(&thread, RetentionPolicy::RollingWithPinned, false, cached_ts)
+            .expect("ingest cached thread");
+
+        let feed_route = XRoute::UserProfile {
+            handle: "rustlang".to_string(),
+            tab: UserProfileTab::Posts,
+        };
+        let feed_key = feed_cache_key_for_route(&feed_route).expect("feed key");
+        let page = TimelinePage {
+            posts: vec![focal],
+            trends: Vec::new(),
+            resolved_location_name: None,
+            top_cursor: None,
+            bottom_cursor: None,
+        };
+        store
+            .ingest_feed_view(
+                &feed_key,
+                None,
+                &page,
+                false,
+                RetentionPolicy::RollingWithPinned,
+                cached_ts,
+            )
+            .expect("ingest cached feed");
+
+        let mut core = XCore::new();
+        core.store = Some(store);
+        core.is_sandboxed = true;
+        core.settings.auto_refresh_stale_pages_mins = 0;
+
+        // 1. Cached thread with auto_refresh_stale_pages_mins == 0 => hydrates & returns empty task
+        let thread_route = XRoute::ConversationThread {
+            author_hint: Some("rustlang".to_string()),
+            status_id: 9001,
+        };
+        let mut thread_tab = XTabSession::default();
+        let task_thread_off = core.spawn_route_load(1, &thread_route, false, &mut thread_tab);
+        assert!(task_thread_off.is_empty(), "expected no remote fetch when stale-refresh is Off");
+        assert!(!thread_tab.loading);
+        assert_eq!(thread_tab.last_refreshed_unix, Some(cached_ts));
+        assert!(thread_tab.thread().is_some());
+
+        // 2. Cached timeline with auto_refresh_stale_pages_mins == 0 => hydrates & returns empty task
+        let mut feed_tab = XTabSession::default();
+        let task_feed_off = core.spawn_route_load(2, &feed_route, false, &mut feed_tab);
+        assert!(task_feed_off.is_empty(), "expected no remote fetch for cached timeline when Off");
+        assert!(!feed_tab.loading);
+        assert_eq!(feed_tab.last_refreshed_unix, Some(cached_ts));
+        assert!(feed_tab.timeline().is_some());
+
+        // 3. With auto_refresh_stale_pages_mins = 60 (30m old < 60m) => still fresh, no remote fetch
+        core.settings.auto_refresh_stale_pages_mins = 60;
+        let mut fresh_tab = XTabSession::default();
+        let task_fresh = core.spawn_route_load(3, &thread_route, false, &mut fresh_tab);
+        assert!(task_fresh.is_empty(), "30m-old cache should be fresh under 60m threshold");
+        assert_eq!(fresh_tab.last_refreshed_unix, Some(cached_ts));
+
+        // 4. With auto_refresh_stale_pages_mins = 15 (30m old >= 15m) => stale, spawns remote fetch!
+        core.settings.auto_refresh_stale_pages_mins = 15;
+        let mut stale_tab = XTabSession::default();
+        let task_stale = core.spawn_route_load(4, &thread_route, false, &mut stale_tab);
+        assert!(!task_stale.is_empty(), "30m-old cache should trigger remote refresh under 15m threshold");
+        assert!(stale_tab.loading);
+        assert_eq!(stale_tab.last_refreshed_unix, Some(cached_ts));
+
+        // 5. Explicit XMessage::RefreshTab ALWAYS spawns a remote refresh even when Off (0)
+        core.settings.auto_refresh_stale_pages_mins = 0;
+        let pr = scry_runtime::PluginRoute::from_typed(
+            X_PLUGIN_ID,
+            core.route_meta(&thread_route),
+            &thread_route,
+        )
+        .expect("plugin route");
+        let mut tree = scry_core::TabTree::new();
+        let tab_id: TabId = 1;
+        tree.nodes.insert(
+            tab_id,
+            scry_core::TabNode::new(
+                tab_id,
+                None,
+                thread_route.default_title(),
+                scry_core::ShellTabKind::View(pr),
+            ),
+        );
+        tree.root_tabs.push(tab_id);
+        tree.active_tab_id = Some(tab_id);
+        let mut workspace = scry_runtime::ShellWorkspace::new();
+        let _ = workspace.open_window(
+            scry_runtime::RuntimeWindowId::unique(),
+            tree,
+            scry_core::WindowGeometry::default(),
+            true,
+        );
+        let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
+        tabs.insert(tab_id, thread_tab, false);
+        let mut media = scry_runtime::MediaStore::new();
+        let state_ref = PluginStateRef {
+            tabs: &mut tabs,
+            topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
+            media: &mut media,
+        };
+        let update_ctx = PluginUpdateContext {
+            active_tab: Some(tab_id),
+            ..PluginUpdateContext::default()
+        };
+        let outcome = core.update(update_ctx, state_ref, XMessage::RefreshTab(tab_id));
+        assert!(
+            !outcome.tasks.is_empty(),
+            "explicit RefreshTab must always spawn a remote refresh"
+        );
+        assert!(tabs.get(tab_id).is_some_and(|t| t.loading));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

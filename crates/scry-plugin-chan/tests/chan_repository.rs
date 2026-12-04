@@ -777,7 +777,18 @@ async fn test_chan_core_two_phase_offthread_cached_disk_then_remote_synced_acros
             .map(|p| p.threads.len()),
         Some(1)
     );
-    assert!(!b_p2.is_empty());
+    assert!(
+        router
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(b_tid))
+            .and_then(|s| s.last_refreshed_unix())
+            .is_some(),
+        "Cached board index load must populate last_refreshed_unix from disk mtime"
+    );
+    assert!(
+        b_p2.is_empty(),
+        "Cached board index must NOT auto-refresh when auto_refresh_stale_boards_mins == 0"
+    );
 
     // Catalog `/g/catalog`
     let c_route = router
@@ -845,7 +856,18 @@ async fn test_chan_core_two_phase_offthread_cached_disk_then_remote_synced_acros
             .map(|v| v.len()),
         Some(1)
     );
-    assert!(!c_p2.is_empty());
+    assert!(
+        router
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(c_tid))
+            .and_then(|s| s.last_refreshed_unix())
+            .is_some(),
+        "Cached catalog load must populate last_refreshed_unix from disk mtime"
+    );
+    assert!(
+        c_p2.is_empty(),
+        "Cached catalog must NOT auto-refresh when auto_refresh_stale_boards_mins == 0"
+    );
 
     // Container with cold child `/g/200` on disk
     let cont_fx = workspace.modify_tab(
@@ -924,18 +946,35 @@ async fn test_chan_core_two_phase_offthread_cached_disk_then_remote_synced_acros
     );
     assert!(!cont_p2.is_empty());
 
-    // Open gate and finish Board, Catalog, and Container Phase 2 RemoteSynced catch-ups!
+    // Open gate and finish Container Phase 2 RemoteSynced catch-up, plus explicit manual
+    // refresh on Board and Catalog (which stayed cached on open because auto_refresh_stale_boards_mins == 0).
     gate_open.store(true, Ordering::Release);
     gate_notify.notify_waiters();
-    for p2 in b_p2 {
-        for m in p2.collect_all().await {
-            let _ = router.update_plugin(&workspace, ctx_b, &mut media, m);
-        }
+    let b_ref_out = router.update_plugin(
+        &workspace,
+        ctx_b,
+        &mut media,
+        scry_runtime::RouterMessage::new(
+            CHAN_PLUGIN_ID,
+            scry_plugin_chan::core::Message::Board(scry_plugin_chan::core::BoardMessage::Refresh),
+        ),
+    );
+    for m in b_ref_out.tasks.collect_all().await {
+        let _ = router.update_plugin(&workspace, ctx_b, &mut media, m);
     }
-    for p2 in c_p2 {
-        for m in p2.collect_all().await {
-            let _ = router.update_plugin(&workspace, ctx_c, &mut media, m);
-        }
+    let c_ref_out = router.update_plugin(
+        &workspace,
+        ctx_c,
+        &mut media,
+        scry_runtime::RouterMessage::new(
+            CHAN_PLUGIN_ID,
+            scry_plugin_chan::core::Message::Catalog(
+                scry_plugin_chan::core::CatalogMessage::Refresh,
+            ),
+        ),
+    );
+    for m in c_ref_out.tasks.collect_all().await {
+        let _ = router.update_plugin(&workspace, ctx_c, &mut media, m);
     }
     for p2 in cont_p2 {
         for m in p2.collect_all().await {

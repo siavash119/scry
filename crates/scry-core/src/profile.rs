@@ -380,6 +380,40 @@ pub struct ScrollPrefs {
 }
 
 /// Global browser shell configuration persisted at `<config_dir>/shell.json`.
+/// Global preference controlling how post timestamps are formatted across `ChanPlugin`, `XPlugin`,
+/// and `UnifiedFeed` cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TimestampDisplayMode {
+    /// Display every post timestamp in the user's system local time zone (`YYYY-MM-DD HH:MM:SS`).
+    #[default]
+    SystemTime,
+    /// Display relative elapsed time for recent posts (`< 24h`) and static system local time zone
+    /// (`YYYY-MM-DD HH:MM`) for older posts.
+    RelativeRecent,
+    /// Always display relative elapsed time (`just now`, `5m ago`, `2h ago`, `3d ago`, ...).
+    Relative,
+}
+
+impl TimestampDisplayMode {
+    pub const ALL: [Self; 3] = [Self::SystemTime, Self::RelativeRecent, Self::Relative];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::SystemTime => "system_time",
+            Self::RelativeRecent => "relative_recent",
+            Self::Relative => "relative",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SystemTime => "System Time",
+            Self::RelativeRecent => "Relative (< 24h), then System",
+            Self::Relative => "Always Relative",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShellSettings {
     #[serde(default = "default_ui_scale")]
@@ -398,6 +432,8 @@ pub struct ShellSettings {
     pub sidebar_tab_style: SidebarTabStyle,
     #[serde(default)]
     pub image_scaling_mode: ImageScalingMode,
+    #[serde(default)]
+    pub timestamp_display_mode: TimestampDisplayMode,
     #[serde(default)]
     pub media_residency_policy: MediaResidencyPolicy,
     #[serde(default)]
@@ -506,6 +542,7 @@ impl Default for ShellSettings {
             keep_sidebar_global_theme: false,
             sidebar_tab_style: SidebarTabStyle::default(),
             image_scaling_mode: ImageScalingMode::default(),
+            timestamp_display_mode: TimestampDisplayMode::default(),
             media_residency_policy: MediaResidencyPolicy::default(),
             media_pin_scope: MediaPinScope::default(),
             media_warm_budget_mib: DEFAULT_MEDIA_WARM_BUDGET_MIB,

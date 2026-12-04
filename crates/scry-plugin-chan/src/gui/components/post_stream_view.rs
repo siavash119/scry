@@ -416,6 +416,7 @@ impl PostStreamView {
         let filters = ctx.filters;
         let is_refreshing = ctx.is_refreshing;
         let image_scaling_mode = ctx.image_scaling_mode;
+        let timestamp_display_mode = ctx.timestamp_display_mode;
         let smooth_wheel_scrolling = ctx.smooth_wheel_scrolling;
         let scale_factor = ctx.scale_factor;
         let modifiers = ctx.modifiers;
@@ -442,6 +443,7 @@ impl PostStreamView {
                     filters,
                     is_refreshing,
                     image_scaling_mode,
+                    timestamp_display_mode,
                     smooth_wheel_scrolling,
                     scale_factor,
                     modifiers,
@@ -580,6 +582,7 @@ impl PostStreamView {
                             ctx.font_scale,
                             ctx.post_card_width_mode,
                             ctx.post_card_max_width,
+                            ctx.timestamp_display_mode,
                         );
                     if let Ok(mut guard) = ctx.view_cache.measured_layout_cache.write() {
                         guard.ensure_key(geometry_key);
@@ -664,6 +667,7 @@ impl PostStreamView {
                                         viewport_height: ctx.viewport_height,
                                         width_mode: ctx.post_card_width_mode,
                                         max_card_width: ctx.post_card_max_width,
+                                        timestamp_display_mode: ctx.timestamp_display_mode,
                                     },
                                     is_matched,
                                     exact,
@@ -1037,6 +1041,7 @@ impl PostStreamView {
                             viewport_height: ctx.viewport_height,
                             width_mode: ctx.post_card_width_mode,
                             max_card_width: ctx.post_card_max_width,
+                            timestamp_display_mode: ctx.timestamp_display_mode,
                         },
                         is_matched,
                     );
@@ -1105,6 +1110,7 @@ impl PostStreamView {
                             show_op_badge: true,
                             show_sticky_badge: true,
                             show_deleted_badge: true,
+                            timestamp_display_mode: ctx.timestamp_display_mode,
                             leading_header_items: &leading_items,
                             trailing_header_items: &[],
                             right_header_items: &[],

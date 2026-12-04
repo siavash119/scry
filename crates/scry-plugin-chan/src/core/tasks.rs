@@ -15,11 +15,15 @@ pub fn load_board_initial(
     tab_id: TabId,
     board_code: &str,
     page: u32,
+    stale_after_mins: u32,
 ) -> PluginTask<Message> {
     let clean_b = ChanRepository::clean_board(board_code);
     let b_for_msg = clean_b.clone();
     PluginTask::perform(
-        async move { repo.load_board_cached_or_remote(&clean_b, page).await },
+        async move {
+            repo.load_board_cached_or_remote(&clean_b, page, stale_after_mins)
+                .await
+        },
         move |(phase, result)| Message::PreparedBoardLoaded {
             tab_id,
             board_code: b_for_msg,
@@ -54,11 +58,15 @@ pub fn load_catalog_initial(
     repo: ScopedChanRepo,
     tab_id: TabId,
     board_code: &str,
+    stale_after_mins: u32,
 ) -> PluginTask<Message> {
     let clean_b = ChanRepository::clean_board(board_code);
     let b_for_msg = clean_b.clone();
     PluginTask::perform(
-        async move { repo.load_catalog_cached_or_remote(&clean_b).await },
+        async move {
+            repo.load_catalog_cached_or_remote(&clean_b, stale_after_mins)
+                .await
+        },
         move |(phase, result)| Message::PreparedCatalogLoaded {
             tab_id,
             board_code: b_for_msg,

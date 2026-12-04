@@ -117,6 +117,7 @@ pub enum ShellSettingsMessage {
     },
     ToggleKeepSidebarGlobal(bool),
     SetSidebarTabStyle(SidebarTabStyle),
+    SetTimestampDisplayMode(scry_core::TimestampDisplayMode),
     SetImageScalingMode(ImageScalingMode),
     SetMediaResidencyPolicy(scry_core::MediaResidencyPolicy),
     SetMediaPinScope(scry_core::MediaPinScope),
@@ -1861,6 +1862,7 @@ impl SettingsController {
             | ShellSettingsMessage::SetCustomColorField { .. }
             | ShellSettingsMessage::ToggleKeepSidebarGlobal(_)
             | ShellSettingsMessage::SetSidebarTabStyle(_)
+            | ShellSettingsMessage::SetTimestampDisplayMode(_)
             | ShellSettingsMessage::SetImageScalingMode(_)
             | ShellSettingsMessage::SetMediaResidencyPolicy(_)
             | ShellSettingsMessage::SetMediaPinScope(_)

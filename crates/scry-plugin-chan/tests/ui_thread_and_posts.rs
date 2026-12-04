@@ -6182,6 +6182,7 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
         show_op_badge: true,
         show_sticky_badge: true,
         show_deleted_badge: true,
+        timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
         leading_header_items: &[HeaderItemSpec {
             label: "/g/#950000",
             font_size: 11.0,
@@ -6251,6 +6252,7 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
         viewport_height: vp_h,
         width_mode: CardWidthMode::Tight,
         max_card_width: 0.0,
+        timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
     };
     let stream_u_spec = build_stream_post_universal_card_spec(
         st,

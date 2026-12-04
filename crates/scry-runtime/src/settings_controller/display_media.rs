@@ -525,6 +525,13 @@ impl SettingsController {
                 self.set_sidebar_tab_style(style);
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::SetTimestampDisplayMode(mode) => {
+                if self.settings.timestamp_display_mode != mode {
+                    self.settings.timestamp_display_mode = mode;
+                    self.persist_shell_settings();
+                }
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::SetImageScalingMode(mode) => {
                 self.set_image_scaling_mode(mode);
                 SettingsOutcome::none()
@@ -1424,6 +1431,42 @@ impl SettingsController {
             );
         }
         cards.push(sidebar_tabs_card);
+
+        // 3b. Post Timestamps
+        let ts_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> =
+            scry_core::TimestampDisplayMode::ALL
+                .iter()
+                .map(|&mode| {
+                    SettingsChoiceOption::new(
+                        format!("scry_settings_timestamp_mode_{}", mode.id()),
+                        mode.label(),
+                        self.settings.timestamp_display_mode == mode,
+                        ShellSettingsMessage::SetTimestampDisplayMode(mode),
+                    )
+                })
+                .collect();
+        let mut timestamps_card = SettingsCardSpec::new(
+            "Post Timestamps",
+            vec![SettingsControlSpec::SegmentedChoices {
+                label: Some("Timestamp Format".to_string()),
+                description: Some(
+                    "Display post timestamps in your system local time zone, as relative time for recent posts (< 24h), or always relative."
+                        .to_string(),
+                ),
+                options: ts_opts,
+                trailing_badges: Vec::new(),
+                reset: None,
+            }],
+        );
+        if self.settings.timestamp_display_mode != scry_core::TimestampDisplayMode::default() {
+            timestamps_card = timestamps_card.with_reset(
+                "Reset",
+                ShellSettingsMessage::SetTimestampDisplayMode(
+                    scry_core::TimestampDisplayMode::default(),
+                ),
+            );
+        }
+        cards.push(timestamps_card);
 
         // 4. Smooth Scrolling
         let mut smooth_card = SettingsCardSpec::new(

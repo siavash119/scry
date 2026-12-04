@@ -72,9 +72,15 @@ impl BoardView {
             board_event(BoardMessage::ToggleQuickReply),
         );
 
-        let toolbar_container = Toolbar::new(palette)
+        let mut toolbar = Toolbar::new(palette)
             .title(format!("/{}/ - Board Index", board_code))
-            .push_pill(format!("Page {}", page))
+            .push_pill(format!("Page {}", page));
+        if let Some(refreshed_lbl) =
+            crate::model::session::format_last_refreshed_pill(ctx.tab_state.last_refreshed_unix())
+        {
+            toolbar = toolbar.push_pill(refreshed_lbl);
+        }
+        let toolbar_container = toolbar
             .push_left(catalog_btn)
             .push_left(archive_btn)
             .push_left(new_thread_btn)
@@ -356,6 +362,7 @@ impl BoardView {
                             show_op_badge: false,
                             show_sticky_badge: false,
                             show_deleted_badge: false,
+                            timestamp_display_mode: ctx.timestamp_display_mode,
                             leading_header_items: &leading_items,
                             trailing_header_items: &trailing_items,
                             right_header_items: &right_items,
@@ -539,6 +546,7 @@ impl BoardView {
                 show_op_badge: false,
                 show_sticky_badge: false,
                 show_deleted_badge: false,
+                timestamp_display_mode: ctx.timestamp_display_mode,
                 leading_header_items: &[],
                 trailing_header_items: &[],
                 right_header_items: &[],

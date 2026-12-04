@@ -1626,6 +1626,7 @@ impl ChanCore {
             let state = tabs.entry_or_default(tab_id, is_private);
             let preserve_scroll = phase.is_cached_disk() || state.board_data().is_some();
             state.set_board_data(Some(prepared.page));
+            state.set_last_refreshed_unix(prepared.refreshed_at_unix);
             if preserve_scroll {
                 state.scroll_y()
             } else {
@@ -1669,6 +1670,7 @@ impl ChanCore {
             let state = tabs.entry_or_default(tab_id, is_private);
             let preserve_scroll = phase.is_cached_disk() || state.catalog_data().is_some();
             state.set_catalog_data(Some(prepared.threads));
+            state.set_last_refreshed_unix(prepared.refreshed_at_unix);
             if preserve_scroll {
                 state.scroll_y()
             } else {

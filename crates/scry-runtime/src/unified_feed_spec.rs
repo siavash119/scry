@@ -9,10 +9,18 @@ use scry_core::{
     CARD_MEDIA_GRID_GAP, CardMediaGridSpec, CardMediaSpec, CardMediaTileKind, CardMediaTileSpec,
     CardWidthMode, CollapsedCardStubSpec, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT, FeedItem,
     FeedMediaAttachment, FeedMediaLayout, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, HeaderItemSpec,
-    MAX_CARD_MEDIA_GRID_TILES, UNIFIED_FEED_THUMB_MAX_BOX, UniversalCardSpec, VirtualStream,
+    MAX_CARD_MEDIA_GRID_TILES, TimestampDisplayMode, UNIFIED_FEED_THUMB_MAX_BOX, UniversalCardSpec,
+    VirtualStream,
 };
 
 use crate::media::MediaStore;
+use crate::timestamp::format_post_timestamp;
+
+/// Formats a [`FeedItem`]'s timestamp using [`TimestampDisplayMode`] when `timestamp_unix > 0`,
+/// falling back to `item.timestamp_display`.
+pub fn unified_feed_timestamp_display(item: &FeedItem, mode: TimestampDisplayMode) -> String {
+    format_post_timestamp(item.timestamp_unix, mode, Some(&item.timestamp_display))
+}
 
 /// Toolkit-neutral media classification for a [`FeedMediaAttachment`] in `UnifiedFeed`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,9 +266,10 @@ pub fn project_unified_feed_card_spec<'a>(
             horizontal_padding: 0.0,
         });
     }
-    if !item.timestamp_display.is_empty() {
+    let ts_label = unified_feed_timestamp_display(item, TimestampDisplayMode::SystemTime);
+    if !ts_label.is_empty() {
         header_items.push(HeaderItemSpec {
-            label: Cow::Borrowed(&item.timestamp_display),
+            label: Cow::Owned(ts_label),
             font_size: 11.5,
             horizontal_padding: 0.0,
         });

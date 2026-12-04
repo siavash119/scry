@@ -394,6 +394,7 @@ pub fn ui_post_stream(
             snap.media,
             &p,
             font_scale,
+            ctx.timestamp_display_mode,
             ctx.smooth_keyboard_scrolling,
             out_messages,
         );
@@ -504,6 +505,7 @@ pub fn ui_post_stream(
     // switches while resetting VirtualList row offsets when filter/view_mode changes!)
     let mut width_hasher = std::collections::hash_map::DefaultHasher::new();
     variant.is_container().hash(&mut width_hasher);
+    ctx.timestamp_display_mode.hash(&mut width_hasher);
     ((ui.ctx().pixels_per_point() * 1000.0).round() as u32).hash(&mut width_hasher);
     let width_geom_key = compute_egui_stream_geometry_key(
         vp_w,
@@ -563,6 +565,7 @@ pub fn ui_post_stream(
         viewport_height: vp_h,
         width_mode,
         max_card_width,
+        timestamp_display_mode: ctx.timestamp_display_mode,
     };
 
     let env = StreamCardEnv {
@@ -581,6 +584,7 @@ pub fn ui_post_stream(
         viewport_width: vp_w,
         viewport_height: vp_h,
         image_scaling_mode: ctx.image_scaling_mode,
+        timestamp_display_mode: ctx.timestamp_display_mode,
         for_screenshot: false,
     };
 
@@ -737,6 +741,7 @@ fn render_gallery_mode_body(
     media_store: &MediaStore,
     palette: &AppPalette,
     font_scale: f32,
+    timestamp_display_mode: scry_core::TimestampDisplayMode,
     smooth_keyboard_scrolling: bool,
     out_messages: &mut Vec<Message>,
 ) {
@@ -859,6 +864,7 @@ fn render_gallery_mode_body(
                         &gallery_tiles[flat_idx],
                         font_scale,
                         gallery_layout_mode,
+                        timestamp_display_mode,
                         &p,
                         false,
                         out_messages,
@@ -940,6 +946,7 @@ pub(crate) fn render_single_gallery_tile(
     tile: &GalleryTileRef<'_>,
     font_scale: f32,
     gallery_layout_mode: crate::model::settings::GalleryLayoutMode,
+    timestamp_display_mode: scry_core::TimestampDisplayMode,
     palette: &AppPalette,
     for_screenshot: bool,
     out_messages: &mut Vec<Message>,
@@ -1075,7 +1082,10 @@ pub(crate) fn render_single_gallery_tile(
                             num_col,
                             Align::RIGHT,
                         );
-                        if let Some(date) = post.now.as_deref().filter(|d| !d.is_empty()) {
+                        if let Some(date) = crate::core::geometry::format_chan_post_timestamp(
+                            post,
+                            timestamp_display_mode,
+                        ) {
                             r_resp.on_hover_text(date);
                         }
                     } else {
@@ -1423,6 +1433,7 @@ pub(crate) fn render_posts_unvirtualized(
                                 tile,
                                 job.font_scale,
                                 job.gallery_layout_mode,
+                                scry_core::TimestampDisplayMode::SystemTime,
                                 &p,
                                 true,
                                 &mut sink,
@@ -1451,6 +1462,7 @@ pub(crate) fn render_posts_unvirtualized(
         viewport_width: job.render_width,
         viewport_height: job.render_height,
         image_scaling_mode: ImageScalingMode::default(),
+        timestamp_display_mode: scry_core::TimestampDisplayMode::SystemTime,
         for_screenshot: true,
     };
 
