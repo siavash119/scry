@@ -3,13 +3,14 @@
 pub mod card_spec;
 pub mod settings_spec;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 use scry_core::{
-    AuthRecoveryAction, AuthRecoveryState, CardWidthMode, CookieDomainSpec, FeedItem, NavAction,
-    PluginKeybindSpec, PluginTabStore, StreamCommand, StreamScrollTarget, TabId,
-    TimestampDisplayMode, VirtualStream,
+    AuthRecoveryAction, AuthRecoveryState, CardWidthMode, CookieDomainSpec, EphemeralMediaRole,
+    FeedItem, MediaExpansionMode, MediaKey, NavAction, PluginKeybindSpec, PluginTabStore,
+    StreamCommand, StreamScrollTarget, TabId, TimestampDisplayMode, VirtualStream,
 };
 use scry_runtime::cookies::SharedCookieStore;
 use scry_runtime::plugin::{
@@ -43,6 +44,15 @@ use settings_spec::reddit_settings_sections;
 
 pub const REDDIT_PLUGIN_ID: &str = "reddit";
 
+/// Deterministic ephemeral [`MediaKey`] for a tab-scoped Reddit image/GIF/thumbnail URL.
+pub fn reddit_media_key(tab_id: TabId, is_orig: bool, url: &str) -> MediaKey {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut hasher);
+    let digest = hasher.finish();
+    let kind = if is_orig { "orig" } else { "thumb" };
+    MediaKey::ephemeral(format!("reddit_{tab_id}_{kind}_{digest:016x}"))
+}
+
 /// Per-tab state owned by [`RedditCore`] for an open [`RedditRoute`].
 #[derive(Debug, Clone)]
 pub struct RedditTabSession {
@@ -62,6 +72,8 @@ pub struct RedditTabSession {
     pub collapsed_comments: HashSet<String>,
     pub revealed_sensitive: HashSet<String>,
     pub revealed_stubs: HashSet<String>,
+    pub downloaded_media: HashMap<String, MediaKey>,
+    pub inflight_media: HashSet<String>,
     pub stream: VirtualStream<String>,
 }
 
@@ -94,8 +106,15 @@ impl RedditTabSession {
             collapsed_comments: HashSet::new(),
             revealed_sensitive: HashSet::new(),
             revealed_stubs: HashSet::new(),
+            downloaded_media: HashMap::new(),
+            inflight_media: HashSet::new(),
             stream: VirtualStream::new(),
         }
+    }
+
+    /// Resolves the [`MediaKey`] stored in `MediaStore` for a downloaded media URL, if ready.
+    pub fn media_key_for_url(&self, url: &str) -> Option<MediaKey> {
+        self.downloaded_media.get(url).cloned()
     }
 
     pub fn visible_submission_indices(&self, settings: &RedditSettings) -> Vec<usize> {
@@ -193,18 +212,20 @@ impl RedditTabSession {
                                 ),
                             ));
                         } else {
-                            out.push((
-                                key,
-                                project_comment_card(
-                                    comment,
-                                    collapsed,
-                                    hidden_descendants,
-                                    settings,
-                                    timestamp_mode,
-                                    self.stream.focused_idx == idx,
-                                    self.stream.is_card_selected(idx as u64),
-                                ),
-                            ));
+                            let mut spec = project_comment_card(
+                                comment,
+                                collapsed,
+                                hidden_descendants,
+                                settings,
+                                timestamp_mode,
+                                self.stream.focused_idx == idx,
+                                self.stream.is_card_selected(idx as u64),
+                            );
+                            if let Some(grid) = spec.media_grid.as_mut() {
+                                grid.expansion_mode =
+                                    self.stream.media_expansion_mode(idx as u64, None);
+                            }
+                            out.push((key, spec));
                         }
                     }
                     FlatCommentEntry::More(stub) => {
@@ -357,7 +378,7 @@ impl RedditTabSession {
                             self.stream.focused_idx == idx,
                         )
                     } else {
-                        project_comment_card(
+                        let mut s = project_comment_card(
                             comment,
                             collapsed,
                             hidden_descendants,
@@ -365,7 +386,12 @@ impl RedditTabSession {
                             timestamp_mode,
                             self.stream.focused_idx == idx,
                             self.stream.is_card_selected(idx as u64),
-                        )
+                        );
+                        if let Some(grid) = s.media_grid.as_mut() {
+                            grid.expansion_mode =
+                                self.stream.media_expansion_mode(idx as u64, None);
+                        }
+                        s
                     };
                     let children = if collapsed {
                         Vec::new()
@@ -674,6 +700,24 @@ pub enum RedditMessage {
         scroll_y: f32,
         viewport_height: f32,
     },
+    MediaFetched {
+        tab_id: TabId,
+        key: MediaKey,
+        url: String,
+        is_orig: bool,
+        bytes: Option<Vec<u8>>,
+    },
+    ActivateMediaTile {
+        tab_id: TabId,
+        item_key: u64,
+        full_url: String,
+        is_video: bool,
+    },
+    ToggleMediaZoom {
+        tab_id: TabId,
+        item_key: u64,
+        full_url: String,
+    },
 }
 
 fn scroll_intent_from_target(
@@ -929,7 +973,9 @@ impl RedditCore {
                             self.settings.auto_refresh_stale_pages_mins,
                             now,
                         ) {
-                            return None;
+                            let thumb_urls = Self::collect_thumb_urls_for_session(session);
+                            let task = self.spawn_media_downloads(tab_id, session, thumb_urls, false);
+                            return Some(task);
                         }
                     }
                 }
@@ -944,7 +990,9 @@ impl RedditCore {
                             self.settings.auto_refresh_stale_pages_mins,
                             now,
                         ) {
-                            return None;
+                            let thumb_urls = Self::collect_thumb_urls_for_session(session);
+                            let task = self.spawn_media_downloads(tab_id, session, thumb_urls, false);
+                            return Some(task);
                         }
                     }
                 }
@@ -953,6 +1001,95 @@ impl RedditCore {
 
         session.loading = true;
         Some(self.spawn_fetch_route(tab_id, route.clone(), None, is_private))
+    }
+
+    fn collect_thumb_urls_for_submission(sub: &RedditSubmission, out: &mut Vec<String>) {
+        match &sub.media {
+            RedditMediaKind::SelfText => {}
+            RedditMediaKind::Image { url, thumb_url, .. } => {
+                out.push(thumb_url.clone().unwrap_or_else(|| url.clone()));
+            }
+            RedditMediaKind::Gallery { items } => {
+                for item in items.iter().take(4) {
+                    out.push(item.thumb_url.clone().unwrap_or_else(|| item.url.clone()));
+                }
+            }
+            RedditMediaKind::Video {
+                poster_url: Some(p),
+                ..
+            } => {
+                out.push(p.clone());
+            }
+            RedditMediaKind::Video { poster_url: None, .. } => {}
+            RedditMediaKind::ExternalLink {
+                thumb_url: Some(t), ..
+            } => {
+                out.push(t.clone());
+            }
+            RedditMediaKind::ExternalLink { thumb_url: None, .. } => {}
+        }
+    }
+
+    fn collect_comment_media_urls(nodes: &[RedditCommentNode], out: &mut Vec<String>) {
+        for node in nodes {
+            if let RedditCommentNode::Comment { comment, replies } = node {
+                for m in &comment.inline_media {
+                    out.push(m.thumb_url.clone().unwrap_or_else(|| m.url.clone()));
+                }
+                Self::collect_comment_media_urls(replies, out);
+            }
+        }
+    }
+
+    fn collect_thumb_urls_for_session(sess: &RedditTabSession) -> Vec<String> {
+        let mut urls = Vec::new();
+        if let Some(tree) = &sess.thread {
+            Self::collect_thumb_urls_for_submission(&tree.submission, &mut urls);
+            Self::collect_comment_media_urls(&tree.roots, &mut urls);
+        } else if let Some(page) = &sess.listing {
+            for sub in &page.submissions {
+                Self::collect_thumb_urls_for_submission(sub, &mut urls);
+            }
+        }
+        urls
+    }
+
+    fn spawn_media_downloads(
+        &self,
+        tab_id: TabId,
+        sess: &mut RedditTabSession,
+        urls: Vec<String>,
+        is_orig: bool,
+    ) -> PluginTask<RedditMessage> {
+        let mut tasks = Vec::new();
+        let ua = self.effective_user_agent();
+        for url in urls {
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                continue;
+            }
+            if sess.downloaded_media.contains_key(&url) || !sess.inflight_media.insert(url.clone())
+            {
+                continue;
+            }
+            let key = reddit_media_key(tab_id, is_orig, &url);
+            let client = self.client.clone();
+            let ua_clone = ua.clone();
+            tasks.push(PluginTask::future(async move {
+                let bytes = client.fetch_media_bytes(&url, &ua_clone).await.ok();
+                RedditMessage::MediaFetched {
+                    tab_id,
+                    key,
+                    url,
+                    is_orig,
+                    bytes,
+                }
+            }));
+        }
+        if tasks.is_empty() {
+            PluginTask::none()
+        } else {
+            PluginTask::batch(tasks)
+        }
     }
 
     fn spawn_archive_media_download(&self, sub: &RedditSubmission) {
@@ -1523,6 +1660,98 @@ impl PluginCore for RedditCore {
                     }
                 }
             }
+            RedditMessage::MediaFetched {
+                tab_id,
+                key,
+                url,
+                is_orig,
+                bytes,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                if let Some(sess) = state.tabs.get_mut(tab_id) {
+                    sess.inflight_media.remove(&url);
+                    if let Some(raw_bytes) = bytes
+                        && !raw_bytes.is_empty()
+                    {
+                        let role = if is_orig {
+                            EphemeralMediaRole::FullOriginal
+                        } else {
+                            EphemeralMediaRole::Thumbnail
+                        };
+                        state
+                            .media
+                            .store_ephemeral_bytes(tab_id, role, is_priv, &key, raw_bytes);
+                        if is_orig {
+                            state.media.pin_tab_expanded(tab_id, &key);
+                        }
+                        sess.downloaded_media.insert(url, key);
+                    }
+                }
+            }
+            RedditMessage::ActivateMediaTile {
+                tab_id,
+                item_key,
+                full_url,
+                is_video,
+            } => {
+                if is_video {
+                    let player = scry_runtime::ExternalMediaPlayer::new();
+                    let _ = player.play_url(&full_url, self.is_sandboxed);
+                } else if let Some(sess) = state.tabs.get_mut(tab_id) {
+                    let cur = sess.stream.media_expansion_mode(item_key, None);
+                    let next = if cur == MediaExpansionMode::Thumbnail {
+                        MediaExpansionMode::Fit
+                    } else {
+                        MediaExpansionMode::Thumbnail
+                    };
+                    sess.stream.set_media_expansion_mode(item_key, None, next);
+                    if next != MediaExpansionMode::Thumbnail {
+                        if let Some(k) = sess.downloaded_media.get(&full_url) {
+                            state.media.pin_tab_expanded(tab_id, k);
+                        } else {
+                            out.tasks =
+                                self.spawn_media_downloads(tab_id, sess, vec![full_url], true);
+                        }
+                    } else if let Some(k) = sess.downloaded_media.get(&full_url) {
+                        state.media.notify_media_collapsed(Some(tab_id), k);
+                    }
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Primary,
+                        op: ScrollOp::AlignItem {
+                            item_key,
+                            sub_path: None,
+                            slot: ScrollSlot::Card,
+                            mode: if next != MediaExpansionMode::Thumbnail {
+                                ScrollAlignMode::ExpandedCard
+                            } else {
+                                ScrollAlignMode::CollapsedCard
+                            },
+                        },
+                    });
+                }
+            }
+            RedditMessage::ToggleMediaZoom {
+                tab_id,
+                item_key,
+                full_url,
+            } => {
+                if let Some(sess) = state.tabs.get_mut(tab_id) {
+                    let cur = sess.stream.media_expansion_mode(item_key, None);
+                    let next = if cur == MediaExpansionMode::FullResolution {
+                        MediaExpansionMode::Fit
+                    } else {
+                        MediaExpansionMode::FullResolution
+                    };
+                    sess.stream.set_media_expansion_mode(item_key, None, next);
+                    if let Some(k) = sess.downloaded_media.get(&full_url) {
+                        state.media.pin_tab_expanded(tab_id, k);
+                    } else {
+                        out.tasks =
+                            self.spawn_media_downloads(tab_id, sess, vec![full_url], true);
+                    }
+                }
+            }
             RedditMessage::AuthRecoveryAction { tab_id, action } => {
                 let is_priv = state.is_tab_private(tab_id);
                 let browser_url = state
@@ -1596,6 +1825,8 @@ impl PluginCore for RedditCore {
                             }
                             self.cached_store_stats = self.store.stats();
                         }
+                        let thumb_urls = Self::collect_thumb_urls_for_session(sess);
+                        out.tasks = self.spawn_media_downloads(tab_id, sess, thumb_urls, false);
                     }
                     Err(RedditClientError::AuthRecovery(st)) => {
                         sess.auth_recovery = Some(st);
@@ -1648,6 +1879,8 @@ impl PluginCore for RedditCore {
                         if !is_priv {
                             self.cached_store_stats = self.store.stats();
                         }
+                        let thumb_urls = Self::collect_thumb_urls_for_session(sess);
+                        out.tasks = self.spawn_media_downloads(tab_id, sess, thumb_urls, false);
                         out.title_updates.push((tab_id, title));
                     }
                     Err(RedditClientError::AuthRecovery(st)) => {
@@ -1680,6 +1913,9 @@ impl PluginCore for RedditCore {
                                     );
                                 }
                             }
+                            let thumb_urls = Self::collect_thumb_urls_for_session(sess);
+                            out.tasks =
+                                self.spawn_media_downloads(tab_id, sess, thumb_urls, false);
                         }
                         Err(RedditClientError::AuthRecovery(st)) => {
                             sess.auth_recovery = Some(st);
@@ -1971,12 +2207,69 @@ impl PluginCore for RedditCore {
                                     });
                                 }
                             }
+                        } else if sess.thread.is_some() && cmd == StreamCommand::Bottom {
+                            // In a Reddit thread, `G` jumps to the last top-level comment (root
+                            // post level), matching Chan/X `G`, rather than diving into the
+                            // deepest nested reply of the last comment.
+                            let last_root_key = sess
+                                .project_thread_tree(
+                                    &self.settings,
+                                    TimestampDisplayMode::SystemTime,
+                                )
+                                .and_then(|(_, roots)| roots.last().map(|n| n.item_key))
+                                .unwrap_or(0);
+                            let prev_idx = sess.stream.focused_idx;
+                            if prev_idx != last_root_key as usize {
+                                sess.stream
+                                    .jump_list
+                                    .record_jump(scry_core::StreamJumpEntry::root(
+                                        prev_idx as u64,
+                                        sess.stream.scroll_y,
+                                    ));
+                                sess.stream.focused_idx = last_root_key as usize;
+                            }
+                            out.scroll_intents.push(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::AlignItem {
+                                    item_key: last_root_key,
+                                    sub_path: None,
+                                    slot: ScrollSlot::Card,
+                                    mode: ScrollAlignMode::FocusStep { is_down: true },
+                                },
+                            });
                         } else {
-                            let count = sess
-                                .project_cards(&self.settings, TimestampDisplayMode::SystemTime)
-                                .len();
+                            let cards = sess
+                                .project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                            let count = cards.len();
                             let keys: Vec<u64> = (0..count as u64).collect();
                             let res = sess.stream.execute_command(cmd, &keys, 80.0);
+                            if matches!(
+                                action_id.as_str(),
+                                scry_core::STREAM_ACTION_TOGGLE_INLINE_EXPAND
+                                    | "toggle_all_inline_expand"
+                                    | scry_core::STREAM_ACTION_ZOOM_MEDIA
+                            ) {
+                                let mut full_urls = Vec::new();
+                                for (idx, (_, spec)) in cards.iter().enumerate() {
+                                    if sess.stream.media_expansion_mode(idx as u64, None)
+                                        != MediaExpansionMode::Thumbnail
+                                        && let Some(grid) = &spec.media_grid
+                                    {
+                                        for tile in &grid.tiles {
+                                            if !tile.is_video
+                                                && let Some(full) = &tile.full_key
+                                            {
+                                                full_urls.push(full.clone());
+                                            }
+                                        }
+                                    }
+                                }
+                                if !full_urls.is_empty() {
+                                    out.tasks =
+                                        self.spawn_media_downloads(tab_id, sess, full_urls, true);
+                                }
+                            }
                             if let Some(y) = res.scroll_to_y {
                                 out.scroll_intents.push(ScrollIntent {
                                     tab_id,

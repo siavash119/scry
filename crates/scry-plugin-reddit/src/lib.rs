@@ -29,9 +29,10 @@ pub use core::card_spec::{
 };
 pub use model::{
     RedditComment, RedditCommentNode, RedditCommentSort, RedditCommentTree, RedditCrosspost,
-    RedditFilterAction, RedditFilterRule, RedditGalleryItem, RedditListingPage, RedditListingSort,
-    RedditMediaKind, RedditMoreStub, RedditRoute, RedditSearchSort, RedditSettings,
-    RedditSubmission, RedditTimeRange, RedditUserTab,
+    RedditFilterAction, RedditFilterRule, RedditGalleryItem, RedditInlineMedia, RedditListingPage,
+    RedditListingSort, RedditMediaKind, RedditMoreStub, RedditRoute, RedditSearchSort,
+    RedditSettings, RedditSubmission, RedditTimeRange, RedditUserTab, is_gif_url,
+    resolve_giphy_urls,
 };
 pub use store::{CachedListingRecord, CachedThreadRecord, RedditStore, RedditStoreStats};
 

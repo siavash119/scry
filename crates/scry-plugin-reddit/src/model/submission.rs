@@ -185,6 +185,50 @@ fn is_direct_image_url(url: &str) -> bool {
         || without_query.ends_with(".webp")
 }
 
+/// Returns `true` when `url` points to an animated GIF or Giphy media asset.
+pub fn is_gif_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let without_query = lower.split('?').next().unwrap_or(&lower);
+    without_query.ends_with(".gif") || resolve_giphy_urls(url).is_some()
+}
+
+/// Resolves Giphy page/embed/CDN URLs (`giphy.com/gifs/...-<id>`, `giphy.com/embed/<id>`,
+/// `media*.giphy.com/media/<id>/...`, `i.giphy.com/<id>.gif`) into `(full_gif_url, thumb_gif_url)`.
+pub fn resolve_giphy_urls(raw_url: &str) -> Option<(String, String)> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let is_giphy = host == "giphy.com"
+        || host == "www.giphy.com"
+        || host == "i.giphy.com"
+        || host == "media.giphy.com"
+        || (host.starts_with("media") && host.ends_with(".giphy.com"));
+    if !is_giphy {
+        return None;
+    }
+    let segs: Vec<&str> = parsed
+        .path_segments()?
+        .filter(|s| !s.is_empty())
+        .collect();
+    let raw_id = match segs.as_slice() {
+        ["gifs", slug_and_id, ..] | ["clips", slug_and_id, ..] => {
+            slug_and_id.rsplit('-').next().unwrap_or(slug_and_id)
+        }
+        ["embed", id, ..] => id,
+        ["media", maybe_v, id, ..] if maybe_v.starts_with('v') && maybe_v.len() <= 4 => id,
+        ["media", id, ..] => id,
+        [file] if host == "i.giphy.com" => file.strip_suffix(".gif").unwrap_or(file),
+        _ => return None,
+    };
+    let id = raw_id.trim().trim_end_matches(".gif");
+    if id.len() < 4 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some((
+        format!("https://media.giphy.com/media/{id}/giphy.gif"),
+        format!("https://media.giphy.com/media/{id}/200w.gif"),
+    ))
+}
+
 impl RedditSubmission {
     /// Parses a Reddit `t3` submission JSON `data` object cleanly without panicking.
     pub fn from_json_data(d: &Value) -> Option<Self> {
@@ -339,6 +383,13 @@ impl RedditSubmission {
             }
         } else if is_self {
             RedditMediaKind::SelfText
+        } else if let Some((full_gif, giphy_thumb)) = resolve_giphy_urls(&url) {
+            RedditMediaKind::Image {
+                url: full_gif,
+                thumb_url: thumb_url.or(preview_url).or(Some(giphy_thumb)),
+                width: preview_w,
+                height: preview_h,
+            }
         } else if is_direct_image_url(&url) || domain == "i.redd.it" {
             RedditMediaKind::Image {
                 url: url.clone(),

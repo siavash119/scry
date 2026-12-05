@@ -553,10 +553,22 @@ impl RedditClient {
         if !resp.status().is_success() {
             return Err(format!("Media HTTP {} for {url}", resp.status()));
         }
+        let is_html = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html"));
+        if is_html {
+            return Err(format!("Media response was HTML for {url}"));
+        }
         let bytes = resp
             .bytes()
             .await
             .map_err(|e| format!("Media read failed for {url}: {e}"))?;
+        let trimmed = bytes.iter().copied().find(|b| !b.is_ascii_whitespace());
+        if trimmed == Some(b'<') {
+            return Err(format!("Media payload looks like HTML/XML for {url}"));
+        }
         Ok(bytes.to_vec())
     }
 }
