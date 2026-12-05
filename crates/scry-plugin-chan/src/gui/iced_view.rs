@@ -121,6 +121,7 @@ pub enum ChanViewMessage {
     },
     PostStreamScrolled(iced::widget::scrollable::Viewport),
     BoardScrolled(iced::widget::scrollable::Viewport),
+    CatalogScrolled(iced::widget::scrollable::Viewport),
     ArchiveScrolled(iced::widget::scrollable::Viewport),
     PostStreamCommentAction {
         path: Vec<u64>,
@@ -190,11 +191,17 @@ pub fn quick_reply_event(tab_id: Option<TabId>, msg: CoreQuickReplyMessage) -> C
 
 /// Iced presentation surface for [`ChanCore`], owning [`ChanViewCaches`], two-phase scroll bounds
 /// operations, `GifAnimation` visual ticks, and offscreen `tiny-skia` screenshot rasterization.
-#[derive(Default)]
 pub struct ChanIcedView {
     pub view_caches: ChanViewCaches,
     smooth_wheel_scrolling: bool,
     smooth_keyboard_scrolling: bool,
+    last_post_font_size: std::sync::atomic::AtomicU16,
+}
+
+impl Default for ChanIcedView {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ChanIcedView {
@@ -203,7 +210,17 @@ impl ChanIcedView {
             view_caches: ChanViewCaches::new(),
             smooth_wheel_scrolling: false,
             smooth_keyboard_scrolling: false,
+            last_post_font_size: std::sync::atomic::AtomicU16::new(
+                scry_core::DEFAULT_POST_FONT_SIZE_PT,
+            ),
         }
+    }
+
+    fn last_post_font_scale(&self) -> f32 {
+        scry_core::post_font_scale(
+            self.last_post_font_size
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
     }
 
     pub fn scroller_id_for_kind(tab_kind: &TabKind) -> Option<Id> {
@@ -393,13 +410,14 @@ impl ChanIcedView {
                 }
                 ScrollOp::ScrollBy(delta) => {
                     if let Some(state) = tabs.get_mut(tab_id) {
+                        let font_scale = self.last_post_font_scale();
                         self.view_caches
                             .entry_mut(tab_id, is_priv)
                             .clamp_focus_to_viewport_with_card_width(
                                 state,
                                 &tab_kind,
                                 &core.compiled_filters,
-                                core.settings.effective_post_font_scale(),
+                                font_scale,
                                 core.settings.post_card_width_mode,
                                 core.settings.effective_post_card_max_width(),
                             );
@@ -904,6 +922,8 @@ impl PluginView<ChanCore> for ChanIcedView {
         snap: PluginSnapshot<'a, ChanRoute, TabSession>,
         ctx: PluginViewContext<'a>,
     ) -> Element<'a, ChanIcedEvent> {
+        self.last_post_font_size
+            .store(ctx.post_font_size, std::sync::atomic::Ordering::Relaxed);
         ContentArea::view_plugin_route(core, self, tab_id, route, snap, ctx)
     }
 
@@ -919,6 +939,8 @@ impl PluginView<ChanCore> for ChanIcedView {
         snap: PluginSnapshot<'a, ChanRoute, TabSession>,
         ctx: PluginViewContext<'a>,
     ) -> Option<Element<'a, ChanIcedEvent>> {
+        self.last_post_font_size
+            .store(ctx.post_font_size, std::sync::atomic::Ordering::Relaxed);
         let child_thread_count = descendants
             .iter()
             .filter(|(_, r)| matches!(r, ChanRoute::Thread { .. }))
@@ -1206,7 +1228,7 @@ impl PluginView<ChanCore> for ChanIcedView {
                 let active_kind = active_id.and_then(|id| ChanCore::tab_kind(topo, id));
                 let is_container = matches!(active_kind, Some(TabKind::Container));
                 if let Some(id) = active_id {
-                    let font_scale = core.settings.effective_post_font_scale();
+                    let font_scale = self.last_post_font_scale();
                     let is_private = core.is_tab_private(state.tabs, topo, id);
                     let (realign_op, changed) = {
                         let s = state.tabs.entry_or_default(id, is_private);
@@ -1287,7 +1309,7 @@ impl PluginView<ChanCore> for ChanIcedView {
             ChanViewMessage::BoardScrolled(viewport) => {
                 if let Some(id) = topo.active_tab {
                     let active_kind = ChanCore::tab_kind(topo, id);
-                    let font_scale = core.settings.effective_post_font_scale();
+                    let font_scale = self.last_post_font_scale();
                     let is_private = core.is_tab_private(state.tabs, topo, id);
                     let realign_op = {
                         let s = state.tabs.entry_or_default(id, is_private);
@@ -1338,10 +1360,48 @@ impl PluginView<ChanCore> for ChanIcedView {
                 }
                 (None, Task::none())
             }
+            ChanViewMessage::CatalogScrolled(viewport) => {
+                if let Some(id) = topo.active_tab {
+                    let is_private = core.is_tab_private(state.tabs, topo, id);
+                    let s = state.tabs.entry_or_default(id, is_private);
+                    let vcache = self.view_caches.entry_mut(id, is_private);
+                    let new_y = viewport.absolute_offset().y;
+                    let new_content_h = if viewport.content.height > 0.0 {
+                        viewport.content.height
+                    } else {
+                        vcache
+                            .measured_layout_cache
+                            .read()
+                            .ok()
+                            .map(|g| g.total_content_height)
+                            .filter(|&h| h > 0.0)
+                            .unwrap_or(s.content_height())
+                    };
+                    if s.stream().pending_scroll_realign.is_none()
+                        && s.stream().is_within_scroll_deadband(
+                            new_y,
+                            viewport.bounds.width,
+                            viewport.bounds.height,
+                            new_content_h,
+                        )
+                    {
+                        return (None, Task::none());
+                    }
+                    let _ = s.record_scrolled_viewport(
+                        new_y,
+                        viewport.bounds.y,
+                        viewport.bounds.width,
+                        viewport.bounds.height,
+                        new_content_h,
+                        false,
+                    );
+                }
+                (None, Task::none())
+            }
             ChanViewMessage::ArchiveScrolled(viewport) => {
                 if let Some(id) = topo.active_tab {
                     let active_kind = ChanCore::tab_kind(topo, id);
-                    let font_scale = core.settings.effective_post_font_scale();
+                    let font_scale = self.last_post_font_scale();
                     let is_private = core.is_tab_private(state.tabs, topo, id);
                     let realign_op = {
                         let s = state.tabs.entry_or_default(id, is_private);

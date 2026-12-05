@@ -7,7 +7,7 @@ use scry_iced::{
     AppPalette, CardMediaGrid, CardMediaGridTile, CoreUpdateContext, IntoRegisteredPlugin,
     MediaCache, PageLayout, PluginSnapshot, PluginStateRef, PluginView, PluginViewContext,
     RegisteredPluginBundle, Toolbar, ViewEvent, render_rich_text_spans, toolbar_button,
-    toolbar_pill, toolbar_toggle_button,
+    toolbar_button_style, toolbar_toggle_button,
 };
 use scry_runtime::ScrollIntent;
 
@@ -48,6 +48,53 @@ impl IntoRegisteredPlugin for RedditCore {
     fn into_registered_plugin(self) -> RegisteredPluginBundle {
         RegisteredPluginBundle::from_core_and_view(self, RedditIcedView::new())
     }
+}
+
+fn scaled_pt(base: f32, font_scale: f32) -> f32 {
+    (base * font_scale).round().max(8.0)
+}
+
+fn scaled_card_pill<'a, Message: 'a>(
+    label: impl Into<String>,
+    font_size: f32,
+    p: &AppPalette,
+) -> Element<'a, Message> {
+    let pal = *p;
+    container(
+        text(label.into())
+            .size(font_size)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .color(pal.text_secondary),
+    )
+    .padding([4, 8])
+    .style(move |_theme| container::Style {
+        background: Some(pal.bg_input.into()),
+        border: iced::Border {
+            color: pal.border_color,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..Default::default()
+    })
+    .boxed()
+}
+
+fn scaled_card_button<'a, Message: 'a + Clone>(
+    label: impl Into<String>,
+    font_size: f32,
+    p: &AppPalette,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let pal = *p;
+    button(
+        text(label.into())
+            .size(font_size)
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .padding([4, 8])
+    .style(move |_theme, status| toolbar_button_style(&pal, status))
+    .on_press(on_press)
+    .boxed()
 }
 
 fn tone_color(tone: RedditCardTone, p: &AppPalette) -> iced::Color {
@@ -138,8 +185,14 @@ fn render_reddit_card<'a>(
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> {
     let pal = *p;
+    let font_scale = scry_core::post_font_scale(ctx.post_font_size);
+    let badge_pt = scaled_pt(11.0, font_scale);
+    let header_pt = scaled_pt(12.0, font_scale);
+    let body_pt = scaled_pt(13.0, font_scale);
+    let quote_meta_pt = scaled_pt(11.0, font_scale);
+    let quote_body_pt = scaled_pt(12.0, font_scale);
     let indent_px = f32::from(spec.nesting_depth) * 16.0;
-    let tight_w = spec.tight_width_px((stream_avail_w - indent_px).max(260.0));
+    let tight_w = spec.tight_width_px((stream_avail_w - indent_px).max(260.0), font_scale);
 
     let mut card_col = column![].spacing(6).width(Length::Fill);
 
@@ -148,10 +201,15 @@ fn render_reddit_card<'a>(
         for item in spec.header_items {
             match item {
                 RedditHeaderItem::Badge { label, .. } => {
-                    hdr = hdr.push(toolbar_pill(label, &pal));
+                    hdr = hdr.push(scaled_card_pill(label, badge_pt, &pal));
                 }
                 RedditHeaderItem::Text { text: txt, tone, .. } => {
-                    hdr = hdr.push(text(txt).size(12).color(tone_color(tone, &pal)).boxed());
+                    hdr = hdr.push(
+                        text(txt)
+                            .size(header_pt)
+                            .color(tone_color(tone, &pal))
+                            .boxed(),
+                    );
                 }
             }
         }
@@ -161,7 +219,7 @@ fn render_reddit_card<'a>(
     if !spec.body_spans.is_empty() {
         let rich = render_rich_text_spans(
             &spec.body_spans,
-            13.0,
+            body_pt,
             pal.text_primary,
             &pal,
             true,
@@ -188,14 +246,16 @@ fn render_reddit_card<'a>(
     if let Some(quote) = spec.embedded_quote {
         let mut q_col = column![
             row![
-                text(quote.author_label).size(11).color(pal.accent),
-                text(quote.timestamp_label).size(11).color(pal.text_muted),
+                text(quote.author_label).size(quote_meta_pt).color(pal.accent),
+                text(quote.timestamp_label)
+                    .size(quote_meta_pt)
+                    .color(pal.text_muted),
             ]
             .spacing(8)
             .boxed(),
             render_rich_text_spans(
                 &quote.body_spans,
-                12.0,
+                quote_body_pt,
                 pal.text_secondary,
                 &pal,
                 true,
@@ -205,7 +265,7 @@ fn render_reddit_card<'a>(
         ]
         .spacing(4);
         if let Some(meta) = quote.meta_label {
-            q_col = q_col.push(text(meta).size(11).color(pal.text_muted).boxed());
+            q_col = q_col.push(text(meta).size(quote_meta_pt).color(pal.text_muted).boxed());
         }
         let q_box = container(q_col)
             .padding([8, 10])
@@ -226,13 +286,14 @@ fn render_reddit_card<'a>(
         let mut ftr = row![].spacing(6).align_y(Alignment::Center);
         for pill in spec.footer_pills {
             if let Some(target) = pill.action {
-                ftr = ftr.push(toolbar_button(
+                ftr = ftr.push(scaled_card_button(
                     pill.label,
+                    badge_pt,
                     &pal,
                     ViewEvent::Core(RedditMessage::OpenLink { tab_id, target }),
                 ));
             } else {
-                ftr = ftr.push(toolbar_pill(pill.label, &pal));
+                ftr = ftr.push(scaled_card_pill(pill.label, badge_pt, &pal));
             }
         }
         card_col = card_col.push(ftr.wrap().boxed());
@@ -314,11 +375,15 @@ fn render_reddit_nested_node<'a>(
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> {
     let pal = *p;
+    let font_scale = scry_core::post_font_scale(ctx.post_font_size);
+    let badge_pt = scaled_pt(11.0, font_scale);
+    let header_pt = scaled_pt(12.0, font_scale);
+    let body_pt = scaled_pt(13.0, font_scale);
     let is_nested = visual_depth > 0;
     let tight_w = if is_nested {
         0.0
     } else {
-        node.tight_width_px(avail_width, max_visual_depth)
+        node.tight_width_px(avail_width, max_visual_depth, font_scale)
     };
     let bg_color = if !is_nested {
         pal.bg_card
@@ -343,10 +408,15 @@ fn render_reddit_nested_node<'a>(
         for item in node.spec.header_items {
             match item {
                 RedditHeaderItem::Badge { label, .. } => {
-                    hdr = hdr.push(toolbar_pill(label, &pal));
+                    hdr = hdr.push(scaled_card_pill(label, badge_pt, &pal));
                 }
                 RedditHeaderItem::Text { text: txt, tone, .. } => {
-                    hdr = hdr.push(text(txt).size(12).color(tone_color(tone, &pal)).boxed());
+                    hdr = hdr.push(
+                        text(txt)
+                            .size(header_pt)
+                            .color(tone_color(tone, &pal))
+                            .boxed(),
+                    );
                 }
             }
         }
@@ -356,7 +426,7 @@ fn render_reddit_nested_node<'a>(
     if !node.spec.body_spans.is_empty() {
         let rich = render_rich_text_spans(
             &node.spec.body_spans,
-            13.0,
+            body_pt,
             pal.text_primary,
             &pal,
             true,
@@ -384,13 +454,14 @@ fn render_reddit_nested_node<'a>(
         let mut ftr = row![].spacing(6).align_y(Alignment::Center);
         for pill in node.spec.footer_pills {
             if let Some(target) = pill.action {
-                ftr = ftr.push(toolbar_button(
+                ftr = ftr.push(scaled_card_button(
                     pill.label,
+                    badge_pt,
                     &pal,
                     ViewEvent::Core(RedditMessage::OpenLink { tab_id, target }),
                 ));
             } else {
-                ftr = ftr.push(toolbar_pill(pill.label, &pal));
+                ftr = ftr.push(scaled_card_pill(pill.label, badge_pt, &pal));
             }
         }
         card_col = card_col.push(ftr.wrap().boxed());

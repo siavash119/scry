@@ -388,6 +388,7 @@ fn render_unified_feed(
     let timestamp_display_mode = view_ctx.timestamp_display_mode;
     let (body_pt, _, _, title_pt) = crate::theme::ui_chrome_font_sizes(ui);
     let ui_font_scale = body_pt / 13.0;
+    let post_font_scale = scry_core::post_font_scale(view_ctx.post_font_size);
 
     // Container Feed Toolbar
     let mut filter_buf = surface_vm.filter_query.clone();
@@ -584,6 +585,7 @@ fn render_unified_feed(
 
     let mut width_hasher = std::collections::hash_map::DefaultHasher::new();
     ((ui.ctx().pixels_per_point() * 1000.0).round() as u32).hash(&mut width_hasher);
+    view_ctx.post_font_size.hash(&mut width_hasher);
     let width_geom_key = compute_egui_stream_geometry_key(
         vp_w,
         vp_h,
@@ -663,7 +665,7 @@ fn render_unified_feed(
                 est_content_h,
             );
             let is_matched = matched_flags.get(idx).copied().unwrap_or(false);
-            let spec = build_feed_item_card_spec(
+            let mut spec = build_feed_item_card_spec(
                 item,
                 collapsed_stub_reasons.get(&item_key).map(String::as_str),
                 is_matched,
@@ -672,6 +674,7 @@ fn render_unified_feed(
                 est_inner_w,
                 max_exp_h,
             );
+            spec.font_scale = post_font_scale;
             let (_, _, h) = compute_universal_card_geometry(
                 &spec,
                 card_width_mode,
@@ -695,7 +698,7 @@ fn render_unified_feed(
             let is_matched = matched_flags.get(idx).copied().unwrap_or(false);
             let stub_reason = collapsed_stub_reasons.get(&item_key);
             let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
-            let spec = build_feed_item_card_spec(
+            let mut spec = build_feed_item_card_spec(
                 item,
                 stub_reason.map(String::as_str),
                 is_matched,
@@ -704,6 +707,7 @@ fn render_unified_feed(
                 est_inner_w,
                 max_exp_h,
             );
+            spec.font_scale = post_font_scale;
 
             if let Some(reason) = stub_reason
                 && !stream_snapshot.is_filter_stub_expanded(item_key)
@@ -715,6 +719,7 @@ fn render_unified_feed(
                 let c_resp = UniversalCard::new(idx, &p)
                     .id(unified_feed_card_id(container_id, idx))
                     .width_mode(card_width_mode, max_card_width, Some(&spec))
+                    .font_scale(post_font_scale)
                     .focused(is_focused)
                     .matched(is_matched)
                     .collapsed_stub(stub_spec)
@@ -761,6 +766,7 @@ fn render_unified_feed(
             let mut card = UniversalCard::new(idx, &p)
                 .id(unified_feed_card_id(container_id, idx))
                 .width_mode(card_width_mode, max_card_width, Some(&spec))
+                .font_scale(post_font_scale)
                 .focused(is_focused)
                 .matched(is_matched)
                 .semantic_border(semantic_border)
@@ -779,7 +785,7 @@ fn render_unified_feed(
                         {
                             ui.label(
                                 RichText::new(a)
-                                    .size(13.5)
+                                    .size(13.5 * post_font_scale)
                                     .color(p.text_primary)
                                     .strong(),
                             );
@@ -787,18 +793,28 @@ fn render_unified_feed(
                         if !handle.is_empty() {
                             ui.label(
                                 RichText::new(handle)
-                                    .size(12.5)
+                                    .size(12.5 * post_font_scale)
                                     .color(p.text_secondary),
                             );
                         }
                         if let Some(ref t) = item.title
                             && !t.is_empty()
                         {
-                            ui.label(RichText::new(t).size(13.5).color(p.accent).strong());
+                            ui.label(
+                                RichText::new(t)
+                                    .size(13.5 * post_font_scale)
+                                    .color(p.accent)
+                                    .strong(),
+                            );
                         }
                     } else {
                         let header_str = unified_feed_header_text(item);
-                        ui.label(RichText::new(&header_str).size(13.5).color(p.accent).strong());
+                        ui.label(
+                            RichText::new(&header_str)
+                                .size(13.5 * post_font_scale)
+                                .color(p.accent)
+                                .strong(),
+                        );
                     }
                     let ts_str = scry_runtime::unified_feed_timestamp_display(
                         item,
@@ -807,7 +823,7 @@ fn render_unified_feed(
                     if !ts_str.is_empty() {
                         ui.label(
                             RichText::new(ts_str)
-                                .size(11.5)
+                                .size(11.5 * post_font_scale)
                                 .color(p.text_muted),
                         );
                     }
@@ -835,7 +851,11 @@ fn render_unified_feed(
 
             for sub_line in unified_feed_sub_header_lines(item) {
                 card = card.push_sub_header(move |ui| {
-                    ui.label(RichText::new(sub_line).size(11.5).color(p.text_secondary));
+                    ui.label(
+                        RichText::new(sub_line)
+                            .size(11.5 * post_font_scale)
+                            .color(p.text_secondary),
+                    );
                 });
             }
 
@@ -845,11 +865,12 @@ fn render_unified_feed(
                 } else {
                     Vec::new()
                 };
+                let body_font_px = 13.0 * post_font_scale;
                 card = card.body(move |ui| {
                     if !body_ranges.is_empty() {
                         let mut job = egui::text::LayoutJob::default();
-                        let font_id = egui::FontId::proportional(13.0);
-                        let line_height = Some(crate::theme::body_line_height(13.0));
+                        let font_id = egui::FontId::proportional(body_font_px);
+                        let line_height = Some(crate::theme::body_line_height(body_font_px));
                         let base_fmt = egui::TextFormat {
                             font_id: font_id.clone(),
                             color: p.text_primary,
@@ -879,8 +900,8 @@ fn render_unified_feed(
                         ui.add(
                             Label::new(
                                 RichText::new(&item.body_summary)
-                                    .size(13.0)
-                                    .line_height(Some(crate::theme::body_line_height(13.0)))
+                                    .size(body_font_px)
+                                    .line_height(Some(crate::theme::body_line_height(body_font_px)))
                                     .color(p.text_primary),
                             )
                             .selectable(true),
@@ -1058,14 +1079,14 @@ fn render_unified_feed(
                             ui.set_min_width(ui.available_width());
                             ui.label(
                                 RichText::new(&q_author)
-                                    .size(12.0)
+                                    .size(12.0 * post_font_scale)
                                     .color(p.text_primary)
                                     .strong(),
                             );
                             ui.add_space(2.0);
                             ui.label(
                                 RichText::new(&q_body)
-                                    .size(12.5)
+                                    .size(12.5 * post_font_scale)
                                     .color(p.text_secondary),
                             );
                         })

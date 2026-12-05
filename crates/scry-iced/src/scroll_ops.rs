@@ -674,6 +674,53 @@ where
     .boxed()
 }
 
+static AUTOSCROLL_DEBUG_INIT: std::sync::Once = std::sync::Once::new();
+static AUTOSCROLL_DEBUG_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static AUTOSCROLL_DEBUG_LAST_TOGGLE_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static AUTOSCROLL_DEBUG_REDRAW_TICK: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn autoscroll_debug_enabled() -> bool {
+    AUTOSCROLL_DEBUG_INIT.call_once(|| {
+        if std::env::var_os("SCRY_DEBUG_AUTOSCROLL").is_some() {
+            AUTOSCROLL_DEBUG_ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
+            eprintln!("[DEBUG-auto] enabled via SCRY_DEBUG_AUTOSCROLL");
+        }
+    });
+    AUTOSCROLL_DEBUG_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn maybe_toggle_autoscroll_debug(event: &iced::Event) -> bool {
+    let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyD),
+        modifiers,
+        ..
+    }) = event
+    else {
+        return false;
+    };
+    if !(modifiers.control() && modifiers.alt() && modifiers.shift()) {
+        return false;
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let prev = AUTOSCROLL_DEBUG_LAST_TOGGLE_MS.load(std::sync::atomic::Ordering::Relaxed);
+    if now_ms.saturating_sub(prev) < 250 {
+        return true;
+    }
+    AUTOSCROLL_DEBUG_LAST_TOGGLE_MS.store(now_ms, std::sync::atomic::Ordering::Relaxed);
+    let next = !autoscroll_debug_enabled();
+    AUTOSCROLL_DEBUG_ENABLED.store(next, std::sync::atomic::Ordering::Relaxed);
+    eprintln!(
+        "[DEBUG-auto] runtime toggle Ctrl+Alt+Shift+d -> {}",
+        if next { "ON" } else { "OFF" }
+    );
+    true
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ActiveIcedAutoScroll {
     origin: iced::Point,
@@ -777,8 +824,16 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
         let st = tree.state.downcast_mut::<ScrollableAutoScrollGuardState>();
         let child_tree = &mut tree.children[0];
 
+        if maybe_toggle_autoscroll_debug(event) {
+            return;
+        }
+        let dbg = autoscroll_debug_enabled();
+
         if matches!(event, iced::Event::Window(iced::window::Event::Unfocused)) {
             let had_active = st.active.take().is_some();
+            if dbg && had_active {
+                eprintln!("[DEBUG-auto] Unfocused -> clearing active autoscroll");
+            }
             Self::reset_child_scrollable_interaction(
                 &mut self.child,
                 child_tree,
@@ -827,6 +882,12 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                         }
                         act.holding_initial_press = false;
                         if act.is_hold_gesture {
+                            if dbg {
+                                eprintln!(
+                                    "[DEBUG-auto] ButtonReleased(Middle) hold-clear wall_held={wall_held} sim_held={sim_held} moved_past={moved_past} origin={:?} cur={:?}",
+                                    act.origin, act.current
+                                );
+                            }
                             st.active = None;
                             Self::reset_child_scrollable_interaction(
                                 &mut self.child,
@@ -841,6 +902,12 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                             shell.request_redraw();
                             return;
                         }
+                        if dbg {
+                            eprintln!(
+                                "[DEBUG-auto] ButtonReleased(Middle) click-toggle kept active origin={:?} cur={:?}",
+                                act.origin, act.current
+                            );
+                        }
                         st.active = Some(act);
                     }
                     self.child
@@ -853,6 +920,9 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                 )
                 | iced::Event::Touch(_)
                 | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { .. }) => {
+                    if dbg {
+                        eprintln!("[DEBUG-auto] cancel event={event:?}");
+                    }
                     st.active = None;
                     self.child
                         .update(child_tree, event, layout, cursor, renderer, shell, viewport);
@@ -867,9 +937,21 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                         act.is_hold_gesture = true;
                     }
                     st.active = Some(act);
+                    let cap_before = shell.is_event_captured();
                     self.child
                         .update(child_tree, event, layout, cursor, renderer, shell, viewport);
                     let delta = act.current - act.origin;
+                    if dbg {
+                        eprintln!(
+                            "[DEBUG-auto] CursorMoved pos={position:?} delta=({:.1},{:.1}) hold={} cap_before={cap_before} cap_after={} inv={:?} redraw={:?}",
+                            delta.x,
+                            delta.y,
+                            act.is_hold_gesture,
+                            shell.is_event_captured(),
+                            shell.invalidation(),
+                            shell.redraw_request()
+                        );
+                    }
                     if delta.x.abs() >= ICED_AUTOSCROLL_DEADZONE_PX
                         || delta.y.abs() >= ICED_AUTOSCROLL_DEADZONE_PX
                     {
@@ -890,6 +972,20 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                     self.child
                         .update(child_tree, event, layout, cursor, renderer, shell, viewport);
                     let delta = act.current - act.origin;
+                    if dbg {
+                        let tick = AUTOSCROLL_DEBUG_REDRAW_TICK
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if tick.is_multiple_of(10) {
+                            eprintln!(
+                                "[DEBUG-auto] RedrawRequested#{tick} delta=({:.1},{:.1}) inv={:?} redraw={:?} cap={}",
+                                delta.x,
+                                delta.y,
+                                shell.invalidation(),
+                                shell.redraw_request(),
+                                shell.is_event_captured()
+                            );
+                        }
+                    }
                     if delta.x.abs() >= ICED_AUTOSCROLL_DEADZONE_PX
                         || delta.y.abs() >= ICED_AUTOSCROLL_DEADZONE_PX
                     {
@@ -920,13 +1016,22 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
             let was_captured = shell.is_event_captured();
             self.child
                 .update(child_tree, event, layout, cursor, renderer, shell, viewport);
-            if !was_captured
+            let started = !was_captured
                 && shell.is_event_captured()
                 && matches!(
                     shell.invalidation(),
                     iced::advanced::shell::Invalidation::Layout(_)
-                )
-            {
+                );
+            if dbg {
+                eprintln!(
+                    "[DEBUG-auto] ButtonPressed(Middle) pos={pos:?} bounds={:?} was_cap={was_captured} cap_after={} inv={:?} redraw={:?} started={started}",
+                    layout.bounds(),
+                    shell.is_event_captured(),
+                    shell.invalidation(),
+                    shell.redraw_request()
+                );
+            }
+            if started {
                 st.active = Some(ActiveIcedAutoScroll {
                     origin: pos,
                     current: pos,
@@ -938,6 +1043,23 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                 });
             }
             return;
+        }
+
+        if dbg
+            && matches!(
+                event,
+                iced::Event::Mouse(
+                    iced::mouse::Event::ButtonPressed(iced::mouse::Button::Middle)
+                        | iced::mouse::Event::ButtonReleased(iced::mouse::Button::Middle)
+                )
+            )
+            && cursor.is_over(layout.bounds())
+        {
+            eprintln!(
+                "[DEBUG-auto] inactive middle event={event:?} bounds={:?} cap={}",
+                layout.bounds(),
+                shell.is_event_captured()
+            );
         }
 
         self.child

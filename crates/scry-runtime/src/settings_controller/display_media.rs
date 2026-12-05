@@ -27,7 +27,7 @@ pub(super) enum ColorDraftKey {
 
 const DISPLAY_TYPOGRAPHY_CARD_TITLE: &str = "Display & Typography";
 const DISPLAY_TYPOGRAPHY_CARD_SUBTITLE: &str =
-    "Configure application-wide DPI zoom alongside specific base point sizes for UI chrome and sidebar tabs.";
+    "Configure application-wide DPI zoom alongside specific base point sizes for UI chrome, sidebar tabs, and posts.";
 const UI_SCALE_ROW_LABEL: &str = "UI & Font Scale";
 const UI_SCALE_ROW_DESC: &str = "Scales the entire application in 0.1x steps (0.5x – 2.5x).";
 const UI_FONT_ROW_LABEL: &str = "UI Chrome Font Size";
@@ -36,6 +36,9 @@ const UI_FONT_ROW_DESC: &str =
 const TAB_FONT_ROW_LABEL: &str = "Sidebar Tab Font Size";
 const TAB_FONT_ROW_DESC: &str =
     "Base point size (9pt – 22pt, default 12pt) for Tree Style Tab titles and sidebar chrome.";
+const POST_FONT_ROW_LABEL: &str = "Post Font Size";
+const POST_FONT_ROW_DESC: &str =
+    "Base point size (9pt – 28pt, default 13pt) for posts, comments, notes, and unified feed cards.";
 
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +58,11 @@ struct DisplayTypographyViewModel {
     can_inc_tab_pt: bool,
     is_tab_pt_modified: bool,
     tab_font_pill_label: String,
+    post_font_pt: u16,
+    can_dec_post_pt: bool,
+    can_inc_post_pt: bool,
+    is_post_pt_modified: bool,
+    post_font_pill_label: String,
     any_modified: bool,
 }
 
@@ -75,6 +83,11 @@ impl DisplayTypographyViewModel {
         let can_inc_tab_pt = tab_font_pt < scry_core::MAX_TAB_FONT_SIZE_PT;
         let is_tab_pt_modified = tab_font_pt != scry_core::DEFAULT_TAB_FONT_SIZE_PT;
 
+        let post_font_pt = scry_core::normalize_post_font_size(shell_settings.post_font_size);
+        let can_dec_post_pt = post_font_pt > scry_core::MIN_POST_FONT_SIZE_PT;
+        let can_inc_post_pt = post_font_pt < scry_core::MAX_POST_FONT_SIZE_PT;
+        let is_post_pt_modified = post_font_pt != scry_core::DEFAULT_POST_FONT_SIZE_PT;
+
         Self {
             ui_scale,
             can_dec_scale,
@@ -91,7 +104,15 @@ impl DisplayTypographyViewModel {
             can_inc_tab_pt,
             is_tab_pt_modified,
             tab_font_pill_label: format!("{tab_font_pt}pt"),
-            any_modified: is_scale_modified || is_ui_pt_modified || is_tab_pt_modified,
+            post_font_pt,
+            can_dec_post_pt,
+            can_inc_post_pt,
+            is_post_pt_modified,
+            post_font_pill_label: format!("{post_font_pt}pt"),
+            any_modified: is_scale_modified
+                || is_ui_pt_modified
+                || is_tab_pt_modified
+                || is_post_pt_modified,
         }
     }
 }
@@ -502,6 +523,21 @@ impl SettingsController {
             }
             ShellSettingsMessage::ResetTabFontSize => {
                 self.settings.reset_tab_font_size();
+                self.persist_shell_settings();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::IncreasePostFontSize => {
+                self.settings.step_post_font_size(1);
+                self.persist_shell_settings();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::DecreasePostFontSize => {
+                self.settings.step_post_font_size(-1);
+                self.persist_shell_settings();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetPostFontSize => {
+                self.settings.reset_post_font_size();
                 self.persist_shell_settings();
                 SettingsOutcome::none()
             }
@@ -1386,6 +1422,25 @@ impl SettingsController {
                     reset: Some(SettingsButtonSpec::reset_chip_if(
                         vm.is_tab_pt_modified,
                         ShellSettingsMessage::ResetTabFontSize,
+                    )),
+                },
+                SettingsControlSpec::Stepper {
+                    label: POST_FONT_ROW_LABEL.to_string(),
+                    description: Some(POST_FONT_ROW_DESC.to_string()),
+                    value_display: vm.post_font_pill_label,
+                    inline_input: None,
+                    decrement_label: "−1pt".to_string(),
+                    on_decrement: vm
+                        .can_dec_post_pt
+                        .then_some(ShellSettingsMessage::DecreasePostFontSize),
+                    increment_label: "+1pt".to_string(),
+                    on_increment: vm
+                        .can_inc_post_pt
+                        .then_some(ShellSettingsMessage::IncreasePostFontSize),
+                    extra_chips: Vec::new(),
+                    reset: Some(SettingsButtonSpec::reset_chip_if(
+                        vm.is_post_pt_modified,
+                        ShellSettingsMessage::ResetPostFontSize,
                     )),
                 },
             ],

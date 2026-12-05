@@ -37,6 +37,10 @@ impl IntoRegisteredPlugin for RedditCore {
     }
 }
 
+fn scaled_pt(base: f32, font_scale: f32) -> f32 {
+    (base * font_scale).clamp(8.0, 48.0)
+}
+
 fn tone_color(tone: RedditCardTone, p: &AppPalette) -> egui::Color32 {
     match tone {
         RedditCardTone::Primary => p.text_primary,
@@ -136,9 +140,15 @@ fn render_egui_reddit_card(
     spec: &RedditCardSpec,
     sess: &RedditTabSession,
     store: &MediaStore,
+    font_scale: f32,
     p: &AppPalette,
     emit: &mut dyn FnMut(RedditMessage),
 ) {
+    let badge_pt = scaled_pt(11.0, font_scale);
+    let header_pt = scaled_pt(12.0, font_scale);
+    let body_pt = scaled_pt(13.0, font_scale);
+    let quote_meta_pt = scaled_pt(11.0, font_scale);
+    let quote_body_pt = scaled_pt(12.0, font_scale);
     let indent_px = f32::from(spec.nesting_depth) * 16.0;
     let border_col = if spec.is_focused {
         p.accent
@@ -171,7 +181,7 @@ fn render_egui_reddit_card(
                     let target_w = match spec.width_mode {
                         scry_core::CardWidthMode::Expand => avail_w,
                         scry_core::CardWidthMode::Fixed => cap_w,
-                        scry_core::CardWidthMode::Tight => spec.tight_width_px(avail_w),
+                        scry_core::CardWidthMode::Tight => spec.tight_width_px(avail_w, font_scale),
                     };
                     ui.set_min_width(target_w);
                     ui.set_max_width(target_w);
@@ -182,14 +192,15 @@ fn render_egui_reddit_card(
                                 RedditHeaderItem::Badge { label, tone } => {
                                     ui.label(
                                         RichText::new(format!("[{label}]"))
-                                            .size(11.0)
+                                            .size(badge_pt)
                                             .strong()
                                             .color(tone_color(*tone, p)),
                                     );
                                 }
                                 RedditHeaderItem::Text { text, tone, bold } => {
-                                    let mut rt =
-                                        RichText::new(text).size(12.0).color(tone_color(*tone, p));
+                                    let mut rt = RichText::new(text)
+                                        .size(header_pt)
+                                        .color(tone_color(*tone, p));
                                     if *bold {
                                         rt = rt.strong();
                                     }
@@ -204,7 +215,7 @@ fn render_egui_reddit_card(
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         for span in &spec.body_spans {
-                            let mut rt = RichText::new(&span.text).size(13.0);
+                            let mut rt = RichText::new(&span.text).size(body_pt);
                             if span.bold {
                                 rt = rt.strong();
                             }
@@ -263,16 +274,27 @@ fn render_egui_reddit_card(
                                     "{} · {}",
                                     quote.author_label, quote.timestamp_label
                                 ))
-                                .size(11.0)
+                                .size(quote_meta_pt)
                                 .color(p.text_muted),
                             );
                             for span in &quote.body_spans {
                                 if let Some(target) = span.link.clone() {
-                                    if ui.link(&span.text).clicked() {
+                                    if ui
+                                        .link(
+                                            RichText::new(&span.text)
+                                                .size(quote_body_pt)
+                                                .color(p.accent),
+                                        )
+                                        .clicked()
+                                    {
                                         emit(RedditMessage::OpenLink { tab_id, target });
                                     }
                                 } else {
-                                    ui.label(&span.text);
+                                    ui.label(
+                                        RichText::new(&span.text)
+                                            .size(quote_body_pt)
+                                            .color(p.text_secondary),
+                                    );
                                 }
                             }
                         });
@@ -283,13 +305,16 @@ fn render_egui_reddit_card(
                     ui.horizontal_wrapped(|ui| {
                         for pill in &spec.footer_pills {
                             if let Some(target) = pill.action.clone() {
-                                if ui.button(&pill.label).clicked() {
+                                if ui
+                                    .button(RichText::new(&pill.label).size(badge_pt))
+                                    .clicked()
+                                {
                                     emit(RedditMessage::OpenLink { tab_id, target });
                                 }
                             } else {
                                 ui.label(
                                     RichText::new(&pill.label)
-                                        .size(11.0)
+                                        .size(badge_pt)
                                         .color(p.text_secondary),
                                 );
                             }
@@ -313,9 +338,13 @@ fn render_egui_nested_node(
     visual_depth: u16,
     max_visual_depth: u16,
     align_card: Option<(usize, Option<Align>)>,
+    font_scale: f32,
     p: &AppPalette,
     emit: &mut dyn FnMut(RedditMessage),
 ) {
+    let badge_pt = scaled_pt(11.0, font_scale);
+    let header_pt = scaled_pt(12.0, font_scale);
+    let body_pt = scaled_pt(13.0, font_scale);
     let is_nested = visual_depth > 0;
     let bg_color = if !is_nested {
         p.bg_card
@@ -378,7 +407,7 @@ fn render_egui_nested_node(
                             scry_core::CardWidthMode::Expand => inner_avail,
                             scry_core::CardWidthMode::Fixed => cap_w,
                             scry_core::CardWidthMode::Tight => {
-                                node.tight_width_px(inner_avail, max_visual_depth)
+                                node.tight_width_px(inner_avail, max_visual_depth, font_scale)
                             }
                         }
                     };
@@ -392,13 +421,14 @@ fn render_egui_nested_node(
                                 RedditHeaderItem::Badge { label, tone } => {
                                     ui.label(
                                         RichText::new(format!("[{label}]"))
-                                            .size(11.0)
+                                            .size(badge_pt)
                                             .color(tone_color(*tone, p)),
                                     );
                                 }
                                 RedditHeaderItem::Text { text, tone, bold } => {
-                                    let mut rt =
-                                        RichText::new(text).size(12.0).color(tone_color(*tone, p));
+                                    let mut rt = RichText::new(text)
+                                        .size(header_pt)
+                                        .color(tone_color(*tone, p));
                                     if *bold {
                                         rt = rt.strong();
                                     }
@@ -413,7 +443,7 @@ fn render_egui_nested_node(
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         for span in &node.spec.body_spans {
-                            let mut rt = RichText::new(&span.text).size(13.0);
+                            let mut rt = RichText::new(&span.text).size(body_pt);
                             if span.bold {
                                 rt = rt.strong();
                             }
@@ -465,7 +495,10 @@ fn render_egui_nested_node(
                     ui.horizontal_wrapped(|ui| {
                         for pill in &node.spec.footer_pills {
                             if let Some(target) = &pill.action {
-                                if ui.small_button(&pill.label).clicked() {
+                                if ui
+                                    .small_button(RichText::new(&pill.label).size(badge_pt))
+                                    .clicked()
+                                {
                                     emit(RedditMessage::OpenLink {
                                         tab_id,
                                         target: target.clone(),
@@ -474,7 +507,7 @@ fn render_egui_nested_node(
                             } else {
                                 ui.label(
                                     RichText::new(&pill.label)
-                                        .size(11.0)
+                                        .size(badge_pt)
                                         .color(tone_color(pill.tone, p)),
                                 );
                             }
@@ -494,6 +527,7 @@ fn render_egui_nested_node(
                             visual_depth.saturating_add(1),
                             max_visual_depth,
                             align_card,
+                            font_scale,
                             p,
                             emit,
                         );
@@ -530,6 +564,7 @@ fn render_egui_nested_node(
                 visual_depth,
                 max_visual_depth,
                 align_card,
+                font_scale,
                 p,
                 emit,
             );
@@ -550,6 +585,7 @@ impl PluginView<RedditCore> for RedditEguiView {
         emit: &mut dyn FnMut(RedditMessage),
     ) {
         let p = ctx.palette;
+        let font_scale = scry_core::post_font_scale(ctx.post_font_size);
         let sess = snap.tab(tab_id).unwrap_or(&core.default_session);
         let is_priv = ctx.is_private || snap.is_tab_private(tab_id);
 
@@ -792,7 +828,17 @@ impl PluginView<RedditCore> for RedditEguiView {
                     sess.project_thread_tree(&core.settings, ctx.timestamp_display_mode)
                 {
                     let op_resp = ui.scope(|ui| {
-                        render_egui_reddit_card(ui, tab_id, 0, &op_card, sess, snap.media, &p, emit);
+                        render_egui_reddit_card(
+                            ui,
+                            tab_id,
+                            0,
+                            &op_card,
+                            sess,
+                            snap.media,
+                            font_scale,
+                            &p,
+                            emit,
+                        );
                     });
                     if let Some((0, align)) = align_card {
                         op_resp.response.scroll_to_me(align);
@@ -809,6 +855,7 @@ impl PluginView<RedditCore> for RedditEguiView {
                             0,
                             max_visual_depth,
                             align_card,
+                            font_scale,
                             &p,
                             emit,
                         );
@@ -819,6 +866,7 @@ impl PluginView<RedditCore> for RedditEguiView {
                     if cards.is_empty() && !sess.loading {
                         ui.label(
                             RichText::new("No Reddit items loaded yet. Click Refresh to fetch.")
+                                .size(scaled_pt(13.0, font_scale))
                                 .color(p.text_muted),
                         );
                     } else {
@@ -831,6 +879,7 @@ impl PluginView<RedditCore> for RedditEguiView {
                                     spec,
                                     sess,
                                     snap.media,
+                                    font_scale,
                                     &p,
                                     emit,
                                 );

@@ -646,9 +646,13 @@ fn test_settings_sections_and_card_projection_sensitive_blur() {
     let sections = core.settings_sections();
     assert_eq!(sections.len(), 4);
     assert_eq!(sections[0].id, "reading");
-    assert_eq!(sections[1].id, "storage");
-    assert_eq!(sections[2].id, "session");
+    assert_eq!(sections[0].label, "Reading");
+    assert_eq!(sections[1].id, "session");
+    assert_eq!(sections[1].label, "Session & Auth");
+    assert_eq!(sections[2].id, "storage");
+    assert_eq!(sections[2].label, "Archiving & Storage");
     assert_eq!(sections[3].id, "filters");
+    assert_eq!(sections[3].label, "Filters");
 
     // Verify SettingsSearch can find "Archive all visited threads" inside Reddit's storage spec
     let storage_spec = core.settings_section_spec("storage");
@@ -771,6 +775,7 @@ fn test_egui_reddit_view_headless_listing_and_thread_render() {
                 window_size: egui::Vec2::new(1280.0, 800.0),
                 sidebar_width: 240.0,
                 scale_factor: 1.0,
+                post_font_size: scry_core::DEFAULT_POST_FONT_SIZE_PT,
                 image_scaling_mode: ImageScalingMode::default(),
                 timestamp_display_mode: TimestampDisplayMode::Relative,
                 scroll: ScrollPrefs::default(),

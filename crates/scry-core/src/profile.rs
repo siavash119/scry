@@ -19,6 +19,9 @@ pub const MAX_UI_FONT_SIZE_PT: u16 = 24;
 pub const DEFAULT_TAB_FONT_SIZE_PT: u16 = 12;
 pub const MIN_TAB_FONT_SIZE_PT: u16 = 9;
 pub const MAX_TAB_FONT_SIZE_PT: u16 = 22;
+pub const DEFAULT_POST_FONT_SIZE_PT: u16 = 13;
+pub const MIN_POST_FONT_SIZE_PT: u16 = 9;
+pub const MAX_POST_FONT_SIZE_PT: u16 = 28;
 pub const DEFAULT_MEDIA_WARM_BUDGET_MIB: u32 = 256;
 pub const MIN_MEDIA_WARM_BUDGET_MIB: u32 = 32;
 pub const MAX_MEDIA_WARM_BUDGET_MIB: u32 = 2048;
@@ -58,6 +61,21 @@ pub fn normalize_tab_font_size(size_pt: u16) -> u16 {
     }
 }
 
+/// Normalizes a global post/card/note font point size into `[MIN_POST_FONT_SIZE_PT, MAX_POST_FONT_SIZE_PT]`
+/// (`DEFAULT_POST_FONT_SIZE_PT` fallback on `0`).
+pub fn normalize_post_font_size(pt: u16) -> u16 {
+    if pt == 0 {
+        DEFAULT_POST_FONT_SIZE_PT
+    } else {
+        pt.clamp(MIN_POST_FONT_SIZE_PT, MAX_POST_FONT_SIZE_PT)
+    }
+}
+
+/// Returns the relative post typography multiplier (`normalize_post_font_size(pt) / 13.0`).
+pub fn post_font_scale(pt: u16) -> f32 {
+    f32::from(normalize_post_font_size(pt)) / f32::from(DEFAULT_POST_FONT_SIZE_PT)
+}
+
 /// Normalizes a warm media residency budget (in MiB) into `[MIN_MEDIA_WARM_BUDGET_MIB, MAX_MEDIA_WARM_BUDGET_MIB]`.
 pub fn normalize_media_warm_budget_mib(mib: u32) -> u32 {
     if mib == 0 {
@@ -81,6 +99,10 @@ fn default_ui_font_size() -> u16 {
 
 fn default_tab_font_size() -> u16 {
     DEFAULT_TAB_FONT_SIZE_PT
+}
+
+fn default_post_font_size() -> u16 {
+    DEFAULT_POST_FONT_SIZE_PT
 }
 
 fn default_theme_name() -> String {
@@ -422,6 +444,8 @@ pub struct ShellSettings {
     pub ui_font_size: u16,
     #[serde(default = "default_tab_font_size")]
     pub tab_font_size: u16,
+    #[serde(default = "default_post_font_size")]
+    pub post_font_size: u16,
     #[serde(default = "default_theme_name")]
     pub theme: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -537,6 +561,7 @@ impl Default for ShellSettings {
             ui_scale: DEFAULT_UI_SCALE,
             ui_font_size: DEFAULT_UI_FONT_SIZE_PT,
             tab_font_size: DEFAULT_TAB_FONT_SIZE_PT,
+            post_font_size: DEFAULT_POST_FONT_SIZE_PT,
             theme: default_theme_name(),
             custom_colors: None,
             keep_sidebar_global_theme: false,
@@ -589,6 +614,7 @@ impl ShellSettings {
         self.ui_scale = normalize_ui_scale(self.ui_scale);
         self.ui_font_size = normalize_ui_font_size(self.ui_font_size);
         self.tab_font_size = normalize_tab_font_size(self.tab_font_size);
+        self.post_font_size = normalize_post_font_size(self.post_font_size);
         self.sidebar_width = self.sidebar_width.clamp(140.0, 700.0);
         self.window_width = self.window_width.max(480.0);
         self.window_height = self.window_height.max(360.0);
@@ -640,6 +666,50 @@ impl ShellSettings {
         }
         self.migrate_legacy_keybinds();
         self
+    }
+
+    /// Returns `true` when a serialized `ShellSettings` JSON object already contains an explicit
+    /// global `post_font_size` field (preventing repeated legacy `chan.json` migration).
+    pub fn json_has_explicit_post_font_size(shell_obj: &serde_json::Value) -> bool {
+        shell_obj
+            .as_object()
+            .is_some_and(|map| map.contains_key("post_font_size"))
+    }
+
+    /// Migrates a non-default legacy `post_font_size` (or `post_font_scale`) from a serialized
+    /// `ChanPlugin` JSON value (`chan.json` or `SettingsBundle::plugins["chan"]`) into `self`,
+    /// returning `true` if `self.post_font_size` changed.
+    pub fn migrate_legacy_chan_post_font_size(&mut self, chan_val: &serde_json::Value) -> bool {
+        let Some(map) = chan_val.as_object() else {
+            return false;
+        };
+        let migrated_pt = if let Some(raw_pt) = map
+            .get("post_font_size")
+            .and_then(serde_json::Value::as_u64)
+        {
+            let clamped_u16 = raw_pt.min(u64::from(u16::MAX)) as u16;
+            Some(normalize_post_font_size(clamped_u16))
+        } else if let Some(raw_scale) = map
+            .get("post_font_scale")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|s| s.is_finite() && *s > 0.0)
+        {
+            let scaled = (raw_scale * f64::from(DEFAULT_POST_FONT_SIZE_PT))
+                .round()
+                .clamp(0.0, f64::from(u16::MAX)) as u16;
+            Some(normalize_post_font_size(scaled))
+        } else {
+            None
+        };
+        if let Some(pt) = migrated_pt
+            && pt != DEFAULT_POST_FONT_SIZE_PT
+            && self.post_font_size != pt
+        {
+            self.post_font_size = pt;
+            true
+        } else {
+            false
+        }
     }
 
     /// Returns `true` when a serialized `ShellSettings` JSON object already contains explicit
@@ -927,11 +997,37 @@ impl ShellSettings {
         self.tab_font_size = DEFAULT_TAB_FONT_SIZE_PT;
     }
 
-    /// Resets `ui_scale`, `ui_font_size`, and `tab_font_size` to defaults.
+    /// Returns the normalized global post/card/note font point size (`9..=28`, default `13`).
+    pub fn effective_post_font_size(&self) -> u16 {
+        normalize_post_font_size(self.post_font_size)
+    }
+
+    /// Returns the relative post typography multiplier (`effective_post_font_size() / 13.0`).
+    pub fn effective_post_font_scale(&self) -> f32 {
+        post_font_scale(self.post_font_size)
+    }
+
+    /// Steps `post_font_size` by `delta` points, clamping to `[MIN_POST_FONT_SIZE_PT, MAX_POST_FONT_SIZE_PT]`.
+    pub fn step_post_font_size(&mut self, delta: i16) -> u16 {
+        let cur = i32::from(normalize_post_font_size(self.post_font_size));
+        let stepped = (cur + i32::from(delta))
+            .clamp(i32::from(MIN_POST_FONT_SIZE_PT), i32::from(MAX_POST_FONT_SIZE_PT))
+            as u16;
+        self.post_font_size = stepped;
+        stepped
+    }
+
+    /// Resets `post_font_size` to [`DEFAULT_POST_FONT_SIZE_PT`] (`13`).
+    pub fn reset_post_font_size(&mut self) {
+        self.post_font_size = DEFAULT_POST_FONT_SIZE_PT;
+    }
+
+    /// Resets `ui_scale`, `ui_font_size`, `tab_font_size`, and `post_font_size` to defaults.
     pub fn reset_display_and_typography(&mut self) {
         self.ui_scale = DEFAULT_UI_SCALE;
         self.ui_font_size = DEFAULT_UI_FONT_SIZE_PT;
         self.tab_font_size = DEFAULT_TAB_FONT_SIZE_PT;
+        self.post_font_size = DEFAULT_POST_FONT_SIZE_PT;
     }
 
     /// Returns bundled [`ScrollPrefs`] reflecting `smooth_wheel_scrolling` and `smooth_keyboard_scrolling`.
@@ -1089,12 +1185,18 @@ impl SettingsBundle {
         let has_explicit_shots = val
             .get("shell")
             .is_some_and(ShellSettings::json_has_explicit_screenshot_settings);
+        let has_explicit_post_font_size = val
+            .get("shell")
+            .is_some_and(ShellSettings::json_has_explicit_post_font_size);
         let mut parsed: Self =
             serde_json::from_value(val).map_err(|e| format!("Invalid settings bundle schema: {e}"))?;
-        if !has_explicit_shots
-            && let Some(chan_val) = parsed.plugins.get("chan")
-        {
-            parsed.shell.migrate_legacy_chan_plugin_json(chan_val);
+        if let Some(chan_val) = parsed.plugins.get("chan") {
+            if !has_explicit_shots {
+                parsed.shell.migrate_legacy_chan_plugin_json(chan_val);
+            }
+            if !has_explicit_post_font_size {
+                parsed.shell.migrate_legacy_chan_post_font_size(chan_val);
+            }
         }
         parsed.shell = parsed.shell.normalized();
         if let Some(x_val) = parsed.plugins.get_mut("x") {
@@ -1747,5 +1849,73 @@ mod tests {
         let imported = SettingsBundle::from_json_str(&bundle_json).expect("import bundle");
         assert!(imported.shell.smooth_wheel_scrolling);
         assert!(imported.shell.smooth_keyboard_scrolling);
+    }
+
+    #[test]
+    fn test_post_font_size_normalization_stepping_and_legacy_chan_migration() {
+        assert_eq!(DEFAULT_POST_FONT_SIZE_PT, 13);
+        assert_eq!(MIN_POST_FONT_SIZE_PT, 9);
+        assert_eq!(MAX_POST_FONT_SIZE_PT, 28);
+        assert_eq!(normalize_post_font_size(0), 13);
+        assert_eq!(normalize_post_font_size(5), 9);
+        assert_eq!(normalize_post_font_size(16), 16);
+        assert_eq!(normalize_post_font_size(40), 28);
+        assert!((post_font_scale(13) - 1.0).abs() < 1e-6);
+        assert!((post_font_scale(26) - 2.0).abs() < 1e-6);
+
+        let mut settings = ShellSettings::default();
+        assert_eq!(settings.effective_post_font_size(), 13);
+        assert!((settings.effective_post_font_scale() - 1.0).abs() < 1e-6);
+
+        assert_eq!(settings.step_post_font_size(3), 16);
+        assert_eq!(settings.step_post_font_size(100), 28);
+        assert_eq!(settings.step_post_font_size(-100), 9);
+        settings.reset_post_font_size();
+        assert_eq!(settings.effective_post_font_size(), 13);
+
+        settings.step_post_font_size(5);
+        assert_eq!(settings.post_font_size, 18);
+        settings.reset_display_and_typography();
+        assert_eq!(settings.post_font_size, 13);
+
+        // Legacy chan.json `post_font_size` migration
+        let mut s_from_pt = ShellSettings::default();
+        assert!(s_from_pt.migrate_legacy_chan_post_font_size(&serde_json::json!({
+            "post_font_size": 19
+        })));
+        assert_eq!(s_from_pt.post_font_size, 19);
+
+        // Legacy chan.json `post_font_scale` fallback migration
+        let mut s_from_scale = ShellSettings::default();
+        assert!(s_from_scale.migrate_legacy_chan_post_font_size(&serde_json::json!({
+            "post_font_scale": 1.3
+        })));
+        assert_eq!(s_from_scale.post_font_size, 17);
+
+        // Default 13pt does not report migration
+        let mut s_default = ShellSettings::default();
+        assert!(!s_default.migrate_legacy_chan_post_font_size(&serde_json::json!({
+            "post_font_size": 13
+        })));
+
+        // Legacy SettingsBundle without `shell.post_font_size` migrates from `plugins.chan`
+        let legacy_bundle_json = r#"{
+            "version": 1,
+            "shell": { "theme": "dark" },
+            "plugins": { "chan": { "post_font_size": 18 } }
+        }"#;
+        let imported =
+            SettingsBundle::from_json_str(legacy_bundle_json).expect("import legacy bundle");
+        assert_eq!(imported.shell.post_font_size, 18);
+
+        // Explicit `shell.post_font_size` takes precedence over `plugins.chan`
+        let explicit_bundle_json = r#"{
+            "version": 1,
+            "shell": { "theme": "dark", "post_font_size": 14 },
+            "plugins": { "chan": { "post_font_size": 22 } }
+        }"#;
+        let imported_explicit =
+            SettingsBundle::from_json_str(explicit_bundle_json).expect("import explicit bundle");
+        assert_eq!(imported_explicit.shell.post_font_size, 14);
     }
 }

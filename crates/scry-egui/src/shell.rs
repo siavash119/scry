@@ -2666,6 +2666,11 @@ impl BrowserShell {
             window_size,
             sidebar_width,
             scale_factor: ui.ctx().pixels_per_point(),
+            post_font_size: self
+                .core
+                .settings()
+                .shell_settings()
+                .effective_post_font_size(),
             image_scaling_mode: self.core.settings().image_scaling_mode,
             timestamp_display_mode: self
                 .core

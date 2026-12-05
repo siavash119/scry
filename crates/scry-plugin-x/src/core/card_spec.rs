@@ -480,7 +480,7 @@ fn estimate_nested_nodes_metrics(
             960.0,
             720.0,
             32.0,
-            false,
+            settings.card_width_mode == scry_core::CardWidthMode::Tight,
             None,
         );
         total_h += child_outer_h;
@@ -668,5 +668,136 @@ pub fn build_stream_item_card_spec_with_index(
                 ..Default::default()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::post::{XAuthor, XNestedPath};
+
+    fn make_short_post(status_id: u64, handle: &str, text: &str) -> XPost {
+        XPost {
+            status_id,
+            author: XAuthor {
+                rest_id: format!("u_{status_id}"),
+                handle: handle.to_string(),
+                name: handle.to_string(),
+                ..Default::default()
+            },
+            text: text.to_string(),
+            created_at_display: "2026-01-01".to_string(),
+            created_at_unix: 1_767_225_600,
+            reply_count: 1,
+            like_count: 2,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn tight_nested_reply_card_width_is_snug_below_max_card_width() {
+        let settings = XSettings {
+            card_width_mode: scry_core::CardWidthMode::Tight,
+            max_card_width: 960,
+            ..Default::default()
+        };
+
+        let tab = XTabSession::default();
+        let reply = make_short_post(200, "alice", "Short reply.");
+        let root_path = XNestedPath::root(100);
+        let child_path = root_path.push(200).expect("child nested path");
+        let node = ProjectedXNestedNode {
+            path: child_path,
+            parent_path: root_path,
+            status_id: 200,
+            post: Some(reply),
+            is_loading: false,
+            backlinks: Vec::new(),
+            children: Vec::new(),
+        };
+
+        let nested_spec = build_nested_node_card_spec(
+            &node,
+            &tab,
+            &settings,
+            1.0,
+            TimestampDisplayMode::SystemTime,
+            &|_| false,
+        );
+        let (_, nested_outer_w, _) = scry_core::compute_universal_card_geometry(
+            &nested_spec,
+            scry_core::CardWidthMode::Tight,
+            960.0,
+            960.0,
+            720.0,
+            0.0,
+            true,
+            None,
+        );
+        assert!(
+            nested_outer_w < 620.0,
+            "Short nested reply in Tight mode should hug content (< 620px), got {nested_outer_w}px"
+        );
+
+        let (_, est_max_w) = estimate_nested_nodes_metrics(
+            &[node],
+            &tab,
+            &settings,
+            1.0,
+            TimestampDisplayMode::SystemTime,
+            &|_| false,
+        );
+        assert!(
+            est_max_w < 640.0,
+            "Parent nested width estimate in Tight mode should stay snug (< 640px), got {est_max_w}px"
+        );
+    }
+
+    #[test]
+    fn post_font_size_20_scales_card_spec_typography_proportionally() {
+        let settings = XSettings::default();
+        let tab = XTabSession::default();
+        let post = make_short_post(100, "bob", "Typography scaling check.");
+        let item = XStreamItem::Post {
+            post: Box::new(post),
+            depth: 0,
+            is_focal: true,
+            is_ancestor: false,
+        };
+
+        let scale_13 = scry_core::post_font_scale(13);
+        let scale_20 = scry_core::post_font_scale(20);
+        assert!((scale_20 - (20.0 / 13.0)).abs() < 1e-4);
+
+        let spec_13 = build_stream_item_card_spec(
+            &item,
+            &tab,
+            &settings,
+            scale_13,
+            false,
+            TimestampDisplayMode::SystemTime,
+            |_| false,
+        );
+        let spec_20 = build_stream_item_card_spec(
+            &item,
+            &tab,
+            &settings,
+            scale_20,
+            false,
+            TimestampDisplayMode::SystemTime,
+            |_| false,
+        );
+
+        assert!((spec_13.font_scale - 1.0).abs() < 1e-4);
+        assert!((spec_20.font_scale - (20.0 / 13.0)).abs() < 1e-4);
+        assert!(
+            !spec_13.header_items.is_empty() && !spec_20.header_items.is_empty(),
+            "post card spec should include header items"
+        );
+        let ratio = spec_20.header_items[0].font_size / spec_13.header_items[0].font_size;
+        assert!(
+            (ratio - (20.0 / 13.0)).abs() < 1e-3,
+            "header font size should scale by 20/13, got ratio {ratio}"
+        );
     }
 }

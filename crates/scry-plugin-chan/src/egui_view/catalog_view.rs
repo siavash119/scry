@@ -50,7 +50,7 @@ pub fn ui_catalog_view(
     let p = ctx.palette;
     let session = snap.tab(tab_id).unwrap_or(&core.default_state);
     let is_private = ctx.is_private || core.is_tab_private(snap.tabs, snap.topology(), tab_id);
-    let scale = core.settings.effective_post_font_scale();
+    let scale = scry_core::post_font_scale(ctx.post_font_size);
     let active_sort = session.catalog_sort();
     let threads = session.visible_catalog_threads(board_code, &core.compiled_filters);
     let total_count = threads.len();

@@ -12,6 +12,10 @@ use egui::{
 
 use crate::{NoteTabState, NotesCore, NotesMessage, NotesRoute, QUICK_NOTE_PANEL_KEY};
 
+fn scaled_pt(base: f32, font_scale: f32) -> f32 {
+    (base * font_scale).clamp(8.0, 48.0)
+}
+
 /// Idiomatic `egui` [`PluginView`] implementation for [`NotesCore`], compiled under feature `"egui"`.
 #[derive(Debug, Default)]
 pub struct NotesEguiView {
@@ -55,6 +59,13 @@ impl PluginView<NotesCore> for NotesEguiView {
         emit: &mut dyn FnMut(NotesMessage),
     ) {
         let p = ctx.palette;
+        let font_scale = scry_core::post_font_scale(ctx.post_font_size);
+        let title_pt = scaled_pt(15.0, font_scale);
+        let meta_pt = scaled_pt(11.0, font_scale);
+        let para_pt = scaled_pt(14.0, font_scale);
+        let link_label_pt = scaled_pt(13.0, font_scale);
+        let link_btn_pt = scaled_pt(12.0, font_scale);
+        let input_pt = scaled_pt(13.0, font_scale);
         let doc = core.get_note(&route.slug, ctx.is_private);
         let title_str = doc
             .map(|d| d.title.clone())
@@ -69,7 +80,7 @@ impl PluginView<NotesCore> for NotesEguiView {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("📝 {title_str}"))
-                            .size(15.0)
+                            .size(title_pt)
                             .strong()
                             .color(p.text_primary),
                     );
@@ -80,7 +91,9 @@ impl PluginView<NotesCore> for NotesEguiView {
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(7, 2))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(pill).size(11.0).color(p.text_secondary));
+                                ui.label(
+                                    RichText::new(pill).size(meta_pt).color(p.text_secondary),
+                                );
                             });
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -172,8 +185,9 @@ impl PluginView<NotesCore> for NotesEguiView {
                                         };
                                         if !ranges.is_empty() {
                                             let mut job = egui::text::LayoutJob::default();
-                                            let font_id = egui::FontId::proportional(14.0);
-                                            let line_height = Some(scry_egui::body_line_height(14.0));
+                                            let font_id = egui::FontId::proportional(para_pt);
+                                            let line_height =
+                                                Some(scry_egui::body_line_height(para_pt));
                                             let base_fmt = egui::TextFormat {
                                                 font_id: font_id.clone(),
                                                 color: fg,
@@ -203,9 +217,9 @@ impl PluginView<NotesCore> for NotesEguiView {
                                             ui.add(
                                                 egui::Label::new(
                                                     RichText::new(para)
-                                                        .size(14.0)
+                                                        .size(para_pt)
                                                         .line_height(Some(
-                                                            scry_egui::body_line_height(14.0),
+                                                            scry_egui::body_line_height(para_pt),
                                                         ))
                                                         .color(fg),
                                                 )
@@ -223,10 +237,15 @@ impl PluginView<NotesCore> for NotesEguiView {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing.x = 8.0;
                                     ui.label(
-                                        RichText::new("Links:").size(13.0).color(p.text_secondary),
+                                        RichText::new("Links:")
+                                            .size(link_label_pt)
+                                            .color(p.text_secondary),
                                     );
                                     for (label, url) in &d.cross_links {
-                                        if ui.button(label).clicked() {
+                                        if ui
+                                            .button(RichText::new(label).size(link_btn_pt))
+                                            .clicked()
+                                        {
                                             emit(NotesMessage::OpenCrossLink(url.clone()));
                                         }
                                     }
@@ -248,13 +267,17 @@ impl PluginView<NotesCore> for NotesEguiView {
                             let resp = ui.add(
                                 TextEdit::singleline(&mut draft_val)
                                     .id(egui::Id::unique(("notes_draft_input", tab_id)))
+                                    .font(egui::FontId::proportional(input_pt))
                                     .hint_text("Add paragraph to note...")
                                     .desired_width(avail),
                             );
                             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                                 do_append = true;
                             }
-                            if ui.button("Append").clicked() {
+                            if ui
+                                .button(RichText::new("Append").size(link_btn_pt))
+                                .clicked()
+                            {
                                 do_append = true;
                             }
                         });

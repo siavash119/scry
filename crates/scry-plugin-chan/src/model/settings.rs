@@ -3509,7 +3509,6 @@ fn build_general_section_spec(
         (PostCardWidthMode::Fixed, false) => "0px (Expand)".to_string(),
     };
 
-    let effective_post_pt = settings.effective_post_font_size();
     let effective_op_max_h = settings.effective_op_comment_max_height();
     let op_max_h_status = if effective_op_max_h > 0.0 {
         format!("{:.0}px", effective_op_max_h)
@@ -3520,23 +3519,6 @@ fn build_general_section_spec(
     let appearance_card = SettingsCardSpec::new(
         "Browsing & Appearance",
         vec![
-            numeric_stepper_control(
-                state,
-                NumericStepperUiSpec {
-                    field: SettingsNumericField::PostFontSizePt,
-                    label: "Post Font Size",
-                    description: "Base point size (9pt – 28pt, default 13pt) for post comments, headers, and catalog/archive cards (scales alongside global UI & Font Scale).",
-                    value_display: format!("{effective_post_pt}pt"),
-                    placeholder: "13",
-                    input_width_px: 48.0,
-                    decrement_label: "−1pt",
-                    can_decrement: effective_post_pt > MIN_POST_FONT_SIZE_PT,
-                    increment_label: "+1pt",
-                    can_increment: effective_post_pt < MAX_POST_FONT_SIZE_PT,
-                    extra_chips: Vec::new(),
-                    show_reset: effective_post_pt != DEFAULT_POST_FONT_SIZE_PT,
-                },
-            ),
             SettingsControlSpec::SegmentedChoices {
                 label: Some("Post Card Width Mode".to_string()),
                 description: Some(
@@ -5611,5 +5593,24 @@ mod tests {
             SettingsMessage::ResetNumeric(SettingsNumericField::AutoRefreshStaleBoardsMins),
         );
         assert_eq!(s.auto_refresh_stale_boards_mins, 0);
+    }
+
+    #[test]
+    fn test_reading_settings_section_omits_duplicate_post_font_size_control() {
+        let s = AppSettings::default();
+        let state = ChanSettingsState::new(&s);
+        let spec = build_general_section_spec(&state, &s);
+        let has_post_font_size = spec.cards.iter().any(|card| {
+            card.controls.iter().any(|ctrl| match ctrl {
+                scry_runtime::SettingsControlSpec::Stepper { label, .. } => {
+                    label == "Post Font Size"
+                }
+                _ => false,
+            })
+        });
+        assert!(
+            !has_post_font_size,
+            "Chan Reading settings section must not duplicate the global Post Font Size stepper"
+        );
     }
 }

@@ -643,6 +643,151 @@ fn test_catalog_view_rendering_and_sorting() {
     assert_eq!(app.tab(tab_id).search_filter(), "Desktop");
 }
 
+#[tokio::test]
+async fn test_iced_private_multiboard_catalog_virtualization_and_subject_cache() {
+    use iced::advanced::Widget as _;
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::{Headless, Style};
+    use iced::advanced::widget::Tree;
+    use iced::{Rectangle, Size, mouse};
+    use scry_core::{EphemeralMediaRole, MediaKey};
+    use scry_plugin_chan::model::api::catalog::{CatalogPage, CatalogThread};
+    use scry_plugin_chan::model::archive_store::ArchiveStore;
+    use std::time::Instant;
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::advanced::renderer::Settings::default(),
+        None,
+    )
+    .await
+    .expect("headless renderer");
+    let win_size = Size::new(1400.0, 900.0);
+    let limits = Limits::new(Size::ZERO, win_size);
+    let viewport = Rectangle::with_size(win_size);
+
+    let mut png_bytes = Vec::new();
+    {
+        let img = image::RgbaImage::from_fn(150, 100, |x, y| {
+            image::Rgba([(x * 2) as u8, (y * 2) as u8, 128, 255])
+        });
+        let mut cursor = std::io::Cursor::new(&mut png_bytes);
+        img.write_to(&mut cursor, image::ImageFormat::Png)
+            .expect("encode png");
+    }
+
+    let make_catalog_threads = |board: &str, board_idx: u64, count: usize| -> Vec<CatalogThread> {
+        let mut threads = Vec::with_capacity(count);
+        for i in 0..count {
+            let no = 10_000_000 + board_idx * 1_000_000 + i as u64;
+            let tim = 1_700_000_000_000 + board_idx * 100_000 + i as u64;
+            threads.push(CatalogThread {
+                no,
+                now: Some("12/05/26(Sat)01:00:00".to_string()),
+                name: "Anonymous".to_string(),
+                sub: Some(format!(
+                    "Thread #{i} on /{board}/ — A somewhat longer realistic catalog subject line that may wrap"
+                )),
+                com: Some(format!(
+                    "Sample catalog thread body #{i} with enough text to wrap across 3-4 lines inside a catalog card. >greentext line here"
+                )),
+                tim: Some(tim),
+                ext: Some(".jpg".to_string()),
+                w: Some(1280),
+                h: Some(720),
+                tn_w: Some(150),
+                tn_h: Some(100),
+                replies: Some((i % 250) as u32),
+                images: Some((i % 45) as u32),
+                time: 1_700_000_000 + i as u64,
+                origin_board: Some(board.to_string()),
+                ..Default::default()
+            });
+        }
+        threads
+    };
+
+    let mut app = create_test_app();
+    app.resize_focused_window(win_size.width, win_size.height);
+    let tid = app.add_private_tab(
+        None,
+        "/g+v+a/ - Catalog",
+        TabKind::View(ChanRoute::Catalog {
+            board_code: "g+v+a".to_string(),
+            site: "4chan".to_string(),
+        }),
+    );
+
+    let boards = ["g", "v", "a"];
+    let mut all_threads = Vec::new();
+    for (b_idx, &b) in boards.iter().enumerate() {
+        let ts = make_catalog_threads(b, b_idx as u64, 150);
+        for t in &ts {
+            if let Some(tim) = t.tim {
+                let ym = ArchiveStore::year_month_from_timestamp(t.time);
+                let key = MediaKey::ephemeral(format!("{b}/{ym}/index/thumbnails/{tim}s.jpg"));
+                app.shell.media_cache().store().store_ephemeral_bytes(
+                    tid,
+                    EphemeralMediaRole::Thumbnail,
+                    true,
+                    &key,
+                    png_bytes.clone(),
+                );
+            }
+        }
+        all_threads.extend(ts);
+    }
+    let _ = app.send_catalog_loaded(
+        tid,
+        Ok(vec![CatalogPage {
+            page: 1,
+            threads: all_threads,
+        }]),
+    );
+    let _ = app.select_tab(tid);
+
+    // Warmup frame
+    let theme = iced::Theme::Dark;
+    let mut root = app.view();
+    let mut tree = Tree::new(&root);
+    root.diff(&mut tree);
+    root.layout(&mut tree, &renderer, &limits);
+    <iced::Renderer as iced::advanced::Renderer>::reset(&mut renderer, viewport);
+    root.draw(
+        &tree,
+        &mut renderer,
+        &theme,
+        &Style::default(),
+        iced::advanced::Layout::new(tree.size),
+        mouse::Cursor::Unavailable,
+        &viewport,
+    );
+    drop(root);
+
+    // Measure 10 steady-state frames: before virtualization + subject-shaping cache this took ~607ms/frame in debug.
+    let frames = 10usize;
+    let t0 = Instant::now();
+    for _ in 0..frames {
+        let mut r = app.view();
+        r.diff(&mut tree);
+        r.layout(&mut tree, &renderer, &limits);
+        <iced::Renderer as iced::advanced::Renderer>::reset(&mut renderer, viewport);
+        r.draw(
+            &tree,
+            &mut renderer,
+            &theme,
+            &Style::default(),
+            iced::advanced::Layout::new(tree.size),
+            mouse::Cursor::Unavailable,
+            &viewport,
+        );
+    }
+    let mean_ms = t0.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+    assert!(
+        mean_ms < 80.0,
+        "Virtualized 450-thread private multiboard catalog must stay fast (was ~607ms/frame), got {mean_ms:.2}ms"
+    );
+}
+
 #[test]
 fn test_catalog_keyboard_navigation_and_open_selected() {
     let mut app = create_test_app();
