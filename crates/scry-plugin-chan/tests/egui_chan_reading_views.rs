@@ -7390,8 +7390,9 @@ fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_
             930_000, 930_001,
         ])),
     );
-    // Scroll down via PageDown without changing nested focus? Wait: PageDown clamps focus, so instead
-    // step `j` to post #930001 below #930000, then press `k` (`NavigatePrev`) back onto #930000!
+    // Step `h` back to root #930000, then `j` to root post #930001 below #930000, then `k`
+    // (`NavigatePrev`) back onto #930000: must scroll UP to put main post content in view!
+    press_key(&mut shell, egui::Key::H, false);
     press_key(&mut shell, egui::Key::J, false);
     {
         let sess = shell

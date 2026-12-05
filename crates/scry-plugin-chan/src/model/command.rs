@@ -8,7 +8,7 @@ use scry_core::{
     STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLEAR_SELECTION,
     STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT, STREAM_ACTION_DELETE_POST,
     STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_JUMP_TO_NESTED_POST,
-    STREAM_ACTION_NEXT,
+    STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT, STREAM_ACTION_NEXT,
     STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_BACKGROUND,
     STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
     STREAM_ACTION_OPEN_PRIVATE, STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN,
@@ -73,6 +73,8 @@ pub enum ChanCommand {
     ToggleSubNesting,
     CloseFocusedNestedPost,
     JumpToFocusedNestedPost,
+    NestParent,
+    NestChild,
     JumpBackward,
     JumpForward,
     ScrollViewUp,
@@ -205,6 +207,8 @@ impl ChanCommand {
             ChanCommand::ToggleSubNesting,
             ChanCommand::CloseFocusedNestedPost,
             ChanCommand::JumpToFocusedNestedPost,
+            ChanCommand::NestParent,
+            ChanCommand::NestChild,
             ChanCommand::JumpBackward,
             ChanCommand::JumpForward,
             ChanCommand::ScrollViewUp,
@@ -269,6 +273,8 @@ impl ChanCommand {
                 | ChanCommand::NavigatePrevNested
                 | ChanCommand::CloseFocusedNestedPost
                 | ChanCommand::JumpToFocusedNestedPost
+                | ChanCommand::NestParent
+                | ChanCommand::NestChild
                 | ChanCommand::OpenSelected
                 | ChanCommand::OpenThreadBackground
                 | ChanCommand::OpenThreadPrivate
@@ -377,6 +383,8 @@ impl ChanCommand {
             ChanCommand::ToggleSubNesting => STREAM_ACTION_TOGGLE_SUB_NESTING,
             ChanCommand::CloseFocusedNestedPost => STREAM_ACTION_CLOSE_NESTED,
             ChanCommand::JumpToFocusedNestedPost => STREAM_ACTION_JUMP_TO_NESTED_POST,
+            ChanCommand::NestParent => STREAM_ACTION_NEST_PARENT,
+            ChanCommand::NestChild => STREAM_ACTION_NEST_CHILD,
             ChanCommand::JumpBackward => STREAM_ACTION_JUMP_BACK,
             ChanCommand::JumpForward => STREAM_ACTION_JUMP_FORWARD,
             ChanCommand::ScrollViewUp => STREAM_ACTION_SCROLL_UP,
@@ -458,6 +466,8 @@ impl ChanCommand {
             ChanCommand::ToggleSubNesting => "Toggle Focused Sub-Replies",
             ChanCommand::CloseFocusedNestedPost => "Close Focused Nested Reply",
             ChanCommand::JumpToFocusedNestedPost => "Jump to Focused Nested Post",
+            ChanCommand::NestParent => "Go to Parent Comment Level",
+            ChanCommand::NestChild => "Go Deeper into Child Replies",
             ChanCommand::JumpBackward => "Jump Backward in Stream",
             ChanCommand::JumpForward => "Jump Forward in Stream",
             ChanCommand::ScrollViewUp => "Scroll View Up",
@@ -557,6 +567,8 @@ impl ChanCommand {
             STREAM_ACTION_TOGGLE_SUB_NESTING => Some(ChanCommand::ToggleSubNesting),
             STREAM_ACTION_CLOSE_NESTED => Some(ChanCommand::CloseFocusedNestedPost),
             STREAM_ACTION_JUMP_TO_NESTED_POST => Some(ChanCommand::JumpToFocusedNestedPost),
+            STREAM_ACTION_NEST_PARENT => Some(ChanCommand::NestParent),
+            STREAM_ACTION_NEST_CHILD => Some(ChanCommand::NestChild),
             STREAM_ACTION_JUMP_BACK | "jump_backward" => Some(ChanCommand::JumpBackward),
             STREAM_ACTION_JUMP_FORWARD | "jump_forward" => Some(ChanCommand::JumpForward),
             STREAM_ACTION_SCROLL_UP | "scroll_view_up" => Some(ChanCommand::ScrollViewUp),
@@ -891,9 +903,9 @@ mod tests {
     }
 
     #[test]
-    fn test_all_46_shared_stream_actions_map_cleanly_in_app_command() {
+    fn test_all_48_shared_stream_actions_map_cleanly_in_app_command() {
         let shared = default_stream_keybind_specs();
-        assert_eq!(shared.len(), 46);
+        assert_eq!(shared.len(), 48);
         for spec in &shared {
             let cmd = ChanCommand::from_action_name(&spec.action_id).unwrap_or_else(|| {
                 panic!(

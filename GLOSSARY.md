@@ -179,7 +179,7 @@ A per-tab bounded back and forward stack of prior intra-stream focus and scroll 
 _Avoid_: JumpList, ScrollHistory, BackStack
 
 **InlineReplyTree**:
-The bounded recursive expansion tree of inline child replies opened beneath cards in a **VirtualStream**, supporting depth-first intra-card focus stepping, single-branch collapse, and nested **UniversalCard** rail presentation.
+The bounded recursive expansion tree of inline child replies opened beneath cards in a **VirtualStream**, supporting depth-first intra-card focus stepping, level-wise parent/child and same-level sibling traversal, single-branch collapse, and nested **UniversalCard** rail presentation.
 _Avoid_: NestedQuoteStack, ReplyMap, ThreadSubtree
 
 **StreamSelection**:

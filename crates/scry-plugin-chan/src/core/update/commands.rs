@@ -941,6 +941,45 @@ impl ChanCore {
                     }
                 }
             }
+            ChanCommand::NestParent => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .navigate_nest_parent(&tab_kind);
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
+                }
+            }
+            ChanCommand::NestChild => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let focus_site = self.resolve_path_site_id(tabs, topo, id, &[]);
+                    let (tr, cross_requests) = tabs
+                        .entry_or_default(id, is_priv)
+                        .navigate_nest_child(&tab_kind);
+                    let mut tasks = Vec::new();
+                    let nav_task = self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
+                    if !nav_task.is_empty() {
+                        tasks.push(nav_task);
+                    }
+                    for (b, t_opt, pk) in cross_requests {
+                        let t = self.request_cross_quote_resolution_for_site(
+                            tabs,
+                            topo,
+                            id,
+                            Some(focus_site.clone()),
+                            b,
+                            t_opt,
+                            pk,
+                            crate::model::api::RequestPriority::Background,
+                        );
+                        if !t.is_empty() {
+                            tasks.push(t);
+                        }
+                    }
+                    return PluginTask::batch(tasks);
+                }
+            }
             ChanCommand::ScrollViewUp
             | ChanCommand::ScrollViewDown
             | ChanCommand::ScrollViewPageUp

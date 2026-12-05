@@ -1269,3 +1269,405 @@ fn test_subreddit_html_uses_old_reddit_full_listing_and_clean_flair_and_thumb() 
         other => panic!("expected ExternalLink with thumbnail, got {other:?}"),
     }
 }
+
+fn build_deep_thread_fixture() -> RedditCommentTree {
+    let json = serde_json::json!([
+        {
+            "kind": "Listing",
+            "data": {
+                "children": [
+                    {
+                        "kind": "t3",
+                        "data": {
+                            "id": "sub99",
+                            "subreddit": "rust",
+                            "author": "op_author",
+                            "title": "Deep thread nav test",
+                            "selftext": "OP body",
+                            "permalink": "/r/rust/comments/sub99/deep_thread_nav_test/",
+                            "url": "https://www.reddit.com/r/rust/comments/sub99/deep_thread_nav_test/",
+                            "domain": "self.rust",
+                            "score": 100,
+                            "num_comments": 5,
+                            "created_utc": 1700001000.0,
+                            "is_self": true
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "kind": "Listing",
+            "data": {
+                "children": [
+                    {
+                        "kind": "t1",
+                        "data": {
+                            "id": "c1",
+                            "parent_id": "t3_sub99",
+                            "author": "alice",
+                            "body": "Root comment 1",
+                            "score": 50,
+                            "created_utc": 1700001100.0,
+                            "permalink": "/r/rust/comments/sub99/deep_thread_nav_test/c1/",
+                            "replies": {
+                                "kind": "Listing",
+                                "data": {
+                                    "children": [
+                                        {
+                                            "kind": "t1",
+                                            "data": {
+                                                "id": "c1a",
+                                                "parent_id": "t1_c1",
+                                                "author": "bob",
+                                                "body": "Child 1a",
+                                                "score": 20,
+                                                "created_utc": 1700001200.0,
+                                                "permalink": "",
+                                                "replies": ""
+                                            }
+                                        },
+                                        {
+                                            "kind": "t1",
+                                            "data": {
+                                                "id": "c1b",
+                                                "parent_id": "t1_c1",
+                                                "author": "carol",
+                                                "body": "Child 1b",
+                                                "score": 10,
+                                                "created_utc": 1700001250.0,
+                                                "permalink": "/r/rust/comments/sub99/deep_thread_nav_test/c1b/",
+                                                "replies": ""
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "kind": "t1",
+                        "data": {
+                            "id": "c2",
+                            "parent_id": "t3_sub99",
+                            "author": "dave",
+                            "body": "Root comment 2",
+                            "score": 30,
+                            "created_utc": 1700001300.0,
+                            "permalink": "/r/rust/comments/sub99/deep_thread_nav_test/c2/",
+                            "replies": {
+                                "kind": "Listing",
+                                "data": {
+                                    "children": [
+                                        {
+                                            "kind": "t1",
+                                            "data": {
+                                                "id": "c2a",
+                                                "parent_id": "t1_c2",
+                                                "author": "eve",
+                                                "body": "Child 2a",
+                                                "score": 5,
+                                                "created_utc": 1700001400.0,
+                                                "permalink": "/r/rust/comments/sub99/deep_thread_nav_test/c2a/",
+                                                "replies": ""
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]);
+    RedditCommentTree::from_thread_json(&json).expect("valid deep thread fixture")
+}
+
+#[test]
+fn test_reddit_unified_thread_nav_dfs_jk_c_shift_c_d_and_t() {
+    use scry_core::{NavAction, PluginTabStore, TabId};
+    use scry_runtime::{
+        MediaStore, PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext,
+        ScrollAlignMode, ScrollOp, ShellWorkspace,
+    };
+
+    let mut core = RedditCore::new();
+    let tab_id: TabId = 88;
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let sess = tabs.entry_or_default(tab_id, false);
+    sess.thread = Some(build_deep_thread_fixture());
+    sess.stream.focused_idx = 0;
+
+    let workspace = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..Default::default()
+    };
+
+    let fire = |core: &mut RedditCore,
+                tabs: &mut PluginTabStore<RedditTabSession>,
+                media: &mut MediaStore,
+                action: &str| {
+        core.on_event(
+            ctx,
+            PluginStateRef {
+                tabs,
+                topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+                media,
+            },
+            PluginEvent::KeybindAction(action.to_string()),
+        )
+    };
+
+    // Visible DFS order: 0=OP, 1=c1, 2=c1a, 3=c1b, 4=c2, 5=c2a
+    // 1. J / K walk full-thread visible DFS pre-order and clamp at boundaries
+    for expected in 1usize..=5 {
+        let out = fire(&mut core, &mut tabs, &mut media, scry_core::STREAM_ACTION_NEXT_NESTED);
+        assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(expected));
+        assert!(matches!(
+            out.scroll_intents.first().map(|i| &i.op),
+            Some(ScrollOp::AlignItem {
+                item_key,
+                mode: ScrollAlignMode::FocusStep { is_down: true },
+                ..
+            }) if *item_key == expected as u64
+        ));
+    }
+    // Clamp at last visible item (5)
+    let out_clamp_end = fire(&mut core, &mut tabs, &mut media, scry_core::STREAM_ACTION_NEXT_NESTED);
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(5));
+    assert!(out_clamp_end.scroll_intents.is_empty());
+
+    // K walks backward through DFS pre-order
+    let out_k1 = fire(&mut core, &mut tabs, &mut media, scry_core::STREAM_ACTION_PREV_NESTED);
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(4));
+    assert!(matches!(
+        out_k1.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem {
+            item_key: 4,
+            mode: ScrollAlignMode::FocusStep { is_down: false },
+            ..
+        })
+    ));
+
+    // 2. `C` on nested comment `c1a` (idx 2) toggles ONLY `c1a`, keeping `c1` expanded
+    if let Some(s) = tabs.get_mut(tab_id) {
+        s.stream.focused_idx = 2;
+    }
+    let out_cap_c = fire(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        scry_core::STREAM_ACTION_TOGGLE_SUB_NESTING,
+    );
+    assert!(tabs.get(tab_id).is_some_and(|s| s.collapsed_comments.contains("c1a")));
+    assert!(tabs.get(tab_id).is_some_and(|s| !s.collapsed_comments.contains("c1")));
+    assert!(matches!(
+        out_cap_c.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem {
+            item_key: 2,
+            mode: ScrollAlignMode::CollapsedCard,
+            ..
+        })
+    ));
+    // Uncollapse c1a again with C
+    let _ = fire(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        scry_core::STREAM_ACTION_TOGGLE_SUB_NESTING,
+    );
+    assert!(tabs.get(tab_id).is_some_and(|s| !s.collapsed_comments.contains("c1a")));
+
+    // 3. `c` on nested comment `c1a` (idx 2) collapses top-level ancestor `c1` and moves focus to `c1` (idx 1)
+    let out_c = fire(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        scry_core::STREAM_ACTION_TOGGLE_POST_NESTING,
+    );
+    assert!(tabs.get(tab_id).is_some_and(|s| s.collapsed_comments.contains("c1")));
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(1));
+    assert!(matches!(
+        out_c.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem {
+            item_key: 1,
+            mode: ScrollAlignMode::CollapsedCard,
+            ..
+        })
+    ));
+
+    // 4. `c` on OP (idx 0): since c2 is still expanded, collapses ALL top-level comments (c1 + c2);
+    // pressing `c` again expands ALL top-level comments!
+    if let Some(s) = tabs.get_mut(tab_id) {
+        s.stream.focused_idx = 0;
+    }
+    let out_op_c1 = fire(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        scry_core::STREAM_ACTION_TOGGLE_POST_NESTING,
+    );
+    assert!(tabs.get(tab_id).is_some_and(|s| {
+        s.collapsed_comments.contains("c1") && s.collapsed_comments.contains("c2")
+    }));
+    assert!(matches!(
+        out_op_c1.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem {
+            item_key: 0,
+            mode: ScrollAlignMode::CollapsedCard,
+            ..
+        })
+    ));
+    let out_op_c2 = fire(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        scry_core::STREAM_ACTION_TOGGLE_POST_NESTING,
+    );
+    assert!(tabs.get(tab_id).is_some_and(|s| {
+        !s.collapsed_comments.contains("c1") && !s.collapsed_comments.contains("c2")
+    }));
+    assert!(matches!(
+        out_op_c2.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem {
+            item_key: 0,
+            mode: ScrollAlignMode::ExpandedCard,
+            ..
+        })
+    ));
+
+    // 5. `T` opens focused comment's canonical permalink in a child tab (`NavAction::OpenNew`)
+    // 5a: explicit permalink on `c1` (idx 1)
+    if let Some(s) = tabs.get_mut(tab_id) {
+        s.stream.focused_idx = 1;
+    }
+    let out_t1 = fire(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        scry_core::STREAM_ACTION_JUMP_TO_NESTED_POST,
+    );
+    assert!(matches!(
+        out_t1.nav_actions.as_slice(),
+        [(
+            Some(tid),
+            NavAction::OpenNew {
+                route: RedditRoute::Thread {
+                    subreddit,
+                    submission_id,
+                    comment_id: Some(cid),
+                    ..
+                },
+                ..
+            }
+        )] if *tid == tab_id && subreddit == "rust" && submission_id == "sub99" && cid == "c1"
+    ));
+
+    // 5b: empty permalink fallback on `c1a` (idx 2) -> `/r/rust/comments/sub99/_/c1a/`
+    if let Some(s) = tabs.get_mut(tab_id) {
+        s.stream.focused_idx = 2;
+    }
+    let out_t2 = fire(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        scry_core::STREAM_ACTION_JUMP_TO_NESTED_POST,
+    );
+    assert!(matches!(
+        out_t2.nav_actions.as_slice(),
+        [(
+            Some(tid),
+            NavAction::OpenNew {
+                route: RedditRoute::Thread {
+                    subreddit,
+                    submission_id,
+                    slug: Some(slug),
+                    comment_id: Some(cid),
+                    ..
+                },
+                ..
+            }
+        )] if *tid == tab_id
+            && subreddit == "rust"
+            && submission_id == "sub99"
+            && slug == "_"
+            && cid == "c1a"
+    ));
+
+    // 6. `d` collapse-and-advance priority:
+    // 6a: on `c1` (idx 1, has next sibling `c2` which shifts from idx 4 -> idx 2 after collapsing c1)
+    if let Some(s) = tabs.get_mut(tab_id) {
+        s.stream.focused_idx = 1;
+    }
+    let out_d1 = fire(&mut core, &mut tabs, &mut media, scry_core::STREAM_ACTION_CLOSE_NESTED);
+    assert!(tabs.get(tab_id).is_some_and(|s| s.collapsed_comments.contains("c1")));
+    assert_eq!(
+        tabs.get(tab_id).map(|s| s.stream.focused_idx),
+        Some(2),
+        "after collapsing c1, next sibling c2 shifts from index 4 to index 2"
+    );
+    assert!(matches!(
+        out_d1.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem {
+            item_key: 2,
+            mode: ScrollAlignMode::FocusStep { is_down: true },
+            ..
+        })
+    ));
+
+    // 6b: on `c2a` (only child of `c2`, now at idx 3 -> no siblings, advances to parent `c2` at idx 2)
+    if let Some(s) = tabs.get_mut(tab_id) {
+        s.stream.focused_idx = 3;
+    }
+    let out_d2 = fire(&mut core, &mut tabs, &mut media, scry_core::STREAM_ACTION_CLOSE_NESTED);
+    assert!(tabs.get(tab_id).is_some_and(|s| s.collapsed_comments.contains("c2a")));
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(2));
+    assert!(matches!(
+        out_d2.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem {
+            item_key: 2,
+            mode: ScrollAlignMode::FocusStep { is_down: false },
+            ..
+        })
+    ));
+
+    // 6c: uncollapse c1 so c1a (2) and c1b (3) are visible; `d` on `c1b` (last sibling) -> prev sibling `c1a` (2)
+    if let Some(s) = tabs.get_mut(tab_id) {
+        s.collapsed_comments.remove("c1");
+        s.stream.focused_idx = 3; // c1b
+    }
+    let out_d3 = fire(&mut core, &mut tabs, &mut media, scry_core::STREAM_ACTION_CLOSE_NESTED);
+    assert!(tabs.get(tab_id).is_some_and(|s| s.collapsed_comments.contains("c1b")));
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(2));
+    assert!(matches!(
+        out_d3.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem {
+            item_key: 2,
+            mode: ScrollAlignMode::FocusStep { is_down: false },
+            ..
+        })
+    ));
+
+    // 6d: single top-level comment (remove c2): `d` on `c1` advances to OP (0)
+    if let Some(s) = tabs.get_mut(tab_id) {
+        if let Some(tree) = s.thread.as_mut() {
+            tree.roots.truncate(1);
+        }
+        s.collapsed_comments.clear();
+        s.stream.focused_idx = 1;
+    }
+    let out_d4 = fire(&mut core, &mut tabs, &mut media, scry_core::STREAM_ACTION_CLOSE_NESTED);
+    assert!(tabs.get(tab_id).is_some_and(|s| s.collapsed_comments.contains("c1")));
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(0));
+    assert!(matches!(
+        out_d4.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem {
+            item_key: 0,
+            mode: ScrollAlignMode::FocusStep { is_down: false },
+            ..
+        })
+    ));
+}

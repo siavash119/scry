@@ -18,7 +18,7 @@ use scry_core::{
     STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM,
     STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT,
     STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_JUMP_TO_NESTED_POST,
-    STREAM_ACTION_NEXT,
+    STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT, STREAM_ACTION_NEXT,
     STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
     STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
     STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_NESTED,
@@ -5968,6 +5968,32 @@ impl PluginCore for XCore {
                     let Some(tab) = state.tab_mut(tab_id) else {
                         return PluginOutcome::none();
                     };
+                    if matches!(stream_cmd, StreamCommand::Next | StreamCommand::Prev)
+                        && let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus
+                        && path.len >= 2
+                    {
+                        let forward = stream_cmd == StreamCommand::Next;
+                        if let Some(sib_vec) =
+                            tab.stream.reply_tree.step_sibling(path.as_slice(), forward)
+                            && let Some(sib_path) = XNestedPath::from_slice(&sib_vec)
+                        {
+                            tab.stream.sub_focus = Some(XSubKey::NestedPost {
+                                path: sib_path,
+                                media_tile: None,
+                            });
+                            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::AlignItem {
+                                    item_key: clamp_stream_item_key(sib_path.root_id()),
+                                    sub_path: Some(sib_path.as_slice().to_vec()),
+                                    slot: ScrollSlot::Body,
+                                    mode: ScrollAlignMode::FocusStep { is_down: forward },
+                                },
+                            });
+                        }
+                        return PluginOutcome::none();
+                    }
                     let items = tab.projected_items_with_settings(&settings_snap);
                     if stream_cmd == StreamCommand::ToggleSelection {
                         if items.is_empty() {
@@ -6436,6 +6462,142 @@ impl PluginCore for XCore {
                                     parent_path: path,
                                 },
                             );
+                        }
+                        PluginOutcome::none()
+                    }
+                    STREAM_ACTION_NEST_CHILD => {
+                        let settings_snap = self.settings.clone();
+                        let step_res = state.tab_mut(tab_id).and_then(|tab| {
+                            let proj = tab.projection(&settings_snap);
+                            let XStreamItem::Post { post, .. } =
+                                proj.items.get(tab.stream.focused_idx)?
+                            else {
+                                return None;
+                            };
+                            let root_sid = post.status_id;
+                            if matches!(tab.stream.sub_focus, Some(XSubKey::QuotedPost(_))) {
+                                return None;
+                            }
+                            let cur_nested_path = match tab.stream.sub_focus {
+                                Some(XSubKey::NestedPost { path, .. }) => Some(path),
+                                _ => None,
+                            };
+                            let by_id = Arc::clone(&proj.by_id);
+                            let backlinks = Arc::clone(&proj.backlinks);
+                            let stepped = tab.stream.reply_tree.step_first_child(
+                                root_sid,
+                                cur_nested_path.as_ref().map(XNestedPath::as_slice),
+                                |parent_slice| {
+                                    let Some(parent_path) = XNestedPath::from_slice(parent_slice)
+                                    else {
+                                        return Vec::new();
+                                    };
+                                    let Some(parent_post) = by_id.get(&parent_path.leaf_id())
+                                    else {
+                                        return Vec::new();
+                                    };
+                                    let mut targets =
+                                        nested_replies::direct_nestable_targets_for_post(
+                                            parent_post,
+                                            &parent_path,
+                                            &backlinks,
+                                        );
+                                    // At root, an embedded quoted_post is already rendered inline
+                                    // on the root card; exclude it from auto-expanded reply targets
+                                    // unless it is also a direct reply target so quote-only posts
+                                    // fall through to `XSubKey::QuotedPost`.
+                                    if parent_path.len == 1
+                                        && let Some(ref qp) = parent_post.quoted_post
+                                        && parent_post.in_reply_to_status_id != Some(qp.status_id)
+                                        && !backlinks.get(&parent_post.status_id).is_some_and(
+                                            |bls| bls.iter().any(|b| b.status_id == qp.status_id),
+                                        )
+                                    {
+                                        targets.retain(|&id| id != qp.status_id);
+                                    }
+                                    targets
+                                },
+                            );
+                            if let Some((child_vec, did_expand)) = stepped
+                                && let Some(child_path) = XNestedPath::from_slice(&child_vec)
+                            {
+                                tab.stream.sub_focus = Some(XSubKey::NestedPost {
+                                    path: child_path,
+                                    media_tile: None,
+                                });
+                                if did_expand {
+                                    tab.bump_content_revision();
+                                }
+                                return Some((root_sid, Some(child_path)));
+                            }
+                            if cur_nested_path.is_none()
+                                && let Some(ref qp) = post.quoted_post
+                                && qp.status_id != 0
+                            {
+                                tab.stream.sub_focus = Some(XSubKey::QuotedPost(qp.status_id));
+                                return Some((root_sid, None));
+                            }
+                            None
+                        });
+                        if let Some((root_sid, child_path_opt)) = step_res {
+                            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::AlignItem {
+                                    item_key: clamp_stream_item_key(root_sid),
+                                    sub_path: child_path_opt.map(|p| p.as_slice().to_vec()),
+                                    slot: ScrollSlot::Body,
+                                    mode: ScrollAlignMode::FocusStep { is_down: true },
+                                },
+                            });
+                        }
+                        PluginOutcome::none()
+                    }
+                    STREAM_ACTION_NEST_PARENT => {
+                        let settings_snap = self.settings.clone();
+                        let step_res = state.tab_mut(tab_id).and_then(|tab| {
+                            let items = tab.projected_items_with_settings(&settings_snap);
+                            let XStreamItem::Post { post, .. } =
+                                items.get(tab.stream.focused_idx)?
+                            else {
+                                return None;
+                            };
+                            let root_sid = post.status_id;
+                            match tab.stream.sub_focus {
+                                Some(XSubKey::QuotedPost(_)) => {
+                                    tab.stream.sub_focus = None;
+                                    Some((root_sid, None))
+                                }
+                                Some(XSubKey::NestedPost { path, .. }) => {
+                                    let parent_res = tab
+                                        .stream
+                                        .reply_tree
+                                        .step_parent(Some(path.as_slice()))?;
+                                    let parent_path_opt = parent_res
+                                        .as_deref()
+                                        .and_then(XNestedPath::from_slice);
+                                    tab.stream.sub_focus = parent_path_opt.map(|p| {
+                                        XSubKey::NestedPost {
+                                            path: p,
+                                            media_tile: None,
+                                        }
+                                    });
+                                    Some((root_sid, parent_path_opt))
+                                }
+                                _ => None,
+                            }
+                        });
+                        if let Some((root_sid, parent_path_opt)) = step_res {
+                            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::AlignItem {
+                                    item_key: clamp_stream_item_key(root_sid),
+                                    sub_path: parent_path_opt.map(|p| p.as_slice().to_vec()),
+                                    slot: ScrollSlot::Body,
+                                    mode: ScrollAlignMode::FocusStep { is_down: false },
+                                },
+                            });
                         }
                         PluginOutcome::none()
                     }
@@ -7910,5 +8072,275 @@ mod tests {
         );
         assert_eq!(core.settings.max_card_width, 0);
         assert_eq!(core.max_card_width_draft, "0");
+    }
+
+    #[test]
+    fn test_nest_parent_child_sibling_navigation_and_quote_fallback() {
+        let mut core = XCore::new();
+        let workspace = scry_runtime::ShellWorkspace::new();
+        let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
+        let mut media = scry_runtime::MediaStore::new();
+        let tab_id: TabId = 77;
+
+        let make_post = |status_id: u64,
+                         in_reply_to: Option<u64>,
+                         created_at_unix: i64,
+                         quoted: Option<XPost>|
+         -> XPost {
+            XPost {
+                status_id,
+                author: crate::model::post::XAuthor {
+                    handle: format!("user{status_id}"),
+                    name: format!("User {status_id}"),
+                    ..Default::default()
+                },
+                text: format!("Post {status_id}"),
+                created_at_unix,
+                in_reply_to_status_id: in_reply_to,
+                quoted_post: quoted.map(Box::new),
+                ..Default::default()
+            }
+        };
+
+        let root_post = make_post(100, None, 1_700_000_000, None);
+        let reply_1 = make_post(201, Some(100), 1_700_000_010, None);
+        let reply_2 = make_post(202, Some(100), 1_700_000_020, None);
+        let sub_1 = make_post(301, Some(201), 1_700_000_030, None);
+        let sub_2 = make_post(302, Some(201), 1_700_000_040, None);
+        let quoted_target = make_post(999, None, 1_699_999_000, None);
+        let quote_only_post = make_post(400, None, 1_700_000_050, Some(quoted_target));
+
+        let mut tab = XTabSession::default();
+        tab.set_display_mode(ConversationDisplayMode::FlatChronological);
+        tab.set_thread(Some(ConversationThreadData {
+            focal_status_id: 100,
+            focal_post: Some(root_post),
+            ancestors: Vec::new(),
+            replies: vec![
+                (reply_1, 0),
+                (reply_2, 0),
+                (sub_1, 1),
+                (sub_2, 1),
+                (quote_only_post, 0),
+            ],
+            reply_cursors: Vec::new(),
+            bottom_cursor: None,
+        }));
+        tabs.insert(tab_id, tab, false);
+
+        let ctx = PluginUpdateContext {
+            active_tab: Some(tab_id),
+            ..PluginUpdateContext::default()
+        };
+        let dispatch = |core: &mut XCore,
+                        tabs: &mut PluginTabStore<XTabSession>,
+                        media: &mut scry_runtime::MediaStore,
+                        action: &str| {
+            core.on_event(
+                ctx,
+                PluginStateRef {
+                    tabs,
+                    topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_id), &[]),
+                    media,
+                },
+                PluginEvent::KeybindAction(action.to_string()),
+            )
+        };
+
+        // Start at root post 100 (`focused_idx == 0`, `sub_focus == None`)
+        assert_eq!(tabs.get(tab_id).map(|t| t.stream.focused_idx), Some(0));
+        assert_eq!(tabs.get(tab_id).and_then(|t| t.stream.sub_focus), None);
+        let rev_before = tabs.get(tab_id).map_or(0, |t| t.content_rev);
+
+        // `h` at root is a safe no-op
+        let out_h_root = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_NEST_PARENT);
+        assert!(out_h_root.scroll_intents.is_empty());
+        assert_eq!(tabs.get(tab_id).and_then(|t| t.stream.sub_focus), None);
+
+        // `l` auto-expands direct replies [201, 202] and focuses first child [100, 201]
+        let out_l1 = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_NEST_CHILD);
+        let p_100_201 = XNestedPath::from_slice(&[100, 201]).expect("path");
+        let p_100_202 = XNestedPath::from_slice(&[100, 202]).expect("path");
+        assert_eq!(
+            tabs.get(tab_id).and_then(|t| t.stream.sub_focus),
+            Some(XSubKey::NestedPost {
+                path: p_100_201,
+                media_tile: None,
+            })
+        );
+        assert!(
+            tabs.get(tab_id).map_or(0, |t| t.content_rev) > rev_before,
+            "auto-expanding replies on `l` must bump session revision"
+        );
+        assert!(matches!(
+            out_l1.scroll_intents.as_slice(),
+            [si] if si.op == ScrollOp::AlignItem {
+                item_key: 100,
+                sub_path: Some(vec![100, 201]),
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::FocusStep { is_down: true },
+            }
+        ));
+
+        // `k` at first sibling [100, 201] clamps (does not exit nesting or change focused_idx)
+        let out_k_clamp = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_PREV);
+        assert!(out_k_clamp.scroll_intents.is_empty());
+        assert_eq!(tabs.get(tab_id).map(|t| t.stream.focused_idx), Some(0));
+        assert_eq!(
+            tabs.get(tab_id).and_then(|t| t.stream.sub_focus),
+            Some(XSubKey::NestedPost {
+                path: p_100_201,
+                media_tile: None,
+            })
+        );
+
+        // `j` steps to sibling [100, 202]
+        let out_j_sib = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_NEXT);
+        assert_eq!(
+            tabs.get(tab_id).and_then(|t| t.stream.sub_focus),
+            Some(XSubKey::NestedPost {
+                path: p_100_202,
+                media_tile: None,
+            })
+        );
+        assert!(matches!(
+            out_j_sib.scroll_intents.as_slice(),
+            [si] if si.op == ScrollOp::AlignItem {
+                item_key: 100,
+                sub_path: Some(vec![100, 202]),
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::FocusStep { is_down: true },
+            }
+        ));
+
+        // `j` at last sibling [100, 202] clamps
+        let out_j_clamp = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_NEXT);
+        assert!(out_j_clamp.scroll_intents.is_empty());
+        assert_eq!(tabs.get(tab_id).map(|t| t.stream.focused_idx), Some(0));
+        assert_eq!(
+            tabs.get(tab_id).and_then(|t| t.stream.sub_focus),
+            Some(XSubKey::NestedPost {
+                path: p_100_202,
+                media_tile: None,
+            })
+        );
+
+        // `k` steps back to [100, 201]
+        let out_k_sib = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_PREV);
+        assert_eq!(
+            tabs.get(tab_id).and_then(|t| t.stream.sub_focus),
+            Some(XSubKey::NestedPost {
+                path: p_100_201,
+                media_tile: None,
+            })
+        );
+        assert!(!out_k_sib.scroll_intents.is_empty());
+
+        // Nested `l` enters depth 2: [100, 201, 301]
+        let out_l2 = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_NEST_CHILD);
+        let p_100_201_301 = XNestedPath::from_slice(&[100, 201, 301]).expect("path");
+        let p_100_201_302 = XNestedPath::from_slice(&[100, 201, 302]).expect("path");
+        assert_eq!(
+            tabs.get(tab_id).and_then(|t| t.stream.sub_focus),
+            Some(XSubKey::NestedPost {
+                path: p_100_201_301,
+                media_tile: None,
+            })
+        );
+        assert!(!out_l2.scroll_intents.is_empty());
+
+        // `j` at depth 2 steps to sibling [100, 201, 302] and clamps on next `j`
+        let _ = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_NEXT);
+        assert_eq!(
+            tabs.get(tab_id).and_then(|t| t.stream.sub_focus),
+            Some(XSubKey::NestedPost {
+                path: p_100_201_302,
+                media_tile: None,
+            })
+        );
+        let out_j2_clamp = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_NEXT);
+        assert!(out_j2_clamp.scroll_intents.is_empty());
+        assert_eq!(
+            tabs.get(tab_id).and_then(|t| t.stream.sub_focus),
+            Some(XSubKey::NestedPost {
+                path: p_100_201_302,
+                media_tile: None,
+            })
+        );
+
+        // `h` steps up: depth 2 -> depth 1 -> root -> safe no-op (leaving replies open)
+        let out_h1 = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_NEST_PARENT);
+        assert_eq!(
+            tabs.get(tab_id).and_then(|t| t.stream.sub_focus),
+            Some(XSubKey::NestedPost {
+                path: p_100_201,
+                media_tile: None,
+            })
+        );
+        assert!(!out_h1.scroll_intents.is_empty());
+
+        let out_h2 = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_NEST_PARENT);
+        assert_eq!(tabs.get(tab_id).and_then(|t| t.stream.sub_focus), None);
+        assert!(matches!(
+            out_h2.scroll_intents.as_slice(),
+            [si] if si.op == ScrollOp::AlignItem {
+                item_key: 100,
+                sub_path: None,
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::FocusStep { is_down: false },
+            }
+        ));
+
+        let out_h3 = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_NEST_PARENT);
+        assert!(out_h3.scroll_intents.is_empty());
+        assert_eq!(tabs.get(tab_id).and_then(|t| t.stream.sub_focus), None);
+        assert_eq!(
+            tabs.get(tab_id)
+                .map(|t| t.stream.reply_tree.children_at(&[100])),
+            Some(vec![201, 202]),
+            "`h` at root must never collapse open replies"
+        );
+
+        // Move focus to quote-only post 400 (index 5 in flat stream: [100, 201, 202, 301, 302, 400])
+        if let Some(t) = tabs.get_mut(tab_id) {
+            let _ = t.stream.set_focus(5, None);
+        }
+        let out_l_quote = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_NEST_CHILD);
+        assert_eq!(
+            tabs.get(tab_id).and_then(|t| t.stream.sub_focus),
+            Some(XSubKey::QuotedPost(999))
+        );
+        assert!(matches!(
+            out_l_quote.scroll_intents.as_slice(),
+            [si] if si.op == ScrollOp::AlignItem {
+                item_key: 400,
+                sub_path: None,
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::FocusStep { is_down: true },
+            }
+        ));
+
+        // `h` from QuotedPost returns to root card
+        let out_h_quote = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_NEST_PARENT);
+        assert_eq!(tabs.get(tab_id).and_then(|t| t.stream.sub_focus), None);
+        assert!(matches!(
+            out_h_quote.scroll_intents.as_slice(),
+            [si] if si.op == ScrollOp::AlignItem {
+                item_key: 400,
+                sub_path: None,
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::FocusStep { is_down: false },
+            }
+        ));
+
+        // Re-focus QuotedPost(999) and verify `k` preserves root-card stepping
+        let _ = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_NEST_CHILD);
+        assert_eq!(
+            tabs.get(tab_id).and_then(|t| t.stream.sub_focus),
+            Some(XSubKey::QuotedPost(999))
+        );
+        let _ = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_PREV);
+        assert_eq!(tabs.get(tab_id).map(|t| t.stream.focused_idx), Some(4));
+        assert_eq!(tabs.get(tab_id).and_then(|t| t.stream.sub_focus), None);
     }
 }
