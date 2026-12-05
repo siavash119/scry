@@ -124,10 +124,13 @@ pub use profile::{
     MIN_SETTINGS_WINDOW_WIDTH, MIN_TAB_FONT_SIZE_PT, MIN_UI_FONT_SIZE_PT, MIN_UI_SCALE,
     MediaPinScope, MediaResidencyConfig, MediaResidencyPolicy, ParsedShellCli,
     PluginCliSubcommand, SETTINGS_BUNDLE_VERSION, ScrollPrefs, SettingsBundle, ShellSettings,
-    SidebarTabStyle, TestSandbox, TimestampDisplayMode, UI_SCALE_STEP, cleanup_test_temp_root,
-    format_shell_help, is_test_env, normalize_media_warm_budget_mib, normalize_post_font_size,
+    ShortProtocolMapping, SidebarTabStyle, TestSandbox, TimestampDisplayMode, UI_SCALE_STEP,
+    cleanup_test_temp_root, default_short_protocols, expand_short_protocol, format_shell_help,
+    format_short_protocols_text, is_test_env, normalize_media_warm_budget_mib,
+    normalize_post_font_size, normalize_short_protocol_prefix, normalize_short_protocols,
     normalize_tab_font_size, normalize_ui_font_size, normalize_ui_scale, parse_shell_cli_args,
-    post_font_scale, strip_profile_dir_args, test_process_temp_dir, test_temp_root,
+    parse_short_protocols_text, post_font_scale, strip_profile_dir_args, test_process_temp_dir,
+    test_temp_root,
 };
 pub use tab::{
     ClosedTabEntry, ClosedWindowEntry, FlatTabItem, MAX_CLOSED_TABS, MAX_CLOSED_WINDOWS,

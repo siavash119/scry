@@ -1895,6 +1895,45 @@ impl SettingsController {
             ),
         );
 
+        // 6. Short Protocols Card
+        let short_protocols_modified =
+            self.settings.short_protocols != scry_core::default_short_protocols();
+        let mut short_proto_controls = vec![SettingsControlSpec::TextArea {
+            id: "short_protocols_text".to_string(),
+            label: Some("Protocol Mappings".to_string()),
+            description: Some(
+                "One mapping per line: `prefix: = https://base.url/` (or include `{}` for query templates). Defaults: 4: (4chan), 8: (8chan), x: (X), r: (Reddit)."
+                    .to_string(),
+            ),
+            summary_badge: Some(format!("{} active", self.settings.short_protocols.len())),
+            value: self.short_protocols_draft.clone(),
+            placeholder: "4: = https://boards.4chan.org/\n8: = https://8chan.moe/\nx: = https://x.com/\nr: = https://www.reddit.com/".to_string(),
+            min_height: 110.0,
+            on_change: Arc::new(ShellSettingsMessage::SetShortProtocolsText),
+            header_reset: short_protocols_modified.then(|| {
+                SettingsButtonSpec::chip("Reset Defaults", ShellSettingsMessage::ResetShortProtocols)
+            }),
+            footer_caption: Some(
+                "Examples: `r:/r/rust`, `4:/g/catalog`, `8:/v/`, `x:rustlang`. Reserved schemes (`http`, `https`, `scry`, `note`) cannot be overridden."
+                    .to_string(),
+            ),
+        }];
+        if let Some(ref err) = self.short_protocols_error {
+            short_proto_controls.push(SettingsControlSpec::InfoCallout {
+                id: None,
+                text: err.clone(),
+                tone: SettingsTone::Danger,
+                trailing_button: None,
+            });
+        }
+        cards.push(
+            SettingsCardSpec::new("Short Protocols", short_proto_controls)
+                .with_id("scry_settings_short_protocols_card")
+                .with_subtitle(
+                    "Expand user-defined short URL prefixes in the address bar and CLI before routing to plugins or the fallback browser.",
+                ),
+        );
+
         SettingsSectionSpec::new(cards)
     }
 

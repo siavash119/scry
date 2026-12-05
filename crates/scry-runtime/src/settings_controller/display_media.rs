@@ -807,6 +807,30 @@ impl SettingsController {
                 self.set_fallback_browser(val);
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::SetShortProtocolsText(text) => {
+                self.short_protocols_draft = text.clone();
+                match scry_core::parse_short_protocols_text(&text) {
+                    Ok(parsed) => {
+                        self.short_protocols_error = None;
+                        self.settings.short_protocols = parsed;
+                        self.persist_shell_settings();
+                        host.sync_shell_settings(&self.settings);
+                    }
+                    Err(err) => {
+                        self.short_protocols_error = Some(err);
+                    }
+                }
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetShortProtocols => {
+                self.settings.short_protocols = scry_core::default_short_protocols();
+                self.short_protocols_draft =
+                    scry_core::format_short_protocols_text(&self.settings.short_protocols);
+                self.short_protocols_error = None;
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::SetExternalPlayerCommand(cmd) => {
                 let sanitized: String = cmd.chars().filter(|&c| c != '\r' && c != '\n').collect();
                 self.external_player_draft = sanitized.clone();

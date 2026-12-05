@@ -2360,8 +2360,10 @@ impl RuntimeRouter {
         if trimmed.is_empty() {
             return None;
         }
+        let expanded = shell_settings.expand_short_protocol(trimmed);
+        let effective = expanded.as_deref().unwrap_or(trimmed);
 
-        if let Some(settings_route) = Self::parse_system_settings_url(trimmed) {
+        if let Some(settings_route) = Self::parse_system_settings_url(effective) {
             return Some((
                 NavAction::FocusOrOpen {
                     route: settings_route,
@@ -2384,7 +2386,7 @@ impl RuntimeRouter {
             let same_plugin_active = active_route.filter(|r| r.plugin_id == pid);
             if let Some(res) = entry
                 .plugin
-                .parse_url_erased(trimmed, same_plugin_active, is_private)
+                .parse_url_erased(effective, same_plugin_active, is_private)
             {
                 return Some(res);
             }

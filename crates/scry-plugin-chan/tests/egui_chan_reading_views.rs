@@ -4762,7 +4762,7 @@ fn test_egui_comment_galleys_never_corrupt_atlas_uvs_across_scaling_and_style_up
                     cg.uv_rect.max,
                     fg.uv_rect.min,
                     fg.uv_rect.max,
-                    atlas_img.size
+                    atlas_img.resolution()
                 );
             }
         }

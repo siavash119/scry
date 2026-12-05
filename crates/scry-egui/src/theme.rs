@@ -219,7 +219,7 @@ pub fn palette_to_visuals(palette: &AppPalette) -> egui::Visuals {
     v.window_fill = palette.bg_surface;
     v.extreme_bg_color = palette.bg_input;
     v.faint_bg_color = palette.bg_card_alt;
-    v.code_bg_color = palette.bg_input_alt;
+    v.code.bg_color = palette.bg_input_alt;
     v.hyperlink_color = palette.accent;
     v.warn_fg_color = palette.accent_orange;
     v.error_fg_color = palette.danger;

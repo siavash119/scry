@@ -210,6 +210,8 @@ pub enum ShellSettingsMessage {
     CancelRecordingKeybind,
     RequestResetAllKeybindings,
     SetFallbackBrowser(String),
+    SetShortProtocolsText(String),
+    ResetShortProtocols,
     SetExternalPlayerCommand(String),
     ResetExternalPlayerCommand,
     SetYtDlpCommand(String),
@@ -1029,6 +1031,8 @@ pub struct SettingsController {
     keybind_modified_only: bool,
     keybind_scope_filter: KeybindScopeFilter,
     fallback_browser_draft: String,
+    short_protocols_draft: String,
+    short_protocols_error: Option<String>,
     external_player_draft: String,
     yt_dlp_draft: String,
     media_warm_budget_draft: String,
@@ -1185,6 +1189,8 @@ impl SettingsController {
             .fallback_browser_command
             .clone()
             .unwrap_or_default();
+        let short_protocols_draft =
+            scry_core::format_short_protocols_text(&settings.short_protocols);
         let external_player_draft = settings.external_player_command.clone();
         let yt_dlp_draft = if settings.yt_dlp_command == scry_core::DEFAULT_YT_DLP_COMMAND {
             String::new()
@@ -1236,6 +1242,8 @@ impl SettingsController {
             keybind_modified_only: false,
             keybind_scope_filter: KeybindScopeFilter::All,
             fallback_browser_draft,
+            short_protocols_draft,
+            short_protocols_error: None,
             external_player_draft,
             yt_dlp_draft,
             media_warm_budget_draft,
@@ -1338,6 +1346,9 @@ impl SettingsController {
             .fallback_browser_command
             .clone()
             .unwrap_or_default();
+        self.short_protocols_draft =
+            scry_core::format_short_protocols_text(&self.settings.short_protocols);
+        self.short_protocols_error = None;
         self.external_player_draft = self.settings.external_player_command.clone();
         self.yt_dlp_draft = if self.settings.yt_dlp_command == scry_core::DEFAULT_YT_DLP_COMMAND {
             String::new()
@@ -1653,6 +1664,7 @@ impl SettingsController {
         let prev_data = self.settings.custom_data_dir.clone();
         let prev_sess = self.settings.custom_session_file.clone();
         let prev_fb = self.settings.fallback_browser_command.clone();
+        let prev_short_protocols = self.settings.short_protocols.clone();
         let prev_ext_player = self.settings.external_player_command.clone();
         let prev_ytdlp = self.settings.yt_dlp_command.clone();
         let prev_ua = self.settings.default_user_agent.clone();
@@ -1680,6 +1692,11 @@ impl SettingsController {
                 .fallback_browser_command
                 .clone()
                 .unwrap_or_default();
+        }
+        if self.settings.short_protocols != prev_short_protocols {
+            self.short_protocols_draft =
+                scry_core::format_short_protocols_text(&self.settings.short_protocols);
+            self.short_protocols_error = None;
         }
         if self.settings.external_player_command != prev_ext_player {
             self.external_player_draft = self.settings.external_player_command.clone();
@@ -1953,6 +1970,8 @@ impl SettingsController {
             | ShellSettingsMessage::LoadPresetIntoPluginCustom { .. }
             | ShellSettingsMessage::SetPluginCustomColorField { .. }
             | ShellSettingsMessage::SetFallbackBrowser(_)
+            | ShellSettingsMessage::SetShortProtocolsText(_)
+            | ShellSettingsMessage::ResetShortProtocols
             | ShellSettingsMessage::SetExternalPlayerCommand(_)
             | ShellSettingsMessage::ResetExternalPlayerCommand
             | ShellSettingsMessage::SetYtDlpCommand(_)
@@ -2359,9 +2378,10 @@ mod tests {
         });
         assert!(has_collision_badge, "Expected collision badge on overlapping plugin KeybindCaptureRow");
 
-        // 3. Session & Privacy spec: verifies unmatched-UA warning callout & cookie class row
+        // 3. Session & Privacy spec: verifies unmatched-UA warning callout, short protocols & cookie class row
         let priv_spec = ctrl.global_section_spec("privacy", &router);
-        assert_eq!(priv_spec.cards.len(), 5);
+        assert_eq!(priv_spec.cards.len(), 6);
+        assert!(priv_spec.cards.iter().any(|c| c.title == "Short Protocols"));
         assert!(priv_spec.iter_controls().any(|c| {
             matches!(
                 c,
