@@ -463,26 +463,35 @@ impl PostStreamView {
                         .map(|s| project_gallery_tiles(s, &vis.visible_indices))
                         .unwrap_or_default();
 
-                    let cols = scry_core::compute_uniform_grid_columns(
-                        ctx.viewport_width - 2.0 * crate::core::geometry::GRID_VIEWPORT_PADDING,
+                    let avail_w = (ctx.viewport_width - 2.0 * crate::core::geometry::GRID_VIEWPORT_PADDING)
+                        .max(crate::core::geometry::GALLERY_CARD_OUTER_WIDTH);
+                    let grid_layout = scry_core::UniformGridLayout::from_item_heights(
+                        gallery_tiles.len(),
+                        avail_w,
                         crate::core::geometry::GALLERY_CARD_OUTER_WIDTH,
                         crate::core::geometry::GRID_CARD_GAP,
+                        crate::core::geometry::GRID_CARD_GAP,
+                        |idx| {
+                            let tile = &gallery_tiles[idx];
+                            crate::gui::components::gallery_card::GalleryCard::<ChanIcedEvent>::exact_attachment_card_height(
+                                tile.item.post,
+                                tile.attachment_idx,
+                                ctx.font_scale,
+                                ctx.gallery_layout_mode,
+                            )
+                        },
                     );
-                    let row_count = gallery_tiles.len().div_ceil(cols);
                     let vstream = ctx.tab_state.stream();
-                    let focused_row_idx = gallery_tiles
-                        .iter()
-                        .position(|tile| {
-                            let pk = tile.item.post.stream_key();
-                            let active_att = ctx
-                                .tab_state
-                                .active_attachment_at_path(&[pk], tile.attachment_count);
-                            tile.item.index == vstream.focused_idx
-                                && tile.attachment_idx == active_att
-                        })
-                        .map(|pos| pos / cols);
+                    let focused_tile_idx = gallery_tiles.iter().position(|tile| {
+                        let pk = tile.item.post.stream_key();
+                        let active_att = ctx
+                            .tab_state
+                            .active_attachment_at_path(&[pk], tile.attachment_count);
+                        tile.item.index == vstream.focused_idx
+                            && tile.attachment_idx == active_att
+                    });
 
-                    let gal_state_hash = ((cols as u64) << 8)
+                    let gal_state_hash = ((grid_layout.cols as u64) << 8)
                         | ((ctx.gallery_layout_mode as u64) << 1)
                         | u64::from(variant.is_container());
                     let gal_geom_key = scry_iced::compute_stream_geometry_key(
@@ -494,82 +503,34 @@ impl PostStreamView {
                         gal_state_hash,
                         false,
                     );
-                    if let Ok(mut guard) = ctx.view_cache.gallery_layout_cache.write() {
-                        guard.ensure_key(gal_geom_key);
-                    }
-                    let mut gal_list = KeyedVirtualColumn::new(
-                        Arc::clone(&ctx.view_cache.gallery_layout_cache),
-                        gal_geom_key,
-                    )
-                    .spacing(crate::core::geometry::GRID_CARD_GAP)
-                    .padding(crate::core::geometry::GRID_VIEWPORT_PADDING)
-                    .cache_item_layouts(false);
-
-                    mount_virtual_stream_slice(
-                        &mut gal_list,
-                        VirtualSliceMountSpec {
+                    scry_iced::view_virtual_grid(
+                        scry_iced::VirtualGridSpec {
+                            layout: &grid_layout,
                             stream: vstream,
                             cache: &ctx.view_cache.gallery_layout_cache,
                             geometry_key: gal_geom_key,
-                            len: row_count,
-                            focused_vis_idx: focused_row_idx,
-                            spacing: crate::core::geometry::GRID_CARD_GAP,
-                            unvirtualized: row_count <= 20,
-                            skip_premeasure_below_threshold: false,
-                            viewport_height_override: Some(ctx.viewport_height),
+                            scroller_id: variant.scroller_id(),
+                            viewport_height: ctx.viewport_height,
+                            overscan_px: 600.0,
+                            padding: crate::core::geometry::GRID_VIEWPORT_PADDING,
+                            focused_item_idx: focused_tile_idx,
+                            unvirtualized_row_threshold: 12,
+                            cache_row_layouts: false,
+                            center_rows: false,
+                            smooth_wheel_scrolling: ctx.smooth_wheel_scrolling,
+                            header: None,
                         },
-                        |row_i| {
-                            let first_tile = &gallery_tiles[row_i * cols];
+                        |idx| {
+                            let tile = &gallery_tiles[idx];
                             stream_item_cache_key(
                                 variant.is_container(),
-                                first_tile.item.board_code,
-                                first_tile.tile_key,
-                            ) ^ ((cols as u64) << 48)
+                                tile.item.board_code,
+                                tile.tile_key,
+                            )
                         },
-                        |row_i, _| {
-                            let start = row_i * cols;
-                            let end = (start + cols).min(gallery_tiles.len());
-                            let row_w = (end - start) as f32
-                                * crate::core::geometry::GALLERY_CARD_OUTER_WIDTH
-                                + ((end - start).saturating_sub(1) as f32)
-                                    * crate::core::geometry::GRID_CARD_GAP;
-                            let row_h = gallery_tiles[start..end]
-                                .iter()
-                                .map(|tile| {
-                                    crate::gui::components::gallery_card::GalleryCard::<ChanIcedEvent>::exact_attachment_card_height(
-                                        tile.item.post,
-                                        tile.attachment_idx,
-                                        ctx.font_scale,
-                                        ctx.gallery_layout_mode,
-                                    )
-                                })
-                                .fold(80.0_f32, f32::max);
-                            (row_w, row_h)
-                        },
-                        |row_i, _| {
-                            let start = row_i * cols;
-                            let end = (start + cols).min(gallery_tiles.len());
-                            let row_cards: Vec<Element<'a, ChanIcedEvent>> = gallery_tiles[start..end]
-                                .iter()
-                                .map(|tile| Self::view_gallery_tile(variant, tile, false, ctx))
-                                .collect();
-                            row(row_cards).spacing(12).align_y(Alignment::Start).boxed()
-                        },
-                    );
-
-                    let scroll_filter = StreamScrollFilter::from_stream(vstream);
-                    scry_iced::autoscroll_scrollable(
-                        scrollable(gal_list.into_element())
-                            .id(variant.scroller_id())
-                            .smooth_scroll(ctx.smooth_wheel_scrolling)
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .on_scroll(move |s| {
-                                should_emit_stream_scroll(scroll_filter, s)
-                                    .then_some(ViewEvent::View(
-                                        ChanViewMessage::PostStreamScrolled(s.viewport),
-                                    ))
-                            }),
+                        |_| 0,
+                        |idx| Self::view_gallery_tile(variant, &gallery_tiles[idx], false, ctx),
+                        |vp| ViewEvent::View(ChanViewMessage::PostStreamScrolled(vp)),
                     )
                 } else {
                     let vstream = ctx.tab_state.stream();

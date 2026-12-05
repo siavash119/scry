@@ -174,6 +174,10 @@ _Avoid_: GenericPost, FeedEntry
 A windowed vertical sequence of cards or items that mounts only the active viewport slice and focused item while preserving continuous scroll positioning, viewport-clamped keyboard focus, and optional intra-card sub-item focus.
 _Avoid_: VirtualList, InfiniteScroller
 
+**VirtualGrid**:
+A windowed multi-column uniform-width card grid that mounts only the active viewport rows and focused row while preserving continuous scroll positioning, row-height maxima across cards, and column-aware keyboard focus.
+_Avoid_: CardWrapGrid, MasonryList, VirtualTileWall
+
 **StreamJumpList**:
 A per-tab bounded back and forward stack of prior intra-stream focus and scroll positions recorded before quote, ancestor, search, or cross-reference jumps inside a `VirtualStream`, distinct from route-level `RouteHistory`.
 _Avoid_: JumpList, ScrollHistory, BackStack

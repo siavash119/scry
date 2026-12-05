@@ -1,12 +1,19 @@
 //! `iced` `0.15-dev` [`PluginView<RedditCore>`] implementation (`RedditIcedView`).
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, RwLock};
+
 use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Task, Widget};
-use scry_core::{CardMediaTileKind, TabId};
+use scry_core::{CardMediaTileKind, CardWidthMode, TabId, TimestampDisplayMode};
 use scry_iced::{
     AppPalette, CardMediaGrid, CardMediaGridTile, CoreUpdateContext, IntoRegisteredPlugin,
-    MediaCache, PageLayout, PluginSnapshot, PluginStateRef, PluginView, PluginViewContext,
-    RegisteredPluginBundle, Toolbar, ViewEvent, render_rich_text_spans, toolbar_button,
+    KeyedVirtualColumn, MeasuredLayoutCache, MediaCache, PageLayout, PluginSnapshot,
+    PluginStateRef, PluginView, PluginViewContext, RegisteredPluginBundle, StreamScrollFilter,
+    Toolbar, ViewEvent, VirtualSliceMountSpec, compute_stream_geometry_key,
+    mount_virtual_stream_slice, render_rich_text_spans, should_emit_stream_scroll, toolbar_button,
     toolbar_button_style, toolbar_toggle_button,
 };
 use scry_runtime::ScrollIntent;
@@ -28,11 +35,115 @@ pub enum RedditIcedViewMsg {
 #[derive(Default)]
 pub struct RedditIcedView {
     smooth_keyboard_scrolling: bool,
+    smooth_wheel_scrolling: bool,
+    layout_caches: RwLock<HashMap<TabId, Arc<RwLock<MeasuredLayoutCache>>>>,
+    private_tabs: RwLock<HashSet<TabId>>,
 }
 
 impl RedditIcedView {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns the per-tab [`MeasuredLayoutCache`] if this tab has been viewed.
+    pub fn layout_cache(&self, tab_id: TabId) -> Option<Arc<RwLock<MeasuredLayoutCache>>> {
+        self.layout_caches
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(&tab_id).cloned())
+    }
+
+    fn layout_cache_for_tab(&self, tab_id: TabId) -> Arc<RwLock<MeasuredLayoutCache>> {
+        if let Ok(guard) = self.layout_caches.read()
+            && let Some(cache) = guard.get(&tab_id)
+        {
+            return Arc::clone(cache);
+        }
+        let fresh = Arc::new(RwLock::new(MeasuredLayoutCache::default()));
+        if let Ok(mut guard) = self.layout_caches.write() {
+            return Arc::clone(
+                guard
+                    .entry(tab_id)
+                    .or_insert_with(|| Arc::clone(&fresh)),
+            );
+        }
+        fresh
+    }
+
+    fn compute_state_hash(
+        core: &RedditCore,
+        route: &RedditRoute,
+        sess: &RedditTabSession,
+        timestamp_mode: TimestampDisplayMode,
+    ) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        route.hash(&mut h);
+        let mode_tag: u8 = match sess.effective_thread_view_mode(&core.settings) {
+            crate::model::RedditThreadViewMode::Threaded => 0,
+            crate::model::RedditThreadViewMode::Flat => 1,
+        };
+        mode_tag.hash(&mut h);
+        core.settings.max_comment_indent_depth.hash(&mut h);
+        sess.filter_query.hash(&mut h);
+        sess.collapsed_comments.len().hash(&mut h);
+        let collapsed_xor: u64 = sess.collapsed_comments.iter().fold(0u64, |acc, id| {
+            let mut ih = std::collections::hash_map::DefaultHasher::new();
+            id.hash(&mut ih);
+            acc ^ ih.finish()
+        });
+        collapsed_xor.hash(&mut h);
+        sess.revealed_sensitive.len().hash(&mut h);
+        sess.revealed_stubs.len().hash(&mut h);
+        sess.downloaded_media.len().hash(&mut h);
+        sess.stream.expanded_media.len().hash(&mut h);
+        sess.stream.zoomed_media.len().hash(&mut h);
+        timestamp_mode.hash(&mut h);
+        if let Some(ref tree) = sess.thread {
+            tree.submission.id.hash(&mut h);
+            tree.roots.len().hash(&mut h);
+        }
+        if let Some(ref page) = sess.listing {
+            page.submissions.len().hash(&mut h);
+        }
+        h.finish()
+    }
+}
+
+fn resolve_card_outer_width(spec: &RedditCardSpec, stream_avail_w: f32, font_scale: f32) -> f32 {
+    let indent_px = f32::from(spec.nesting_depth) * 16.0;
+    match spec.width_mode {
+        CardWidthMode::Expand => stream_avail_w,
+        CardWidthMode::Fixed => {
+            if spec.max_width_px > 0.0 {
+                (spec.max_width_px - indent_px)
+                    .max(260.0)
+                    .min(stream_avail_w)
+            } else {
+                stream_avail_w
+            }
+        }
+        CardWidthMode::Tight => {
+            spec.tight_width_px((stream_avail_w - indent_px).max(260.0), font_scale)
+        }
+    }
+}
+
+fn resolve_nested_root_outer_width(
+    node: &RedditNestedCardNode,
+    stream_avail_w: f32,
+    max_visual_depth: u16,
+    font_scale: f32,
+) -> f32 {
+    match node.spec.width_mode {
+        CardWidthMode::Expand => stream_avail_w,
+        CardWidthMode::Fixed => {
+            if node.spec.max_width_px > 0.0 {
+                node.spec.max_width_px.max(260.0).min(stream_avail_w)
+            } else {
+                stream_avail_w
+            }
+        }
+        CardWidthMode::Tight => node.tight_width_px(stream_avail_w, max_visual_depth, font_scale),
     }
 }
 
@@ -783,33 +894,131 @@ impl PluginView<RedditCore> for RedditIcedView {
 
         let media_cache = snap.media;
         let stream_avail_w = (ctx.window_size.width - ctx.sidebar_width - 48.0).max(320.0);
+        let vp_h = (ctx.window_size.height - 80.0).max(240.0);
+        let font_scale = scry_core::post_font_scale(ctx.post_font_size);
+        let state_hash =
+            Self::compute_state_hash(core, route, sess, ctx.timestamp_display_mode);
+        let geometry_key = compute_stream_geometry_key(
+            stream_avail_w,
+            vp_h,
+            font_scale,
+            core.settings.card_width_mode,
+            core.settings.max_card_width_px as f32,
+            state_hash,
+            false,
+        );
+        let measured_cache = self.layout_cache_for_tab(tab_id);
+        if snap.is_tab_private(tab_id)
+            && let Ok(mut priv_guard) = self.private_tabs.write()
+        {
+            priv_guard.insert(tab_id);
+        }
+
         if let Some((op_card, comment_roots)) =
             sess.project_thread_tree(&core.settings, ctx.timestamp_display_mode)
         {
-            list_col = list_col.push(render_reddit_card(
-                tab_id,
-                0,
-                op_card,
-                sess,
-                media_cache,
-                stream_avail_w,
-                &ctx,
-                &p,
-            ));
             let max_visual_depth = core.settings.max_comment_indent_depth.clamp(1, 5);
-            for root_node in comment_roots {
-                list_col = list_col.push(render_reddit_nested_node(
-                    tab_id,
-                    root_node,
-                    sess,
-                    media_cache,
-                    0,
-                    max_visual_depth,
-                    stream_avail_w,
-                    &ctx,
-                    &p,
-                ));
+            let total_items = 1 + comment_roots.len();
+            let focused_vis_idx = if sess.stream.focused_idx == 0 || comment_roots.is_empty() {
+                Some(0)
+            } else {
+                let target_key = sess.stream.focused_idx as u64;
+                let root_idx = comment_roots
+                    .partition_point(|n| n.item_key <= target_key)
+                    .saturating_sub(1);
+                Some(1 + root_idx)
+            };
+            let mut item_keys = Vec::with_capacity(total_items);
+            item_keys.push(0u64);
+            for root in &comment_roots {
+                item_keys.push(root.item_key);
             }
+            let thread_slots = RefCell::new((
+                Some(op_card),
+                comment_roots.into_iter().map(Some).collect::<Vec<_>>(),
+            ));
+
+            let mut vcol = KeyedVirtualColumn::new(Arc::clone(&measured_cache), geometry_key)
+                .spacing(10.0)
+                .padding(0.0)
+                .cache_item_layouts(false);
+
+            mount_virtual_stream_slice(
+                &mut vcol,
+                VirtualSliceMountSpec {
+                    stream: &sess.stream,
+                    cache: &measured_cache,
+                    geometry_key,
+                    len: total_items,
+                    focused_vis_idx,
+                    spacing: 10.0,
+                    unvirtualized: total_items <= 20,
+                    skip_premeasure_below_threshold: false,
+                    viewport_height_override: Some(vp_h),
+                },
+                |idx| item_keys.get(idx).copied().unwrap_or(idx as u64),
+                |idx, _exact| {
+                    if let Ok(slots) = thread_slots.try_borrow() {
+                        if idx == 0 {
+                            if let Some(ref op) = slots.0 {
+                                return (
+                                    resolve_card_outer_width(op, stream_avail_w, font_scale),
+                                    op.estimate_height_px(stream_avail_w, font_scale),
+                                );
+                            }
+                        } else if let Some(Some(root)) = slots.1.get(idx - 1) {
+                            return (
+                                resolve_nested_root_outer_width(
+                                    root,
+                                    stream_avail_w,
+                                    max_visual_depth,
+                                    font_scale,
+                                ),
+                                root.estimate_subtree_height_px(
+                                    stream_avail_w,
+                                    max_visual_depth,
+                                    font_scale,
+                                ),
+                            );
+                        }
+                    }
+                    (stream_avail_w, 80.0)
+                },
+                |idx, _| {
+                    if let Ok(mut slots) = thread_slots.try_borrow_mut() {
+                        if idx == 0 {
+                            if let Some(op) = slots.0.take() {
+                                return render_reddit_card(
+                                    tab_id,
+                                    0,
+                                    op,
+                                    sess,
+                                    media_cache,
+                                    stream_avail_w,
+                                    &ctx,
+                                    &p,
+                                );
+                            }
+                        } else if let Some(slot) = slots.1.get_mut(idx - 1)
+                            && let Some(root_node) = slot.take()
+                        {
+                            return render_reddit_nested_node(
+                                tab_id,
+                                root_node,
+                                sess,
+                                media_cache,
+                                0,
+                                max_visual_depth,
+                                stream_avail_w,
+                                &ctx,
+                                &p,
+                            );
+                        }
+                    }
+                    Space::new().width(Length::Fill).height(Length::Fixed(1.0)).boxed()
+                },
+            );
+            list_col = list_col.push(vcol.into_element());
         } else {
             let cards = sess.project_cards(&core.settings, ctx.timestamp_display_mode);
             if cards.is_empty() && !sess.loading {
@@ -819,19 +1028,66 @@ impl PluginView<RedditCore> for RedditIcedView {
                         .color(p.text_muted)
                         .boxed(),
                 );
-            } else {
-                for (idx, (_, spec)) in cards.into_iter().enumerate() {
-                    list_col = list_col.push(render_reddit_card(
-                        tab_id,
-                        idx as u64,
-                        spec,
-                        sess,
-                        media_cache,
-                        stream_avail_w,
-                        &ctx,
-                        &p,
-                    ));
-                }
+            } else if !cards.is_empty() {
+                let total_items = cards.len();
+                let focused_vis_idx = Some(sess.stream.focused_idx.min(total_items - 1));
+                let card_slots: RefCell<Vec<Option<RedditCardSpec>>> = RefCell::new(
+                    cards
+                        .into_iter()
+                        .map(|(_, spec)| Some(spec))
+                        .collect(),
+                );
+
+                let mut vcol = KeyedVirtualColumn::new(Arc::clone(&measured_cache), geometry_key)
+                    .spacing(10.0)
+                    .padding(0.0)
+                    .cache_item_layouts(false);
+
+                mount_virtual_stream_slice(
+                    &mut vcol,
+                    VirtualSliceMountSpec {
+                        stream: &sess.stream,
+                        cache: &measured_cache,
+                        geometry_key,
+                        len: total_items,
+                        focused_vis_idx,
+                        spacing: 10.0,
+                        unvirtualized: total_items <= 20,
+                        skip_premeasure_below_threshold: false,
+                        viewport_height_override: Some(vp_h),
+                    },
+                    |idx| idx as u64,
+                    |idx, _exact| {
+                        if let Ok(slots) = card_slots.try_borrow()
+                            && let Some(Some(spec)) = slots.get(idx)
+                        {
+                            return (
+                                resolve_card_outer_width(spec, stream_avail_w, font_scale),
+                                spec.estimate_height_px(stream_avail_w, font_scale),
+                            );
+                        }
+                        (stream_avail_w, 80.0)
+                    },
+                    |idx, _| {
+                        if let Ok(mut slots) = card_slots.try_borrow_mut()
+                            && let Some(slot) = slots.get_mut(idx)
+                            && let Some(spec) = slot.take()
+                        {
+                            return render_reddit_card(
+                                tab_id,
+                                idx as u64,
+                                spec,
+                                sess,
+                                media_cache,
+                                stream_avail_w,
+                                &ctx,
+                                &p,
+                            );
+                        }
+                        Space::new().width(Length::Fill).height(Length::Fixed(1.0)).boxed()
+                    },
+                );
+                list_col = list_col.push(vcol.into_element());
             }
         }
 
@@ -851,17 +1107,21 @@ impl PluginView<RedditCore> for RedditIcedView {
             );
         }
 
+        let scroll_filter = StreamScrollFilter::from_stream(&sess.stream);
         let body = scry_iced::scroll_ops::autoscroll_scrollable(
             scrollable(list_col)
                 .id(reddit_scroller_id(tab_id))
+                .smooth_scroll(self.smooth_wheel_scrolling)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .on_scroll(move |vp| {
-                    ViewEvent::Core(RedditMessage::SyncViewport {
-                        tab_id,
-                        scroll_y: vp.viewport.absolute_offset().y,
-                        viewport_height: vp.viewport.bounds.height,
-                    })
+                    should_emit_stream_scroll(scroll_filter, vp).then_some(ViewEvent::Core(
+                        RedditMessage::SyncViewport {
+                            tab_id,
+                            scroll_y: vp.viewport.absolute_offset().y,
+                            viewport_height: vp.viewport.bounds.height,
+                        },
+                    ))
                 }),
         );
 
@@ -870,6 +1130,47 @@ impl PluginView<RedditCore> for RedditIcedView {
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
         self.smooth_keyboard_scrolling = settings.smooth_keyboard_scrolling;
+        self.smooth_wheel_scrolling = settings.smooth_wheel_scrolling;
+    }
+
+    fn on_tab_closed(&mut self, tab_id: TabId) {
+        if let Ok(mut guard) = self.layout_caches.write() {
+            guard.remove(&tab_id);
+        }
+        if let Ok(mut priv_guard) = self.private_tabs.write() {
+            priv_guard.remove(&tab_id);
+        }
+    }
+
+    fn on_tab_reset(&mut self, tab_id: TabId) {
+        if let Ok(mut guard) = self.layout_caches.write() {
+            guard.remove(&tab_id);
+        }
+    }
+
+    fn on_prune_closed(&mut self, retained_live_or_closed_ids: &HashSet<TabId>) {
+        if let Ok(mut guard) = self.layout_caches.write() {
+            guard.retain(|tid, _| retained_live_or_closed_ids.contains(tid));
+        }
+        if let Ok(mut priv_guard) = self.private_tabs.write() {
+            priv_guard.retain(|tid| retained_live_or_closed_ids.contains(tid));
+        }
+    }
+
+    fn on_all_private_closed(&mut self) {
+        let to_remove: Vec<TabId> = self
+            .private_tabs
+            .write()
+            .ok()
+            .map(|mut g| g.drain().collect())
+            .unwrap_or_default();
+        if !to_remove.is_empty()
+            && let Ok(mut guard) = self.layout_caches.write()
+        {
+            for tid in to_remove {
+                guard.remove(&tid);
+            }
+        }
     }
 
     fn on_core_outcome(

@@ -2041,3 +2041,415 @@ fn test_reddit_flat_chronological_thread_mode_parent_jumps_and_toggle() {
     let de: RedditSettings = serde_json::from_str(&ser).expect("deserialize settings");
     assert_eq!(de.thread_view_mode, RedditThreadViewMode::Flat);
 }
+
+#[cfg(any(feature = "iced", feature = "egui"))]
+fn make_synthetic_listing(count: usize) -> scry_plugin_reddit::model::submission::RedditListingPage {
+    use scry_plugin_reddit::model::submission::RedditListingPage;
+
+    let submissions = (0..count)
+        .map(|i| RedditSubmission {
+            id: format!("sub_{i:04}"),
+            fullname: format!("t3_sub_{i:04}"),
+            subreddit: "rust".to_string(),
+            author: format!("user_{i}"),
+            title: format!("Synthetic Reddit submission #{i} for virtualized stream testing"),
+            selftext: format!("Body prose for item #{i} with enough text to wrap cleanly."),
+            permalink: format!("/r/rust/comments/sub_{i:04}/item_{i}/"),
+            url: format!("https://www.reddit.com/r/rust/comments/sub_{i:04}/item_{i}/"),
+            domain: "self.rust".to_string(),
+            score: 100 + i as i64,
+            num_comments: (i % 50) as u64,
+            created_utc: 1_700_000_000 + i as i64 * 60,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            flair_text: None,
+            media: RedditMediaKind::SelfText,
+            crosspost: None,
+        })
+        .collect();
+    RedditListingPage {
+        submissions,
+        after: Some("t3_next_page".to_string()),
+        before: None,
+    }
+}
+
+#[cfg(any(feature = "iced", feature = "egui"))]
+fn make_synthetic_thread(root_count: usize) -> RedditCommentTree {
+    use scry_plugin_reddit::model::comment::{RedditComment, RedditCommentNode};
+
+    let submission = RedditSubmission {
+        id: "thread_200".to_string(),
+        fullname: "t3_thread_200".to_string(),
+        subreddit: "rust".to_string(),
+        author: "op_author".to_string(),
+        title: "Large 200-root-comment thread for virtualization verification".to_string(),
+        selftext: "OP selftext discussing stream virtualization across Iced and egui.".to_string(),
+        permalink: "/r/rust/comments/thread_200/large_thread/".to_string(),
+        url: "https://www.reddit.com/r/rust/comments/thread_200/large_thread/".to_string(),
+        domain: "self.rust".to_string(),
+        score: 999,
+        num_comments: (root_count * 2) as u64,
+        created_utc: 1_700_000_000,
+        over_18: false,
+        spoiler: false,
+        stickied: false,
+        locked: false,
+        archived: false,
+        flair_text: None,
+        media: RedditMediaKind::SelfText,
+        crosspost: None,
+    };
+
+    let roots = (0..root_count)
+        .map(|i| {
+            let root_id = format!("rc_{i:04}");
+            let child_id = format!("cc_{i:04}");
+            RedditCommentNode::Comment {
+                comment: RedditComment {
+                    id: root_id.clone(),
+                    fullname: format!("t1_{root_id}"),
+                    parent_id: "t3_thread_200".to_string(),
+                    author: format!("commenter_{i}"),
+                    body: format!("Top-level comment #{i} in the virtualized thread."),
+                    score: 50 - (i % 40) as i64,
+                    created_utc: 1_700_000_100 + i as i64 * 10,
+                    depth: 0,
+                    is_submitter: false,
+                    stickied: false,
+                    distinguished: None,
+                    author_flair: None,
+                    permalink: format!("/r/rust/comments/thread_200/large_thread/{root_id}/"),
+                    inline_media: Vec::new(),
+                },
+                replies: vec![RedditCommentNode::Comment {
+                    comment: RedditComment {
+                        id: child_id.clone(),
+                        fullname: format!("t1_{child_id}"),
+                        parent_id: format!("t1_{root_id}"),
+                        author: "op_author".to_string(),
+                        body: format!("Nested reply to comment #{i}."),
+                        score: 12,
+                        created_utc: 1_700_000_105 + i as i64 * 10,
+                        depth: 1,
+                        is_submitter: true,
+                        stickied: false,
+                        distinguished: None,
+                        author_flair: None,
+                        permalink: format!(
+                            "/r/rust/comments/thread_200/large_thread/{child_id}/"
+                        ),
+                        inline_media: Vec::new(),
+                    },
+                    replies: Vec::new(),
+                }],
+            }
+        })
+        .collect();
+
+    RedditCommentTree { submission, roots }
+}
+
+#[cfg(feature = "iced")]
+#[test]
+fn test_iced_reddit_virtualized_200_listing_and_200_root_thread() {
+    use scry_core::{ImageScalingMode, PluginTabStore, ScrollPrefs, TabId};
+    use scry_iced::{AppPalette, MediaCache, PluginView, PluginViewContext};
+    use scry_plugin_reddit::iced_view::RedditIcedView;
+    use scry_runtime::{PluginSnapshot, PluginTopology, ShellWorkspace};
+
+    let core = RedditCore::new();
+    let mut view = RedditIcedView::new();
+    let workspace = ShellWorkspace::new();
+    let media_cache = MediaCache::new();
+
+    // 1. 200-item listing
+    let listing_tab: TabId = 10;
+    let listing_route = RedditRoute::Subreddit {
+        subreddit: "rust".to_string(),
+        sort: RedditListingSort::Hot,
+        time: None,
+    };
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    {
+        let sess = tabs.entry_or_default(listing_tab, false);
+        sess.route = listing_route.clone();
+        sess.listing = Some(make_synthetic_listing(200));
+        sess.stream.viewport_height = 720.0;
+    }
+
+    let snap = PluginSnapshot {
+        tabs: &tabs,
+        topology: PluginTopology::new(&workspace, "reddit", Some(listing_tab), &[]),
+        media: &media_cache,
+    };
+    let vctx = PluginViewContext {
+        is_private: false,
+        search: None,
+        palette: AppPalette::default(),
+        window_size: iced::Size::new(1280.0, 800.0),
+        sidebar_width: 240.0,
+        scale_factor: 1.0,
+        post_font_size: scry_core::DEFAULT_POST_FONT_SIZE_PT,
+        image_scaling_mode: ImageScalingMode::default(),
+        timestamp_display_mode: TimestampDisplayMode::Relative,
+        scroll: ScrollPrefs::default(),
+        smooth_wheel_scrolling: false,
+        smooth_keyboard_scrolling: false,
+        modifiers: iced::keyboard::Modifiers::empty(),
+    };
+    let listing_el = view.view(&core, listing_tab, &listing_route, snap, vctx);
+    drop(listing_el);
+
+    let listing_cache = view
+        .layout_cache(listing_tab)
+        .expect("listing tab should allocate a per-tab MeasuredLayoutCache");
+    {
+        let guard = listing_cache.read().expect("read listing layout cache");
+        let exact_count = guard.card_heights.len();
+        let est_count = guard.estimated_heights.len();
+        assert!(
+            exact_count > 0 && exact_count < 200,
+            "200-item Iced listing should mount only a virtualized slice (got {exact_count} exact, {est_count} estimated)"
+        );
+        assert_eq!(
+            est_count, 200,
+            "all 200 listing items should have estimated heights in MeasuredLayoutCache"
+        );
+    }
+
+    // 2. 200-root-comment thread (201 top-level virtual items: OP + 200 root subtrees)
+    let thread_tab: TabId = 11;
+    let thread_route = RedditRoute::Thread {
+        subreddit: "rust".to_string(),
+        submission_id: "thread_200".to_string(),
+        slug: Some("large_thread".to_string()),
+        comment_id: None,
+        sort: None,
+    };
+    {
+        let sess = tabs.entry_or_default(thread_tab, false);
+        sess.route = thread_route.clone();
+        sess.thread = Some(make_synthetic_thread(200));
+        sess.stream.viewport_height = 720.0;
+    }
+
+    let thread_snap = PluginSnapshot {
+        tabs: &tabs,
+        topology: PluginTopology::new(&workspace, "reddit", Some(thread_tab), &[]),
+        media: &media_cache,
+    };
+    let thread_vctx = PluginViewContext {
+        is_private: false,
+        search: None,
+        palette: AppPalette::default(),
+        window_size: iced::Size::new(1280.0, 800.0),
+        sidebar_width: 240.0,
+        scale_factor: 1.0,
+        post_font_size: scry_core::DEFAULT_POST_FONT_SIZE_PT,
+        image_scaling_mode: ImageScalingMode::default(),
+        timestamp_display_mode: TimestampDisplayMode::Relative,
+        scroll: ScrollPrefs::default(),
+        smooth_wheel_scrolling: false,
+        smooth_keyboard_scrolling: false,
+        modifiers: iced::keyboard::Modifiers::empty(),
+    };
+    let thread_el = view.view(&core, thread_tab, &thread_route, thread_snap, thread_vctx);
+    drop(thread_el);
+
+    let thread_cache = view
+        .layout_cache(thread_tab)
+        .expect("thread tab should allocate a per-tab MeasuredLayoutCache");
+    {
+        let guard = thread_cache.read().expect("read thread layout cache");
+        let exact_count = guard.card_heights.len();
+        let est_count = guard.estimated_heights.len();
+        assert!(
+            exact_count > 0 && exact_count < 201,
+            "200-root Iced thread should mount only a virtualized slice (got {exact_count} exact, {est_count} estimated)"
+        );
+        assert_eq!(
+            est_count, 201,
+            "OP + 200 root comment subtrees should all have estimated heights in MeasuredLayoutCache"
+        );
+    }
+
+    // Verify per-tab cache cleanup on tab close
+    view.on_tab_closed(listing_tab);
+    assert!(
+        view.layout_cache(listing_tab).is_none(),
+        "closed tab cache should be evicted"
+    );
+    assert!(
+        view.layout_cache(thread_tab).is_some(),
+        "other open tab cache should remain intact"
+    );
+}
+
+#[cfg(feature = "egui")]
+#[test]
+fn test_egui_reddit_virtualized_200_listing_and_200_root_thread() {
+    use scry_core::{ImageScalingMode, KeyModifiers, PluginTabStore, ScrollPrefs, TabId};
+    use scry_egui::{AppPalette, EguiViewContext, PluginView};
+    use scry_plugin_reddit::egui_view::RedditEguiView;
+    use scry_runtime::{MediaStore, PluginSnapshot, PluginTopology, ShellWorkspace};
+
+    let core = RedditCore::new();
+    let mut view = RedditEguiView::new();
+    let workspace = ShellWorkspace::new();
+    let media = MediaStore::new();
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+
+    let raw_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(1280.0, 800.0),
+        )),
+        ..Default::default()
+    };
+
+    // 1. 200-item listing
+    let listing_tab: TabId = 20;
+    let listing_route = RedditRoute::Subreddit {
+        subreddit: "rust".to_string(),
+        sort: RedditListingSort::Hot,
+        time: None,
+    };
+    {
+        let sess = tabs.entry_or_default(listing_tab, false);
+        sess.route = listing_route.clone();
+        sess.listing = Some(make_synthetic_listing(200));
+    }
+
+    let egui_ctx = egui::Context::default();
+    let mut emitted = Vec::new();
+    for _ in 0..2 {
+        let snap = PluginSnapshot {
+            tabs: &tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(listing_tab), &[]),
+            media: &media,
+        };
+        let mut out = egui_ctx.run_ui(raw_input.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let vctx = EguiViewContext {
+                    is_private: false,
+                    search: None,
+                    palette: AppPalette::default(),
+                    window_size: egui::Vec2::new(1280.0, 800.0),
+                    sidebar_width: 240.0,
+                    scale_factor: 1.0,
+                    post_font_size: scry_core::DEFAULT_POST_FONT_SIZE_PT,
+                    image_scaling_mode: ImageScalingMode::default(),
+                    timestamp_display_mode: TimestampDisplayMode::Relative,
+                    scroll: ScrollPrefs::default(),
+                    smooth_wheel_scrolling: false,
+                    smooth_keyboard_scrolling: false,
+                    modifiers: KeyModifiers::EMPTY,
+                };
+                view.ui(ui, &core, listing_tab, &listing_route, snap, &vctx, &mut |m| {
+                    emitted.push(m);
+                });
+            });
+        });
+        out.textures_delta.clear();
+    }
+
+    {
+        let st = view
+            .stream_state(listing_tab)
+            .expect("listing tab should allocate EguiVirtualStreamState");
+        let rendered = st.last_rendered_range.len();
+        assert!(
+            rendered > 0 && rendered < 200,
+            "200-item egui listing should render only a virtualized slice (got {rendered} rows)"
+        );
+        assert!(
+            !st.measured_heights.is_empty(),
+            "egui listing should record measured heights for rendered rows"
+        );
+        assert!(
+            !st.estimated_heights.is_empty(),
+            "egui listing should populate estimated heights for offscreen rows"
+        );
+    }
+
+    // 2. 200-root-comment thread
+    let thread_tab: TabId = 21;
+    let thread_route = RedditRoute::Thread {
+        subreddit: "rust".to_string(),
+        submission_id: "thread_200".to_string(),
+        slug: Some("large_thread".to_string()),
+        comment_id: None,
+        sort: None,
+    };
+    {
+        let sess = tabs.entry_or_default(thread_tab, false);
+        sess.route = thread_route.clone();
+        sess.thread = Some(make_synthetic_thread(200));
+    }
+
+    let thread_ctx = egui::Context::default();
+    for _ in 0..2 {
+        let snap = PluginSnapshot {
+            tabs: &tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(thread_tab), &[]),
+            media: &media,
+        };
+        let mut out = thread_ctx.run_ui(raw_input.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let vctx = EguiViewContext {
+                    is_private: false,
+                    search: None,
+                    palette: AppPalette::default(),
+                    window_size: egui::Vec2::new(1280.0, 800.0),
+                    sidebar_width: 240.0,
+                    scale_factor: 1.0,
+                    post_font_size: scry_core::DEFAULT_POST_FONT_SIZE_PT,
+                    image_scaling_mode: ImageScalingMode::default(),
+                    timestamp_display_mode: TimestampDisplayMode::Relative,
+                    scroll: ScrollPrefs::default(),
+                    smooth_wheel_scrolling: false,
+                    smooth_keyboard_scrolling: false,
+                    modifiers: KeyModifiers::EMPTY,
+                };
+                view.ui(ui, &core, thread_tab, &thread_route, snap, &vctx, &mut |m| {
+                    emitted.push(m);
+                });
+            });
+        });
+        out.textures_delta.clear();
+    }
+
+    {
+        let st = view
+            .stream_state(thread_tab)
+            .expect("thread tab should allocate EguiVirtualStreamState");
+        let rendered = st.last_rendered_range.len();
+        assert!(
+            rendered > 0 && rendered < 201,
+            "200-root egui thread should render only a virtualized slice (got {rendered} rows)"
+        );
+        assert!(
+            !st.measured_heights.is_empty(),
+            "egui thread should record measured heights for rendered rows"
+        );
+        assert!(
+            !st.estimated_heights.is_empty(),
+            "egui thread should populate estimated heights for offscreen rows"
+        );
+    }
+
+    // Verify per-tab stream state cleanup on tab close
+    view.on_tab_closed(listing_tab);
+    assert!(
+        view.stream_state(listing_tab).is_none(),
+        "closed tab stream state should be evicted"
+    );
+    assert!(
+        view.stream_state(thread_tab).is_some(),
+        "other open tab stream state should remain intact"
+    );
+}

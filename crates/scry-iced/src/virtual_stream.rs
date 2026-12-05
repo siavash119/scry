@@ -733,6 +733,223 @@ pub fn push_virtual_plan_items<'a, Message: 'a>(
     }
 }
 
+/// Configuration for rendering a multi-column `VirtualGrid` backed by
+/// [`scry_core::UniformGridLayout`], [`KeyedVirtualColumn`], [`StreamScrollFilter`], and
+/// [`crate::scroll_ops::autoscroll_scrollable`].
+pub struct VirtualGridSpec<'s, 'a, Message, SubKey = ()> {
+    pub layout: &'s scry_core::UniformGridLayout,
+    pub stream: &'s VirtualStream<SubKey>,
+    pub cache: &'s Arc<RwLock<MeasuredLayoutCache>>,
+    pub geometry_key: u64,
+    pub scroller_id: iced::widget::Id,
+    pub viewport_height: f32,
+    pub overscan_px: f32,
+    pub padding: f32,
+    pub focused_item_idx: Option<usize>,
+    pub unvirtualized_row_threshold: usize,
+    pub cache_row_layouts: bool,
+    pub center_rows: bool,
+    pub smooth_wheel_scrolling: bool,
+    pub header: Option<Element<'a, Message>>,
+}
+
+/// Computes a row-level [`VirtualStreamPlan`] directly from [`scry_core::UniformGridLayout`],
+/// mounting only the rows intersecting `[scroll_y - overscan_px, scroll_y + viewport_height + overscan_px]`
+/// (plus the row containing `focused_item_idx` when outside the visible window).
+pub fn compute_virtual_grid_plan(
+    layout: &scry_core::UniformGridLayout,
+    scroll_y: f32,
+    viewport_height: f32,
+    overscan_px: f32,
+    focused_item_idx: Option<usize>,
+    unvirtualized_row_threshold: usize,
+) -> VirtualStreamPlan {
+    let row_count = layout.row_count();
+    if row_count == 0 {
+        return VirtualStreamPlan {
+            top_spacer_px: 0.0,
+            first_range: 0..0,
+            middle_spacer_px: 0.0,
+            second_range: None,
+            bottom_spacer_px: 0.0,
+        };
+    }
+    if row_count <= unvirtualized_row_threshold {
+        return VirtualStreamPlan {
+            top_spacer_px: 0.0,
+            first_range: 0..row_count,
+            middle_spacer_px: 0.0,
+            second_range: None,
+            bottom_spacer_px: 0.0,
+        };
+    }
+
+    let vp_h = viewport_height.max(240.0);
+    let max_scroll = (layout.total_height - vp_h).max(0.0);
+    let clamped_scroll = scroll_y.clamp(0.0, max_scroll);
+    let vis = layout.visible_row_range(clamped_scroll, clamped_scroll + vp_h, overscan_px);
+    let v_start = vis.start.min(row_count);
+    let v_end = vis.end.clamp(v_start.min(row_count), row_count);
+
+    let v_gap = layout.v_gap.max(0.0);
+    let spacer_px = |a: usize, b: usize| -> f32 {
+        if b > a && a < row_count {
+            let start_y = layout.row_y.get(a).copied().unwrap_or(0.0);
+            let end_y = if b < row_count {
+                layout.row_y.get(b).copied().unwrap_or(layout.total_height)
+            } else {
+                layout.total_height + v_gap
+            };
+            ((end_y - start_y) - v_gap).max(0.0)
+        } else {
+            0.0
+        }
+    };
+
+    let cols = layout.cols.max(1);
+    let focused_row = focused_item_idx
+        .filter(|&i| i < layout.item_count)
+        .map(|i| (i / cols).min(row_count.saturating_sub(1)));
+
+    let Some(f_row) = focused_row else {
+        return VirtualStreamPlan {
+            top_spacer_px: spacer_px(0, v_start),
+            first_range: v_start..v_end,
+            middle_spacer_px: 0.0,
+            second_range: None,
+            bottom_spacer_px: spacer_px(v_end, row_count),
+        };
+    };
+
+    if f_row + 1 >= v_start && f_row <= v_end {
+        let u_start = v_start.min(f_row);
+        let u_end = v_end.max(f_row + 1).min(row_count);
+        VirtualStreamPlan {
+            top_spacer_px: spacer_px(0, u_start),
+            first_range: u_start..u_end,
+            middle_spacer_px: 0.0,
+            second_range: None,
+            bottom_spacer_px: spacer_px(u_end, row_count),
+        }
+    } else {
+        let f_range = f_row..(f_row + 1);
+        let (r1, r2) = if v_start < f_row {
+            (v_start..v_end, f_range)
+        } else {
+            (f_range, v_start..v_end)
+        };
+        VirtualStreamPlan {
+            top_spacer_px: spacer_px(0, r1.start),
+            first_range: r1.clone(),
+            middle_spacer_px: spacer_px(r1.end, r2.start),
+            second_range: Some(r2.clone()),
+            bottom_spacer_px: spacer_px(r2.end, row_count),
+        }
+    }
+}
+
+/// Renders a virtualized multi-column uniform-width card grid (`VirtualGrid`) using
+/// [`scry_core::UniformGridLayout`], [`KeyedVirtualColumn`], [`StreamScrollFilter`], and
+/// [`crate::scroll_ops::autoscroll_scrollable`].
+///
+/// Only rows intersecting the active viewport (plus `overscan_px` and the focused row) are built
+/// and laid out. Each row's cache key mixes the first item's key, `cols`, row index, and per-item
+/// `item_state_bits` so focus, search-match, or expansion changes automatically invalidate that
+/// row's cached layout when `cache_row_layouts` is enabled.
+#[allow(clippy::too_many_arguments)]
+pub fn view_virtual_grid<'s, 'a, Message: 'a, SubKey>(
+    spec: VirtualGridSpec<'s, 'a, Message, SubKey>,
+    item_key: impl Fn(usize) -> u64,
+    item_state_bits: impl Fn(usize) -> u64,
+    mut build_item: impl FnMut(usize) -> Element<'a, Message>,
+    on_scroll: impl Fn(iced::widget::scrollable::Viewport) -> Message + 'a,
+) -> Element<'a, Message> {
+    let layout = spec.layout;
+    if let Ok(mut guard) = spec.cache.write() {
+        guard.ensure_key(spec.geometry_key);
+    }
+
+    let plan = compute_virtual_grid_plan(
+        layout,
+        spec.stream.effective_plan_scroll_y(),
+        spec.viewport_height,
+        spec.overscan_px,
+        spec.focused_item_idx,
+        spec.unvirtualized_row_threshold,
+    );
+
+    let has_header = spec.header.is_some();
+    let mut col = KeyedVirtualColumn::new(Arc::clone(spec.cache), spec.geometry_key)
+        .spacing(layout.v_gap)
+        .padding(if has_header { 0.0 } else { spec.padding })
+        .cache_item_layouts(spec.cache_row_layouts);
+
+    let cols = layout.cols.max(1);
+    let h_gap = layout.h_gap;
+    let center_rows = spec.center_rows;
+    push_virtual_plan_items(&mut col, &plan, |row_i| {
+        let range = layout.row_item_range(row_i);
+        let first_key = if range.start < range.end {
+            item_key(range.start)
+        } else {
+            0
+        };
+        let mut state_hash: u64 = 0;
+        for (offset, idx) in range.clone().enumerate() {
+            let bits = item_state_bits(idx);
+            if bits != 0 {
+                state_hash ^= bits.rotate_left(((offset * 7) % 64) as u32);
+            }
+        }
+        let row_key = first_key
+            ^ ((cols as u64) << 48)
+            ^ ((row_i as u64) << 32)
+            ^ state_hash.rotate_left(17);
+
+        let mut row_cards: Vec<Element<'a, Message>> = Vec::with_capacity(range.len());
+        for idx in range {
+            row_cards.push(build_item(idx));
+        }
+        let row_widget = iced::widget::row(row_cards)
+            .spacing(h_gap)
+            .align_y(iced::Alignment::Start);
+        let row_el: Element<'a, Message> = if center_rows {
+            iced::widget::container(row_widget)
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .boxed()
+        } else {
+            row_widget.boxed()
+        };
+        (row_key, row_el)
+    });
+
+    let scroll_content: Element<'a, Message> = if let Some(header) = spec.header {
+        iced::widget::container(
+            iced::widget::column![header, col.into_element()]
+                .spacing(12)
+                .width(Length::Fill),
+        )
+        .padding(spec.padding)
+        .width(Length::Fill)
+        .boxed()
+    } else {
+        col.into_element()
+    };
+
+    let scroll_filter = StreamScrollFilter::from_stream(spec.stream);
+    crate::scroll_ops::autoscroll_scrollable(
+        iced::widget::scrollable(scroll_content)
+            .id(spec.scroller_id)
+            .smooth_scroll(spec.smooth_wheel_scrolling)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .on_scroll(move |scroll| {
+                should_emit_stream_scroll(scroll_filter, scroll).then(|| on_scroll(scroll.viewport))
+            }),
+    )
+}
+
 /// Snapshots [`MeasuredLayoutCache`] under a short read lock, computes and refines the active
 /// [`VirtualStreamPlan`] with exact heights for mounted items, writes newly computed estimates back
 /// to the cache before widget construction, and mounts top/middle/bottom spacers plus visible items
@@ -2746,6 +2963,141 @@ mod tests {
         assert!(
             (collapsed_h - thumb_h).abs() < 1.5,
             "collapsed card height ({collapsed_h}) must match initial thumbnail card height ({thumb_h})"
+        );
+    }
+
+    #[test]
+    fn test_virtual_grid_mounts_only_visible_rows_handles_offscreen_focus_and_header() {
+        use iced::advanced::Widget as _;
+        use iced::advanced::layout::Limits;
+        use iced::advanced::renderer::Headless;
+        use std::cell::Cell;
+
+        let renderer = iced::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(
+                iced::advanced::renderer::Settings::default(),
+                Some("tiny-skia"),
+            ),
+        )
+        .expect("tiny-skia renderer");
+
+        // 300 items in 6 columns (50 rows of 200px height each)
+        let layout = scry_core::UniformGridLayout::from_item_heights(
+            300,
+            1200.0,
+            186.0,
+            12.0,
+            12.0,
+            |_| 200.0,
+        );
+        assert_eq!(layout.cols, 6);
+        assert_eq!(layout.row_count(), 50);
+
+        let stream = VirtualStream::<()>::new();
+        let cache = Arc::new(RwLock::new(MeasuredLayoutCache::default()));
+        let built_count = Cell::new(0usize);
+
+        // Focused item #295 is in row 49 (far off-screen at scroll_y = 0)
+        let mut elem = view_virtual_grid(
+            VirtualGridSpec {
+                layout: &layout,
+                stream: &stream,
+                cache: &cache,
+                geometry_key: 7,
+                scroller_id: iced::widget::Id::new("test_virtual_grid"),
+                viewport_height: 800.0,
+                overscan_px: 400.0,
+                padding: 16.0,
+                focused_item_idx: Some(295),
+                unvirtualized_row_threshold: 8,
+                cache_row_layouts: true,
+                center_rows: true,
+                smooth_wheel_scrolling: true,
+                header: Some(iced::widget::text("Grid Header Banner").boxed()),
+            },
+            |i| 1000 + i as u64,
+            |i| u64::from(i == 295),
+            |i| {
+                built_count.set(built_count.get() + 1);
+                iced::widget::container(iced::widget::text(format!("Card {i}")))
+                    .width(Length::Fixed(186.0))
+                    .height(Length::Fixed(200.0))
+                    .boxed()
+            },
+            |_| (),
+        );
+
+        let limits = Limits::new(Size::ZERO, Size::new(1240.0, 800.0));
+        let mut tree = iced::advanced::widget::Tree::empty();
+        tree.diff(&mut elem);
+        elem.layout(&mut tree, &renderer, &limits);
+
+        // Must mount only visible + overscan rows + 1 off-screen focused row (far fewer than all 300 cards!)
+        let built = built_count.get();
+        assert!(
+            built > 0 && built < 90,
+            "VirtualGrid must mount O(visible) cards instead of all 300 (built {built})"
+        );
+
+        // Plan must include both visible slice and offscreen focused row 49
+        let plan = compute_virtual_grid_plan(&layout, 0.0, 800.0, 400.0, Some(295), 8);
+        assert!(plan.second_range.as_ref().is_some_and(|r| r.contains(&49)));
+        assert!(plan.middle_spacer_px > 1000.0);
+
+        // Moving focus to item #2 (row 0) changes row 0's item_state_bits and invalidates its cached row key
+        let keys_before: std::collections::HashSet<u64> = cache
+            .read()
+            .expect("cache read")
+            .card_heights
+            .keys()
+            .copied()
+            .collect();
+        let mut elem_moved = view_virtual_grid(
+            VirtualGridSpec {
+                layout: &layout,
+                stream: &stream,
+                cache: &cache,
+                geometry_key: 7,
+                scroller_id: iced::widget::Id::new("test_virtual_grid"),
+                viewport_height: 800.0,
+                overscan_px: 400.0,
+                padding: 16.0,
+                focused_item_idx: Some(2),
+                unvirtualized_row_threshold: 8,
+                cache_row_layouts: true,
+                center_rows: true,
+                smooth_wheel_scrolling: true,
+                header: Some(iced::widget::text("Grid Header Banner").boxed()),
+            },
+            |i| 1000 + i as u64,
+            |i| u64::from(i == 2),
+            |i| {
+                let h = if i == 2 { 220.0 } else { 200.0 };
+                iced::widget::container(iced::widget::text(format!("Card {i}")))
+                    .width(Length::Fixed(186.0))
+                    .height(Length::Fixed(h))
+                    .boxed()
+            },
+            |_| (),
+        );
+        tree.diff(&mut elem_moved);
+        elem_moved.layout(&mut tree, &renderer, &limits);
+        let guard = cache.read().expect("cache read");
+        let new_keys: Vec<u64> = guard
+            .card_heights
+            .keys()
+            .copied()
+            .filter(|k| !keys_before.contains(k))
+            .collect();
+        assert_eq!(
+            new_keys.len(),
+            1,
+            "Moving focus to row 0 must insert exactly one new invalidated row cache key"
+        );
+        let new_row0_h = guard.card_heights.get(&new_keys[0]).copied().unwrap_or(0.0);
+        assert!(
+            (new_row0_h - 220.0).abs() < 1.0,
+            "Row 0 must re-layout to new focused height 220px, got {new_row0_h}"
         );
     }
 }

@@ -44,13 +44,17 @@ All UI components derive their colors dynamically from an active `AppPalette` st
    - `CardMediaSpec::Grid(CardMediaGridSpec)` renders `1`–`4` media tiles (`1`: single aspect-fitted frame; `2`: side-by-side `50%/50%`; `3`: left `50%` tall + right `50%` stacked; `4`: `2×2` grid) with keyboard focus rings (`1`–`4`, `{`/`}`), per-tile `Thumbnail` → `Fit` → `FullResolution` (`1:1`, `z`) inline expansion, `▶ MP4` / `GIF` / `ALT` badges, and `AppPalette::bg_surface`-tinted `blur_rgba_box` sensitive-media blur with click/`e` reveal.
 3. **Shared 4-Action `AuthRecoveryBanner` (`AuthRecoveryState` & `CookieImportSource`):**
    - Rendered identically in `scry-iced` and `scry-egui` whenever a plugin reports `CloudflareChallenge`, `SiteChallenge`, `AccountLocked`, `GuestPartialReplies`, or `MissingSession`, pairing an inline `CookieImportSource` selector (`Auto`, discovered browser/profile chips, and an always-visible `Custom Dir…` directory picker) with 4 keyboard-accessible recovery actions (`Open in Browser`, `Import from Browser`, `Paste from Clipboard`, `Retry`) without automated anti-bot/CAPTCHA solving.
+4. **Universal Multi-Item Virtualization (`VirtualStream` & `VirtualGrid`):**
+   - Every multi-item feed, thread, catalog, or gallery view across `ChanPlugin`, `XPlugin`, `RedditPlugin`, `UnifiedFeed`, and all future plugins in both `scry-iced` and `scry-egui` must mount through shell `VirtualStream` or `VirtualGrid` primitives rather than unvirtualized `scrollable(column(...))`, `row(...).wrap()`, or `ScrollArea::vertical()` loops. Single-document editors (such as `NotesPlugin`) are explicitly exempt.
+   - **`VirtualStream`:** Windowed vertical card sequences powered by `scry_core::VirtualStream<SubKey>`, rendered via `KeyedVirtualColumn` / `VirtualStreamController` in `scry-iced` and `EguiVirtualStreamState` + `MiddleClickAutoScroll` in `scry-egui`.
+   - **`VirtualGrid`:** Windowed multi-column uniform-width card grids (such as catalogs and media galleries) backed by `scry_core::UniformGridLayout` as the single source of truth for column count and per-row height maxima, rendered via `scry-iced::view_virtual_grid` and `scry-egui::show_virtual_uniform_grid_rows`.
 
 ---
 
 ## 3. `ChanPlugin` Views (`4chan` & `8chan.moe`)
 
 - **Board Index (`BoardView`) & `MultiBoard` (`/{b1}+{b2}+.../`, `/overboard/`, `/sfw/`):** Top `Toolbar` with board/multi-board title, page pill, `📋 Catalog` & `💾 Archive` buttons, filter input, pagination, and refresh. Renders OP `PostCard`s (with `CollapsibleContainer` capped at `op_comment_max_height`, toggleable via `c`/`C`) plus indented preview replies; `MultiBoard` cards include clickable per-board provenance pills.
-- **Catalog Grid (`CatalogView`):** Wrapping responsive grid (`2D` row-virtualized in `scry-egui`) of `180×260` teaser cards sortable by `Bump Order`, `Creation Date`, `Reply Count`, or `Image Count` (`s`).
+- **Catalog Grid (`CatalogView`):** Wrapping responsive `VirtualGrid` (row-virtualized in `scry-iced` and `scry-egui` via `scry_core::UniformGridLayout`) of `180×260` teaser cards sortable by `Bump Order`, `Creation Date`, `Reply Count`, or `Image Count` (`s`).
 - **Thread & Merged Container Views (`ThreadView`, `ContainerMergedView`):**
   - View modes: `All Posts`, `📷 Images` (`i`), `✓ Selected` (`Alt+Shift+v`), and `🖼 Gallery` (`v`).
   - Multi-Attachment `PostCard`s: Renders `0..N` `PostAttachment`s per post (cycled via `}`/`{`, all-expanded on the focused post via `Alt+e`, zoomed `Fit ↔ 1:1` via `z`), minimum text-width pushdown (`300px * font_scale`), selectable rich comments (`4chan` greentext/`>>quote`s + `8chan.moe` red/blue headers, spoilers, & inline code), inline recursive same-thread & cross-thread quote nesting (`c`/`C`, `J`/`K`, `d`), `(You)` ownership badges & inline `mode=usrdel` deletion (`D`), and background offscreen PNG `PostScreenshot` capture (`S` / `Ctrl+Shift+s` via `ScreenshotWorkerPool`).
@@ -110,6 +114,7 @@ Floating bottom bar powered by `CompiledTextMatcher` supporting `/regex/flags` a
 - **Type-Erased `Element` Conversion (`.boxed()`, NOT `.into()`):** Import `use iced::Widget;` and call `.boxed()` to convert widgets into `Element<'a, Message>`.
 - **`text_input` Value Ownership:** Pass owned `String` (`val.clone()`) when constructing `text_input` over borrowed loop locals.
 - **Palette Resolution:** Resolve colors exclusively from `AppPalette` (`SettingsController::{global_palette, content_palette, sidebar_palette}`).
+- **Stream & Grid Virtualization:** Mount vertical multi-item streams through `KeyedVirtualColumn` / `VirtualStreamController` (`VirtualStream`) and multi-column card grids through `view_virtual_grid` (`VirtualGrid` over `scry_core::UniformGridLayout`).
 - **Headless CPU (`tiny-skia`) Screenshot Renderer:** Executed off the UI thread inside `ScreenshotWorkerPool` via `<iced::Renderer as iced::advanced::renderer::Headless>::new(settings, Some("tiny-skia"))` over pre-hydrated RGBA handles.
 
 ---
@@ -117,6 +122,6 @@ Floating bottom bar powered by `CompiledTextMatcher` supporting `/regex/flags` a
 ## 8. `eframe` / `egui` (`0.37`) Widget, Virtualization & Offscreen `wgpu` Conventions
 
 - **`eframe::App::ui` & Unified `egui::Panel` (`0.37`):** Place `egui::Panel::left` / `top` / `bottom` before `egui::CentralPanel`, host secondary/settings/detached windows via `ctx.show_viewport_immediate`, and call `full_output.textures_delta.clear()` in headless `ctx.run_ui` tests.
-- **Immediate-Mode Stream Virtualization:** Wrap `egui_virtual_list::VirtualList` (`.hide_on_resize(None)`) inside `EguiVirtualStreamState` + `MiddleClickAutoScroll`.
+- **Immediate-Mode Stream & Grid Virtualization:** Wrap `egui_virtual_list::VirtualList` (`.hide_on_resize(None)`) inside `EguiVirtualStreamState` + `MiddleClickAutoScroll` for `VirtualStream`s, and mount multi-column card grids through `show_virtual_uniform_grid_rows` (`VirtualGrid` over `scry_core::UniformGridLayout`).
 - **Trilinear Mipmaps & Zero-HTTP `PrivateMediaBytesLoader`:** Never enable `http` or `all_loaders` on `egui_extras`. Map `MediaKey::Disk` to `file://` and `MediaKey::Ephemeral` to `private://`, render with `trilinear_mipmap_texture_options()`, and purge `private://` URIs via `ctx.forget_image` on `PrivateTab` close and `AllPrivateClosed`.
 - **Headless `wgpu` Offscreen `PostScreenshot` (`render_egui_offscreen_with_options`):** Serialized via `HEADLESS_WGPU_LOCK` to avoid Mesa EGL multi-thread races, vertically tiled across `max_texture_dimension_2d`, and returning a clean diagnostic when `wgpu` is unavailable.
