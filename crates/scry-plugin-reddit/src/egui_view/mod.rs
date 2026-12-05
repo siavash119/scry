@@ -3,15 +3,15 @@
 use std::collections::HashMap;
 
 use egui::{Align, CornerRadius, Frame, Margin, RichText, ScrollArea, Stroke};
-use scry_core::TabId;
+use scry_core::{CardMediaTileKind, TabId};
 use scry_egui::{
-    AppPalette, EguiViewContext, IntoRegisteredPlugin, PluginSnapshot, PluginView,
-    RegisteredPluginBundle,
+    AppPalette, CardMediaGrid, CardMediaGridTile, EguiViewContext, IntoRegisteredPlugin,
+    PluginSnapshot, PluginView, RegisteredPluginBundle,
 };
 use scry_runtime::{MediaStore, ScrollAlignMode, ScrollIntent, ScrollOp};
 
 use crate::core::card_spec::{
-    RedditCardSpec, RedditCardTone, RedditHeaderItem, RedditLinkTarget, RedditNestedCardNode,
+    RedditCardSpec, RedditCardTone, RedditHeaderItem, RedditMediaGrid, RedditNestedCardNode,
 };
 use crate::core::{RedditCore, RedditMessage, RedditTabSession};
 use crate::model::route::{
@@ -49,10 +49,93 @@ fn tone_color(tone: RedditCardTone, p: &AppPalette) -> egui::Color32 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_egui_reddit_media_grid(
+    ui: &mut egui::Ui,
+    tab_id: TabId,
+    item_key: u64,
+    grid: &RedditMediaGrid,
+    sess: &RedditTabSession,
+    store: &MediaStore,
+    avail_w: f32,
+    p: &AppPalette,
+    emit: &mut dyn FnMut(RedditMessage),
+) {
+    let mut card_grid = CardMediaGrid::for_item(item_key)
+        .tab_id(Some(tab_id))
+        .layout_bounds(avail_w.max(200.0), 520.0)
+        .after_body(true);
+    let mut tile_meta: Vec<(String, bool)> = Vec::new();
+    for tile in grid.tiles.iter().take(4) {
+        let tk = sess.media_key_for_url(&tile.thumb_key);
+        let fk = tile
+            .full_key
+            .as_deref()
+            .and_then(|u| sess.media_key_for_url(u))
+            .or_else(|| tk.clone());
+        let kind = if tile.is_video {
+            CardMediaTileKind::Video
+        } else if tile.is_gif {
+            CardMediaTileKind::Gif
+        } else {
+            CardMediaTileKind::Image
+        };
+        let dims = tile.width.zip(tile.height);
+        let full_url = tile
+            .full_key
+            .clone()
+            .unwrap_or_else(|| tile.thumb_key.clone());
+        tile_meta.push((full_url, tile.is_video));
+        let mut t = CardMediaGridTile::new()
+            .thumbnail_maybe(tk)
+            .full_media_maybe(fk)
+            .thumbnail_dims(dims)
+            .natural_dims(dims)
+            .kind(kind)
+            .expansion_mode(grid.expansion_mode)
+            .sensitive_blurred(grid.sensitive_blurred);
+        if let Some(badge) = &tile.badge {
+            t = t.badge_label(badge.clone());
+        }
+        card_grid = card_grid.push_tile(t);
+    }
+
+    let g_resp = card_grid.show(ui, store, p);
+    for (idx, tile_resp) in g_resp.tiles.iter().enumerate() {
+        if tile_resp.reveal_sensitive_clicked {
+            emit(RedditMessage::RevealSensitive {
+                tab_id,
+                submission_id: grid.submission_id.clone(),
+            });
+        } else if tile_resp.toggle_zoom_clicked
+            && let Some((full_url, _)) = tile_meta.get(idx)
+        {
+            emit(RedditMessage::ToggleMediaZoom {
+                tab_id,
+                item_key,
+                full_url: full_url.clone(),
+            });
+        } else if tile_resp.clicked
+            && let Some((full_url, is_video)) = tile_meta.get(idx)
+        {
+            emit(RedditMessage::ActivateMediaTile {
+                tab_id,
+                item_key,
+                full_url: full_url.clone(),
+                is_video: *is_video,
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_egui_reddit_card(
     ui: &mut egui::Ui,
     tab_id: TabId,
+    item_key: u64,
     spec: &RedditCardSpec,
+    sess: &RedditTabSession,
+    store: &MediaStore,
     p: &AppPalette,
     emit: &mut dyn FnMut(RedditMessage),
 ) {
@@ -154,45 +237,17 @@ fn render_egui_reddit_card(
 
                 if let Some(grid) = &spec.media_grid {
                     ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if grid.sensitive_blurred {
-                            let lbl = grid
-                                .sensitive_label
-                                .as_deref()
-                                .unwrap_or("Sensitive media — Click to reveal");
-                            if ui
-                                .button(RichText::new(lbl).size(12.0).color(p.accent_orange))
-                                .clicked()
-                            {
-                                emit(RedditMessage::RevealSensitive {
-                                    tab_id,
-                                    submission_id: grid.submission_id.clone(),
-                                });
-                            }
-                        } else {
-                            for tile in &grid.tiles {
-                                let badge = tile.badge.as_deref().unwrap_or(if tile.is_video {
-                                    "▶ Video"
-                                } else {
-                                    "🖼 Image"
-                                });
-                                if let Some(full) = &tile.full_key {
-                                    if ui.button(badge).clicked() {
-                                        if tile.is_video {
-                                            emit(RedditMessage::OpenInExternalPlayer(full.clone()));
-                                        } else {
-                                            emit(RedditMessage::OpenLink {
-                                                tab_id,
-                                                target: RedditLinkTarget::ExternalUrl(full.clone()),
-                                            });
-                                        }
-                                    }
-                                } else {
-                                    ui.label(RichText::new(badge).size(11.0).color(p.text_muted));
-                                }
-                            }
-                        }
-                    });
+                    render_egui_reddit_media_grid(
+                        ui,
+                        tab_id,
+                        item_key,
+                        grid,
+                        sess,
+                        store,
+                        (target_w - 24.0).max(200.0),
+                        p,
+                        emit,
+                    );
                 }
 
                 if let Some(quote) = &spec.embedded_quote {
@@ -253,6 +308,8 @@ fn render_egui_nested_node(
     ui: &mut egui::Ui,
     tab_id: TabId,
     node: &RedditNestedCardNode,
+    sess: &RedditTabSession,
+    store: &MediaStore,
     visual_depth: u16,
     max_visual_depth: u16,
     align_card: Option<(usize, Option<Align>)>,
@@ -388,6 +445,21 @@ fn render_egui_nested_node(
                     });
                 }
 
+                if let Some(grid) = &node.spec.media_grid {
+                    ui.add_space(4.0);
+                    render_egui_reddit_media_grid(
+                        ui,
+                        tab_id,
+                        node.item_key,
+                        grid,
+                        sess,
+                        store,
+                        (cap_w - 24.0).max(200.0),
+                        p,
+                        emit,
+                    );
+                }
+
                 if !node.spec.footer_pills.is_empty() {
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
@@ -417,6 +489,8 @@ fn render_egui_nested_node(
                             ui,
                             tab_id,
                             child,
+                            sess,
+                            store,
                             visual_depth.saturating_add(1),
                             max_visual_depth,
                             align_card,
@@ -451,6 +525,8 @@ fn render_egui_nested_node(
                 ui,
                 tab_id,
                 child,
+                sess,
+                store,
                 visual_depth,
                 max_visual_depth,
                 align_card,
@@ -705,7 +781,7 @@ impl PluginView<RedditCore> for RedditEguiView {
                     sess.project_thread_tree(&core.settings, ctx.timestamp_display_mode)
                 {
                     let op_resp = ui.scope(|ui| {
-                        render_egui_reddit_card(ui, tab_id, &op_card, &p, emit);
+                        render_egui_reddit_card(ui, tab_id, 0, &op_card, sess, snap.media, &p, emit);
                     });
                     if let Some((0, align)) = align_card {
                         op_resp.response.scroll_to_me(align);
@@ -717,6 +793,8 @@ impl PluginView<RedditCore> for RedditEguiView {
                             ui,
                             tab_id,
                             root_node,
+                            sess,
+                            snap.media,
                             0,
                             max_visual_depth,
                             align_card,
@@ -735,7 +813,16 @@ impl PluginView<RedditCore> for RedditEguiView {
                     } else {
                         for (idx, (_, spec)) in cards.iter().enumerate() {
                             let resp = ui.scope(|ui| {
-                                render_egui_reddit_card(ui, tab_id, spec, &p, emit);
+                                render_egui_reddit_card(
+                                    ui,
+                                    tab_id,
+                                    idx as u64,
+                                    spec,
+                                    sess,
+                                    snap.media,
+                                    &p,
+                                    emit,
+                                );
                             });
                             if let Some((target_idx, align)) = align_card
                                 && idx == target_idx

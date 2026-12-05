@@ -8,6 +8,18 @@ use serde_json::Value;
 
 use super::submission::RedditSubmission;
 
+/// Inline image or Giphy GIF embedded inside a Reddit comment (via `![gif](giphy|ID)` or
+/// `comment.data.media_metadata`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedditInlineMedia {
+    pub id: String,
+    pub url: String,
+    pub thumb_url: Option<String>,
+    pub is_gif: bool,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RedditComment {
     pub id: String,
@@ -23,6 +35,8 @@ pub struct RedditComment {
     pub distinguished: Option<String>,
     pub author_flair: Option<String>,
     pub permalink: String,
+    #[serde(default)]
+    pub inline_media: Vec<RedditInlineMedia>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,9 +284,10 @@ pub fn parse_comment_data(d: &Value, fallback_depth: u16) -> Option<RedditCommen
         .and_then(Value::as_str)
         .unwrap_or("[deleted]")
         .to_string();
-    let body = scry_core::decode_html_entities(
+    let raw_body = scry_core::decode_html_entities(
         d.get("body").and_then(Value::as_str).unwrap_or(""),
     );
+    let (body, inline_media) = extract_comment_inline_media(&raw_body, d.get("media_metadata"));
     let score = d.get("score").and_then(Value::as_i64).unwrap_or(0);
     let created_utc = d
         .get("created_utc")
@@ -319,7 +334,131 @@ pub fn parse_comment_data(d: &Value, fallback_depth: u16) -> Option<RedditCommen
         distinguished,
         author_flair,
         permalink,
+        inline_media,
     })
+}
+
+/// Extracts inline Giphy GIFs (`![gif](giphy|ID)` / `![gif](giphy|ID|downsized)`) and Reddit
+/// comment `media_metadata` images/GIFs (`![img](media_id)`), returning cleaned body prose and the
+/// deduplicated list of [`RedditInlineMedia`].
+fn extract_comment_inline_media(
+    raw_body: &str,
+    media_metadata: Option<&Value>,
+) -> (String, Vec<RedditInlineMedia>) {
+    let mut media = Vec::new();
+    let mut seen_ids = HashSet::new();
+
+    // 1. Parse `comment.data.media_metadata` (Reddit-hosted inline images & GIFs + Giphy metadata).
+    if let Some(meta_map) = media_metadata.and_then(Value::as_object) {
+        for (media_id, meta) in meta_map {
+            let s_obj = meta.get("s");
+            let gif_url = s_obj
+                .and_then(|s| s.get("gif"))
+                .and_then(Value::as_str)
+                .map(scry_core::decode_html_entities)
+                .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+            let img_url = s_obj
+                .and_then(|s| s.get("u"))
+                .and_then(Value::as_str)
+                .map(scry_core::decode_html_entities)
+                .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+            let is_gif = gif_url.is_some()
+                || meta
+                    .get("e")
+                    .and_then(Value::as_str)
+                    .is_some_and(|e| e.eq_ignore_ascii_case("AnimatedImage"));
+            let Some(url) = gif_url.or(img_url) else {
+                continue;
+            };
+            let thumb_url = meta
+                .get("p")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.last())
+                .and_then(|p| p.get("u"))
+                .and_then(Value::as_str)
+                .map(scry_core::decode_html_entities)
+                .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+                .or_else(|| Some(url.clone()));
+            let width = s_obj
+                .and_then(|s| s.get("x"))
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok());
+            let height = s_obj
+                .and_then(|s| s.get("y"))
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok());
+            if seen_ids.insert(media_id.clone()) {
+                media.push(RedditInlineMedia {
+                    id: media_id.clone(),
+                    url,
+                    thumb_url,
+                    is_gif,
+                    width,
+                    height,
+                });
+            }
+        }
+    }
+
+    // 2. Scan for `![gif](giphy|<ID>...)` and `![img](<media_id>)` tokens in body prose,
+    //    resolving Giphy IDs directly to `media.giphy.com` and stripping raw embed syntax.
+    let mut cleaned = String::with_capacity(raw_body.len());
+    let mut rest = raw_body;
+    while let Some(pos) = rest.find("![") {
+        cleaned.push_str(&rest[..pos]);
+        let after_bang = &rest[pos + 2..];
+        let Some(bracket_end) = after_bang.find("](") else {
+            cleaned.push_str("![");
+            rest = after_bang;
+            continue;
+        };
+        let alt = &after_bang[..bracket_end];
+        let after_paren = &after_bang[bracket_end + 2..];
+        let Some(paren_end) = after_paren.find(')') else {
+            cleaned.push_str("![");
+            rest = after_bang;
+            continue;
+        };
+        let target = after_paren[..paren_end].trim();
+        let alt_lower = alt.trim().to_ascii_lowercase();
+
+        if alt_lower == "gif"
+            && let Some(giphy_spec) = target.strip_prefix("giphy|")
+        {
+            let giphy_id = giphy_spec.split('|').next().unwrap_or("").trim();
+            if giphy_id.len() >= 4 && giphy_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                let key = format!("giphy|{giphy_id}");
+                if seen_ids.insert(key.clone()) && !seen_ids.contains(giphy_id) {
+                    media.push(RedditInlineMedia {
+                        id: key,
+                        url: format!("https://media.giphy.com/media/{giphy_id}/giphy.gif"),
+                        thumb_url: Some(format!(
+                            "https://media.giphy.com/media/{giphy_id}/200w.gif"
+                        )),
+                        is_gif: true,
+                        width: None,
+                        height: None,
+                    });
+                }
+            }
+            rest = &after_paren[paren_end + 1..];
+            continue;
+        }
+
+        if (alt_lower == "img" || alt_lower == "gif") && seen_ids.contains(target) {
+            // Already extracted from `media_metadata`; strip raw `![img](...)` token.
+            rest = &after_paren[paren_end + 1..];
+            continue;
+        }
+
+        // Preserve any unrelated markdown image syntax.
+        let token_len = 2 + bracket_end + 2 + paren_end + 1;
+        cleaned.push_str(&rest[pos..pos + token_len]);
+        rest = &rest[pos + token_len..];
+    }
+    cleaned.push_str(rest);
+
+    (cleaned.trim().to_string(), media)
 }
 
 /// Parses `/api/morechildren.json` `json.data.things` into nested [`RedditCommentNode`]s,

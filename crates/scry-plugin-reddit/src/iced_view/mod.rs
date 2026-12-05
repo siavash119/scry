@@ -2,16 +2,17 @@
 
 use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Task, Widget};
-use scry_core::TabId;
+use scry_core::{CardMediaTileKind, TabId};
 use scry_iced::{
-    AppPalette, CoreUpdateContext, IntoRegisteredPlugin, PageLayout, PluginSnapshot,
-    PluginStateRef, PluginView, PluginViewContext, RegisteredPluginBundle, Toolbar, ViewEvent,
-    render_rich_text_spans, toolbar_button, toolbar_pill, toolbar_toggle_button,
+    AppPalette, CardMediaGrid, CardMediaGridTile, CoreUpdateContext, IntoRegisteredPlugin,
+    MediaCache, PageLayout, PluginSnapshot, PluginStateRef, PluginView, PluginViewContext,
+    RegisteredPluginBundle, Toolbar, ViewEvent, render_rich_text_spans, toolbar_button,
+    toolbar_pill, toolbar_toggle_button,
 };
 use scry_runtime::ScrollIntent;
 
 use crate::core::card_spec::{
-    RedditCardSpec, RedditCardTone, RedditHeaderItem, RedditLinkTarget, RedditNestedCardNode,
+    RedditCardSpec, RedditCardTone, RedditHeaderItem, RedditMediaGrid, RedditNestedCardNode,
 };
 use crate::core::{RedditCore, RedditMessage, RedditTabSession};
 use crate::model::route::{
@@ -61,11 +62,79 @@ fn tone_color(tone: RedditCardTone, p: &AppPalette) -> iced::Color {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_iced_reddit_media_grid<'a>(
+    tab_id: TabId,
+    item_key: u64,
+    grid: RedditMediaGrid,
+    sess: &RedditTabSession,
+    media_cache: &MediaCache,
+    inner_w: f32,
+    ctx: &PluginViewContext<'a>,
+    p: &AppPalette,
+) -> Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> {
+    let mut card_grid = CardMediaGrid::for_item(item_key)
+        .layout_bounds(inner_w.max(220.0), 520.0)
+        .after_body(true)
+        .view_context(ctx);
+    let sub_id = grid.submission_id;
+    let exp_mode = grid.expansion_mode;
+    let blurred = grid.sensitive_blurred;
+    for (tile_idx, tile) in grid.tiles.into_iter().take(4).enumerate() {
+        let tk = sess.media_key_for_url(&tile.thumb_key);
+        let fk = tile
+            .full_key
+            .as_deref()
+            .and_then(|u| sess.media_key_for_url(u))
+            .or_else(|| tk.clone());
+        let kind = if tile.is_video {
+            CardMediaTileKind::Video
+        } else if tile.is_gif {
+            CardMediaTileKind::Gif
+        } else {
+            CardMediaTileKind::Image
+        };
+        let dims = tile.width.zip(tile.height);
+        let full_url = tile.full_key.unwrap_or_else(|| tile.thumb_key.clone());
+        let mut t = CardMediaGridTile::for_item_tile(item_key, tile_idx)
+            .thumbnail_maybe(tk)
+            .full_media_maybe(fk)
+            .natural_dims(dims)
+            .kind(kind)
+            .expansion_mode(exp_mode)
+            .sensitive_blurred(blurred)
+            .on_press(ViewEvent::Core(RedditMessage::ActivateMediaTile {
+                tab_id,
+                item_key,
+                full_url: full_url.clone(),
+                is_video: tile.is_video,
+            }))
+            .on_toggle_zoom(ViewEvent::Core(RedditMessage::ToggleMediaZoom {
+                tab_id,
+                item_key,
+                full_url,
+            }))
+            .on_reveal_sensitive(ViewEvent::Core(RedditMessage::RevealSensitive {
+                tab_id,
+                submission_id: sub_id.clone(),
+            }));
+        if let Some(badge) = tile.badge {
+            t = t.badge_label(badge);
+        }
+        card_grid = card_grid.push_tile(t);
+    }
+    card_grid.build(media_cache, p).element
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_reddit_card<'a>(
     tab_id: TabId,
     item_key: u64,
     spec: RedditCardSpec,
+    sess: &RedditTabSession,
+    media_cache: &MediaCache,
     stream_avail_w: f32,
+    ctx: &PluginViewContext<'a>,
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> {
     let pal = *p;
@@ -103,40 +172,17 @@ fn render_reddit_card<'a>(
     }
 
     if let Some(grid) = spec.media_grid {
-        let mut media_row = row![].spacing(6).align_y(Alignment::Center);
-        if grid.sensitive_blurred {
-            let lbl = grid
-                .sensitive_label
-                .unwrap_or_else(|| "Sensitive media — Click to reveal".to_string());
-            media_row = media_row.push(toolbar_button(
-                lbl,
-                &pal,
-                ViewEvent::Core(RedditMessage::RevealSensitive {
-                    tab_id,
-                    submission_id: grid.submission_id,
-                }),
-            ));
-        } else {
-            for tile in grid.tiles {
-                let badge = tile
-                    .badge
-                    .unwrap_or_else(|| if tile.is_video { "▶ Video" } else { "🖼 Image" }.to_string());
-                if let Some(full) = tile.full_key {
-                    let msg = if tile.is_video {
-                        RedditMessage::OpenInExternalPlayer(full)
-                    } else {
-                        RedditMessage::OpenLink {
-                            tab_id,
-                            target: RedditLinkTarget::ExternalUrl(full),
-                        }
-                    };
-                    media_row = media_row.push(toolbar_button(badge, &pal, ViewEvent::Core(msg)));
-                } else {
-                    media_row = media_row.push(toolbar_pill(badge, &pal));
-                }
-            }
-        }
-        card_col = card_col.push(media_row.wrap().boxed());
+        let media_w = (stream_avail_w - indent_px - 28.0).max(220.0);
+        card_col = card_col.push(render_iced_reddit_media_grid(
+            tab_id,
+            item_key,
+            grid,
+            sess,
+            media_cache,
+            media_w,
+            ctx,
+            &pal,
+        ));
     }
 
     if let Some(quote) = spec.embedded_quote {
@@ -255,12 +301,16 @@ fn render_reddit_card<'a>(
 const MIN_NESTED_CARD_WIDTH: f32 = 280.0;
 const NESTED_INDENT_STEP: f32 = 14.0;
 
+#[allow(clippy::too_many_arguments)]
 fn render_reddit_nested_node<'a>(
     tab_id: TabId,
     node: RedditNestedCardNode,
+    sess: &RedditTabSession,
+    media_cache: &MediaCache,
     visual_depth: u16,
     max_visual_depth: u16,
     avail_width: f32,
+    ctx: &PluginViewContext<'a>,
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> {
     let pal = *p;
@@ -316,6 +366,20 @@ fn render_reddit_nested_node<'a>(
         card_col = card_col.push(rich);
     }
 
+    if let Some(grid) = node.spec.media_grid {
+        let media_w = (avail_width - 28.0).max(200.0);
+        card_col = card_col.push(render_iced_reddit_media_grid(
+            tab_id,
+            node.item_key,
+            grid,
+            sess,
+            media_cache,
+            media_w,
+            ctx,
+            &pal,
+        ));
+    }
+
     if !node.spec.footer_pills.is_empty() {
         let mut ftr = row![].spacing(6).align_y(Alignment::Center);
         for pill in node.spec.footer_pills {
@@ -345,9 +409,12 @@ fn render_reddit_nested_node<'a>(
                 nested_col = nested_col.push(render_reddit_nested_node(
                     tab_id,
                     child,
+                    sess,
+                    media_cache,
                     visual_depth.saturating_add(1),
                     max_visual_depth,
                     child_avail,
+                    ctx,
                     &pal,
                 ));
             }
@@ -426,9 +493,12 @@ fn render_reddit_nested_node<'a>(
             flat_col = flat_col.push(render_reddit_nested_node(
                 tab_id,
                 child,
+                sess,
+                media_cache,
                 visual_depth,
                 max_visual_depth,
                 avail_width,
+                ctx,
                 &pal,
             ));
         }
@@ -632,19 +702,32 @@ impl PluginView<RedditCore> for RedditIcedView {
             list_col = list_col.push(text(err.clone()).size(12).color(p.danger).boxed());
         }
 
+        let media_cache = snap.media;
         let stream_avail_w = (ctx.window_size.width - ctx.sidebar_width - 48.0).max(320.0);
         if let Some((op_card, comment_roots)) =
             sess.project_thread_tree(&core.settings, ctx.timestamp_display_mode)
         {
-            list_col = list_col.push(render_reddit_card(tab_id, 0, op_card, stream_avail_w, &p));
+            list_col = list_col.push(render_reddit_card(
+                tab_id,
+                0,
+                op_card,
+                sess,
+                media_cache,
+                stream_avail_w,
+                &ctx,
+                &p,
+            ));
             let max_visual_depth = core.settings.max_comment_indent_depth.clamp(1, 5);
             for root_node in comment_roots {
                 list_col = list_col.push(render_reddit_nested_node(
                     tab_id,
                     root_node,
+                    sess,
+                    media_cache,
                     0,
                     max_visual_depth,
                     stream_avail_w,
+                    &ctx,
                     &p,
                 ));
             }
@@ -663,7 +746,10 @@ impl PluginView<RedditCore> for RedditIcedView {
                         tab_id,
                         idx as u64,
                         spec,
+                        sess,
+                        media_cache,
                         stream_avail_w,
+                        &ctx,
                         &p,
                     ));
                 }

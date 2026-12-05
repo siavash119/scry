@@ -1112,6 +1112,7 @@ fn test_reddit_nested_replies_hl_navigation_and_deep_comment_anti_squish() {
         stickied: false,
         author_flair: None,
         permalink: String::new(),
+        inline_media: Vec::new(),
     };
     let spec = scry_plugin_reddit::project_comment_card(
         &deep_comment,
@@ -1651,14 +1652,30 @@ fn test_reddit_unified_thread_nav_dfs_jk_c_shift_c_d_and_t() {
         })
     ));
 
-    // 6d: single top-level comment (remove c2): `d` on `c1` advances to OP (0)
+    // 6d: single top-level comment (remove c2): `G` lands on `c1` (1), NOT its deepest child `c1ai` (3)
     if let Some(s) = tabs.get_mut(tab_id) {
         if let Some(tree) = s.thread.as_mut() {
             tree.roots.truncate(1);
         }
         s.collapsed_comments.clear();
-        s.stream.focused_idx = 1;
+        s.stream.focused_idx = 0;
     }
+    let out_g_end = fire(&mut core, &mut tabs, &mut media, scry_core::STREAM_ACTION_BOTTOM);
+    assert_eq!(
+        tabs.get(tab_id).map(|s| s.stream.focused_idx),
+        Some(1),
+        "G in a Reddit thread must land on the last top-level comment (1), not its deepest nested child (3)"
+    );
+    assert!(matches!(
+        out_g_end.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem {
+            item_key: 1,
+            mode: ScrollAlignMode::FocusStep { is_down: true },
+            ..
+        })
+    ));
+
+    // `d` on `c1` advances to OP (0)
     let out_d4 = fire(&mut core, &mut tabs, &mut media, scry_core::STREAM_ACTION_CLOSE_NESTED);
     assert!(tabs.get(tab_id).is_some_and(|s| s.collapsed_comments.contains("c1")));
     assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(0));
@@ -1670,4 +1687,206 @@ fn test_reddit_unified_thread_nav_dfs_jk_c_shift_c_d_and_t() {
             ..
         })
     ));
+}
+
+#[test]
+fn test_reddit_giphy_posts_inline_comment_gifs_and_media_store_display() {
+    use scry_core::{MediaExpansionMode, PluginTabStore, TabId, TimestampDisplayMode};
+    use scry_plugin_reddit::{
+        RedditCore, RedditMediaKind, RedditMessage, RedditSettings, RedditSubmission,
+        RedditTabSession, is_gif_url, project_comment_card, project_submission_card,
+        resolve_giphy_urls,
+    };
+    use scry_runtime::{MediaStore, PluginCore, PluginStateRef, PluginTopology, PluginUpdateContext, ShellWorkspace};
+
+    // 1. Giphy URL resolution across page, embed, and CDN forms
+    assert_eq!(
+        resolve_giphy_urls("https://giphy.com/gifs/cat-typing-JIX9t2j0ZTN9S"),
+        Some((
+            "https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif".to_string(),
+            "https://media.giphy.com/media/JIX9t2j0ZTN9S/200w.gif".to_string(),
+        ))
+    );
+    assert_eq!(
+        resolve_giphy_urls("https://giphy.com/embed/abc12345"),
+        Some((
+            "https://media.giphy.com/media/abc12345/giphy.gif".to_string(),
+            "https://media.giphy.com/media/abc12345/200w.gif".to_string(),
+        ))
+    );
+    assert!(is_gif_url("https://giphy.com/gifs/cat-typing-JIX9t2j0ZTN9S"));
+
+    // 2. Old Reddit HTML scraping classifies Giphy submission as animated Image tile
+    let giphy_html = r#"
+<div class="thing id-t3_gph1 link" data-fullname="t3_gph1" data-author="gif_op" data-subreddit="gifs" data-permalink="/r/gifs/comments/gph1/cat/" data-url="https://giphy.com/gifs/cat-typing-JIX9t2j0ZTN9S" data-domain="giphy.com" data-score="99" data-comments-count="4" data-timestamp="1796411654000">
+  <a class="thumbnail may-blank" href="https://giphy.com/gifs/cat-typing-JIX9t2j0ZTN9S"><img src="//b.thumbs.redditmedia.com/gph1.jpg" width="70" height="52" alt=""></a>
+  <div class="entry unvoted"><p class="title"><a class="title may-blank" href="https://giphy.com/gifs/cat-typing-JIX9t2j0ZTN9S">Cat typing fast</a></p></div>
+</div>
+"#;
+    let parsed_html = scry_plugin_reddit::model::html_scrape::parse_subreddit_html(giphy_html, "gifs")
+        .expect("giphy old reddit html must parse");
+    assert_eq!(parsed_html.submissions.len(), 1);
+    match &parsed_html.submissions[0].media {
+        RedditMediaKind::Image { url, thumb_url, .. } => {
+            assert_eq!(url, "https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif");
+            assert_eq!(
+                thumb_url.as_deref(),
+                Some("https://b.thumbs.redditmedia.com/gph1.jpg")
+            );
+        }
+        other => panic!("expected Giphy Image media, got {other:?}"),
+    }
+    let sub_spec = project_submission_card(
+        &parsed_html.submissions[0],
+        &RedditSettings::default(),
+        TimestampDisplayMode::Relative,
+        &std::collections::HashSet::new(),
+        MediaExpansionMode::Thumbnail,
+        false,
+        false,
+        false,
+    );
+    let sub_grid = sub_spec.media_grid.expect("Giphy submission must project media_grid");
+    assert!(sub_grid.tiles[0].is_gif);
+    assert_eq!(sub_grid.tiles[0].badge.as_deref(), Some("▶ GIF"));
+
+    // 3. JSON submission Giphy classification
+    let sub_json = serde_json::json!({
+        "id": "gph2",
+        "subreddit": "gifs",
+        "author": "gif_op2",
+        "title": "JSON Giphy post",
+        "url": "https://giphy.com/gifs/reaction-JIX9t2j0ZTN9S",
+        "domain": "giphy.com",
+        "is_self": false
+    });
+    let sub_from_json = RedditSubmission::from_json_data(&sub_json).expect("valid json sub");
+    assert!(matches!(
+        sub_from_json.media,
+        RedditMediaKind::Image { ref url, .. } if url == "https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif"
+    ));
+
+    // 4. Inline comment Giphy (`![gif](giphy|ID|downsized)`) + `media_metadata` inline image
+    let comment_json = serde_json::json!({
+        "id": "cm_gif",
+        "name": "t1_cm_gif",
+        "parent_id": "t3_gph1",
+        "author": "memer",
+        "body": "Look at this:\n\n![gif](giphy|JIX9t2j0ZTN9S|downsized)\n\n![img](img999)",
+        "score": 42,
+        "created_utc": 1700000100,
+        "depth": 0,
+        "media_metadata": {
+            "img999": {
+                "e": "Image",
+                "s": { "u": "https://preview.redd.it/inline_pic.png?auto=webp&amp;s=abc", "x": 640, "y": 480 },
+                "p": [{ "u": "https://preview.redd.it/inline_thumb.png?width=108&amp;s=def", "x": 108, "y": 81 }]
+            }
+        }
+    });
+    let comment = scry_plugin_reddit::model::comment::parse_comment_data(&comment_json, 0)
+        .expect("comment must parse");
+    assert_eq!(comment.body, "Look at this:");
+    assert_eq!(comment.inline_media.len(), 2);
+    assert!(comment.inline_media.iter().any(|m| {
+        m.is_gif && m.url == "https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif"
+    }));
+    assert!(comment.inline_media.iter().any(|m| {
+        !m.is_gif && m.url == "https://preview.redd.it/inline_pic.png?auto=webp&s=abc"
+    }));
+
+    let c_spec = project_comment_card(
+        &comment,
+        false,
+        0,
+        &RedditSettings::default(),
+        TimestampDisplayMode::Relative,
+        false,
+        false,
+    );
+    let c_grid = c_spec
+        .media_grid
+        .expect("comment with inline Giphy/image must project media_grid");
+    assert_eq!(c_grid.tiles.len(), 2);
+    assert!(c_grid.tiles.iter().any(|t| t.is_gif));
+
+    // 5. MediaFetched registers bytes in MediaStore & ActivateMediaTile / ToggleMediaZoom update expansion
+    let mut core = RedditCore::new();
+    let tab_id: TabId = 77;
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let _ = tabs.entry_or_default(tab_id, false);
+    let workspace = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..Default::default()
+    };
+
+    // Tiny valid 1x1 GIF89a payload
+    let gif_bytes = vec![
+        b'G', b'I', b'F', b'8', b'9', b'a', 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255, 0x2c,
+        0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3b,
+    ];
+    let gif_url = "https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif".to_string();
+    let key = scry_plugin_reddit::core::reddit_media_key(tab_id, false, &gif_url);
+    let _ = core.update(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        RedditMessage::MediaFetched {
+            tab_id,
+            key: key.clone(),
+            url: gif_url.clone(),
+            is_orig: false,
+            bytes: Some(gif_bytes),
+        },
+    );
+    assert!(media.has_private_bytes(&key));
+    assert_eq!(
+        tabs.get(tab_id).and_then(|s| s.media_key_for_url(&gif_url)),
+        Some(key)
+    );
+
+    // ActivateMediaTile expands Thumbnail -> Fit, ToggleMediaZoom toggles Fit -> FullResolution
+    let _ = core.update(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        RedditMessage::ActivateMediaTile {
+            tab_id,
+            item_key: 0,
+            full_url: gif_url.clone(),
+            is_video: false,
+        },
+    );
+    assert_eq!(
+        tabs.get(tab_id)
+            .map(|s| s.stream.media_expansion_mode(0, None)),
+        Some(MediaExpansionMode::Fit)
+    );
+
+    let _ = core.update(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        RedditMessage::ToggleMediaZoom {
+            tab_id,
+            item_key: 0,
+            full_url: gif_url,
+        },
+    );
+    assert_eq!(
+        tabs.get(tab_id)
+            .map(|s| s.stream.media_expansion_mode(0, None)),
+        Some(MediaExpansionMode::FullResolution)
+    );
 }

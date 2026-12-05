@@ -12,7 +12,7 @@ use scry_runtime::format_post_timestamp;
 use crate::model::comment::{RedditComment, RedditMoreStub};
 use crate::model::route::RedditRoute;
 use crate::model::settings::RedditSettings;
-use crate::model::submission::{RedditMediaKind, RedditSubmission};
+use crate::model::submission::{RedditMediaKind, RedditSubmission, is_gif_url};
 
 /// Interactive link target emitted from Reddit rich-text spans and card actions.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -65,6 +65,7 @@ pub struct RedditMediaTile {
     pub height: Option<u32>,
     pub badge: Option<String>,
     pub is_video: bool,
+    pub is_gif: bool,
     pub alt_text: Option<String>,
 }
 
@@ -270,21 +271,29 @@ fn build_submission_media_grid(
             thumb_url,
             width,
             height,
-        } => Some(RedditMediaGrid {
-            submission_id: sub.id.clone(),
-            tiles: vec![RedditMediaTile {
-                thumb_key: thumb_url.clone().unwrap_or_else(|| url.clone()),
-                full_key: Some(url.clone()),
-                width: *width,
-                height: *height,
-                badge: None,
-                is_video: false,
-                alt_text: None,
-            }],
-            expansion_mode: expanded_mode,
-            sensitive_blurred,
-            sensitive_label,
-        }),
+        } => {
+            let gif = is_gif_url(url);
+            Some(RedditMediaGrid {
+                submission_id: sub.id.clone(),
+                tiles: vec![RedditMediaTile {
+                    thumb_key: thumb_url.clone().unwrap_or_else(|| url.clone()),
+                    full_key: Some(url.clone()),
+                    width: *width,
+                    height: *height,
+                    badge: if gif {
+                        Some("▶ GIF".to_string())
+                    } else {
+                        None
+                    },
+                    is_video: false,
+                    is_gif: gif,
+                    alt_text: None,
+                }],
+                expansion_mode: expanded_mode,
+                sensitive_blurred,
+                sensitive_label,
+            })
+        }
         RedditMediaKind::Gallery { items } => {
             let tiles: Vec<RedditMediaTile> = items
                 .iter()
@@ -299,6 +308,7 @@ fn build_submission_media_grid(
                     height: item.height,
                     badge: Some(format!("{}/{}", i + 1, items.len())),
                     is_video: false,
+                    is_gif: is_gif_url(&item.url),
                     alt_text: item.caption.clone(),
                 })
                 .collect();
@@ -334,6 +344,7 @@ fn build_submission_media_grid(
                     height: *height,
                     badge: Some(dur_badge.unwrap_or_else(|| "▶ Video".to_string())),
                     is_video: true,
+                    is_gif: false,
                     alt_text: Some("Play in external player".to_string()),
                 }],
                 expansion_mode: expanded_mode,
@@ -356,6 +367,7 @@ fn build_submission_media_grid(
                     height: None,
                     badge: Some(domain.clone()),
                     is_video: false,
+                    is_gif: false,
                     alt_text: Some(url.clone()),
                 }],
                 expansion_mode: MediaExpansionMode::Thumbnail,
@@ -621,6 +633,34 @@ pub fn project_comment_card(
     }
 
     let body_spans = parse_reddit_markdown(&comment.body);
+    let media_grid = if comment.inline_media.is_empty() {
+        None
+    } else {
+        Some(RedditMediaGrid {
+            submission_id: format!("c:{}", comment.id),
+            tiles: comment
+                .inline_media
+                .iter()
+                .map(|m| RedditMediaTile {
+                    thumb_key: m.thumb_url.clone().unwrap_or_else(|| m.url.clone()),
+                    full_key: Some(m.url.clone()),
+                    width: m.width,
+                    height: m.height,
+                    badge: if m.is_gif {
+                        Some("▶ GIF".to_string())
+                    } else {
+                        None
+                    },
+                    is_video: false,
+                    is_gif: m.is_gif,
+                    alt_text: None,
+                })
+                .collect(),
+            expansion_mode: MediaExpansionMode::Thumbnail,
+            sensitive_blurred: false,
+            sensitive_label: None,
+        })
+    };
     let footer_pills = vec![RedditFooterPill {
         label: "− Collapse".to_string(),
         tone: RedditCardTone::Muted,
@@ -630,7 +670,7 @@ pub fn project_comment_card(
     RedditCardSpec {
         header_items,
         body_spans,
-        media_grid: None,
+        media_grid,
         embedded_quote: None,
         footer_pills,
         nesting_depth: capped_depth,

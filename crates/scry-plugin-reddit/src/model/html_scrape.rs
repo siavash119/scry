@@ -302,6 +302,14 @@ fn infer_shreddit_media(
             duration_secs: None,
         };
     }
+    if let Some((full_gif, giphy_thumb)) = crate::model::submission::resolve_giphy_urls(url) {
+        return RedditMediaKind::Image {
+            url: full_gif,
+            thumb_url: extract_first_img_src(inner_html).or(Some(giphy_thumb)),
+            width: None,
+            height: None,
+        };
+    }
     if post_type == "image"
         || domain == "i.redd.it"
         || lower_url.ends_with(".jpg")
