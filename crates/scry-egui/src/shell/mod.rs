@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use scry_core::{
     ExternalOpenRequest, MediaExpansionMode, MediaKey, PluginTabStore, SubtreeDropPos, TabId,
-    TabTree, WindowGeometry, WorkspaceEffects,
+    TabTree, WorkspaceEffects,
 };
 use scry_runtime::{
     ActiveKeybindRecording, ClipboardPayload, FocusCycleIntent, FocusTarget, HostCapabilities,
