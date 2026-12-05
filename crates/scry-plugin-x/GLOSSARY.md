@@ -53,13 +53,13 @@ An in-progress composition state targeting a new root `XPost`, a reply to a spec
 _Avoid_: TweetComposer, StatusForm
 
 **RetentionPolicy**:
-The user-selected local persistence rule for normal tabs (`RollingWithPinned`, `ArchiveEverything`, or `PinnedOnly`) governing whether browsed streams write to evictable `RollingCache`, directly to permanent `PinnedArchive`, or stay in memory unless explicitly saved.
+The user-selected local persistence rule for normal tabs (`RollingWithArchived`, `ArchiveEverything`, or `ArchivedOnly`) governing whether browsed streams write to evictable `RollingCache`, directly to permanent `ThreadArchive`, or stay in memory unless explicitly archived.
 _Avoid_: CacheMode, StorageFlag
 
 **RollingCache**:
 The bounded local store of recently browsed `XPost`s, profiles, and preview thumbnails subject to age or disk-budget eviction for fast startup and offline history.
 _Avoid_: TempDB, EphemeralArchive
 
-**PinnedArchive**:
+**ThreadArchive**:
 The eviction-exempt local archive of saved `ConversationThread`s, `XPost`s, and verified original media that preserves remotely deleted entries locally instead of purging them.
-_Avoid_: SavedTweets, BookmarkCache
+_Avoid_: PinnedArchive, SavedTweets, BookmarkCache

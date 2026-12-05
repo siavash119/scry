@@ -146,13 +146,12 @@ pub struct ArchiveDatabase {
 impl ArchiveDatabase {
     /// Opens an existing SQLite database at the specified file path or creates it.
     pub fn open(db_path: &Path) -> SqlResult<Self> {
-        if let Some(parent) = db_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let conn = Connection::open(db_path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let conn = scry_runtime::open_sqlite_rw(db_path).map_err(|msg| {
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+                Some(msg),
+            )
+        })?;
 
         let db = Self {
             conn,

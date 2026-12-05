@@ -1,0 +1,440 @@
+//! [`RedditComment`], [`RedditMoreStub`], and [`RedditCommentTree`] parsing and flattening for
+//! `VirtualStream` projection with collapsible subtrees and on-demand `"Load more"` expansion.
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::submission::RedditSubmission;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedditComment {
+    pub id: String,
+    pub fullname: String,
+    pub parent_id: String,
+    pub author: String,
+    pub body: String,
+    pub score: i64,
+    pub created_utc: i64,
+    pub depth: u16,
+    pub is_submitter: bool,
+    pub stickied: bool,
+    pub distinguished: Option<String>,
+    pub author_flair: Option<String>,
+    pub permalink: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedditMoreStub {
+    pub id: String,
+    pub parent_id: String,
+    pub depth: u16,
+    pub count: u64,
+    pub children_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "node_kind", rename_all = "snake_case")]
+pub enum RedditCommentNode {
+    Comment {
+        comment: RedditComment,
+        replies: Vec<RedditCommentNode>,
+    },
+    More(RedditMoreStub),
+}
+
+impl RedditCommentNode {
+    /// Counts this node plus all descendant comments (used for `[+ N hidden replies]` badges).
+    pub fn total_descendant_count(&self) -> usize {
+        match self {
+            Self::Comment { replies, .. } => {
+                replies
+                    .iter()
+                    .map(|r| match r {
+                        Self::Comment { .. } => 1 + r.total_descendant_count(),
+                        Self::More(m) => usize::try_from(m.count).unwrap_or(1).max(1),
+                    })
+                    .sum()
+            }
+            Self::More(m) => usize::try_from(m.count).unwrap_or(1).max(1),
+        }
+    }
+
+    /// Inserts newly fetched child comments (from `/api/morechildren.json`) in place of a matching
+    /// `More` stub with `stub_id`.
+    pub fn replace_more_stub(&mut self, stub_id: &str, new_nodes: &[RedditCommentNode]) -> bool {
+        match self {
+            Self::Comment { replies, .. } => {
+                if let Some(pos) = replies
+                    .iter()
+                    .position(|r| matches!(r, Self::More(m) if m.id == stub_id))
+                {
+                    replies.splice(pos..=pos, new_nodes.iter().cloned());
+                    return true;
+                }
+                for child in replies.iter_mut() {
+                    if child.replace_more_stub(stub_id, new_nodes) {
+                        return true;
+                    }
+                }
+                false
+            }
+            Self::More(_) => false,
+        }
+    }
+}
+
+/// Complete comment thread rooted at a [`RedditSubmission`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedditCommentTree {
+    pub submission: RedditSubmission,
+    pub roots: Vec<RedditCommentNode>,
+}
+
+/// Flattened visible entry projected from [`RedditCommentTree`] into `VirtualStream`.
+#[derive(Debug, Clone)]
+pub enum FlatCommentEntry<'a> {
+    Comment {
+        comment: &'a RedditComment,
+        collapsed: bool,
+        hidden_descendants: usize,
+    },
+    More(&'a RedditMoreStub),
+}
+
+impl RedditCommentTree {
+    /// Parses the standard 2-element Reddit thread JSON array (`[submission_listing, comments_listing]`).
+    pub fn from_thread_json(root: &Value) -> Option<Self> {
+        let arr = root.as_array()?;
+        let sub_listing = arr.first()?;
+        let sub_data = sub_listing
+            .get("data")
+            .and_then(|d| d.get("children"))
+            .and_then(Value::as_array)
+            .and_then(|c| c.first())
+            .and_then(|c| c.get("data"))?;
+        let submission = RedditSubmission::from_json_data(sub_data)?;
+
+        let roots = arr
+            .get(1)
+            .map(|c| parse_comment_listing_children(c, 0))
+            .unwrap_or_default();
+
+        Some(Self { submission, roots })
+    }
+
+    /// Flattens visible comment nodes in DFS pre-order, skipping descendants of any comment ID in
+    /// `collapsed_ids`.
+    pub fn flatten_visible<'a>(
+        &'a self,
+        collapsed_ids: &HashSet<String>,
+    ) -> Vec<FlatCommentEntry<'a>> {
+        let mut out = Vec::new();
+        for node in &self.roots {
+            flatten_node(node, collapsed_ids, &mut out);
+        }
+        out
+    }
+
+    /// Replaces a `More` continuation stub anywhere in the tree with newly fetched nodes.
+    pub fn replace_more_stub(&mut self, stub_id: &str, new_nodes: Vec<RedditCommentNode>) -> bool {
+        if let Some(pos) = self
+            .roots
+            .iter()
+            .position(|r| matches!(r, RedditCommentNode::More(m) if m.id == stub_id))
+        {
+            self.roots.splice(pos..=pos, new_nodes);
+            return true;
+        }
+        for root in &mut self.roots {
+            if root.replace_more_stub(stub_id, &new_nodes) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn flatten_node<'a>(
+    node: &'a RedditCommentNode,
+    collapsed_ids: &HashSet<String>,
+    out: &mut Vec<FlatCommentEntry<'a>>,
+) {
+    match node {
+        RedditCommentNode::Comment { comment, replies } => {
+            let collapsed = collapsed_ids.contains(&comment.id);
+            let hidden = if collapsed {
+                node.total_descendant_count()
+            } else {
+                0
+            };
+            out.push(FlatCommentEntry::Comment {
+                comment,
+                collapsed,
+                hidden_descendants: hidden,
+            });
+            if !collapsed {
+                for child in replies {
+                    flatten_node(child, collapsed_ids, out);
+                }
+            }
+        }
+        RedditCommentNode::More(stub) => {
+            out.push(FlatCommentEntry::More(stub));
+        }
+    }
+}
+
+pub fn parse_comment_listing_children(listing: &Value, depth: u16) -> Vec<RedditCommentNode> {
+    let Some(children) = listing
+        .get("data")
+        .and_then(|d| d.get("children"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::with_capacity(children.len());
+    for child in children {
+        let kind = child.get("kind").and_then(Value::as_str).unwrap_or("");
+        let Some(d) = child.get("data") else {
+            continue;
+        };
+        match kind {
+            "t1" => {
+                if let Some(comment) = parse_comment_data(d, depth) {
+                    let replies = d
+                        .get("replies")
+                        .filter(|r| r.is_object())
+                        .map(|r| parse_comment_listing_children(r, depth.saturating_add(1)))
+                        .unwrap_or_default();
+                    out.push(RedditCommentNode::Comment { comment, replies });
+                }
+            }
+            "more" => {
+                let id = d
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("_")
+                    .to_string();
+                let parent_id = d
+                    .get("parent_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let count = d.get("count").and_then(Value::as_u64).unwrap_or(0);
+                let children_ids: Vec<String> = d
+                    .get("children")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if count > 0 || !children_ids.is_empty() {
+                    out.push(RedditCommentNode::More(RedditMoreStub {
+                        id,
+                        parent_id,
+                        depth,
+                        count: count.max(children_ids.len() as u64),
+                        children_ids,
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn parse_comment_data(d: &Value, fallback_depth: u16) -> Option<RedditComment> {
+    let id = d.get("id").and_then(Value::as_str)?.trim().to_string();
+    if id.is_empty() {
+        return None;
+    }
+    let fullname = d
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("t1_{id}"));
+    let parent_id = d
+        .get("parent_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let author = d
+        .get("author")
+        .and_then(Value::as_str)
+        .unwrap_or("[deleted]")
+        .to_string();
+    let body = scry_core::decode_html_entities(
+        d.get("body").and_then(Value::as_str).unwrap_or(""),
+    );
+    let score = d.get("score").and_then(Value::as_i64).unwrap_or(0);
+    let created_utc = d
+        .get("created_utc")
+        .and_then(Value::as_f64)
+        .map(|v| v as i64)
+        .or_else(|| d.get("created_utc").and_then(Value::as_i64))
+        .unwrap_or(0);
+    let depth = d
+        .get("depth")
+        .and_then(Value::as_u64)
+        .and_then(|v| u16::try_from(v).ok())
+        .unwrap_or(fallback_depth);
+    let is_submitter = d
+        .get("is_submitter")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let stickied = d.get("stickied").and_then(Value::as_bool).unwrap_or(false);
+    let distinguished = d
+        .get("distinguished")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let author_flair = d
+        .get("author_flair_text")
+        .and_then(Value::as_str)
+        .map(scry_core::decode_html_entities)
+        .filter(|s| !s.trim().is_empty());
+    let permalink = d
+        .get("permalink")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    Some(RedditComment {
+        id,
+        fullname,
+        parent_id,
+        author,
+        body,
+        score,
+        created_utc,
+        depth,
+        is_submitter,
+        stickied,
+        distinguished,
+        author_flair,
+        permalink,
+    })
+}
+
+/// Parses `/api/morechildren.json` `json.data.things` into nested [`RedditCommentNode`]s,
+/// reconstructing parent-child hierarchy via `parent_id` and preserving nested `more` stubs.
+pub fn parse_morechildren_things(root: &Value, base_depth: u16) -> Vec<RedditCommentNode> {
+    let Some(things) = root
+        .get("json")
+        .and_then(|j| j.get("data"))
+        .and_then(|d| d.get("things"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+
+    let mut nodes: Vec<(String, Option<String>, RedditCommentNode)> = Vec::new();
+    for item in things {
+        let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+        let Some(d) = item.get("data") else {
+            continue;
+        };
+        if kind == "t1"
+            && let Some(comment) = parse_comment_data(d, base_depth)
+        {
+            let fullname = format!("t1_{}", comment.id);
+            let parent = comment.parent_id.clone();
+            nodes.push((
+                fullname,
+                Some(parent),
+                RedditCommentNode::Comment {
+                    comment,
+                    replies: Vec::new(),
+                },
+            ));
+        } else if kind == "more" {
+            let id = d
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("_")
+                .to_string();
+            let parent_id = d
+                .get("parent_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let count = d.get("count").and_then(Value::as_u64).unwrap_or(0);
+            let children_ids: Vec<String> = d
+                .get("children")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !children_ids.is_empty() || count > 0 {
+                let fullname = format!("more_{id}");
+                nodes.push((
+                    fullname,
+                    Some(parent_id.clone()),
+                    RedditCommentNode::More(RedditMoreStub {
+                        id,
+                        parent_id,
+                        count,
+                        depth: base_depth,
+                        children_ids,
+                    }),
+                ));
+            }
+        }
+    }
+
+    // Reconstruct tree by attaching children to their parent node when present in this batch.
+    fn insert_under_parent(
+        forest: &mut [RedditCommentNode],
+        parent_fullname: &str,
+        mut child: RedditCommentNode,
+    ) -> Option<RedditCommentNode> {
+        for node in forest.iter_mut() {
+            if let RedditCommentNode::Comment { comment, replies } = node {
+                if format!("t1_{}", comment.id) == parent_fullname {
+                    let child_depth = comment.depth.saturating_add(1);
+                    set_node_depth(&mut child, child_depth);
+                    replies.push(child);
+                    return None;
+                }
+                child = insert_under_parent(replies, parent_fullname, child)?;
+            }
+        }
+        Some(child)
+    }
+
+    fn set_node_depth(node: &mut RedditCommentNode, depth: u16) {
+        match node {
+            RedditCommentNode::Comment { comment, replies } => {
+                comment.depth = depth;
+                for r in replies {
+                    set_node_depth(r, depth.saturating_add(1));
+                }
+            }
+            RedditCommentNode::More(m) => {
+                m.depth = depth;
+            }
+        }
+    }
+
+    let mut roots: Vec<RedditCommentNode> = Vec::new();
+    for (_fullname, parent_opt, node) in nodes {
+        if let Some(parent_id) = parent_opt {
+            if let Some(unmatched) = insert_under_parent(&mut roots, &parent_id, node) {
+                roots.push(unmatched);
+            }
+        } else {
+            roots.push(node);
+        }
+    }
+    roots
+}

@@ -1872,11 +1872,11 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     );
     m.insert(
         "collapse_active_tab".to_string(),
-        vec!["h".to_string(), "ArrowLeft".to_string()],
+        vec!["Ctrl+Alt+h".to_string(), "ArrowLeft".to_string()],
     );
     m.insert(
         "expand_active_tab".to_string(),
-        vec!["l".to_string(), "ArrowRight".to_string()],
+        vec!["Ctrl+Alt+l".to_string(), "ArrowRight".to_string()],
     );
     m.insert("rename_active_tab".to_string(), vec!["F2".to_string()]);
     m.insert("focus_url_input".to_string(), vec!["Ctrl+l".to_string()]);
@@ -1926,6 +1926,8 @@ pub const STREAM_ACTION_NEXT_NESTED: &str = "navigate_next_nested";
 pub const STREAM_ACTION_PREV_NESTED: &str = "navigate_prev_nested";
 pub const STREAM_ACTION_CLOSE_NESTED: &str = "close_focused_nested_post";
 pub const STREAM_ACTION_JUMP_TO_NESTED_POST: &str = "jump_to_focused_nested_post";
+pub const STREAM_ACTION_NEST_PARENT: &str = "stream_nest_parent";
+pub const STREAM_ACTION_NEST_CHILD: &str = "stream_nest_child";
 
 pub const STREAM_ACTION_ACTIVATE: &str = "stream_activate";
 pub const STREAM_ACTION_OPEN_BACKGROUND: &str = "stream_open_background";
@@ -2047,6 +2049,18 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
             STREAM_ACTION_JUMP_TO_NESTED_POST,
             "Jump to Focused Nested Post",
             ["T"],
+            NEST,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_NEST_PARENT,
+            "Go to Parent Comment Level",
+            ["h"],
+            NEST,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_NEST_CHILD,
+            "Go Deeper into Child Replies",
+            ["l"],
             NEST,
         ),
         // 3. Media, Links & Stream Actions (17)

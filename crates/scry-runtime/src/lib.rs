@@ -3,6 +3,7 @@
 pub mod chrome_models;
 pub mod cookies;
 pub mod host_effects;
+pub mod http;
 pub mod ipc;
 pub mod media;
 pub mod player;
@@ -14,6 +15,7 @@ pub mod router;
 pub mod settings_controller;
 pub mod settings_spec;
 pub mod shell_core;
+pub mod sqlite;
 pub mod text_matcher;
 pub mod timestamp;
 pub mod unified_feed_spec;
@@ -131,9 +133,10 @@ pub use text_matcher::{
     CompiledTextMatcher, DEFAULT_REGEX_SIZE_LIMIT, feed_item_matches_matcher,
     matching_feed_item_indices,
 };
+pub use sqlite::{RetentionPolicy, open_sqlite_rw};
 pub use timestamp::{
     format_last_refreshed_pill, format_last_refreshed_pill_at, format_post_timestamp,
-    format_post_timestamp_at, format_relative_elapsed,
+    format_post_timestamp_at, format_relative_elapsed, is_cache_stale,
 };
 pub use unified_feed_spec::{
     UnifiedFeedMediaKind, project_unified_feed_card_spec, unified_feed_attachment_media_kind,

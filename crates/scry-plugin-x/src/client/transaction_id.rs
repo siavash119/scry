@@ -14,15 +14,8 @@ const TX_SIGNING_KEYWORD: &str = "obfiowerehiring";
 const BOOTSTRAP_TTL: Duration = Duration::from_secs(3 * 3600);
 
 pub fn is_cloudflare_challenge_html(status: u16, body: &str) -> bool {
-    if matches!(status, 403 | 503)
-        && (body.contains("/cdn-cgi/challenge-platform/")
-            || body.contains("cf-chl-bypass")
-            || body.contains("Just a moment...")
-            || body.contains("__cf_chl_opt"))
-    {
-        return true;
-    }
-    body.contains("/cdn-cgi/challenge-platform/") && body.contains("__cf_chl_opt")
+    scry_runtime::http::is_cloudflare_challenge_response(status, None, None, body)
+        || (body.contains("/cdn-cgi/challenge-platform/") && body.contains("__cf_chl_opt"))
 }
 
 #[derive(Debug, Clone)]

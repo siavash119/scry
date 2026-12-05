@@ -82,7 +82,7 @@ pub use keybind::{
     STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLEAR_SELECTION,
     STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT, STREAM_ACTION_DELETE_POST,
     STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_JUMP_TO_NESTED_POST,
-    STREAM_ACTION_NEXT,
+    STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT, STREAM_ACTION_NEXT,
     STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_BACKGROUND,
     STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
     STREAM_ACTION_OPEN_PRIVATE, STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN,
@@ -106,9 +106,10 @@ pub use palette::{
     CustomColors, PluginThemeOverride, ThemePreset, parse_hex_rgba, resolve_theme_colors,
 };
 pub use rich_text::{
-    EntityTokenizeOptions, RawEntitySpan, RawEntityToken, RichTextSpan, RichTextStyle,
-    normalize_match_ranges, scan_url_ranges, split_spans_with_match_ranges, tokenize_entities,
-    tokenize_entity_spans, trim_url_candidate,
+    EntityTokenizeOptions, MarkdownLinkTarget, RawEntitySpan, RawEntityToken, RichTextSpan,
+    RichTextStyle, decode_html_entities, normalize_match_ranges, parse_markdown_spans,
+    scan_url_ranges, split_spans_with_match_ranges, tokenize_entities, tokenize_entity_spans,
+    trim_url_candidate,
 };
 pub use profile::{
     DEFAULT_EXTERNAL_PLAYER_COMMAND, DEFAULT_MEDIA_WARM_BUDGET_MIB,
@@ -2303,9 +2304,9 @@ mod tests {
 
     #[test]
     fn test_shared_stream_keybind_registry_scoped_compilation_dedup_categories_and_legacy_migration() {
-        // 1. All 46 canonical SharedKeybind actions with exact scopes, g/Home top, t/b align, T nested jump, zero conflicts
+        // 1. All 48 canonical SharedKeybind actions with exact scopes, g/Home top, t/b align, T nested jump, h/l comment-level nav, zero conflicts
         let specs = default_stream_keybind_specs();
-        assert_eq!(specs.len(), 46);
+        assert_eq!(specs.len(), 48);
 
         let expected_actions = [
             (STREAM_ACTION_NEXT, "stream_next", KeybindScope::Tab, &["j"][..], false),
@@ -2326,6 +2327,8 @@ mod tests {
             (STREAM_ACTION_PREV_NESTED, "navigate_prev_nested", KeybindScope::Tab, &["K", "Shift+ArrowUp"][..], false),
             (STREAM_ACTION_CLOSE_NESTED, "close_focused_nested_post", KeybindScope::Tab, &["d"][..], false),
             (STREAM_ACTION_JUMP_TO_NESTED_POST, "jump_to_focused_nested_post", KeybindScope::Tab, &["T"][..], false),
+            (STREAM_ACTION_NEST_PARENT, "stream_nest_parent", KeybindScope::Tab, &["h"][..], false),
+            (STREAM_ACTION_NEST_CHILD, "stream_nest_child", KeybindScope::Tab, &["l"][..], false),
             (STREAM_ACTION_ACTIVATE, "stream_activate", KeybindScope::Tab, &["Enter", "o"][..], false),
             (STREAM_ACTION_OPEN_BACKGROUND, "stream_open_background", KeybindScope::Tab, &["Alt+o"][..], false),
             (STREAM_ACTION_OPEN_PRIVATE, "stream_open_private", KeybindScope::Tab, &["Ctrl+Alt+o"][..], false),

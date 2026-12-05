@@ -1,0 +1,32 @@
+[package]
+name = "scry-plugin-reddit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Read-only desktop Reddit (reddit.com / redd.it) browsing, comment-tree reader, and two-tier cache/archiver plugin for scry"
+
+[features]
+default = ["iced"]
+iced = ["dep:scry-iced", "dep:iced"]
+egui = ["dep:scry-egui", "dep:egui", "dep:egui_virtual_list"]
+
+[dependencies]
+chrono = "0.4"
+egui = { workspace = true, optional = true }
+egui_virtual_list = { workspace = true, optional = true }
+iced = { workspace = true, optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "rustls"] }
+rusqlite = { version = "0.42.0", features = ["bundled"] }
+scry-core.workspace = true
+scry-egui = { workspace = true, optional = true, default-features = false }
+scry-iced = { workspace = true, optional = true }
+scry-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tracing.workspace = true
+url = "2.5"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }

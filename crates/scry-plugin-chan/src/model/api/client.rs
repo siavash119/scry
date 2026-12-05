@@ -504,27 +504,21 @@ impl ChanClient {
         if Self::is_powblock_challenge_response(headers, body) {
             return true;
         }
-        if status != reqwest::StatusCode::FORBIDDEN
-            && status != reqwest::StatusCode::SERVICE_UNAVAILABLE
-        {
-            return false;
-        }
-        if body.to_ascii_lowercase().contains("powblock") {
-            return true;
-        }
-        if headers
-            .get("cf-mitigated")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.to_ascii_lowercase().contains("challenge"))
+        if matches!(
+            status,
+            reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::SERVICE_UNAVAILABLE
+        ) && body.to_ascii_lowercase().contains("powblock")
         {
             return true;
         }
-        body.contains("Just a moment...")
-            || body.contains("__cf_chl_opt")
-            || body.contains("_cf_chl_opt")
-            || body.contains("cf-browser-verification")
-            || body.contains("Attention Required! | Cloudflare")
-            || body.contains("challenge-platform")
+        let cf_mitigated = headers.get("cf-mitigated").and_then(|v| v.to_str().ok());
+        let content_type = headers.get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
+        scry_runtime::http::is_cloudflare_challenge_response(
+            status.as_u16(),
+            cf_mitigated,
+            content_type,
+            body,
+        )
     }
 
     fn detect_site_html_or_pow_gate(

@@ -576,6 +576,483 @@ pub fn tokenize_entities(input: &str, options: EntityTokenizeOptions) -> Vec<Raw
         .collect()
 }
 
+/// Decodes all common HTML entities (named, decimal `&#...;`, and hex `&#x...;`) into Unicode
+/// characters.
+pub fn decode_html_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_string();
+    }
+
+    let mut result = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if ch == '&' {
+            let mut entity = String::with_capacity(12);
+            let mut matched = false;
+            let mut entity_chars = Vec::with_capacity(12);
+
+            for _ in 0..12 {
+                if let Some(&next_ch) = chars.peek() {
+                    chars.next();
+                    if next_ch == ';' {
+                        matched = true;
+                        break;
+                    } else if next_ch.is_alphanumeric() || next_ch == '#' {
+                        entity.push(next_ch);
+                        entity_chars.push(next_ch);
+                    } else {
+                        entity_chars.push(next_ch);
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+
+            if matched {
+                if let Some(decoded) = decode_single_html_entity(&entity) {
+                    result.push_str(&decoded);
+                } else {
+                    result.push('&');
+                    result.push_str(&entity);
+                    result.push(';');
+                }
+            } else {
+                result.push('&');
+                for c in entity_chars {
+                    result.push(c);
+                }
+            }
+        } else {
+            result.push(ch);
+        }
+    }
+
+    result
+}
+
+fn decode_single_html_entity(entity: &str) -> Option<String> {
+    if let Some(dec) = entity.strip_prefix('#') {
+        if let Some(hex) = dec.strip_prefix('x').or_else(|| dec.strip_prefix('X')) {
+            if let Ok(code) = u32::from_str_radix(hex, 16)
+                && let Some(ch) = char::from_u32(code)
+            {
+                return Some(ch.to_string());
+            }
+        } else if let Ok(code) = dec.parse::<u32>()
+            && let Some(ch) = char::from_u32(code)
+        {
+            return Some(ch.to_string());
+        }
+    } else {
+        let s = match entity {
+            "quot" => "\"",
+            "apos" => "'",
+            "amp" => "&",
+            "lt" => "<",
+            "gt" => ">",
+            "nbsp" => " ",
+            "iexcl" => "¡",
+            "cent" => "¢",
+            "pound" => "£",
+            "curren" => "¤",
+            "yen" => "¥",
+            "brvbar" => "¦",
+            "sect" => "§",
+            "uml" => "¨",
+            "copy" => "©",
+            "ordf" => "ª",
+            "laquo" => "«",
+            "not" => "¬",
+            "shy" => "\u{ad}",
+            "reg" => "®",
+            "macr" => "¯",
+            "deg" => "°",
+            "plusmn" => "±",
+            "sup2" => "²",
+            "sup3" => "³",
+            "acute" => "´",
+            "micro" => "µ",
+            "para" => "¶",
+            "middot" => "·",
+            "cedil" => "¸",
+            "sup1" => "¹",
+            "ordm" => "º",
+            "raquo" => "»",
+            "frac14" => "¼",
+            "frac12" => "½",
+            "frac34" => "¾",
+            "iquest" => "¿",
+            "times" => "×",
+            "divide" => "÷",
+            "ndash" => "–",
+            "mdash" => "—",
+            "lsquo" => "‘",
+            "rsquo" => "’",
+            "sbquo" => "‚",
+            "ldquo" => "“",
+            "rdquo" => "”",
+            "bdquo" => "„",
+            "dagger" => "†",
+            "Dagger" => "‡",
+            "bull" => "•",
+            "hellip" => "…",
+            "permil" => "‰",
+            "prime" => "′",
+            "Prime" => "″",
+            "lsaquo" => "‹",
+            "rsaquo" => "›",
+            "oline" => "‾",
+            "frasl" => "⁄",
+            "euro" => "€",
+            "trade" => "™",
+            _ => return None,
+        };
+        return Some(s.to_string());
+    }
+    None
+}
+
+/// Link target discovered by [`parse_markdown_spans`], allowing each plugin to map URLs and
+/// shorthand community/user mentions (`r/<sub>`, `u/<user>`) onto its own typed link enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkdownLinkTarget<'a> {
+    Url(&'a str),
+    Subreddit(&'a str),
+    User(&'a str),
+}
+
+/// Parses Reddit/CommonMark-style Markdown (`**bold**`, `*italic*`, `` `code` ``, fenced
+/// `` ``` `` code blocks, `> quote` lines, `# Heading` lines, `>!spoilers!<`, `[label](url)`,
+/// bare `http(s)://` URLs, and `r/sub` / `u/user` mentions) into [`RichTextSpan<Link>`]s.
+pub fn parse_markdown_spans<Link, F>(
+    raw: &str,
+    mut resolve_link: F,
+) -> Vec<RichTextSpan<Link>>
+where
+    F: FnMut(MarkdownLinkTarget<'_>) -> Option<Link>,
+{
+    let normalized = raw.replace("\r\n", "\n");
+    let mut out: Vec<RichTextSpan<Link>> = Vec::new();
+    let mut in_code_fence = false;
+    let mut code_buf = String::new();
+    let lines: Vec<&str> = normalized.split('\n').collect();
+
+    for (line_idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            if in_code_fence {
+                if !code_buf.is_empty() {
+                    out.push(RichTextSpan::styled(
+                        std::mem::take(&mut code_buf),
+                        RichTextStyle::BlockCode,
+                    ));
+                }
+                in_code_fence = false;
+            } else {
+                if !out.is_empty() && !out.last().is_some_and(|s| s.text.ends_with('\n')) {
+                    out.push(RichTextSpan::plain("\n"));
+                }
+                in_code_fence = true;
+            }
+            continue;
+        }
+
+        if in_code_fence {
+            if !code_buf.is_empty() {
+                code_buf.push('\n');
+            }
+            code_buf.push_str(line);
+            continue;
+        }
+
+        if line_idx > 0 {
+            out.push(RichTextSpan::plain("\n"));
+        }
+
+        if let Some(rest) = trimmed.strip_prefix('>') {
+            let quote_body = rest.strip_prefix(' ').unwrap_or(rest);
+            parse_markdown_inline(
+                &format!(">{quote_body}"),
+                RichTextStyle::Quote,
+                false,
+                &mut resolve_link,
+                &mut out,
+            );
+        } else if let Some(heading) = strip_markdown_heading(trimmed) {
+            parse_markdown_inline(heading, RichTextStyle::Plain, true, &mut resolve_link, &mut out);
+        } else {
+            parse_markdown_inline(line, RichTextStyle::Plain, false, &mut resolve_link, &mut out);
+        }
+    }
+
+    if in_code_fence && !code_buf.is_empty() {
+        out.push(RichTextSpan::styled(code_buf, RichTextStyle::BlockCode));
+    }
+
+    out
+}
+
+fn strip_markdown_heading(line: &str) -> Option<&str> {
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) {
+        line.get(hashes..)?.strip_prefix(' ')
+    } else {
+        None
+    }
+}
+
+fn is_md_boundary(prev: Option<char>) -> bool {
+    prev.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '/')
+}
+
+fn push_md_text<Link>(
+    out: &mut Vec<RichTextSpan<Link>>,
+    text: &str,
+    style: RichTextStyle,
+    bold: bool,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let mut span = RichTextSpan::styled(text, style);
+    span.bold = bold;
+    out.push(span);
+}
+
+fn parse_markdown_inline<Link, F>(
+    input: &str,
+    base_style: RichTextStyle,
+    base_bold: bool,
+    resolve_link: &mut F,
+    out: &mut Vec<RichTextSpan<Link>>,
+) where
+    F: FnMut(MarkdownLinkTarget<'_>) -> Option<Link>,
+{
+    let mut idx = 0usize;
+    let mut text_start = 0usize;
+    let mut prev_ch: Option<char> = None;
+
+    while let Some(rem) = input.get(idx..) {
+        if rem.is_empty() {
+            break;
+        }
+
+        // 1. Spoiler: >!hidden text!<
+        if let Some(after_open) = rem.strip_prefix(">!")
+            && let Some(close_rel) = after_open.find("!<")
+        {
+            if let Some(prefix) = input.get(text_start..idx) {
+                push_md_text(out, prefix, base_style, base_bold);
+            }
+            if let Some(inner) = after_open.get(..close_rel)
+                && !inner.is_empty()
+            {
+                out.push(RichTextSpan::styled(
+                    inner,
+                    RichTextStyle::Spoiler { revealed: false },
+                ));
+            }
+            idx += 2 + close_rel + 2;
+            text_start = idx;
+            prev_ch = Some('<');
+            continue;
+        }
+
+        // 2. Inline code: `code`
+        if let Some(after_tick) = rem.strip_prefix('`')
+            && let Some(close_rel) = after_tick.find('`')
+            && close_rel > 0
+        {
+            if let Some(prefix) = input.get(text_start..idx) {
+                push_md_text(out, prefix, base_style, base_bold);
+            }
+            if let Some(code_inner) = after_tick.get(..close_rel) {
+                out.push(RichTextSpan::styled(code_inner, RichTextStyle::InlineCode));
+            }
+            idx += 1 + close_rel + 1;
+            text_start = idx;
+            prev_ch = Some('`');
+            continue;
+        }
+
+        // 3. Bold: **text**
+        if let Some(after_stars) = rem.strip_prefix("**")
+            && let Some(close_rel) = after_stars.find("**")
+            && close_rel > 0
+        {
+            if let Some(prefix) = input.get(text_start..idx) {
+                push_md_text(out, prefix, base_style, base_bold);
+            }
+            if let Some(inner) = after_stars.get(..close_rel) {
+                push_md_text(out, inner, base_style, true);
+            }
+            idx += 2 + close_rel + 2;
+            text_start = idx;
+            prev_ch = Some('*');
+            continue;
+        }
+
+        // 3b. Strikethrough: ~~text~~
+        if let Some(after_tildes) = rem.strip_prefix("~~")
+            && let Some(close_rel) = after_tildes.find("~~")
+            && close_rel > 0
+        {
+            if let Some(prefix) = input.get(text_start..idx) {
+                push_md_text(out, prefix, base_style, base_bold);
+            }
+            if let Some(inner) = after_tildes.get(..close_rel) {
+                push_md_text(out, inner, RichTextStyle::Muted, base_bold);
+            }
+            idx += 2 + close_rel + 2;
+            text_start = idx;
+            prev_ch = Some('~');
+            continue;
+        }
+
+        // 3c. Italic: *text* (avoiding ** and leading whitespace inside `* `)
+        if let Some(after_star) = rem.strip_prefix('*')
+            && !after_star.starts_with('*')
+            && !after_star.starts_with(char::is_whitespace)
+            && let Some(close_rel) = after_star.find('*')
+            && close_rel > 0
+        {
+            if let Some(prefix) = input.get(text_start..idx) {
+                push_md_text(out, prefix, base_style, base_bold);
+            }
+            if let Some(inner) = after_star.get(..close_rel) {
+                push_md_text(out, inner, base_style, base_bold);
+            }
+            idx += 1 + close_rel + 1;
+            text_start = idx;
+            prev_ch = Some('*');
+            continue;
+        }
+
+        // 4. Markdown link: [label](url)
+        if let Some(after_bracket) = rem.strip_prefix('[')
+            && let Some(mid_rel) = after_bracket.find("](")
+            && let Some(after_mid) = after_bracket.get(mid_rel + 2..)
+            && let Some(close_rel) = after_mid.find(')')
+        {
+            let label = after_bracket.get(..mid_rel).unwrap_or("");
+            let url = after_mid.get(..close_rel).unwrap_or("").trim();
+            if !label.is_empty() && !url.is_empty() {
+                if let Some(prefix) = input.get(text_start..idx) {
+                    push_md_text(out, prefix, base_style, base_bold);
+                }
+                if let Some(target) = resolve_link(MarkdownLinkTarget::Url(url)) {
+                    let mut span = RichTextSpan::link(label, target);
+                    span.bold = base_bold;
+                    out.push(span);
+                } else {
+                    push_md_text(out, label, base_style, base_bold);
+                }
+                idx += 1 + mid_rel + 2 + close_rel + 1;
+                text_start = idx;
+                prev_ch = Some(')');
+                continue;
+            }
+        }
+
+        // 5. Bare URL: http(s)://...
+        let scheme_len = if rem.starts_with("https://") {
+            Some(8usize)
+        } else if rem.starts_with("http://") {
+            Some(7usize)
+        } else {
+            None
+        };
+        if let Some(slen) = scheme_len {
+            let raw_len: usize = rem
+                .chars()
+                .take_while(|c| !c.is_whitespace() && !matches!(*c, '"' | '\'' | '<' | '>'))
+                .map(char::len_utf8)
+                .sum();
+            if let Some(raw_slice) = rem.get(..raw_len)
+                && let Some(clean) = trim_url_candidate(raw_slice, slen)
+            {
+                if let Some(prefix) = input.get(text_start..idx) {
+                    push_md_text(out, prefix, base_style, base_bold);
+                }
+                if let Some(target) = resolve_link(MarkdownLinkTarget::Url(clean)) {
+                    let mut span = RichTextSpan::link(clean, target);
+                    span.bold = base_bold;
+                    out.push(span);
+                } else {
+                    push_md_text(out, clean, base_style, base_bold);
+                }
+                idx += clean.len();
+                text_start = idx;
+                prev_ch = clean.chars().next_back();
+                continue;
+            }
+        }
+
+        // 6. Reddit shorthand mentions: /r/<sub>, r/<sub>, /u/<user>, u/<user>
+        if is_md_boundary(prev_ch) {
+            let mention = if let Some(rest) = rem.strip_prefix("/r/").or_else(|| rem.strip_prefix("r/")) {
+                let prefix_len = if rem.starts_with('/') { 3 } else { 2 };
+                let name_len: usize = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '+')
+                    .map(char::len_utf8)
+                    .sum();
+                if name_len >= 2 {
+                    rest.get(..name_len)
+                        .map(|name| (prefix_len + name_len, MarkdownLinkTarget::Subreddit(name)))
+                } else {
+                    None
+                }
+            } else if let Some(rest) = rem.strip_prefix("/u/").or_else(|| rem.strip_prefix("u/")) {
+                let prefix_len = if rem.starts_with('/') { 3 } else { 2 };
+                let name_len: usize = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                    .map(char::len_utf8)
+                    .sum();
+                if name_len >= 2 {
+                    rest.get(..name_len)
+                        .map(|name| (prefix_len + name_len, MarkdownLinkTarget::User(name)))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some((tok_len, target_kind)) = mention
+                && let Some(tok_str) = rem.get(..tok_len)
+                && let Some(target) = resolve_link(target_kind)
+            {
+                if let Some(prefix) = input.get(text_start..idx) {
+                    push_md_text(out, prefix, base_style, base_bold);
+                }
+                let mut span = RichTextSpan::link(tok_str, target);
+                span.bold = base_bold;
+                out.push(span);
+                idx += tok_len;
+                text_start = idx;
+                prev_ch = tok_str.chars().next_back();
+                continue;
+            }
+        }
+
+        let Some(ch) = rem.chars().next() else {
+            break;
+        };
+        prev_ch = Some(ch);
+        idx += ch.len_utf8();
+    }
+
+    if text_start < input.len()
+        && let Some(tail) = input.get(text_start..)
+    {
+        push_md_text(out, tail, base_style, base_bold);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -722,5 +1199,45 @@ mod tests {
             url_hit.link,
             Some(SampleLink::Url("https://rust-lang.org".to_string()))
         );
+    }
+
+    #[test]
+    fn decode_html_entities_and_parse_markdown_spans_cover_reddit_formatting() {
+        assert_eq!(
+            decode_html_entities("a &amp; b &lt;c&gt; &#39;d&#39; &#x2014; &hellip;"),
+            "a & b <c> 'd' — …"
+        );
+
+        let md = concat!(
+            "# Heading\n",
+            "> quoted line with **bold** and `code`\n",
+            "Check [docs](https://rust-lang.org), r/rust, /u/alice, and >!secret!<.\n",
+            "```\nfn main() {}\n```"
+        );
+        let spans = parse_markdown_spans(md, |t| match t {
+            MarkdownLinkTarget::Url(u) => Some(SampleLink::Url(u.to_string())),
+            MarkdownLinkTarget::Subreddit(s) => Some(SampleLink::Hashtag(s.to_string())),
+            MarkdownLinkTarget::User(u) => Some(SampleLink::Mention(u.to_string())),
+        });
+
+        assert!(spans.iter().any(|s| s.text == "Heading" && s.bold));
+        assert!(spans.iter().any(|s| s.style == RichTextStyle::Quote && s.text.contains("quoted")));
+        assert!(spans.iter().any(|s| s.text == "bold" && s.bold));
+        assert!(spans.iter().any(|s| s.text == "code" && s.style == RichTextStyle::InlineCode));
+        assert!(spans.iter().any(|s| {
+            s.text == "docs" && s.link == Some(SampleLink::Url("https://rust-lang.org".to_string()))
+        }));
+        assert!(spans.iter().any(|s| {
+            s.text == "r/rust" && s.link == Some(SampleLink::Hashtag("rust".to_string()))
+        }));
+        assert!(spans.iter().any(|s| {
+            s.text == "/u/alice" && s.link == Some(SampleLink::Mention("alice".to_string()))
+        }));
+        assert!(spans.iter().any(|s| {
+            s.text == "secret" && s.style == RichTextStyle::Spoiler { revealed: false }
+        }));
+        assert!(spans.iter().any(|s| {
+            s.text == "fn main() {}" && s.style == RichTextStyle::BlockCode
+        }));
     }
 }

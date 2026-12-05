@@ -1,0 +1,1271 @@
+//! Integration tests for `scry-plugin-reddit` covering loopback HTTP fixtures (all 6 submission
+//! media shapes, nested comments, `/api/morechildren.json`, 429/403 challenge recovery), two-tier
+//! SQLite `RedditStore` (`RollingCache` vs `ThreadArchive` + `archive_all_visited_threads`),
+//! declarative `SettingsSectionSpec` + `SettingsSearch`, `FeedItem` projection, and headless egui
+//! view rendering.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use scry_core::{AuthRecoveryKind, TimestampDisplayMode};
+use scry_plugin_reddit::model::comment::FlatCommentEntry;
+use scry_plugin_reddit::model::settings::DEFAULT_REDDIT_USER_AGENT;
+use scry_plugin_reddit::model::submission::parse_submission_listing;
+use scry_plugin_reddit::{
+    RedditClient, RedditClientError, RedditCommentTree, RedditCore, RedditListingSort,
+    RedditMediaKind, RedditRoute, RedditSettings, RedditStore, RedditSubmission, RedditTabSession,
+    reddit_cookie_domain_specs,
+};
+use scry_runtime::cookies::SharedCookieStore;
+use scry_runtime::{PluginCore, RetentionPolicy, is_cache_stale};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+fn fixture_listing_json() -> String {
+    serde_json::json!({
+        "kind": "Listing",
+        "data": {
+            "after": "t3_nextpage",
+            "children": [
+                {
+                    "kind": "t3",
+                    "data": {
+                        "id": "img1",
+                        "subreddit": "rust",
+                        "author": "ferris",
+                        "title": "Direct image post",
+                        "selftext": "",
+                        "permalink": "/r/rust/comments/img1/direct_image_post/",
+                        "url": "https://i.redd.it/example.png",
+                        "domain": "i.redd.it",
+                        "score": 120,
+                        "num_comments": 14,
+                        "created_utc": 1700000100.0,
+                        "is_self": false,
+                        "over_18": false,
+                        "spoiler": false,
+                        "post_hint": "image"
+                    }
+                },
+                {
+                    "kind": "t3",
+                    "data": {
+                        "id": "gal1",
+                        "subreddit": "rust",
+                        "author": "gallery_op",
+                        "title": "Multi-image gallery",
+                        "selftext": "",
+                        "permalink": "/r/rust/comments/gal1/multi_image_gallery/",
+                        "url": "https://www.reddit.com/gallery/gal1",
+                        "domain": "reddit.com",
+                        "score": 95,
+                        "num_comments": 8,
+                        "created_utc": 1700000200.0,
+                        "is_self": false,
+                        "is_gallery": true,
+                        "gallery_data": {
+                            "items": [
+                                {"media_id": "m1", "caption": "First"},
+                                {"media_id": "m2", "caption": "Second"}
+                            ]
+                        },
+                        "media_metadata": {
+                            "m1": {"s": {"u": "https://i.redd.it/m1.jpg", "x": 800, "y": 600}},
+                            "m2": {"s": {"u": "https://i.redd.it/m2.jpg", "x": 800, "y": 600}}
+                        }
+                    }
+                },
+                {
+                    "kind": "t3",
+                    "data": {
+                        "id": "vid1",
+                        "subreddit": "rust",
+                        "author": "video_op",
+                        "title": "v.redd.it video clip",
+                        "selftext": "",
+                        "permalink": "/r/rust/comments/vid1/video_clip/",
+                        "url": "https://v.redd.it/clip99",
+                        "domain": "v.redd.it",
+                        "score": 210,
+                        "num_comments": 33,
+                        "created_utc": 1700000300.0,
+                        "is_self": false,
+                        "is_video": true,
+                        "secure_media": {
+                            "reddit_video": {
+                                "fallback_url": "https://v.redd.it/clip99/DASH_720.mp4",
+                                "hls_url": "https://v.redd.it/clip99/HLSPlaylist.m3u8",
+                                "duration": 12
+                            }
+                        }
+                    }
+                },
+                {
+                    "kind": "t3",
+                    "data": {
+                        "id": "xpost1",
+                        "subreddit": "rust",
+                        "author": "crossposter",
+                        "title": "Crosspost wrapper",
+                        "selftext": "",
+                        "permalink": "/r/rust/comments/xpost1/crosspost_wrapper/",
+                        "url": "https://www.reddit.com/r/programming/comments/orig9/original_title/",
+                        "domain": "reddit.com",
+                        "score": 55,
+                        "num_comments": 4,
+                        "created_utc": 1700000400.0,
+                        "is_self": false,
+                        "crosspost_parent_list": [
+                            {
+                                "id": "orig9",
+                                "subreddit": "programming",
+                                "author": "orig_author",
+                                "title": "Original thread title",
+                                "selftext": "Original body",
+                                "permalink": "/r/programming/comments/orig9/original_title/",
+                                "url": "https://www.reddit.com/r/programming/comments/orig9/original_title/",
+                                "domain": "self.programming",
+                                "score": 900,
+                                "num_comments": 120,
+                                "created_utc": 1699999000.0,
+                                "is_self": true
+                            }
+                        ]
+                    }
+                },
+                {
+                    "kind": "t3",
+                    "data": {
+                        "id": "ext1",
+                        "subreddit": "rust",
+                        "author": "linker",
+                        "title": "External article &amp; notes",
+                        "selftext": "",
+                        "permalink": "/r/rust/comments/ext1/external_article/",
+                        "url": "https://blog.rust-lang.org/release.html",
+                        "domain": "blog.rust-lang.org",
+                        "score": 400,
+                        "num_comments": 50,
+                        "created_utc": 1700000500.0,
+                        "is_self": false
+                    }
+                },
+                {
+                    "kind": "t3",
+                    "data": {
+                        "id": "nsfw1",
+                        "subreddit": "rust",
+                        "author": "spoiler_op",
+                        "title": "NSFW spoiler image",
+                        "selftext": "",
+                        "permalink": "/r/rust/comments/nsfw1/nsfw_spoiler/",
+                        "url": "https://i.redd.it/secret.png",
+                        "domain": "i.redd.it",
+                        "score": 12,
+                        "num_comments": 2,
+                        "created_utc": 1700000600.0,
+                        "is_self": false,
+                        "over_18": true,
+                        "spoiler": true,
+                        "post_hint": "image"
+                    }
+                }
+            ]
+        }
+    })
+    .to_string()
+}
+
+fn fixture_thread_json() -> String {
+    serde_json::json!([
+        {
+            "kind": "Listing",
+            "data": {
+                "children": [
+                    {
+                        "kind": "t3",
+                        "data": {
+                            "id": "abc123",
+                            "subreddit": "rust",
+                            "author": "op_user",
+                            "title": "Main discussion thread",
+                            "selftext": "Check out **bold** and [docs](https://doc.rust-lang.org) and r/rust!",
+                            "permalink": "/r/rust/comments/abc123/main_discussion_thread/",
+                            "url": "https://www.reddit.com/r/rust/comments/abc123/main_discussion_thread/",
+                            "domain": "self.rust",
+                            "score": 300,
+                            "num_comments": 3,
+                            "created_utc": 1700001000.0,
+                            "is_self": true
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "kind": "Listing",
+            "data": {
+                "children": [
+                    {
+                        "kind": "t1",
+                        "data": {
+                            "id": "c1",
+                            "parent_id": "t3_abc123",
+                            "author": "alice",
+                            "body": "Top-level comment",
+                            "score": 42,
+                            "created_utc": 1700001100.0,
+                            "is_submitter": false,
+                            "replies": {
+                                "kind": "Listing",
+                                "data": {
+                                    "children": [
+                                        {
+                                            "kind": "t1",
+                                            "data": {
+                                                "id": "c2",
+                                                "parent_id": "t1_c1",
+                                                "author": "op_user",
+                                                "body": "OP reply",
+                                                "score": 15,
+                                                "created_utc": 1700001200.0,
+                                                "is_submitter": true,
+                                                "replies": ""
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "kind": "more",
+                        "data": {
+                            "id": "m_stub_1",
+                            "parent_id": "t3_abc123",
+                            "count": 2,
+                            "depth": 0,
+                            "children": ["c3", "c4"]
+                        }
+                    }
+                ]
+            }
+        }
+    ])
+    .to_string()
+}
+
+fn fixture_morechildren_json() -> String {
+    serde_json::json!({
+        "json": {
+            "data": {
+                "things": [
+                    {
+                        "kind": "t1",
+                        "data": {
+                            "id": "c3",
+                            "parent_id": "t3_abc123",
+                            "author": "charlie",
+                            "body": "Expanded via morechildren",
+                            "score": 9,
+                            "created_utc": 1700001300.0,
+                            "is_submitter": false
+                        }
+                    },
+                    {
+                        "kind": "t1",
+                        "data": {
+                            "id": "c4",
+                            "parent_id": "t1_c3",
+                            "author": "dana",
+                            "body": "Nested under expanded comment",
+                            "score": 3,
+                            "created_utc": 1700001400.0,
+                            "is_submitter": false
+                        }
+                    }
+                ]
+            }
+        }
+    })
+    .to_string()
+}
+
+async fn spawn_fixture_server() -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_bg = Arc::clone(&hits);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            hits_bg.fetch_add(1, Ordering::Relaxed);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+
+                let (status, content_type, extra_hdr, body) =
+                    if path.starts_with("/r/rust/hot/") {
+                        ("200 OK", "application/json", "", fixture_listing_json())
+                    } else if path.starts_with("/r/rust/hot.json")
+                        || path.starts_with("/r/shreddit_html/hot.json")
+                    {
+                        (
+                            "403 Forbidden",
+                            "text/html",
+                            "",
+                            "<html>Whoa there, pardner!</html>".to_string(),
+                        )
+                    } else if path.starts_with("/r/shreddit_html/hot/")
+                        && path.contains("after=t3_cursor_2")
+                    {
+                        (
+                            "200 OK",
+                            "text/html; charset=utf-8",
+                            "",
+                            r#"<shreddit-post id="t3_sh3" post-title="Page 2 post" author="page2_op" subreddit-prefixed-name="r/shreddit_html" permalink="/r/shreddit_html/comments/sh3/page_2/" content-href="https://blog.rust-lang.org/" domain="blog.rust-lang.org" score="12" comment-count="1" created-timestamp="2026-12-01T14:00:00+00:00" post-type="link"></shreddit-post>"#
+                                .to_string(),
+                        )
+                    } else if path.starts_with("/r/shreddit_html/hot/") {
+                        (
+                            "200 OK",
+                            "text/html; charset=utf-8",
+                            "",
+                            r#"<!DOCTYPE html><html><body>
+                            <shreddit-feed more-posts-cursor="t3_cursor_2">
+                              <shreddit-post id="t3_ad999" post-title="Promoted ad" author="brand" is-promoted="true" score="1" comment-count="0"></shreddit-post>
+                              <shreddit-post id="t3_sh1" post-title="Rust 1.99 &amp; Shreddit HTML" author="ferris_dev" subreddit-prefixed-name="r/shreddit_html" permalink="/r/shreddit_html/comments/sh1/rust_199/" content-href="https://www.reddit.com/r/shreddit_html/comments/sh1/rust_199/" domain="self.shreddit_html" score="420" comment-count="37" created-timestamp="2026-12-01T12:00:00+00:00" post-type="text"><div slot="text-body"><p>Scraped body &amp; text</p></div></shreddit-post>
+                              <shreddit-post id="t3_sh2" post-title="Image post" author="pic_op" subreddit-prefixed-name="r/shreddit_html" permalink="/r/shreddit_html/comments/sh2/image_post/" content-href="https://i.redd.it/pic.png" domain="i.redd.it" score="88" comment-count="5" created-timestamp="2026-12-01T13:00:00+00:00" post-type="image" nsfw="true"></shreddit-post>
+                            </shreddit-feed></body></html>"#
+                                .to_string(),
+                        )
+                    } else if path.starts_with("/svc/shreddit/community-more-posts/hot/") {
+                        (
+                            "200 OK",
+                            "text/html; charset=utf-8",
+                            "",
+                            r#"<shreddit-post id="t3_sh3" post-title="Page 2 post" author="page2_op" subreddit-prefixed-name="r/shreddit_html" permalink="/r/shreddit_html/comments/sh3/page_2/" content-href="https://blog.rust-lang.org/" domain="blog.rust-lang.org" score="12" comment-count="1" created-timestamp="2026-12-01T14:00:00+00:00" post-type="link"></shreddit-post>"#
+                                .to_string(),
+                        )
+                    } else if path.starts_with("/r/old_html/hot/") {
+                        (
+                            "200 OK",
+                            "text/html; charset=utf-8",
+                            "",
+                            r#"<html><body>
+                              <div class="thing id-t3_old1 link" data-fullname="t3_old1" data-subreddit="old_html" data-author="classic_user" data-permalink="/r/old_html/comments/old1/classic_post/" data-url="https://example.org/post" data-domain="example.org" data-score="77" data-comments-count="9" data-timestamp="1700000000000">
+                                <a class="title may-blank" href="https://example.org/post">Classic Old Reddit Post</a>
+                              </div>
+                              <span class="next-button"><a href="https://old.reddit.com/r/old_html/?count=25&amp;after=t3_old1">next</a></span>
+                            </body></html>"#
+                                .to_string(),
+                        )
+                    } else if path.starts_with("/r/interstitial/hot/") {
+                        (
+                            "200 OK",
+                            "text/html; charset=utf-8",
+                            "",
+                            "<!DOCTYPE html><html><head><title>Reddit</title></head><body><script>/* challenge */</script></body></html>"
+                                .to_string(),
+                        )
+                    } else if path.starts_with("/r/rust/comments/abc123.json") {
+                        ("200 OK", "application/json", "", fixture_thread_json())
+                    } else if path.starts_with("/api/morechildren.json") {
+                        (
+                            "200 OK",
+                            "application/json",
+                            "",
+                            fixture_morechildren_json(),
+                        )
+                    } else if path.starts_with("/r/ratelimit/") {
+                        (
+                            "429 Too Many Requests",
+                            "text/plain",
+                            "Retry-After: 5\r\n",
+                            "Too Many Requests".to_string(),
+                        )
+                    } else if path.starts_with("/r/private_sub/") {
+                        (
+                            "403 Forbidden",
+                            "text/html",
+                            "",
+                            "<html><title>Just a moment...</title>cf-browser-verification</html>"
+                                .to_string(),
+                        )
+                    } else {
+                        ("404 Not Found", "application/json", "", "{}".to_string())
+                    };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{extra_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    (format!("http://{addr}"), hits)
+}
+
+#[tokio::test]
+async fn test_loopback_listing_all_six_media_shapes_and_morechildren() {
+    let (base_url, hits) = spawn_fixture_server().await;
+    let cookies =
+        SharedCookieStore::in_memory_with_specs("reddit.com", &reddit_cookie_domain_specs());
+    let client = RedditClient::with_base_url(&base_url, cookies, 100, false);
+
+    // 1. Subreddit listing with all 6 media shapes
+    let route = RedditRoute::Subreddit {
+        subreddit: "rust".to_string(),
+        sort: RedditListingSort::Hot,
+        time: None,
+    };
+    let page = client
+        .fetch_listing(&route, None, DEFAULT_REDDIT_USER_AGENT, false, false)
+        .await
+        .expect("listing fetch succeeds");
+
+    assert_eq!(page.after.as_deref(), Some("t3_nextpage"));
+    assert_eq!(page.submissions.len(), 6);
+    assert!(matches!(
+        page.submissions[0].media,
+        RedditMediaKind::Image { .. }
+    ));
+    assert!(matches!(
+        page.submissions[1].media,
+        RedditMediaKind::Gallery { ref items } if items.len() == 2
+    ));
+    assert!(matches!(
+        page.submissions[2].media,
+        RedditMediaKind::Video { duration_secs: Some(12), .. }
+    ));
+    assert_eq!(
+        page.submissions[3]
+            .crosspost
+            .as_ref()
+            .map(|c| c.id.as_str()),
+        Some("orig9")
+    );
+    assert!(matches!(
+        page.submissions[4].media,
+        RedditMediaKind::ExternalLink { .. }
+    ));
+    assert_eq!(page.submissions[4].title, "External article & notes");
+    assert!(page.submissions[5].over_18 && page.submissions[5].spoiler);
+
+    // 2. Thread with nested comment + more stub + /api/morechildren.json expansion
+    let thread_route = RedditRoute::Thread {
+        subreddit: "rust".to_string(),
+        submission_id: "abc123".to_string(),
+        slug: None,
+        comment_id: None,
+        sort: None,
+    };
+    let mut tree = client
+        .fetch_thread(&thread_route, DEFAULT_REDDIT_USER_AGENT, false, false)
+        .await
+        .expect("thread fetch succeeds");
+    assert_eq!(tree.submission.id, "abc123");
+    assert_eq!(tree.roots.len(), 2);
+
+    // Collapse c1 and verify c2 is hidden while reporting 1 hidden descendant
+    let mut collapsed = HashSet::new();
+    collapsed.insert("c1".to_string());
+    let flat_collapsed = tree.flatten_visible(&collapsed);
+    assert_eq!(flat_collapsed.len(), 2); // c1 (collapsed) + m_stub_1
+    match &flat_collapsed[0] {
+        FlatCommentEntry::Comment {
+            comment,
+            collapsed,
+            hidden_descendants,
+        } => {
+            assert_eq!(comment.id, "c1");
+            assert!(*collapsed);
+            assert_eq!(*hidden_descendants, 1);
+        }
+        other => panic!("expected collapsed comment, got {other:?}"),
+    }
+
+    // Expand `more` stub via loopback `/api/morechildren.json`
+    let expanded = client
+        .fetch_more_children(
+            &tree.submission.fullname,
+            &["c3".to_string(), "c4".to_string()],
+            0,
+            DEFAULT_REDDIT_USER_AGENT,
+            false,
+            false,
+        )
+        .await
+        .expect("morechildren succeeds");
+    assert!(tree.replace_more_stub("m_stub_1", expanded));
+
+    let flat_all = tree.flatten_visible(&HashSet::new());
+    // c1 (depth 0), c2 (depth 1), c3 (depth 0), c4 (nested under t1_c3 -> depth 1)
+    assert_eq!(flat_all.len(), 4);
+    match &flat_all[3] {
+        FlatCommentEntry::Comment { comment, .. } => {
+            assert_eq!(comment.id, "c4");
+            assert_eq!(comment.depth, 1, "c4 should be nested under c3 at depth 1");
+        }
+        other => panic!("expected nested comment c4, got {other:?}"),
+    }
+
+    // 3. 429 rate-limit backoff & 403 Cloudflare challenge -> AuthRecoveryState
+    let rl_route = RedditRoute::Subreddit {
+        subreddit: "ratelimit".to_string(),
+        sort: RedditListingSort::Hot,
+        time: None,
+    };
+    let err_429 = client
+        .fetch_listing(&rl_route, None, DEFAULT_REDDIT_USER_AGENT, false, false)
+        .await
+        .expect_err("expected 429 error");
+    assert!(matches!(err_429, RedditClientError::RateLimited { .. }));
+
+    let priv_route = RedditRoute::Subreddit {
+        subreddit: "private_sub".to_string(),
+        sort: RedditListingSort::Hot,
+        time: None,
+    };
+    let err_403 = client
+        .fetch_listing(&priv_route, None, DEFAULT_REDDIT_USER_AGENT, false, false)
+        .await
+        .expect_err("expected 403 challenge error");
+    assert!(matches!(
+        err_403,
+        RedditClientError::AuthRecovery(ref st) if st.kind == AuthRecoveryKind::CloudflareChallenge
+    ));
+    assert!(hits.load(Ordering::Relaxed) >= 5);
+}
+
+#[test]
+fn test_two_tier_store_archive_all_and_legacy_retention_policy_serde() {
+    let sandbox = scry_core::TestSandbox::new("reddit_store");
+    let store = RedditStore::new(sandbox.path().to_path_buf());
+
+    // Legacy serde aliases from XPlugin's old `RollingWithPinned`/`PinnedOnly` must still deserialize
+    let p1: RetentionPolicy =
+        serde_json::from_str("\"RollingWithPinned\"").expect("legacy RollingWithPinned alias");
+    let p2: RetentionPolicy =
+        serde_json::from_str("\"PinnedOnly\"").expect("legacy PinnedOnly alias");
+    assert_eq!(p1, RetentionPolicy::RollingWithArchived);
+    assert_eq!(p2, RetentionPolicy::ArchivedOnly);
+    assert_eq!(p1.label(), "Rolling Cache + Archived");
+    assert_eq!(p2.label(), "Archived Only");
+
+    // Save 3 threads with max_rolling = 1; archive thread #1 -> thread #1 survives eviction
+    for (idx, id) in ["t1", "t2", "t3"].into_iter().enumerate() {
+        let tree = RedditCommentTree {
+            submission: RedditSubmission {
+                id: id.to_string(),
+                fullname: format!("t3_{id}"),
+                subreddit: "rust".to_string(),
+                author: "ferris".to_string(),
+                title: format!("Thread {id}"),
+                selftext: String::new(),
+                permalink: format!("/r/rust/comments/{id}/"),
+                url: format!("https://www.reddit.com/r/rust/comments/{id}/"),
+                domain: "self.rust".to_string(),
+                score: 10,
+                num_comments: 0,
+                created_utc: 1_700_000_000 + idx as i64,
+                over_18: false,
+                spoiler: false,
+                stickied: false,
+                locked: false,
+                archived: false,
+                flair_text: None,
+                media: RedditMediaKind::SelfText,
+                crosspost: None,
+            },
+            roots: Vec::new(),
+        };
+        let is_arch = id == "t1";
+        store
+            .save_thread(
+                &tree,
+                RetentionPolicy::RollingWithArchived,
+                is_arch,
+                1,
+                1_700_000_100 + idx as i64,
+            )
+            .expect("save thread");
+    }
+
+    let stats = store.stats();
+    assert_eq!(stats.archived_threads, 1);
+    assert_eq!(stats.rolling_threads, 1);
+
+    let rec1 = store
+        .load_thread("t1")
+        .expect("load t1 ok")
+        .expect("t1 archived survives");
+    assert_eq!(rec1.tree.submission.id, "t1");
+    assert!(rec1.archived);
+    assert!(!is_cache_stale(
+        rec1.cached_at_unix,
+        0,
+        rec1.cached_at_unix + 9999
+    ));
+    assert!(is_cache_stale(
+        rec1.cached_at_unix,
+        5,
+        rec1.cached_at_unix + 301
+    ));
+    assert!(
+        store.load_thread("t2").expect("load t2 ok").is_none(),
+        "t2 evicted from rolling"
+    );
+    assert!(
+        store.load_thread("t3").expect("load t3 ok").is_some(),
+        "t3 newest in rolling"
+    );
+}
+
+#[test]
+fn test_settings_sections_and_card_projection_sensitive_blur() {
+    let core = RedditCore::new();
+    assert!(
+        core.cookie_store().is_some(),
+        "RedditCore must expose SharedCookieStore for Session & Privacy cookie import"
+    );
+    let sections = core.settings_sections();
+    assert_eq!(sections.len(), 4);
+    assert_eq!(sections[0].id, "reading");
+    assert_eq!(sections[1].id, "storage");
+    assert_eq!(sections[2].id, "session");
+    assert_eq!(sections[3].id, "filters");
+
+    // Verify SettingsSearch can find "Archive all visited threads" inside Reddit's storage spec
+    let storage_spec = core.settings_section_spec("storage");
+    let spec_lower = format!("{storage_spec:?}").to_ascii_lowercase();
+    assert!(
+        spec_lower.contains("archive all visited threads"),
+        "expected Archive all visited threads toggle in storage settings spec: {spec_lower}"
+    );
+    assert!(
+        !spec_lower.contains("pinned"),
+        "must use Archived terminology, never Pinned"
+    );
+
+    // Verify NSFW blur card projection respects revealed_sensitive
+    let page = parse_submission_listing(
+        &serde_json::from_str(&fixture_listing_json()).expect("valid fixture"),
+    );
+    let mut sess = RedditTabSession {
+        listing: Some(page),
+        ..Default::default()
+    };
+    let settings = RedditSettings::default();
+    let cards = sess.project_cards(&settings, TimestampDisplayMode::Relative);
+    assert_eq!(cards.len(), 6);
+    let nsfw_card = &cards[5].1;
+    assert!(
+        nsfw_card
+            .media_grid
+            .as_ref()
+            .is_some_and(|g| g.sensitive_blurred),
+        "NSFW submission should be blurred before reveal"
+    );
+
+    sess.revealed_sensitive.insert("nsfw1".to_string());
+    let cards_after = sess.project_cards(&settings, TimestampDisplayMode::Relative);
+    assert!(
+        cards_after[5]
+            .1
+            .media_grid
+            .as_ref()
+            .is_some_and(|g| !g.sensitive_blurred),
+        "NSFW submission should unblur after reveal"
+    );
+
+    // Verify `;stub` filter collapses matching submission into a 1-line stub card
+    let mut stub_settings = RedditSettings {
+        filter_rules: scry_plugin_reddit::model::settings::parse_reddit_filter_rules_text(
+            "Direct image;stub",
+        ),
+        ..Default::default()
+    };
+    let _ = &mut stub_settings;
+    let stub_cards = sess.project_cards(&stub_settings, TimestampDisplayMode::Relative);
+    assert!(
+        stub_cards[0].1.is_stub,
+        "matching ;stub rule should project a collapsed stub card"
+    );
+    sess.revealed_stubs.insert("sub:img1".to_string());
+    let revealed_cards = sess.project_cards(&stub_settings, TimestampDisplayMode::Relative);
+    assert!(
+        !revealed_cards[0].1.is_stub,
+        "revealed stub should expand back to full submission card"
+    );
+
+    // Verify *italic* and ~~strike~~ in shared parse_markdown_spans
+    let md_spans: Vec<scry_core::RichTextSpan<String>> = scry_core::parse_markdown_spans(
+        "Hello *italic* and ~~struck~~ world",
+        |_| None,
+    );
+    let rendered: String = md_spans.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(rendered, "Hello italic and struck world");
+    assert!(
+        md_spans
+            .iter()
+            .any(|s| s.text == "struck" && s.style == scry_core::RichTextStyle::Muted)
+    );
+}
+
+#[cfg(feature = "egui")]
+#[test]
+fn test_egui_reddit_view_headless_listing_and_thread_render() {
+    use scry_core::{ImageScalingMode, KeyModifiers, PluginTabStore, ScrollPrefs, TabId};
+    use scry_egui::{AppPalette, EguiViewContext, PluginView};
+    use scry_plugin_reddit::egui_view::RedditEguiView;
+    use scry_runtime::{MediaStore, PluginSnapshot, PluginTopology, ShellWorkspace};
+
+    let core = RedditCore::new();
+    let mut view = RedditEguiView::new();
+    let tab_id: TabId = 1;
+    let route = RedditRoute::Subreddit {
+        subreddit: "rust".to_string(),
+        sort: RedditListingSort::Hot,
+        time: None,
+    };
+
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let sess = tabs.entry_or_default(tab_id, false);
+    sess.route = route.clone();
+    sess.listing = Some(parse_submission_listing(
+        &serde_json::from_str(&fixture_listing_json()).expect("valid fixture"),
+    ));
+    sess.last_refreshed_unix = Some(1_700_000_999);
+
+    let workspace = ShellWorkspace::new();
+    let media = MediaStore::new();
+    let snap = PluginSnapshot {
+        tabs: &tabs,
+        topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+        media: &media,
+    };
+
+    let egui_ctx = egui::Context::default();
+    let mut emitted = Vec::new();
+    let mut out = egui_ctx.run_ui(egui::RawInput::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let vctx = EguiViewContext {
+                is_private: false,
+                search: None,
+                palette: AppPalette::default(),
+                window_size: egui::Vec2::new(1280.0, 800.0),
+                sidebar_width: 240.0,
+                scale_factor: 1.0,
+                image_scaling_mode: ImageScalingMode::default(),
+                timestamp_display_mode: TimestampDisplayMode::Relative,
+                scroll: ScrollPrefs::default(),
+                smooth_wheel_scrolling: false,
+                smooth_keyboard_scrolling: false,
+                modifiers: KeyModifiers::EMPTY,
+            };
+            view.ui(ui, &core, tab_id, &route, snap, &vctx, &mut |m| {
+                emitted.push(m);
+            });
+        });
+    });
+    out.textures_delta.clear();
+}
+
+#[test]
+fn test_reddit_scroll_intents_for_jk_gg_g_page_collapse_and_search() {
+    use scry_core::{PluginTabStore, TabId};
+    use scry_runtime::{
+        MediaStore, PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext,
+        ScrollAlignMode, ScrollOp, ShellWorkspace,
+    };
+
+    let mut core = RedditCore::new();
+    let tab_id: TabId = 42;
+    let route = RedditRoute::Subreddit {
+        subreddit: "rust".to_string(),
+        sort: RedditListingSort::Hot,
+        time: None,
+    };
+
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let sess = tabs.entry_or_default(tab_id, false);
+    sess.route = route.clone();
+    sess.listing = Some(parse_submission_listing(
+        &serde_json::from_str(&fixture_listing_json()).expect("valid fixture"),
+    ));
+    sess.stream.viewport_height = 600.0;
+
+    let workspace = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..Default::default()
+    };
+
+    // 1. j (focus_next) -> FocusStep { is_down: true }
+    let out_j = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_NEXT.to_string()),
+    );
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(1));
+    assert!(matches!(
+        out_j.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem {
+            item_key: 1,
+            mode: ScrollAlignMode::FocusStep { is_down: true },
+            ..
+        })
+    ));
+
+    // 2. k (focus_prev) -> FocusStep { is_down: false }
+    let out_k = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_PREV.to_string()),
+    );
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(0));
+    assert!(matches!(
+        out_k.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem {
+            item_key: 0,
+            mode: ScrollAlignMode::FocusStep { is_down: false },
+            ..
+        })
+    ));
+
+    // 3. G (jump_last) -> SnapBottom; gg (jump_first) -> SnapTop
+    let out_end = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_BOTTOM.to_string()),
+    );
+    assert!(matches!(
+        out_end.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::SnapBottom)
+    ));
+    let out_top = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_TOP.to_string()),
+    );
+    assert!(matches!(
+        out_top.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::SnapTop)
+    ));
+
+    // 4. scroll_down / page_down -> ScrollBy
+    let out_scroll = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_SCROLL_DOWN.to_string()),
+    );
+    assert!(matches!(
+        out_scroll.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::ScrollBy(d)) if *d > 0.0
+    ));
+
+    // 5. In-page search -> SearchStatus + AlignEdge { align_top: true }
+    let out_search = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::SearchQueryChanged {
+            tab_id,
+            query: "gallery".to_string(),
+        },
+    );
+    let snap = scry_runtime::PluginSnapshot {
+        tabs: &tabs,
+        topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+        media: &media,
+    };
+    assert_eq!(core.search_status(tab_id, "gallery", snap).match_count, 1);
+    assert!(matches!(
+        out_search.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem {
+            item_key: 1,
+            mode: ScrollAlignMode::AlignEdge { align_top: true },
+            ..
+        })
+    ));
+
+    // 6. Comment collapse -> CollapsedCard then ExpandedCard scroll intent
+    let thread_val: serde_json::Value =
+        serde_json::from_str(&fixture_thread_json()).expect("valid thread fixture");
+    if let Some(sess) = tabs.get_mut(tab_id) {
+        sess.thread = RedditCommentTree::from_thread_json(&thread_val);
+        sess.listing = None;
+    }
+    let out_col = core.update(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        scry_plugin_reddit::RedditMessage::ToggleCollapseComment {
+            tab_id,
+            comment_id: "c1".to_string(),
+        },
+    );
+    assert!(matches!(
+        out_col.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem {
+            item_key: 1,
+            mode: ScrollAlignMode::CollapsedCard,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn test_reddit_nested_replies_hl_navigation_and_deep_comment_anti_squish() {
+    use scry_core::{
+        CompiledKeybinds, CompiledPluginKeybinds, PluginTabStore, ShellCommand, TabId,
+        default_stream_keybind_specs,
+    };
+    use scry_runtime::{
+        MediaStore, PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext,
+        ScrollOp, ShellWorkspace,
+    };
+
+    // 1. Verify h/l have zero ShellCommand collisions and belong to SharedKeybind
+    let shared = default_stream_keybind_specs();
+    let compiled = CompiledPluginKeybinds::compile(&shared, &std::collections::HashMap::new());
+    let shell_compiled = CompiledKeybinds::<ShellCommand>::default();
+    assert!(
+        compiled
+            .detect_shell_collisions("__reddit__", &shell_compiled)
+            .is_empty(),
+        "h/l stream comment-level keybinds must not collide with ShellCommand"
+    );
+
+    // 2. Test l (deeper) and h (parent) navigation + uncollapse-on-l
+    let mut core = RedditCore::new();
+    let tab_id: TabId = 77;
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let thread_val: serde_json::Value =
+        serde_json::from_str(&fixture_thread_json()).expect("valid thread fixture");
+    let sess = tabs.entry_or_default(tab_id, false);
+    sess.thread = RedditCommentTree::from_thread_json(&thread_val);
+    sess.stream.focused_idx = 0; // OP submission
+
+    let workspace = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..Default::default()
+    };
+
+    // l from OP (0) -> c1 (1)
+    let out1 = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_NEST_CHILD.to_string()),
+    );
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(1));
+    assert!(matches!(
+        out1.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem { item_key: 1, .. })
+    ));
+
+    // j from c1 (1) stays on the same root level (skips child c2=2, focuses root sibling m_stub_1=3)
+    let out_j_sib = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_NEXT.to_string()),
+    );
+    assert_eq!(
+        tabs.get(tab_id).map(|s| s.stream.focused_idx),
+        Some(3),
+        "j on top-level comment c1 must jump to root sibling (3), skipping nested child c2 (2)"
+    );
+    assert!(matches!(
+        out_j_sib.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem { item_key: 3, .. })
+    ));
+
+    // k from root sibling (3) returns to c1 (1)
+    let _ = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_PREV.to_string()),
+    );
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(1));
+
+    // l from c1 (1) -> c2 (2)
+    let out2 = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_NEST_CHILD.to_string()),
+    );
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(2));
+    assert!(matches!(
+        out2.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem { item_key: 2, .. })
+    ));
+
+    // h from c2 (2) -> c1 (1)
+    let out3 = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_NEST_PARENT.to_string()),
+    );
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(1));
+    assert!(matches!(
+        out3.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem { item_key: 1, .. })
+    ));
+
+    // Collapse c1, then press l -> uncollapses c1 and focuses c2 (2)
+    if let Some(s) = tabs.get_mut(tab_id) {
+        s.collapsed_comments.insert("c1".to_string());
+    }
+    let _ = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_NEST_CHILD.to_string()),
+    );
+    assert!(
+        !tabs
+            .get(tab_id)
+            .is_some_and(|s| s.collapsed_comments.contains("c1")),
+        "l on collapsed comment must uncollapse it"
+    );
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(2));
+
+    // 3. Anti-squish: deep comment (depth 9) gets `↳ L9` badge and capped visual nesting depth <= 5
+    let deep_comment = scry_plugin_reddit::RedditComment {
+        id: "deep9".to_string(),
+        fullname: "t1_deep9".to_string(),
+        parent_id: "t1_deep8".to_string(),
+        author: "deep_user".to_string(),
+        body: "Very deep reply".to_string(),
+        score: 7,
+        created_utc: 1_700_002_000,
+        depth: 9,
+        is_submitter: false,
+        distinguished: None,
+        stickied: false,
+        author_flair: None,
+        permalink: String::new(),
+    };
+    let spec = scry_plugin_reddit::project_comment_card(
+        &deep_comment,
+        false,
+        0,
+        &RedditSettings::default(),
+        TimestampDisplayMode::Relative,
+        false,
+        false,
+    );
+    assert!(spec.nesting_depth <= 5, "visual depth must be capped <= 5");
+    assert!(
+        spec.header_items.iter().any(|h| matches!(
+            h,
+            scry_plugin_reddit::RedditHeaderItem::Badge { label, .. } if label == "↳ L9"
+        )),
+        "deep comment beyond visual cap must carry `↳ L9` depth badge"
+    );
+}
+
+#[tokio::test]
+async fn test_subreddit_html_scraping_shreddit_old_reddit_pagination_and_interstitial_recovery() {
+    let (base_url, _) = spawn_fixture_server().await;
+    let cookies =
+        SharedCookieStore::in_memory_with_specs("reddit.com", &reddit_cookie_domain_specs());
+    let client = RedditClient::with_base_url(&base_url, cookies, 100, false);
+
+    // 1. Shreddit SSR HTML scraping (never hits hot.json, skips promoted ads, parses pagination cursor)
+    let sh_route = RedditRoute::Subreddit {
+        subreddit: "shreddit_html".to_string(),
+        sort: RedditListingSort::Hot,
+        time: None,
+    };
+    let page1 = client
+        .fetch_listing(&sh_route, None, DEFAULT_REDDIT_USER_AGENT, false, false)
+        .await
+        .expect("shreddit HTML scrape succeeds without hot.json");
+    assert_eq!(page1.submissions.len(), 2, "promoted ad must be skipped");
+    assert_eq!(page1.submissions[0].id, "sh1");
+    assert_eq!(page1.submissions[0].title, "Rust 1.99 & Shreddit HTML");
+    assert_eq!(page1.submissions[0].selftext, "Scraped body & text");
+    assert_eq!(page1.submissions[0].score, 420);
+    assert_eq!(page1.submissions[0].num_comments, 37);
+    assert!(page1.submissions[1].over_18);
+    assert!(matches!(
+        page1.submissions[1].media,
+        RedditMediaKind::Image { .. }
+    ));
+    assert_eq!(page1.after.as_deref(), Some("t3_cursor_2"));
+
+    // 2. Page 2 via /svc/shreddit/community-more-posts/hot/ HTML fragment
+    let page2 = client
+        .fetch_listing(
+            &sh_route,
+            page1.after.as_deref(),
+            DEFAULT_REDDIT_USER_AGENT,
+            false,
+            false,
+        )
+        .await
+        .expect("community-more-posts HTML pagination succeeds");
+    assert_eq!(page2.submissions.len(), 1);
+    assert_eq!(page2.submissions[0].id, "sh3");
+    assert_eq!(page2.submissions[0].title, "Page 2 post");
+
+    // 3. Classic Old Reddit HTML scraping
+    let old_route = RedditRoute::Subreddit {
+        subreddit: "old_html".to_string(),
+        sort: RedditListingSort::Hot,
+        time: None,
+    };
+    let old_page = client
+        .fetch_listing(&old_route, None, DEFAULT_REDDIT_USER_AGENT, false, false)
+        .await
+        .expect("old reddit HTML scrape succeeds");
+    assert_eq!(old_page.submissions.len(), 1);
+    assert_eq!(old_page.submissions[0].id, "old1");
+    assert_eq!(old_page.submissions[0].title, "Classic Old Reddit Post");
+    assert_eq!(old_page.submissions[0].score, 77);
+    assert_eq!(old_page.after.as_deref(), Some("t3_old1"));
+
+    // 4. Empty JS interstitial shell surfaces AuthRecoveryKind::MissingSession (never silently empty)
+    let gate_route = RedditRoute::Subreddit {
+        subreddit: "interstitial".to_string(),
+        sort: RedditListingSort::Hot,
+        time: None,
+    };
+    let err = client
+        .fetch_listing(&gate_route, None, DEFAULT_REDDIT_USER_AGENT, false, false)
+        .await
+        .expect_err("interstitial shell must return AuthRecovery");
+    assert!(matches!(
+        err,
+        RedditClientError::AuthRecovery(ref st) if st.kind == AuthRecoveryKind::MissingSession
+    ));
+}
+
+#[test]
+fn test_subreddit_html_uses_old_reddit_full_listing_and_clean_flair_and_thumb() {
+    let cookies =
+        SharedCookieStore::in_memory_with_specs("reddit.com", &reddit_cookie_domain_specs());
+    let prod_client = RedditClient::new(cookies, 100, false);
+
+    // 1. Default production client must target old.reddit.com for subreddit HTML scraping
+    //    so initial loads get ~25 posts instead of Shreddit's ~2-3 SSR above-the-fold stubs.
+    let page1_url = prod_client.subreddit_html_url("rust", RedditListingSort::Hot, None, None);
+    assert_eq!(page1_url, "https://old.reddit.com/r/rust/hot/");
+
+    let page2_url =
+        prod_client.subreddit_html_url("rust", RedditListingSort::Hot, None, Some("t3_1ycltw1"));
+    assert_eq!(
+        page2_url,
+        "https://old.reddit.com/r/rust/hot/?count=25&after=t3_1ycltw1"
+    );
+
+    let top_week_page2_url = prod_client.subreddit_html_url(
+        "rust",
+        RedditListingSort::Top,
+        Some(scry_plugin_reddit::RedditTimeRange::Week),
+        Some("t3_1ycltw1"),
+    );
+    assert_eq!(
+        top_week_page2_url,
+        "https://old.reddit.com/r/rust/top/?t=week&count=25&after=t3_1ycltw1"
+    );
+
+    // 2. Old Reddit HTML with linkflairlabel + protocol-relative thumbnail must keep title clean,
+    //    capture flair_text separately, and normalize //b.thumbs.redditmedia.com/... to https://.
+    let html = r#"
+<div class="thing id-t3_abc123 link" data-fullname="t3_abc123" data-author="rice_user" data-subreddit="unixporn" data-permalink="/r/unixporn/comments/abc123/xfce_desktop/" data-url="https://www.reddit.com/gallery/abc123" data-domain="old.reddit.com" data-score="142" data-comments-count="19" data-timestamp="1796411654000">
+  <a class="thumbnail may-blank" href="https://www.reddit.com/gallery/abc123"><img src="//b.thumbs.redditmedia.com/sample_thumb.jpg" width="70" height="52" alt=""></a>
+  <div class="entry unvoted">
+    <p class="title">
+      <span class="linkflairlabel" title="Screenshot">Screenshot</span>
+      <a class="title may-blank" href="https://www.reddit.com/gallery/abc123">[XFCE] CDE-ish ThinkPad desktop</a>
+    </p>
+  </div>
+</div>
+<span class="next-button"><a href="https://old.reddit.com/r/unixporn/hot/?count=25&amp;after=t3_abc123">next &rsaquo;</a></span>
+"#;
+    let parsed = scry_plugin_reddit::model::html_scrape::parse_subreddit_html(html, "unixporn")
+        .expect("old reddit html must parse");
+    assert_eq!(parsed.submissions.len(), 1);
+    let post = &parsed.submissions[0];
+    assert_eq!(post.title, "[XFCE] CDE-ish ThinkPad desktop");
+    assert_eq!(post.flair_text.as_deref(), Some("Screenshot"));
+    assert_eq!(parsed.after.as_deref(), Some("t3_abc123"));
+    match &post.media {
+        RedditMediaKind::ExternalLink { thumb_url, .. } => {
+            assert_eq!(
+                thumb_url.as_deref(),
+                Some("https://b.thumbs.redditmedia.com/sample_thumb.jpg")
+            );
+        }
+        other => panic!("expected ExternalLink with thumbnail, got {other:?}"),
+    }
+}
