@@ -48,6 +48,9 @@ pub struct CliExecutionOptions {
     pub shell_default_user_agent: Option<String>,
     pub cookie_import_source: scry_core::CookieImportSource,
     pub is_sandboxed: bool,
+    pub screenshots_directory: Option<PathBuf>,
+    pub screenshot_storage_mode: scry_core::ScreenshotStorageMode,
+    pub screenshot_filename_config: scry_core::ScreenshotFilenameConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -137,6 +140,9 @@ pub struct PreparedScreenshotInput {
     pub storage_dir: PathBuf,
     pub ephemeral_dir: Option<std::sync::Arc<EphemeralScreenshotDir>>,
     pub settings: AppSettings,
+    pub screenshots_directory: PathBuf,
+    pub screenshot_storage_mode: scry_core::ScreenshotStorageMode,
+    pub screenshot_filename_config: scry_core::ScreenshotFilenameConfig,
     pub effective_theme: scry_core::CustomColors,
     pub board: String,
     pub thread_no: u64,
@@ -794,6 +800,12 @@ pub async fn prepare_cli_screenshot_with_options(
         (eph_path, Some(eph))
     };
 
+    let screenshot_filename_config = opts.screenshot_filename_config.clone().normalized();
+    let screenshots_directory = opts
+        .screenshots_directory
+        .clone()
+        .unwrap_or_else(crate::core::default_chan_screenshots_dir);
+
     let thread = repo
         .maintenance()
         .prepare_screenshot_thread_and_media(
@@ -803,7 +815,7 @@ pub async fn prepare_cli_screenshot_with_options(
             mode,
             expand_images,
             width,
-            &settings.screenshot_filename_config,
+            &screenshot_filename_config,
             persist_to_archive,
         )
         .await?;
@@ -813,6 +825,9 @@ pub async fn prepare_cli_screenshot_with_options(
         storage_dir,
         ephemeral_dir,
         settings,
+        screenshots_directory,
+        screenshot_storage_mode: opts.screenshot_storage_mode,
+        screenshot_filename_config,
         effective_theme: scry_core::ThemePreset::Dark.colors(),
         board: clean_board,
         thread_no,

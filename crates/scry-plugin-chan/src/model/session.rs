@@ -11,13 +11,84 @@ pub use crate::model::draft::{
     DeleteConfirmationState, PostDestination, PostDestinationOption, PostDraft,
 };
 use crate::model::filter::FilterRule;
-pub use crate::model::screenshot_filename::{
+pub use scry_core::{
     DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE, DEFAULT_SCREENSHOT_TARGET_FULL_STREAM,
     DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS, DEFAULT_SCREENSHOT_TARGET_SINGLE_POST,
-    DEFAULT_SCREENSHOT_THREAD_TEMPLATE, ScreenshotFilenameConfig, ScreenshotPlan,
-    ScreenshotScope, sanitize_filename_slug,
+    DEFAULT_SCREENSHOT_THREAD_TEMPLATE, ScreenshotFilenameConfig, ScreenshotStorageMode,
+    sanitize_filename_slug,
 };
 use crate::model::tab::{ChanRoute, TabKind};
+
+/// Capture scope for a `PostScreenshot`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenshotScope {
+    /// Captures all marked posts in `selected_posts`, or falls back to the single focused post.
+    SelectedOrFocused,
+    /// Captures all visible posts in the active `Thread` or `Container` stream.
+    EntireThread,
+}
+
+impl ScreenshotScope {
+    pub const fn to_capture_scope(self) -> scry_core::ScreenshotCaptureScope {
+        match self {
+            Self::SelectedOrFocused => scry_core::ScreenshotCaptureScope::SelectedOrFocused,
+            Self::EntireThread => scry_core::ScreenshotCaptureScope::FullStream,
+        }
+    }
+}
+
+/// Resolved plan for rendering and saving a `PostScreenshot`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenshotPlan {
+    pub post_nos: Vec<u64>,
+    pub single_thread: Option<(String, u64)>,
+    pub filename: String,
+    pub view_mode: ThreadViewMode,
+}
+
+/// Builds a [`scry_core::ScreenshotFilenameContext`] for a Chan thread or container capture.
+pub fn build_chan_screenshot_filename_context(
+    site_id: &str,
+    single_thread: Option<&(String, u64)>,
+    tab_title: &str,
+    author: &str,
+    scope: ScreenshotScope,
+    post_nos: &[u64],
+    view_mode: ThreadViewMode,
+) -> scry_core::ScreenshotFilenameContext {
+    let (collection, stream, is_container) = match single_thread {
+        Some((b, t)) => (
+            crate::model::archive_store::ArchiveStore::clean_board(b),
+            t.to_string(),
+            false,
+        ),
+        None => (
+            "container".to_string(),
+            sanitize_filename_slug(tab_title),
+            true,
+        ),
+    };
+    scry_core::ScreenshotFilenameContext {
+        plugin: "chan".to_string(),
+        site: if site_id.trim().is_empty() {
+            "4chan".to_string()
+        } else {
+            site_id.to_string()
+        },
+        collection,
+        stream,
+        author: if author.trim().is_empty() {
+            "anonymous".to_string()
+        } else {
+            author.to_string()
+        },
+        title: tab_title.to_string(),
+        mode: view_mode.slug().to_string(),
+        scope: scope.to_capture_scope(),
+        item_ids: post_nos.to_vec(),
+        is_container,
+    }
+}
 
 /// View mode for thread and merged container post streams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -86,25 +157,6 @@ pub fn chan_auth_recovery_for_challenge(
     } else {
         scry_core::AuthRecoveryState::cloudflare_challenge(domain, url)
     }
-}
-
-/// Formats an optional Unix timestamp (seconds) as a compact toolbar pill label honoring
-/// [`scry_core::TimestampDisplayMode`] relative to `now_local`.
-pub fn format_last_refreshed_pill_at(
-    unix_ts: Option<i64>,
-    mode: scry_core::TimestampDisplayMode,
-    now_local: chrono::DateTime<chrono::Local>,
-) -> Option<String> {
-    scry_runtime::format_last_refreshed_pill_at(unix_ts, mode, now_local)
-}
-
-/// Formats an optional Unix timestamp (seconds) as a compact toolbar pill label using the current
-/// local clock and [`scry_core::TimestampDisplayMode`].
-pub fn format_last_refreshed_pill(
-    unix_ts: Option<i64>,
-    mode: scry_core::TimestampDisplayMode,
-) -> Option<String> {
-    scry_runtime::format_last_refreshed_pill(unix_ts, mode)
 }
 
 /// Inline display and resolution state for a cross-thread or cross-board quote child
@@ -5219,13 +5271,20 @@ impl TabSession {
             _ => None,
         };
 
-        let filename = filename_config.format_filename(
+        let author = self
+            .thread_data()
+            .and_then(|t| t.op().map(|p| p.clean_name()))
+            .unwrap_or_default();
+        let fn_ctx = build_chan_screenshot_filename_context(
+            self.active_site_id().as_str(),
             single_thread.as_ref(),
             tab_title,
+            &author,
             scope,
             &post_nos,
             self.view_mode,
         );
+        let filename = filename_config.format_filename_now(&fn_ctx);
 
         Some(ScreenshotPlan {
             post_nos,
@@ -7433,25 +7492,55 @@ impl TabSession {
         }
     }
 
+    fn execute_post_stream_nested_command(
+        &mut self,
+        tab_kind: &TabKind,
+        cmd: scry_core::NestedStreamCommand,
+        lazy_targets: Vec<u64>,
+    ) -> (SessionTransition, bool) {
+        let Some(root_no) = self
+            .post_stream(tab_kind)
+            .and_then(|s| s.get(self.stream.focused_idx))
+            .map(|item| item.post.stream_key())
+        else {
+            return (SessionTransition::default(), false);
+        };
+        let saved_idx = self.stream.focused_idx;
+        self.stream.focused_idx = 0;
+        let adapter =
+            scry_core::InlineNestedPathAdapter::with_lazy_targets(|_, _| lazy_targets.clone());
+        let res = self
+            .stream
+            .execute_inline_nested_command(cmd, &[root_no], &adapter, 80.0);
+        self.stream.focused_idx = saved_idx;
+        if !res.changed {
+            return (SessionTransition::default(), false);
+        }
+        self.bump_focus_epoch();
+        let tr = match res.scroll_target {
+            Some(scry_core::StreamScrollTarget::FocusBody {
+                sub_key, is_down, ..
+            }) => self.apply_scroll_target_transition(
+                tab_kind,
+                scry_core::StreamScrollTarget::FocusBody {
+                    index: root_no as usize,
+                    sub_key,
+                    is_down,
+                },
+            ),
+            _ => SessionTransition::default(),
+        };
+        (tr, res.expanded_children)
+    }
+
     fn step_nested_sibling(&mut self, tab_kind: &TabKind, forward: bool) -> SessionTransition {
-        let Some(current_path) = self.stream.sub_focus.as_deref() else {
-            return SessionTransition::default();
-        };
-        let Some(sib_path) = self.stream.reply_tree.step_sibling(current_path, forward) else {
-            return SessionTransition::default();
-        };
-        let Some(&root_no) = sib_path.first() else {
-            return SessionTransition::default();
-        };
-        self.set_focused_nested_path(Some(sib_path.clone()));
-        self.apply_scroll_target_transition(
-            tab_kind,
-            scry_core::StreamScrollTarget::FocusBody {
-                index: root_no as usize,
-                sub_key: Some(sib_path),
-                is_down: forward,
-            },
-        )
+        let cmd = scry_core::NestedStreamCommand::Stream(if forward {
+            scry_core::StreamCommand::Next
+        } else {
+            scry_core::StreamCommand::Prev
+        });
+        self.execute_post_stream_nested_command(tab_kind, cmd, Vec::new())
+            .0
     }
 
     /// Steps one nesting level up (`h` / `stream_nest_parent`) in `Thread` and `Container` streams
@@ -7460,29 +7549,12 @@ impl TabSession {
         if self.view_mode == ThreadViewMode::Gallery {
             return SessionTransition::default();
         }
-        let Some(root_no) = self
-            .post_stream(tab_kind)
-            .and_then(|s| s.get(self.stream.focused_idx))
-            .map(|item| item.post.stream_key())
-        else {
-            return SessionTransition::default();
-        };
-        let Some(next_sub_focus) = self
-            .stream
-            .reply_tree
-            .step_parent(self.stream.sub_focus.as_deref())
-        else {
-            return SessionTransition::default();
-        };
-        self.set_focused_nested_path(next_sub_focus.clone());
-        self.apply_scroll_target_transition(
+        self.execute_post_stream_nested_command(
             tab_kind,
-            scry_core::StreamScrollTarget::FocusBody {
-                index: root_no as usize,
-                sub_key: next_sub_focus,
-                is_down: false,
-            },
+            scry_core::NestedStreamCommand::NestParent,
+            Vec::new(),
         )
+        .0
     }
 
     /// Steps one nesting level deeper into the first direct inline child (`l` / `stream_nest_child`)
@@ -7502,8 +7574,7 @@ impl TabSession {
         else {
             return (SessionTransition::default(), Vec::new());
         };
-        let current_path = self.stream.sub_focus.clone();
-        let parent_path: NestedReplyPath = match current_path.as_deref() {
+        let parent_path: NestedReplyPath = match self.stream.sub_focus.as_deref() {
             Some(p) if !p.is_empty() => p.to_vec(),
             _ => vec![root_no],
         };
@@ -7522,13 +7593,11 @@ impl TabSession {
         } else {
             Vec::new()
         };
-        let Some((child_path, did_expand)) =
-            self.stream
-                .reply_tree
-                .step_first_child(root_no, current_path.as_deref(), |_| targets)
-        else {
-            return (SessionTransition::default(), Vec::new());
-        };
+        let (tr, did_expand) = self.execute_post_stream_nested_command(
+            tab_kind,
+            scry_core::NestedStreamCommand::NestChild,
+            targets,
+        );
         let cross_reqs = if did_expand {
             let reqs: Vec<(String, Option<u64>, u64)> = cross_items
                 .into_iter()
@@ -7541,34 +7610,23 @@ impl TabSession {
         } else {
             Vec::new()
         };
-        self.set_focused_nested_path(Some(child_path.clone()));
-        let tr = self.apply_scroll_target_transition(
-            tab_kind,
-            scry_core::StreamScrollTarget::FocusBody {
-                index: root_no as usize,
-                sub_key: Some(child_path),
-                is_down: true,
-            },
-        );
         (tr, cross_reqs)
     }
 
     /// Steps focus forward (`J`) or backward (`K`) through the inline `NestedReplyPath` tree
     /// (in `Thread` and `Container` views) or board preview replies (in `Board` view) under the current root post.
     pub fn navigate_nested(&mut self, tab_kind: &TabKind, is_forward: bool) -> SessionTransition {
-        let (root_post_no, target_path) = if let Some(stream) = self.post_stream(tab_kind) {
-            let Some(root_no) = stream
-                .get(self.stream.focused_idx)
-                .map(|item| item.post.stream_key())
-            else {
-                return SessionTransition::default();
+        if self.post_stream(tab_kind).is_some() {
+            let cmd = if is_forward {
+                scry_core::NestedStreamCommand::NextNested
+            } else {
+                scry_core::NestedStreamCommand::PrevNested
             };
-            let Some(next_path) = self.stream.step_inline_reply_dfs(root_no, is_forward) else {
-                return SessionTransition::default();
-            };
-            self.bump_focus_epoch();
-            (root_no, next_path)
-        } else if let TabKind::View(ChanRoute::Board { .. }) = tab_kind {
+            return self
+                .execute_post_stream_nested_command(tab_kind, cmd, Vec::new())
+                .0;
+        }
+        if let TabKind::View(ChanRoute::Board { .. }) = tab_kind {
             let Some(thread) = self
                 .board_data()
                 .and_then(|b| b.threads.get(self.stream.focused_idx))
@@ -7591,19 +7649,17 @@ impl TabSession {
                 return SessionTransition::default();
             }
             self.bump_focus_epoch();
-            (root_no, self.stream.sub_focus.clone())
-        } else {
-            return SessionTransition::default();
-        };
-
-        self.apply_scroll_target_transition(
-            tab_kind,
-            scry_core::StreamScrollTarget::FocusBody {
-                index: root_post_no as usize,
-                sub_key: target_path,
-                is_down: is_forward,
-            },
-        )
+            let target_path = self.stream.sub_focus.clone();
+            return self.apply_scroll_target_transition(
+                tab_kind,
+                scry_core::StreamScrollTarget::FocusBody {
+                    index: root_no as usize,
+                    sub_key: target_path,
+                    is_down: is_forward,
+                },
+            );
+        }
+        SessionTransition::default()
     }
 
     /// Steps focus to the next (`n`) or previous (`N`) in-page search match across all 5 `TabKind` views.
@@ -9110,16 +9166,17 @@ mod tests {
             custom_cont_plan.filename,
             "group-tech-vidya-full-gallery.png"
         );
-        let fixed_dt = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let fn_ctx = build_chan_screenshot_filename_context(
+            "4chan",
+            Some(&("g".to_string(), 100)),
+            "/g/ - OP",
+            "",
+            ScreenshotScope::SelectedOrFocused,
+            &[101],
+            ThreadViewMode::All,
+        );
         assert_eq!(
-            ScreenshotFilenameConfig::default().format_filename_with_timestamp(
-                Some(&("g".to_string(), 100)),
-                "/g/ - OP",
-                ScreenshotScope::SelectedOrFocused,
-                &[101],
-                ThreadViewMode::All,
-                &fixed_dt,
-            ),
+            ScreenshotFilenameConfig::default().format_filename_utc(&fn_ctx, 1_700_000_000),
             "20231114221320-g-100-p101.png"
         );
 
@@ -9681,7 +9738,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            format_last_refreshed_pill_at(None, scry_core::TimestampDisplayMode::SystemTime, now_local),
+            scry_runtime::format_last_refreshed_pill_at(None, scry_core::TimestampDisplayMode::SystemTime, now_local),
             None
         );
 
@@ -9691,7 +9748,7 @@ mod tests {
             .single()
             .unwrap();
         assert_eq!(
-            format_last_refreshed_pill_at(
+            scry_runtime::format_last_refreshed_pill_at(
                 Some(same_day.timestamp()),
                 scry_core::TimestampDisplayMode::SystemTime,
                 now_local,
@@ -9700,7 +9757,7 @@ mod tests {
             Some("Refreshed 09:05")
         );
         assert_eq!(
-            format_last_refreshed_pill_at(
+            scry_runtime::format_last_refreshed_pill_at(
                 Some(same_day.timestamp()),
                 scry_core::TimestampDisplayMode::Relative,
                 now_local,
@@ -9709,7 +9766,7 @@ mod tests {
             Some("Refreshed 5h ago")
         );
         assert_eq!(
-            format_last_refreshed_pill_at(
+            scry_runtime::format_last_refreshed_pill_at(
                 Some(same_day.timestamp()),
                 scry_core::TimestampDisplayMode::RelativeRecent,
                 now_local,
@@ -9724,7 +9781,7 @@ mod tests {
             .single()
             .unwrap();
         assert_eq!(
-            format_last_refreshed_pill_at(
+            scry_runtime::format_last_refreshed_pill_at(
                 Some(same_year.timestamp()),
                 scry_core::TimestampDisplayMode::SystemTime,
                 now_local,
@@ -9733,7 +9790,7 @@ mod tests {
             Some("Refreshed Mar 04 18:42")
         );
         assert_eq!(
-            format_last_refreshed_pill_at(
+            scry_runtime::format_last_refreshed_pill_at(
                 Some(same_year.timestamp()),
                 scry_core::TimestampDisplayMode::RelativeRecent,
                 now_local,
@@ -9748,7 +9805,7 @@ mod tests {
             .single()
             .unwrap();
         assert_eq!(
-            format_last_refreshed_pill_at(
+            scry_runtime::format_last_refreshed_pill_at(
                 Some(earlier_year.timestamp()),
                 scry_core::TimestampDisplayMode::SystemTime,
                 now_local,

@@ -7,9 +7,11 @@ use serde::{Deserialize, Serialize};
 use crate::keybind::{
     STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM,
     STREAM_ACTION_CLEAR_SELECTION, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD,
-    STREAM_ACTION_NEXT, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP, STREAM_ACTION_PREV,
-    STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP, STREAM_ACTION_TOGGLE_SELECTED_ONLY,
-    STREAM_ACTION_TOGGLE_SELECTION, STREAM_ACTION_TOP,
+    STREAM_ACTION_JUMP_TO_NESTED_POST, STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT,
+    STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
+    STREAM_ACTION_PREV, STREAM_ACTION_PREV_NESTED, STREAM_ACTION_SCROLL_DOWN,
+    STREAM_ACTION_SCROLL_UP, STREAM_ACTION_TOGGLE_SELECTED_ONLY, STREAM_ACTION_TOGGLE_SELECTION,
+    STREAM_ACTION_TOP,
 };
 
 /// Default pixel width cap (`760`px) when using [`CardWidthMode::Tight`] or [`CardWidthMode::Fixed`].
@@ -531,6 +533,201 @@ impl<SubKey> Default for StreamCommandResult<SubKey> {
             selection_changed: false,
             jump_restored: false,
         }
+    }
+}
+
+/// Canonical stream + nested-tree navigation commands executed uniformly across flat and nested
+/// [`VirtualStream`] views (`j`/`k`, `J`/`K`, `h`/`l`, `gg`/`G`, `t`/`b`, `Ctrl+o`/`Ctrl+i`, `T`,
+/// scroll/page, and selection).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NestedStreamCommand {
+    Stream(StreamCommand),
+    NestParent,
+    NestChild,
+    NextNested,
+    PrevNested,
+    JumpToNestedPost,
+}
+
+impl NestedStreamCommand {
+    /// Parses a canonical `STREAM_ACTION_*` identifier into a [`NestedStreamCommand`].
+    pub fn from_action_name(action: &str) -> Option<Self> {
+        if let Some(cmd) = StreamCommand::from_action_name(action) {
+            return Some(Self::Stream(cmd));
+        }
+        match action {
+            STREAM_ACTION_NEST_PARENT => Some(Self::NestParent),
+            STREAM_ACTION_NEST_CHILD => Some(Self::NestChild),
+            STREAM_ACTION_NEXT_NESTED => Some(Self::NextNested),
+            STREAM_ACTION_PREV_NESTED => Some(Self::PrevNested),
+            STREAM_ACTION_JUMP_TO_NESTED_POST => Some(Self::JumpToNestedPost),
+            _ => None,
+        }
+    }
+
+    /// Returns the canonical `STREAM_ACTION_*` identifier for this command.
+    pub const fn action_name(&self) -> &'static str {
+        match self {
+            Self::Stream(cmd) => cmd.action_name(),
+            Self::NestParent => STREAM_ACTION_NEST_PARENT,
+            Self::NestChild => STREAM_ACTION_NEST_CHILD,
+            Self::NextNested => STREAM_ACTION_NEXT_NESTED,
+            Self::PrevNested => STREAM_ACTION_PREV_NESTED,
+            Self::JumpToNestedPost => STREAM_ACTION_JUMP_TO_NESTED_POST,
+        }
+    }
+}
+
+/// Structured outcome returned by [`VirtualStream::execute_inline_nested_command`] and
+/// [`VirtualStream::execute_flat_nested_command`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct NestedStreamOutcome<SubKey = ()> {
+    /// `true` when the command was recognized and handled (even if it was a boundary no-op).
+    pub handled: bool,
+    /// `true` when focus, selection, scroll offset, or inline expansion state mutated.
+    pub changed: bool,
+    /// Resulting post-layout scroll alignment target (root or nested `sub_key`), if any.
+    pub scroll_target: Option<StreamScrollTarget<SubKey>>,
+    /// Relative scroll delta for `ScrollUp`/`ScrollDown`/`PageUp`/`PageDown`.
+    pub scroll_delta: Option<f32>,
+    /// Absolute scroll offset restored by `JumpBack`/`JumpForward`.
+    pub scroll_to_y: Option<f32>,
+    /// `true` when `NestChild` lazily expanded direct replies in `reply_tree`.
+    pub expanded_children: bool,
+    /// `true` when selection state mutated.
+    pub selection_changed: bool,
+    /// `true` when `JumpBack`/`JumpForward` restored a history entry.
+    pub jump_restored: bool,
+    /// Non-local `item_key` resolved by `JumpToNestedPost` when not present in `item_keys`,
+    /// allowing the caller to open a cross-thread or permalink tab.
+    pub jump_target_not_local: Option<u64>,
+}
+
+impl<SubKey> Default for NestedStreamOutcome<SubKey> {
+    fn default() -> Self {
+        Self {
+            handled: false,
+            changed: false,
+            scroll_target: None,
+            scroll_delta: None,
+            scroll_to_y: None,
+            expanded_children: false,
+            selection_changed: false,
+            jump_restored: false,
+            jump_target_not_local: None,
+        }
+    }
+}
+
+impl<SubKey> From<StreamCommandResult<SubKey>> for NestedStreamOutcome<SubKey> {
+    fn from(res: StreamCommandResult<SubKey>) -> Self {
+        let changed = res.focus_changed
+            || res.selection_changed
+            || res.jump_restored
+            || res.scroll_delta.is_some()
+            || res.scroll_to_y.is_some();
+        Self {
+            handled: res.handled,
+            changed,
+            scroll_target: res.scroll_target,
+            scroll_delta: res.scroll_delta,
+            scroll_to_y: res.scroll_to_y,
+            expanded_children: false,
+            selection_changed: res.selection_changed,
+            jump_restored: res.jump_restored,
+            jump_target_not_local: None,
+        }
+    }
+}
+
+/// Read-only neighbor indices for a flat-indexed nested tree where every visible node occupies a
+/// root slot `0..len` in [`VirtualStream`] (e.g., Reddit threaded comments with OP at index `0`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FlatTreeNeighbors {
+    pub parent_idx: Option<usize>,
+    pub first_child_idx: Option<usize>,
+    pub prev_sibling_idx: Option<usize>,
+    pub next_sibling_idx: Option<usize>,
+}
+
+/// Read-only tree-neighbor oracle for flat-indexed nested streams.
+pub trait FlatNestedTree {
+    fn neighbors(&self, idx: usize) -> Option<FlatTreeNeighbors>;
+    fn last_top_level_idx(&self) -> Option<usize>;
+}
+
+/// Small read-only adapter bridging a plugin's `SubKey` type (e.g. `NestedPath` in `ChanCore` or
+/// `XSubKey` in `XCore`) with [`VirtualStream::execute_inline_nested_command`].
+pub trait InlineNestedAdapter<SubKey> {
+    /// Extracts the active [`NestedPath`] slice (`len >= 2`) from `sub`, if it addresses an
+    /// inline-nested reply node.
+    fn nested_path<'a>(&self, sub: &'a SubKey) -> Option<&'a [u64]>;
+
+    /// Constructs a `SubKey` representing the inline-nested reply at `path` (`len >= 2`).
+    fn make_nested_sub_key(&self, path: NestedPath) -> Option<SubKey>;
+
+    /// Returns candidate direct child IDs to lazily auto-expand beneath `parent_path` on
+    /// `NestChild` (`l`) when no children are currently expanded.
+    fn lazy_child_targets(&self, _root_idx: usize, _parent_path: &[u64]) -> Vec<u64> {
+        Vec::new()
+    }
+
+    /// Resolves the canonical target `item_key` to jump to on `JumpToNestedPost` (`T`) from the
+    /// current `sub_focus`. Defaults to the leaf ID of [`Self::nested_path`].
+    fn jump_target_key(&self, _root_idx: usize, sub: &SubKey) -> Option<u64> {
+        self.nested_path(sub).and_then(|p| p.last().copied())
+    }
+
+    /// Returns `true` when `NestChild` (`l`) is allowed to step from the current `sub_focus`.
+    fn can_step_into_child(&self, _sub: Option<&SubKey>) -> bool {
+        true
+    }
+}
+
+/// Ready-made [`InlineNestedAdapter`] for `VirtualStream<NestedPath>` with an optional lazy-child
+/// target resolver closure.
+pub struct InlineNestedPathAdapter<F = fn(usize, &[u64]) -> Vec<u64>> {
+    lazy_targets: F,
+}
+
+impl InlineNestedPathAdapter<fn(usize, &[u64]) -> Vec<u64>> {
+    pub fn new() -> Self {
+        Self {
+            lazy_targets: |_, _| Vec::new(),
+        }
+    }
+}
+
+impl Default for InlineNestedPathAdapter<fn(usize, &[u64]) -> Vec<u64>> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<F> InlineNestedPathAdapter<F>
+where
+    F: Fn(usize, &[u64]) -> Vec<u64>,
+{
+    pub fn with_lazy_targets(lazy_targets: F) -> Self {
+        Self { lazy_targets }
+    }
+}
+
+impl<F> InlineNestedAdapter<NestedPath> for InlineNestedPathAdapter<F>
+where
+    F: Fn(usize, &[u64]) -> Vec<u64>,
+{
+    fn nested_path<'a>(&self, sub: &'a NestedPath) -> Option<&'a [u64]> {
+        (sub.len() >= 2).then_some(sub.as_slice())
+    }
+
+    fn make_nested_sub_key(&self, path: NestedPath) -> Option<NestedPath> {
+        (path.len() >= 2).then_some(path)
+    }
+
+    fn lazy_child_targets(&self, root_idx: usize, parent_path: &[u64]) -> Vec<u64> {
+        (self.lazy_targets)(root_idx, parent_path)
     }
 }
 
@@ -2410,6 +2607,379 @@ impl<SubKey> VirtualStream<SubKey> {
         }
     }
 
+    /// Executes a [`NestedStreamCommand`] on a stream whose nested replies live in
+    /// `self.reply_tree` and are addressed via `self.sub_focus` (e.g., `ChanCore` and `XCore`).
+    ///
+    /// Handles same-level sibling `j`/`k` when focused on a nested node, root-card `j`/`k`,
+    /// `gg`/`G` with stale nested-focus clearing and `jump_list` recording, level-wise `h`/`l`
+    /// (with lazy child auto-expansion), pre-order DFS `J`/`K` beneath the focused root card,
+    /// `T` local jump + `jump_list` push (or `jump_target_not_local` for non-local targets),
+    /// and `Ctrl+o`/`Ctrl+i` jump-list restore.
+    pub fn execute_inline_nested_command(
+        &mut self,
+        cmd: NestedStreamCommand,
+        item_keys: &[u64],
+        adapter: &impl InlineNestedAdapter<SubKey>,
+        scroll_step_px: f32,
+    ) -> NestedStreamOutcome<SubKey>
+    where
+        SubKey: Clone + PartialEq,
+    {
+        match cmd {
+            NestedStreamCommand::Stream(stream_cmd) => {
+                if matches!(stream_cmd, StreamCommand::Next | StreamCommand::Prev)
+                    && !item_keys.is_empty()
+                    && let Some(cur_path) = self
+                        .sub_focus
+                        .as_ref()
+                        .and_then(|s| adapter.nested_path(s))
+                        .map(<[u64]>::to_vec)
+                    && cur_path.len() >= 2
+                {
+                    self.clamp_focus_index(item_keys.len());
+                    let forward = stream_cmd == StreamCommand::Next;
+                    if let Some(sib_path) = self.reply_tree.step_sibling(&cur_path, forward)
+                        && let Some(sib_sub) = adapter.make_nested_sub_key(sib_path)
+                    {
+                        self.sub_focus = Some(sib_sub.clone());
+                        return NestedStreamOutcome {
+                            handled: true,
+                            changed: true,
+                            scroll_target: Some(StreamScrollTarget::FocusBody {
+                                index: self.focused_idx,
+                                sub_key: Some(sib_sub),
+                                is_down: forward,
+                            }),
+                            ..Default::default()
+                        };
+                    }
+                    return NestedStreamOutcome {
+                        handled: true,
+                        ..Default::default()
+                    };
+                }
+                self.execute_command(stream_cmd, item_keys, scroll_step_px)
+                    .into()
+            }
+            NestedStreamCommand::NestParent => {
+                if item_keys.is_empty() {
+                    return NestedStreamOutcome::default();
+                }
+                self.clamp_focus_index(item_keys.len());
+                let Some(cur_path) = self
+                    .sub_focus
+                    .as_ref()
+                    .and_then(|s| adapter.nested_path(s))
+                    .map(<[u64]>::to_vec)
+                else {
+                    return NestedStreamOutcome::default();
+                };
+                let Some(parent_path_opt) = self.reply_tree.step_parent(Some(&cur_path)) else {
+                    return NestedStreamOutcome::default();
+                };
+                let next_sub = match parent_path_opt {
+                    Some(p) => adapter.make_nested_sub_key(p),
+                    None => None,
+                };
+                self.sub_focus = next_sub.clone();
+                NestedStreamOutcome {
+                    handled: true,
+                    changed: true,
+                    scroll_target: Some(StreamScrollTarget::FocusBody {
+                        index: self.focused_idx,
+                        sub_key: next_sub,
+                        is_down: false,
+                    }),
+                    ..Default::default()
+                }
+            }
+            NestedStreamCommand::NestChild => {
+                if item_keys.is_empty() || !adapter.can_step_into_child(self.sub_focus.as_ref()) {
+                    return NestedStreamOutcome::default();
+                }
+                self.clamp_focus_index(item_keys.len());
+                let Some(&root_key) = item_keys.get(self.focused_idx) else {
+                    return NestedStreamOutcome::default();
+                };
+                let cur_idx = self.focused_idx;
+                let cur_path = self
+                    .sub_focus
+                    .as_ref()
+                    .and_then(|s| adapter.nested_path(s))
+                    .map(<[u64]>::to_vec);
+                let Some((child_path, did_expand)) =
+                    self.reply_tree
+                        .step_first_child(root_key, cur_path.as_deref(), |parent_slice| {
+                            adapter.lazy_child_targets(cur_idx, parent_slice)
+                        })
+                else {
+                    return NestedStreamOutcome::default();
+                };
+                let Some(child_sub) = adapter.make_nested_sub_key(child_path) else {
+                    return NestedStreamOutcome::default();
+                };
+                self.sub_focus = Some(child_sub.clone());
+                NestedStreamOutcome {
+                    handled: true,
+                    changed: true,
+                    expanded_children: did_expand,
+                    scroll_target: Some(StreamScrollTarget::FocusBody {
+                        index: self.focused_idx,
+                        sub_key: Some(child_sub),
+                        is_down: true,
+                    }),
+                    ..Default::default()
+                }
+            }
+            NestedStreamCommand::NextNested | NestedStreamCommand::PrevNested => {
+                if item_keys.is_empty() {
+                    return NestedStreamOutcome::default();
+                }
+                self.clamp_focus_index(item_keys.len());
+                let Some(&root_key) = item_keys.get(self.focused_idx) else {
+                    return NestedStreamOutcome::default();
+                };
+                let forward = cmd == NestedStreamCommand::NextNested;
+                let cur_path = self
+                    .sub_focus
+                    .as_ref()
+                    .and_then(|s| adapter.nested_path(s))
+                    .map(<[u64]>::to_vec);
+                let Some(next_path_opt) =
+                    self.reply_tree
+                        .step_dfs(root_key, cur_path.as_deref(), forward)
+                else {
+                    return NestedStreamOutcome::default();
+                };
+                let next_sub = match next_path_opt {
+                    Some(p) => adapter.make_nested_sub_key(p),
+                    None => None,
+                };
+                self.sub_focus = next_sub.clone();
+                NestedStreamOutcome {
+                    handled: true,
+                    changed: true,
+                    scroll_target: Some(StreamScrollTarget::FocusBody {
+                        index: self.focused_idx,
+                        sub_key: next_sub,
+                        is_down: forward,
+                    }),
+                    ..Default::default()
+                }
+            }
+            NestedStreamCommand::JumpToNestedPost => {
+                if item_keys.is_empty() {
+                    return NestedStreamOutcome::default();
+                }
+                self.clamp_focus_index(item_keys.len());
+                let Some(target_key) = self
+                    .sub_focus
+                    .as_ref()
+                    .and_then(|s| adapter.jump_target_key(self.focused_idx, s))
+                else {
+                    return NestedStreamOutcome::default();
+                };
+                let clamped_target = clamp_stream_item_key(target_key);
+                if let Some(target_idx) = item_keys
+                    .iter()
+                    .position(|&k| clamp_stream_item_key(k) == clamped_target)
+                {
+                    if let Some(&origin_key) = item_keys.get(self.focused_idx) {
+                        self.jump_list.record_jump(StreamJumpEntry::new(
+                            origin_key,
+                            self.sub_focus.clone(),
+                            self.scroll_y,
+                        ));
+                    }
+                    let _ = self.set_focus(target_idx, None);
+                    return NestedStreamOutcome {
+                        handled: true,
+                        changed: true,
+                        scroll_target: Some(StreamScrollTarget::AlignEdge {
+                            index: target_idx,
+                            sub_key: None,
+                            align_top: true,
+                        }),
+                        ..Default::default()
+                    };
+                }
+                NestedStreamOutcome {
+                    handled: false,
+                    jump_target_not_local: Some(target_key),
+                    ..Default::default()
+                }
+            }
+        }
+    }
+
+    /// Executes a [`NestedStreamCommand`] on a flat-indexed nested stream where every visible node
+    /// occupies a root slot `0..len` (e.g., Reddit threaded comments with OP at index `0`).
+    ///
+    /// Handles level-wise sibling `j`/`k`, `h`/`l` parent/child, full-tree visible DFS `J`/`K`,
+    /// `G` landing on the last top-level root item (with `jump_list` recording), `gg` top jump,
+    /// `Ctrl+o`/`Ctrl+i` jump-list restore, and standard scroll/selection commands.
+    pub fn execute_flat_nested_command(
+        &mut self,
+        cmd: NestedStreamCommand,
+        item_keys: &[u64],
+        tree: &impl FlatNestedTree,
+        scroll_step_px: f32,
+    ) -> NestedStreamOutcome<SubKey>
+    where
+        SubKey: Clone + PartialEq,
+    {
+        let len = item_keys.len();
+        if len == 0 {
+            return match cmd {
+                NestedStreamCommand::Stream(sc) => {
+                    self.execute_command(sc, item_keys, scroll_step_px).into()
+                }
+                _ => NestedStreamOutcome::default(),
+            };
+        }
+
+        match cmd {
+            NestedStreamCommand::Stream(StreamCommand::Next | StreamCommand::Prev) => {
+                self.clamp_focus_index(len);
+                let cur = self.focused_idx;
+                let is_down = cmd == NestedStreamCommand::Stream(StreamCommand::Next);
+                if let Some(nav) = tree.neighbors(cur) {
+                    let target = if is_down {
+                        if cur == 0 {
+                            nav.first_child_idx
+                        } else {
+                            nav.next_sibling_idx
+                        }
+                    } else {
+                        nav.prev_sibling_idx
+                            .or_else(|| (nav.parent_idx == Some(0)).then_some(0))
+                    };
+                    if let Some(idx) = target.filter(|&i| i < len) {
+                        self.focused_idx = idx;
+                        self.sub_focus = None;
+                        return NestedStreamOutcome {
+                            handled: true,
+                            changed: true,
+                            scroll_target: Some(StreamScrollTarget::FocusStep {
+                                index: idx,
+                                sub_key: None,
+                                is_down,
+                            }),
+                            ..Default::default()
+                        };
+                    }
+                }
+                NestedStreamOutcome {
+                    handled: true,
+                    ..Default::default()
+                }
+            }
+            NestedStreamCommand::Stream(StreamCommand::Bottom) => {
+                self.clamp_focus_index(len);
+                let target = tree
+                    .last_top_level_idx()
+                    .filter(|&i| i < len)
+                    .unwrap_or(0);
+                let prev_idx = self.focused_idx;
+                let had_sub = self.sub_focus.is_some();
+                let changed = prev_idx != target || had_sub;
+                if changed && let Some(&cur_key) = item_keys.get(prev_idx) {
+                    self.jump_list.record_jump(StreamJumpEntry::new(
+                        cur_key,
+                        self.sub_focus.clone(),
+                        self.scroll_y,
+                    ));
+                }
+                self.focused_idx = target;
+                self.sub_focus = None;
+                NestedStreamOutcome {
+                    handled: true,
+                    changed,
+                    scroll_target: Some(StreamScrollTarget::FocusStep {
+                        index: target,
+                        sub_key: None,
+                        is_down: true,
+                    }),
+                    ..Default::default()
+                }
+            }
+            NestedStreamCommand::Stream(other) => {
+                self.execute_command(other, item_keys, scroll_step_px)
+                    .into()
+            }
+            NestedStreamCommand::NestParent => {
+                self.clamp_focus_index(len);
+                if let Some(nav) = tree.neighbors(self.focused_idx)
+                    && let Some(parent_idx) = nav.parent_idx.filter(|&i| i < len)
+                {
+                    self.focused_idx = parent_idx;
+                    self.sub_focus = None;
+                    return NestedStreamOutcome {
+                        handled: true,
+                        changed: true,
+                        scroll_target: Some(StreamScrollTarget::FocusStep {
+                            index: parent_idx,
+                            sub_key: None,
+                            is_down: false,
+                        }),
+                        ..Default::default()
+                    };
+                }
+                NestedStreamOutcome::default()
+            }
+            NestedStreamCommand::NestChild => {
+                self.clamp_focus_index(len);
+                if let Some(nav) = tree.neighbors(self.focused_idx)
+                    && let Some(child_idx) = nav.first_child_idx.filter(|&i| i < len)
+                {
+                    self.focused_idx = child_idx;
+                    self.sub_focus = None;
+                    return NestedStreamOutcome {
+                        handled: true,
+                        changed: true,
+                        scroll_target: Some(StreamScrollTarget::FocusStep {
+                            index: child_idx,
+                            sub_key: None,
+                            is_down: true,
+                        }),
+                        ..Default::default()
+                    };
+                }
+                NestedStreamOutcome::default()
+            }
+            NestedStreamCommand::NextNested | NestedStreamCommand::PrevNested => {
+                self.clamp_focus_index(len);
+                let is_next = cmd == NestedStreamCommand::NextNested;
+                let cur = self.focused_idx;
+                let target = if is_next {
+                    (cur + 1).min(len - 1)
+                } else {
+                    cur.saturating_sub(1)
+                };
+                if target != cur || self.sub_focus.is_some() {
+                    self.focused_idx = target;
+                    self.sub_focus = None;
+                    NestedStreamOutcome {
+                        handled: true,
+                        changed: true,
+                        scroll_target: Some(StreamScrollTarget::FocusStep {
+                            index: target,
+                            sub_key: None,
+                            is_down: is_next,
+                        }),
+                        ..Default::default()
+                    }
+                } else {
+                    NestedStreamOutcome {
+                        handled: true,
+                        ..Default::default()
+                    }
+                }
+            }
+            NestedStreamCommand::JumpToNestedPost => NestedStreamOutcome::default(),
+        }
+    }
+
     /// Steps focus to the next (`forward == true`) or previous (`forward == false`) index in
     /// ascending `matching_indices` with wrap-around, clearing `sub_focus`.
     pub fn step_search_match(
@@ -3211,5 +3781,409 @@ mod tests {
 
         // l on a leaf with no replies returns None
         assert_eq!(tree.step_first_child(100, Some(&[100, 202, 302]), |_| Vec::new()), None);
+    }
+
+    #[test]
+    fn test_nested_stream_command_action_name_roundtrip() {
+        for cmd in StreamCommand::ALL {
+            let wrapped = NestedStreamCommand::Stream(cmd);
+            let name = wrapped.action_name();
+            assert_eq!(NestedStreamCommand::from_action_name(name), Some(wrapped));
+        }
+        for nested in [
+            NestedStreamCommand::NestParent,
+            NestedStreamCommand::NestChild,
+            NestedStreamCommand::NextNested,
+            NestedStreamCommand::PrevNested,
+            NestedStreamCommand::JumpToNestedPost,
+        ] {
+            let name = nested.action_name();
+            assert_eq!(NestedStreamCommand::from_action_name(name), Some(nested));
+        }
+        assert_eq!(NestedStreamCommand::from_action_name("not_a_cmd"), None);
+    }
+
+    #[test]
+    fn test_execute_inline_nested_command_full_lifecycle() {
+        let keys = [100u64, 201, 202, 301];
+        let adapter = InlineNestedPathAdapter::with_lazy_targets(|_root_idx, parent| match parent {
+            [100] => vec![201, 202],
+            [100, 201] => vec![301, 999], // 301 is local, 999 is non-local
+            _ => Vec::new(),
+        });
+
+        let mut stream = VirtualStream::<NestedPath>::new();
+        stream.scroll_y = 240.0;
+
+        // Empty stream returns clean no-op
+        let mut empty = VirtualStream::<NestedPath>::new();
+        assert!(!empty
+            .execute_inline_nested_command(NestedStreamCommand::NestChild, &[], &adapter, 80.0)
+            .handled);
+        assert!(!empty
+            .execute_inline_nested_command(NestedStreamCommand::NextNested, &[], &adapter, 80.0)
+            .handled);
+        assert!(!empty
+            .execute_inline_nested_command(
+                NestedStreamCommand::JumpToNestedPost,
+                &[],
+                &adapter,
+                80.0
+            )
+            .handled);
+
+        // h at root is unhandled no-op
+        let h_root = stream.execute_inline_nested_command(
+            NestedStreamCommand::NestParent,
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(!h_root.handled);
+        assert!(!h_root.changed);
+
+        // l at root lazily expands [201, 202] and focuses [100, 201]
+        let l1 = stream.execute_inline_nested_command(
+            NestedStreamCommand::NestChild,
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(l1.handled && l1.changed && l1.expanded_children);
+        assert_eq!(stream.sub_focus, Some(vec![100, 201]));
+        assert_eq!(
+            l1.scroll_target,
+            Some(StreamScrollTarget::FocusBody {
+                index: 0,
+                sub_key: Some(vec![100, 201]),
+                is_down: true,
+            })
+        );
+
+        // j/k while nested steps siblings [100, 201] <-> [100, 202] and clamps at boundaries
+        let k_clamp = stream.execute_inline_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::Prev),
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(k_clamp.handled && !k_clamp.changed);
+        assert_eq!(stream.sub_focus, Some(vec![100, 201]));
+
+        let j_sib = stream.execute_inline_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::Next),
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(j_sib.handled && j_sib.changed);
+        assert_eq!(stream.sub_focus, Some(vec![100, 202]));
+
+        let j_clamp = stream.execute_inline_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::Next),
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(j_clamp.handled && !j_clamp.changed);
+        assert_eq!(stream.focused_idx, 0);
+
+        // Step back to [100, 201], expand depth-2 [301, 999] with l
+        let _ = stream.execute_inline_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::Prev),
+            &keys,
+            &adapter,
+            80.0,
+        );
+        let l2 = stream.execute_inline_nested_command(
+            NestedStreamCommand::NestChild,
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(l2.handled && l2.changed && l2.expanded_children);
+        assert_eq!(stream.sub_focus, Some(vec![100, 201, 301]));
+
+        // J/K pre-order DFS traversal: [100, 201, 301] -> [100, 201, 999] -> [100, 202] -> None (root)
+        let dfs1 = stream.execute_inline_nested_command(
+            NestedStreamCommand::NextNested,
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(dfs1.handled && dfs1.changed);
+        assert_eq!(stream.sub_focus, Some(vec![100, 201, 999]));
+
+        // T on non-local target 999 returns handled=false with jump_target_not_local=Some(999)
+        let t_nonlocal = stream.execute_inline_nested_command(
+            NestedStreamCommand::JumpToNestedPost,
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(!t_nonlocal.handled);
+        assert_eq!(t_nonlocal.jump_target_not_local, Some(999));
+
+        // K steps back to [100, 201, 301], then T jumps to local root idx 3 (key 301) and pushes jump_list
+        let _ = stream.execute_inline_nested_command(
+            NestedStreamCommand::PrevNested,
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert_eq!(stream.sub_focus, Some(vec![100, 201, 301]));
+        let t_local = stream.execute_inline_nested_command(
+            NestedStreamCommand::JumpToNestedPost,
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(t_local.handled && t_local.changed);
+        assert_eq!(stream.focused_idx, 3);
+        assert_eq!(stream.sub_focus, None);
+        assert_eq!(
+            t_local.scroll_target,
+            Some(StreamScrollTarget::AlignEdge {
+                index: 3,
+                sub_key: None,
+                align_top: true,
+            })
+        );
+
+        // Ctrl+o (JumpBack) restores exact root idx 0, sub_focus [100, 201, 301], and scroll_y 240.0
+        let back = stream.execute_inline_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::JumpBack),
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(back.handled && back.jump_restored);
+        assert_eq!(stream.focused_idx, 0);
+        assert_eq!(stream.sub_focus, Some(vec![100, 201, 301]));
+        assert_eq!(back.scroll_to_y, Some(240.0));
+
+        // G (Bottom) clears stale nested focus and lands on last root item
+        let bottom = stream.execute_inline_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::Bottom),
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(bottom.handled && bottom.changed);
+        assert_eq!(stream.focused_idx, 3);
+        assert_eq!(stream.sub_focus, None);
+        assert_eq!(bottom.scroll_target, Some(StreamScrollTarget::SnapEnd));
+
+        // gg (Top) lands on item 0 and clears sub_focus
+        let top = stream.execute_inline_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::Top),
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(top.handled && top.changed);
+        assert_eq!(stream.focused_idx, 0);
+        assert_eq!(stream.sub_focus, None);
+        assert_eq!(top.scroll_target, Some(StreamScrollTarget::SnapStart));
+
+        // h from depth 2 -> depth 1 -> root
+        stream.sub_focus = Some(vec![100, 201, 301]);
+        let h1 = stream.execute_inline_nested_command(
+            NestedStreamCommand::NestParent,
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(h1.handled && h1.changed);
+        assert_eq!(stream.sub_focus, Some(vec![100, 201]));
+        let h2 = stream.execute_inline_nested_command(
+            NestedStreamCommand::NestParent,
+            &keys,
+            &adapter,
+            80.0,
+        );
+        assert!(h2.handled && h2.changed);
+        assert_eq!(stream.sub_focus, None);
+    }
+
+    #[test]
+    fn test_execute_flat_nested_command_tree_traversal_and_bottom_root() {
+        // Tree layout:
+        // 0: OP
+        //   1: Top-level A
+        //     2: Reply A.1
+        //     3: Reply A.2
+        //   4: Top-level B (collapsed/leaf)
+        //     5: (hypothetically hidden if collapsed, here let's put 5 under B so last_top_level_idx == 4)
+        struct MockFlatTree;
+        impl FlatNestedTree for MockFlatTree {
+            fn neighbors(&self, idx: usize) -> Option<FlatTreeNeighbors> {
+                match idx {
+                    0 => Some(FlatTreeNeighbors {
+                        parent_idx: None,
+                        first_child_idx: Some(1),
+                        prev_sibling_idx: None,
+                        next_sibling_idx: None,
+                    }),
+                    1 => Some(FlatTreeNeighbors {
+                        parent_idx: Some(0),
+                        first_child_idx: Some(2),
+                        prev_sibling_idx: None,
+                        next_sibling_idx: Some(4),
+                    }),
+                    2 => Some(FlatTreeNeighbors {
+                        parent_idx: Some(1),
+                        first_child_idx: None,
+                        prev_sibling_idx: None,
+                        next_sibling_idx: Some(3),
+                    }),
+                    3 => Some(FlatTreeNeighbors {
+                        parent_idx: Some(1),
+                        first_child_idx: None,
+                        prev_sibling_idx: Some(2),
+                        next_sibling_idx: None,
+                    }),
+                    4 => Some(FlatTreeNeighbors {
+                        parent_idx: Some(0),
+                        first_child_idx: Some(5),
+                        prev_sibling_idx: Some(1),
+                        next_sibling_idx: None,
+                    }),
+                    5 => Some(FlatTreeNeighbors {
+                        parent_idx: Some(4),
+                        first_child_idx: None,
+                        prev_sibling_idx: None,
+                        next_sibling_idx: None,
+                    }),
+                    _ => None,
+                }
+            }
+
+            fn last_top_level_idx(&self) -> Option<usize> {
+                Some(4)
+            }
+        }
+
+        let keys = [0u64, 1, 2, 3, 4, 5];
+        let tree = MockFlatTree;
+        let mut stream = VirtualStream::<String>::new();
+        stream.scroll_y = 120.0;
+
+        // Empty stream no-op
+        let mut empty = VirtualStream::<String>::new();
+        assert!(!empty
+            .execute_flat_nested_command(NestedStreamCommand::NestChild, &[], &tree, 80.0)
+            .handled);
+
+        // j from OP (0) enters first top-level comment (1); j again steps sibling to (4)
+        let r1 = stream.execute_flat_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::Next),
+            &keys,
+            &tree,
+            80.0,
+        );
+        assert!(r1.handled && r1.changed);
+        assert_eq!(stream.focused_idx, 1);
+
+        let r2 = stream.execute_flat_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::Next),
+            &keys,
+            &tree,
+            80.0,
+        );
+        assert!(r2.handled && r2.changed);
+        assert_eq!(stream.focused_idx, 4);
+
+        // k from (4) -> (1) -> (0) OP
+        let _ = stream.execute_flat_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::Prev),
+            &keys,
+            &tree,
+            80.0,
+        );
+        assert_eq!(stream.focused_idx, 1);
+        let _ = stream.execute_flat_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::Prev),
+            &keys,
+            &tree,
+            80.0,
+        );
+        assert_eq!(stream.focused_idx, 0);
+
+        // l dives 0 -> 1 -> 2; l on leaf (2) returns handled=false (caller can uncollapse/load-more)
+        let _ = stream.execute_flat_nested_command(
+            NestedStreamCommand::NestChild,
+            &keys,
+            &tree,
+            80.0,
+        );
+        assert_eq!(stream.focused_idx, 1);
+        let _ = stream.execute_flat_nested_command(
+            NestedStreamCommand::NestChild,
+            &keys,
+            &tree,
+            80.0,
+        );
+        assert_eq!(stream.focused_idx, 2);
+        let l_leaf = stream.execute_flat_nested_command(
+            NestedStreamCommand::NestChild,
+            &keys,
+            &tree,
+            80.0,
+        );
+        assert!(!l_leaf.handled && !l_leaf.changed);
+
+        // J/K full-tree visible DFS pre-order: 2 -> 3 -> 4
+        let _ = stream.execute_flat_nested_command(
+            NestedStreamCommand::NextNested,
+            &keys,
+            &tree,
+            80.0,
+        );
+        assert_eq!(stream.focused_idx, 3);
+        let _ = stream.execute_flat_nested_command(
+            NestedStreamCommand::NextNested,
+            &keys,
+            &tree,
+            80.0,
+        );
+        assert_eq!(stream.focused_idx, 4);
+        let _ = stream.execute_flat_nested_command(
+            NestedStreamCommand::PrevNested,
+            &keys,
+            &tree,
+            80.0,
+        );
+        assert_eq!(stream.focused_idx, 3);
+
+        // h climbs 3 -> 1 -> 0
+        let _ = stream.execute_flat_nested_command(
+            NestedStreamCommand::NestParent,
+            &keys,
+            &tree,
+            80.0,
+        );
+        assert_eq!(stream.focused_idx, 1);
+
+        // G lands on last top-level comment (4), NOT deepest leaf (5), and records jump in jump_list
+        let bottom = stream.execute_flat_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::Bottom),
+            &keys,
+            &tree,
+            80.0,
+        );
+        assert!(bottom.handled && bottom.changed);
+        assert_eq!(stream.focused_idx, 4);
+
+        // Ctrl+o restores prior focus (1) and scroll_y (120.0)
+        let back = stream.execute_flat_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::JumpBack),
+            &keys,
+            &tree,
+            80.0,
+        );
+        assert!(back.handled && back.jump_restored);
+        assert_eq!(stream.focused_idx, 1);
+        assert_eq!(back.scroll_to_y, Some(120.0));
     }
 }

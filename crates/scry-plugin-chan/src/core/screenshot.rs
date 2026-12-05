@@ -33,23 +33,40 @@ impl RenderedScreenshot {
     }
 }
 
-/// Resolves the canonical destination path for saving a [`ScreenshotPlan`] according to `settings`.
+/// Resolves the canonical destination path for saving a [`ScreenshotPlan`] according to `settings`
+/// and the active shell screenshot preferences.
 pub fn resolve_screenshot_output_path(
     settings: &AppSettings,
     plan: &ScreenshotPlan,
     fallback_op_time: u64,
+    storage_mode: scry_core::ScreenshotStorageMode,
+    screenshots_directory: &std::path::Path,
 ) -> PathBuf {
-    settings.resolve_screenshot_output_path(plan, fallback_op_time)
+    settings.resolve_screenshot_output_path(
+        plan,
+        fallback_op_time,
+        storage_mode,
+        screenshots_directory,
+    )
 }
 
-/// Resolves the site-qualified destination path for saving a [`ScreenshotPlan`] according to `settings`.
+/// Resolves the site-qualified destination path for saving a [`ScreenshotPlan`] according to `settings`
+/// and the active shell screenshot preferences.
 pub fn resolve_screenshot_output_path_for_site(
     settings: &AppSettings,
     site_id: &crate::model::api::SiteId,
     plan: &ScreenshotPlan,
     fallback_op_time: u64,
+    storage_mode: scry_core::ScreenshotStorageMode,
+    screenshots_directory: &std::path::Path,
 ) -> PathBuf {
-    settings.resolve_screenshot_output_path_for_site(site_id, plan, fallback_op_time)
+    settings.resolve_screenshot_output_path_for_site(
+        site_id,
+        plan,
+        fallback_op_time,
+        storage_mode,
+        screenshots_directory,
+    )
 }
 
 /// Toolkit-free point-in-time snapshot of a tab's state, `ScreenshotPlan`, and layout settings
@@ -109,7 +126,7 @@ impl ChanScreenshotJob {
                 &tab_title,
                 &core.compiled_filters,
                 scope,
-                &core.settings.screenshot_filename_config,
+                &core.screenshot_prefs.filename_config,
             )
             .ok_or_else(|| "No visible posts to screenshot".to_string())?;
 
@@ -165,12 +182,14 @@ impl ChanScreenshotJob {
             _ => core.tab_site_id(topo, Some(tab_id)),
         };
 
-        let save_dest = if !is_private && core.settings.screenshot_save_to_archive {
+        let save_dest = if !is_private && core.screenshot_prefs.save_to_disk {
             Some(resolve_screenshot_output_path_for_site(
                 &core.settings,
                 &resolved_site_id,
                 &plan,
                 fallback_op_time,
+                core.screenshot_prefs.storage_mode,
+                &core.screenshot_prefs.screenshots_directory,
             ))
         } else {
             None
@@ -204,7 +223,7 @@ impl ChanScreenshotJob {
             crop_to_content_width,
             effective_theme,
             save_dest,
-            copy_to_clipboard: core.settings.screenshot_copy_to_clipboard,
+            copy_to_clipboard: core.screenshot_prefs.copy_to_clipboard,
         })
     }
 
@@ -295,34 +314,14 @@ impl ChanScreenshotJob {
             item_ids: job.plan.post_nos.clone(),
             is_container,
         };
-        let core_fn_cfg = scry_core::ScreenshotFilenameConfig {
-            thread_template: core.settings.screenshot_filename_config.thread_template.clone(),
-            container_template: core
-                .settings
-                .screenshot_filename_config
-                .container_template
-                .clone(),
-            target_single_post: core
-                .settings
-                .screenshot_filename_config
-                .target_single_post
-                .clone(),
-            target_selected_posts: core
-                .settings
-                .screenshot_filename_config
-                .target_selected_posts
-                .clone(),
-            target_full_stream: core
-                .settings
-                .screenshot_filename_config
-                .target_full_stream
-                .clone(),
-        };
         let unix_now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let unified_filename = core_fn_cfg.format_filename_utc(&metadata, unix_now);
+        let unified_filename = core
+            .screenshot_prefs
+            .filename_config
+            .format_filename_utc(&metadata, unix_now);
         job.plan.filename = unified_filename.clone();
 
         Ok(scry_runtime::PreparedStreamScreenshot {
@@ -372,11 +371,18 @@ impl ChanScreenshotJob {
             prep.mode,
             prep.expand_images,
             render_width,
-            &prep.settings.screenshot_filename_config,
+            &prep.screenshot_filename_config,
         )?;
 
         let save_dest = Some(prep.output.clone().unwrap_or_else(|| {
-            resolve_screenshot_output_path_for_site(&prep.settings, site_id, &plan, op_time)
+            resolve_screenshot_output_path_for_site(
+                &prep.settings,
+                site_id,
+                &plan,
+                op_time,
+                prep.screenshot_storage_mode,
+                &prep.screenshots_directory,
+            )
         }));
 
         Ok(Self {

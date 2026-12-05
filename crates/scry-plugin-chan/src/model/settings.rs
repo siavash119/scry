@@ -21,25 +21,12 @@ pub use crate::model::archive_store::{
     DEFAULT_ARCHIVE_THREAD_FOLDER_TEMPLATE,
 };
 use crate::model::cookie_store::ChanCookieStore;
-pub use crate::model::screenshot_filename::{
+pub use crate::model::session::ScreenshotPlan;
+pub use scry_core::{
     DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE, DEFAULT_SCREENSHOT_TARGET_FULL_STREAM,
     DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS, DEFAULT_SCREENSHOT_TARGET_SINGLE_POST,
-    DEFAULT_SCREENSHOT_THREAD_TEMPLATE, ScreenshotFilenameConfig, ScreenshotPlan,
+    DEFAULT_SCREENSHOT_THREAD_TEMPLATE, ScreenshotFilenameConfig, ScreenshotStorageMode,
 };
-
-/// Configures where rendered screenshots are saved on disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ScreenshotStorageMode {
-    /// Save all screenshots into the dedicated hard path (`AppSettings::screenshots_directory`,
-    /// defaulting to `{data_folder}/scry-chan/screenshots/`).
-    #[default]
-    HardPath,
-    /// Save screenshots into a `screenshots/` folder relative to the source data:
-    /// - Single thread: `{thread_folder}/screenshots/`
-    /// - Mixed threads (container): `{archives_folder}/screenshots/`
-    RelativeToData,
-}
 
 /// Ergonomic alias re-exporting [`scry_core::CardWidthMode`] (`Tight`, `Fixed`, `Expand`).
 pub type PostCardWidthMode = scry_core::CardWidthMode;
@@ -76,12 +63,6 @@ pub struct AppSettings {
     pub post_filters: HashMap<String, String>,
     pub default_post_name: String,
     pub deletion_password: String,
-    pub screenshot_save_to_archive: bool,
-    pub screenshot_copy_to_clipboard: bool,
-    pub screenshots_directory: PathBuf,
-    pub screenshots_directory_override: Option<PathBuf>,
-    pub screenshot_storage_mode: ScreenshotStorageMode,
-    pub screenshot_filename_config: ScreenshotFilenameConfig,
     pub enforce_rate_limits: bool,
     pub chan_api_min_interval_ms: u64,
     pub chan_media_max_concurrent: usize,
@@ -134,16 +115,6 @@ struct AppSettingsWire {
     #[serde(default = "generate_default_password")]
     deletion_password: String,
     #[serde(default = "default_true")]
-    screenshot_save_to_archive: bool,
-    #[serde(default = "default_true")]
-    screenshot_copy_to_clipboard: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    screenshots_directory: Option<PathBuf>,
-    #[serde(default)]
-    screenshot_storage_mode: ScreenshotStorageMode,
-    #[serde(default)]
-    screenshot_filename_config: ScreenshotFilenameConfig,
-    #[serde(default = "default_true")]
     enforce_rate_limits: bool,
     #[serde(default = "default_chan_api_min_interval_ms")]
     chan_api_min_interval_ms: u64,
@@ -169,13 +140,6 @@ impl From<AppSettings> for AppSettingsWire {
                 .then_some(s.storage_directory)
         });
 
-        let os_screenshots = dirs_screenshots_dir();
-        let screenshots_directory = s.screenshots_directory_override.or_else(|| {
-            (!s.screenshots_directory.as_os_str().is_empty()
-                && s.screenshots_directory != os_screenshots)
-                .then_some(s.screenshots_directory)
-        });
-
         Self {
             storage_directory,
             archive_naming_config: s.archive_naming_config,
@@ -199,11 +163,6 @@ impl From<AppSettings> for AppSettingsWire {
             post_filters: s.post_filters,
             default_post_name: s.default_post_name,
             deletion_password: s.deletion_password,
-            screenshot_save_to_archive: s.screenshot_save_to_archive,
-            screenshot_copy_to_clipboard: s.screenshot_copy_to_clipboard,
-            screenshots_directory,
-            screenshot_storage_mode: s.screenshot_storage_mode,
-            screenshot_filename_config: s.screenshot_filename_config,
             enforce_rate_limits: s.enforce_rate_limits,
             chan_api_min_interval_ms: AppSettings::clamp_api_min_interval_ms(
                 s.chan_api_min_interval_ms,
@@ -240,14 +199,6 @@ impl From<AppSettingsWire> for AppSettings {
             .clone()
             .unwrap_or(os_storage);
 
-        let os_screenshots = default_screenshots_dir();
-        let screenshots_directory_override = w
-            .screenshots_directory
-            .filter(|p| !p.as_os_str().is_empty() && p != &os_screenshots);
-        let screenshots_directory = screenshots_directory_override
-            .clone()
-            .unwrap_or(os_screenshots);
-
         let site_registry = if let Some(mut reg) = w.site_registry {
             reg.normalize();
             reg
@@ -283,7 +234,6 @@ impl From<AppSettingsWire> for AppSettings {
             w.deletion_password = generate_default_password();
         }
         w.archive_naming_config.normalize();
-        w.screenshot_filename_config.normalize();
 
         let post_font_size = match w.post_font_size {
             Some(pt) => AppSettings::clamp_post_font_size(pt),
@@ -315,12 +265,6 @@ impl From<AppSettingsWire> for AppSettings {
             post_filters: w.post_filters,
             default_post_name: w.default_post_name,
             deletion_password: w.deletion_password,
-            screenshot_save_to_archive: w.screenshot_save_to_archive,
-            screenshot_copy_to_clipboard: w.screenshot_copy_to_clipboard,
-            screenshots_directory,
-            screenshots_directory_override,
-            screenshot_storage_mode: w.screenshot_storage_mode,
-            screenshot_filename_config: w.screenshot_filename_config,
             enforce_rate_limits: w.enforce_rate_limits,
             chan_api_min_interval_ms: AppSettings::clamp_api_min_interval_ms(
                 w.chan_api_min_interval_ms,
@@ -349,10 +293,6 @@ impl From<AppSettingsWire> for AppSettings {
 
 fn default_true() -> bool {
     true
-}
-
-fn default_screenshots_dir() -> PathBuf {
-    dirs_screenshots_dir()
 }
 
 pub const DEFAULT_AUTO_UPDATE_INTERVAL_SECS: u64 = 30;
@@ -451,12 +391,6 @@ impl Default for AppSettings {
             post_filters: HashMap::new(),
             default_post_name: String::new(),
             deletion_password: generate_default_password(),
-            screenshot_save_to_archive: true,
-            screenshot_copy_to_clipboard: true,
-            screenshots_directory: dirs_screenshots_dir(),
-            screenshots_directory_override: None,
-            screenshot_storage_mode: ScreenshotStorageMode::HardPath,
-            screenshot_filename_config: ScreenshotFilenameConfig::default(),
             enforce_rate_limits: true,
             chan_api_min_interval_ms: DEFAULT_CHAN_API_MIN_INTERVAL_MS,
             chan_media_max_concurrent: DEFAULT_CHAN_MEDIA_MAX_CONCURRENT,
@@ -685,65 +619,37 @@ impl AppSettings {
         }
     }
 
-    /// Binds unset directory overrides to isolated plugin-context defaults (`<plugin_data_dir>/storage`
-    /// and `<plugin_data_dir>/screenshots`), preserving any user-customized override paths.
-    pub fn bind_default_dirs(&mut self, default_storage: PathBuf, default_screenshots: PathBuf) {
+    /// Binds an unset `storage_directory_override` to the isolated plugin-context default
+    /// (`<plugin_data_dir>/storage`), preserving any user-customized override path.
+    pub fn bind_default_storage_dir(&mut self, default_storage: PathBuf) {
         Self::bind_dir_field(
             &mut self.storage_directory,
             &mut self.storage_directory_override,
             &dirs_storage_dir(),
             default_storage,
         );
-        Self::bind_dir_field(
-            &mut self.screenshots_directory,
-            &mut self.screenshots_directory_override,
-            &dirs_screenshots_dir(),
-            default_screenshots,
-        );
     }
 
-    /// Updates default-bound `storage_directory` and `screenshots_directory` when the active
-    /// profile data directory changes, while preserving explicit user overrides.
-    pub fn rebind_profile_data_dirs(
-        &mut self,
-        prev_storage: &Path,
-        prev_screenshots: &Path,
-        new_storage: PathBuf,
-        new_screenshots: PathBuf,
-    ) {
+    /// Updates default-bound `storage_directory` when the active profile data directory changes,
+    /// while preserving explicit user overrides.
+    pub fn rebind_profile_storage_dir(&mut self, prev_storage: &Path, new_storage: PathBuf) {
         Self::rebind_dir_field(
             &mut self.storage_directory,
             &mut self.storage_directory_override,
             prev_storage,
             new_storage,
         );
-        Self::rebind_dir_field(
-            &mut self.screenshots_directory,
-            &mut self.screenshots_directory_override,
-            prev_screenshots,
-            new_screenshots,
-        );
     }
 
     /// Produces a portable copy of settings for JSON bundle export, omitting machine-local default
-    /// paths (`default_storage` / `default_screenshots`) while preserving explicit overrides.
-    pub fn to_portable_export(
-        &self,
-        default_storage: &Path,
-        default_screenshots: &Path,
-    ) -> Self {
+    /// `storage_directory` while preserving explicit overrides.
+    pub fn to_portable_export(&self, default_storage: &Path) -> Self {
         let mut exported = self.clone();
         Self::export_dir_field(
             &mut exported.storage_directory,
             &mut exported.storage_directory_override,
             default_storage,
             Self::default_storage_dir(),
-        );
-        Self::export_dir_field(
-            &mut exported.screenshots_directory,
-            &mut exported.screenshots_directory_override,
-            default_screenshots,
-            Self::default_screenshots_dir(),
         );
         exported
     }
@@ -753,13 +659,6 @@ impl AppSettings {
         self.storage_directory_override = None;
         self.storage_directory = default_dir;
         self.storage_directory.to_string_lossy().to_string()
-    }
-
-    /// Resets `screenshots_directory` to `default_dir`, clearing `screenshots_directory_override`, and returns its display string.
-    pub fn reset_screenshots_directory_to(&mut self, default_dir: PathBuf) -> String {
-        self.screenshots_directory_override = None;
-        self.screenshots_directory = default_dir;
-        self.screenshots_directory.to_string_lossy().to_string()
     }
 
     /// Serializes and saves application settings to the specified file path.
@@ -780,11 +679,7 @@ impl AppSettings {
         if settings.deletion_password.trim().is_empty() {
             settings.deletion_password = generate_default_password();
         }
-        if settings.screenshots_directory.as_os_str().is_empty() {
-            settings.screenshots_directory = Self::default_screenshots_dir();
-        }
         settings.archive_naming_config.normalize();
-        settings.screenshot_filename_config.normalize();
         Some(settings)
     }
 
@@ -793,37 +688,38 @@ impl AppSettings {
         dirs_storage_dir()
     }
 
-    /// Returns the OS-level default screenshots directory: `dirs::data_dir()/scry-chan/screenshots/`.
-    pub fn default_screenshots_dir() -> PathBuf {
-        dirs_screenshots_dir()
-    }
-
     /// Resolves the canonical destination path for saving a [`ScreenshotPlan`] according to
-    /// `self.screenshot_storage_mode` on `self.site_registry.default_site`.
+    /// `storage_mode` and `screenshots_directory` on `self.site_registry.default_site`.
     pub fn resolve_screenshot_output_path(
         &self,
         plan: &ScreenshotPlan,
         fallback_op_time: u64,
+        storage_mode: ScreenshotStorageMode,
+        screenshots_directory: &Path,
     ) -> PathBuf {
         self.resolve_screenshot_output_path_for_site(
             &self.site_registry.default_site,
             plan,
             fallback_op_time,
+            storage_mode,
+            screenshots_directory,
         )
     }
 
     /// Resolves the site-qualified destination path for saving a [`ScreenshotPlan`] according to
-    /// `self.screenshot_storage_mode` (`{storage_dir}/{site_id}/{board}/.../screenshots/` under
-    /// `ScreenshotStorageMode::RelativeToData`).
+    /// `storage_mode` (`{storage_dir}/{site_id}/{board}/.../screenshots/` under
+    /// `ScreenshotStorageMode::RelativeToArchive`).
     pub fn resolve_screenshot_output_path_for_site(
         &self,
         site_id: &SiteId,
         plan: &ScreenshotPlan,
         fallback_op_time: u64,
+        storage_mode: ScreenshotStorageMode,
+        screenshots_directory: &Path,
     ) -> PathBuf {
-        match self.screenshot_storage_mode {
-            ScreenshotStorageMode::HardPath => self.screenshots_directory.join(&plan.filename),
-            ScreenshotStorageMode::RelativeToData => {
+        match storage_mode {
+            ScreenshotStorageMode::HardPath => screenshots_directory.join(&plan.filename),
+            ScreenshotStorageMode::RelativeToArchive => {
                 let store = ArchiveStore::with_site_and_naming(
                     &self.storage_directory,
                     site_id.clone(),
@@ -865,7 +761,6 @@ pub struct SettingsReconciliation {
     pub settings_changed: bool,
     pub storage_dir_changed: bool,
     pub archive_naming_changed: bool,
-    pub screenshots_dir_changed: bool,
     pub sites_changed: bool,
     pub rate_limits_changed: bool,
     pub external_archives_changed: bool,
@@ -890,7 +785,6 @@ pub fn reconcile_settings_change(
         settings_changed: prev != next,
         storage_dir_changed: prev.storage_directory != next.storage_directory,
         archive_naming_changed: prev.archive_naming_config != next.archive_naming_config,
-        screenshots_dir_changed: prev.screenshots_directory != next.screenshots_directory,
         sites_changed: prev.site_registry != next.site_registry,
         rate_limits_changed,
         external_archives_changed,
@@ -1268,7 +1162,6 @@ pub struct ChanSettingsState {
     pub filter_draft_boards: String,
     pub filter_draft_error: Option<String>,
     pub storage_input: String,
-    pub screenshots_input: String,
     pub selected_site_id: SiteId,
     pub site_name_input: String,
     pub site_dialect_input: ChanDialect,
@@ -1292,11 +1185,6 @@ pub struct ChanSettingsState {
     pub deletion_password_input: String,
     pub archive_thread_folder_template_input: String,
     pub archive_media_filename_template_input: String,
-    pub screenshot_thread_template_input: String,
-    pub screenshot_container_template_input: String,
-    pub screenshot_target_single_input: String,
-    pub screenshot_target_selected_input: String,
-    pub screenshot_target_full_input: String,
     pub selected_archive_provider_id: String,
     pub selected_archive_name_input: String,
     pub selected_archive_base_url_input: String,
@@ -1338,7 +1226,6 @@ impl ChanSettingsState {
             filter_draft_boards: String::new(),
             filter_draft_error: None,
             storage_input: settings.storage_directory.to_string_lossy().to_string(),
-            screenshots_input: settings.screenshots_directory.to_string_lossy().to_string(),
             selected_site_id: selected_site.id.clone(),
             site_name_input: selected_site.name.clone(),
             site_dialect_input: selected_site.dialect,
@@ -1362,11 +1249,6 @@ impl ChanSettingsState {
             deletion_password_input: settings.deletion_password.clone(),
             archive_thread_folder_template_input: String::new(),
             archive_media_filename_template_input: String::new(),
-            screenshot_thread_template_input: String::new(),
-            screenshot_container_template_input: String::new(),
-            screenshot_target_single_input: String::new(),
-            screenshot_target_selected_input: String::new(),
-            screenshot_target_full_input: String::new(),
             selected_archive_provider_id: settings
                 .external_archives
                 .first()
@@ -1392,7 +1274,6 @@ impl ChanSettingsState {
         };
         state.sync_external_archive_inputs(settings);
         state.sync_archive_naming_inputs(settings);
-        state.sync_screenshot_filename_inputs(settings);
         state
     }
 
@@ -1419,14 +1300,12 @@ impl ChanSettingsState {
     /// Synchronizes all transient text/editor buffers from `settings`.
     pub fn sync_from_settings(&mut self, settings: &AppSettings) {
         self.storage_input = settings.storage_directory.to_string_lossy().to_string();
-        self.screenshots_input = settings.screenshots_directory.to_string_lossy().to_string();
         self.sync_site_inputs(settings);
         self.default_name_input = settings.default_post_name.clone();
         self.deletion_password_input = settings.deletion_password.clone();
         self.sync_numeric_inputs(settings);
         self.sync_external_archive_inputs(settings);
         self.sync_archive_naming_inputs(settings);
-        self.sync_screenshot_filename_inputs(settings);
         self.filter_inputs = settings.post_filters.clone();
         self.filter_draft_error = None;
     }
@@ -1609,29 +1488,6 @@ impl ChanSettingsState {
         self.domain_cookie_status = next_status;
     }
 
-    pub fn sync_screenshot_filename_inputs(&mut self, settings: &AppSettings) {
-        self.screenshot_thread_template_input = settings
-            .screenshot_filename_config
-            .effective_thread_template()
-            .to_string();
-        self.screenshot_container_template_input = settings
-            .screenshot_filename_config
-            .effective_container_template()
-            .to_string();
-        self.screenshot_target_single_input = settings
-            .screenshot_filename_config
-            .effective_target_single_post()
-            .to_string();
-        self.screenshot_target_selected_input = settings
-            .screenshot_filename_config
-            .effective_target_selected_posts()
-            .to_string();
-        self.screenshot_target_full_input = settings
-            .screenshot_filename_config
-            .effective_target_full_stream()
-            .to_string();
-    }
-
     /// Applies the staged `storage_input` directory path to `settings.storage_directory`.
     pub fn apply_storage_path(&mut self, settings: &mut AppSettings) -> Option<PathBuf> {
         let trimmed = self.storage_input.trim();
@@ -1653,77 +1509,6 @@ impl ChanSettingsState {
     ) -> PathBuf {
         self.storage_input = settings.reset_storage_directory_to(default_dir.clone());
         default_dir
-    }
-
-    /// Applies the staged `screenshots_input` directory path to `settings.screenshots_directory`.
-    pub fn apply_screenshots_path(&mut self, settings: &mut AppSettings) -> Option<PathBuf> {
-        let trimmed = self.screenshots_input.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let new_dir = PathBuf::from(trimmed);
-        settings.screenshots_directory = new_dir.clone();
-        settings.screenshots_directory_override = Some(new_dir.clone());
-        self.screenshots_input = new_dir.to_string_lossy().to_string();
-        Some(new_dir)
-    }
-
-    /// Resets `settings.screenshots_directory` and `self.screenshots_input` to `default_dir`.
-    pub fn reset_screenshots_path_to(
-        &mut self,
-        settings: &mut AppSettings,
-        default_dir: PathBuf,
-    ) -> PathBuf {
-        self.screenshots_input = settings.reset_screenshots_directory_to(default_dir.clone());
-        default_dir
-    }
-
-    /// Builds a normalized [`ScreenshotFilenameConfig`] from the current staged template inputs.
-    pub fn staged_screenshot_filename_config(&self) -> ScreenshotFilenameConfig {
-        let mut cfg = ScreenshotFilenameConfig {
-            thread_template: self.screenshot_thread_template_input.clone(),
-            container_template: self.screenshot_container_template_input.clone(),
-            target_single_post: self.screenshot_target_single_input.clone(),
-            target_selected_posts: self.screenshot_target_selected_input.clone(),
-            target_full_stream: self.screenshot_target_full_input.clone(),
-        };
-        cfg.normalize();
-        cfg
-    }
-
-    /// Returns `true` if any of the staged screenshot filename template inputs differ from `settings.screenshot_filename_config`.
-    pub fn is_screenshot_filename_config_dirty(&self, settings: &AppSettings) -> bool {
-        let active = &settings.screenshot_filename_config;
-        self.screenshot_thread_template_input.trim() != active.effective_thread_template()
-            || self.screenshot_container_template_input.trim()
-                != active.effective_container_template()
-            || self.screenshot_target_single_input.trim() != active.effective_target_single_post()
-            || self.screenshot_target_selected_input.trim()
-                != active.effective_target_selected_posts()
-            || self.screenshot_target_full_input.trim() != active.effective_target_full_stream()
-    }
-
-    /// Commits the staged screenshot filename templates into `settings.screenshot_filename_config`
-    /// and synchronizes the input buffers.
-    pub fn apply_screenshot_filename_config(
-        &mut self,
-        settings: &mut AppSettings,
-    ) -> ScreenshotFilenameConfig {
-        let cfg = self.staged_screenshot_filename_config();
-        settings.screenshot_filename_config = cfg.clone();
-        self.sync_screenshot_filename_inputs(settings);
-        cfg
-    }
-
-    /// Resets `settings.screenshot_filename_config` and all 5 template input buffers to defaults.
-    pub fn reset_screenshot_filename_config(
-        &mut self,
-        settings: &mut AppSettings,
-    ) -> ScreenshotFilenameConfig {
-        let cfg = ScreenshotFilenameConfig::default();
-        settings.screenshot_filename_config = cfg.clone();
-        self.sync_screenshot_filename_inputs(settings);
-        cfg
     }
 
     pub fn sync_archive_naming_inputs(&mut self, settings: &AppSettings) {
@@ -1770,20 +1555,9 @@ impl ChanSettingsState {
     /// Commits all staged path, site, and posting-default inputs into `settings`.
     pub fn save_all_staged(&mut self, settings: &mut AppSettings) {
         let _ = self.apply_storage_path(settings);
-        let _ = self.apply_screenshots_path(settings);
         let _ = self.apply_site_config(settings);
         let _ = self.apply_archive_naming_config(settings);
-        let _ = self.apply_screenshot_filename_config(settings);
         self.save_posting_defaults(settings);
-    }
-
-    /// Updates `settings.screenshot_storage_mode`.
-    pub fn select_screenshot_storage_mode(
-        &mut self,
-        settings: &mut AppSettings,
-        mode: ScreenshotStorageMode,
-    ) {
-        settings.screenshot_storage_mode = mode;
     }
 
     /// Updates a filter category's text in both `self.filter_inputs` and `settings.post_filters`.
@@ -1907,7 +1681,6 @@ impl ChanSettingsState {
         settings: &mut AppSettings,
         cookie_store: &mut ChanCookieStore,
         default_storage: &Path,
-        default_screenshots: &Path,
         msg: SettingsMessage,
     ) -> SettingsApplyOutcome {
         match msg {
@@ -1988,89 +1761,6 @@ impl ChanSettingsState {
                         !settings.auto_scroll_background_at_bottom;
                 }
                 SettingsApplyOutcome::none()
-            }
-            SettingsMessage::ToggleScreenshotSaveToArchive => {
-                settings.screenshot_save_to_archive = !settings.screenshot_save_to_archive;
-                SettingsApplyOutcome::none()
-            }
-            SettingsMessage::ToggleScreenshotCopyToClipboard => {
-                settings.screenshot_copy_to_clipboard = !settings.screenshot_copy_to_clipboard;
-                SettingsApplyOutcome::none()
-            }
-            SettingsMessage::ScreenshotStorageModeSelected(mode) => {
-                self.select_screenshot_storage_mode(settings, mode);
-                SettingsApplyOutcome::none()
-            }
-            SettingsMessage::ScreenshotsInputChanged(val) => {
-                self.screenshots_input = val;
-                SettingsApplyOutcome::none()
-            }
-            SettingsMessage::ScreenshotsDirectoryPicked(path_opt) => {
-                let Some(path) = path_opt else {
-                    return SettingsApplyOutcome::none();
-                };
-                self.screenshots_input = path.to_string_lossy().to_string();
-                let Some(new_dir) = self.apply_screenshots_path(settings) else {
-                    return SettingsApplyOutcome::none();
-                };
-                if new_dir == default_screenshots {
-                    settings.screenshots_directory_override = None;
-                }
-                SettingsApplyOutcome::force_save_ok(format!(
-                    "Saved screenshots directory: {}",
-                    new_dir.display()
-                ))
-            }
-            SettingsMessage::SaveScreenshotsDirectory => {
-                if let Some(new_dir) = self.apply_screenshots_path(settings) {
-                    if new_dir == default_screenshots {
-                        settings.screenshots_directory_override = None;
-                    }
-                    SettingsApplyOutcome::force_save_ok(format!(
-                        "Saved screenshots directory: {}",
-                        new_dir.display()
-                    ))
-                } else {
-                    SettingsApplyOutcome::err("Screenshots directory path cannot be empty.")
-                }
-            }
-            SettingsMessage::ResetScreenshotsDirectoryToDefault => {
-                let default_dir =
-                    self.reset_screenshots_path_to(settings, default_screenshots.to_path_buf());
-                SettingsApplyOutcome::force_save_ok(format!(
-                    "Reset screenshots directory to default: {}",
-                    default_dir.display()
-                ))
-            }
-            SettingsMessage::ScreenshotThreadTemplateChanged(val) => {
-                self.screenshot_thread_template_input = val;
-                SettingsApplyOutcome::none()
-            }
-            SettingsMessage::ScreenshotContainerTemplateChanged(val) => {
-                self.screenshot_container_template_input = val;
-                SettingsApplyOutcome::none()
-            }
-            SettingsMessage::ScreenshotTargetSingleChanged(val) => {
-                self.screenshot_target_single_input = val;
-                SettingsApplyOutcome::none()
-            }
-            SettingsMessage::ScreenshotTargetSelectedChanged(val) => {
-                self.screenshot_target_selected_input = val;
-                SettingsApplyOutcome::none()
-            }
-            SettingsMessage::ScreenshotTargetFullChanged(val) => {
-                self.screenshot_target_full_input = val;
-                SettingsApplyOutcome::none()
-            }
-            SettingsMessage::SaveScreenshotFilenameConfig => {
-                self.apply_screenshot_filename_config(settings);
-                SettingsApplyOutcome::force_save_ok("Saved screenshot filename templates.")
-            }
-            SettingsMessage::ResetScreenshotFilenameConfig => {
-                self.reset_screenshot_filename_config(settings);
-                SettingsApplyOutcome::force_save_ok(
-                    "Reset screenshot filename templates to defaults.",
-                )
             }
             SettingsMessage::NumericInputChanged { field, value } => {
                 let _ = self.apply_numeric_input(settings, field, value);
@@ -2714,8 +2404,6 @@ impl ChanSettingsState {
             }
             SettingsMessage::BrowseStorageDirectory
             | SettingsMessage::OpenStorageDirectoryInFileManager
-            | SettingsMessage::BrowseScreenshotsDirectory
-            | SettingsMessage::OpenScreenshotsDirectoryInFileManager
             | SettingsMessage::LoginPass
             | SettingsMessage::OpenEmailVerificationSignIn
             | SettingsMessage::ArchivesJsonFilePicked(_)
@@ -2744,22 +2432,6 @@ pub enum SettingsMessage {
     ToggleAutoUpdate,
     ToggleAutoScrollAtBottom,
     ToggleAutoScrollBackgroundAtBottom,
-    ToggleScreenshotSaveToArchive,
-    ToggleScreenshotCopyToClipboard,
-    ScreenshotStorageModeSelected(ScreenshotStorageMode),
-    ScreenshotsInputChanged(String),
-    SaveScreenshotsDirectory,
-    BrowseScreenshotsDirectory,
-    ScreenshotsDirectoryPicked(Option<PathBuf>),
-    ResetScreenshotsDirectoryToDefault,
-    OpenScreenshotsDirectoryInFileManager,
-    ScreenshotThreadTemplateChanged(String),
-    ScreenshotContainerTemplateChanged(String),
-    ScreenshotTargetSingleChanged(String),
-    ScreenshotTargetSelectedChanged(String),
-    ScreenshotTargetFullChanged(String),
-    SaveScreenshotFilenameConfig,
-    ResetScreenshotFilenameConfig,
     NumericInputChanged {
         field: SettingsNumericField,
         value: String,
@@ -2946,20 +2618,18 @@ fn numeric_stepper_control(
     }
 }
 
-/// Builds the 100% declarative [`scry_runtime::SettingsSectionSpec`] for any of the six
-/// `ChanPlugin` settings sections (`general`, `auth`, `storage`, `external_archives`, `screenshots`, `filters`).
+/// Builds the 100% declarative [`scry_runtime::SettingsSectionSpec`] for any of the five
+/// `ChanPlugin` settings sections (`general`, `auth`, `storage`, `external_archives`, `filters`).
 pub fn chan_settings_section_spec(
     section_id: &str,
     state: &ChanSettingsState,
     settings: &AppSettings,
     default_storage_dir: &Path,
-    default_screenshots_dir: &Path,
 ) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
     match section_id {
         "auth" => build_auth_section_spec(state, settings),
         "storage" => build_storage_section_spec(state, settings, default_storage_dir),
         "external_archives" => build_external_archives_section_spec(state, settings),
-        "screenshots" => build_screenshots_section_spec(state, settings, default_screenshots_dir),
         "filters" => build_filters_section_spec(state, settings),
         _ => build_general_section_spec(state, settings),
     }
@@ -3464,27 +3134,6 @@ fn site_text_input(
         input_width: Some(280.0),
         on_input: std::sync::Arc::new(on_input),
         on_submit: Some(on_submit),
-        trailing_button: None,
-        reset: None,
-    }
-}
-
-fn screenshot_template_input(
-    label: &str,
-    description: &str,
-    value: &str,
-    placeholder: &str,
-    on_input: impl Fn(String) -> SettingsMessage + Send + Sync + 'static,
-) -> scry_runtime::SettingsControlSpec<SettingsMessage> {
-    scry_runtime::SettingsControlSpec::TextInput {
-        label: label.to_string(),
-        description: Some(description.to_string()),
-        value: value.to_string(),
-        placeholder: placeholder.to_string(),
-        is_password: false,
-        input_width: Some(240.0),
-        on_input: std::sync::Arc::new(on_input),
-        on_submit: Some(SettingsMessage::SaveScreenshotFilenameConfig),
         trailing_button: None,
         reset: None,
     }
@@ -4099,197 +3748,6 @@ fn build_storage_section_spec(
     SettingsSectionSpec::new(vec![auto_archive_card, archive_dir_card, naming_templates_card])
 }
 
-fn build_screenshots_section_spec(
-    state: &ChanSettingsState,
-    settings: &AppSettings,
-    default_screenshots_dir: &Path,
-) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
-    use scry_runtime::{
-        FileDialogRequest, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
-        SettingsControlSpec, SettingsPathRowData, SettingsSectionSpec, SettingsTone,
-    };
-    use crate::model::session::{ScreenshotScope, ThreadViewMode};
-
-    let is_shot_hard_path = settings.screenshot_storage_mode == ScreenshotStorageMode::HardPath;
-    let mut destination_controls = vec![
-        SettingsControlSpec::ButtonRow {
-            label: Some("Capture Outputs".to_string()),
-            description: Some(
-                "Choose whether rendered post/thread screenshots are saved to disk and/or clipboard.".to_string(),
-            ),
-            buttons: vec![
-                SettingsButtonSpec::primary_active(
-                    if settings.screenshot_save_to_archive {
-                        "✓ Save PNG to Disk"
-                    } else {
-                        "○ Disk Save Off"
-                    },
-                    settings.screenshot_save_to_archive,
-                    SettingsMessage::ToggleScreenshotSaveToArchive,
-                ),
-                SettingsButtonSpec::primary_active(
-                    if settings.screenshot_copy_to_clipboard {
-                        "✓ Copy to Clipboard"
-                    } else {
-                        "○ Clipboard Off"
-                    },
-                    settings.screenshot_copy_to_clipboard,
-                    SettingsMessage::ToggleScreenshotCopyToClipboard,
-                ),
-            ],
-        },
-        SettingsControlSpec::SegmentedChoices {
-            label: Some("Storage Location Mode".to_string()),
-            description: Some(
-                "Hard Path uses one dedicated folder; Relative saves inside each thread's archive folder.".to_string(),
-            ),
-            options: vec![
-                SettingsChoiceOption::new(
-                    "hard_path",
-                    "Hard Path (Default)",
-                    is_shot_hard_path,
-                    SettingsMessage::ScreenshotStorageModeSelected(ScreenshotStorageMode::HardPath),
-                ),
-                SettingsChoiceOption::new(
-                    "relative_to_data",
-                    "Relative to Archive / Thread",
-                    !is_shot_hard_path,
-                    SettingsMessage::ScreenshotStorageModeSelected(
-                        ScreenshotStorageMode::RelativeToData,
-                    ),
-                ),
-            ],
-            trailing_badges: Vec::new(),
-            reset: None,
-        },
-    ];
-
-    if is_shot_hard_path {
-        let active_screenshots = settings.screenshots_directory.to_string_lossy().to_string();
-        let path_data = SettingsPathRowData::new(
-            "Screenshots Directory",
-            "Enter screenshots directory path...",
-            &state.screenshots_input,
-            active_screenshots,
-            SettingsMessage::ScreenshotsInputChanged,
-        )
-        .with_description(
-            "Dedicated directory where rendered PNG screenshots are written in Hard Path mode.",
-        )
-        .with_browse_dialog(FileDialogRequest::pick_directory(
-            "Select Screenshots Directory",
-            Some(settings.screenshots_directory.clone()),
-            SettingsMessage::ScreenshotsDirectoryPicked,
-        ))
-        .with_on_browse(SettingsMessage::BrowseScreenshotsDirectory)
-        .with_save(SettingsMessage::SaveScreenshotsDirectory)
-        .with_open_folder(SettingsMessage::OpenScreenshotsDirectoryInFileManager)
-        .with_reset(
-            (settings.screenshots_directory != default_screenshots_dir)
-                .then_some(SettingsMessage::ResetScreenshotsDirectoryToDefault),
-        );
-        destination_controls.push(SettingsControlSpec::PathRow(path_data));
-    } else {
-        destination_controls.push(SettingsControlSpec::InfoCallout {
-            id: None,
-            text: format!(
-                "Active (Relative): {}/{{board}}/{{YYYY-MM}}/{{thread_no}}/screenshots/ (or {}/screenshots/ for mixed containers)",
-                settings.storage_directory.display(),
-                settings.storage_directory.display()
-            ),
-            tone: SettingsTone::Muted,
-            trailing_button: Some(SettingsButtonSpec::secondary(
-                "Open Folder",
-                SettingsMessage::OpenStorageDirectoryInFileManager,
-            )),
-        });
-    }
-
-    let destination_card = SettingsCardSpec::new("Screenshot Destinations", destination_controls)
-        .with_subtitle("Offscreen PNG rendering outputs and directory routing.");
-
-    let staged_fn_cfg = state.staged_screenshot_filename_config();
-    let fn_dirty = state.is_screenshot_filename_config_dirty(settings);
-    let sample_single_thread = ("g".to_string(), 110203754);
-    let preview_post = staged_fn_cfg.format_filename(
-        Some(&sample_single_thread),
-        "/g/ - Tech",
-        ScreenshotScope::SelectedOrFocused,
-        &[110203754],
-        ThreadViewMode::All,
-    );
-    let preview_container = staged_fn_cfg.format_filename(
-        None,
-        "Tech Group",
-        ScreenshotScope::EntireThread,
-        &[110203754, 110203800],
-        ThreadViewMode::All,
-    );
-
-    let save_tmpl_btn = if fn_dirty {
-        SettingsButtonSpec::primary(
-            "Save Templates",
-            SettingsMessage::SaveScreenshotFilenameConfig,
-        )
-    } else {
-        SettingsButtonSpec::disabled("Save Templates")
-    };
-
-    let templates_card = SettingsCardSpec::new(
-        "Filename Templates",
-        vec![
-            screenshot_template_input(
-                "Thread Filename Template",
-                "Base pattern for single-thread captures ({%Y%m%d%H%M%S}, {board}, {thread}, {target}, {title}).",
-                &state.screenshot_thread_template_input,
-                DEFAULT_SCREENSHOT_THREAD_TEMPLATE,
-                SettingsMessage::ScreenshotThreadTemplateChanged,
-            ),
-            screenshot_template_input(
-                "Container Filename Template",
-                "Base pattern for multi-thread container captures ({%Y%m%d%H%M%S}, {title}, {target}).",
-                &state.screenshot_container_template_input,
-                DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE,
-                SettingsMessage::ScreenshotContainerTemplateChanged,
-            ),
-            screenshot_template_input(
-                "Single Post {target}",
-                "Expansion of {target} when capturing a single focused post ({post}).",
-                &state.screenshot_target_single_input,
-                DEFAULT_SCREENSHOT_TARGET_SINGLE_POST,
-                SettingsMessage::ScreenshotTargetSingleChanged,
-            ),
-            screenshot_template_input(
-                "Selected Posts {target}",
-                "Expansion of {target} when capturing multiple selected posts ({first}, {last}, {count}).",
-                &state.screenshot_target_selected_input,
-                DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS,
-                SettingsMessage::ScreenshotTargetSelectedChanged,
-            ),
-            screenshot_template_input(
-                "Full Stream {target}",
-                "Expansion of {target} when capturing an entire thread or container ({mode}).",
-                &state.screenshot_target_full_input,
-                DEFAULT_SCREENSHOT_TARGET_FULL_STREAM,
-                SettingsMessage::ScreenshotTargetFullChanged,
-            ),
-            SettingsControlSpec::InfoCallout {
-                id: None,
-                text: format!("Preview: {}  •  {}", preview_post, preview_container),
-                tone: SettingsTone::Muted,
-                trailing_button: Some(save_tmpl_btn),
-            },
-        ],
-    )
-    .with_subtitle("Format tokens for generated PNG filenames.")
-    .with_reset(
-        "Reset Templates",
-        SettingsMessage::ResetScreenshotFilenameConfig,
-    );
-
-    SettingsSectionSpec::new(vec![destination_card, templates_card])
-}
-
 fn build_auth_section_spec(
     state: &ChanSettingsState,
     settings: &AppSettings,
@@ -4726,19 +4184,6 @@ fn dirs_storage_dir() -> PathBuf {
     }
 }
 
-fn dirs_screenshots_dir() -> PathBuf {
-    if let Some(data) = dirs::data_dir() {
-        data.join("scry-chan").join("screenshots")
-    } else if let Some(home) = dirs::home_dir() {
-        home.join(".local")
-            .join("share")
-            .join("scry-chan")
-            .join("screenshots")
-    } else {
-        PathBuf::from("scry-chan").join("screenshots")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4811,13 +4256,6 @@ mod tests {
             "default_storage_dir must end with scry-chan/archives, got {}",
             storage.display()
         );
-
-        let shots = AppSettings::default_screenshots_dir();
-        assert!(
-            shots.ends_with(std::path::Path::new("scry-chan").join("screenshots")),
-            "default_screenshots_dir must end with scry-chan/screenshots, got {}",
-            shots.display()
-        );
     }
 
     #[test]
@@ -4832,7 +4270,6 @@ mod tests {
         cookies.sync_registry_domain_specs(&settings.site_registry, &settings.external_archives);
         let mut state = ChanSettingsState::new_with(&settings, &cookies);
         let def_storage = sandbox.join("storage");
-        let def_shots = sandbox.join("shots");
 
         // 1. Parameterized SettingsNumericField stepping, input parsing, zeroing, and reset
         let prev = settings.clone();
@@ -4840,7 +4277,6 @@ mod tests {
             &mut settings,
             &mut cookies,
             &def_storage,
-            &def_shots,
             SettingsMessage::StepNumeric {
                 field: SettingsNumericField::AutoUpdateIntervalSecs,
                 steps: 2,
@@ -4853,7 +4289,6 @@ mod tests {
             &mut settings,
             &mut cookies,
             &def_storage,
-            &def_shots,
             SettingsMessage::NumericInputChanged {
                 field: SettingsNumericField::ChanApiMinIntervalMs,
                 value: "750".to_string(),
@@ -4871,7 +4306,7 @@ mod tests {
             SettingsMessage::AddCustomSite,
             SettingsMessage::SetDefaultSite(SiteId::eight_chan_moe()),
         ] {
-            let _ = state.apply_message(&mut settings, &mut cookies, &def_storage, &def_shots, msg);
+            let _ = state.apply_message(&mut settings, &mut cookies, &def_storage, msg);
         }
         assert_eq!(settings.site_registry.default_site, SiteId::eight_chan_moe());
         assert_eq!(settings.default_site_config().dialect, ChanDialect::LynxChan);
@@ -4892,22 +4327,18 @@ mod tests {
     fn test_bind_default_dirs_preserves_custom_overrides_only() {
         let sandbox = TestSandbox::new("bind_default_dirs");
         let profile_storage = sandbox.join("data/storage");
-        let profile_shots = sandbox.join("data/screenshots");
 
         let mut settings = AppSettings::default();
-        settings.bind_default_dirs(profile_storage.clone(), profile_shots.clone());
+        settings.bind_default_storage_dir(profile_storage.clone());
         assert_eq!(settings.storage_directory, profile_storage);
         assert_eq!(settings.storage_directory_override, None);
-        assert_eq!(settings.screenshots_directory, profile_shots);
-        assert_eq!(settings.screenshots_directory_override, None);
 
         let custom_storage = sandbox.join("custom_archives");
         settings.storage_directory = custom_storage.clone();
         settings.storage_directory_override = Some(custom_storage.clone());
-        settings.bind_default_dirs(profile_storage, profile_shots.clone());
+        settings.bind_default_storage_dir(profile_storage);
         assert_eq!(settings.storage_directory, custom_storage);
         assert_eq!(settings.storage_directory_override, Some(custom_storage));
-        assert_eq!(settings.screenshots_directory, profile_shots);
     }
 
     #[test]
@@ -4920,20 +4351,14 @@ mod tests {
     fn test_profile_aware_directory_reset_helpers() {
         let mut settings = AppSettings {
             storage_directory: PathBuf::from("/custom/storage"),
-            screenshots_directory: PathBuf::from("/custom/screenshots"),
             ..Default::default()
         };
 
         let profile_storage = PathBuf::from("/profile/data/chan/archives");
-        let profile_shots = PathBuf::from("/profile/data/chan/screenshots");
 
         let storage_str = settings.reset_storage_directory_to(profile_storage.clone());
         assert_eq!(settings.storage_directory, profile_storage);
         assert_eq!(storage_str, "/profile/data/chan/archives");
-
-        let shots_str = settings.reset_screenshots_directory_to(profile_shots.clone());
-        assert_eq!(settings.screenshots_directory, profile_shots);
-        assert_eq!(shots_str, "/profile/data/chan/screenshots");
     }
 
     #[test]
@@ -4944,18 +4369,10 @@ mod tests {
         let archives_dir = sandbox.join("archives");
         let hard_screenshots_dir = sandbox.join("screenshots");
 
-        let default_shots = AppSettings::default_screenshots_dir();
-        assert!(default_shots.ends_with(std::path::Path::new("scry-chan").join("screenshots")));
-
-        let mut settings = AppSettings {
+        let settings = AppSettings {
             storage_directory: archives_dir.clone(),
-            screenshots_directory: hard_screenshots_dir.clone(),
             ..Default::default()
         };
-        assert_eq!(
-            settings.screenshot_storage_mode,
-            ScreenshotStorageMode::HardPath
-        );
 
         let single_plan = ScreenshotPlan {
             post_nos: vec![100, 101],
@@ -4971,28 +4388,47 @@ mod tests {
         };
 
         assert_eq!(
-            settings.resolve_screenshot_output_path(&single_plan, 1700000000),
+            settings.resolve_screenshot_output_path(
+                &single_plan,
+                1700000000,
+                ScreenshotStorageMode::HardPath,
+                &hard_screenshots_dir,
+            ),
             hard_screenshots_dir.join("g_100_all.png")
         );
         assert_eq!(
-            settings.resolve_screenshot_output_path(&mixed_plan, 1700000000),
+            settings.resolve_screenshot_output_path(
+                &mixed_plan,
+                1700000000,
+                ScreenshotStorageMode::HardPath,
+                &hard_screenshots_dir,
+            ),
             hard_screenshots_dir.join("container_tech_all.png")
         );
 
-        settings.screenshot_storage_mode = ScreenshotStorageMode::RelativeToData;
         let store = ArchiveStore::new(&archives_dir);
         let expected_thread_shot = store
             .thread_screenshots_dir("g", 1700000000, 100)
             .join("g_100_all.png");
         assert_eq!(
-            settings.resolve_screenshot_output_path(&single_plan, 1700000000),
+            settings.resolve_screenshot_output_path(
+                &single_plan,
+                1700000000,
+                ScreenshotStorageMode::RelativeToArchive,
+                &hard_screenshots_dir,
+            ),
             expected_thread_shot
         );
         assert!(expected_thread_shot.ends_with("g/2023-11/100/screenshots/g_100_all.png"));
 
         let expected_mixed_shot = store.screenshots_dir().join("container_tech_all.png");
         assert_eq!(
-            settings.resolve_screenshot_output_path(&mixed_plan, 1700000000),
+            settings.resolve_screenshot_output_path(
+                &mixed_plan,
+                1700000000,
+                ScreenshotStorageMode::RelativeToArchive,
+                &hard_screenshots_dir,
+            ),
             expected_mixed_shot
         );
         assert_eq!(
@@ -5006,9 +4442,8 @@ mod tests {
         let sandbox = TestSandbox::new("domain_chan_settings");
         let mut settings = AppSettings::default();
         assert_eq!(settings.storage_directory_override, None);
-        assert_eq!(settings.screenshots_directory_override, None);
 
-        // Default serialization omits storage_directory & screenshots_directory
+        // Default serialization omits storage_directory & shadow screenshot fields
         let default_json = serde_json::to_string(&settings).expect("serialize default AppSettings");
         assert!(!default_json.contains("\"storage_directory\""));
         assert!(!default_json.contains("\"screenshots_directory\""));
@@ -5070,21 +4505,18 @@ mod tests {
 
         // 3. Staged paths apply & reset via direct apply_message + reconcile_settings_change
         let default_storage = sandbox.join("default_archives");
-        let default_shots = sandbox.join("default_shots");
         let custom_storage = sandbox.join("custom_archives");
         let prev_before_storage = settings.clone();
         let _ = modal.apply_message(
             &mut settings,
             &mut cookie_store,
             &default_storage,
-            &default_shots,
             SettingsMessage::StorageInputChanged(custom_storage.to_string_lossy().to_string()),
         );
         let _ = modal.apply_message(
             &mut settings,
             &mut cookie_store,
             &default_storage,
-            &default_shots,
             SettingsMessage::SaveStorageDirectory,
         );
         assert!(reconcile_settings_change(&prev_before_storage, &settings).storage_dir_changed);
@@ -5093,37 +4525,10 @@ mod tests {
             &mut settings,
             &mut cookie_store,
             &default_storage,
-            &default_shots,
             SettingsMessage::ResetStorageDirectoryToDefault,
         );
         assert_eq!(settings.storage_directory, default_storage);
         assert_eq!(settings.storage_directory_override, None);
-
-        let custom_shots = sandbox.join("custom_shots");
-        let _ = modal.apply_message(
-            &mut settings,
-            &mut cookie_store,
-            &default_storage,
-            &default_shots,
-            SettingsMessage::ScreenshotsInputChanged(custom_shots.to_string_lossy().to_string()),
-        );
-        let _ = modal.apply_message(
-            &mut settings,
-            &mut cookie_store,
-            &default_storage,
-            &default_shots,
-            SettingsMessage::SaveScreenshotsDirectory,
-        );
-        assert_eq!(settings.screenshots_directory, custom_shots);
-        let _ = modal.apply_message(
-            &mut settings,
-            &mut cookie_store,
-            &default_storage,
-            &default_shots,
-            SettingsMessage::ResetScreenshotsDirectoryToDefault,
-        );
-        assert_eq!(settings.screenshots_directory, default_shots);
-        assert_eq!(settings.screenshots_directory_override, None);
 
         // 4. Cookie import binds User-Agent strictly per domain in CookieStore
         let legacy_json = r#"{"user_agent":"LegacyPollutedUA/0.9","default_post_name":"AnonTest"}"#;
@@ -5165,11 +4570,10 @@ mod tests {
 
         let sandbox = TestSandbox::new("declarative_chan_settings_specs");
         let default_storage = sandbox.join("default_storage");
-        let default_shots = sandbox.join("default_shots");
         let custom_storage = sandbox.join("custom_storage");
 
         let mut settings = AppSettings::default();
-        settings.bind_default_dirs(default_storage.clone(), default_shots.clone());
+        settings.bind_default_storage_dir(default_storage.clone());
         settings.storage_directory = custom_storage.clone();
         settings.storage_directory_override = Some(custom_storage.clone());
         settings.post_filters.insert(
@@ -5188,7 +4592,6 @@ mod tests {
             &state,
             &settings,
             &default_storage,
-            &default_shots,
         );
         assert_eq!(general.cards.len(), 4);
         assert_eq!(general.cards[0].title, "Browsing & Appearance");
@@ -5236,7 +4639,6 @@ mod tests {
             &state,
             &settings,
             &default_storage,
-            &default_shots,
         );
         assert_eq!(storage.cards.len(), 3);
         let path_row = storage.cards[1]
@@ -5263,44 +4665,12 @@ mod tests {
             )
         }));
 
-        // 3. Screenshots section: HardPath PathRow vs RelativeToData InfoCallout + 5 template inputs
-        let shots_hard = chan_settings_section_spec(
-            "screenshots",
-            &state,
-            &settings,
-            &default_storage,
-            &default_shots,
-        );
-        assert_eq!(shots_hard.cards.len(), 2);
-        assert!(shots_hard.cards[0].controls.iter().any(|c| {
-            matches!(c, SettingsControlSpec::PathRow(d) if d.label == "Screenshots Directory")
-        }));
-        let tmpl_count = shots_hard.cards[1]
-            .controls
-            .iter()
-            .filter(|c| matches!(c, SettingsControlSpec::TextInput { .. }))
-            .count();
-        assert_eq!(tmpl_count, 5);
-
-        settings.screenshot_storage_mode = ScreenshotStorageMode::RelativeToData;
-        let shots_rel = chan_settings_section_spec(
-            "screenshots",
-            &state,
-            &settings,
-            &default_storage,
-            &default_shots,
-        );
-        assert!(shots_rel.cards[0].controls.iter().any(|c| {
-            matches!(c, SettingsControlSpec::InfoCallout { text, .. } if text.contains("Active (Relative):"))
-        }));
-
-        // 4. Auth section: Posting defaults, multi-site Cookie status badges + raw import, and 4chan Pass login
+        // 3. Auth section: Posting defaults, multi-site Cookie status badges + raw import, and 4chan Pass login
         let auth = chan_settings_section_spec(
             "auth",
             &state,
             &settings,
             &default_storage,
-            &default_shots,
         );
         assert_eq!(auth.cards.len(), 3);
         assert!(auth.cards[1].controls.iter().any(|c| {
@@ -5320,7 +4690,6 @@ mod tests {
             &state,
             &settings,
             &default_storage,
-            &default_shots,
         );
         assert_eq!(filters.cards.len(), 2);
         assert_eq!(filters.cards[0].title, "Add Filter Rule");
@@ -5381,7 +4750,6 @@ mod tests {
 
         let sandbox = TestSandbox::new("hybrid_filter_editor");
         let def_storage = sandbox.join("storage");
-        let def_shots = sandbox.join("shots");
         let mut settings = AppSettings::default();
         settings
             .post_filters
@@ -5394,7 +4762,7 @@ mod tests {
             SettingsMessage::FilterDraftPatternChanged("/[unclosed/i".to_string()),
             SettingsMessage::AddDraftFilterRule,
         ] {
-            let _ = state.apply_message(&mut settings, &mut cookies, &def_storage, &def_shots, msg);
+            let _ = state.apply_message(&mut settings, &mut cookies, &def_storage, msg);
         }
         assert!(state.filter_draft_error.is_some());
         assert_eq!(
@@ -5406,7 +4774,6 @@ mod tests {
             &state,
             &settings,
             &def_storage,
-            &def_shots,
         );
         assert!(err_spec.cards[0].controls.iter().any(|c| {
             matches!(
@@ -5425,7 +4792,7 @@ mod tests {
             SettingsMessage::FilterDraftBoardsChanged("/g/, v".to_string()),
             SettingsMessage::AddDraftFilterRule,
         ] {
-            let _ = state.apply_message(&mut settings, &mut cookies, &def_storage, &def_shots, msg);
+            let _ = state.apply_message(&mut settings, &mut cookies, &def_storage, msg);
         }
         assert!(state.filter_draft_error.is_none());
         assert!(state.filter_draft_pattern.is_empty());
@@ -5449,7 +4816,7 @@ mod tests {
             SettingsMessage::FilterDraftPatternChanged("/spoiler/i".to_string()),
             SettingsMessage::AddDraftFilterRule,
         ] {
-            let _ = state.apply_message(&mut settings, &mut cookies, &def_storage, &def_shots, msg);
+            let _ = state.apply_message(&mut settings, &mut cookies, &def_storage, msg);
         }
         let raw_after_add = settings.post_filters.get("comment").unwrap().clone();
         let parsed_lines = parse_interactive_filter_lines(&raw_after_add, FilterField::Comment);
@@ -5463,7 +4830,6 @@ mod tests {
             &mut settings,
             &mut cookies,
             &def_storage,
-            &def_shots,
             SettingsMessage::ToggleFilterLine {
                 category: "comment".to_string(),
                 line_index: line0,
@@ -5488,7 +4854,6 @@ mod tests {
             &mut settings,
             &mut cookies,
             &def_storage,
-            &def_shots,
             SettingsMessage::ToggleFilterLine {
                 category: "comment".to_string(),
                 line_index: line0,
@@ -5502,7 +4867,6 @@ mod tests {
             &mut settings,
             &mut cookies,
             &def_storage,
-            &def_shots,
             SettingsMessage::RemoveFilterLine {
                 category: "comment".to_string(),
                 line_index: line0,
@@ -5519,7 +4883,6 @@ mod tests {
             &state,
             &settings,
             &def_storage,
-            &def_shots,
         );
         assert_eq!(synced_spec.cards[1].title, "Filter Rules (1)");
         assert!(synced_spec.cards[1].controls.iter().any(|c| {
@@ -5558,14 +4921,12 @@ mod tests {
         let mut state = ChanSettingsState::new(&reloaded);
         let mut cookies = ChanCookieStore::default();
         let def_storage = PathBuf::from("/tmp/scry-storage");
-        let def_shots = PathBuf::from("/tmp/scry-shots");
         let mut s = AppSettings::default();
 
         let _ = state.apply_message(
             &mut s,
             &mut cookies,
             &def_storage,
-            &def_shots,
             SettingsMessage::StepNumeric {
                 field: SettingsNumericField::AutoRefreshStaleBoardsMins,
                 steps: 3,
@@ -5577,7 +4938,6 @@ mod tests {
             &mut s,
             &mut cookies,
             &def_storage,
-            &def_shots,
             SettingsMessage::NumericInputChanged {
                 field: SettingsNumericField::AutoRefreshStaleBoardsMins,
                 value: "120".to_string(),
@@ -5589,7 +4949,6 @@ mod tests {
             &mut s,
             &mut cookies,
             &def_storage,
-            &def_shots,
             SettingsMessage::ResetNumeric(SettingsNumericField::AutoRefreshStaleBoardsMins),
         );
         assert_eq!(s.auto_refresh_stale_boards_mins, 0);

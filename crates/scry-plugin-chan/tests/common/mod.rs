@@ -232,7 +232,7 @@ fn configure_sandboxed_chan(shell: &mut BrowserShell, temp_dir: &std::path::Path
 
     if let Some(chan) = shell.plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID) {
         chan.settings.storage_directory = test_storage_dir;
-        chan.settings.screenshots_directory = test_screenshots_dir;
+        chan.screenshot_prefs.screenshots_directory = test_screenshots_dir;
         chan.cookie_store.set_cookie_path(Some(test_cookie_path));
         chan.compiled_filters = chan.settings.compile_filters();
         chan.settings_state.sync_from_settings(&chan.settings);

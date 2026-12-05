@@ -111,10 +111,12 @@ fn test_egui_screenshot_without_wgpu_feature_returns_capability_diagnostic_witho
     let shots_dir = sandbox.join("no_wgpu_shots");
     std::fs::create_dir_all(&shots_dir).expect("create no_wgpu_shots");
     for msg in [
-        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
-        SettingsMessage::SaveScreenshotsDirectory,
+        scry_runtime::ShellSettingsMessage::ScreenshotsDirChanged(
+            shots_dir.to_string_lossy().to_string(),
+        ),
+        scry_runtime::ShellSettingsMessage::SaveScreenshotsDir,
     ] {
-        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+        shell.apply_settings_event(scry_runtime::SettingsEvent::ui(msg, false));
     }
 
     shell.submit_url("/g/thread/705100");
@@ -245,10 +247,12 @@ fn test_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_
     std::fs::create_dir_all(&shots_dir).expect("create async_shots");
 
     for msg in [
-        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
-        SettingsMessage::SaveScreenshotsDirectory,
+        scry_runtime::ShellSettingsMessage::ScreenshotsDirChanged(
+            shots_dir.to_string_lossy().to_string(),
+        ),
+        scry_runtime::ShellSettingsMessage::SaveScreenshotsDir,
     ] {
-        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+        shell.apply_settings_event(scry_runtime::SettingsEvent::ui(msg, false));
     }
 
     shell.submit_url("/g/thread/710100");
@@ -455,10 +459,16 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
     for msg in [
         SettingsMessage::SiteApiBaseChanged("http://127.0.0.1:9".to_string()),
         SettingsMessage::SaveSiteConfig,
-        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
-        SettingsMessage::SaveScreenshotsDirectory,
     ] {
         shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+    }
+    for msg in [
+        scry_runtime::ShellSettingsMessage::ScreenshotsDirChanged(
+            shots_dir.to_string_lossy().to_string(),
+        ),
+        scry_runtime::ShellSettingsMessage::SaveScreenshotsDir,
+    ] {
+        shell.apply_settings_event(scry_runtime::SettingsEvent::ui(msg, false));
     }
 
     shell.submit_url("/g/thread/720100");
@@ -558,10 +568,12 @@ fn test_egui_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
     let shots_dir = sandbox.join("priv_epoch_shots");
     std::fs::create_dir_all(&shots_dir).expect("create priv_epoch_shots");
     for msg in [
-        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
-        SettingsMessage::SaveScreenshotsDirectory,
+        scry_runtime::ShellSettingsMessage::ScreenshotsDirChanged(
+            shots_dir.to_string_lossy().to_string(),
+        ),
+        scry_runtime::ShellSettingsMessage::SaveScreenshotsDir,
     ] {
-        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+        shell.apply_settings_event(scry_runtime::SettingsEvent::ui(msg, false));
     }
 
     let wid = shell.workspace().focused_id().expect("primary wid");
@@ -703,8 +715,14 @@ fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clip
     std::fs::create_dir_all(&shots_dir).expect("create shots dir");
 
     for msg in [
-        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
-        SettingsMessage::SaveScreenshotsDirectory,
+        scry_runtime::ShellSettingsMessage::ScreenshotsDirChanged(
+            shots_dir.to_string_lossy().to_string(),
+        ),
+        scry_runtime::ShellSettingsMessage::SaveScreenshotsDir,
+    ] {
+        shell.apply_settings_event(scry_runtime::SettingsEvent::ui(msg, false));
+    }
+    for msg in [
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
         SettingsMessage::NumericInputChanged {
             field: scry_plugin_chan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
@@ -1173,10 +1191,12 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
     let priv_shots_dir = sandbox.join("priv_shots_must_stay_empty");
     std::fs::create_dir_all(&priv_shots_dir).expect("create priv_shots_dir");
     for msg in [
-        SettingsMessage::ScreenshotsInputChanged(priv_shots_dir.to_string_lossy().to_string()),
-        SettingsMessage::SaveScreenshotsDirectory,
+        scry_runtime::ShellSettingsMessage::ScreenshotsDirChanged(
+            priv_shots_dir.to_string_lossy().to_string(),
+        ),
+        scry_runtime::ShellSettingsMessage::SaveScreenshotsDir,
     ] {
-        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+        shell.apply_settings_event(scry_runtime::SettingsEvent::ui(msg, false));
     }
 
     let wid = shell.workspace().focused_id().expect("primary wid");

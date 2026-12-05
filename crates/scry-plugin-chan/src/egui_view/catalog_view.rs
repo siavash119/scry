@@ -68,7 +68,7 @@ pub fn ui_catalog_view(
                     .color(p.text_primary),
             );
             ui_toolbar_pill(left_ui, &format!("{total_count} threads"), &p);
-            if let Some(refreshed_lbl) = crate::model::session::format_last_refreshed_pill(
+            if let Some(refreshed_lbl) = scry_runtime::format_last_refreshed_pill(
                 session.last_refreshed_unix(),
                 ctx.timestamp_display_mode,
             ) {

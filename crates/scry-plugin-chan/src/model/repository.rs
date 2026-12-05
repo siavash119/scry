@@ -3245,7 +3245,7 @@ impl MaintenanceRepo {
         mode: crate::model::session::ThreadViewMode,
         expand_images: bool,
         width: u32,
-        filename_cfg: &crate::model::screenshot_filename::ScreenshotFilenameConfig,
+        filename_cfg: &scry_core::ScreenshotFilenameConfig,
         persist_unavailable_flags: bool,
     ) -> Result<Thread, String> {
         let store = &self.repo.archive;

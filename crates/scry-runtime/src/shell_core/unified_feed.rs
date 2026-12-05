@@ -1,0 +1,1041 @@
+use std::collections::{HashMap, HashSet};
+
+use scry_core::{
+    ContainerViewMode, FeedItem, MediaKey, PluginTabStore, STREAM_ACTION_ACTIVATE,
+    STREAM_ACTION_COPY_TEXT, STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
+    STREAM_ACTION_REFRESH, STREAM_ACTION_SCREENSHOT_SAVE_AS, STREAM_ACTION_SCREENSHOT_SELECTED,
+    STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
+    STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
+    STREAM_ACTION_ZOOM_MEDIA, ScreenshotCaptureScope, StreamCommand, TabId, TabTree,
+    VirtualStream, sort_feed_items_chronologically,
+};
+
+use crate::plugin::{
+    ClipboardPayload, CrossUrlMode, CrossUrlRequest, PluginEvent, ScrollAlignMode, ScrollOp,
+    ScrollSlot,
+};
+use crate::route::{PluginRoute, SYSTEM_PLUGIN_ID};
+use crate::router::RuntimeRouter;
+use crate::workspace::RuntimeWindowId;
+
+use super::{HostEffects, ShellCore, resolve_target_window};
+
+impl<R> ShellCore<R>
+where
+    R: AsRef<RuntimeRouter> + AsMut<RuntimeRouter> + crate::settings_controller::SettingsPluginHost,
+{
+    pub fn play_unified_feed_external_media(&mut self, target: &str, is_file: bool) -> bool {
+        let trimmed = target.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let is_sandboxed = self.settings.profile().is_sandboxed;
+        let player = self.external_media_player();
+        let ok = if is_file {
+            player.play(trimmed, is_sandboxed).is_ok()
+        } else {
+            player.play_url(trimmed, is_sandboxed).is_ok()
+        };
+        if ok {
+            self.recorded_external_media.push(trimmed.to_string());
+        }
+        ok
+    }
+
+    pub fn unified_feed_stream(&self, container_id: TabId) -> Option<&VirtualStream<u8>> {
+        self.unified_feeds.get(container_id)
+    }
+
+    pub fn sync_unified_feed_media_residency(&self, container_id: TabId, feed_items: &[FeedItem]) {
+        let Some(uf) = self.unified_feeds.get(container_id) else {
+            self.media.demote_tab_expanded(container_id);
+            return;
+        };
+        if uf.expanded_media.is_empty() {
+            self.media.demote_tab_expanded(container_id);
+            return;
+        }
+        let mut expanded_keys = HashSet::new();
+        for item in feed_items {
+            if !item.has_media() {
+                continue;
+            }
+            let ik = item.stable_u64_key();
+            for (ti, att) in item.effective_media().iter().enumerate().take(u8::MAX as usize) {
+                let sub = (ti > 0).then_some(ti as u8);
+                if uf.media_expansion_mode(ik, sub.as_ref()).is_expanded()
+                    && let Some(ref fk) = att.full_media
+                {
+                    expanded_keys.insert(fk.clone());
+                }
+            }
+        }
+        self.media.sync_tab_expanded_keys(container_id, expanded_keys);
+    }
+
+    pub fn unified_feed_stream_mut(
+        &mut self,
+        container_id: TabId,
+        is_private: bool,
+    ) -> &mut VirtualStream<u8> {
+        self.unified_feeds.entry_or_default(container_id, is_private)
+    }
+
+    pub fn unified_feeds(&self) -> &PluginTabStore<VirtualStream<u8>> {
+        &self.unified_feeds
+    }
+
+    pub fn unified_feeds_mut(&mut self) -> &mut PluginTabStore<VirtualStream<u8>> {
+        &mut self.unified_feeds
+    }
+
+    pub fn unified_feed_jump_list(
+        &self,
+        container_id: TabId,
+    ) -> Option<&scry_core::StreamJumpList<u8>> {
+        self.unified_feeds.get(container_id).map(|uf| &uf.jump_list)
+    }
+
+    pub fn unified_feed_jump_list_mut(
+        &mut self,
+        container_id: TabId,
+        is_private: bool,
+    ) -> &mut scry_core::StreamJumpList<u8> {
+        &mut self
+            .unified_feeds
+            .entry_or_default(container_id, is_private)
+            .jump_list
+    }
+
+    pub fn unified_feed_filter_query(&self, container_id: TabId) -> &str {
+        self.unified_feed_filters
+            .get(container_id)
+            .map_or("", |(q, _)| q.as_str())
+    }
+
+    /// Computes in-page search match indices on a `Container`'s projected `UnifiedFeed` items
+    /// using [`crate::text_matcher::CompiledTextMatcher`] (`/regex/i` + Unicode case-folding).
+    pub fn unified_feed_search_matches(
+        &self,
+        window_id: Option<RuntimeWindowId>,
+        container_id: TabId,
+        query: &str,
+    ) -> Vec<usize> {
+        let Some(wid) = resolve_target_window(&self.workspace, window_id) else {
+            return Vec::new();
+        };
+        let Some(win) = self.workspace.window(wid) else {
+            return Vec::new();
+        };
+        let items = self.collect_sorted_unified_feed_items(win.tab_tree(), container_id);
+        crate::text_matcher::matching_feed_item_indices(&items, query)
+    }
+
+    /// Resolves the effective `(CardWidthMode, max_card_width_px)` for a `Container`'s
+    /// `UnifiedFeed`, honoring an explicit `ShellSettings::unified_feed_card_width_mode` override
+    /// when set, or inheriting the preferred card width of participating plugins in `Auto` mode.
+    pub fn effective_unified_feed_card_width(
+        &self,
+        wid: RuntimeWindowId,
+        container_id: TabId,
+    ) -> (scry_core::CardWidthMode, f32) {
+        let Some(win) = self.workspace.window(wid) else {
+            return (
+                self.settings
+                    .unified_feed_card_width_mode
+                    .unwrap_or(scry_core::CardWidthMode::Fixed),
+                self.settings.unified_feed_max_card_width.clamp(320, 2400) as f32,
+            );
+        };
+        self.effective_unified_feed_card_width_for_tree(win.tab_tree(), container_id)
+    }
+
+    pub fn effective_unified_feed_card_width_for_tree(
+        &self,
+        tree: &TabTree<PluginRoute>,
+        container_id: TabId,
+    ) -> (scry_core::CardWidthMode, f32) {
+        if let Some(explicit) = self.settings.unified_feed_card_width_mode {
+            return (
+                explicit,
+                self.settings.unified_feed_max_card_width.clamp(320, 2400) as f32,
+            );
+        }
+        let is_standalone = self.settings.profile().is_standalone;
+        let reg_ids = self.router.as_ref().registered_ids();
+        let ordered = self.settings.effective_plugin_order(&reg_ids);
+
+        let mut descendants = Vec::new();
+        crate::router::collect_view_descendants(tree, container_id, &mut descendants);
+        for pid in &ordered {
+            if !self
+                .router
+                .as_ref()
+                .is_plugin_enabled(pid, &self.settings, is_standalone)
+            {
+                continue;
+            }
+            if descendants.iter().any(|(_, r)| r.plugin_id == *pid)
+                && let Some((mode, max_w)) = self.router.as_ref().plugin_preferred_card_width(pid)
+            {
+                return (mode, max_w);
+            }
+        }
+        for pid in &ordered {
+            if !self
+                .router
+                .as_ref()
+                .is_plugin_enabled(pid, &self.settings, is_standalone)
+            {
+                continue;
+            }
+            if let Some((mode, max_w)) = self.router.as_ref().plugin_preferred_card_width(pid) {
+                return (mode, max_w);
+            }
+        }
+        (
+            scry_core::CardWidthMode::Fixed,
+            self.settings.unified_feed_max_card_width.clamp(320, 2400) as f32,
+        )
+    }
+
+    pub fn folder_overview_scroll(&self, container_id: TabId) -> f32 {
+        self.folder_overview_scrolls
+            .get(container_id)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    // --- Search & UnifiedFeed Stream Navigation ---
+
+    pub(super) fn active_unified_feed_container(&self, window_id: Option<RuntimeWindowId>) -> Option<TabId> {
+        let wid = resolve_target_window(&self.workspace, window_id)?;
+        let win = self.workspace.window(wid)?;
+        let tree = win.tab_tree();
+        let active_id = tree.active_tab_id?;
+        (self.resolved_container_view_mode(tree, active_id) == Some(ContainerViewMode::UnifiedFeed))
+            .then_some(active_id)
+    }
+
+    pub(super) fn apply_unified_feed_filters_and_stubs(
+        &self,
+        items: &mut Vec<FeedItem>,
+        container_id: TabId,
+    ) -> HashMap<u64, String> {
+        let mut collapsed_stub_reasons = HashMap::new();
+        if let Some((_, quick_matcher)) = self.unified_feed_filters.get(container_id)
+            && !quick_matcher.is_empty()
+        {
+            items.retain(|it| crate::text_matcher::feed_item_matches_matcher(it, quick_matcher));
+        }
+
+        let rules = self.settings.compiled_unified_feed_filter_rules();
+        if rules.is_empty() {
+            return collapsed_stub_reasons;
+        }
+
+        items.retain(|it| {
+            let mut first_stub: Option<&str> = None;
+            for (rule, matcher) in rules {
+                if !rule.enabled || matcher.is_empty() {
+                    continue;
+                }
+                if !crate::text_matcher::feed_item_matches_matcher(it, matcher) {
+                    continue;
+                }
+                match rule.action {
+                    scry_core::FeedFilterAction::Hide => return false,
+                    scry_core::FeedFilterAction::CollapseStub => {
+                        if first_stub.is_none() {
+                            first_stub = Some(rule.pattern.as_str());
+                        }
+                    }
+                }
+            }
+            if let Some(pat) = first_stub {
+                collapsed_stub_reasons.insert(it.stable_u64_key(), pat.to_string());
+            }
+            true
+        });
+        collapsed_stub_reasons
+    }
+
+    pub(super) fn unified_feed_item_is_collapsed_stub(&self, item: &FeedItem) -> bool {
+        let rules = self.settings.compiled_unified_feed_filter_rules();
+        for (rule, matcher) in rules {
+            if !rule.enabled || matcher.is_empty() {
+                continue;
+            }
+            if crate::text_matcher::feed_item_matches_matcher(item, matcher) {
+                return rule.action == scry_core::FeedFilterAction::CollapseStub;
+            }
+        }
+        false
+    }
+
+    pub fn collect_sorted_unified_feed_items_for_tree(
+        &self,
+        tree: &TabTree<PluginRoute>,
+        container_id: TabId,
+    ) -> Vec<FeedItem> {
+        self.collect_sorted_unified_feed_items(tree, container_id)
+    }
+
+    pub(super) fn collect_sorted_unified_feed_items(
+        &self,
+        tree: &TabTree<PluginRoute>,
+        container_id: TabId,
+    ) -> Vec<FeedItem> {
+        let mut items = self.collect_unfiltered_sorted_unified_feed_items(tree, container_id);
+        if let Some(uf) = self.unified_feeds.get(container_id)
+            && uf.is_selected_only()
+        {
+            items.retain(|it| uf.is_card_selected(it.stable_u64_key()));
+        }
+        items
+    }
+
+    pub(super) fn collect_unfiltered_sorted_unified_feed_items(
+        &self,
+        tree: &TabTree<PluginRoute>,
+        container_id: TabId,
+    ) -> Vec<FeedItem> {
+        self.collect_unfiltered_sorted_unified_feed_items_with_stubs(tree, container_id)
+            .0
+    }
+
+    pub(super) fn collect_unfiltered_sorted_unified_feed_items_with_stubs(
+        &self,
+        tree: &TabTree<PluginRoute>,
+        container_id: TabId,
+    ) -> (Vec<FeedItem>, HashMap<u64, String>) {
+        let (mut items, _) = self.router.as_ref().collect_feed_items(
+            &self.workspace,
+            tree,
+            container_id,
+            &self.media,
+            &self.settings,
+            self.settings.profile().is_standalone,
+        );
+        let mut collapsed_stub_reasons =
+            self.apply_unified_feed_filters_and_stubs(&mut items, container_id);
+        if self.settings.unified_feed_media_only {
+            items.retain(FeedItem::has_media);
+            collapsed_stub_reasons
+                .retain(|k, _| items.iter().any(|it| it.stable_u64_key() == *k));
+        }
+        sort_feed_items_chronologically(&mut items, self.settings.unified_feed_newest_first);
+        (items, collapsed_stub_reasons)
+    }
+
+    pub(super) fn handle_unified_feed_stream_action_internal(
+        &mut self,
+        container_id: TabId,
+        action_id: &str,
+    ) -> HostEffects {
+        const fn uf_tile_sub(tile_idx: u8) -> Option<u8> {
+            if tile_idx == 0 { None } else { Some(tile_idx) }
+        }
+
+        let mut fx = HostEffects::none();
+        let Some(wid) = self.workspace.window_containing_tab(container_id) else {
+            return fx;
+        };
+
+        if action_id == scry_core::STREAM_ACTION_TOGGLE_MEDIA_ONLY {
+            let _ = self.settings.toggle_feed_media_only();
+            if let Some((feed_items, is_priv)) = self.workspace.window(wid).map(|win| {
+                let tree = win.tab_tree();
+                let priv_flag = tree.is_private_window
+                    || tree.nodes.get(&container_id).is_some_and(|n| n.is_private);
+                (
+                    self.collect_sorted_unified_feed_items(tree, container_id),
+                    priv_flag,
+                )
+            }) {
+                let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+                uf.clamp_focus_index(feed_items.len());
+            }
+            return fx;
+        }
+
+        if action_id == STREAM_ACTION_REFRESH {
+            let is_standalone = self.settings.profile().is_standalone;
+            let descendants: Vec<(TabId, PluginRoute, bool)> = self
+                .workspace
+                .container_descendants(container_id)
+                .into_iter()
+                .map(|(tid, r, _, child_priv)| (tid, r.clone(), child_priv))
+                .collect();
+            for (child_tid, child_route, child_priv) in descendants {
+                let pid = child_route.plugin_id.as_str();
+                if pid == SYSTEM_PLUGIN_ID
+                    || !self
+                        .router
+                        .as_ref()
+                        .is_plugin_enabled(pid, &self.settings, is_standalone)
+                {
+                    continue;
+                }
+                let mut child_ctx = self.make_plugin_update_ctx(Some(wid));
+                child_ctx.active_tab = Some(child_tid);
+                child_ctx.is_private = child_priv;
+                let refresh_act = if !self
+                    .router
+                    .as_ref()
+                    .plugin_supports_shared_stream_keybinds(pid)
+                    && self
+                        .router
+                        .as_ref()
+                        .plugin_keybind_specs(pid)
+                        .iter()
+                        .any(|s| s.action_id == "refresh_view")
+                {
+                    "refresh_view"
+                } else {
+                    STREAM_ACTION_REFRESH
+                };
+                fx.merge(self.dispatch_plugin_event_and_record(
+                    pid,
+                    child_ctx,
+                    PluginEvent::KeybindAction(refresh_act.to_string()),
+                ));
+            }
+            return fx;
+        }
+
+        if let Some(stream_cmd) = StreamCommand::from_action_name(action_id) {
+            if matches!(
+                stream_cmd,
+                StreamCommand::ToggleSelection
+                    | StreamCommand::ClearSelection
+                    | StreamCommand::ToggleSelectedOnly
+            ) {
+                let Some((all_items, is_priv)) = self.workspace.window(wid).map(|win| {
+                    let tree = win.tab_tree();
+                    let priv_flag = tree.is_private_window
+                        || tree.nodes.get(&container_id).is_some_and(|n| n.is_private);
+                    (
+                        self.collect_unfiltered_sorted_unified_feed_items(tree, container_id),
+                        priv_flag,
+                    )
+                }) else {
+                    return fx;
+                };
+                let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+                let vis_keys: Vec<u64> = if uf.is_selected_only() {
+                    all_items
+                        .iter()
+                        .map(FeedItem::stable_u64_key)
+                        .filter(|&k| uf.is_card_selected(k))
+                        .collect()
+                } else {
+                    all_items.iter().map(FeedItem::stable_u64_key).collect()
+                };
+                let prev_key = vis_keys.get(uf.focused_idx).copied();
+                let res = uf.execute_command(stream_cmd, &vis_keys, 80.0);
+                if res.selection_changed {
+                    let new_vis_keys: Vec<u64> = if uf.is_selected_only() {
+                        all_items
+                            .iter()
+                            .map(FeedItem::stable_u64_key)
+                            .filter(|&k| uf.is_card_selected(k))
+                            .collect()
+                    } else {
+                        all_items.iter().map(FeedItem::stable_u64_key).collect()
+                    };
+                    if let Some(pk) = prev_key
+                        && let Some(pos) = new_vis_keys.iter().position(|&k| k == pk)
+                    {
+                        uf.focused_idx = pos;
+                    } else {
+                        uf.clamp_focus_index(new_vis_keys.len());
+                    }
+                }
+                return fx;
+            }
+
+            let Some((feed_items, is_priv)) = self.workspace.window(wid).map(|win| {
+                let tree = win.tab_tree();
+                let priv_flag = tree.is_private_window
+                    || tree.nodes.get(&container_id).is_some_and(|n| n.is_private);
+                (
+                    self.collect_sorted_unified_feed_items(tree, container_id),
+                    priv_flag,
+                )
+            }) else {
+                return fx;
+            };
+            if feed_items.is_empty() {
+                return fx;
+            }
+            let item_keys: Vec<u64> = feed_items.iter().map(FeedItem::stable_u64_key).collect();
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            let res = uf.execute_command(stream_cmd, &item_keys, 80.0);
+            if let Some(y) = res.scroll_to_y {
+                fx.unified_feed_scroll_ops
+                    .push((container_id, ScrollOp::ScrollToY(y)));
+            } else if let Some(dy) = res.scroll_delta {
+                fx.unified_feed_scroll_ops
+                    .push((container_id, ScrollOp::ScrollBy(dy)));
+            } else if let Some(target) = res.scroll_target {
+                let op = match target {
+                    scry_core::StreamScrollTarget::SnapStart => ScrollOp::SnapTop,
+                    scry_core::StreamScrollTarget::SnapEnd => ScrollOp::SnapBottom,
+                    scry_core::StreamScrollTarget::FocusStep { index, is_down, .. }
+                    | scry_core::StreamScrollTarget::FocusBody { index, is_down, .. } => {
+                        let item_key = item_keys.get(index).copied().unwrap_or(index as u64);
+                        ScrollOp::AlignItem {
+                            item_key,
+                            sub_path: None,
+                            slot: ScrollSlot::Card,
+                            mode: ScrollAlignMode::FocusStep { is_down },
+                        }
+                    }
+                    scry_core::StreamScrollTarget::AlignEdge {
+                        index, align_top, ..
+                    }
+                    | scry_core::StreamScrollTarget::AlignBody {
+                        index, align_top, ..
+                    } => {
+                        let item_key = item_keys.get(index).copied().unwrap_or(index as u64);
+                        ScrollOp::AlignItem {
+                            item_key,
+                            sub_path: None,
+                            slot: ScrollSlot::Card,
+                            mode: ScrollAlignMode::AlignEdge { align_top },
+                        }
+                    }
+                };
+                fx.unified_feed_scroll_ops.push((container_id, op));
+            }
+            return fx;
+        }
+
+        if action_id == STREAM_ACTION_SCREENSHOT_SELECTED {
+            return self.start_tab_screenshot_internal(
+                container_id,
+                ScreenshotCaptureScope::SelectedOrFocused,
+                None,
+                None,
+            );
+        }
+        if action_id == STREAM_ACTION_SCREENSHOT_STREAM {
+            return self.start_tab_screenshot_internal(
+                container_id,
+                ScreenshotCaptureScope::FullStream,
+                None,
+                None,
+            );
+        }
+        if action_id == STREAM_ACTION_SCREENSHOT_SAVE_AS {
+            return self.start_save_screenshot_as_internal(container_id, None);
+        }
+
+        let Some((feed_items, is_priv)) = self.workspace.window(wid).map(|win| {
+            let tree = win.tab_tree();
+            let priv_flag = tree.is_private_window
+                || tree.nodes.get(&container_id).is_some_and(|n| n.is_private);
+            (
+                self.collect_sorted_unified_feed_items(tree, container_id),
+                priv_flag,
+            )
+        }) else {
+            return fx;
+        };
+        let len = feed_items.len();
+        if len == 0 {
+            return fx;
+        }
+
+        if matches!(
+            action_id,
+            STREAM_ACTION_ACTIVATE
+                | scry_core::STREAM_ACTION_OPEN_BACKGROUND
+                | scry_core::STREAM_ACTION_OPEN_PRIVATE
+                | scry_core::STREAM_ACTION_OPEN_PRIVATE_BACKGROUND
+        ) {
+            if action_id == STREAM_ACTION_ACTIVATE {
+                let candidate = {
+                    let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+                    uf.clamp_focus_index(len);
+                    feed_items.get(uf.focused_idx).map(|it| {
+                        let key = it.stable_u64_key();
+                        (it, key, uf.is_filter_stub_expanded(key))
+                    })
+                };
+                if let Some((it, stub_key, is_exp)) = candidate
+                    && !is_exp
+                    && self.unified_feed_item_is_collapsed_stub(it)
+                {
+                    self.unified_feeds
+                        .entry_or_default(container_id, is_priv)
+                        .toggle_filter_stub_expanded(stub_key);
+                    return fx;
+                }
+            }
+            let mode = match action_id {
+                scry_core::STREAM_ACTION_OPEN_BACKGROUND => CrossUrlMode::OpenChildBackground,
+                scry_core::STREAM_ACTION_OPEN_PRIVATE => CrossUrlMode::OpenPrivateChild,
+                scry_core::STREAM_ACTION_OPEN_PRIVATE_BACKGROUND => {
+                    CrossUrlMode::OpenPrivateChildBackground
+                }
+                _ => CrossUrlMode::OpenChild,
+            };
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items.get(uf.focused_idx) {
+                return self.handle_cross_url_internal(CrossUrlRequest {
+                    source_tab: Some(item.source_tab_id),
+                    url: item.target_url.clone(),
+                    mode,
+                });
+            }
+            return fx;
+        }
+
+        if action_id == STREAM_ACTION_OPEN_IN_BROWSER {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items
+                .get(uf.focused_idx)
+                .filter(|it| !it.target_url.trim().is_empty())
+            {
+                return self.handle_cross_url_internal(CrossUrlRequest {
+                    source_tab: Some(item.source_tab_id),
+                    url: item.target_url.clone(),
+                    mode: CrossUrlMode::ForceExternal,
+                });
+            }
+            return fx;
+        }
+
+        if action_id == STREAM_ACTION_OPEN_EXTERNAL_MEDIA {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items.get(uf.focused_idx) {
+                let is_sandboxed = self.settings.profile().is_sandboxed;
+                let media_list = item.effective_media();
+                let active_idx = uf
+                    .sub_focus
+                    .map(usize::from)
+                    .filter(|&i| i < media_list.len())
+                    .unwrap_or(0);
+                let chosen = media_list.get(active_idx);
+                let key_candidate = chosen
+                    .and_then(|m| m.full_media.as_ref().or(m.thumbnail.as_ref()))
+                    .or(item.thumbnail_path.as_ref());
+                let disk_candidate = key_candidate
+                    .and_then(MediaKey::as_disk_path)
+                    .filter(|p| p.is_file())
+                    .map(|p| p.to_string_lossy().into_owned());
+                let ephem_candidate = key_candidate
+                    .filter(|k| k.is_ephemeral())
+                    .and_then(|k| self.media.get_private_bytes(k).map(|b| (b, k.extension())));
+                let ext_url_candidate = chosen
+                    .and_then(|m| m.external_url.as_deref())
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty())
+                    .map(str::to_string);
+                if let Some(path_str) = disk_candidate {
+                    let _ = self.play_unified_feed_external_media(&path_str, true);
+                } else if let Some((bytes, ext)) = ephem_candidate {
+                    let player = self.external_media_player();
+                    if let Ok(staged) = crate::player::open_ephemeral_media_player_with(
+                        &player,
+                        &bytes,
+                        ext,
+                        is_sandboxed,
+                    ) {
+                        self.recorded_external_media
+                            .push(staged.to_string_lossy().into_owned());
+                    }
+                } else if let Some(ext_url) = ext_url_candidate {
+                    let _ = self.play_unified_feed_external_media(&ext_url, false);
+                } else if !item.target_url.trim().is_empty() {
+                    let target = item.target_url.trim().to_string();
+                    let _ = self.play_unified_feed_external_media(&target, false);
+                }
+            }
+            return fx;
+        }
+
+        if action_id == STREAM_ACTION_COPY_TEXT {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items.get(uf.focused_idx) {
+                let text = if !item.body_summary.trim().is_empty() {
+                    item.body_summary.clone()
+                } else {
+                    item.target_url.clone()
+                };
+                if !text.is_empty() {
+                    let payload = ClipboardPayload::Text(text);
+                    self.sandbox_clipboard = Some(payload.clone());
+                    fx.clipboard_writes.push(payload);
+                }
+            }
+            return fx;
+        }
+
+        if action_id == scry_core::STREAM_ACTION_PREV_ATTACHMENT
+            || action_id == scry_core::STREAM_ACTION_NEXT_ATTACHMENT
+        {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items.get(uf.focused_idx) {
+                let count = item.media_count().min(u8::MAX as usize);
+                if count > 0 {
+                    let forward = action_id == scry_core::STREAM_ACTION_NEXT_ATTACHMENT;
+                    let next_tile = match uf.sub_focus {
+                        Some(cur) if usize::from(cur) < count => {
+                            if forward {
+                                ((usize::from(cur) + 1) % count) as u8
+                            } else if cur == 0 {
+                                (count - 1) as u8
+                            } else {
+                                cur - 1
+                            }
+                        }
+                        _ => {
+                            if forward {
+                                if count > 1 { 1 } else { 0 }
+                            } else {
+                                (count - 1) as u8
+                            }
+                        }
+                    };
+                    uf.sub_focus = Some(next_tile);
+                }
+            }
+            return fx;
+        }
+
+        if action_id == STREAM_ACTION_TOGGLE_INLINE_EXPAND {
+            let candidate = {
+                let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+                uf.clamp_focus_index(len);
+                feed_items.get(uf.focused_idx).map(|it| {
+                    let key = it.stable_u64_key();
+                    (it, key, uf.is_filter_stub_expanded(key))
+                })
+            };
+            if let Some((it, stub_key, is_exp)) = candidate
+                && self.unified_feed_item_is_collapsed_stub(it)
+                && (!is_exp || !it.has_media())
+            {
+                self.unified_feeds
+                    .entry_or_default(container_id, is_priv)
+                    .toggle_filter_stub_expanded(stub_key);
+                return fx;
+            }
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items.get(uf.focused_idx).filter(|it| it.has_media()) {
+                let item_key = item.stable_u64_key();
+                let media_list = item.effective_media();
+                let tile_idx = uf
+                    .sub_focus
+                    .filter(|&i| usize::from(i) < media_list.len())
+                    .unwrap_or(0);
+                if let Some(att) = media_list.get(usize::from(tile_idx)) {
+                    if att.sensitive_blurred
+                        && !uf.is_sensitive_revealed(item_key, Some(&tile_idx))
+                    {
+                        uf.reveal_sensitive_media(item_key, Some(tile_idx));
+                        return fx;
+                    }
+                    if att.kind == scry_core::CardMediaTileKind::Video {
+                        let target_opt = att
+                            .full_media
+                            .as_ref()
+                            .and_then(MediaKey::as_disk_path)
+                            .filter(|p| p.is_file())
+                            .map(|p| (true, p.to_string_lossy().into_owned()))
+                            .or_else(|| {
+                                att.external_url
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|u| !u.is_empty())
+                                    .map(|u| (false, u.to_string()))
+                            });
+                        if let Some((is_file, target_str)) = target_opt {
+                            let _ = self.play_unified_feed_external_media(&target_str, is_file);
+                            return fx;
+                        }
+                    }
+                }
+                let is_expanded = uf.toggle_media_expanded(item_key, uf_tile_sub(tile_idx));
+                self.sync_unified_feed_media_residency(container_id, &feed_items);
+                fx.unified_feed_scroll_ops.push((
+                    container_id,
+                    ScrollOp::AlignItem {
+                        item_key,
+                        sub_path: (tile_idx > 0).then(|| vec![u64::from(tile_idx)]),
+                        slot: ScrollSlot::for_media_attachment(usize::from(tile_idx)),
+                        mode: ScrollAlignMode::ExpandedMedia {
+                            is_expanded,
+                            is_selected: true,
+                        },
+                    },
+                ));
+            }
+            return fx;
+        }
+
+        if action_id == STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items.get(uf.focused_idx).filter(|it| it.has_media()) {
+                let item_key = item.stable_u64_key();
+                let media_list = item.effective_media();
+                let expandable: Vec<u8> = media_list
+                    .iter()
+                    .enumerate()
+                    .take(u8::MAX as usize)
+                    .filter(|(_, m)| m.kind != scry_core::CardMediaTileKind::Video)
+                    .map(|(i, _)| i as u8)
+                    .collect();
+                if !expandable.is_empty() {
+                    let all_exp = expandable
+                        .iter()
+                        .all(|&ti| uf.is_media_expanded(item_key, uf_tile_sub(ti).as_ref()));
+                    let target = !all_exp;
+                    for &ti in &expandable {
+                        if target {
+                            uf.reveal_sensitive_media(item_key, Some(ti));
+                        }
+                        uf.set_media_expanded(item_key, uf_tile_sub(ti), target);
+                    }
+                    let target_tile = uf
+                        .sub_focus
+                        .filter(|ti| expandable.contains(ti))
+                        .or_else(|| expandable.first().copied())
+                        .unwrap_or(0);
+                    self.sync_unified_feed_media_residency(container_id, &feed_items);
+                    fx.unified_feed_scroll_ops.push((
+                        container_id,
+                        ScrollOp::AlignItem {
+                            item_key,
+                            sub_path: (target_tile > 0).then(|| vec![u64::from(target_tile)]),
+                            slot: ScrollSlot::for_media_attachment(usize::from(target_tile)),
+                            mode: ScrollAlignMode::ExpandedMedia {
+                                is_expanded: target,
+                                is_selected: true,
+                            },
+                        },
+                    ));
+                }
+            }
+            return fx;
+        }
+
+        if action_id == STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            let mut expandable_pairs: Vec<(u64, u8)> = Vec::new();
+            for it in &feed_items {
+                if !it.has_media() {
+                    continue;
+                }
+                let ik = it.stable_u64_key();
+                for (ti, m) in it.effective_media().iter().enumerate().take(u8::MAX as usize) {
+                    if m.kind != scry_core::CardMediaTileKind::Video {
+                        expandable_pairs.push((ik, ti as u8));
+                    }
+                }
+            }
+            if !expandable_pairs.is_empty() {
+                let all_expanded = expandable_pairs
+                    .iter()
+                    .all(|&(ik, ti)| uf.is_media_expanded(ik, uf_tile_sub(ti).as_ref()));
+                let target_expanded = !all_expanded;
+                for &(ik, ti) in &expandable_pairs {
+                    if target_expanded {
+                        uf.reveal_sensitive_media(ik, Some(ti));
+                    }
+                    uf.set_media_expanded(ik, uf_tile_sub(ti), target_expanded);
+                }
+                let focused_key = feed_items
+                    .get(uf.focused_idx)
+                    .map_or(uf.focused_idx as u64, FeedItem::stable_u64_key);
+                self.sync_unified_feed_media_residency(container_id, &feed_items);
+                fx.unified_feed_scroll_ops.push((
+                    container_id,
+                    ScrollOp::AlignItem {
+                        item_key: focused_key,
+                        sub_path: None,
+                        slot: ScrollSlot::Card,
+                        mode: ScrollAlignMode::AlignEdge { align_top: true },
+                    },
+                ));
+            }
+            return fx;
+        }
+
+        if action_id == STREAM_ACTION_ZOOM_MEDIA {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items.get(uf.focused_idx).filter(|it| it.has_media()) {
+                let item_key = item.stable_u64_key();
+                let media_list = item.effective_media();
+                let tile_idx = uf
+                    .sub_focus
+                    .filter(|&i| usize::from(i) < media_list.len())
+                    .unwrap_or(0);
+                if media_list
+                    .get(usize::from(tile_idx))
+                    .is_some_and(|m| m.kind == scry_core::CardMediaTileKind::Video)
+                {
+                    return fx;
+                }
+                uf.reveal_sensitive_media(item_key, Some(tile_idx));
+                let mode = uf.toggle_media_zoom(item_key, uf_tile_sub(tile_idx));
+                self.sync_unified_feed_media_residency(container_id, &feed_items);
+                fx.unified_feed_scroll_ops.push((
+                    container_id,
+                    ScrollOp::AlignItem {
+                        item_key,
+                        sub_path: (tile_idx > 0).then(|| vec![u64::from(tile_idx)]),
+                        slot: ScrollSlot::for_media_attachment(usize::from(tile_idx)),
+                        mode: ScrollAlignMode::ExpandedMedia {
+                            is_expanded: mode.is_expanded(),
+                            is_selected: true,
+                        },
+                    },
+                ));
+            }
+            return fx;
+        }
+
+        fx
+    }
+
+    // --- Unified Stream Selection & Offscreen Screenshot Orchestration ---
+
+    pub(super) fn toggle_unified_feed_card_selection_internal(&mut self, container_id: TabId, item_key: u64) {
+        let Some(wid) = self.workspace.window_containing_tab(container_id) else {
+            return;
+        };
+        let Some((all_items, is_priv)) = self.workspace.window(wid).map(|win| {
+            let tree = win.tab_tree();
+            let priv_flag = tree.is_private_window
+                || tree.nodes.get(&container_id).is_some_and(|n| n.is_private);
+            (
+                self.collect_unfiltered_sorted_unified_feed_items(tree, container_id),
+                priv_flag,
+            )
+        }) else {
+            return;
+        };
+        let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+        let prev_key = if uf.is_selected_only() {
+            let vis: Vec<&FeedItem> = all_items
+                .iter()
+                .filter(|it| uf.is_card_selected(it.stable_u64_key()))
+                .collect();
+            vis.get(uf.focused_idx).map(|it| it.stable_u64_key())
+        } else {
+            all_items.get(uf.focused_idx).map(FeedItem::stable_u64_key)
+        };
+        let _ = uf.toggle_card_selected(item_key);
+        let new_vis_keys: Vec<u64> = if uf.is_selected_only() {
+            all_items
+                .iter()
+                .map(FeedItem::stable_u64_key)
+                .filter(|&k| uf.is_card_selected(k))
+                .collect()
+        } else {
+            all_items.iter().map(FeedItem::stable_u64_key).collect()
+        };
+        if let Some(pk) = prev_key
+            && let Some(pos) = new_vis_keys.iter().position(|&k| k == pk)
+        {
+            uf.focused_idx = pos;
+        } else {
+            uf.clamp_focus_index(new_vis_keys.len());
+        }
+    }
+
+    pub(super) fn clear_unified_feed_selection_internal(&mut self, container_id: TabId) {
+        let Some(wid) = self.workspace.window_containing_tab(container_id) else {
+            return;
+        };
+        let Some((all_items, is_priv)) = self.workspace.window(wid).map(|win| {
+            let tree = win.tab_tree();
+            let priv_flag = tree.is_private_window
+                || tree.nodes.get(&container_id).is_some_and(|n| n.is_private);
+            (
+                self.collect_unfiltered_sorted_unified_feed_items(tree, container_id),
+                priv_flag,
+            )
+        }) else {
+            return;
+        };
+        let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+        let focused_key = if uf.is_selected_only() {
+            let vis: Vec<&FeedItem> = all_items
+                .iter()
+                .filter(|it| uf.is_card_selected(it.stable_u64_key()))
+                .collect();
+            vis.get(uf.focused_idx).map(|it| it.stable_u64_key())
+        } else {
+            all_items.get(uf.focused_idx).map(FeedItem::stable_u64_key)
+        };
+        let _ = uf.clear_selection();
+        if let Some(fk) = focused_key
+            && let Some(pos) = all_items.iter().position(|it| it.stable_u64_key() == fk)
+        {
+            uf.focused_idx = pos;
+        } else {
+            uf.clamp_focus_index(all_items.len());
+        }
+    }
+
+    pub(super) fn toggle_unified_feed_selected_only_internal(&mut self, container_id: TabId) {
+        let Some(wid) = self.workspace.window_containing_tab(container_id) else {
+            return;
+        };
+        let Some((all_items, is_priv)) = self.workspace.window(wid).map(|win| {
+            let tree = win.tab_tree();
+            let priv_flag = tree.is_private_window
+                || tree.nodes.get(&container_id).is_some_and(|n| n.is_private);
+            (
+                self.collect_unfiltered_sorted_unified_feed_items(tree, container_id),
+                priv_flag,
+            )
+        }) else {
+            return;
+        };
+        let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+        if !uf.is_selected_only() && uf.selected_count() == 0 {
+            return;
+        }
+        let prev_key = if uf.is_selected_only() {
+            let vis: Vec<&FeedItem> = all_items
+                .iter()
+                .filter(|it| uf.is_card_selected(it.stable_u64_key()))
+                .collect();
+            vis.get(uf.focused_idx).map(|it| it.stable_u64_key())
+        } else {
+            all_items.get(uf.focused_idx).map(FeedItem::stable_u64_key)
+        };
+        let now_sel_only = uf.toggle_selected_only();
+        let new_vis_keys: Vec<u64> = if now_sel_only {
+            all_items
+                .iter()
+                .map(FeedItem::stable_u64_key)
+                .filter(|&k| uf.is_card_selected(k))
+                .collect()
+        } else {
+            all_items.iter().map(FeedItem::stable_u64_key).collect()
+        };
+        if let Some(pk) = prev_key
+            && let Some(pos) = new_vis_keys.iter().position(|&k| k == pk)
+        {
+            uf.focused_idx = pos;
+        } else {
+            uf.clamp_focus_index(new_vis_keys.len());
+        }
+    }
+}

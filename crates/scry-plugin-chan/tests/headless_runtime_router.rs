@@ -1767,7 +1767,6 @@ async fn test_zero_gui_non_iced_plugin_view_harness_with_chan_and_notes_cores() 
 async fn test_out_of_order_screenshot_completions_save_both_files_while_newer_wins_clipboard_and_status() {
     use scry_plugin_chan::core::screenshot::ChanScreenshotJob;
     use scry_plugin_chan::model::command::ChanCommand;
-    use scry_plugin_chan::model::settings::SettingsMessage;
     use scry_runtime::{ClipboardPayload, RenderedScreenshot};
     use std::sync::Arc;
 
@@ -1780,10 +1779,14 @@ async fn test_out_of_order_screenshot_completions_save_both_files_while_newer_wi
     std::fs::create_dir_all(&shots_dir).expect("create shots_dir");
 
     for msg in [
-        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
-        SettingsMessage::SaveScreenshotsDirectory,
+        scry_runtime::ShellSettingsMessage::ScreenshotsDirChanged(
+            shots_dir.to_string_lossy().to_string(),
+        ),
+        scry_runtime::ShellSettingsMessage::SaveScreenshotsDir,
     ] {
-        core.dispatch(ShellAction::PluginMessage(chan_msg(Message::Settings(msg))));
+        core.dispatch(ShellAction::Settings(scry_runtime::SettingsEvent::ui(
+            msg, false,
+        )));
     }
     core.settle().await;
 
@@ -1937,7 +1940,6 @@ async fn test_out_of_order_screenshot_completions_save_both_files_while_newer_wi
 #[tokio::test]
 async fn test_private_tab_in_flight_screenshot_discarded_after_all_private_closed() {
     use scry_plugin_chan::model::command::ChanCommand;
-    use scry_plugin_chan::model::settings::SettingsMessage;
     use scry_runtime::RenderedScreenshot;
     use std::sync::Arc;
 
@@ -1951,10 +1953,14 @@ async fn test_private_tab_in_flight_screenshot_discarded_after_all_private_close
     std::fs::create_dir_all(&shots_dir).expect("create shots_dir");
 
     for msg in [
-        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
-        SettingsMessage::SaveScreenshotsDirectory,
+        scry_runtime::ShellSettingsMessage::ScreenshotsDirChanged(
+            shots_dir.to_string_lossy().to_string(),
+        ),
+        scry_runtime::ShellSettingsMessage::SaveScreenshotsDir,
     ] {
-        core.dispatch(ShellAction::PluginMessage(chan_msg(Message::Settings(msg))));
+        core.dispatch(ShellAction::Settings(scry_runtime::SettingsEvent::ui(
+            msg, false,
+        )));
     }
     core.settle().await;
 
@@ -2053,7 +2059,6 @@ async fn test_private_tab_in_flight_screenshot_discarded_after_all_private_close
 #[tokio::test]
 async fn test_open_private_tab_screenshot_seq_blocks_older_public_screenshot_from_clobbering_clipboard_on_ok_and_err() {
     use scry_plugin_chan::model::command::ChanCommand;
-    use scry_plugin_chan::model::settings::SettingsMessage;
     use scry_runtime::{ClipboardPayload, RenderedScreenshot};
     use std::sync::Arc;
 
@@ -2067,10 +2072,14 @@ async fn test_open_private_tab_screenshot_seq_blocks_older_public_screenshot_fro
     std::fs::create_dir_all(&shots_dir).expect("create shots_dir");
 
     for msg in [
-        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
-        SettingsMessage::SaveScreenshotsDirectory,
+        scry_runtime::ShellSettingsMessage::ScreenshotsDirChanged(
+            shots_dir.to_string_lossy().to_string(),
+        ),
+        scry_runtime::ShellSettingsMessage::SaveScreenshotsDir,
     ] {
-        core.dispatch(ShellAction::PluginMessage(chan_msg(Message::Settings(msg))));
+        core.dispatch(ShellAction::Settings(scry_runtime::SettingsEvent::ui(
+            msg, false,
+        )));
     }
     core.settle().await;
 

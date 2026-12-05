@@ -598,12 +598,10 @@ async fn test_mixed_site_container_you_loading_quote_reply_media_and_8chan_scree
     custom_moe.static_base = base_url.clone();
     custom_moe.sys_base = base_url.clone();
 
+    let hard_shots_dir = sandbox.path().join("hard_screenshots");
     let mut settings = AppSettings {
         storage_directory: sandbox.path().to_path_buf(),
-        screenshots_directory: sandbox.path().join("hard_screenshots"),
         auto_update_threads: false,
-        screenshot_storage_mode: ScreenshotStorageMode::RelativeToData,
-        screenshot_save_to_archive: true,
         ..AppSettings::default()
     };
     settings.site_registry.upsert_site(custom_moe);
@@ -678,6 +676,9 @@ async fn test_mixed_site_container_you_loading_quote_reply_media_and_8chan_scree
 
     // 1. Verify `ScopedChanRepo::load_you_posts_for_tab(TabKind::Container, ...)` queries each child's site!
     let mut core = ChanCore::with_settings(settings.clone());
+    core.screenshot_prefs.screenshots_directory = hard_shots_dir.clone();
+    core.screenshot_prefs.storage_mode = ScreenshotStorageMode::RelativeToArchive;
+    core.screenshot_prefs.save_to_disk = true;
     let children_info = vec![
         scry_plugin_chan::model::tab::ChildThreadInfo {
             tab_id: 21,
@@ -969,6 +970,8 @@ async fn test_mixed_site_container_you_loading_quote_reply_media_and_8chan_scree
         &SiteId::eight_chan_moe(),
         &moe_plan,
         op_time,
+        ScreenshotStorageMode::RelativeToArchive,
+        &hard_shots_dir,
     );
     assert_eq!(
         moe_shot_path,
