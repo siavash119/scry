@@ -1149,7 +1149,6 @@ async fn test_eight_chan_moe_private_tab_reply_deletion_sends_board_thread_post_
 
     let mut settings = AppSettings {
         storage_directory: sandbox.path().to_path_buf(),
-        screenshots_directory: sandbox.path().join("screenshots"),
         auto_update_threads: false,
         deletion_password: "priv8pw!".to_string(),
         ..AppSettings::default()

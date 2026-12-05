@@ -45,6 +45,18 @@ pub const MULTI_MEDIA_ITEM_GAP: f32 = 8.0;
 /// vertical connector rail.
 pub const NESTED_CARD_RAIL_INDENT: f32 = 20.0;
 
+/// Alias for [`NESTED_CARD_RAIL_INDENT`] (`20.0`px) — horizontal indentation reserved by
+/// `universal_card_nested_rail` / `show_nested_card_rail`.
+pub const NESTED_CARD_RAIL_INDENT_PX: f32 = NESTED_CARD_RAIL_INDENT;
+
+/// Default horizontal overhead (`48.0`px = `28.0`px default card horizontal padding `14 + 14`
+/// plus `20.0`px [`NESTED_CARD_RAIL_INDENT_PX`]) between a parent `UniversalCard`'s outer width
+/// and a nested child `UniversalCard`'s outer width.
+pub const NESTED_CARD_RAIL_OVERHEAD_PX: f32 = 28.0 + NESTED_CARD_RAIL_INDENT_PX;
+
+/// Minimum nested child available width floor (`140.0`px) so deeply nested cards remain readable.
+pub const MIN_NESTED_CARD_WIDTH_PX: f32 = 140.0;
+
 /// Stroke thickness (`2.0`px) of the vertical connector rail drawn beside an inline nested reply card.
 pub const NESTED_CARD_RAIL_WIDTH: f32 = 2.0;
 
@@ -1540,4 +1552,385 @@ pub fn compute_universal_card_geometry(
 
     let outer_h = (v_pad + inner_h).max(24.0);
     (width_len, card_outer_w, outer_h)
+}
+
+/// Computes the horizontal overhead between a parent card's outer width and a nested child card's
+/// outer width given the parent's [`CardPadding`] and vertical rail indent (`rail_indent_px`).
+pub fn nested_card_rail_overhead(parent_padding: CardPadding, rail_indent_px: f32) -> f32 {
+    (parent_padding.left + parent_padding.right).max(0.0) + rail_indent_px.max(0.0)
+}
+
+/// Computes the available outer width for a nested child card inside a parent card of outer width
+/// `parent_outer_w`, subtracting `rail_overhead_px` and flooring at [`MIN_NESTED_CARD_WIDTH_PX`].
+pub fn child_nested_avail_width(parent_outer_w: f32, rail_overhead_px: f32) -> f32 {
+    (parent_outer_w - rail_overhead_px.max(0.0)).max(MIN_NESTED_CARD_WIDTH_PX)
+}
+
+/// Resolves the outer pixel width for a card (which may contain nested child cards) under
+/// [`CardWidthMode`].
+///
+/// - [`CardWidthMode::Expand`]: fills `avail_w` (floored at [`MIN_NESTED_CARD_WIDTH_PX`]).
+/// - [`CardWidthMode::Fixed`]: uses `avail_w.min(max_card_width.max(200.0))` when
+///   `max_card_width > 0.0`, or `avail_w` otherwise (floored at [`MIN_NESTED_CARD_WIDTH_PX`]).
+/// - [`CardWidthMode::Tight`]: shrink-to-fit width equal to
+///   `own_tight_w.max(max_child_outer_w + rail_overhead_px)` (when `max_child_outer_w > 0.0`,
+///   otherwise `own_tight_w`), clamped to `[MIN_NESTED_CARD_WIDTH_PX, effective_max]`.
+pub fn compute_nested_card_outer_width(
+    mode: CardWidthMode,
+    max_card_width: f32,
+    avail_w: f32,
+    own_tight_w: f32,
+    max_child_outer_w: f32,
+    rail_overhead_px: f32,
+) -> f32 {
+    let eff_avail = avail_w.max(MIN_NESTED_CARD_WIDTH_PX);
+    let eff_max = if max_card_width > 0.0 {
+        eff_avail.min(max_card_width.max(200.0))
+    } else {
+        eff_avail
+    }
+    .max(MIN_NESTED_CARD_WIDTH_PX);
+
+    match mode {
+        CardWidthMode::Expand => eff_avail,
+        CardWidthMode::Fixed => eff_max,
+        CardWidthMode::Tight => {
+            let child_needed = if max_child_outer_w > 0.0 {
+                max_child_outer_w + rail_overhead_px.max(0.0)
+            } else {
+                0.0
+            };
+            own_tight_w
+                .max(child_needed)
+                .clamp(MIN_NESTED_CARD_WIDTH_PX, eff_max)
+        }
+    }
+}
+
+/// Resolved outer width tree for a card node and its nested children, returned by
+/// [`resolve_nested_tree_outer_widths`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct NestedCardWidthTree {
+    /// Resolved outer pixel width of this card.
+    pub outer_width: f32,
+    /// Resolved outer width trees for each direct nested child, in the same order as `children_of`.
+    pub children: Vec<NestedCardWidthTree>,
+}
+
+/// Recursively resolves outer pixel widths for a nested card tree rooted at `root` under
+/// [`CardWidthMode`].
+///
+/// - `children_of(node)` returns the slice of direct nested child nodes.
+/// - `measure_own_tight_width(node, avail_w)` computes the node's own natural `Tight` outer width
+///   (excluding its nested children) within `avail_w`.
+///
+/// In [`CardWidthMode::Tight`], children are resolved bottom-up inside
+/// [`child_nested_avail_width`] of the parent's `effective_max` so a wider child cleanly expands
+/// its parent up to `effective_max`. In [`CardWidthMode::Fixed`] and [`CardWidthMode::Expand`],
+/// each parent resolves its outer width top-down and passes `child_nested_avail_width` to its
+/// children.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_nested_tree_outer_widths<T, FChildren, FMeasure>(
+    root: &T,
+    mode: CardWidthMode,
+    max_card_width: f32,
+    avail_w: f32,
+    rail_overhead_px: f32,
+    children_of: &FChildren,
+    measure_own_tight_width: &FMeasure,
+) -> NestedCardWidthTree
+where
+    FChildren: Fn(&T) -> &[T],
+    FMeasure: Fn(&T, f32) -> f32,
+{
+    let eff_avail = avail_w.max(MIN_NESTED_CARD_WIDTH_PX);
+    let eff_max = if max_card_width > 0.0 {
+        eff_avail.min(max_card_width.max(200.0))
+    } else {
+        eff_avail
+    }
+    .max(MIN_NESTED_CARD_WIDTH_PX);
+
+    match mode {
+        CardWidthMode::Tight => {
+            let child_avail = child_nested_avail_width(eff_max, rail_overhead_px);
+            let children: Vec<NestedCardWidthTree> = children_of(root)
+                .iter()
+                .map(|child| {
+                    resolve_nested_tree_outer_widths(
+                        child,
+                        mode,
+                        max_card_width,
+                        child_avail,
+                        rail_overhead_px,
+                        children_of,
+                        measure_own_tight_width,
+                    )
+                })
+                .collect();
+            let max_child_w = children
+                .iter()
+                .map(|c| c.outer_width)
+                .fold(0.0_f32, f32::max);
+            let own_tight_w = measure_own_tight_width(root, eff_max);
+            let outer_width = compute_nested_card_outer_width(
+                mode,
+                max_card_width,
+                eff_avail,
+                own_tight_w,
+                max_child_w,
+                rail_overhead_px,
+            );
+            NestedCardWidthTree {
+                outer_width,
+                children,
+            }
+        }
+        CardWidthMode::Fixed | CardWidthMode::Expand => {
+            let outer_width = compute_nested_card_outer_width(
+                mode,
+                max_card_width,
+                eff_avail,
+                0.0,
+                0.0,
+                rail_overhead_px,
+            );
+            let child_avail = child_nested_avail_width(outer_width, rail_overhead_px);
+            let children: Vec<NestedCardWidthTree> = children_of(root)
+                .iter()
+                .map(|child| {
+                    resolve_nested_tree_outer_widths(
+                        child,
+                        mode,
+                        max_card_width,
+                        child_avail,
+                        rail_overhead_px,
+                        children_of,
+                        measure_own_tight_width,
+                    )
+                })
+                .collect();
+            NestedCardWidthTree {
+                outer_width,
+                children,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestNode {
+        natural_w: f32,
+        children: Vec<TestNode>,
+    }
+
+    fn leaf(natural_w: f32) -> TestNode {
+        TestNode {
+            natural_w,
+            children: Vec::new(),
+        }
+    }
+
+    fn node(natural_w: f32, children: Vec<TestNode>) -> TestNode {
+        TestNode {
+            natural_w,
+            children,
+        }
+    }
+
+    fn resolve_test_tree(
+        root: &TestNode,
+        mode: CardWidthMode,
+        max_card_width: f32,
+        avail_w: f32,
+        rail_overhead_px: f32,
+    ) -> NestedCardWidthTree {
+        resolve_nested_tree_outer_widths(
+            root,
+            mode,
+            max_card_width,
+            avail_w,
+            rail_overhead_px,
+            &|n| n.children.as_slice(),
+            &|n, cap| n.natural_w.min(cap),
+        )
+    }
+
+    #[test]
+    fn test_nested_rail_overhead_and_child_avail_width() {
+        assert_eq!(NESTED_CARD_RAIL_INDENT_PX, 20.0);
+        assert_eq!(NESTED_CARD_RAIL_OVERHEAD_PX, 48.0);
+        assert_eq!(
+            nested_card_rail_overhead(CardPadding::from([10.0, 14.0]), NESTED_CARD_RAIL_INDENT_PX),
+            48.0
+        );
+        assert_eq!(
+            nested_card_rail_overhead(CardPadding::from([8.0, 12.0]), 16.0),
+            40.0
+        );
+        assert_eq!(child_nested_avail_width(720.0, 48.0), 672.0);
+        // Floors at MIN_NESTED_CARD_WIDTH_PX for deeply nested narrow containers.
+        assert_eq!(child_nested_avail_width(160.0, 48.0), MIN_NESTED_CARD_WIDTH_PX);
+        assert_eq!(child_nested_avail_width(100.0, 48.0), MIN_NESTED_CARD_WIDTH_PX);
+    }
+
+    #[test]
+    fn test_compute_nested_card_outer_width_single_level_modes() {
+        // Tight without children
+        assert_eq!(
+            compute_nested_card_outer_width(
+                CardWidthMode::Tight,
+                720.0,
+                1000.0,
+                340.0,
+                0.0,
+                NESTED_CARD_RAIL_OVERHEAD_PX,
+            ),
+            340.0
+        );
+        // Tight with wider child expands parent by child + overhead
+        assert_eq!(
+            compute_nested_card_outer_width(
+                CardWidthMode::Tight,
+                720.0,
+                1000.0,
+                340.0,
+                500.0,
+                NESTED_CARD_RAIL_OVERHEAD_PX,
+            ),
+            548.0
+        );
+        // Tight capped by max_card_width
+        assert_eq!(
+            compute_nested_card_outer_width(
+                CardWidthMode::Tight,
+                720.0,
+                1000.0,
+                340.0,
+                700.0,
+                NESTED_CARD_RAIL_OVERHEAD_PX,
+            ),
+            720.0
+        );
+        // Tight capped by avail_w when narrower than max_card_width
+        assert_eq!(
+            compute_nested_card_outer_width(
+                CardWidthMode::Tight,
+                720.0,
+                500.0,
+                340.0,
+                700.0,
+                NESTED_CARD_RAIL_OVERHEAD_PX,
+            ),
+            500.0
+        );
+        // Fixed honors max_card_width and avail_w
+        assert_eq!(
+            compute_nested_card_outer_width(
+                CardWidthMode::Fixed,
+                720.0,
+                1000.0,
+                340.0,
+                0.0,
+                NESTED_CARD_RAIL_OVERHEAD_PX,
+            ),
+            720.0
+        );
+        assert_eq!(
+            compute_nested_card_outer_width(
+                CardWidthMode::Fixed,
+                720.0,
+                500.0,
+                340.0,
+                0.0,
+                NESTED_CARD_RAIL_OVERHEAD_PX,
+            ),
+            500.0
+        );
+        // Fixed with unbounded max_card_width (0.0) uses avail_w
+        assert_eq!(
+            compute_nested_card_outer_width(
+                CardWidthMode::Fixed,
+                0.0,
+                960.0,
+                340.0,
+                0.0,
+                NESTED_CARD_RAIL_OVERHEAD_PX,
+            ),
+            960.0
+        );
+        // Expand always uses avail_w regardless of max_card_width
+        assert_eq!(
+            compute_nested_card_outer_width(
+                CardWidthMode::Expand,
+                720.0,
+                1100.0,
+                340.0,
+                0.0,
+                NESTED_CARD_RAIL_OVERHEAD_PX,
+            ),
+            1100.0
+        );
+    }
+
+    #[test]
+    fn test_resolve_nested_tree_outer_widths_one_two_and_three_levels_tight() {
+        let oh = NESTED_CARD_RAIL_OVERHEAD_PX; // 48.0
+
+        // 1-level tree (root only)
+        let one_level = leaf(380.0);
+        let r1 = resolve_test_tree(&one_level, CardWidthMode::Tight, 720.0, 1000.0, oh);
+        assert_eq!(r1.outer_width, 380.0);
+        assert!(r1.children.is_empty());
+
+        // 2-level tree where child is wider than parent: parent expands to child + 48
+        let two_level = node(300.0, vec![leaf(260.0), leaf(500.0)]);
+        let r2 = resolve_test_tree(&two_level, CardWidthMode::Tight, 720.0, 1000.0, oh);
+        assert_eq!(r2.children[0].outer_width, 260.0);
+        assert_eq!(r2.children[1].outer_width, 500.0);
+        assert_eq!(r2.outer_width, 548.0);
+
+        // 3-level tree where grandchild is widest: propagates up through child to root
+        let three_level = node(
+            280.0,
+            vec![node(320.0, vec![leaf(560.0)])],
+        );
+        let r3 = resolve_test_tree(&three_level, CardWidthMode::Tight, 720.0, 1000.0, oh);
+        assert_eq!(r3.children[0].children[0].outer_width, 560.0);
+        assert_eq!(r3.children[0].outer_width, 608.0);
+        assert_eq!(r3.outer_width, 656.0);
+
+        // Narrow viewport avail_w = 500.0 clamps every level
+        let r3_clamped = resolve_test_tree(&three_level, CardWidthMode::Tight, 720.0, 500.0, oh);
+        assert_eq!(r3_clamped.outer_width, 500.0);
+        assert_eq!(r3_clamped.children[0].outer_width, 452.0);
+        assert_eq!(r3_clamped.children[0].children[0].outer_width, 404.0);
+    }
+
+    #[test]
+    fn test_resolve_nested_tree_outer_widths_fixed_and_expand_three_levels() {
+        let oh = NESTED_CARD_RAIL_OVERHEAD_PX; // 48.0
+        let tree = node(280.0, vec![node(320.0, vec![leaf(240.0)])]);
+
+        // Fixed (max_card_width = 720, avail_w = 1000): 720 -> 672 -> 624
+        let fixed = resolve_test_tree(&tree, CardWidthMode::Fixed, 720.0, 1000.0, oh);
+        assert_eq!(fixed.outer_width, 720.0);
+        assert_eq!(fixed.children[0].outer_width, 672.0);
+        assert_eq!(fixed.children[0].children[0].outer_width, 624.0);
+
+        // Fixed clamped by narrow avail_w = 500: 500 -> 452 -> 404
+        let fixed_narrow = resolve_test_tree(&tree, CardWidthMode::Fixed, 720.0, 500.0, oh);
+        assert_eq!(fixed_narrow.outer_width, 500.0);
+        assert_eq!(fixed_narrow.children[0].outer_width, 452.0);
+        assert_eq!(fixed_narrow.children[0].children[0].outer_width, 404.0);
+
+        // Expand (max_card_width = 720 ignored, avail_w = 1000): 1000 -> 952 -> 904
+        let expand = resolve_test_tree(&tree, CardWidthMode::Expand, 720.0, 1000.0, oh);
+        assert_eq!(expand.outer_width, 1000.0);
+        assert_eq!(expand.children[0].outer_width, 952.0);
+        assert_eq!(expand.children[0].children[0].outer_width, 904.0);
+    }
 }

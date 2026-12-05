@@ -1682,13 +1682,13 @@ async fn test_settings_window_5_chan_sections_scrollable_responsive_top_bar_and_
     // 2. Plugin settings status notifications route cleanly into unified SettingsController footer
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        scry_plugin_chan::Message::Settings(SettingsMessage::SaveScreenshotsDirectory),
+        scry_plugin_chan::Message::Settings(SettingsMessage::SaveStorageDirectory),
     );
     assert!(
         shell.settings_status().is_some_and(|s| {
-            s.is_success() && s.message().contains("Saved screenshots directory")
+            s.is_success() && s.message().contains("Saved storage directory")
         }),
-        "SaveScreenshotsDirectory must route success status to unified SettingsController"
+        "SaveStorageDirectory must route success status to unified SettingsController"
     );
 
     let _ = shell.send_plugin_message::<ChanPlugin>(
@@ -3363,40 +3363,28 @@ async fn test_universal_settings_path_row_text_inputs_picked_paths_and_headless_
             .is_some_and(|s| s.is_success() && s.message().contains("Saved storage directory"))
     );
 
-    let _ = shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        scry_plugin_chan::Message::Settings(SettingsMessage::ScreenshotsInputChanged(
+    let _ = shell.update(ShellMessage::Settings(scry_iced::SettingsEvent::ui(
+        scry_runtime::ShellSettingsMessage::ScreenshotsDirChanged(
             "/tmp/draft_chan_shots".to_string(),
-        )),
-    );
-    assert_eq!(
-        shell
-            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .expect("chan")
-            .settings_state
-            .screenshots_input,
-        "/tmp/draft_chan_shots"
-    );
-
+        ),
+        false,
+    )));
     let picked_chan_shots = sandbox.path().join("picked_chan_shots");
-    let _ = shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        scry_plugin_chan::Message::Settings(SettingsMessage::ScreenshotsDirectoryPicked(Some(
-            picked_chan_shots.clone(),
-        ))),
-    );
+    let _ = shell.update(ShellMessage::Settings(
+        scry_iced::SettingsEvent::screenshots_dir_picked(Some(picked_chan_shots.clone())),
+    ));
     assert_eq!(
         shell
             .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
             .expect("chan")
-            .settings
+            .screenshot_prefs
             .screenshots_directory,
         picked_chan_shots
     );
     assert!(
         shell
             .settings_status()
-            .is_some_and(|s| s.is_success() && s.message().contains("Saved screenshots directory"))
+            .is_some_and(|s| s.is_success() && s.message().contains("Saved Screenshots Directory"))
     );
 
     // 4. Headless layout rendering of ALL path sections at narrow and wide viewports

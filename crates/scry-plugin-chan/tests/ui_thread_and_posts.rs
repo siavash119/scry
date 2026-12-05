@@ -3278,23 +3278,23 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
 
 #[test]
 fn test_post_and_thread_screenshots_across_modes_and_selection() {
-    use scry_plugin_chan::model::settings::SettingsMessage;
     use scry_plugin_chan::gui::components::PostStreamMessage;
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
     use scry_plugin_chan::model::archive_store::ArchiveStore;
     use scry_plugin_chan::model::command::ChanCommand;
-    use scry_plugin_chan::model::settings::{ScreenshotStorageMode, TestSandbox};
+    use scry_plugin_chan::model::settings::TestSandbox;
+    use scry_core::ScreenshotStorageMode;
 
     let sandbox = TestSandbox::new("screenshot_gui");
     let mut app = create_test_app();
     let archives_dir = sandbox.join("archives");
     let hard_screenshots_dir = sandbox.join("hard_screenshots");
     app.chan_mut().settings.storage_directory = archives_dir.clone();
-    app.chan_mut().settings.screenshots_directory = hard_screenshots_dir.clone();
+    app.chan_mut().screenshot_prefs.screenshots_directory = hard_screenshots_dir.clone();
     app.chan_mut().rebuild_repo_storage();
     assert_eq!(
-        app.chan().settings.screenshot_storage_mode,
+        app.chan().screenshot_prefs.storage_mode,
         ScreenshotStorageMode::HardPath
     );
 
@@ -3428,13 +3428,15 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         Some(iced::clipboard::Content::Image(_))
     ));
 
-    // 2. Switch to RelativeToData mode: Single-thread screenshots save to {thread_folder}/screenshots/
-    let _ = app.send(Message::Settings(
-        SettingsMessage::ScreenshotStorageModeSelected(ScreenshotStorageMode::RelativeToData),
-    ));
+    // 2. Switch to RelativeToArchive mode: Single-thread screenshots save to {thread_folder}/screenshots/
+    let _ = app.shell_settings_msg(
+        scry_iced::ShellSettingsMessage::SetScreenshotStorageMode(
+            ScreenshotStorageMode::RelativeToArchive,
+        ),
+    );
     assert_eq!(
-        app.chan().settings.screenshot_storage_mode,
-        ScreenshotStorageMode::RelativeToData
+        app.chan().screenshot_prefs.storage_mode,
+        ScreenshotStorageMode::RelativeToArchive
     );
 
     // Multi-post selection via 's' (`CycleCatalogSort` in Thread view) and `TogglePostSelection`
@@ -3528,16 +3530,20 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         "Multi-thread container screenshot in RelativeToData mode should save under {{archives_folder}}/screenshots/"
     );
 
-    // 6. User-configurable screenshot filename templates via SettingsMessage
-    let _ = app.send(Message::Settings(
-        SettingsMessage::ScreenshotContainerTemplateChanged("custom-box-{title}-{target}".to_string()),
-    ));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::ScreenshotTargetFullChanged("view-{mode}".to_string()),
-    ));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::SaveScreenshotFilenameConfig,
-    ));
+    // 6. User-configurable screenshot filename templates via ShellSettingsMessage
+    let _ = app.shell_settings_msg(
+        scry_iced::ShellSettingsMessage::ScreenshotFilenameTemplateChanged {
+            field: "container_template".to_string(),
+            value: "custom-box-{title}-{target}".to_string(),
+        },
+    );
+    let _ = app.shell_settings_msg(
+        scry_iced::ShellSettingsMessage::ScreenshotFilenameTemplateChanged {
+            field: "target_full_stream".to_string(),
+            value: "view-{mode}".to_string(),
+        },
+    );
+    let _ = app.shell_settings_msg(scry_iced::ShellSettingsMessage::SaveScreenshotFilenameConfig);
     let custom_container_filename = run_async_screenshot(
         &mut app,
         c_id,
@@ -3551,12 +3557,10 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
             .join(&custom_container_filename)
             .exists()
     );
-    let _ = app.send(Message::Settings(
-        SettingsMessage::ResetScreenshotFilenameConfig,
-    ));
+    let _ = app.shell_settings_msg(scry_iced::ShellSettingsMessage::ResetScreenshotFilenameConfig);
     assert_eq!(
-        app.chan().settings.screenshot_filename_config,
-        scry_plugin_chan::model::settings::ScreenshotFilenameConfig::default()
+        app.chan().screenshot_prefs.filename_config,
+        scry_core::ScreenshotFilenameConfig::default()
     );
 }
 
@@ -4245,7 +4249,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     };
 
     let mut app = create_test_app();
-    app.chan_mut().settings.screenshot_save_to_archive = false;
+    app.chan_mut().screenshot_prefs.save_to_disk = false;
 
     // 1. Default settings must be Tight with 0px (unlimited) max width
     assert_eq!(
@@ -8398,7 +8402,6 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
 
 #[test]
 fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_clipboard() {
-    use scry_plugin_chan::model::settings::SettingsMessage;
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
     use scry_plugin_chan::model::command::ChanCommand;
@@ -8408,12 +8411,12 @@ fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png
     let shots_dir = app.temp_dir.join("iced_async_shots");
     std::fs::create_dir_all(&shots_dir).expect("create iced_async_shots");
 
-    let _ = app.send(Message::Settings(SettingsMessage::ScreenshotsInputChanged(
-        shots_dir.to_string_lossy().to_string(),
-    )));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::SaveScreenshotsDirectory,
-    ));
+    let _ = app.shell_settings_msg(
+        scry_iced::ShellSettingsMessage::ScreenshotsDirChanged(
+            shots_dir.to_string_lossy().to_string(),
+        ),
+    );
+    let _ = app.shell_settings_msg(scry_iced::ShellSettingsMessage::SaveScreenshotsDir);
 
     let t_id = app.add_tab(
         None,
@@ -8499,7 +8502,6 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
     };
     use scry_plugin_chan::core::ChanCore;
     use scry_plugin_chan::gui::app::{CHAN_PLUGIN_ID, ChanIcedView, ChanViewMessage, TabSession};
-    use scry_plugin_chan::model::settings::SettingsMessage;
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
     use scry_plugin_chan::model::command::ChanCommand;
@@ -8609,16 +8611,17 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
         .and_then(|t| t.active_tab_id)
         .expect("thread tab");
 
-    let _ = shell.send_plugin_message::<ChanCore>(
-        CHAN_PLUGIN_ID,
-        scry_plugin_chan::core::Message::Settings(SettingsMessage::ScreenshotsInputChanged(
-            shots_dir.to_string_lossy().to_string(),
-        )),
-    );
-    let _ = shell.send_plugin_message::<ChanCore>(
-        CHAN_PLUGIN_ID,
-        scry_plugin_chan::core::Message::Settings(SettingsMessage::SaveScreenshotsDirectory),
-    );
+    let _ = shell.update(scry_iced::ShellMessage::Settings(
+        scry_iced::SettingsEvent::ui(
+            scry_iced::ShellSettingsMessage::ScreenshotsDirChanged(
+                shots_dir.to_string_lossy().to_string(),
+            ),
+            false,
+        ),
+    ));
+    let _ = shell.update(scry_iced::ShellMessage::Settings(
+        scry_iced::SettingsEvent::ui(scry_iced::ShellSettingsMessage::SaveScreenshotsDir, false),
+    ));
     let core_repo = shell
         .plugin::<ChanCore>(CHAN_PLUGIN_ID)
         .expect("chan")
@@ -8701,7 +8704,6 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
 #[test]
 fn test_iced_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_without_leak() {
     use scry_core::ShellCommand;
-    use scry_plugin_chan::model::settings::SettingsMessage;
     use scry_plugin_chan::model::api::post::Post;
     use scry_plugin_chan::model::api::Thread;
     use scry_plugin_chan::model::tab::ChanTabKindExt;
@@ -8710,12 +8712,12 @@ fn test_iced_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
     let shots_dir = app.temp_dir.join("iced_priv_epoch_shots");
     std::fs::create_dir_all(&shots_dir).expect("create iced_priv_epoch_shots");
 
-    let _ = app.send(Message::Settings(SettingsMessage::ScreenshotsInputChanged(
-        shots_dir.to_string_lossy().to_string(),
-    )));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::SaveScreenshotsDirectory,
-    ));
+    let _ = app.shell_settings_msg(
+        scry_iced::ShellSettingsMessage::ScreenshotsDirChanged(
+            shots_dir.to_string_lossy().to_string(),
+        ),
+    );
+    let _ = app.shell_settings_msg(scry_iced::ShellSettingsMessage::SaveScreenshotsDir);
 
     let _ = app.shell_cmd(ShellCommand::NewPrivateWindow);
     let priv_tid = app.add_private_tab(

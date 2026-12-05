@@ -694,10 +694,7 @@ fn test_cli_import_cookies_file_browser_curl_and_cf_gated_download() {
 
     // Save plugin settings pointing to loopback servers
     let mut settings = AppSettings::default();
-    settings.bind_default_dirs(
-        chan_ctx.default_data_subdir("storage"),
-        chan_ctx.default_data_subdir("screenshots"),
-    );
+    settings.bind_default_storage_dir(chan_ctx.default_data_subdir("storage"));
     settings.set_default_site_config(ChanSite {
         id: scry_plugin_chan::model::api::SiteId::parse("loopbackchan").unwrap(),
         name: "LoopbackChan".to_string(),

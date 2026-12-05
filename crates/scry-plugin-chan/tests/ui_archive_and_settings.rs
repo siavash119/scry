@@ -2301,42 +2301,35 @@ fn test_user_settings_storage_directory_workflow() {
         Some(SettingsStatus::Success(msg)) if msg.contains("Reset storage directory to default")
     ));
 
-    // 6e. Test custom screenshots directory & mode workflow
+    // 6e. Test custom screenshots directory & mode workflow (via global ShellSettingsMessage)
     let custom_shots_sandbox = scry_plugin_chan::model::settings::TestSandbox::lazy("custom_shots");
     let custom_shots_dir = custom_shots_sandbox.path().to_path_buf();
     let custom_shots_str = custom_shots_dir.to_string_lossy().to_string();
-    let _ = app.send(Message::Settings(SettingsMessage::ScreenshotsInputChanged(
-        custom_shots_str.clone(),
-    )));
-    assert_eq!(
-        app.chan().settings_state.screenshots_input,
-        custom_shots_str
+    let _ = app.shell_settings_msg(
+        scry_iced::ShellSettingsMessage::ScreenshotsDirChanged(custom_shots_str.clone()),
     );
-    let _ = app.send(Message::Settings(SettingsMessage::SaveScreenshotsDirectory));
-    assert_eq!(app.chan().settings.screenshots_directory, custom_shots_dir);
+    let _ = app.shell_settings_msg(scry_iced::ShellSettingsMessage::SaveScreenshotsDir);
+    assert_eq!(
+        app.chan().screenshot_prefs.screenshots_directory,
+        custom_shots_dir
+    );
     assert!(matches!(
         app.settings_status(),
-        Some(SettingsStatus::Success(msg)) if msg.contains("Saved screenshots directory")
+        Some(SettingsStatus::Success(msg)) if msg.contains("Saved Screenshots Directory")
     ));
-    assert!(
-        std::fs::metadata(&custom_shots_dir).is_ok(),
-        "Screenshots directory must be created on disk"
-    );
-    let _ = app.send(Message::Settings(
-        SettingsMessage::ScreenshotStorageModeSelected(
-            scry_plugin_chan::model::settings::ScreenshotStorageMode::RelativeToData,
+    let _ = app.shell_settings_msg(
+        scry_iced::ShellSettingsMessage::SetScreenshotStorageMode(
+            scry_core::ScreenshotStorageMode::RelativeToArchive,
         ),
-    ));
-    assert_eq!(
-        app.chan().settings.screenshot_storage_mode,
-        scry_plugin_chan::model::settings::ScreenshotStorageMode::RelativeToData
     );
-    let default_shots_dir = app.chan().default_screenshots_directory();
-    let _ = app.send(Message::Settings(
-        SettingsMessage::ResetScreenshotsDirectoryToDefault,
-    ));
     assert_eq!(
-        app.chan().settings.screenshots_directory,
+        app.chan().screenshot_prefs.storage_mode,
+        scry_core::ScreenshotStorageMode::RelativeToArchive
+    );
+    let default_shots_dir = app.profile().default_screenshots_dir();
+    let _ = app.shell_settings_msg(scry_iced::ShellSettingsMessage::ResetScreenshotsDir);
+    assert_eq!(
+        app.chan().screenshot_prefs.screenshots_directory,
         default_shots_dir
     );
 
@@ -2400,7 +2393,10 @@ fn test_cargo_test_never_modifies_user_live_config_or_session() {
         "Storage directory must reside in temp_dir"
     );
     assert!(
-        app.chan().settings.screenshots_directory.starts_with(&temp),
+        app.chan()
+            .screenshot_prefs
+            .screenshots_directory
+            .starts_with(&temp),
         "Screenshots directory must reside in temp_dir"
     );
 
@@ -4488,14 +4484,6 @@ async fn test_chan_declarative_settings_sections_text_area_and_sandboxed_browse_
         "Archives & Database Directory",
     );
     assert_eq!(app.chan().settings.storage_directory, storage_before);
-
-    let shots_before = app.chan().settings.screenshots_directory.clone();
-    let _ = app.trigger_plugin_settings_path_browse(
-        CHAN_PLUGIN_ID,
-        "screenshots",
-        "Screenshots Directory",
-    );
-    assert_eq!(app.chan().settings.screenshots_directory, shots_before);
 }
 
 #[tokio::test]
@@ -4600,16 +4588,15 @@ async fn test_iced_multi_site_registry_responsive_layout_and_crud_workflow() {
     use scry_iced::settings_form::render_settings_section_spec;
     use scry_plugin_chan::model::api::{ChanDialect, SiteId};
     use scry_plugin_chan::model::settings::{
-        AppSettings, ChanSettingsState, ScreenshotStorageMode, chan_settings_section_spec,
+        AppSettings, ChanSettingsState, chan_settings_section_spec,
     };
 
     let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
         .await
         .expect("headless renderer");
 
-    // 1. Responsive layout pass at 380px & 760px across all 6 ChanSettingsSections
+    // 1. Responsive layout pass at 380px & 760px across all 5 ChanSettingsSections
     let default_storage = std::path::PathBuf::from("/tmp/scry-chan-test-default/archives");
-    let default_screenshots = std::path::PathBuf::from("/tmp/scry-chan-test-default/screenshots");
     let mut settings = AppSettings::default();
     settings.post_filters.insert(
         "comment".to_string(),
@@ -4620,46 +4607,38 @@ async fn test_iced_multi_site_registry_responsive_layout_and_crud_workflow() {
     let text_areas: HashMap<String, (String, iced::widget::text_editor::Content)> = HashMap::new();
     let fallback_editor = iced::widget::text_editor::Content::new();
 
-    for storage_mode in [
-        ScreenshotStorageMode::HardPath,
-        ScreenshotStorageMode::RelativeToData,
-    ] {
-        settings.screenshot_storage_mode = storage_mode;
-        for detail_w in [380.0_f32, 760.0_f32] {
-            for section_id in [
-                "general",
-                "auth",
-                "storage",
-                "external_archives",
-                "screenshots",
-                "filters",
-            ] {
-                let spec = chan_settings_section_spec(
-                    section_id,
-                    &state,
-                    &settings,
-                    &default_storage,
-                    &default_screenshots,
-                );
-                let mut root = render_settings_section_spec(
-                    spec,
-                    &text_areas,
-                    &fallback_editor,
-                    Size::new(detail_w, 640.0),
-                    &DARK_PALETTE,
-                );
-                let mut tree = Tree::empty();
-                tree.diff(&mut root);
-                let limits = layout::Limits::new(Size::ZERO, Size::new(detail_w, f32::INFINITY));
-                root.layout(&mut tree, &renderer, &limits);
-                assert!(
-                    tree.size.width <= detail_w + 0.5
-                        && tree.size.height.is_finite()
-                        && tree.size.height > 0.0,
-                    "Plugin section '{section_id}' ({storage_mode:?}) at width {detail_w} overflowed: {:?}",
-                    tree.size
-                );
-            }
+    for detail_w in [380.0_f32, 760.0_f32] {
+        for section_id in [
+            "general",
+            "auth",
+            "storage",
+            "external_archives",
+            "filters",
+        ] {
+            let spec = chan_settings_section_spec(
+                section_id,
+                &state,
+                &settings,
+                &default_storage,
+            );
+            let mut root = render_settings_section_spec(
+                spec,
+                &text_areas,
+                &fallback_editor,
+                Size::new(detail_w, 640.0),
+                &DARK_PALETTE,
+            );
+            let mut tree = Tree::empty();
+            tree.diff(&mut root);
+            let limits = layout::Limits::new(Size::ZERO, Size::new(detail_w, f32::INFINITY));
+            root.layout(&mut tree, &renderer, &limits);
+            assert!(
+                tree.size.width <= detail_w + 0.5
+                    && tree.size.height.is_finite()
+                    && tree.size.height > 0.0,
+                "Plugin section '{section_id}' at width {detail_w} overflowed: {:?}",
+                tree.size
+            );
         }
     }
 

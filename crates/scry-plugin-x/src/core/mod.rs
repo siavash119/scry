@@ -13,16 +13,15 @@ use std::time::Duration;
 
 use scry_core::{
     AuthRecoveryAction, AuthRecoveryState, CardWidthMode, CookieDomainSpec, CustomColors,
-    FeedItem, MediaKey,
-    NavAction, PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, STREAM_ACTION_ACTIVATE,
+    FeedItem, InlineNestedAdapter, MediaKey, NavAction, NestedPath, NestedStreamCommand,
+    PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, STREAM_ACTION_ACTIVATE,
     STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM,
-    STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT,
-    STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_JUMP_TO_NESTED_POST,
-    STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT, STREAM_ACTION_NEXT,
-    STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
-    STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
-    STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_NESTED,
-    STREAM_ACTION_REFRESH, STREAM_ACTION_SCREENSHOT_SAVE_AS, STREAM_ACTION_SCREENSHOT_SELECTED,
+    STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT, STREAM_ACTION_JUMP_BACK,
+    STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_JUMP_TO_NESTED_POST, STREAM_ACTION_NEXT,
+    STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
+    STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP, STREAM_ACTION_PREV,
+    STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH,
+    STREAM_ACTION_SCREENSHOT_SAVE_AS, STREAM_ACTION_SCREENSHOT_SELECTED,
     STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP,
     STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_AUTO_REFRESH,
     STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_MEDIA_ONLY,
@@ -278,30 +277,6 @@ impl Default for XTabSession {
             projection_cache: ProjectionCacheCell::default(),
         }
     }
-}
-
-/// Returns `true` when a SQLite-cached X thread or timeline older than
-/// `stale_after_mins` minutes should automatically trigger a remote refresh on open.
-/// When `stale_after_mins == 0` (the default), automatic refresh on open is disabled.
-pub fn is_x_cache_stale(cached_at_unix: i64, stale_after_mins: u32, now_unix: i64) -> bool {
-    scry_runtime::is_cache_stale(cached_at_unix, stale_after_mins, now_unix)
-}
-
-/// Formats `last_refreshed_unix` into a compact toolbar pill label honoring
-/// [`scry_core::TimestampDisplayMode`] relative to `now_local`.
-pub fn format_x_last_refreshed_pill_at(
-    unix_ts: Option<i64>,
-    mode: scry_core::TimestampDisplayMode,
-    now_local: chrono::DateTime<chrono::Local>,
-) -> Option<String> {
-    scry_runtime::format_last_refreshed_pill_at(unix_ts, mode, now_local)
-}
-
-pub fn format_x_last_refreshed_pill(
-    unix_ts: Option<i64>,
-    mode: scry_core::TimestampDisplayMode,
-) -> Option<String> {
-    scry_runtime::format_last_refreshed_pill(unix_ts, mode)
 }
 
 impl XTabSession {
@@ -1589,7 +1564,7 @@ impl XCore {
 
         if !force_remote
             && let Some(cached_at_unix) = hydrated_cached_at
-            && !is_x_cache_stale(
+            && !scry_runtime::is_cache_stale(
                 cached_at_unix,
                 self.settings.auto_refresh_stale_pages_mins,
                 chrono::Utc::now().timestamp(),
@@ -5963,143 +5938,328 @@ impl PluginCore for XCore {
                 let Some(tab_id) = ctx.active_tab else {
                     return PluginOutcome::none();
                 };
-                if let Some(stream_cmd) = StreamCommand::from_action_name(action_id.as_str()) {
-                    let settings_snap = self.settings.clone();
-                    let Some(tab) = state.tab_mut(tab_id) else {
-                        return PluginOutcome::none();
-                    };
-                    if matches!(stream_cmd, StreamCommand::Next | StreamCommand::Prev)
-                        && let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus
-                        && path.len >= 2
-                    {
-                        let forward = stream_cmd == StreamCommand::Next;
-                        if let Some(sib_vec) =
-                            tab.stream.reply_tree.step_sibling(path.as_slice(), forward)
-                            && let Some(sib_path) = XNestedPath::from_slice(&sib_vec)
-                        {
-                            tab.stream.sub_focus = Some(XSubKey::NestedPost {
-                                path: sib_path,
+                if let Some(nested_cmd) = NestedStreamCommand::from_action_name(action_id.as_str())
+                {
+                    struct XInlineNestedAdapter<'a> {
+                        items: &'a [XStreamItem],
+                        by_id: &'a HashMap<u64, XPost>,
+                        backlinks: &'a HashMap<u64, Vec<nested_replies::XReplyBacklink>>,
+                    }
+
+                    impl InlineNestedAdapter<XSubKey> for XInlineNestedAdapter<'_> {
+                        fn nested_path<'a>(&self, sub: &'a XSubKey) -> Option<&'a [u64]> {
+                            match sub {
+                                XSubKey::NestedPost { path, .. } if path.len >= 2 => {
+                                    Some(path.as_slice())
+                                }
+                                _ => None,
+                            }
+                        }
+
+                        fn make_nested_sub_key(&self, path: NestedPath) -> Option<XSubKey> {
+                            XNestedPath::from_slice(&path).map(|p| XSubKey::NestedPost {
+                                path: p,
                                 media_tile: None,
-                            });
-                            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                                tab_id,
-                                scroller: StreamScrollerKind::Primary,
-                                op: ScrollOp::AlignItem {
-                                    item_key: clamp_stream_item_key(sib_path.root_id()),
-                                    sub_path: Some(sib_path.as_slice().to_vec()),
-                                    slot: ScrollSlot::Body,
-                                    mode: ScrollAlignMode::FocusStep { is_down: forward },
-                                },
-                            });
-                        }
-                        return PluginOutcome::none();
-                    }
-                    let items = tab.projected_items_with_settings(&settings_snap);
-                    if stream_cmd == StreamCommand::ToggleSelection {
-                        if items.is_empty() {
-                            return PluginOutcome::none();
-                        }
-                        tab.stream.clamp_focus_index(items.len());
-                        if matches!(
-                            items.get(tab.stream.focused_idx),
-                            Some(
-                                XStreamItem::ShowMoreReplies { .. }
-                                    | XStreamItem::LoadMoreTimeline { .. }
-                            ) | None
-                        ) {
-                            return PluginOutcome::none();
-                        }
-                    }
-                    let item_keys: Vec<u64> = items.iter().map(XStreamItem::stream_key).collect();
-                    let res = tab.stream.execute_command(stream_cmd, &item_keys, 80.0);
-                    if matches!(
-                        stream_cmd,
-                        StreamCommand::ToggleSelection
-                            | StreamCommand::ClearSelection
-                            | StreamCommand::ToggleSelectedOnly
-                    ) {
-                        if res.selection_changed {
-                            self.clamp_tab_focus_after_filter_change(tab);
-                        }
-                        return PluginOutcome::none();
-                    }
-                    if let Some(y) = res.scroll_to_y {
-                        return PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                            tab_id,
-                            scroller: StreamScrollerKind::Primary,
-                            op: ScrollOp::ScrollToY(y),
-                        });
-                    }
-                    if let Some(delta) = res.scroll_delta {
-                        let vp_w = tab.stream.viewport_width.max(320.0);
-                        let vp_h = tab.stream.viewport_height.max(240.0);
-                        let proj = tab.projection(&settings_snap);
-                        let empty_own = HashSet::new();
-                        let est_heights: Vec<f32> = items
-                            .iter()
-                            .map(|it| {
-                                let spec = card_spec::build_stream_item_card_spec_with_index(
-                                    it,
-                                    tab,
-                                    &settings_snap,
-                                    1.0,
-                                    false,
-                                    scry_core::TimestampDisplayMode::SystemTime,
-                                    &proj.by_id,
-                                    &proj.backlinks,
-                                    &empty_own,
-                                    ctx.is_private,
-                                    &|_| false,
-                                );
-                                scry_core::compute_universal_card_geometry(
-                                    &spec,
-                                    settings_snap.card_width_mode,
-                                    settings_snap.max_card_width as f32,
-                                    vp_w,
-                                    vp_h,
-                                    32.0,
-                                    false,
-                                    None,
-                                )
-                                .2
-                                .max(24.0)
                             })
-                            .collect();
-                        let _ = tab.stream.clamp_focus_to_viewport(
-                            &est_heights,
-                            scry_core::VIRTUAL_STREAM_CARD_SPACING,
-                            16.0,
-                        );
-                        return PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                            tab_id,
-                            scroller: StreamScrollerKind::Primary,
-                            op: ScrollOp::ScrollBy(delta),
-                        });
+                        }
+
+                        fn can_step_into_child(&self, sub: Option<&XSubKey>) -> bool {
+                            !matches!(sub, Some(XSubKey::QuotedPost(_)))
+                        }
+
+                        fn lazy_child_targets(
+                            &self,
+                            _root_idx: usize,
+                            parent_slice: &[u64],
+                        ) -> Vec<u64> {
+                            let Some(parent_path) = XNestedPath::from_slice(parent_slice) else {
+                                return Vec::new();
+                            };
+                            let Some(parent_post) = self.by_id.get(&parent_path.leaf_id()) else {
+                                return Vec::new();
+                            };
+                            let mut targets = nested_replies::direct_nestable_targets_for_post(
+                                parent_post,
+                                &parent_path,
+                                self.backlinks,
+                            );
+                            // At root, an embedded quoted_post is already rendered inline on the
+                            // root card; exclude it from auto-expanded reply targets unless it is
+                            // also a direct reply target so quote-only posts fall through to
+                            // `XSubKey::QuotedPost`.
+                            if parent_path.len == 1
+                                && let Some(ref qp) = parent_post.quoted_post
+                                && parent_post.in_reply_to_status_id != Some(qp.status_id)
+                                && !self.backlinks.get(&parent_post.status_id).is_some_and(|bls| {
+                                    bls.iter().any(|b| b.status_id == qp.status_id)
+                                })
+                            {
+                                targets.retain(|&id| id != qp.status_id);
+                            }
+                            targets
+                        }
+
+                        fn jump_target_key(&self, root_idx: usize, sub: &XSubKey) -> Option<u64> {
+                            match sub {
+                                XSubKey::NestedPost { path, .. } => {
+                                    let sid = path.leaf_id();
+                                    (sid != 0).then_some(sid)
+                                }
+                                XSubKey::QuotedPost(quoted_sid) => {
+                                    let sid = if *quoted_sid != 0 {
+                                        Some(*quoted_sid)
+                                    } else {
+                                        self.items.get(root_idx).and_then(|it| match it {
+                                            XStreamItem::Post { post, .. } => {
+                                                post.quoted_post.as_ref().map(|qp| qp.status_id)
+                                            }
+                                            _ => None,
+                                        })
+                                    };
+                                    sid.filter(|&id| id != 0)
+                                }
+                                _ => None,
+                            }
+                        }
                     }
-                    if let Some(target) = res.scroll_target {
-                        if let StreamScrollTarget::AlignEdge {
-                            sub_key: Some(XSubKey::NestedPost { path, .. }),
-                            align_top,
-                            ..
-                        } = &target
-                            && path.len >= 2
+
+                    let settings_snap = self.settings.clone();
+                    let mut activate_quoted: Option<(u64, u64, String)> = None;
+                    let mut open_thread_fallback: Option<(u64, Option<String>)> = None;
+                    let outcome = if let Some(tab) = state.tab_mut(tab_id) {
+                        let proj = tab.projection(&settings_snap);
+                        let items = &proj.items;
+                        if nested_cmd == NestedStreamCommand::Stream(StreamCommand::ToggleSelection)
                         {
-                            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                            if items.is_empty() {
+                                return PluginOutcome::none();
+                            }
+                            tab.stream.clamp_focus_index(items.len());
+                            if matches!(
+                                items.get(tab.stream.focused_idx),
+                                Some(
+                                    XStreamItem::ShowMoreReplies { .. }
+                                        | XStreamItem::LoadMoreTimeline { .. }
+                                ) | None
+                            ) {
+                                return PluginOutcome::none();
+                            }
+                        }
+                        let item_keys: Vec<u64> =
+                            items.iter().map(XStreamItem::stream_key).collect();
+                        let adapter = XInlineNestedAdapter {
+                            items,
+                            by_id: &proj.by_id,
+                            backlinks: &proj.backlinks,
+                        };
+                        let res = tab.stream.execute_inline_nested_command(
+                            nested_cmd,
+                            &item_keys,
+                            &adapter,
+                            80.0,
+                        );
+                        if res.expanded_children {
+                            tab.bump_content_revision();
+                        }
+
+                        if !res.handled {
+                            match nested_cmd {
+                                NestedStreamCommand::NestChild => {
+                                    if !matches!(
+                                        tab.stream.sub_focus,
+                                        Some(
+                                            XSubKey::NestedPost { .. } | XSubKey::QuotedPost(_)
+                                        )
+                                    ) && let Some(XStreamItem::Post { post, .. }) =
+                                        items.get(tab.stream.focused_idx)
+                                        && let Some(ref qp) = post.quoted_post
+                                        && qp.status_id != 0
+                                    {
+                                        tab.stream.sub_focus =
+                                            Some(XSubKey::QuotedPost(qp.status_id));
+                                        return PluginOutcome::none().with_scroll_intent(
+                                            ScrollIntent {
+                                                tab_id,
+                                                scroller: StreamScrollerKind::Primary,
+                                                op: ScrollOp::AlignItem {
+                                                    item_key: clamp_stream_item_key(
+                                                        post.status_id,
+                                                    ),
+                                                    sub_path: None,
+                                                    slot: ScrollSlot::Body,
+                                                    mode: ScrollAlignMode::FocusStep {
+                                                        is_down: true,
+                                                    },
+                                                },
+                                            },
+                                        );
+                                    }
+                                    return PluginOutcome::none();
+                                }
+                                NestedStreamCommand::NestParent => {
+                                    if matches!(tab.stream.sub_focus, Some(XSubKey::QuotedPost(_)))
+                                        && let Some(XStreamItem::Post { post, .. }) =
+                                            items.get(tab.stream.focused_idx)
+                                    {
+                                        tab.stream.sub_focus = None;
+                                        return PluginOutcome::none().with_scroll_intent(
+                                            ScrollIntent {
+                                                tab_id,
+                                                scroller: StreamScrollerKind::Primary,
+                                                op: ScrollOp::AlignItem {
+                                                    item_key: clamp_stream_item_key(
+                                                        post.status_id,
+                                                    ),
+                                                    sub_path: None,
+                                                    slot: ScrollSlot::Body,
+                                                    mode: ScrollAlignMode::FocusStep {
+                                                        is_down: false,
+                                                    },
+                                                },
+                                            },
+                                        );
+                                    }
+                                    return PluginOutcome::none();
+                                }
+                                NestedStreamCommand::NextNested => {
+                                    if let Some(XStreamItem::Post { post, .. }) =
+                                        items.get(tab.stream.focused_idx)
+                                        && let Some(ref qp) = post.quoted_post
+                                    {
+                                        activate_quoted = Some((
+                                            post.status_id,
+                                            qp.status_id,
+                                            qp.author.handle.clone(),
+                                        ));
+                                    }
+                                }
+                                NestedStreamCommand::PrevNested => {
+                                    tab.stream.sub_focus = None;
+                                    return PluginOutcome::none();
+                                }
+                                NestedStreamCommand::JumpToNestedPost => {
+                                    if let Some(target_sid) = res.jump_target_not_local {
+                                        let hint = tab
+                                            .find_post(target_sid)
+                                            .map(|p| p.author.handle.clone())
+                                            .or_else(|| {
+                                                items.get(tab.stream.focused_idx).and_then(|it| {
+                                                    match it {
+                                                        XStreamItem::Post { post, .. } => post
+                                                            .quoted_post
+                                                            .as_ref()
+                                                            .filter(|qp| qp.status_id == target_sid)
+                                                            .map(|qp| qp.author.handle.clone()),
+                                                        _ => None,
+                                                    }
+                                                })
+                                            });
+                                        open_thread_fallback = Some((target_sid, hint));
+                                    }
+                                }
+                                _ => {}
+                            }
+                            None
+                        } else if matches!(
+                            nested_cmd,
+                            NestedStreamCommand::Stream(
+                                StreamCommand::ToggleSelection
+                                    | StreamCommand::ClearSelection
+                                    | StreamCommand::ToggleSelectedOnly
+                            )
+                        ) {
+                            if res.selection_changed {
+                                self.clamp_tab_focus_after_filter_change(tab);
+                            }
+                            Some(PluginOutcome::none())
+                        } else if let Some(y) = res.scroll_to_y {
+                            Some(PluginOutcome::none().with_scroll_intent(ScrollIntent {
                                 tab_id,
                                 scroller: StreamScrollerKind::Primary,
-                                op: ScrollOp::AlignItem {
-                                    item_key: clamp_stream_item_key(path.root_id()),
-                                    sub_path: Some(path.as_slice().to_vec()),
-                                    slot: ScrollSlot::Card,
-                                    mode: ScrollAlignMode::AlignEdge {
-                                        align_top: *align_top,
-                                    },
-                                },
-                            });
+                                op: ScrollOp::ScrollToY(y),
+                            }))
+                        } else if let Some(delta) = res.scroll_delta {
+                            let vp_w = tab.stream.viewport_width.max(320.0);
+                            let vp_h = tab.stream.viewport_height.max(240.0);
+                            let empty_own = HashSet::new();
+                            let est_heights: Vec<f32> = items
+                                .iter()
+                                .map(|it| {
+                                    let spec = card_spec::build_stream_item_card_spec_with_index(
+                                        it,
+                                        tab,
+                                        &settings_snap,
+                                        1.0,
+                                        false,
+                                        scry_core::TimestampDisplayMode::SystemTime,
+                                        &proj.by_id,
+                                        &proj.backlinks,
+                                        &empty_own,
+                                        ctx.is_private,
+                                        &|_| false,
+                                    );
+                                    scry_core::compute_universal_card_geometry(
+                                        &spec,
+                                        settings_snap.card_width_mode,
+                                        settings_snap.max_card_width as f32,
+                                        vp_w,
+                                        vp_h,
+                                        32.0,
+                                        false,
+                                        None,
+                                    )
+                                    .2
+                                    .max(24.0)
+                                })
+                                .collect();
+                            let _ = tab.stream.clamp_focus_to_viewport(
+                                &est_heights,
+                                scry_core::VIRTUAL_STREAM_CARD_SPACING,
+                                16.0,
+                            );
+                            Some(PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::ScrollBy(delta),
+                            }))
+                        } else if let Some(target) = res.scroll_target {
+                            Some(
+                                scroll_intent_from_target(tab_id, items, target).map_or_else(
+                                    PluginOutcome::none,
+                                    |intent| PluginOutcome::none().with_scroll_intent(intent),
+                                ),
+                            )
+                        } else {
+                            Some(PluginOutcome::none())
                         }
-                        if let Some(intent) = scroll_intent_from_target(tab_id, &items, target) {
-                            return PluginOutcome::none().with_scroll_intent(intent);
-                        }
+                    } else {
+                        Some(PluginOutcome::none())
+                    };
+                    if let Some(out) = outcome {
+                        return out;
+                    }
+                    if let Some((origin_sid, quoted_sid, q_handle)) = activate_quoted {
+                        return self.update(
+                            ctx,
+                            state,
+                            XMessage::ActivateQuotedPost {
+                                tab_id,
+                                origin_status_id: origin_sid,
+                                quoted_status_id: quoted_sid,
+                                quoted_author_handle: q_handle,
+                            },
+                        );
+                    }
+                    if let Some((target_status_id, author_hint)) = open_thread_fallback {
+                        let hint =
+                            author_hint.filter(|h| !h.trim().is_empty() && h != "unknown");
+                        let route = XRoute::ConversationThread {
+                            status_id: target_status_id,
+                            author_hint: hint,
+                        };
+                        let title = route.default_title();
+                        return PluginOutcome::none()
+                            .with_nav(Some(tab_id), NavAction::OpenNew { title, route });
                     }
                     return PluginOutcome::none();
                 }
@@ -6465,249 +6625,6 @@ impl PluginCore for XCore {
                         }
                         PluginOutcome::none()
                     }
-                    STREAM_ACTION_NEST_CHILD => {
-                        let settings_snap = self.settings.clone();
-                        let step_res = state.tab_mut(tab_id).and_then(|tab| {
-                            let proj = tab.projection(&settings_snap);
-                            let XStreamItem::Post { post, .. } =
-                                proj.items.get(tab.stream.focused_idx)?
-                            else {
-                                return None;
-                            };
-                            let root_sid = post.status_id;
-                            if matches!(tab.stream.sub_focus, Some(XSubKey::QuotedPost(_))) {
-                                return None;
-                            }
-                            let cur_nested_path = match tab.stream.sub_focus {
-                                Some(XSubKey::NestedPost { path, .. }) => Some(path),
-                                _ => None,
-                            };
-                            let by_id = Arc::clone(&proj.by_id);
-                            let backlinks = Arc::clone(&proj.backlinks);
-                            let stepped = tab.stream.reply_tree.step_first_child(
-                                root_sid,
-                                cur_nested_path.as_ref().map(XNestedPath::as_slice),
-                                |parent_slice| {
-                                    let Some(parent_path) = XNestedPath::from_slice(parent_slice)
-                                    else {
-                                        return Vec::new();
-                                    };
-                                    let Some(parent_post) = by_id.get(&parent_path.leaf_id())
-                                    else {
-                                        return Vec::new();
-                                    };
-                                    let mut targets =
-                                        nested_replies::direct_nestable_targets_for_post(
-                                            parent_post,
-                                            &parent_path,
-                                            &backlinks,
-                                        );
-                                    // At root, an embedded quoted_post is already rendered inline
-                                    // on the root card; exclude it from auto-expanded reply targets
-                                    // unless it is also a direct reply target so quote-only posts
-                                    // fall through to `XSubKey::QuotedPost`.
-                                    if parent_path.len == 1
-                                        && let Some(ref qp) = parent_post.quoted_post
-                                        && parent_post.in_reply_to_status_id != Some(qp.status_id)
-                                        && !backlinks.get(&parent_post.status_id).is_some_and(
-                                            |bls| bls.iter().any(|b| b.status_id == qp.status_id),
-                                        )
-                                    {
-                                        targets.retain(|&id| id != qp.status_id);
-                                    }
-                                    targets
-                                },
-                            );
-                            if let Some((child_vec, did_expand)) = stepped
-                                && let Some(child_path) = XNestedPath::from_slice(&child_vec)
-                            {
-                                tab.stream.sub_focus = Some(XSubKey::NestedPost {
-                                    path: child_path,
-                                    media_tile: None,
-                                });
-                                if did_expand {
-                                    tab.bump_content_revision();
-                                }
-                                return Some((root_sid, Some(child_path)));
-                            }
-                            if cur_nested_path.is_none()
-                                && let Some(ref qp) = post.quoted_post
-                                && qp.status_id != 0
-                            {
-                                tab.stream.sub_focus = Some(XSubKey::QuotedPost(qp.status_id));
-                                return Some((root_sid, None));
-                            }
-                            None
-                        });
-                        if let Some((root_sid, child_path_opt)) = step_res {
-                            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                                tab_id,
-                                scroller: StreamScrollerKind::Primary,
-                                op: ScrollOp::AlignItem {
-                                    item_key: clamp_stream_item_key(root_sid),
-                                    sub_path: child_path_opt.map(|p| p.as_slice().to_vec()),
-                                    slot: ScrollSlot::Body,
-                                    mode: ScrollAlignMode::FocusStep { is_down: true },
-                                },
-                            });
-                        }
-                        PluginOutcome::none()
-                    }
-                    STREAM_ACTION_NEST_PARENT => {
-                        let settings_snap = self.settings.clone();
-                        let step_res = state.tab_mut(tab_id).and_then(|tab| {
-                            let items = tab.projected_items_with_settings(&settings_snap);
-                            let XStreamItem::Post { post, .. } =
-                                items.get(tab.stream.focused_idx)?
-                            else {
-                                return None;
-                            };
-                            let root_sid = post.status_id;
-                            match tab.stream.sub_focus {
-                                Some(XSubKey::QuotedPost(_)) => {
-                                    tab.stream.sub_focus = None;
-                                    Some((root_sid, None))
-                                }
-                                Some(XSubKey::NestedPost { path, .. }) => {
-                                    let parent_res = tab
-                                        .stream
-                                        .reply_tree
-                                        .step_parent(Some(path.as_slice()))?;
-                                    let parent_path_opt = parent_res
-                                        .as_deref()
-                                        .and_then(XNestedPath::from_slice);
-                                    tab.stream.sub_focus = parent_path_opt.map(|p| {
-                                        XSubKey::NestedPost {
-                                            path: p,
-                                            media_tile: None,
-                                        }
-                                    });
-                                    Some((root_sid, parent_path_opt))
-                                }
-                                _ => None,
-                            }
-                        });
-                        if let Some((root_sid, parent_path_opt)) = step_res {
-                            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                                tab_id,
-                                scroller: StreamScrollerKind::Primary,
-                                op: ScrollOp::AlignItem {
-                                    item_key: clamp_stream_item_key(root_sid),
-                                    sub_path: parent_path_opt.map(|p| p.as_slice().to_vec()),
-                                    slot: ScrollSlot::Body,
-                                    mode: ScrollAlignMode::FocusStep { is_down: false },
-                                },
-                            });
-                        }
-                        PluginOutcome::none()
-                    }
-                    STREAM_ACTION_NEXT_NESTED => {
-                        let step_res = {
-                            let settings_snap = self.settings.clone();
-                            state.tab_mut(tab_id).and_then(|tab| {
-                                let items = tab.projected_items_with_settings(&settings_snap);
-                                let XStreamItem::Post { post, .. } =
-                                    items.get(tab.stream.focused_idx)?
-                                else {
-                                    return None;
-                                };
-                                let root_sid = post.status_id;
-                                let cur_slice = match tab.stream.sub_focus {
-                                    Some(XSubKey::NestedPost { ref path, .. }) => {
-                                        Some(path.as_slice())
-                                    }
-                                    _ => None,
-                                };
-                                let Some(next_vec_opt) =
-                                    tab.stream.reply_tree.step_dfs(root_sid, cur_slice, true)
-                                else {
-                                    return post.quoted_post.as_ref().map(|qp| {
-                                        Err((root_sid, qp.status_id, qp.author.handle.clone()))
-                                    });
-                                };
-                                let next_path_opt =
-                                    next_vec_opt.as_deref().and_then(XNestedPath::from_slice);
-                                tab.stream.sub_focus =
-                                    next_path_opt.map(|path| XSubKey::NestedPost {
-                                        path,
-                                        media_tile: None,
-                                    });
-                                Some(Ok((root_sid, next_path_opt)))
-                            })
-                        };
-                        match step_res {
-                            Some(Ok((root_sid, path_opt))) => {
-                                PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                                    tab_id,
-                                    scroller: StreamScrollerKind::Primary,
-                                    op: ScrollOp::AlignItem {
-                                        item_key: clamp_stream_item_key(root_sid),
-                                        sub_path: path_opt.map(|p| p.as_slice().to_vec()),
-                                        slot: ScrollSlot::Body,
-                                        mode: ScrollAlignMode::FocusStep { is_down: true },
-                                    },
-                                })
-                            }
-                            Some(Err((origin_sid, quoted_sid, q_handle))) => self.update(
-                                ctx,
-                                state,
-                                XMessage::ActivateQuotedPost {
-                                    tab_id,
-                                    origin_status_id: origin_sid,
-                                    quoted_status_id: quoted_sid,
-                                    quoted_author_handle: q_handle,
-                                },
-                            ),
-                            None => PluginOutcome::none(),
-                        }
-                    }
-                    STREAM_ACTION_PREV_NESTED => {
-                        let step_res = {
-                            let settings_snap = self.settings.clone();
-                            state.tab_mut(tab_id).and_then(|tab| {
-                                let items = tab.projected_items_with_settings(&settings_snap);
-                                let XStreamItem::Post { post, .. } =
-                                    items.get(tab.stream.focused_idx)?
-                                else {
-                                    return None;
-                                };
-                                let root_sid = post.status_id;
-                                let cur_slice = match tab.stream.sub_focus {
-                                    Some(XSubKey::NestedPost { ref path, .. }) => {
-                                        Some(path.as_slice())
-                                    }
-                                    _ => None,
-                                };
-                                let Some(prev_vec_opt) =
-                                    tab.stream.reply_tree.step_dfs(root_sid, cur_slice, false)
-                                else {
-                                    tab.stream.sub_focus = None;
-                                    return None;
-                                };
-                                let prev_path_opt =
-                                    prev_vec_opt.as_deref().and_then(XNestedPath::from_slice);
-                                tab.stream.sub_focus =
-                                    prev_path_opt.map(|path| XSubKey::NestedPost {
-                                        path,
-                                        media_tile: None,
-                                    });
-                                Some((root_sid, prev_path_opt))
-                            })
-                        };
-                        if let Some((root_sid, prev_path_opt)) = step_res {
-                            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                                tab_id,
-                                scroller: StreamScrollerKind::Primary,
-                                op: ScrollOp::AlignItem {
-                                    item_key: clamp_stream_item_key(root_sid),
-                                    sub_path: prev_path_opt.map(|p| p.as_slice().to_vec()),
-                                    slot: ScrollSlot::Body,
-                                    mode: ScrollAlignMode::FocusStep { is_down: false },
-                                },
-                            });
-                        }
-                        PluginOutcome::none()
-                    }
                     STREAM_ACTION_CLOSE_NESTED => {
                         let focused_path = state.tab(tab_id).and_then(|t| match t.stream.sub_focus {
                             Some(XSubKey::NestedPost { path, .. }) if path.len >= 2 => Some(path),
@@ -6715,98 +6632,6 @@ impl PluginCore for XCore {
                         });
                         if let Some(path) = focused_path {
                             return self.update(ctx, state, XMessage::UnnestPath { tab_id, path });
-                        }
-                        PluginOutcome::none()
-                    }
-                    STREAM_ACTION_JUMP_TO_NESTED_POST => {
-                        let settings_snap = self.settings.clone();
-                        let fallback_nav = if let Some(tab) = state.tab_mut(tab_id) {
-                            let items = tab.projected_items_with_settings(&settings_snap);
-                            let resolved = match tab.stream.sub_focus {
-                                Some(XSubKey::NestedPost { path, .. }) => {
-                                    let sid = path.leaf_id();
-                                    let hint =
-                                        tab.find_post(sid).map(|p| p.author.handle.clone());
-                                    (sid != 0).then_some((sid, hint))
-                                }
-                                Some(XSubKey::QuotedPost(quoted_sid)) => {
-                                    let sid = if quoted_sid != 0 {
-                                        Some(quoted_sid)
-                                    } else {
-                                        items.get(tab.stream.focused_idx).and_then(|it| match it {
-                                            XStreamItem::Post { post, .. } => {
-                                                post.quoted_post.as_ref().map(|qp| qp.status_id)
-                                            }
-                                            _ => None,
-                                        })
-                                    };
-                                    sid.filter(|&id| id != 0).map(|id| {
-                                        let hint = tab
-                                            .find_post(id)
-                                            .map(|p| p.author.handle.clone())
-                                            .or_else(|| {
-                                                items.get(tab.stream.focused_idx).and_then(|it| {
-                                                    match it {
-                                                        XStreamItem::Post { post, .. } => post
-                                                            .quoted_post
-                                                            .as_ref()
-                                                            .filter(|qp| qp.status_id == id)
-                                                            .map(|qp| qp.author.handle.clone()),
-                                                        _ => None,
-                                                    }
-                                                })
-                                            });
-                                        (id, hint)
-                                    })
-                                }
-                                _ => None,
-                            };
-                            let Some((target_status_id, author_hint)) = resolved else {
-                                return PluginOutcome::none();
-                            };
-                            if let Some(target_idx) = items.iter().position(|it| {
-                                matches!(
-                                    it,
-                                    XStreamItem::Post { post, .. }
-                                        | XStreamItem::CollapsedFilterStub { post, .. }
-                                        if post.status_id == target_status_id
-                                )
-                            }) {
-                                if let Some(origin_item) = items.get(tab.stream.focused_idx) {
-                                    let origin_sub = tab.stream.sub_focus;
-                                    let origin_scroll = tab.stream.scroll_y;
-                                    tab.stream.jump_list.record_jump(StreamJumpEntry::new(
-                                        origin_item.stream_key(),
-                                        origin_sub,
-                                        origin_scroll,
-                                    ));
-                                }
-                                let _ = tab.stream.set_focus(target_idx, None);
-                                return PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                                    tab_id,
-                                    scroller: StreamScrollerKind::Primary,
-                                    op: ScrollOp::AlignItem {
-                                        item_key: clamp_stream_item_key(target_status_id),
-                                        sub_path: None,
-                                        slot: ScrollSlot::Card,
-                                        mode: ScrollAlignMode::AlignEdge { align_top: true },
-                                    },
-                                });
-                            }
-                            Some((target_status_id, author_hint))
-                        } else {
-                            None
-                        };
-                        if let Some((target_status_id, author_hint)) = fallback_nav {
-                            let hint =
-                                author_hint.filter(|h| !h.trim().is_empty() && h != "unknown");
-                            let route = XRoute::ConversationThread {
-                                status_id: target_status_id,
-                                author_hint: hint,
-                            };
-                            let title = route.default_title();
-                            return PluginOutcome::none()
-                                .with_nav(Some(tab_id), NavAction::OpenNew { title, route });
                         }
                         PluginOutcome::none()
                     }
@@ -7568,6 +7393,7 @@ const fn is_private_flag(is_priv: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scry_core::{STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT};
     use crate::model::filter::{XFilterKind, XFilterRule};
     use crate::model::post::{XAuthor, XMediaAttachment, XMediaKind};
 
@@ -7716,13 +7542,13 @@ mod tests {
         use chrono::TimeZone;
 
         // stale_after_mins == 0 => never stale (manual refresh only)
-        assert!(!is_x_cache_stale(1_700_000_000, 0, 1_700_000_000));
-        assert!(!is_x_cache_stale(1_000_000_000, 0, 1_800_000_000));
+        assert!(!scry_runtime::is_cache_stale(1_700_000_000, 0, 1_700_000_000));
+        assert!(!scry_runtime::is_cache_stale(1_000_000_000, 0, 1_800_000_000));
 
         // stale_after_mins > 0 => stale iff age >= stale_after_mins * 60
-        assert!(!is_x_cache_stale(1_700_000_000, 15, 1_700_000_000 + 15 * 60 - 1));
-        assert!(is_x_cache_stale(1_700_000_000, 15, 1_700_000_000 + 15 * 60));
-        assert!(is_x_cache_stale(1_700_000_000, 15, 1_700_000_000 + 3600));
+        assert!(!scry_runtime::is_cache_stale(1_700_000_000, 15, 1_700_000_000 + 15 * 60 - 1));
+        assert!(scry_runtime::is_cache_stale(1_700_000_000, 15, 1_700_000_000 + 15 * 60));
+        assert!(scry_runtime::is_cache_stale(1_700_000_000, 15, 1_700_000_000 + 3600));
 
         // None / non-positive timestamps produce None
         let now_local = chrono::Local
@@ -7730,15 +7556,15 @@ mod tests {
             .single()
             .expect("valid local datetime");
         assert_eq!(
-            format_x_last_refreshed_pill_at(None, scry_core::TimestampDisplayMode::SystemTime, now_local),
+            scry_runtime::format_last_refreshed_pill_at(None, scry_core::TimestampDisplayMode::SystemTime, now_local),
             None
         );
         assert_eq!(
-            format_x_last_refreshed_pill_at(Some(0), scry_core::TimestampDisplayMode::Relative, now_local),
+            scry_runtime::format_last_refreshed_pill_at(Some(0), scry_core::TimestampDisplayMode::Relative, now_local),
             None
         );
         assert_eq!(
-            format_x_last_refreshed_pill_at(Some(-5), scry_core::TimestampDisplayMode::RelativeRecent, now_local),
+            scry_runtime::format_last_refreshed_pill_at(Some(-5), scry_core::TimestampDisplayMode::RelativeRecent, now_local),
             None
         );
 
@@ -7748,7 +7574,7 @@ mod tests {
             .single()
             .expect("valid same-day datetime");
         assert_eq!(
-            format_x_last_refreshed_pill_at(
+            scry_runtime::format_last_refreshed_pill_at(
                 Some(same_day.timestamp()),
                 scry_core::TimestampDisplayMode::SystemTime,
                 now_local,
@@ -7756,7 +7582,7 @@ mod tests {
             Some("Refreshed 09:05".to_string())
         );
         assert_eq!(
-            format_x_last_refreshed_pill_at(
+            scry_runtime::format_last_refreshed_pill_at(
                 Some(same_day.timestamp()),
                 scry_core::TimestampDisplayMode::Relative,
                 now_local,
@@ -7764,7 +7590,7 @@ mod tests {
             Some("Refreshed 5h ago".to_string())
         );
         assert_eq!(
-            format_x_last_refreshed_pill_at(
+            scry_runtime::format_last_refreshed_pill_at(
                 Some(same_day.timestamp()),
                 scry_core::TimestampDisplayMode::RelativeRecent,
                 now_local,
@@ -7778,7 +7604,7 @@ mod tests {
             .single()
             .expect("valid same-year datetime");
         assert_eq!(
-            format_x_last_refreshed_pill_at(
+            scry_runtime::format_last_refreshed_pill_at(
                 Some(earlier_this_year.timestamp()),
                 scry_core::TimestampDisplayMode::SystemTime,
                 now_local,
@@ -7786,7 +7612,7 @@ mod tests {
             Some("Refreshed Mar 04 21:15".to_string())
         );
         assert_eq!(
-            format_x_last_refreshed_pill_at(
+            scry_runtime::format_last_refreshed_pill_at(
                 Some(earlier_this_year.timestamp()),
                 scry_core::TimestampDisplayMode::RelativeRecent,
                 now_local,
@@ -7800,7 +7626,7 @@ mod tests {
             .single()
             .expect("valid previous-year datetime");
         assert_eq!(
-            format_x_last_refreshed_pill_at(
+            scry_runtime::format_last_refreshed_pill_at(
                 Some(prev_year.timestamp()),
                 scry_core::TimestampDisplayMode::SystemTime,
                 now_local,

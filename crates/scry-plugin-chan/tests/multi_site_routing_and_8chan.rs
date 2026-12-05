@@ -1941,7 +1941,6 @@ fn test_eight_chan_moe_never_falls_back_to_bundled_fixtures_and_surfaces_board_c
 
     let mut settings = AppSettings {
         storage_directory: sandbox.join("storage"),
-        screenshots_directory: sandbox.join("screenshots"),
         ..Default::default()
     };
     settings.site_registry.upsert_site(moe_site.clone());
@@ -2027,7 +2026,7 @@ fn test_eight_chan_moe_never_falls_back_to_bundled_fixtures_and_surfaces_board_c
             .expect("chan plugin mut");
         let prev = chan_mut.settings.clone();
         chan_mut.settings.storage_directory = sbx.join("storage");
-        chan_mut.settings.screenshots_directory = sbx.join("screenshots");
+        chan_mut.screenshot_prefs.screenshots_directory = sbx.join("screenshots");
         chan_mut.settings.site_registry.upsert_site(moe_site.clone());
         chan_mut.reconcile_settings_change(&prev, None, None);
     }

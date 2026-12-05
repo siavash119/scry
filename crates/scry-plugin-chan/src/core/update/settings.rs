@@ -70,19 +70,6 @@ impl ChanCore {
                 self.open_directory_in_file_manager(out, &dir);
                 PluginTask::none()
             }
-            SettingsMessage::BrowseScreenshotsDirectory => {
-                let start = self.settings.screenshots_directory.clone();
-                out.file_dialogs.push(FileDialogRequest::new(
-                    FileDialogSpec::directory("Select Screenshots Directory", Some(start)),
-                    |picked| Message::Settings(SettingsMessage::ScreenshotsDirectoryPicked(picked)),
-                ));
-                PluginTask::none()
-            }
-            SettingsMessage::OpenScreenshotsDirectoryInFileManager => {
-                let dir = self.settings.screenshots_directory.clone();
-                self.open_directory_in_file_manager(out, &dir);
-                PluginTask::none()
-            }
             SettingsMessage::LoginPass => {
                 let token = self.settings_state.pass_token_input.trim().to_string();
                 let pin = self.settings_state.pass_pin_input.trim().to_string();
@@ -195,81 +182,13 @@ impl ChanCore {
             other => {
                 let prev = self.settings.clone();
                 let default_storage = self.default_storage_directory();
-                let default_screenshots = self.default_screenshots_directory();
                 let outcome = self.settings_state.apply_message(
                     &mut self.settings,
                     &mut self.cookie_store,
                     &default_storage,
-                    &default_screenshots,
                     other,
                 );
                 let diff = self.reconcile_settings_change(&prev, Some(tabs), Some(topo));
-                if self.settings.screenshot_save_to_archive != prev.screenshot_save_to_archive {
-                    out.shell_settings_messages.push(
-                        scry_runtime::ShellSettingsMessage::ToggleScreenshotSaveToDisk(
-                            self.settings.screenshot_save_to_archive,
-                        ),
-                    );
-                }
-                if self.settings.screenshot_copy_to_clipboard != prev.screenshot_copy_to_clipboard {
-                    out.shell_settings_messages.push(
-                        scry_runtime::ShellSettingsMessage::ToggleScreenshotCopyToClipboard(
-                            self.settings.screenshot_copy_to_clipboard,
-                        ),
-                    );
-                }
-                if self.settings.screenshot_storage_mode != prev.screenshot_storage_mode {
-                    let shell_mode = match self.settings.screenshot_storage_mode {
-                        crate::model::settings::ScreenshotStorageMode::HardPath => {
-                            scry_core::ScreenshotStorageMode::HardPath
-                        }
-                        crate::model::settings::ScreenshotStorageMode::RelativeToData => {
-                            scry_core::ScreenshotStorageMode::RelativeToArchive
-                        }
-                    };
-                    out.shell_settings_messages.push(
-                        scry_runtime::ShellSettingsMessage::SetScreenshotStorageMode(shell_mode),
-                    );
-                }
-                if self.settings.screenshots_directory != prev.screenshots_directory
-                    || self.settings.screenshots_directory_override
-                        != prev.screenshots_directory_override
-                {
-                    if self.settings.screenshots_directory_override.is_none() {
-                        out.shell_settings_messages
-                            .push(scry_runtime::ShellSettingsMessage::ResetScreenshotsDir);
-                    } else {
-                        out.shell_settings_messages.push(
-                            scry_runtime::ShellSettingsMessage::ScreenshotsDirChanged(
-                                self.settings
-                                    .screenshots_directory
-                                    .to_string_lossy()
-                                    .into_owned(),
-                            ),
-                        );
-                        out.shell_settings_messages
-                            .push(scry_runtime::ShellSettingsMessage::SaveScreenshotsDir);
-                    }
-                }
-                if self.settings.screenshot_filename_config != prev.screenshot_filename_config {
-                    let fc = &self.settings.screenshot_filename_config;
-                    for (field, value) in [
-                        ("thread_template", fc.thread_template.clone()),
-                        ("container_template", fc.container_template.clone()),
-                        ("target_single_post", fc.target_single_post.clone()),
-                        ("target_selected_posts", fc.target_selected_posts.clone()),
-                        ("target_full_stream", fc.target_full_stream.clone()),
-                    ] {
-                        out.shell_settings_messages.push(
-                            scry_runtime::ShellSettingsMessage::ScreenshotFilenameTemplateChanged {
-                                field: field.to_string(),
-                                value,
-                            },
-                        );
-                    }
-                    out.shell_settings_messages
-                        .push(scry_runtime::ShellSettingsMessage::SaveScreenshotFilenameConfig);
-                }
                 if diff.settings_changed || outcome.force_save_settings {
                     out.save_settings = true;
                 }

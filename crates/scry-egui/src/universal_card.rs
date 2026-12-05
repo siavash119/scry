@@ -10,8 +10,11 @@ pub use scry_core::{
     CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, CollapsedCardStubSpec,
     DEFAULT_COLLAPSED_STUB_EXPAND_LABEL, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL,
     DEFAULT_COLLAPSIBLE_EXPAND_LABEL, DEFAULT_EXPANDED_STUB_COLLAPSE_LABEL, HeaderItemSpec,
-    MULTI_MEDIA_ITEM_GAP, NESTED_CARD_RAIL_INDENT, NESTED_CARD_RAIL_WIDTH, TextMeasurer,
-    UniversalCardSpec, WrappedPillsSpec,
+    MIN_NESTED_CARD_WIDTH_PX, MULTI_MEDIA_ITEM_GAP, NESTED_CARD_RAIL_INDENT,
+    NESTED_CARD_RAIL_INDENT_PX, NESTED_CARD_RAIL_OVERHEAD_PX, NESTED_CARD_RAIL_WIDTH,
+    NestedCardWidthTree, TextMeasurer, UniversalCardSpec, WrappedPillsSpec,
+    child_nested_avail_width, compute_nested_card_outer_width, nested_card_rail_overhead,
+    resolve_nested_tree_outer_widths,
 };
 
 use crate::theme::{AppPalette, EguiTextMeasurer, contrast_text_on_highlight};

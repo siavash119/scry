@@ -1070,10 +1070,7 @@ async fn test_restored_background_thread_tabs_detect_404_and_auto_update_without
     // Pre-write chan plugin config pointing to our loopback server (rate limits disabled for fast test)
     let plugin_ctx = profile.load_resolved_plugin_context(CHAN_PLUGIN_ID);
     let mut chan_settings = AppSettings::default();
-    chan_settings.bind_default_dirs(
-        plugin_ctx.default_data_subdir("storage"),
-        plugin_ctx.default_data_subdir("screenshots"),
-    );
+    chan_settings.bind_default_storage_dir(plugin_ctx.default_data_subdir("storage"));
     chan_settings
         .set_default_site_config(ChanSite::custom("loopback", &base_url, &base_url, &base_url));
     chan_settings.external_archives.clear();

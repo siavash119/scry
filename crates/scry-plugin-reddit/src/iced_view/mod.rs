@@ -7,14 +7,20 @@ use std::sync::{Arc, RwLock};
 
 use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Task, Widget};
-use scry_core::{CardMediaTileKind, CardWidthMode, TabId, TimestampDisplayMode};
+use scry_core::{
+    CardMediaTileKind, CardPadding, CardWidthMode, MIN_NESTED_CARD_WIDTH_PX,
+    NESTED_CARD_RAIL_INDENT_PX, NestedCardWidthTree, TabId, TimestampDisplayMode,
+    child_nested_avail_width, compute_nested_card_outer_width, nested_card_rail_overhead,
+    resolve_nested_tree_outer_widths,
+};
 use scry_iced::{
     AppPalette, CardMediaGrid, CardMediaGridTile, CoreUpdateContext, IntoRegisteredPlugin,
     KeyedVirtualColumn, MeasuredLayoutCache, MediaCache, PageLayout, PluginSnapshot,
     PluginStateRef, PluginView, PluginViewContext, RegisteredPluginBundle, StreamScrollFilter,
-    Toolbar, ViewEvent, VirtualSliceMountSpec, compute_stream_geometry_key,
-    mount_virtual_stream_slice, render_rich_text_spans, should_emit_stream_scroll, toolbar_button,
-    toolbar_button_style, toolbar_toggle_button,
+    Toolbar, UniversalCard, ViewEvent, VirtualSliceMountSpec, card_padding_to_iced,
+    compute_stream_geometry_key, mount_virtual_stream_slice, render_rich_text_spans,
+    should_emit_stream_scroll, toolbar_button, toolbar_button_style, toolbar_toggle_button,
+    universal_card_nested_rail_with_indent,
 };
 use scry_runtime::ScrollIntent;
 
@@ -109,42 +115,53 @@ impl RedditIcedView {
     }
 }
 
-fn resolve_card_outer_width(spec: &RedditCardSpec, stream_avail_w: f32, font_scale: f32) -> f32 {
-    let indent_px = f32::from(spec.nesting_depth) * 16.0;
-    match spec.width_mode {
-        CardWidthMode::Expand => stream_avail_w,
-        CardWidthMode::Fixed => {
-            if spec.max_width_px > 0.0 {
-                (spec.max_width_px - indent_px)
-                    .max(260.0)
-                    .min(stream_avail_w)
-            } else {
-                stream_avail_w
-            }
-        }
-        CardWidthMode::Tight => {
-            spec.tight_width_px((stream_avail_w - indent_px).max(260.0), font_scale)
-        }
-    }
+const ROOT_CARD_PADDING: CardPadding = CardPadding {
+    top: 10.0,
+    right: 12.0,
+    bottom: 10.0,
+    left: 12.0,
+};
+
+const NESTED_CARD_PADDING: CardPadding = CardPadding {
+    top: 8.0,
+    right: 10.0,
+    bottom: 8.0,
+    left: 10.0,
+};
+
+fn reddit_card_outer_width(spec: &RedditCardSpec, stream_avail_w: f32, font_scale: f32) -> f32 {
+    let indent_px = f32::from(spec.nesting_depth) * NESTED_CARD_RAIL_INDENT_PX;
+    let avail_w = child_nested_avail_width(stream_avail_w, indent_px);
+    let own_tight_w = if spec.width_mode == CardWidthMode::Tight {
+        spec.tight_width_px(avail_w, font_scale)
+    } else {
+        0.0
+    };
+    compute_nested_card_outer_width(
+        spec.width_mode,
+        spec.max_width_px,
+        avail_w,
+        own_tight_w,
+        0.0,
+        0.0,
+    )
 }
 
-fn resolve_nested_root_outer_width(
-    node: &RedditNestedCardNode,
+fn resolve_reddit_nested_widths(
+    root: &RedditNestedCardNode,
     stream_avail_w: f32,
-    max_visual_depth: u16,
     font_scale: f32,
-) -> f32 {
-    match node.spec.width_mode {
-        CardWidthMode::Expand => stream_avail_w,
-        CardWidthMode::Fixed => {
-            if node.spec.max_width_px > 0.0 {
-                node.spec.max_width_px.max(260.0).min(stream_avail_w)
-            } else {
-                stream_avail_w
-            }
-        }
-        CardWidthMode::Tight => node.tight_width_px(stream_avail_w, max_visual_depth, font_scale),
-    }
+) -> NestedCardWidthTree {
+    let rail_overhead = nested_card_rail_overhead(ROOT_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
+    resolve_nested_tree_outer_widths(
+        root,
+        root.spec.width_mode,
+        root.spec.max_width_px,
+        stream_avail_w,
+        rail_overhead,
+        &|n: &RedditNestedCardNode| n.children.as_slice(),
+        &|n: &RedditNestedCardNode, avail_w: f32| n.spec.tight_width_px(avail_w, font_scale),
+    )
 }
 
 pub fn reddit_scroller_id(tab_id: TabId) -> Id {
@@ -285,16 +302,20 @@ fn render_iced_reddit_media_grid<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_reddit_card<'a>(
+fn build_reddit_universal_card<'a>(
     tab_id: TabId,
     item_key: u64,
     spec: RedditCardSpec,
     sess: &RedditTabSession,
     media_cache: &MediaCache,
-    stream_avail_w: f32,
+    outer_w: f32,
+    padding: CardPadding,
+    bg_color: iced::Color,
+    semantic_border: Option<(iced::Color, f32)>,
+    for_screenshot: bool,
     ctx: &PluginViewContext<'a>,
     p: &AppPalette,
-) -> Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> {
+) -> UniversalCard<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> {
     let pal = *p;
     let font_scale = scry_core::post_font_scale(ctx.post_font_size);
     let badge_pt = scaled_pt(11.0, font_scale);
@@ -302,29 +323,36 @@ fn render_reddit_card<'a>(
     let body_pt = scaled_pt(13.0, font_scale);
     let quote_meta_pt = scaled_pt(11.0, font_scale);
     let quote_body_pt = scaled_pt(12.0, font_scale);
-    let indent_px = f32::from(spec.nesting_depth) * 16.0;
-    let tight_w = spec.tight_width_px((stream_avail_w - indent_px).max(260.0), font_scale);
 
-    let mut card_col = column![].spacing(6).width(Length::Fill);
+    let card_width = match spec.width_mode {
+        CardWidthMode::Expand => Length::Fill,
+        CardWidthMode::Fixed | CardWidthMode::Tight => Length::Fixed(outer_w),
+    };
 
-    if !spec.header_items.is_empty() {
-        let mut hdr = row![].spacing(6).align_y(Alignment::Center);
-        for item in spec.header_items {
-            match item {
-                RedditHeaderItem::Badge { label, .. } => {
-                    hdr = hdr.push(scaled_card_pill(label, badge_pt, &pal));
-                }
-                RedditHeaderItem::Text { text: txt, tone, .. } => {
-                    hdr = hdr.push(
-                        text(txt)
-                            .size(header_pt)
-                            .color(tone_color(tone, &pal))
-                            .boxed(),
-                    );
-                }
+    let mut card = UniversalCard::new(item_key as usize, &pal)
+        .id(reddit_card_id(tab_id, item_key))
+        .width(card_width)
+        .padding(card_padding_to_iced(padding))
+        .font_scale(font_scale)
+        .focused(spec.is_focused)
+        .for_screenshot(for_screenshot)
+        .background_override(Some(bg_color))
+        .semantic_border(semantic_border);
+
+    for item in spec.header_items {
+        match item {
+            RedditHeaderItem::Badge { label, .. } => {
+                card = card.push_header_item(scaled_card_pill(label, badge_pt, &pal));
+            }
+            RedditHeaderItem::Text { text: txt, tone, .. } => {
+                card = card.push_header_item(
+                    text(txt)
+                        .size(header_pt)
+                        .color(tone_color(tone, &pal))
+                        .boxed(),
+                );
             }
         }
-        card_col = card_col.push(hdr.wrap().boxed());
     }
 
     if !spec.body_spans.is_empty() {
@@ -334,15 +362,15 @@ fn render_reddit_card<'a>(
             pal.text_primary,
             &pal,
             true,
-            false,
+            for_screenshot,
             move |target| ViewEvent::Core(RedditMessage::OpenLink { tab_id, target }),
         );
-        card_col = card_col.push(rich);
+        card = card.body(rich);
     }
 
     if let Some(grid) = spec.media_grid {
-        let media_w = (stream_avail_w - indent_px - 28.0).max(220.0);
-        card_col = card_col.push(render_iced_reddit_media_grid(
+        let media_w = (outer_w - padding.left - padding.right - 4.0).max(200.0);
+        card = card.media_after_body(render_iced_reddit_media_grid(
             tab_id,
             item_key,
             grid,
@@ -354,10 +382,12 @@ fn render_reddit_card<'a>(
         ));
     }
 
-    if let Some(quote) = spec.embedded_quote {
+    let quote_el = spec.embedded_quote.map(|quote| {
         let mut q_col = column![
             row![
-                text(quote.author_label).size(quote_meta_pt).color(pal.accent),
+                text(quote.author_label)
+                    .size(quote_meta_pt)
+                    .color(pal.accent),
                 text(quote.timestamp_label)
                     .size(quote_meta_pt)
                     .color(pal.text_muted),
@@ -370,7 +400,7 @@ fn render_reddit_card<'a>(
                 pal.text_secondary,
                 &pal,
                 true,
-                false,
+                for_screenshot,
                 move |target| ViewEvent::Core(RedditMessage::OpenLink { tab_id, target }),
             ),
         ]
@@ -378,7 +408,7 @@ fn render_reddit_card<'a>(
         if let Some(meta) = quote.meta_label {
             q_col = q_col.push(text(meta).size(quote_meta_pt).color(pal.text_muted).boxed());
         }
-        let q_box = container(q_col)
+        container(q_col)
             .padding([8, 10])
             .width(Length::Fill)
             .style(move |_| container::Style {
@@ -389,11 +419,11 @@ fn render_reddit_card<'a>(
                     radius: 4.0.into(),
                 },
                 ..Default::default()
-            });
-        card_col = card_col.push(q_box.boxed());
-    }
+            })
+            .boxed()
+    });
 
-    if !spec.footer_pills.is_empty() {
+    let footer_pills_el = if !spec.footer_pills.is_empty() {
         let mut ftr = row![].spacing(6).align_y(Alignment::Center);
         for pill in spec.footer_pills {
             if let Some(target) = pill.action {
@@ -407,94 +437,119 @@ fn render_reddit_card<'a>(
                 ftr = ftr.push(scaled_card_pill(pill.label, badge_pt, &pal));
             }
         }
-        card_col = card_col.push(ftr.wrap().boxed());
-    }
-
-    let border_col = if spec.is_focused {
-        pal.accent
-    } else if spec.is_selected {
-        pal.accent_green
+        Some(ftr.wrap().boxed())
     } else {
-        pal.border_subtle
+        None
     };
 
-    let card_width = match spec.width_mode {
-        scry_core::CardWidthMode::Expand => Length::Fill,
-        scry_core::CardWidthMode::Fixed => {
-            if spec.max_width_px > 0.0 {
-                Length::Fixed((spec.max_width_px - indent_px).max(260.0).min(stream_avail_w))
-            } else {
-                Length::Fill
-            }
+    match (quote_el, footer_pills_el) {
+        (Some(q), Some(f)) => {
+            card = card.footer(column![q, f].spacing(6).width(Length::Fill).boxed());
         }
-        scry_core::CardWidthMode::Tight => Length::Fixed(tight_w),
-    };
-
-    let card: Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> = container(card_col)
-        .id(reddit_card_id(tab_id, item_key))
-        .padding([10, 12])
-        .width(card_width)
-        .style(move |_| container::Style {
-            background: Some(pal.bg_card.into()),
-            border: iced::Border {
-                color: border_col,
-                width: if spec.is_focused { 1.5 } else { 1.0 },
-                radius: 6.0.into(),
-            },
-            ..Default::default()
-        })
-        .boxed();
-
-    if indent_px > 0.0 {
-        let rail_color = match spec.nesting_depth % 4 {
-            1 => pal.accent,
-            2 => pal.accent_orange,
-            3 => pal.accent_green,
-            _ => pal.border_subtle,
-        };
-        let rail = container(Space::new().width(Length::Fixed(2.0)).height(Length::Fill))
-            .style(move |_| container::Style {
-                background: Some(rail_color.into()),
-                ..Default::default()
-            });
-        row![
-            Space::new().width(Length::Fixed((indent_px - 6.0).max(0.0))),
-            rail,
-            Space::new().width(Length::Fixed(4.0)),
-            card,
-        ]
-        .width(Length::Fill)
-        .boxed()
-    } else {
-        card.boxed()
+        (Some(q), None) => {
+            card = card.footer(q);
+        }
+        (None, Some(f)) => {
+            card = card.footer(f);
+        }
+        (None, None) => {}
     }
+
+    card
 }
 
-const MIN_NESTED_CARD_WIDTH: f32 = 280.0;
-const NESTED_INDENT_STEP: f32 = 14.0;
-
 #[allow(clippy::too_many_arguments)]
-fn render_reddit_nested_node<'a>(
+fn render_reddit_card<'a>(
     tab_id: TabId,
-    node: RedditNestedCardNode,
+    item_key: u64,
+    spec: RedditCardSpec,
     sess: &RedditTabSession,
     media_cache: &MediaCache,
-    visual_depth: u16,
-    max_visual_depth: u16,
-    avail_width: f32,
+    stream_avail_w: f32,
+    for_screenshot: bool,
     ctx: &PluginViewContext<'a>,
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> {
     let pal = *p;
     let font_scale = scry_core::post_font_scale(ctx.post_font_size);
-    let badge_pt = scaled_pt(11.0, font_scale);
-    let header_pt = scaled_pt(12.0, font_scale);
-    let body_pt = scaled_pt(13.0, font_scale);
-    let is_nested = visual_depth > 0;
-    let tight_w = if is_nested {
-        0.0
+    let indent_px = f32::from(spec.nesting_depth) * NESTED_CARD_RAIL_INDENT_PX;
+    let outer_w = reddit_card_outer_width(&spec, stream_avail_w, font_scale);
+    let is_focused = spec.is_focused;
+    let width_mode = spec.width_mode;
+    let semantic_border = if spec.is_selected && !for_screenshot {
+        Some((pal.accent_green, 1.0))
     } else {
-        node.tight_width_px(avail_width, max_visual_depth, font_scale)
+        Some((pal.border_subtle, 1.0))
+    };
+
+    let card_el = build_reddit_universal_card(
+        tab_id,
+        item_key,
+        spec,
+        sess,
+        media_cache,
+        outer_w,
+        ROOT_CARD_PADDING,
+        pal.bg_card,
+        semantic_border,
+        for_screenshot,
+        ctx,
+        &pal,
+    )
+    .into_element();
+
+    if indent_px > 0.0 {
+        let row_width = match width_mode {
+            CardWidthMode::Expand => Length::Fill,
+            CardWidthMode::Fixed | CardWidthMode::Tight => {
+                Length::Fixed((outer_w + indent_px).min(stream_avail_w))
+            }
+        };
+        universal_card_nested_rail_with_indent(
+            card_el,
+            indent_px,
+            row_width,
+            is_focused,
+            for_screenshot,
+            &pal,
+        )
+    } else {
+        card_el
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_reddit_nested_node<'a>(
+    tab_id: TabId,
+    node: RedditNestedCardNode,
+    width_tree: Option<&NestedCardWidthTree>,
+    sess: &RedditTabSession,
+    media_cache: &MediaCache,
+    visual_depth: u16,
+    max_visual_depth: u16,
+    avail_width: f32,
+    for_screenshot: bool,
+    ctx: &PluginViewContext<'a>,
+    p: &AppPalette,
+) -> Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> {
+    let pal = *p;
+    let font_scale = scry_core::post_font_scale(ctx.post_font_size);
+    let computed_tree = if width_tree.is_none() {
+        Some(resolve_reddit_nested_widths(&node, avail_width, font_scale))
+    } else {
+        None
+    };
+    let active_tree = width_tree.or(computed_tree.as_ref());
+    let outer_w = active_tree.map_or_else(
+        || reddit_card_outer_width(&node.spec, avail_width, font_scale),
+        |t| t.outer_width,
+    );
+
+    let is_nested = visual_depth > 0;
+    let padding = if is_nested {
+        NESTED_CARD_PADDING
+    } else {
+        ROOT_CARD_PADDING
     };
     let bg_color = if !is_nested {
         pal.bg_card
@@ -503,167 +558,67 @@ fn render_reddit_nested_node<'a>(
     } else {
         pal.bg_input
     };
-    let border_col = if node.spec.is_focused {
-        pal.accent
-    } else if node.spec.is_selected {
-        pal.accent_green
+    let depth_border_col = match node.raw_depth % 4 {
+        1 => pal.accent,
+        2 => pal.accent_orange,
+        3 => pal.accent_green,
+        _ => pal.border_subtle,
+    };
+    let semantic_border = if node.spec.is_selected && !for_screenshot {
+        Some((pal.accent_green, 1.0))
+    } else if is_nested {
+        Some((depth_border_col, 1.0))
     } else {
-        pal.border_subtle
+        Some((pal.border_subtle, 1.0))
     };
 
-    let mut card_col: iced::widget::Column<Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>>> =
-        column![].spacing(6).width(Length::Fill);
-
-    if !node.spec.header_items.is_empty() {
-        let mut hdr = row![].spacing(6).align_y(Alignment::Center);
-        for item in node.spec.header_items {
-            match item {
-                RedditHeaderItem::Badge { label, .. } => {
-                    hdr = hdr.push(scaled_card_pill(label, badge_pt, &pal));
-                }
-                RedditHeaderItem::Text { text: txt, tone, .. } => {
-                    hdr = hdr.push(
-                        text(txt)
-                            .size(header_pt)
-                            .color(tone_color(tone, &pal))
-                            .boxed(),
-                    );
-                }
-            }
-        }
-        card_col = card_col.push(hdr.wrap().boxed());
-    }
-
-    if !node.spec.body_spans.is_empty() {
-        let rich = render_rich_text_spans(
-            &node.spec.body_spans,
-            body_pt,
-            pal.text_primary,
-            &pal,
-            true,
-            false,
-            move |target| ViewEvent::Core(RedditMessage::OpenLink { tab_id, target }),
-        );
-        card_col = card_col.push(rich);
-    }
-
-    if let Some(grid) = node.spec.media_grid {
-        let media_w = (avail_width - 28.0).max(200.0);
-        card_col = card_col.push(render_iced_reddit_media_grid(
-            tab_id,
-            node.item_key,
-            grid,
-            sess,
-            media_cache,
-            media_w,
-            ctx,
-            &pal,
-        ));
-    }
-
-    if !node.spec.footer_pills.is_empty() {
-        let mut ftr = row![].spacing(6).align_y(Alignment::Center);
-        for pill in node.spec.footer_pills {
-            if let Some(target) = pill.action {
-                ftr = ftr.push(scaled_card_button(
-                    pill.label,
-                    badge_pt,
-                    &pal,
-                    ViewEvent::Core(RedditMessage::OpenLink { tab_id, target }),
-                ));
-            } else {
-                ftr = ftr.push(scaled_card_pill(pill.label, badge_pt, &pal));
-            }
-        }
-        card_col = card_col.push(ftr.wrap().boxed());
-    }
-
+    let rail_overhead = nested_card_rail_overhead(padding, NESTED_CARD_RAIL_INDENT_PX);
     let can_indent_children = visual_depth < max_visual_depth
-        && (avail_width - NESTED_INDENT_STEP) >= MIN_NESTED_CARD_WIDTH;
+        && (outer_w - rail_overhead) >= MIN_NESTED_CARD_WIDTH_PX;
+
+    let mut card = build_reddit_universal_card(
+        tab_id,
+        node.item_key,
+        node.spec,
+        sess,
+        media_cache,
+        outer_w,
+        padding,
+        bg_color,
+        semantic_border,
+        for_screenshot,
+        ctx,
+        &pal,
+    );
+
     let mut flattened_siblings: Vec<RedditNestedCardNode> = Vec::new();
     if !node.children.is_empty() {
         if can_indent_children {
-            let mut nested_col: iced::widget::Column<
-                Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>>,
-            > = column![].spacing(6).width(Length::Fill);
-            let child_avail = (avail_width - NESTED_INDENT_STEP).max(MIN_NESTED_CARD_WIDTH);
-            for child in node.children {
-                nested_col = nested_col.push(render_reddit_nested_node(
+            let child_avail = child_nested_avail_width(outer_w, rail_overhead);
+            for (child_idx, child) in node.children.into_iter().enumerate() {
+                let child_is_focused = child.spec.is_focused;
+                let child_wt = active_tree.and_then(|t| t.children.get(child_idx));
+                let child_el = render_reddit_nested_node(
                     tab_id,
                     child,
+                    child_wt,
                     sess,
                     media_cache,
                     visual_depth.saturating_add(1),
                     max_visual_depth,
                     child_avail,
+                    for_screenshot,
                     ctx,
                     &pal,
-                ));
+                );
+                card = card.push_nested_child(child_el, Length::Fill, child_is_focused);
             }
-            card_col = card_col.push(nested_col.boxed());
         } else {
             flattened_siblings = node.children;
         }
     }
 
-    let card_width = if is_nested {
-        Length::Fill
-    } else {
-        match node.spec.width_mode {
-            scry_core::CardWidthMode::Expand => Length::Fill,
-            scry_core::CardWidthMode::Fixed => {
-                if node.spec.max_width_px > 0.0 {
-                    Length::Fixed(node.spec.max_width_px.max(260.0).min(avail_width))
-                } else {
-                    Length::Fill
-                }
-            }
-            scry_core::CardWidthMode::Tight => Length::Fixed(tight_w),
-        }
-    };
-
-    let rail_color = if node.spec.is_focused {
-        pal.accent
-    } else {
-        match node.raw_depth % 4 {
-            1 => pal.accent,
-            2 => pal.accent_orange,
-            3 => pal.accent_green,
-            _ => pal.border_subtle,
-        }
-    };
-
-    let card_inner = container(card_col)
-        .id(reddit_card_id(tab_id, node.item_key))
-        .padding(if is_nested { [8, 10] } else { [10, 12] })
-        .width(card_width)
-        .style(move |_| container::Style {
-            background: Some(bg_color.into()),
-            border: iced::Border {
-                color: if is_nested && !node.spec.is_focused {
-                    rail_color
-                } else {
-                    border_col
-                },
-                width: if node.spec.is_focused { 1.5 } else { 1.0 },
-                radius: 6.0.into(),
-            },
-            ..Default::default()
-        });
-
-    let self_el: Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> = if is_nested {
-        container(card_inner)
-            .padding(iced::Padding {
-                top: 0.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 10.0,
-            })
-            .width(Length::Fill)
-            .boxed()
-    } else {
-        card_inner.boxed()
-    };
+    let self_el = card.into_element();
 
     if flattened_siblings.is_empty() {
         self_el
@@ -675,11 +630,13 @@ fn render_reddit_nested_node<'a>(
             flat_col = flat_col.push(render_reddit_nested_node(
                 tab_id,
                 child,
+                None,
                 sess,
                 media_cache,
                 visual_depth,
                 max_visual_depth,
                 avail_width,
+                for_screenshot,
                 ctx,
                 &pal,
             ));
@@ -962,18 +919,14 @@ impl PluginView<RedditCore> for RedditIcedView {
                         if idx == 0 {
                             if let Some(ref op) = slots.0 {
                                 return (
-                                    resolve_card_outer_width(op, stream_avail_w, font_scale),
+                                    reddit_card_outer_width(op, stream_avail_w, font_scale),
                                     op.estimate_height_px(stream_avail_w, font_scale),
                                 );
                             }
                         } else if let Some(Some(root)) = slots.1.get(idx - 1) {
                             return (
-                                resolve_nested_root_outer_width(
-                                    root,
-                                    stream_avail_w,
-                                    max_visual_depth,
-                                    font_scale,
-                                ),
+                                resolve_reddit_nested_widths(root, stream_avail_w, font_scale)
+                                    .outer_width,
                                 root.estimate_subtree_height_px(
                                     stream_avail_w,
                                     max_visual_depth,
@@ -995,6 +948,7 @@ impl PluginView<RedditCore> for RedditIcedView {
                                     sess,
                                     media_cache,
                                     stream_avail_w,
+                                    false,
                                     &ctx,
                                     &p,
                                 );
@@ -1005,11 +959,13 @@ impl PluginView<RedditCore> for RedditIcedView {
                             return render_reddit_nested_node(
                                 tab_id,
                                 root_node,
+                                None,
                                 sess,
                                 media_cache,
                                 0,
                                 max_visual_depth,
                                 stream_avail_w,
+                                false,
                                 &ctx,
                                 &p,
                             );
@@ -1062,7 +1018,7 @@ impl PluginView<RedditCore> for RedditIcedView {
                             && let Some(Some(spec)) = slots.get(idx)
                         {
                             return (
-                                resolve_card_outer_width(spec, stream_avail_w, font_scale),
+                                reddit_card_outer_width(spec, stream_avail_w, font_scale),
                                 spec.estimate_height_px(stream_avail_w, font_scale),
                             );
                         }
@@ -1080,6 +1036,7 @@ impl PluginView<RedditCore> for RedditIcedView {
                                 sess,
                                 media_cache,
                                 stream_avail_w,
+                                false,
                                 &ctx,
                                 &p,
                             );

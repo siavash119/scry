@@ -521,7 +521,6 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
     let cli_settings = AppSettings {
         enforce_rate_limits: false,
         storage_directory: cli_sandbox.path().join("archives"),
-        screenshots_directory: cli_sandbox.path().join("screenshots"),
         site_registry: scry_plugin_chan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
             "loopback",
             &rig.chan_base,
@@ -766,7 +765,6 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
     let cli_settings = AppSettings {
         enforce_rate_limits: false,
         storage_directory: cli_sandbox.path().join("archives"),
-        screenshots_directory: cli_sandbox.path().join("screenshots"),
         site_registry: scry_plugin_chan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
             "loopback",
             &rig.chan_base,
@@ -849,7 +847,6 @@ async fn test_cli_screenshot_warm_404_catchup_finds_tail_post_and_honors_auto_ar
         auto_archive: true,
         enforce_rate_limits: false,
         storage_directory: warm_storage_dir.clone(),
-        screenshots_directory: warm_sandbox.path().join("screenshots"),
         site_registry: scry_plugin_chan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
             "loopback",
             &rig.chan_base,
@@ -897,7 +894,6 @@ async fn test_cli_screenshot_warm_404_catchup_finds_tail_post_and_honors_auto_ar
         auto_archive: false,
         enforce_rate_limits: false,
         storage_directory: untouched_storage_dir.clone(),
-        screenshots_directory: eph_sandbox.path().join("screenshots"),
         site_registry: scry_plugin_chan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
             "loopback",
             &rig.chan_base,

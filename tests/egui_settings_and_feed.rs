@@ -117,14 +117,12 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
             steps: 1,
         }),
     );
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        scry_plugin_chan::Message::Settings(
-            scry_plugin_chan::model::settings::SettingsMessage::ScreenshotStorageModeSelected(
-                scry_plugin_chan::model::settings::ScreenshotStorageMode::RelativeToData,
-            ),
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::SetScreenshotStorageMode(
+            scry_core::ScreenshotStorageMode::RelativeToArchive,
         ),
-    );
+        false,
+    ));
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
         scry_plugin_chan::Message::Settings(

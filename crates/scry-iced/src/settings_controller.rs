@@ -550,14 +550,6 @@ impl IcedSettingsChrome {
         }
     }
 
-    pub fn sidebar_palette(&self, ctrl: &SettingsController, plugin_id: Option<&str>) -> AppPalette {
-        if ctrl.shell_settings().keep_sidebar_global_theme {
-            self.global_palette(ctrl)
-        } else {
-            self.content_palette(ctrl, plugin_id)
-        }
-    }
-
     pub fn is_window(&self, wid: iced::window::Id) -> bool {
         self.window_id == Some(wid)
     }

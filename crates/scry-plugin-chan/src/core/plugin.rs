@@ -86,6 +86,7 @@ impl ChanCore {
         let prev = self.settings.clone();
         let prev_data_dir = self.plugin_ctx.as_ref().map(|c| c.plugin_data_dir.clone());
         self.plugin_ctx = Some(ctx.clone());
+        self.screenshot_prefs = crate::core::ChanScreenshotPrefs::from_context(ctx);
         self.media_player = scry_runtime::ExternalMediaPlayer::with_command(&ctx.external_player_command);
         self.repo.set_media_player(self.media_player.clone());
         self.cookie_store
@@ -95,21 +96,17 @@ impl ChanCore {
             .shared()
             .set_use_account_cookies_in_private_tabs(ctx.use_account_cookies_in_private_tabs);
         if let Some(ref prev_data) = prev_data_dir {
-            self.settings.rebind_profile_data_dirs(
+            self.settings.rebind_profile_storage_dir(
                 &prev_data.join("storage"),
-                &prev_data.join("screenshots"),
                 ctx.default_data_subdir("storage"),
-                ctx.default_data_subdir("screenshots"),
             );
             if self.cookie_store.cookie_path().as_ref() == Some(&prev_data.join("cookies.json")) {
                 self.cookie_store
                     .set_cookie_path(Some(ctx.plugin_data_dir.join("cookies.json")));
             }
         } else {
-            self.settings.bind_default_dirs(
-                ctx.default_data_subdir("storage"),
-                ctx.default_data_subdir("screenshots"),
-            );
+            self.settings
+                .bind_default_storage_dir(ctx.default_data_subdir("storage"));
         }
         let _ = self.reconcile_settings_change(&prev, Some(tabs), Some(topo));
         self.settings_state = ChanSettingsState::new_with(&self.settings, &self.cookie_store);
@@ -382,13 +379,10 @@ impl PluginCore for ChanCore {
         tabs: &mut PluginTabStore<Self::TabState>,
     ) -> PluginTask<Self::Message> {
         self.plugin_ctx = Some(ctx.clone());
+        self.screenshot_prefs = crate::core::ChanScreenshotPrefs::from_context(ctx);
         self.media_player = scry_runtime::ExternalMediaPlayer::with_command(&ctx.external_player_command);
         self.repo.set_media_player(self.media_player.clone());
-        settings.bind_default_dirs(
-            ctx.default_data_subdir("storage"),
-            ctx.screenshots_directory.clone(),
-        );
-        Self::apply_context_screenshot_prefs(&mut settings, ctx);
+        settings.bind_default_storage_dir(ctx.default_data_subdir("storage"));
 
         if self.cookie_store.cookie_path().is_none() && self.cookie_store.is_empty() {
             let cookie_path = ctx.plugin_data_dir.join("cookies.json");
@@ -418,10 +412,8 @@ impl PluginCore for ChanCore {
 
     fn export_settings(&self) -> Self::Settings {
         if let Some(ctx) = &self.plugin_ctx {
-            self.settings.to_portable_export(
-                &ctx.default_data_subdir("storage"),
-                &ctx.screenshots_directory,
-            )
+            self.settings
+                .to_portable_export(&ctx.default_data_subdir("storage"))
         } else {
             self.settings.clone()
         }
@@ -434,10 +426,7 @@ impl PluginCore for ChanCore {
     ) {
         let prev = self.settings.clone();
         if let Some(ctx) = &self.plugin_ctx {
-            settings.bind_default_dirs(
-                ctx.default_data_subdir("storage"),
-                ctx.screenshots_directory.clone(),
-            );
+            settings.bind_default_storage_dir(ctx.default_data_subdir("storage"));
         }
         self.settings = settings;
         let diff = self.reconcile_settings_change(&prev, Some(tabs), None);
@@ -1372,7 +1361,9 @@ impl PluginCore for ChanCore {
             .shared()
             .sync_shell_privacy_policy(settings);
         self.sync_cookie_and_privacy_to_repo();
-        self.sync_screenshot_prefs_from_shell(settings);
+        let default_shots = self.default_screenshots_directory();
+        self.screenshot_prefs
+            .update_from_shell(settings, default_shots);
     }
 
     fn supports_custom_container(&self) -> bool {
@@ -1708,13 +1699,11 @@ impl PluginCore for ChanCore {
 
     fn settings_section_spec(&self, section_id: &str) -> SettingsSectionSpec<Self::Message> {
         let default_storage = self.default_storage_directory();
-        let default_screenshots = self.default_screenshots_directory();
         chan_settings_section_spec(
             section_id,
             &self.settings_state,
             &self.settings,
             &default_storage,
-            &default_screenshots,
         )
         .map(Message::Settings)
     }

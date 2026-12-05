@@ -74,11 +74,7 @@ pub fn execute_cli_with_context(
         } else {
             model::settings::AppSettings::default()
         };
-        settings.bind_default_dirs(
-            ctx.default_data_subdir("storage"),
-            ctx.screenshots_directory.clone(),
-        );
-        core::ChanCore::apply_context_screenshot_prefs(&mut settings, ctx);
+        settings.bind_default_storage_dir(ctx.default_data_subdir("storage"));
         fallback_settings = Some(settings);
     }
     if !args.iter().any(|a| a == "--width" || a.starts_with("--width="))
@@ -93,6 +89,9 @@ pub fn execute_cli_with_context(
         shell_default_user_agent: Some(ctx.default_user_agent.clone()),
         cookie_import_source: ctx.cookie_import_source.clone(),
         is_sandboxed: ctx.is_sandboxed,
+        screenshots_directory: Some(ctx.screenshots_directory.clone()),
+        screenshot_storage_mode: ctx.screenshot_storage_mode,
+        screenshot_filename_config: ctx.screenshot_filename_config.clone(),
     };
 
     match cli_args.command.clone() {
