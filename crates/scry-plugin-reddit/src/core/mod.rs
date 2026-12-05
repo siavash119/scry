@@ -2485,6 +2485,62 @@ impl PluginCore for RedditCore {
                             RedditMessage::OpenLink { tab_id, target },
                         );
                     }
+                } else if action_id == scry_core::STREAM_ACTION_TOGGLE_INLINE_EXPAND
+                    || action_id == scry_core::STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND
+                {
+                    let media_target = state.tab(tab_id).and_then(|sess| {
+                        let cards =
+                            sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                        let focused_idx = sess.stream.focused_idx;
+                        let (_, spec) = cards.get(focused_idx)?;
+                        let grid = spec.media_grid.as_ref()?;
+                        let tile = grid.tiles.first()?;
+                        let full_url = tile
+                            .full_key
+                            .clone()
+                            .unwrap_or_else(|| tile.thumb_key.clone());
+                        Some((focused_idx as u64, full_url, tile.is_video))
+                    });
+                    if let Some((item_key, full_url, is_video)) = media_target {
+                        return self.update(
+                            ctx,
+                            state,
+                            RedditMessage::ActivateMediaTile {
+                                tab_id,
+                                item_key,
+                                full_url,
+                                is_video,
+                            },
+                        );
+                    }
+                } else if action_id == scry_core::STREAM_ACTION_ZOOM_MEDIA {
+                    let zoom_target = state.tab(tab_id).and_then(|sess| {
+                        let cards =
+                            sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                        let focused_idx = sess.stream.focused_idx;
+                        let (_, spec) = cards.get(focused_idx)?;
+                        let grid = spec.media_grid.as_ref()?;
+                        let tile = grid.tiles.first()?;
+                        if tile.is_video {
+                            return None;
+                        }
+                        let full_url = tile
+                            .full_key
+                            .clone()
+                            .unwrap_or_else(|| tile.thumb_key.clone());
+                        Some((focused_idx as u64, full_url))
+                    });
+                    if let Some((item_key, full_url)) = zoom_target {
+                        return self.update(
+                            ctx,
+                            state,
+                            RedditMessage::ToggleMediaZoom {
+                                tab_id,
+                                item_key,
+                                full_url,
+                            },
+                        );
+                    }
                 } else if action_id == scry_core::STREAM_ACTION_ACTIVATE {
                     let target_opt = state.tab(tab_id).and_then(|sess| {
                         let cards =

@@ -2453,3 +2453,131 @@ fn test_egui_reddit_virtualized_200_listing_and_200_root_thread() {
         "other open tab stream state should remain intact"
     );
 }
+
+#[test]
+fn test_reddit_op_image_expand_and_zoom_keybinds() {
+    use scry_core::{
+        MediaExpansionMode, PluginTabStore, STREAM_ACTION_TOGGLE_INLINE_EXPAND,
+        STREAM_ACTION_ZOOM_MEDIA, TabId,
+    };
+    use scry_runtime::{
+        MediaStore, PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext,
+        ShellWorkspace,
+    };
+
+    let mut core = RedditCore::new();
+    let tab_id: TabId = 99;
+    let route = RedditRoute::Thread {
+        subreddit: "rust".to_string(),
+        submission_id: "img1".to_string(),
+        slug: Some("direct_image_post".to_string()),
+        comment_id: None,
+        sort: None,
+    };
+
+    let thread_json = serde_json::json!([
+        {
+            "kind": "Listing",
+            "data": {
+                "children": [{
+                    "kind": "t3",
+                    "data": {
+                        "id": "img1",
+                        "subreddit": "rust",
+                        "author": "ferris",
+                        "title": "Direct image post",
+                        "selftext": "",
+                        "permalink": "/r/rust/comments/img1/direct_image_post/",
+                        "url": "https://i.redd.it/example.png",
+                        "domain": "i.redd.it",
+                        "score": 120,
+                        "num_comments": 0,
+                        "created_utc": 1700000100.0,
+                        "is_self": false,
+                        "over_18": false,
+                        "spoiler": false,
+                        "post_hint": "image"
+                    }
+                }]
+            }
+        },
+        {
+            "kind": "Listing",
+            "data": { "children": [] }
+        }
+    ]);
+
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let sess = tabs.entry_or_default(tab_id, false);
+    sess.route = route;
+    sess.thread = RedditCommentTree::from_thread_json(&thread_json);
+
+    let ws = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..Default::default()
+    };
+    let mut dispatch_keybind = |core: &mut RedditCore,
+                                tabs: &mut PluginTabStore<RedditTabSession>,
+                                action_id: &str| {
+        let state = PluginStateRef {
+            tabs,
+            topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        };
+        core.on_event(
+            ctx,
+            state,
+            PluginEvent::KeybindAction(action_id.to_string()),
+        );
+    };
+
+    assert_eq!(
+        tabs.get(tab_id)
+            .expect("tab")
+            .stream
+            .media_expansion_mode(0, None),
+        MediaExpansionMode::Thumbnail
+    );
+
+    // `e` expands OP image Thumbnail -> Fit
+    dispatch_keybind(&mut core, &mut tabs, STREAM_ACTION_TOGGLE_INLINE_EXPAND);
+    assert_eq!(
+        tabs.get(tab_id)
+            .expect("tab")
+            .stream
+            .media_expansion_mode(0, None),
+        MediaExpansionMode::Fit
+    );
+
+    // `z` zooms OP image Fit -> FullResolution
+    dispatch_keybind(&mut core, &mut tabs, STREAM_ACTION_ZOOM_MEDIA);
+    assert_eq!(
+        tabs.get(tab_id)
+            .expect("tab")
+            .stream
+            .media_expansion_mode(0, None),
+        MediaExpansionMode::FullResolution
+    );
+
+    // `z` again toggles FullResolution -> Fit
+    dispatch_keybind(&mut core, &mut tabs, STREAM_ACTION_ZOOM_MEDIA);
+    assert_eq!(
+        tabs.get(tab_id)
+            .expect("tab")
+            .stream
+            .media_expansion_mode(0, None),
+        MediaExpansionMode::Fit
+    );
+
+    // `e` again collapses Fit -> Thumbnail
+    dispatch_keybind(&mut core, &mut tabs, STREAM_ACTION_TOGGLE_INLINE_EXPAND);
+    assert_eq!(
+        tabs.get(tab_id)
+            .expect("tab")
+            .stream
+            .media_expansion_mode(0, None),
+        MediaExpansionMode::Thumbnail
+    );
+}
