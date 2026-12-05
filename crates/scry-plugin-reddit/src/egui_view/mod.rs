@@ -1,14 +1,16 @@
 //! `egui` `0.37` [`PluginView<RedditCore>`] implementation (`RedditEguiView`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
-use egui::{Align, CornerRadius, Frame, Margin, RichText, ScrollArea, Stroke};
-use scry_core::{CardMediaTileKind, TabId};
+use egui::{CornerRadius, Frame, Margin, RichText, Stroke};
+use scry_core::{CardMediaTileKind, TabId, TimestampDisplayMode, VIRTUAL_STREAM_SENTINEL_START};
 use scry_egui::{
-    AppPalette, CardMediaGrid, CardMediaGridTile, EguiViewContext, IntoRegisteredPlugin,
-    PluginSnapshot, PluginView, RegisteredPluginBundle,
+    AppPalette, CardMediaGrid, CardMediaGridTile, CardSlotRects, EguiViewContext,
+    EguiVirtualStreamState, IntoRegisteredPlugin, PluginSnapshot, PluginView,
+    RegisteredPluginBundle, compute_egui_stream_geometry_key,
 };
-use scry_runtime::{MediaStore, ScrollAlignMode, ScrollIntent, ScrollOp};
+use scry_runtime::{MediaStore, ScrollIntent};
 
 use crate::core::card_spec::{
     RedditCardSpec, RedditCardTone, RedditHeaderItem, RedditMediaGrid, RedditNestedCardNode,
@@ -19,15 +21,67 @@ use crate::model::route::{
     RedditUserTab,
 };
 
+const LOAD_MORE_ITEM_KEY: u64 = VIRTUAL_STREAM_SENTINEL_START - 1;
+
 #[derive(Default)]
 pub struct RedditEguiView {
-    pending_scroll_intents: HashMap<TabId, Vec<ScrollIntent>>,
+    streams: HashMap<TabId, EguiVirtualStreamState<String>>,
     last_viewport: HashMap<TabId, (f32, f32)>,
+    private_tabs: HashSet<TabId>,
 }
 
 impl RedditEguiView {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns the per-tab [`EguiVirtualStreamState`] if this tab has been viewed.
+    pub fn stream_state(&self, tab_id: TabId) -> Option<&EguiVirtualStreamState<String>> {
+        self.streams.get(&tab_id)
+    }
+
+    fn ensure_stream_mut(&mut self, tab_id: TabId) -> &mut EguiVirtualStreamState<String> {
+        self.streams.entry(tab_id).or_default()
+    }
+
+    fn compute_state_hash(
+        core: &RedditCore,
+        route: &RedditRoute,
+        sess: &RedditTabSession,
+        timestamp_mode: TimestampDisplayMode,
+        has_load_more: bool,
+    ) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        route.hash(&mut h);
+        let mode_tag: u8 = match sess.effective_thread_view_mode(&core.settings) {
+            crate::model::RedditThreadViewMode::Threaded => 0,
+            crate::model::RedditThreadViewMode::Flat => 1,
+        };
+        mode_tag.hash(&mut h);
+        core.settings.max_comment_indent_depth.hash(&mut h);
+        sess.filter_query.hash(&mut h);
+        sess.collapsed_comments.len().hash(&mut h);
+        let collapsed_xor: u64 = sess.collapsed_comments.iter().fold(0u64, |acc, id| {
+            let mut ih = std::collections::hash_map::DefaultHasher::new();
+            id.hash(&mut ih);
+            acc ^ ih.finish()
+        });
+        collapsed_xor.hash(&mut h);
+        sess.revealed_sensitive.len().hash(&mut h);
+        sess.revealed_stubs.len().hash(&mut h);
+        sess.downloaded_media.len().hash(&mut h);
+        sess.stream.expanded_media.len().hash(&mut h);
+        sess.stream.zoomed_media.len().hash(&mut h);
+        timestamp_mode.hash(&mut h);
+        has_load_more.hash(&mut h);
+        if let Some(ref tree) = sess.thread {
+            tree.submission.id.hash(&mut h);
+            tree.roots.len().hash(&mut h);
+        }
+        if let Some(ref page) = sess.listing {
+            page.submissions.len().hash(&mut h);
+        }
+        h.finish()
     }
 }
 
@@ -143,7 +197,7 @@ fn render_egui_reddit_card(
     font_scale: f32,
     p: &AppPalette,
     emit: &mut dyn FnMut(RedditMessage),
-) {
+) -> egui::Rect {
     let badge_pt = scaled_pt(11.0, font_scale);
     let header_pt = scaled_pt(12.0, font_scale);
     let body_pt = scaled_pt(13.0, font_scale);
@@ -322,7 +376,9 @@ fn render_egui_reddit_card(
                     });
                 }
             });
-    });
+    })
+    .response
+    .rect
 }
 
 const MIN_NESTED_CARD_WIDTH: f32 = 280.0;
@@ -337,11 +393,11 @@ fn render_egui_nested_node(
     store: &MediaStore,
     visual_depth: u16,
     max_visual_depth: u16,
-    align_card: Option<(usize, Option<Align>)>,
+    nested_slots: &mut Vec<(u64, CardSlotRects)>,
     font_scale: f32,
     p: &AppPalette,
     emit: &mut dyn FnMut(RedditMessage),
-) {
+) -> egui::Rect {
     let badge_pt = scaled_pt(11.0, font_scale);
     let header_pt = scaled_pt(12.0, font_scale);
     let body_pt = scaled_pt(13.0, font_scale);
@@ -526,7 +582,7 @@ fn render_egui_nested_node(
                             store,
                             visual_depth.saturating_add(1),
                             max_visual_depth,
-                            align_card,
+                            nested_slots,
                             font_scale,
                             p,
                             emit,
@@ -537,6 +593,7 @@ fn render_egui_nested_node(
             });
     });
 
+    let mut total_rect = card_resp.response.rect;
     if is_nested {
         let r = card_resp.response.rect;
         let rail_x = r.left() + 4.0;
@@ -544,18 +601,20 @@ fn render_egui_nested_node(
             [egui::pos2(rail_x, r.top() + 4.0), egui::pos2(rail_x, r.bottom() - 4.0)],
             Stroke::new(2.0, rail_col),
         );
-    }
-
-    if let Some((target_idx, align)) = align_card
-        && node.item_key as usize == target_idx
-    {
-        card_resp.response.scroll_to_me(align);
+        nested_slots.push((
+            node.item_key,
+            CardSlotRects {
+                card_rect: r,
+                body_rect: r,
+                media_rect: None,
+            },
+        ));
     }
 
     if !node.children.is_empty() && !can_indent_children {
         ui.add_space(6.0);
         for child in &node.children {
-            render_egui_nested_node(
+            let child_rect = render_egui_nested_node(
                 ui,
                 tab_id,
                 child,
@@ -563,14 +622,16 @@ fn render_egui_nested_node(
                 store,
                 visual_depth,
                 max_visual_depth,
-                align_card,
+                nested_slots,
                 font_scale,
                 p,
                 emit,
             );
+            total_rect = total_rect.union(child_rect);
             ui.add_space(6.0);
         }
     }
+    total_rect
 }
 
 impl PluginView<RedditCore> for RedditEguiView {
@@ -715,120 +776,166 @@ impl PluginView<RedditCore> for RedditEguiView {
                 });
             });
 
-        // Drain queued scroll intents for this tab
-        let intents = self
-            .pending_scroll_intents
-            .remove(&tab_id)
-            .unwrap_or_default();
+        // Auth recovery & error banners above the virtual stream
+        if sess.auth_recovery.is_some() || sess.error_message.is_some() {
+            Frame::NONE
+                .inner_margin(Margin::symmetric(16, 8))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    if let Some(ref rec) = sess.auth_recovery {
+                        Frame::NONE
+                            .fill(p.bg_card)
+                            .stroke(Stroke::new(1.0, p.accent_orange))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::same(10))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(crate::client::auth_recovery_title(rec.kind))
+                                        .strong()
+                                        .color(p.accent_orange),
+                                );
+                                if let Some(ref detail) = rec.detail {
+                                    ui.label(RichText::new(detail).color(p.text_secondary));
+                                }
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.button("Import Cookies").clicked() {
+                                        emit(RedditMessage::AuthRecoveryAction {
+                                            tab_id,
+                                            action: scry_core::AuthRecoveryAction::ImportFromBrowser,
+                                        });
+                                    }
+                                    if ui.button("Open in Browser").clicked() {
+                                        emit(RedditMessage::AuthRecoveryAction {
+                                            tab_id,
+                                            action: scry_core::AuthRecoveryAction::OpenBrowser,
+                                        });
+                                    }
+                                    if ui.button("Retry").clicked() {
+                                        emit(RedditMessage::AuthRecoveryAction {
+                                            tab_id,
+                                            action: scry_core::AuthRecoveryAction::Retry,
+                                        });
+                                    }
+                                });
+                                if let Some(ref fb) = rec.status_feedback {
+                                    ui.label(RichText::new(fb).size(11.0).color(p.text_muted));
+                                }
+                            });
+                        if sess.error_message.is_some() {
+                            ui.add_space(6.0);
+                        }
+                    }
+                    if let Some(ref err) = sess.error_message {
+                        ui.label(RichText::new(err).color(p.danger));
+                    }
+                });
+        }
+
+        let vp_rect = ui.available_rect_before_wrap();
+        let vp_w = vp_rect.width().max(320.0);
+        let vp_h = vp_rect.height().max(240.0);
+        let stream_avail_w = (vp_w - 32.0).max(240.0);
+        let width_mode = core.settings.card_width_mode;
+        let max_card_w = core.settings.max_card_width_px as f32;
+        let has_load_more = sess.listing.as_ref().is_some_and(|pg| pg.after.is_some());
+        let state_hash = Self::compute_state_hash(
+            core,
+            route,
+            sess,
+            ctx.timestamp_display_mode,
+            has_load_more,
+        );
+        let width_key = compute_egui_stream_geometry_key(
+            vp_w,
+            vp_h,
+            font_scale,
+            width_mode,
+            max_card_w,
+            0,
+            false,
+        );
+        let filter_key = compute_egui_stream_geometry_key(
+            vp_w,
+            vp_h,
+            font_scale,
+            width_mode,
+            max_card_w,
+            state_hash,
+            true,
+        );
+
         let (last_y, last_vp_h) = self
             .last_viewport
             .get(&tab_id)
             .copied()
             .unwrap_or((sess.stream.scroll_y, sess.stream.viewport_height));
-        let mut target_offset_y: Option<f32> = None;
-        let mut snap_bottom = false;
-        let mut align_card: Option<(usize, Option<Align>)> = None;
 
-        for intent in intents {
-            match intent.op {
-                ScrollOp::SnapTop => {
-                    target_offset_y = Some(0.0);
-                    snap_bottom = false;
-                    align_card = None;
-                }
-                ScrollOp::SnapBottom => {
-                    snap_bottom = true;
-                    target_offset_y = None;
-                    align_card = None;
-                }
-                ScrollOp::ScrollToY(y) => {
-                    target_offset_y = Some(y.max(0.0));
-                    snap_bottom = false;
-                    align_card = None;
-                }
-                ScrollOp::ScrollBy(delta) => {
-                    let base = target_offset_y.unwrap_or(last_y);
-                    target_offset_y = Some((base + delta).max(0.0));
-                    snap_bottom = false;
-                    align_card = None;
-                }
-                ScrollOp::AlignItem { item_key, mode, .. } => {
-                    let align = match mode {
-                        ScrollAlignMode::AlignEdge { align_top: true } => Some(Align::TOP),
-                        ScrollAlignMode::AlignEdge { align_top: false } => Some(Align::BOTTOM),
-                        ScrollAlignMode::FocusStep { .. }
-                        | ScrollAlignMode::ExpandedCard
-                        | ScrollAlignMode::CollapsedCard
-                        | ScrollAlignMode::ExpandedMedia { .. } => None,
-                    };
-                    align_card = Some((item_key as usize, align));
-                    snap_bottom = false;
-                }
-            }
+        if snap.is_tab_private(tab_id) {
+            self.private_tabs.insert(tab_id);
         }
+        let vstate = self.ensure_stream_mut(tab_id);
+        vstate.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
+        vstate.ensure_geometry_keys(width_key, filter_key);
+        vstate.stream.expanded_media = sess.stream.expanded_media.clone();
+        vstate.stream.zoomed_media = sess.stream.zoomed_media.clone();
+        vstate.stream.revealed_sensitive_media = sess.stream.revealed_sensitive_media.clone();
+        vstate.stream.expanded_filter_stubs = sess.stream.expanded_filter_stubs.clone();
+        vstate.stream.selection = sess.stream.selection.clone();
 
-        // Body stream
-        let mut scroll_area = ScrollArea::vertical()
-            .id_salt(("reddit_stream", tab_id))
-            .auto_shrink([false, false]);
-        if let Some(y) = target_offset_y {
-            scroll_area = scroll_area.vertical_scroll_offset(y);
-        }
-        let scroll_out = scroll_area.show(ui, |ui| {
-            Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                if let Some(ref rec) = sess.auth_recovery {
-                    Frame::NONE
-                        .fill(p.bg_card)
-                        .stroke(Stroke::new(1.0, p.accent_orange))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(crate::client::auth_recovery_title(rec.kind))
-                                    .strong()
-                                    .color(p.accent_orange),
-                            );
-                            if let Some(ref detail) = rec.detail {
-                                ui.label(RichText::new(detail).color(p.text_secondary));
-                            }
-                            ui.add_space(4.0);
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.button("Import Cookies").clicked() {
-                                    emit(RedditMessage::AuthRecoveryAction {
-                                        tab_id,
-                                        action: scry_core::AuthRecoveryAction::ImportFromBrowser,
-                                    });
-                                }
-                                if ui.button("Open in Browser").clicked() {
-                                    emit(RedditMessage::AuthRecoveryAction {
-                                        tab_id,
-                                        action: scry_core::AuthRecoveryAction::OpenBrowser,
-                                    });
-                                }
-                                if ui.button("Retry").clicked() {
-                                    emit(RedditMessage::AuthRecoveryAction {
-                                        tab_id,
-                                        action: scry_core::AuthRecoveryAction::Retry,
-                                    });
-                                }
-                            });
-                            if let Some(ref fb) = rec.status_feedback {
-                                ui.label(RichText::new(fb).size(11.0).color(p.text_muted));
-                            }
-                        });
-                    ui.add_space(8.0);
-                }
-                if let Some(ref err) = sess.error_message {
-                    ui.label(RichText::new(err).color(p.danger));
-                    ui.add_space(6.0);
-                }
+        let mut synced_viewport = false;
+        if let Some((op_card, comment_roots)) =
+            sess.project_thread_tree(&core.settings, ctx.timestamp_display_mode)
+        {
+            let max_visual_depth = core.settings.max_comment_indent_depth.clamp(1, 5);
+            let total_items = 1 + comment_roots.len();
+            let focused_vis_idx = if sess.stream.focused_idx == 0 || comment_roots.is_empty() {
+                0
+            } else {
+                let target_key = sess.stream.focused_idx as u64;
+                let root_idx = comment_roots
+                    .partition_point(|n| n.item_key <= target_key)
+                    .saturating_sub(1);
+                1 + root_idx
+            };
+            vstate.stream.focused_idx = focused_vis_idx;
 
-                if let Some((op_card, comment_roots)) =
-                    sess.project_thread_tree(&core.settings, ctx.timestamp_display_mode)
-                {
-                    let op_resp = ui.scope(|ui| {
-                        render_egui_reddit_card(
+            let mut nested_slots: Vec<(u64, CardSlotRects)> = Vec::new();
+            vstate.show_virtual_cards_estimated(
+                ui,
+                ("reddit_egui_stream", tab_id),
+                filter_key,
+                state_hash,
+                total_items,
+                |idx| {
+                    if idx == 0 {
+                        0
+                    } else {
+                        comment_roots
+                            .get(idx - 1)
+                            .map_or(idx as u64, |n| n.item_key)
+                    }
+                },
+                |idx, _| {
+                    if idx == 0 {
+                        op_card.estimate_height_px(stream_avail_w, font_scale)
+                    } else if let Some(root) = comment_roots.get(idx - 1) {
+                        root.estimate_subtree_height_px(
+                            stream_avail_w,
+                            max_visual_depth,
+                            font_scale,
+                        )
+                    } else {
+                        80.0
+                    }
+                },
+                16.0,
+                16.0,
+                8.0,
+                &p,
+                |ui, idx| {
+                    if idx == 0 {
+                        let rect = render_egui_reddit_card(
                             ui,
                             tab_id,
                             0,
@@ -839,14 +946,16 @@ impl PluginView<RedditCore> for RedditEguiView {
                             &p,
                             emit,
                         );
-                    });
-                    if let Some((0, align)) = align_card {
-                        op_resp.response.scroll_to_me(align);
-                    }
-                    ui.add_space(8.0);
-                    let max_visual_depth = core.settings.max_comment_indent_depth.clamp(1, 5);
-                    for root_node in &comment_roots {
-                        render_egui_nested_node(
+                        (
+                            0,
+                            CardSlotRects {
+                                card_rect: rect,
+                                body_rect: rect,
+                                media_rect: None,
+                            },
+                        )
+                    } else if let Some(root_node) = comment_roots.get(idx - 1) {
+                        let rect = render_egui_nested_node(
                             ui,
                             tab_id,
                             root_node,
@@ -854,98 +963,166 @@ impl PluginView<RedditCore> for RedditEguiView {
                             snap.media,
                             0,
                             max_visual_depth,
-                            align_card,
+                            &mut nested_slots,
                             font_scale,
                             &p,
                             emit,
                         );
-                        ui.add_space(8.0);
+                        (
+                            root_node.item_key,
+                            CardSlotRects {
+                                card_rect: rect,
+                                body_rect: rect,
+                                media_rect: None,
+                            },
+                        )
+                    } else {
+                        let rect = ui.available_rect_before_wrap();
+                        (
+                            idx as u64,
+                            CardSlotRects {
+                                card_rect: rect,
+                                body_rect: rect,
+                                media_rect: None,
+                            },
+                        )
                     }
+                },
+            );
+            for (child_key, slots) in nested_slots {
+                vstate.record_slot_rects(child_key, None, slots);
+            }
+            synced_viewport = true;
+        } else {
+            let cards = sess.project_cards(&core.settings, ctx.timestamp_display_mode);
+            if cards.is_empty() && !sess.loading && !has_load_more {
+                Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
+                    ui.label(
+                        RichText::new("No Reddit items loaded yet. Click Refresh to fetch.")
+                            .size(scaled_pt(13.0, font_scale))
+                            .color(p.text_muted),
+                    );
+                });
+            } else if !cards.is_empty() || has_load_more {
+                let total_items = cards.len() + usize::from(has_load_more);
+                vstate.stream.focused_idx = if cards.is_empty() {
+                    0
                 } else {
-                    let cards = sess.project_cards(&core.settings, ctx.timestamp_display_mode);
-                    if cards.is_empty() && !sess.loading {
-                        ui.label(
-                            RichText::new("No Reddit items loaded yet. Click Refresh to fetch.")
-                                .size(scaled_pt(13.0, font_scale))
-                                .color(p.text_muted),
-                        );
-                    } else {
-                        for (idx, (_, spec)) in cards.iter().enumerate() {
-                            let resp = ui.scope(|ui| {
-                                render_egui_reddit_card(
-                                    ui,
-                                    tab_id,
-                                    idx as u64,
-                                    spec,
-                                    sess,
-                                    snap.media,
-                                    font_scale,
-                                    &p,
-                                    emit,
-                                );
-                            });
-                            if let Some((target_idx, align)) = align_card
-                                && idx == target_idx
-                            {
-                                resp.response.scroll_to_me(align);
-                            }
-                            ui.add_space(8.0);
+                    sess.stream.focused_idx.min(cards.len() - 1)
+                };
+
+                vstate.show_virtual_cards_estimated(
+                    ui,
+                    ("reddit_egui_stream", tab_id),
+                    filter_key,
+                    state_hash,
+                    total_items,
+                    |idx| {
+                        if idx < cards.len() {
+                            idx as u64
+                        } else {
+                            LOAD_MORE_ITEM_KEY
                         }
-                    }
-                }
+                    },
+                    |idx, _| {
+                        if let Some((_, spec)) = cards.get(idx) {
+                            spec.estimate_height_px(stream_avail_w, font_scale)
+                        } else {
+                            44.0
+                        }
+                    },
+                    16.0,
+                    16.0,
+                    8.0,
+                    &p,
+                    |ui, idx| {
+                        if let Some((_, spec)) = cards.get(idx) {
+                            let rect = render_egui_reddit_card(
+                                ui,
+                                tab_id,
+                                idx as u64,
+                                spec,
+                                sess,
+                                snap.media,
+                                font_scale,
+                                &p,
+                                emit,
+                            );
+                            (
+                                idx as u64,
+                                CardSlotRects {
+                                    card_rect: rect,
+                                    body_rect: rect,
+                                    media_rect: None,
+                                },
+                            )
+                        } else {
+                            let lbl = if sess.loading_more {
+                                "Loading more…"
+                            } else {
+                                "Load more"
+                            };
+                            let btn_resp = ui.button(lbl);
+                            if btn_resp.clicked() {
+                                emit(RedditMessage::LoadMoreListing(tab_id));
+                            }
+                            let rect = btn_resp.rect;
+                            (
+                                LOAD_MORE_ITEM_KEY,
+                                CardSlotRects {
+                                    card_rect: rect,
+                                    body_rect: rect,
+                                    media_rect: None,
+                                },
+                            )
+                        }
+                    },
+                );
+                synced_viewport = true;
+            }
+        }
 
-                if let Some(ref page) = sess.listing
-                    && page.after.is_some()
-                {
-                    let lbl = if sess.loading_more {
-                        "Loading more…"
-                    } else {
-                        "Load more"
-                    };
-                    if ui.button(lbl).clicked() {
-                        emit(RedditMessage::LoadMoreListing(tab_id));
-                    }
-                }
-
-                if snap_bottom {
-                    let (_, bottom_resp) =
-                        ui.allocate_exact_size(egui::vec2(1.0, 1.0), egui::Sense::hover());
-                    bottom_resp.scroll_to_me(Some(Align::BOTTOM));
-                }
-            });
-        });
-
-        let new_y = scroll_out.state.clamped_offset().y.max(0.0);
-        let new_h = scroll_out.inner_rect.height().max(0.0);
-        self.last_viewport.insert(tab_id, (new_y, new_h));
-        if (new_y - last_y).abs() > 1.0 || (new_h - last_vp_h).abs() > 1.0 {
-            emit(RedditMessage::SyncViewport {
-                tab_id,
-                scroll_y: new_y,
-                viewport_height: new_h,
-            });
+        if synced_viewport {
+            let new_y = vstate.stream.scroll_y.max(0.0);
+            let new_h = vstate.stream.viewport_height.max(0.0);
+            self.last_viewport.insert(tab_id, (new_y, new_h));
+            if (new_y - last_y).abs() > 1.0 || (new_h - last_vp_h).abs() > 1.0 {
+                emit(RedditMessage::SyncViewport {
+                    tab_id,
+                    scroll_y: new_y,
+                    viewport_height: new_h,
+                });
+            }
         }
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
-        self.pending_scroll_intents
-            .entry(intent.tab_id)
-            .or_default()
-            .push(intent.clone());
+        self.ensure_stream_mut(intent.tab_id)
+            .queue_scroll_intent(intent);
     }
 
     fn on_tab_closed(&mut self, tab_id: TabId) {
-        self.pending_scroll_intents.remove(&tab_id);
+        self.streams.remove(&tab_id);
         self.last_viewport.remove(&tab_id);
+        self.private_tabs.remove(&tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
-        self.pending_scroll_intents.remove(&tab_id);
+        self.streams.remove(&tab_id);
         self.last_viewport.remove(&tab_id);
     }
 
+    fn on_prune_closed(&mut self, retained_ids: &HashSet<TabId>) {
+        self.streams.retain(|tid, _| retained_ids.contains(tid));
+        self.last_viewport
+            .retain(|tid, _| retained_ids.contains(tid));
+        self.private_tabs.retain(|tid| retained_ids.contains(tid));
+    }
+
     fn on_all_private_closed(&mut self) {
-        self.pending_scroll_intents.clear();
-        self.last_viewport.clear();
+        for tid in self.private_tabs.drain() {
+            self.streams.remove(&tid);
+            self.last_viewport.remove(&tid);
+        }
     }
 }

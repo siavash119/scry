@@ -196,6 +196,69 @@ impl RedditCardSpec {
 
         natural_w.clamp(260.0, cap)
     }
+
+    /// Pure domain height estimate in logical pixels for virtual stream planning before exact
+    /// widget layout has measured this card.
+    pub fn estimate_height_px(&self, avail_w: f32, font_scale: f32) -> f32 {
+        let scale = font_scale.max(0.5);
+        let indent_px = f32::from(self.nesting_depth) * 16.0;
+        let card_w = match self.width_mode {
+            CardWidthMode::Expand => (avail_w - indent_px).max(260.0),
+            CardWidthMode::Fixed => {
+                if self.max_width_px > 0.0 {
+                    (self.max_width_px - indent_px)
+                        .max(260.0)
+                        .min(avail_w.max(260.0))
+                } else {
+                    (avail_w - indent_px).max(260.0)
+                }
+            }
+            CardWidthMode::Tight => self.tight_width_px((avail_w - indent_px).max(260.0), scale),
+        };
+        let inner_w = (card_w - 24.0).max(200.0);
+
+        let mut h = 22.0; // top/bottom padding + border
+        if !self.header_items.is_empty() {
+            h += 20.0 * scale + 6.0;
+        }
+        if !self.body_spans.is_empty() {
+            let chars_per_line = (inner_w / (7.5 * scale)).max(20.0);
+            let mut total_lines: usize = 0;
+            let mut cur_line_chars: usize = 0;
+            for span in &self.body_spans {
+                for ch in span.text.chars() {
+                    if ch == '\n' {
+                        total_lines = total_lines.saturating_add(
+                            ((cur_line_chars as f32 / chars_per_line).ceil() as usize).max(1),
+                        );
+                        cur_line_chars = 0;
+                    } else {
+                        cur_line_chars = cur_line_chars.saturating_add(1);
+                    }
+                }
+            }
+            if cur_line_chars > 0 || total_lines == 0 {
+                total_lines = total_lines.saturating_add(
+                    ((cur_line_chars as f32 / chars_per_line).ceil() as usize).max(1),
+                );
+            }
+            h += (total_lines as f32) * (18.0 * scale) + 6.0;
+        }
+        if let Some(grid) = &self.media_grid {
+            let media_h = match grid.expansion_mode {
+                MediaExpansionMode::Thumbnail => 220.0,
+                _ => 360.0,
+            };
+            h += media_h + 6.0;
+        }
+        if self.embedded_quote.is_some() {
+            h += 84.0 * scale + 6.0;
+        }
+        if !self.footer_pills.is_empty() {
+            h += 24.0 * scale + 6.0;
+        }
+        h.max(44.0)
+    }
 }
 
 impl RedditNestedCardNode {
@@ -233,6 +296,40 @@ impl RedditNestedCardNode {
         }
         max_child_w(&self.children, 1, max_visual_depth, cap, font_scale, &mut w);
         w.clamp(260.0, cap)
+    }
+
+    /// Pure domain height estimate in logical pixels for a root comment card and its nested
+    /// descendants.
+    pub fn estimate_subtree_height_px(
+        &self,
+        avail_w: f32,
+        max_visual_depth: u16,
+        font_scale: f32,
+    ) -> f32 {
+        fn recurse(
+            node: &RedditNestedCardNode,
+            visual_depth: u16,
+            max_visual_depth: u16,
+            avail_w: f32,
+            font_scale: f32,
+        ) -> f32 {
+            let mut h = node.spec.estimate_height_px(avail_w, font_scale);
+            let child_avail = if visual_depth < max_visual_depth {
+                (avail_w - 14.0).max(260.0)
+            } else {
+                avail_w
+            };
+            let next_depth = if visual_depth < max_visual_depth {
+                visual_depth.saturating_add(1)
+            } else {
+                visual_depth
+            };
+            for child in &node.children {
+                h += 6.0 + recurse(child, next_depth, max_visual_depth, child_avail, font_scale);
+            }
+            h.max(44.0)
+        }
+        recurse(self, 0, max_visual_depth, avail_w.max(260.0), font_scale)
     }
 }
 

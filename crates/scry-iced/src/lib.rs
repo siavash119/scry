@@ -207,10 +207,10 @@ pub use universal_card::{
 pub use virtual_stream::{
     BOTTOM_SPACER_KEY, KeyedVirtualColumn, MIDDLE_SPACER_KEY, MeasuredLayoutCache, PLACEHOLDER_KEY,
     STREAM_SCROLL_EMIT_DEADBAND, StreamCardIdFn, StreamMediaIdFn, StreamScrollFilter,
-    TOP_SPACER_KEY, VirtualSliceMountSpec, VirtualStreamConfig, VirtualStreamController,
-    VirtualStreamMessage, VirtualStreamOutcome, VirtualStreamUpdateParams,
-    compute_stream_geometry_key, mount_virtual_stream_slice, push_virtual_plan_items,
-    should_emit_stream_scroll,
+    TOP_SPACER_KEY, VirtualGridSpec, VirtualSliceMountSpec, VirtualStreamConfig,
+    VirtualStreamController, VirtualStreamMessage, VirtualStreamOutcome, VirtualStreamUpdateParams,
+    compute_stream_geometry_key, compute_virtual_grid_plan, mount_virtual_stream_slice,
+    push_virtual_plan_items, should_emit_stream_scroll, view_virtual_grid,
 };
 pub use workspace::{RuntimeWindowId, ShellWorkspace, WindowChrome};
 

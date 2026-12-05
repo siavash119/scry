@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{OnceLock, RwLock};
 
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::{LineHeight, Wrapping};
@@ -20,10 +20,10 @@ use crate::gui::components::ViewContext;
 use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage};
 use crate::model::api::catalog::CatalogThread;
 use crate::model::settings::GalleryLayoutMode;
+use scry_core::UniformGridLayout;
 use scry_iced::{
-    KeyedVirtualColumn, PageLayout, StreamScrollFilter, Toolbar, ViewEvent,
-    VirtualSliceMountSpec, compute_stream_geometry_key, mount_virtual_stream_slice,
-    should_emit_stream_scroll, toolbar_button, toolbar_toggle_button,
+    PageLayout, Toolbar, ViewEvent, VirtualGridSpec, compute_stream_geometry_key, toolbar_button,
+    toolbar_toggle_button, view_virtual_grid,
 };
 
 pub const CATALOG_SCROLLABLE_ID: &str = "catalog_scrollable";
@@ -670,13 +670,23 @@ impl CatalogView {
         } else {
             let vstream = ctx.tab_state.stream();
             let avail_w = (ctx.viewport_width - 2.0 * GRID_VIEWPORT_PADDING).max(CATALOG_CARD_OUTER_W);
-            let cols = (((avail_w + GRID_CARD_GAP) / (CATALOG_CARD_OUTER_W + GRID_CARD_GAP)).floor()
-                as usize)
-                .max(1);
-            let row_count = threads.len().div_ceil(cols);
-            let focused_row_idx = (focused_idx < threads.len()).then_some(focused_idx / cols);
-
-            let cat_state_hash = ((cols as u64) << 16)
+            let grid_layout = UniformGridLayout::from_item_heights(
+                threads.len(),
+                avail_w,
+                CATALOG_CARD_OUTER_W,
+                GRID_CARD_GAP,
+                GRID_CARD_GAP,
+                |idx| {
+                    compute_catalog_thread_card_metrics(
+                        threads[idx],
+                        ctx.font_scale,
+                        ctx.gallery_layout_mode,
+                        None,
+                    )
+                    .iced_outer_height
+                },
+            );
+            let cat_state_hash = ((grid_layout.cols as u64) << 16)
                 ^ ((threads.len() as u64) << 4)
                 ^ ((ctx.gallery_layout_mode as u64) << 1)
                 ^ u64::from(banner_opt.is_some());
@@ -689,124 +699,37 @@ impl CatalogView {
                 cat_state_hash,
                 false,
             );
-            if let Ok(mut guard) = ctx.view_cache.measured_layout_cache.write() {
-                guard.ensure_key(cat_geom_key);
-            }
-            let mut cat_list = KeyedVirtualColumn::new(
-                Arc::clone(&ctx.view_cache.measured_layout_cache),
-                cat_geom_key,
-            )
-            .spacing(GRID_CARD_GAP)
-            .padding(if banner_opt.is_some() {
-                0.0
-            } else {
-                GRID_VIEWPORT_PADDING
-            })
-            .cache_item_layouts(true);
-
-            mount_virtual_stream_slice(
-                &mut cat_list,
-                VirtualSliceMountSpec {
+            view_virtual_grid(
+                VirtualGridSpec {
+                    layout: &grid_layout,
                     stream: vstream,
                     cache: &ctx.view_cache.measured_layout_cache,
                     geometry_key: cat_geom_key,
-                    len: row_count,
-                    focused_vis_idx: focused_row_idx,
-                    spacing: GRID_CARD_GAP,
-                    unvirtualized: row_count <= 8,
-                    skip_premeasure_below_threshold: false,
-                    viewport_height_override: Some(ctx.viewport_height),
+                    scroller_id: iced::widget::Id::new(CATALOG_SCROLLABLE_ID),
+                    viewport_height: ctx.viewport_height,
+                    overscan_px: 600.0,
+                    padding: GRID_VIEWPORT_PADDING,
+                    focused_item_idx: (focused_idx < threads.len()).then_some(focused_idx),
+                    unvirtualized_row_threshold: 8,
+                    cache_row_layouts: true,
+                    center_rows: true,
+                    smooth_wheel_scrolling: ctx.smooth_wheel_scrolling,
+                    header: banner_opt,
                 },
-                |row_i| {
-                    let start = row_i * cols;
-                    let end = (start + cols).min(threads.len());
-                    let first = threads[start];
-                    let mut state_bits: u64 = 0;
-                    for offset in 0..(end - start).min(16) {
-                        let idx = start + offset;
-                        if idx == focused_idx {
-                            state_bits |= 1u64 << (offset * 2);
-                        }
-                        if highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false) {
-                            state_bits |= 1u64 << (offset * 2 + 1);
-                        }
-                    }
-                    first.stream_item_key(board_code)
-                        ^ ((cols as u64) << 48)
-                        ^ ((row_i as u64) << 32)
-                        ^ state_bits.rotate_left(17)
+                |idx| threads[idx].stream_item_key(board_code),
+                |idx| {
+                    u64::from(idx == focused_idx)
+                        | (u64::from(highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false))
+                            << 1)
                 },
-                |row_i, _| {
-                    let start = row_i * cols;
-                    let end = (start + cols).min(threads.len());
-                    let row_w = (end - start) as f32 * CATALOG_CARD_OUTER_W
-                        + ((end - start).saturating_sub(1) as f32) * GRID_CARD_GAP;
-                    let row_h = threads[start..end]
-                        .iter()
-                        .map(|t| {
-                            compute_catalog_thread_card_metrics(
-                                t,
-                                ctx.font_scale,
-                                ctx.gallery_layout_mode,
-                                None,
-                            )
-                            .iced_outer_height
-                        })
-                        .fold(80.0_f32, f32::max);
-                    (row_w, row_h)
+                |idx| {
+                    let is_focused = idx == focused_idx;
+                    let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
+                    Self::card(board_code, threads[idx], is_focused, is_matched, &ctx)
+                        .map(cat_ev)
+                        .boxed()
                 },
-                |row_i, _| {
-                    let start = row_i * cols;
-                    let end = (start + cols).min(threads.len());
-                    let mut row_cards: Vec<Element<'a, ChanIcedEvent>> =
-                        Vec::with_capacity(end - start);
-                    for (offset, thread) in threads[start..end].iter().enumerate() {
-                        let idx = start + offset;
-                        let is_focused = idx == focused_idx;
-                        let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
-                        row_cards.push(
-                            Self::card(board_code, thread, is_focused, is_matched, &ctx)
-                                .map(cat_ev)
-                                .boxed(),
-                        );
-                    }
-                    container(
-                        row(row_cards)
-                            .spacing(GRID_CARD_GAP)
-                            .align_y(Alignment::Start),
-                    )
-                    .width(Length::Fill)
-                    .center_x(Length::Fill)
-                    .boxed()
-                },
-            );
-
-            let scroll_content: Element<'a, ChanIcedEvent> = if let Some(banner) = banner_opt {
-                container(
-                    column![banner, cat_list.into_element()]
-                        .spacing(12)
-                        .width(Length::Fill),
-                )
-                .padding(GRID_VIEWPORT_PADDING)
-                .width(Length::Fill)
-                .boxed()
-            } else {
-                cat_list.into_element()
-            };
-
-            let scroll_filter = StreamScrollFilter::from_stream(vstream);
-            scry_iced::autoscroll_scrollable(
-                scrollable(scroll_content)
-                    .id(iced::widget::Id::new(CATALOG_SCROLLABLE_ID))
-                    .smooth_scroll(ctx.smooth_wheel_scrolling)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .on_scroll(move |scroll| {
-                        should_emit_stream_scroll(scroll_filter, scroll)
-                            .then_some(ViewEvent::View(ChanViewMessage::CatalogScrolled(
-                                scroll.viewport,
-                            )))
-                    }),
+                |vp| ViewEvent::View(ChanViewMessage::CatalogScrolled(vp)),
             )
         };
 
