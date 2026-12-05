@@ -563,6 +563,14 @@ impl PluginView<RedditCore> for RedditIcedView {
                         ViewEvent::Core(RedditMessage::SelectCommentSort { tab_id, sort: s }),
                     ));
                 }
+                let thread_mode = sess.effective_thread_view_mode(&core.settings);
+                let is_flat = thread_mode == crate::model::RedditThreadViewMode::Flat;
+                tb = tb.push_right(toolbar_toggle_button(
+                    if is_flat { "≡ Flat" } else { "↳ Threaded" },
+                    is_flat,
+                    &p,
+                    ViewEvent::Core(RedditMessage::ToggleThreadViewMode(tab_id)),
+                ));
                 if !is_priv {
                     let arch_lbl = if sess.is_archived {
                         "💾 Archived"

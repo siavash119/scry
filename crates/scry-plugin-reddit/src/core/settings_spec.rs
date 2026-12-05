@@ -16,7 +16,8 @@ use scry_runtime::{
 use crate::model::route::{RedditCommentSort, RedditListingSort};
 use crate::model::settings::{
     DEFAULT_MAX_COMMENT_INDENT_DEPTH, DEFAULT_REDDIT_MAX_CARD_WIDTH_PX,
-    DEFAULT_REDDIT_USER_AGENT, DEFAULT_ROLLING_CACHE_MAX_THREADS, format_reddit_filter_rules_text,
+    DEFAULT_REDDIT_USER_AGENT, DEFAULT_ROLLING_CACHE_MAX_THREADS, RedditThreadViewMode,
+    format_reddit_filter_rules_text,
 };
 
 use super::{RedditCore, RedditMessage};
@@ -104,9 +105,31 @@ impl RedditCore {
             format!("{} min", s.auto_refresh_stale_pages_mins)
         };
 
+        let thread_mode_opts: Vec<SettingsChoiceOption<RedditMessage>> = RedditThreadViewMode::ALL
+            .into_iter()
+            .map(|mode| {
+                SettingsChoiceOption::new(
+                    format!("reddit_thread_mode_{}", mode.short_label()),
+                    mode.label(),
+                    s.thread_view_mode == mode,
+                    RedditMessage::SetDefaultThreadViewMode(mode),
+                )
+            })
+            .collect();
+
         let reading_card = SettingsCardSpec::new(
             "Reading & Comment Trees",
             vec![
+                SettingsControlSpec::SegmentedChoices {
+                    label: Some("Default Thread View Mode".to_string()),
+                    description: Some(
+                        "Display Reddit threads as a nested reply tree (Threaded) or a Chan-style chronological stream (Flat). Toggle per tab with `v`."
+                            .to_string(),
+                    ),
+                    options: thread_mode_opts,
+                    trailing_badges: Vec::new(),
+                    reset: None,
+                },
                 SettingsControlSpec::SegmentedChoices {
                     label: Some("Default Subreddit Sort".to_string()),
                     description: Some(

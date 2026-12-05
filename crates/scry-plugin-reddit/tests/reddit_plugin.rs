@@ -1242,7 +1242,7 @@ fn test_subreddit_html_uses_old_reddit_full_listing_and_clean_flair_and_thumb() 
     // 2. Old Reddit HTML with linkflairlabel + protocol-relative thumbnail must keep title clean,
     //    capture flair_text separately, and normalize //b.thumbs.redditmedia.com/... to https://.
     let html = r#"
-<div class="thing id-t3_abc123 link" data-fullname="t3_abc123" data-author="rice_user" data-subreddit="unixporn" data-permalink="/r/unixporn/comments/abc123/xfce_desktop/" data-url="https://www.reddit.com/gallery/abc123" data-domain="old.reddit.com" data-score="142" data-comments-count="19" data-timestamp="1796411654000">
+<div class="thing id-t3_abc123 link" data-fullname="t3_abc123" data-author="rice_user" data-subreddit="unixporn" data-permalink="/r/unixporn/comments/abc123/xfce_desktop/" data-url="https://www.reddit.com/gallery/abc123" data-domain="old.reddit.com" data-score="142" data-comments-count="19" data-timestamp="1796411654000" data-nsfw="false" data-spoiler="false">
   <a class="thumbnail may-blank" href="https://www.reddit.com/gallery/abc123"><img src="//b.thumbs.redditmedia.com/sample_thumb.jpg" width="70" height="52" alt=""></a>
   <div class="entry unvoted">
     <p class="title">
@@ -1259,6 +1259,9 @@ fn test_subreddit_html_uses_old_reddit_full_listing_and_clean_flair_and_thumb() 
     let post = &parsed.submissions[0];
     assert_eq!(post.title, "[XFCE] CDE-ish ThinkPad desktop");
     assert_eq!(post.flair_text.as_deref(), Some("Screenshot"));
+    assert!(!post.over_18, "data-nsfw=\"false\" must not mark post as NSFW");
+    assert!(!post.spoiler, "data-spoiler=\"false\" must not mark post as spoiler");
+    assert!(!post.stickied, "non-stickied post must not be marked stickied");
     assert_eq!(parsed.after.as_deref(), Some("t3_abc123"));
     match &post.media {
         RedditMediaKind::ExternalLink { thumb_url, .. } => {
@@ -1889,4 +1892,147 @@ fn test_reddit_giphy_posts_inline_comment_gifs_and_media_store_display() {
             .map(|s| s.stream.media_expansion_mode(0, None)),
         Some(MediaExpansionMode::FullResolution)
     );
+}
+
+#[test]
+fn test_reddit_flat_chronological_thread_mode_parent_jumps_and_toggle() {
+    use scry_core::{PluginTabStore, TabId, TimestampDisplayMode};
+    use scry_plugin_reddit::{
+        RedditCore, RedditLinkTarget, RedditMessage, RedditSettings, RedditTabSession,
+        RedditThreadViewMode,
+    };
+    use scry_runtime::{
+        MediaStore, PluginCore, PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext,
+        ShellWorkspace,
+    };
+
+    let mut core = RedditCore::new();
+    let tab_id: TabId = 88;
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let sess = tabs.entry_or_default(tab_id, false);
+    // build_deep_thread_fixture has comments with timestamps:
+    //   c1 (1010), c1a (1020), c1ai (1030), c1b (1040), c2 (1050)
+    // Re-stamp c2 to 1005 so chronological order (c2, c1, c1a, c1ai, c1b) differs from DFS order!
+    let mut tree = build_deep_thread_fixture();
+    if let Some(scry_plugin_reddit::RedditCommentNode::Comment { comment, .. }) =
+        tree.roots.get_mut(1)
+    {
+        comment.created_utc = 1_700_000_005;
+    }
+    sess.thread = Some(tree);
+
+    let workspace = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..Default::default()
+    };
+
+    // Default is Threaded: project_thread_tree returns Some
+    assert_eq!(
+        tabs.get(tab_id)
+            .map(|s| s.effective_thread_view_mode(&core.settings)),
+        Some(RedditThreadViewMode::Threaded)
+    );
+    assert!(
+        tabs.get(tab_id)
+            .and_then(|s| s.project_thread_tree(&core.settings, TimestampDisplayMode::Relative))
+            .is_some()
+    );
+
+    // Press `v` (`toggle_thread_mode`) -> switches to Flat chronological mode
+    let _ = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction("toggle_thread_mode".to_string()),
+    );
+    assert_eq!(
+        tabs.get(tab_id)
+            .map(|s| s.effective_thread_view_mode(&core.settings)),
+        Some(RedditThreadViewMode::Flat)
+    );
+    assert!(
+        tabs.get(tab_id)
+            .and_then(|s| s.project_thread_tree(&core.settings, TimestampDisplayMode::Relative))
+            .is_none(),
+        "Flat mode must delegate to flat project_cards rendering"
+    );
+
+    // Verify chronological ordering: OP (sub99), c2 (1005), c1, c1a, c1b, c2a
+    let cards = tabs
+        .get(tab_id)
+        .expect("tab exists")
+        .project_cards(&core.settings, TimestampDisplayMode::Relative);
+    let keys: Vec<&str> = cards.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, vec!["sub:sub99", "c:c2", "c:c1", "c:c1a", "c:c1b", "c:c2a"]);
+    for (_, spec) in &cards {
+        assert_eq!(spec.nesting_depth, 0, "all flat cards must have nesting_depth 0");
+    }
+
+    // Verify c2a (idx 5) carries a clickable parent jump link to c2 (idx 1)
+    let has_parent_jump = cards[5].1.body_spans.iter().any(|sp| {
+        matches!(
+            &sp.link,
+            Some(RedditLinkTarget::JumpToComment(pid)) if pid == "c2"
+        )
+    });
+    assert!(has_parent_jump, "flat comment must include clickable parent jump link");
+
+    // In Flat mode, `G` lands on the last chronological card (5)
+    let _ = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_BOTTOM.to_string()),
+    );
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(5));
+
+    // Clicking parent jump link to `c2` jumps focus to idx 1 and records origin (5) in jump_list
+    let _ = core.update(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        RedditMessage::OpenLink {
+            tab_id,
+            target: RedditLinkTarget::JumpToComment("c2".to_string()),
+        },
+    );
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(1));
+
+    // Ctrl+o returns to idx 5
+    let _ = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_JUMP_BACK.to_string()),
+    );
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(5));
+
+    // Settings default round-trip
+    let _ = core.update(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        RedditMessage::SetDefaultThreadViewMode(RedditThreadViewMode::Flat),
+    );
+    assert_eq!(core.settings.thread_view_mode, RedditThreadViewMode::Flat);
+    let ser = serde_json::to_string(&core.settings).expect("serialize settings");
+    let de: RedditSettings = serde_json::from_str(&ser).expect("deserialize settings");
+    assert_eq!(de.thread_view_mode, RedditThreadViewMode::Flat);
 }

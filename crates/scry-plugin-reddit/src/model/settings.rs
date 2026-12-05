@@ -14,6 +14,41 @@ pub const DEFAULT_MAX_COMMENT_INDENT_DEPTH: u16 = 8;
 pub const DEFAULT_ROLLING_CACHE_MAX_THREADS: u32 = 500;
 pub const DEFAULT_REDDIT_MAX_CARD_WIDTH_PX: u32 = 820;
 
+/// Display mode for Reddit comment threads: hierarchical nested tree (`Threaded`) or
+/// Chan-style unindented chronological stream (`Flat`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RedditThreadViewMode {
+    #[default]
+    Threaded,
+    Flat,
+}
+
+impl RedditThreadViewMode {
+    pub const ALL: [Self; 2] = [Self::Threaded, Self::Flat];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Threaded => "Threaded",
+            Self::Flat => "Flat (Chronological)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Threaded => "Threaded",
+            Self::Flat => "Flat",
+        }
+    }
+
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Threaded => Self::Flat,
+            Self::Flat => Self::Threaded,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RedditFilterAction {
@@ -143,6 +178,7 @@ pub struct RedditSettings {
     // Reading & Display
     pub default_subreddit_sort: RedditListingSort,
     pub default_comment_sort: RedditCommentSort,
+    pub thread_view_mode: RedditThreadViewMode,
     pub max_comment_indent_depth: u16,
     pub blur_nsfw_media: bool,
     pub blur_spoiler_media: bool,
@@ -170,6 +206,7 @@ impl Default for RedditSettings {
         Self {
             default_subreddit_sort: RedditListingSort::Hot,
             default_comment_sort: RedditCommentSort::Best,
+            thread_view_mode: RedditThreadViewMode::Threaded,
             max_comment_indent_depth: DEFAULT_MAX_COMMENT_INDENT_DEPTH,
             blur_nsfw_media: true,
             blur_spoiler_media: true,

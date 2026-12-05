@@ -31,7 +31,7 @@ use crate::model::route::{
     RedditUserTab,
 };
 use crate::model::settings::{
-    RedditFilterAction, RedditSettings, parse_reddit_filter_rules_text,
+    RedditFilterAction, RedditSettings, RedditThreadViewMode, parse_reddit_filter_rules_text,
 };
 use crate::model::submission::{RedditListingPage, RedditMediaKind, RedditSubmission};
 use crate::store::{RedditStore, RedditStoreStats};
@@ -72,6 +72,7 @@ pub struct RedditTabSession {
     pub collapsed_comments: HashSet<String>,
     pub revealed_sensitive: HashSet<String>,
     pub revealed_stubs: HashSet<String>,
+    pub thread_view_mode: Option<RedditThreadViewMode>,
     pub downloaded_media: HashMap<String, MediaKey>,
     pub inflight_media: HashSet<String>,
     pub stream: VirtualStream<String>,
@@ -106,10 +107,17 @@ impl RedditTabSession {
             collapsed_comments: HashSet::new(),
             revealed_sensitive: HashSet::new(),
             revealed_stubs: HashSet::new(),
+            thread_view_mode: None,
             downloaded_media: HashMap::new(),
             inflight_media: HashSet::new(),
             stream: VirtualStream::new(),
         }
+    }
+
+    /// Resolves the effective thread display mode (`Threaded` vs `Flat`) for this tab,
+    /// preferring any per-tab toggle over `settings.thread_view_mode`.
+    pub fn effective_thread_view_mode(&self, settings: &RedditSettings) -> RedditThreadViewMode {
+        self.thread_view_mode.unwrap_or(settings.thread_view_mode)
     }
 
     /// Resolves the [`MediaKey`] stored in `MediaStore` for a downloaded media URL, if ready.
@@ -172,76 +180,178 @@ impl RedditTabSession {
             ));
 
             let q = self.filter_query.trim().to_ascii_lowercase();
-            let flat = tree.flatten_visible(&self.collapsed_comments);
-            for entry in flat {
-                match entry {
-                    FlatCommentEntry::Comment {
-                        comment,
-                        collapsed,
-                        hidden_descendants,
-                    } => {
-                        let hidden_by_rule = settings.filter_rules.iter().any(|r| {
-                            r.action == RedditFilterAction::Hide
+            if self.effective_thread_view_mode(settings) == RedditThreadViewMode::Flat {
+                let chronological = tree.flatten_chronological();
+                let mut author_by_id: HashMap<&str, &str> =
+                    HashMap::with_capacity(chronological.len());
+                let mut reply_counts: HashMap<&str, usize> = HashMap::new();
+                for c in &chronological {
+                    author_by_id.insert(c.id.as_str(), c.author.as_str());
+                    if let Some(pid) = c.parent_id.strip_prefix("t1_") {
+                        *reply_counts.entry(pid).or_insert(0) += 1;
+                    }
+                }
+                for comment in chronological {
+                    let hidden_by_rule = settings.filter_rules.iter().any(|r| {
+                        r.action == RedditFilterAction::Hide
+                            && r.matches_comment(&comment.author, &comment.body)
+                    });
+                    if hidden_by_rule {
+                        continue;
+                    }
+                    if !q.is_empty()
+                        && !comment.body.to_ascii_lowercase().contains(&q)
+                        && !comment.author.to_ascii_lowercase().contains(&q)
+                    {
+                        continue;
+                    }
+                    let key = format!("c:{}", comment.id);
+                    let idx = out.len();
+                    let stubbed = !self.revealed_stubs.contains(&key)
+                        && settings.filter_rules.iter().any(|r| {
+                            r.action == RedditFilterAction::Stub
                                 && r.matches_comment(&comment.author, &comment.body)
                         });
-                        if hidden_by_rule {
-                            continue;
-                        }
-                        if !q.is_empty()
-                            && !comment.body.to_ascii_lowercase().contains(&q)
-                            && !comment.author.to_ascii_lowercase().contains(&q)
-                        {
-                            continue;
-                        }
-                        let key = format!("c:{}", comment.id);
-                        let idx = out.len();
-                        let stubbed = !self.revealed_stubs.contains(&key)
-                            && settings.filter_rules.iter().any(|r| {
-                                r.action == RedditFilterAction::Stub
-                                    && r.matches_comment(&comment.author, &comment.body)
-                            });
-                        if stubbed {
-                            out.push((
-                                key.clone(),
-                                project_stub_card(
-                                    &key,
-                                    format!("u/{} (filtered comment)", comment.author),
-                                    comment.depth,
-                                    settings,
-                                    self.stream.focused_idx == idx,
-                                ),
-                            ));
-                        } else {
-                            let mut spec = project_comment_card(
-                                comment,
-                                collapsed,
-                                hidden_descendants,
-                                settings,
-                                timestamp_mode,
-                                self.stream.focused_idx == idx,
-                                self.stream.is_card_selected(idx as u64),
-                            );
-                            if let Some(grid) = spec.media_grid.as_mut() {
-                                grid.expansion_mode =
-                                    self.stream.media_expansion_mode(idx as u64, None);
-                            }
-                            out.push((key, spec));
-                        }
-                    }
-                    FlatCommentEntry::More(stub) => {
-                        if !q.is_empty() {
-                            continue;
-                        }
-                        let key = format!("more:{}", stub.id);
-                        let idx = out.len();
+                    if stubbed {
                         out.push((
-                            key,
-                            project_more_stub_card(
-                                stub,
+                            key.clone(),
+                            project_stub_card(
+                                &key,
+                                format!("u/{} (filtered comment)", comment.author),
+                                0,
                                 settings,
                                 self.stream.focused_idx == idx,
                             ),
                         ));
+                    } else {
+                        let mut spec = project_comment_card(
+                            comment,
+                            false,
+                            0,
+                            settings,
+                            timestamp_mode,
+                            self.stream.focused_idx == idx,
+                            self.stream.is_card_selected(idx as u64),
+                        );
+                        // Chan-style flat card: zero indentation, parent quote jump link, reply count.
+                        spec.nesting_depth = 0;
+                        spec.footer_pills.clear();
+                        if let Some(parent_cid) = comment.parent_id.strip_prefix("t1_") {
+                            let label = match author_by_id.get(parent_cid) {
+                                Some(pa) => format!("↳ >>u/{pa} ({parent_cid})"),
+                                None => format!("↳ >>{parent_cid}"),
+                            };
+                            let mut prefixed = vec![
+                                scry_core::RichTextSpan::link(
+                                    label,
+                                    RedditLinkTarget::JumpToComment(parent_cid.to_string()),
+                                ),
+                                scry_core::RichTextSpan::plain("\n"),
+                            ];
+                            prefixed.extend(spec.body_spans);
+                            spec.body_spans = prefixed;
+                        } else {
+                            let mut prefixed = vec![
+                                scry_core::RichTextSpan::link(
+                                    "↳ >>OP".to_string(),
+                                    RedditLinkTarget::JumpToComment(String::new()),
+                                ),
+                                scry_core::RichTextSpan::plain("\n"),
+                            ];
+                            prefixed.extend(spec.body_spans);
+                            spec.body_spans = prefixed;
+                        }
+                        if let Some(&rc) = reply_counts.get(comment.id.as_str())
+                            && rc > 0
+                        {
+                            spec.footer_pills.push(card_spec::RedditFooterPill {
+                                label: format!(
+                                    "💬 {rc} {}",
+                                    if rc == 1 { "reply" } else { "replies" }
+                                ),
+                                tone: card_spec::RedditCardTone::Muted,
+                                action: None,
+                            });
+                        }
+                        if let Some(grid) = spec.media_grid.as_mut() {
+                            grid.expansion_mode =
+                                self.stream.media_expansion_mode(idx as u64, None);
+                        }
+                        out.push((key, spec));
+                    }
+                }
+            } else {
+                let flat = tree.flatten_visible(&self.collapsed_comments);
+                for entry in flat {
+                    match entry {
+                        FlatCommentEntry::Comment {
+                            comment,
+                            collapsed,
+                            hidden_descendants,
+                        } => {
+                            let hidden_by_rule = settings.filter_rules.iter().any(|r| {
+                                r.action == RedditFilterAction::Hide
+                                    && r.matches_comment(&comment.author, &comment.body)
+                            });
+                            if hidden_by_rule {
+                                continue;
+                            }
+                            if !q.is_empty()
+                                && !comment.body.to_ascii_lowercase().contains(&q)
+                                && !comment.author.to_ascii_lowercase().contains(&q)
+                            {
+                                continue;
+                            }
+                            let key = format!("c:{}", comment.id);
+                            let idx = out.len();
+                            let stubbed = !self.revealed_stubs.contains(&key)
+                                && settings.filter_rules.iter().any(|r| {
+                                    r.action == RedditFilterAction::Stub
+                                        && r.matches_comment(&comment.author, &comment.body)
+                                });
+                            if stubbed {
+                                out.push((
+                                    key.clone(),
+                                    project_stub_card(
+                                        &key,
+                                        format!("u/{} (filtered comment)", comment.author),
+                                        comment.depth,
+                                        settings,
+                                        self.stream.focused_idx == idx,
+                                    ),
+                                ));
+                            } else {
+                                let mut spec = project_comment_card(
+                                    comment,
+                                    collapsed,
+                                    hidden_descendants,
+                                    settings,
+                                    timestamp_mode,
+                                    self.stream.focused_idx == idx,
+                                    self.stream.is_card_selected(idx as u64),
+                                );
+                                if let Some(grid) = spec.media_grid.as_mut() {
+                                    grid.expansion_mode =
+                                        self.stream.media_expansion_mode(idx as u64, None);
+                                }
+                                out.push((key, spec));
+                            }
+                        }
+                        FlatCommentEntry::More(stub) => {
+                            if !q.is_empty() {
+                                continue;
+                            }
+                            let key = format!("more:{}", stub.id);
+                            let idx = out.len();
+                            out.push((
+                                key,
+                                project_more_stub_card(
+                                    stub,
+                                    settings,
+                                    self.stream.focused_idx == idx,
+                                ),
+                            ));
+                        }
                     }
                 }
             }
@@ -300,6 +410,9 @@ impl RedditTabSession {
         settings: &RedditSettings,
         timestamp_mode: TimestampDisplayMode,
     ) -> Option<(RedditCardSpec, Vec<RedditNestedCardNode>)> {
+        if self.effective_thread_view_mode(settings) == RedditThreadViewMode::Flat {
+            return None;
+        }
         let tree = self.thread.as_ref()?;
         let expanded = self.stream.media_expansion_mode(0, None);
         let op_card = project_submission_card(
@@ -718,6 +831,8 @@ pub enum RedditMessage {
         item_key: u64,
         full_url: String,
     },
+    ToggleThreadViewMode(TabId),
+    SetDefaultThreadViewMode(RedditThreadViewMode),
 }
 
 fn scroll_intent_from_target(
@@ -1276,12 +1391,20 @@ impl PluginCore for RedditCore {
     }
 
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
-        vec![PluginKeybindSpec::tab(
-            "archive_thread",
-            "Archive Current Thread",
-            ["Alt+a"],
-            Some("Reddit"),
-        )]
+        vec![
+            PluginKeybindSpec::tab(
+                "archive_thread",
+                "Archive Current Thread",
+                ["Alt+a"],
+                Some("Reddit"),
+            ),
+            PluginKeybindSpec::tab(
+                "toggle_thread_mode",
+                "Toggle Threaded / Flat Chronological View",
+                ["v"],
+                Some("Reddit"),
+            ),
+        ]
     }
 
     fn supports_shared_stream_keybinds(&self) -> bool {
@@ -1629,6 +1752,40 @@ impl PluginCore for RedditCore {
                         RedditMessage::RevealStub { tab_id, item_key },
                     );
                 }
+                RedditLinkTarget::JumpToComment(target_cid) => {
+                    if let Some(sess) = state.tabs.get_mut(tab_id) {
+                        let cards =
+                            sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                        let target_idx = if target_cid.is_empty() {
+                            Some(0usize)
+                        } else {
+                            let key = format!("c:{target_cid}");
+                            cards.iter().position(|(k, _)| k == &key)
+                        };
+                        if let Some(idx) = target_idx {
+                            let prev_idx = sess.stream.focused_idx;
+                            if prev_idx != idx {
+                                sess.stream
+                                    .jump_list
+                                    .record_jump(scry_core::StreamJumpEntry::root(
+                                        prev_idx as u64,
+                                        sess.stream.scroll_y,
+                                    ));
+                                sess.stream.focused_idx = idx;
+                            }
+                            out.scroll_intents.push(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::AlignItem {
+                                    item_key: idx as u64,
+                                    sub_path: None,
+                                    slot: ScrollSlot::Card,
+                                    mode: ScrollAlignMode::AlignEdge { align_top: true },
+                                },
+                            });
+                        }
+                    }
+                }
             },
             RedditMessage::RevealStub { tab_id, item_key } => {
                 if let Some(sess) = state.tab_mut(tab_id) {
@@ -1751,6 +1908,23 @@ impl PluginCore for RedditCore {
                             self.spawn_media_downloads(tab_id, sess, vec![full_url], true);
                     }
                 }
+            }
+            RedditMessage::ToggleThreadViewMode(tab_id) => {
+                if let Some(sess) = state.tabs.get_mut(tab_id) {
+                    let next = sess.effective_thread_view_mode(&self.settings).toggle();
+                    sess.thread_view_mode = Some(next);
+                    sess.stream.focused_idx = 0;
+                    sess.stream.scroll_y = 0.0;
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Primary,
+                        op: ScrollOp::SnapTop,
+                    });
+                }
+            }
+            RedditMessage::SetDefaultThreadViewMode(mode) => {
+                self.settings.thread_view_mode = mode;
+                out.save_settings = true;
             }
             RedditMessage::AuthRecoveryAction { tab_id, action } => {
                 let is_priv = state.is_tab_private(tab_id);
@@ -2167,9 +2341,14 @@ impl PluginCore for RedditCore {
                     return self.update(ctx, state, RedditMessage::ToggleArchiveThread(tab_id));
                 } else if let Some(cmd) = StreamCommand::from_action_name(&action_id) {
                     if let Some(sess) = state.tab_mut(tab_id) {
-                        // In a Reddit thread, j/k stays on the same comment level (sibling-to-sibling,
-                        // or OP <-> first top-level comment), while h/l moves shallower/deeper.
-                        if sess.thread.is_some()
+                        let is_threaded = sess.thread.is_some()
+                            && sess.effective_thread_view_mode(&self.settings)
+                                == RedditThreadViewMode::Threaded;
+                        // In a threaded Reddit thread, j/k stays on the same comment level
+                        // (sibling-to-sibling, or OP <-> first top-level comment), while h/l moves
+                        // shallower/deeper. In Flat chronological mode, j/k and G step linearly
+                        // across all cards just like ChanPlugin.
+                        if is_threaded
                             && matches!(cmd, StreamCommand::Next | StreamCommand::Prev)
                         {
                             let cur_idx = sess.stream.focused_idx as u64;
@@ -2207,7 +2386,7 @@ impl PluginCore for RedditCore {
                                     });
                                 }
                             }
-                        } else if sess.thread.is_some() && cmd == StreamCommand::Bottom {
+                        } else if is_threaded && cmd == StreamCommand::Bottom {
                             // In a Reddit thread, `G` jumps to the last top-level comment (root
                             // post level), matching Chan/X `G`, rather than diving into the
                             // deepest nested reply of the last comment.
@@ -2302,6 +2481,8 @@ impl PluginCore for RedditCore {
                             RedditMessage::OpenLink { tab_id, target },
                         );
                     }
+                } else if action_id == "toggle_thread_mode" {
+                    return self.update(ctx, state, RedditMessage::ToggleThreadViewMode(tab_id));
                 } else if action_id == scry_core::STREAM_ACTION_REFRESH {
                     return self.update(ctx, state, RedditMessage::RefreshTab(tab_id));
                 } else if action_id == scry_core::STREAM_ACTION_NEST_CHILD {

@@ -151,6 +151,23 @@ impl RedditCommentTree {
         out
     }
 
+    /// Collects all loaded comments across the tree and returns them sorted chronologically by
+    /// `(created_utc, id)` for Chan-style flat chronological thread viewing.
+    pub fn flatten_chronological(&self) -> Vec<&RedditComment> {
+        fn collect<'a>(nodes: &'a [RedditCommentNode], out: &mut Vec<&'a RedditComment>) {
+            for node in nodes {
+                if let RedditCommentNode::Comment { comment, replies } = node {
+                    out.push(comment);
+                    collect(replies, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        collect(&self.roots, &mut out);
+        out.sort_by(|a, b| a.created_utc.cmp(&b.created_utc).then_with(|| a.id.cmp(&b.id)));
+        out
+    }
+
     /// Replaces a `More` continuation stub anywhere in the tree with newly fetched nodes.
     pub fn replace_more_stub(&mut self, stub_id: &str, new_nodes: Vec<RedditCommentNode>) -> bool {
         if let Some(pos) = self
