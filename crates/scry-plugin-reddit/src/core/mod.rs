@@ -449,6 +449,116 @@ impl RedditTabSession {
         }
         walk(&roots, Some(0), target_item_key)
     }
+
+    /// Finds the top-level (`depth == 0`) ancestor comment ID containing `target_item_key` in the
+    /// visible nested comment tree. Returns `None` for OP (`0`) or top-level `More` stubs.
+    pub fn find_top_level_ancestor_comment_id(
+        &self,
+        settings: &RedditSettings,
+        target_item_key: u64,
+    ) -> Option<String> {
+        if target_item_key == 0 {
+            return None;
+        }
+        let (_, roots) = self.project_thread_tree(settings, TimestampDisplayMode::SystemTime)?;
+        fn contains_key(node: &RedditNestedCardNode, target: u64) -> bool {
+            node.item_key == target || node.children.iter().any(|c| contains_key(c, target))
+        }
+        for root in &roots {
+            if contains_key(root, target_item_key) {
+                return root.card_key.strip_prefix("c:").map(str::to_string);
+            }
+        }
+        None
+    }
+
+    /// Resolves the focused comment ID and post-collapse advance target (`card_key`, `is_down`)
+    /// for `d` (`close_focused_nested_post`) in priority order:
+    /// `next sibling -> prev sibling -> parent comment -> OP (None)`.
+    fn find_close_nested_target(
+        &self,
+        settings: &RedditSettings,
+        target_item_key: u64,
+    ) -> Option<(String, Option<(String, bool)>)> {
+        if target_item_key == 0 {
+            return None;
+        }
+        let (_, roots) = self.project_thread_tree(settings, TimestampDisplayMode::SystemTime)?;
+        fn walk(
+            siblings: &[RedditNestedCardNode],
+            parent_card_key: Option<&str>,
+            target: u64,
+        ) -> Option<(String, Option<(String, bool)>)> {
+            for (i, node) in siblings.iter().enumerate() {
+                if node.item_key == target {
+                    let comment_id = node.card_key.strip_prefix("c:")?.to_string();
+                    let next_target = if let Some(next_sib) = siblings.get(i + 1) {
+                        Some((next_sib.card_key.clone(), true))
+                    } else if let Some(prev_sib) =
+                        i.checked_sub(1).and_then(|pi| siblings.get(pi))
+                    {
+                        Some((prev_sib.card_key.clone(), false))
+                    } else {
+                        parent_card_key.map(|pk| (pk.to_string(), false))
+                    };
+                    return Some((comment_id, next_target));
+                }
+                if let Some(found) = walk(&node.children, Some(&node.card_key), target) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        walk(&roots, None, target_item_key)
+    }
+
+    /// Toggles collapse of all top-level comments in this thread: if any top-level comment is
+    /// expanded, collapses all of them; otherwise expands all of them.
+    /// Returns `Some(collapsed_all)` if the thread has at least one top-level comment.
+    fn toggle_all_top_level_comments(&mut self) -> Option<bool> {
+        let tree = self.thread.as_ref()?;
+        let top_ids: Vec<String> = tree
+            .roots
+            .iter()
+            .filter_map(|node| match node {
+                RedditCommentNode::Comment { comment, .. } => Some(comment.id.clone()),
+                RedditCommentNode::More(_) => None,
+            })
+            .collect();
+        if top_ids.is_empty() {
+            return None;
+        }
+        let any_expanded = top_ids
+            .iter()
+            .any(|id| !self.collapsed_comments.contains(id));
+        if any_expanded {
+            for id in top_ids {
+                self.collapsed_comments.insert(id);
+            }
+        } else {
+            for id in top_ids {
+                self.collapsed_comments.remove(&id);
+            }
+        }
+        Some(any_expanded)
+    }
+}
+
+fn find_comment_in_nodes<'a>(
+    nodes: &'a [RedditCommentNode],
+    comment_id: &str,
+) -> Option<&'a crate::model::comment::RedditComment> {
+    for node in nodes {
+        if let RedditCommentNode::Comment { comment, replies } = node {
+            if comment.id == comment_id {
+                return Some(comment);
+            }
+            if let Some(found) = find_comment_in_nodes(replies, comment_id) {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 
 /// Neighbor item keys for `h` / `l` / `J` / `K` navigation inside a nested Reddit comment tree.
@@ -1991,53 +2101,210 @@ impl PluginCore for RedditCore {
                 } else if action_id == scry_core::STREAM_ACTION_NEXT_NESTED
                     || action_id == scry_core::STREAM_ACTION_PREV_NESTED
                 {
-                    // `J` / `K`: jump to next / previous sibling comment at the same nesting level
+                    // `J` / `K`: full-thread visible DFS pre-order (`focused_idx ± 1`, clamped)
                     let is_next = action_id == scry_core::STREAM_ACTION_NEXT_NESTED;
-                    let cur_idx = state.tab(tab_id).map(|s| s.stream.focused_idx).unwrap_or(0);
-                    if let Some(sess) = state.tab(tab_id)
-                        && let Some(nav) =
-                            sess.find_comment_nav_neighbors(&self.settings, cur_idx as u64)
+                    if let Some(sess) = state.tab_mut(tab_id)
+                        && sess.thread.is_some()
                     {
-                        let target = if is_next {
-                            nav.next_sibling_key
-                        } else {
-                            nav.prev_sibling_key
-                        };
-                        if let Some(sib_key) = target {
-                            if let Some(sess_mut) = state.tab_mut(tab_id) {
-                                sess_mut.stream.focused_idx = sib_key as usize;
+                        let visible_count = sess
+                            .project_cards(&self.settings, TimestampDisplayMode::SystemTime)
+                            .len();
+                        if visible_count > 0 {
+                            let cur = sess.stream.focused_idx.min(visible_count - 1);
+                            let target = if is_next {
+                                (cur + 1).min(visible_count - 1)
+                            } else {
+                                cur.saturating_sub(1)
+                            };
+                            if target != sess.stream.focused_idx {
+                                sess.stream.focused_idx = target;
+                                out.scroll_intents.push(ScrollIntent {
+                                    tab_id,
+                                    scroller: StreamScrollerKind::Primary,
+                                    op: ScrollOp::AlignItem {
+                                        item_key: target as u64,
+                                        sub_path: None,
+                                        slot: ScrollSlot::Card,
+                                        mode: ScrollAlignMode::FocusStep { is_down: is_next },
+                                    },
+                                });
                             }
+                        }
+                    }
+                } else if action_id == scry_core::STREAM_ACTION_TOGGLE_POST_NESTING {
+                    // `c`: on OP (0) toggle collapse of all top-level comments;
+                    // on any comment (top-level or nested) toggle its top-level (`depth == 0`) ancestor.
+                    let action_target = state.tab(tab_id).and_then(|sess| {
+                        sess.thread.as_ref()?;
+                        let idx = sess.stream.focused_idx;
+                        if idx == 0 {
+                            Some(None)
+                        } else {
+                            sess.find_top_level_ancestor_comment_id(&self.settings, idx as u64)
+                                .map(Some)
+                        }
+                    });
+                    match action_target {
+                        Some(None) => {
+                            if let Some(sess) = state.tab_mut(tab_id)
+                                && let Some(collapsed_all) = sess.toggle_all_top_level_comments()
+                            {
+                                sess.stream.focused_idx = 0;
+                                out.scroll_intents.push(ScrollIntent {
+                                    tab_id,
+                                    scroller: StreamScrollerKind::Primary,
+                                    op: ScrollOp::AlignItem {
+                                        item_key: 0,
+                                        sub_path: None,
+                                        slot: ScrollSlot::Card,
+                                        mode: if collapsed_all {
+                                            ScrollAlignMode::CollapsedCard
+                                        } else {
+                                            ScrollAlignMode::ExpandedCard
+                                        },
+                                    },
+                                });
+                            }
+                        }
+                        Some(Some(top_cid)) => {
+                            return self.update(
+                                ctx,
+                                state,
+                                RedditMessage::ToggleCollapseComment {
+                                    tab_id,
+                                    comment_id: top_cid,
+                                },
+                            );
+                        }
+                        None => {}
+                    }
+                } else if action_id == scry_core::STREAM_ACTION_TOGGLE_SUB_NESTING {
+                    // `C`: on OP (0) toggle all top-level comments; on a comment toggle that comment.
+                    let action_target = state.tab(tab_id).and_then(|sess| {
+                        sess.thread.as_ref()?;
+                        let idx = sess.stream.focused_idx;
+                        if idx == 0 {
+                            Some(None)
+                        } else {
+                            let cards = sess
+                                .project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                            let key = &cards.get(idx)?.0;
+                            key.strip_prefix("c:").map(|s| Some(s.to_string()))
+                        }
+                    });
+                    match action_target {
+                        Some(None) => {
+                            if let Some(sess) = state.tab_mut(tab_id)
+                                && let Some(collapsed_all) = sess.toggle_all_top_level_comments()
+                            {
+                                sess.stream.focused_idx = 0;
+                                out.scroll_intents.push(ScrollIntent {
+                                    tab_id,
+                                    scroller: StreamScrollerKind::Primary,
+                                    op: ScrollOp::AlignItem {
+                                        item_key: 0,
+                                        sub_path: None,
+                                        slot: ScrollSlot::Card,
+                                        mode: if collapsed_all {
+                                            ScrollAlignMode::CollapsedCard
+                                        } else {
+                                            ScrollAlignMode::ExpandedCard
+                                        },
+                                    },
+                                });
+                            }
+                        }
+                        Some(Some(cid)) => {
+                            return self.update(
+                                ctx,
+                                state,
+                                RedditMessage::ToggleCollapseComment {
+                                    tab_id,
+                                    comment_id: cid,
+                                },
+                            );
+                        }
+                        None => {}
+                    }
+                } else if action_id == scry_core::STREAM_ACTION_CLOSE_NESTED {
+                    // `d`: collapse focused comment and advance focus:
+                    // next sibling -> prev sibling -> parent comment -> OP (0).
+                    if let Some(sess) = state.tab_mut(tab_id)
+                        && sess.thread.is_some()
+                    {
+                        let cur_idx = sess.stream.focused_idx as u64;
+                        if let Some((cid, target_opt)) =
+                            sess.find_close_nested_target(&self.settings, cur_idx)
+                        {
+                            sess.collapsed_comments.insert(cid);
+                            let (next_idx, is_down) = match target_opt {
+                                Some((target_card_key, is_down)) => {
+                                    let cards = sess.project_cards(
+                                        &self.settings,
+                                        TimestampDisplayMode::SystemTime,
+                                    );
+                                    let idx = cards
+                                        .iter()
+                                        .position(|(k, _)| k == &target_card_key)
+                                        .unwrap_or(0);
+                                    (idx, is_down)
+                                }
+                                None => (0, false),
+                            };
+                            sess.stream.focused_idx = next_idx;
                             out.scroll_intents.push(ScrollIntent {
                                 tab_id,
                                 scroller: StreamScrollerKind::Primary,
                                 op: ScrollOp::AlignItem {
-                                    item_key: sib_key,
+                                    item_key: next_idx as u64,
                                     sub_path: None,
                                     slot: ScrollSlot::Card,
-                                    mode: ScrollAlignMode::FocusStep { is_down: is_next },
+                                    mode: ScrollAlignMode::FocusStep { is_down },
                                 },
                             });
                         }
                     }
-                } else if action_id == scry_core::STREAM_ACTION_TOGGLE_POST_NESTING
-                    || action_id == scry_core::STREAM_ACTION_TOGGLE_SUB_NESTING
-                {
-                    let focused_comment = state.tab(tab_id).and_then(|sess| {
+                } else if action_id == scry_core::STREAM_ACTION_JUMP_TO_NESTED_POST {
+                    // `T`: open focused comment's canonical permalink in a child tab.
+                    let nav_route = state.tab(tab_id).and_then(|sess| {
+                        let tree = sess.thread.as_ref()?;
+                        let idx = sess.stream.focused_idx;
+                        if idx == 0 {
+                            return None;
+                        }
                         let cards =
                             sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
-                        let idx = sess.stream.focused_idx;
-                        let key = &cards.get(idx)?.0;
-                        key.strip_prefix("c:").map(str::to_string)
+                        let cid = cards.get(idx)?.0.strip_prefix("c:")?;
+                        let comment = find_comment_in_nodes(&tree.roots, cid)?;
+                        let permalink = comment.permalink.trim();
+                        let url = if permalink.starts_with("http://")
+                            || permalink.starts_with("https://")
+                        {
+                            permalink.to_string()
+                        } else if !permalink.is_empty() {
+                            if permalink.starts_with('/') {
+                                format!("https://www.reddit.com{permalink}")
+                            } else {
+                                format!("https://www.reddit.com/{permalink}")
+                            }
+                        } else {
+                            format!(
+                                "https://www.reddit.com/r/{}/comments/{}/_/{}/",
+                                tree.submission.subreddit, tree.submission.id, comment.id
+                            )
+                        };
+                        Some(RedditRoute::parse(&url).unwrap_or_else(|| RedditRoute::Thread {
+                            subreddit: tree.submission.subreddit.clone(),
+                            submission_id: tree.submission.id.clone(),
+                            slug: None,
+                            comment_id: Some(comment.id.clone()),
+                            sort: None,
+                        }))
                     });
-                    if let Some(cid) = focused_comment {
-                        return self.update(
-                            ctx,
-                            state,
-                            RedditMessage::ToggleCollapseComment {
-                                tab_id,
-                                comment_id: cid,
-                            },
-                        );
+                    if let Some(route) = nav_route {
+                        let title = route.default_title();
+                        out.nav_actions
+                            .push((Some(tab_id), NavAction::OpenNew { title, route }));
                     }
                 }
             }

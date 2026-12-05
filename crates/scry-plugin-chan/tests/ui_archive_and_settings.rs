@@ -2683,17 +2683,18 @@ fn test_archive_view_configurable_keybinds() {
 fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
     use scry_plugin_chan::model::db::ArchivedThreadRecord;
 
-    // 1. Verify Vim-aligned default keybindings
+    // 1. Verify Vim-aligned default keybindings (Ctrl+Alt+h/l collapse/expand tree tabs; bare h/l are stream nest parent/child)
+    let ctrl_alt = Modifiers::CTRL | Modifiers::ALT;
     assert_eq!(
         common::parse_shell_key_command(
-            &key_press_input_from_iced(&Key::Character("h".into()), &Code::KeyH, &Modifiers::empty()),
+            &key_press_input_from_iced(&Key::Character("h".into()), &Code::KeyH, &ctrl_alt),
             false,
         ),
         Some(scry_core::ShellCommand::CollapseActiveTab)
     );
     assert_eq!(
         common::parse_shell_key_command(
-            &key_press_input_from_iced(&Key::Character("l".into()), &Code::KeyL, &Modifiers::empty()),
+            &key_press_input_from_iced(&Key::Character("l".into()), &Code::KeyL, &ctrl_alt),
             false,
         ),
         Some(scry_core::ShellCommand::ExpandActiveTab)

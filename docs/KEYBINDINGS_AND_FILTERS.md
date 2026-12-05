@@ -24,19 +24,19 @@ This document specifies the four-stage scoped keyboard command engine (`Browser 
 
 ---
 
-## 2. Canonical 46-Action `SharedKeybind` Registry (`scry_core::default_stream_keybind_specs()`)
+## 2. Canonical 48-Action `SharedKeybind` Registry (`scry_core::default_stream_keybind_specs()`)
 
-Single-binding universal registry (`ShellSettings::stream_keybinds`) shared across `ContainerViewMode::UnifiedFeed`, `ChanPlugin`, `XPlugin`, and `NotesPlugin` (always visible in `Settings → Keybindings` under **Shared Stream & Composer**, including in standalone `scry-chan` and `scry-x`):
+Single-binding universal registry (`ShellSettings::stream_keybinds`) shared across `ContainerViewMode::UnifiedFeed`, `ChanPlugin`, `XPlugin`, `RedditPlugin`, and `NotesPlugin` (always visible in `Settings → Keybindings` under **Shared Stream & Composer**, including in standalone `scry-chan` and `scry-x`):
 
 ### Stream Navigation (`category: "Stream Navigation"`, `KeybindScope::Tab` — 12 actions)
 | Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
 | :--- | :--- | :--- |
-| `stream_next` | `["j"]` | Focuses next visible item/card and scrolls into view |
-| `stream_prev` | `["k"]` | Focuses previous visible item/card and scrolls into view |
-| `stream_top` | `["g", "Home"]` | Jumps to first visible item (`SnapTop`, recording `StreamJumpList` entry) |
-| `stream_bottom` | `["G", "End"]` | Jumps to last visible item (`SnapBottom`, recording `StreamJumpList` entry) |
-| `stream_align_top` | `["t"]` | Aligns top edge of focused card/reply with top of viewport (`AlignEdge { align_top: true }`) |
-| `stream_align_bottom` | `["b"]` | Aligns bottom edge of focused card/reply with bottom of viewport (`AlignEdge { align_top: false }`) |
+| `stream_next` | `["j"]` | Focuses next sibling at the current nesting level (root card when at root, same-parent sibling reply when at nested depth ≥ 1, clamping at sibling boundaries; paragraph stepping in `NotesPlugin`) and scrolls into view |
+| `stream_prev` | `["k"]` | Focuses previous sibling at the current nesting level (clamping at sibling boundaries; paragraph stepping in `NotesPlugin`) and scrolls into view |
+| `stream_top` | `["g", "Home"]` | Jumps to first visible item (`SnapTop`, recording `StreamJumpList` entry across all plugins including `NotesPlugin`) |
+| `stream_bottom` | `["G", "End"]` | Jumps to last visible item (`SnapBottom`, recording `StreamJumpList` entry across all plugins including `NotesPlugin`) |
+| `stream_align_top` | `["t"]` | Aligns top edge of focused card/reply/paragraph with top of viewport (`AlignEdge { align_top: true }`) |
+| `stream_align_bottom` | `["b"]` | Aligns bottom edge of focused card/reply/paragraph with bottom of viewport (`AlignEdge { align_top: false }`) |
 | `stream_scroll_up` | `["ArrowUp"]` | Scrolls viewport up by `80px` with viewport focus clamping |
 | `stream_scroll_down` | `["ArrowDown"]` | Scrolls viewport down by `80px` with viewport focus clamping |
 | `stream_page_up` | `["Ctrl+u", "PageUp"]` | Scrolls viewport up by `0.8 × viewport_height` with viewport focus clamping |
@@ -44,15 +44,17 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | `stream_jump_back` | `["Ctrl+o"]` (+ Mouse Back) | Steps backward in per-tab / per-container `StreamJumpList` (`(item_key, sub_focus, scroll_y)`) |
 | `stream_jump_forward` | `["Ctrl+i"]` (+ Mouse Forward) | Steps forward in per-tab / per-container `StreamJumpList` |
 
-### Inline Reply Nesting (`category: "Inline Reply Nesting"`, `KeybindScope::Tab` — 6 actions)
+### Inline Reply Nesting (`category: "Inline Reply Nesting"`, `KeybindScope::Tab` — 8 actions)
 | Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
 | :--- | :--- | :--- |
-| `toggle_post_nesting` | `["c"]` | Nests/collapses direct replies inline beneath focused root card (or expands truncated OP comment on `ChanPlugin` Board/Archive) |
-| `toggle_sub_nesting` | `["C"]` | Nests/collapses sub-replies inline beneath focused nested reply (or expands all OP comments on `ChanPlugin` Board/Archive) |
-| `navigate_next_nested` | `["J", "Shift+ArrowDown"]` | Steps `sub_focus` DFS forward through open inline nested replies (`XPlugin` falls back to `quoted_post` when unnested) |
-| `navigate_prev_nested` | `["K", "Shift+ArrowUp"]` | Steps `sub_focus` DFS backward through open inline nested replies |
-| `close_focused_nested_post` | `["d"]` | Collapses the currently focused inline nested reply and advances focus to next sibling or parent |
-| `jump_to_focused_nested_post` | `["T"]` | Jumps root stream focus to the focused inline nested reply (recording `StreamJumpList` entry for `Ctrl+o` return), or opens cross-thread / child `ConversationThread` tab when not present in active stream |
+| `toggle_post_nesting` | `["c"]` | Nests/collapses direct replies beneath focused root card (`ChanPlugin`/`XPlugin`), toggles collapse of the top-level root comment branch (`RedditPlugin`; or all top-level comments on OP), or expands truncated OP comment on `ChanPlugin` Board/Archive |
+| `toggle_sub_nesting` | `["C"]` | Nests/collapses sub-replies inline beneath focused nested reply/comment (`ChanPlugin`/`XPlugin`/`RedditPlugin`), or expands all OP comments on `ChanPlugin` Board/Archive |
+| `navigate_next_nested` | `["J", "Shift+ArrowDown"]` | Steps focus DFS pre-order forward through visible nested replies (`XPlugin` falls back to `quoted_post` when unnested; `RedditPlugin` walks full-thread visible DFS) |
+| `navigate_prev_nested` | `["K", "Shift+ArrowUp"]` | Steps focus DFS pre-order backward through visible nested replies |
+| `stream_nest_parent` | `["h"]` | Steps focus one nesting level up (`child → parent → root/OP`; safe no-op at root/OP; steps back from `quoted_post` to root in `XPlugin`) |
+| `stream_nest_child` | `["l"]` | Steps focus one nesting level deeper into the first direct child reply, auto-expanding/uncollapsing direct replies if needed (`XPlugin` falls back to embedded `quoted_post` when no replies exist; no-op on `ChanPlugin` Board/Archive) |
+| `close_focused_nested_post` | `["d"]` | Collapses/dismisses the currently focused inline nested reply/comment and advances focus (`next sibling → prev sibling → parent → root/OP`) |
+| `jump_to_focused_nested_post` | `["T"]` | Jumps root stream focus to the focused inline nested reply (recording `StreamJumpList` entry for `Ctrl+o` return), or opens cross-thread / child thread tab (`RedditPlugin` opens focused comment permalink in a child tab) |
 
 ### Media & Stream Actions (`category: "Media & Stream Actions"`, `KeybindScope::Tab` — 17 actions)
 | Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
@@ -176,7 +178,7 @@ Grouped under 4 Title-Case `SectionHeader` categories (`scry_core::shell_command
 | | `switch_prev_sibling_tab` / `switch_next_sibling_tab` | `["Alt+k", "Ctrl+2"]` / `["Alt+j", "Ctrl+3"]` | Jumps to previous / next sibling tab |
 | | `move_tab_up` / `move_tab_down` | `["Alt+Shift+k", "Ctrl+Shift+ArrowUp", "Alt+ArrowUp"]` / `["Alt+Shift+j", "Ctrl+Shift+ArrowDown", "Alt+ArrowDown"]` | Reorders sibling tabs |
 | | `increase_indent` / `decrease_indent` | `["Alt+Shift+l", "Ctrl+]", "Ctrl+ArrowRight", "Alt+ArrowRight"]` / `["Alt+Shift+h", "Ctrl+[", "Ctrl+ArrowLeft", "Alt+ArrowLeft"]` | Indents / outdents active tab |
-| | `collapse_active_tab` / `expand_active_tab` | `["h", "ArrowLeft"]` / `["l", "ArrowRight"]` | Collapses / expands tree branch |
+| | `collapse_active_tab` / `expand_active_tab` | `["Ctrl+Alt+h", "ArrowLeft"]` / `["Ctrl+Alt+l", "ArrowRight"]` | Collapses / expands tree branch |
 | **Search & Appearance** | `open_search` / `find_next` / `find_prev` | `["/", "Ctrl+Shift+f"]` / `["n"]` / `["N"]` | Bottom regex search bar & match stepping |
 | | `toggle_sidebar` | `["Ctrl+b"]` | Toggles left Tree Style Tab sidebar |
 | | `increase_ui_scale` / `decrease` / `reset` | `["Ctrl+=", "Ctrl++"]` / `["Ctrl+-", "Ctrl+_"]` / `["Ctrl+0"]` | Adjusts global `ui_scale` (`0.5x–2.5x`) |

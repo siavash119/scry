@@ -60,6 +60,12 @@ pub struct MergedPostItem {
     pub thread_no: u64,
 }
 
+/// Cross-thread quote target tuple: `(synthetic_child_key, board_code, thread_no, post_key)`.
+type CrossQuoteItem = (u64, String, Option<u64>, u64);
+
+/// Resolved direct nesting targets: `(sorted_local_keys, cross_thread_items)`.
+type ResolvedNestingTargets = (Vec<u64>, Vec<CrossQuoteItem>);
+
 /// Ordered sequence of post numbers (or synthetic cross-thread child keys) from a root post down through inline-expanded quotes.
 pub type NestedReplyPath = Vec<u64>;
 
@@ -6522,6 +6528,15 @@ impl TabSession {
             };
         }
         let cur_i = self.stream.focused_idx.min(total_items - 1);
+        if self.view_mode != ThreadViewMode::Gallery
+            && matches!(
+                tab_kind,
+                TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
+            )
+            && self.stream.sub_focus.as_deref().is_some_and(|p| p.len() >= 2)
+        {
+            return self.step_nested_sibling(tab_kind, true);
+        }
         let (vis_indices, vis_keys) = self.visible_stream_indices_and_keys(tab_kind, filters);
         if self.view_mode == ThreadViewMode::Gallery
             && matches!(
@@ -6659,6 +6674,16 @@ impl TabSession {
             return SessionTransition::default();
         }
         let total_items = self.stream_item_len(tab_kind, filters);
+        if total_items > 0
+            && self.view_mode != ThreadViewMode::Gallery
+            && matches!(
+                tab_kind,
+                TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
+            )
+            && self.stream.sub_focus.as_deref().is_some_and(|p| p.len() >= 2)
+        {
+            return self.step_nested_sibling(tab_kind, false);
+        }
         let (vis_indices, vis_keys) = self.visible_stream_indices_and_keys(tab_kind, filters);
         if total_items > 0
             && self.view_mode == ThreadViewMode::Gallery
@@ -7127,14 +7152,13 @@ impl TabSession {
         }
     }
 
-    /// Toggles root (`sub_only == false`) or sub-path (`sub_only == true`) reply/quote nesting
-    /// including cross-thread/cross-board quotes, returning `(board_code, thread_no, post_key)`
-    /// tuples that require background cross-quote resolution.
-    pub fn toggle_post_nesting_resolved(
-        &mut self,
+    /// Resolves sorted local direct reply/quote targets and cross-thread quote targets for
+    /// `target_path`, excluding any keys already present in `target_path` (cycle-free).
+    fn resolve_direct_nesting_targets(
+        &self,
         tab_kind: &TabKind,
-        sub_only: bool,
-    ) -> Vec<(String, Option<u64>, u64)> {
+        target_path: &[u64],
+    ) -> Option<ResolvedNestingTargets> {
         use crate::model::api::post::{
             ResolvedQuote, encode_cross_thread_child_key, is_cross_thread_child_key,
         };
@@ -7148,6 +7172,118 @@ impl TabSession {
             }) => Some((ArchiveStore::clean_board(board_code), *thread_no)),
             _ => None,
         };
+
+        let (post, post_board, post_thread_no, opt_thread) =
+            self.post_and_thread_at_path(tab_kind, target_path)?;
+        let clean_pb = ArchiveStore::clean_board(&post_board);
+        let is_cross_parent = target_path
+            .last()
+            .is_some_and(|&k| is_cross_thread_child_key(k))
+            && root_single_thread.as_ref() != Some(&(clean_pb.clone(), post_thread_no));
+        let p_key = post.stream_key();
+        let mut local_targets = Vec::new();
+        let mut cross_items: Vec<(u64, String, Option<u64>, u64)> = Vec::new();
+
+        if let Some(t) = opt_thread {
+            let replies: Vec<u64> = if is_cross_parent {
+                self.cross_threads_replies
+                    .get(&(clean_pb.clone(), post_thread_no))
+                    .and_then(|m| m.get(&p_key))
+                    .cloned()
+                    .unwrap_or_else(|| t.replies_to(p_key))
+            } else {
+                t.replies_to(p_key)
+            };
+            for reply_key in replies {
+                if t.find_post(reply_key).is_none() {
+                    continue;
+                }
+                if is_cross_parent {
+                    let ck = encode_cross_thread_child_key(&clean_pb, reply_key);
+                    if !target_path.contains(&ck)
+                        && !cross_items.iter().any(|(e, ..)| *e == ck)
+                    {
+                        cross_items.push((
+                            ck,
+                            clean_pb.clone(),
+                            Some(post_thread_no),
+                            reply_key,
+                        ));
+                    }
+                } else if !target_path.contains(&reply_key)
+                    && !local_targets.contains(&reply_key)
+                {
+                    local_targets.push(reply_key);
+                }
+            }
+        } else if let Some(PostStream::MergedContainer(items)) = self.post_stream(tab_kind) {
+            for other in items {
+                let other_key = other.post.stream_key();
+                for quote in other.post.extract_quote_targets() {
+                    if let QuoteTarget::Local(q_no) = quote
+                        && q_no == p_key
+                        && !target_path.contains(&other_key)
+                        && !local_targets.contains(&other_key)
+                    {
+                        local_targets.push(other_key);
+                    }
+                }
+            }
+        }
+
+        for rq in post.extract_resolved_quotes(&clean_pb, post_thread_no, |k| {
+            if let Some(t) = opt_thread {
+                t.find_post(k).is_some()
+            } else {
+                self.post_stream(tab_kind)
+                    .is_some_and(|s| s.find_by_no(k).is_some())
+            }
+        }) {
+            match rq {
+                ResolvedQuote::Local(q_key) => {
+                    if is_cross_parent {
+                        let ck = encode_cross_thread_child_key(&clean_pb, q_key);
+                        if !target_path.contains(&ck)
+                            && !cross_items.iter().any(|(e, ..)| *e == ck)
+                        {
+                            cross_items.push((
+                                ck,
+                                clean_pb.clone(),
+                                Some(post_thread_no),
+                                q_key,
+                            ));
+                        }
+                    } else if !target_path.contains(&q_key) && !local_targets.contains(&q_key) {
+                        local_targets.push(q_key);
+                    }
+                }
+                ResolvedQuote::CrossThread {
+                    board_code,
+                    thread_no,
+                    post_key,
+                } => {
+                    let ck = encode_cross_thread_child_key(&board_code, post_key);
+                    if !target_path.contains(&ck) && !cross_items.iter().any(|(e, ..)| *e == ck) {
+                        cross_items.push((ck, board_code, thread_no, post_key));
+                    }
+                }
+                ResolvedQuote::CrossBoard(_) | ResolvedQuote::Url(_) => {}
+            }
+        }
+
+        local_targets.sort_unstable();
+        Some((local_targets, cross_items))
+    }
+
+    /// Toggles root (`sub_only == false`) or sub-path (`sub_only == true`) reply/quote nesting
+    /// including cross-thread/cross-board quotes, returning `(board_code, thread_no, post_key)`
+    /// tuples that require background cross-quote resolution.
+    pub fn toggle_post_nesting_resolved(
+        &mut self,
+        tab_kind: &TabKind,
+        sub_only: bool,
+    ) -> Vec<(String, Option<u64>, u64)> {
+        use crate::model::api::post::{ResolvedQuote, encode_cross_thread_child_key};
 
         if !sub_only {
             let Some((root_key, mut local_targets, cross_items)) =
@@ -7272,119 +7408,11 @@ impl TabSession {
                 return Vec::new();
             }
 
-            let expanded = self
-                .post_and_thread_at_path(tab_kind, &target_path)
-                .map(|(post, post_board, post_thread_no, opt_thread)| {
-                    let clean_pb = ArchiveStore::clean_board(&post_board);
-                    let is_cross_parent = target_path
-                        .last()
-                        .is_some_and(|&k| is_cross_thread_child_key(k))
-                        && root_single_thread.as_ref()
-                            != Some(&(clean_pb.clone(), post_thread_no));
-                    let p_key = post.stream_key();
-                    let mut local_targets = Vec::new();
-                    let mut cross_items: Vec<(u64, String, Option<u64>, u64)> = Vec::new();
-
-                    if let Some(t) = opt_thread {
-                        let replies: Vec<u64> = if is_cross_parent {
-                            self.cross_threads_replies
-                                .get(&(clean_pb.clone(), post_thread_no))
-                                .and_then(|m| m.get(&p_key))
-                                .cloned()
-                                .unwrap_or_else(|| t.replies_to(p_key))
-                        } else {
-                            t.replies_to(p_key)
-                        };
-                        for reply_key in replies {
-                            if t.find_post(reply_key).is_none() {
-                                continue;
-                            }
-                            if is_cross_parent {
-                                let ck = encode_cross_thread_child_key(&clean_pb, reply_key);
-                                if !target_path.contains(&ck)
-                                    && !cross_items.iter().any(|(e, ..)| *e == ck)
-                                {
-                                    cross_items.push((
-                                        ck,
-                                        clean_pb.clone(),
-                                        Some(post_thread_no),
-                                        reply_key,
-                                    ));
-                                }
-                            } else if !target_path.contains(&reply_key)
-                                && !local_targets.contains(&reply_key)
-                            {
-                                local_targets.push(reply_key);
-                            }
-                        }
-                    } else if let Some(PostStream::MergedContainer(items)) =
-                        self.post_stream(tab_kind)
-                    {
-                        for other in items {
-                            let other_key = other.post.stream_key();
-                            for quote in other.post.extract_quote_targets() {
-                                if let QuoteTarget::Local(q_no) = quote
-                                    && q_no == p_key
-                                    && !target_path.contains(&other_key)
-                                    && !local_targets.contains(&other_key)
-                                {
-                                    local_targets.push(other_key);
-                                }
-                            }
-                        }
-                    }
-
-                    for rq in post.extract_resolved_quotes(&clean_pb, post_thread_no, |k| {
-                        if let Some(t) = opt_thread {
-                            t.find_post(k).is_some()
-                        } else {
-                            self.post_stream(tab_kind)
-                                .is_some_and(|s| s.find_by_no(k).is_some())
-                        }
-                    }) {
-                        match rq {
-                            ResolvedQuote::Local(q_key) => {
-                                if is_cross_parent {
-                                    let ck = encode_cross_thread_child_key(&clean_pb, q_key);
-                                    if !target_path.contains(&ck)
-                                        && !cross_items.iter().any(|(e, ..)| *e == ck)
-                                    {
-                                        cross_items.push((
-                                            ck,
-                                            clean_pb.clone(),
-                                            Some(post_thread_no),
-                                            q_key,
-                                        ));
-                                    }
-                                } else if !target_path.contains(&q_key)
-                                    && !local_targets.contains(&q_key)
-                                {
-                                    local_targets.push(q_key);
-                                }
-                            }
-                            ResolvedQuote::CrossThread {
-                                board_code,
-                                thread_no,
-                                post_key,
-                            } => {
-                                let ck = encode_cross_thread_child_key(&board_code, post_key);
-                                if !target_path.contains(&ck)
-                                    && !cross_items.iter().any(|(e, ..)| *e == ck)
-                                {
-                                    cross_items.push((ck, board_code, thread_no, post_key));
-                                }
-                            }
-                            ResolvedQuote::CrossBoard(_) | ResolvedQuote::Url(_) => {}
-                        }
-                    }
-
-                    (local_targets, cross_items)
-                });
-
-            let Some((mut local_targets, cross_items)) = expanded else {
+            let Some((local_targets, cross_items)) =
+                self.resolve_direct_nesting_targets(tab_kind, &target_path)
+            else {
                 return Vec::new();
             };
-            local_targets.sort_unstable();
             let all_targets = local_targets
                 .into_iter()
                 .chain(cross_items.iter().map(|(ck, ..)| *ck));
@@ -7403,6 +7431,126 @@ impl TabSession {
             }
             reqs
         }
+    }
+
+    fn step_nested_sibling(&mut self, tab_kind: &TabKind, forward: bool) -> SessionTransition {
+        let Some(current_path) = self.stream.sub_focus.as_deref() else {
+            return SessionTransition::default();
+        };
+        let Some(sib_path) = self.stream.reply_tree.step_sibling(current_path, forward) else {
+            return SessionTransition::default();
+        };
+        let Some(&root_no) = sib_path.first() else {
+            return SessionTransition::default();
+        };
+        self.set_focused_nested_path(Some(sib_path.clone()));
+        self.apply_scroll_target_transition(
+            tab_kind,
+            scry_core::StreamScrollTarget::FocusBody {
+                index: root_no as usize,
+                sub_key: Some(sib_path),
+                is_down: forward,
+            },
+        )
+    }
+
+    /// Steps one nesting level up (`h` / `stream_nest_parent`) in `Thread` and `Container` streams
+    /// without collapsing any open inline replies; safe no-op at root or on non-post-stream tabs.
+    pub fn navigate_nest_parent(&mut self, tab_kind: &TabKind) -> SessionTransition {
+        if self.view_mode == ThreadViewMode::Gallery {
+            return SessionTransition::default();
+        }
+        let Some(root_no) = self
+            .post_stream(tab_kind)
+            .and_then(|s| s.get(self.stream.focused_idx))
+            .map(|item| item.post.stream_key())
+        else {
+            return SessionTransition::default();
+        };
+        let Some(next_sub_focus) = self
+            .stream
+            .reply_tree
+            .step_parent(self.stream.sub_focus.as_deref())
+        else {
+            return SessionTransition::default();
+        };
+        self.set_focused_nested_path(next_sub_focus.clone());
+        self.apply_scroll_target_transition(
+            tab_kind,
+            scry_core::StreamScrollTarget::FocusBody {
+                index: root_no as usize,
+                sub_key: next_sub_focus,
+                is_down: false,
+            },
+        )
+    }
+
+    /// Steps one nesting level deeper into the first direct inline child (`l` / `stream_nest_child`)
+    /// in `Thread` and `Container` streams, lazily auto-expanding direct replies/quotes if needed.
+    /// Safe no-op on `Board`, `Catalog`, `Archive`, and `Gallery` views.
+    pub fn navigate_nest_child(
+        &mut self,
+        tab_kind: &TabKind,
+    ) -> (SessionTransition, Vec<(String, Option<u64>, u64)>) {
+        if self.view_mode == ThreadViewMode::Gallery {
+            return (SessionTransition::default(), Vec::new());
+        }
+        let Some(root_no) = self
+            .post_stream(tab_kind)
+            .and_then(|s| s.get(self.stream.focused_idx))
+            .map(|item| item.post.stream_key())
+        else {
+            return (SessionTransition::default(), Vec::new());
+        };
+        let current_path = self.stream.sub_focus.clone();
+        let parent_path: NestedReplyPath = match current_path.as_deref() {
+            Some(p) if !p.is_empty() => p.to_vec(),
+            _ => vec![root_no],
+        };
+        let precomputed = if self.stream.reply_tree.children_at(&parent_path).is_empty() {
+            self.resolve_direct_nesting_targets(tab_kind, &parent_path)
+        } else {
+            None
+        };
+        let mut cross_items = Vec::new();
+        let targets: Vec<u64> = if let Some((local_targets, ci)) = precomputed {
+            cross_items = ci;
+            local_targets
+                .into_iter()
+                .chain(cross_items.iter().map(|(ck, ..)| *ck))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let Some((child_path, did_expand)) =
+            self.stream
+                .reply_tree
+                .step_first_child(root_no, current_path.as_deref(), |_| targets)
+        else {
+            return (SessionTransition::default(), Vec::new());
+        };
+        let cross_reqs = if did_expand {
+            let reqs: Vec<(String, Option<u64>, u64)> = cross_items
+                .into_iter()
+                .filter(|(ck, ..)| self.stream.reply_tree.contains_edge(&parent_path, *ck))
+                .map(|(_, b, t_opt, pk)| (b, t_opt, pk))
+                .collect();
+            self.set_pending_expand_check(parent_path);
+            self.bump_comments_for_posts(&[root_no]);
+            reqs
+        } else {
+            Vec::new()
+        };
+        self.set_focused_nested_path(Some(child_path.clone()));
+        let tr = self.apply_scroll_target_transition(
+            tab_kind,
+            scry_core::StreamScrollTarget::FocusBody {
+                index: root_no as usize,
+                sub_key: Some(child_path),
+                is_down: true,
+            },
+        );
+        (tr, cross_reqs)
     }
 
     /// Steps focus forward (`J`) or backward (`K`) through the inline `NestedReplyPath` tree
@@ -9608,5 +9756,184 @@ mod tests {
             .as_deref(),
             Some("Refreshed 2025-12-31 23:59")
         );
+    }
+
+    #[test]
+    fn test_nest_child_parent_and_sibling_level_navigation() {
+        let thread = Thread::new(vec![
+            Post {
+                no: 100,
+                resto: 0,
+                time: 1000,
+                com: Some("OP".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 101,
+                resto: 100,
+                time: 1001,
+                com: Some("&gt;&gt;100 first child".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 102,
+                resto: 100,
+                time: 1002,
+                com: Some("&gt;&gt;100 second child".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 103,
+                resto: 100,
+                time: 1003,
+                com: Some("&gt;&gt;101 first grandchild".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 104,
+                resto: 100,
+                time: 1004,
+                com: Some("&gt;&gt;101 second grandchild".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 105,
+                resto: 100,
+                time: 1005,
+                com: Some("standalone root reply".to_string()),
+                ..Default::default()
+            },
+        ]);
+
+        let thread_kind = TabKind::thread("g", 100, "Test", "4chan");
+        let mut session = TabSession::with_thread(thread);
+        let rev0 = session.revisions();
+
+        // 1. `l` on root #100 auto-expands direct replies [101, 102] and focuses first child [100, 101]
+        let (tr, cross) = session.navigate_nest_child(&thread_kind);
+        assert!(cross.is_empty());
+        assert_eq!(session.focused_idx(), 0);
+        assert_eq!(session.focused_nested_path(), Some(&[100, 101][..]));
+        assert!(tr.scroll.is_some(), "l must emit ScrollIntent");
+        let rev1 = session.revisions();
+        assert!(rev1.comments_epoch > rev0.comments_epoch);
+        assert!(rev1.layout_epoch > rev0.layout_epoch);
+
+        // 2. Repeated `l` on [100, 101] auto-expands direct replies [103, 104] and enters grandchild [100, 101, 103]
+        let (tr, cross) = session.navigate_nest_child(&thread_kind);
+        assert!(cross.is_empty());
+        assert_eq!(session.focused_nested_path(), Some(&[100, 101, 103][..]));
+        assert!(tr.scroll.is_some());
+
+        // 3. `l` on leaf grandchild [100, 101, 103] (which has no children) is a safe no-op
+        let (tr_leaf, _) = session.navigate_nest_child(&thread_kind);
+        assert_eq!(session.focused_nested_path(), Some(&[100, 101, 103][..]));
+        assert!(tr_leaf.scroll.is_none());
+
+        // 4. `j`/`k` at depth 2 moves between siblings and clamps at first/last sibling without jumping to root
+        let tr = session.navigate_next(&thread_kind, &[]);
+        assert_eq!(session.focused_idx(), 0);
+        assert_eq!(session.focused_nested_path(), Some(&[100, 101, 104][..]));
+        assert!(tr.scroll.is_some());
+
+        let tr_clamp_end = session.navigate_next(&thread_kind, &[]);
+        assert_eq!(session.focused_idx(), 0, "j at last sibling must clamp and not jump root");
+        assert_eq!(session.focused_nested_path(), Some(&[100, 101, 104][..]));
+        assert!(tr_clamp_end.scroll.is_none());
+
+        let tr = session.navigate_prev(&thread_kind, &[]);
+        assert_eq!(session.focused_idx(), 0);
+        assert_eq!(session.focused_nested_path(), Some(&[100, 101, 103][..]));
+        assert!(tr.scroll.is_some());
+
+        let tr_clamp_start = session.navigate_prev(&thread_kind, &[]);
+        assert_eq!(session.focused_idx(), 0, "k at first sibling must clamp and not jump root");
+        assert_eq!(session.focused_nested_path(), Some(&[100, 101, 103][..]));
+        assert!(tr_clamp_start.scroll.is_none());
+
+        // 5. `h` steps up depth 2 -> depth 1, and `j` at depth 1 moves to sibling [100, 102] and clamps
+        let tr = session.navigate_nest_parent(&thread_kind);
+        assert_eq!(session.focused_nested_path(), Some(&[100, 101][..]));
+        assert!(tr.scroll.is_some());
+
+        let tr = session.navigate_next(&thread_kind, &[]);
+        assert_eq!(session.focused_idx(), 0);
+        assert_eq!(session.focused_nested_path(), Some(&[100, 102][..]));
+        assert!(tr.scroll.is_some());
+
+        let tr_clamp_d1 = session.navigate_next(&thread_kind, &[]);
+        assert_eq!(session.focused_idx(), 0);
+        assert_eq!(session.focused_nested_path(), Some(&[100, 102][..]));
+        assert!(tr_clamp_d1.scroll.is_none());
+
+        // 6. `h` steps up depth 1 -> root -> no-op at root without collapsing open replies
+        let open_edges_before = session.nested_quotes().to_vec();
+        assert!(!open_edges_before.is_empty());
+
+        let tr = session.navigate_nest_parent(&thread_kind);
+        assert_eq!(session.focused_nested_path(), None);
+        assert!(tr.scroll.is_some());
+        assert_eq!(
+            session.nested_quotes(),
+            open_edges_before.as_slice(),
+            "h returning to root must NOT collapse open replies"
+        );
+
+        let tr_root_noop = session.navigate_nest_parent(&thread_kind);
+        assert_eq!(session.focused_nested_path(), None);
+        assert!(tr_root_noop.scroll.is_none());
+        assert_eq!(
+            session.nested_quotes(),
+            open_edges_before.as_slice(),
+            "h at root must be a safe no-op and keep open replies intact"
+        );
+
+        // 7. Root-level `j`/`k` when sub_focus == None preserves normal root stepping
+        let tr = session.navigate_next(&thread_kind, &[]);
+        assert_eq!(session.focused_idx(), 1);
+        assert_eq!(session.focused_nested_path(), None);
+        assert!(tr.scroll.is_some());
+
+        let tr = session.navigate_prev(&thread_kind, &[]);
+        assert_eq!(session.focused_idx(), 0);
+        assert_eq!(session.focused_nested_path(), None);
+        assert!(tr.scroll.is_some());
+
+        // 8. Board tab: `h` and `l` are safe no-ops and never toggle OP comment expansion
+        let board_kind = TabKind::board("g", "4chan");
+        let mut board_session = TabSession::default();
+        board_session.set_board_data(Some(IndexPage {
+            threads: vec![PageThread {
+                posts: vec![
+                    Post {
+                        no: 500,
+                        resto: 0,
+                        time: 2000,
+                        com: Some("Board OP text".to_string()),
+                        ..Default::default()
+                    },
+                    Post {
+                        no: 501,
+                        resto: 500,
+                        time: 2001,
+                        com: Some("&gt;&gt;500 preview reply".to_string()),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+        }));
+        assert!(!board_session.is_comment_expanded(500));
+        let (tr_l, cross_l) = board_session.navigate_nest_child(&board_kind);
+        assert!(tr_l.scroll.is_none());
+        assert!(cross_l.is_empty());
+        assert_eq!(board_session.focused_nested_path(), None);
+        assert!(board_session.nested_quotes().is_empty());
+        assert!(!board_session.is_comment_expanded(500));
+
+        let tr_h = board_session.navigate_nest_parent(&board_kind);
+        assert!(tr_h.scroll.is_none());
+        assert_eq!(board_session.focused_nested_path(), None);
+        assert!(!board_session.is_comment_expanded(500));
     }
 }

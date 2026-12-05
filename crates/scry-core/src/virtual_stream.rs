@@ -1120,6 +1120,78 @@ impl InlineReplyTree {
         Some(next_focus)
     }
 
+    /// Steps one nesting level up from `current_path` (`h` / `stream_nest_parent`):
+    /// - `None` or `len < 2` (already at root card): returns `None` (safe no-op).
+    /// - `len == 2` (`[root, child]`): returns `Some(None)` (focus returns to root card).
+    /// - `len > 2` (`[root, ..., parent, child]`): returns `Some(Some([root, ..., parent]))`.
+    pub fn step_parent(&self, current_path: Option<&[u64]>) -> Option<Option<NestedPath>> {
+        let path = current_path?;
+        if path.len() < 2 {
+            return None;
+        }
+        if path.len() == 2 {
+            Some(None)
+        } else {
+            Some(Some(path[..path.len() - 1].to_vec()))
+        }
+    }
+
+    /// Steps one nesting level deeper into the first direct inline child of `current_path`
+    /// (or `[root_id]` when `current_path` is `None`) (`l` / `stream_nest_child`).
+    ///
+    /// If direct children are already expanded beneath the target path, returns `Some((child_path, false))`.
+    /// Otherwise invokes `targets_fn(&parent_path)` to lazily auto-expand direct replies and returns
+    /// `Some((child_path, true))` if at least one cycle-free, depth-valid child was added.
+    pub fn step_first_child(
+        &mut self,
+        root_id: u64,
+        current_path: Option<&[u64]>,
+        targets_fn: impl FnOnce(&[u64]) -> Vec<u64>,
+    ) -> Option<(NestedPath, bool)> {
+        let parent_path: NestedPath = match current_path {
+            Some(p) if !p.is_empty() => p.to_vec(),
+            _ => vec![root_id],
+        };
+        if let Some(&first_id) = self.children_at(&parent_path).first() {
+            let mut child = parent_path;
+            child.push(first_id);
+            return Some((child, false));
+        }
+        let targets = targets_fn(&parent_path);
+        if targets.is_empty() {
+            return None;
+        }
+        let expanded = self.expand_targets(parent_path.clone(), targets);
+        if !expanded {
+            return None;
+        }
+        let first_id = *self.children_at(&parent_path).first()?;
+        let mut child = parent_path;
+        child.push(first_id);
+        Some((child, true))
+    }
+
+    /// Steps to the next (`forward == true`, `j`) or previous (`forward == false`, `k`) sibling
+    /// sharing the same parent path as `current_path`, clamping at the first/last sibling boundary
+    /// (returns `None` when already at the boundary or `current_path.len() < 2`).
+    pub fn step_sibling(&self, current_path: &[u64], forward: bool) -> Option<NestedPath> {
+        if current_path.len() < 2 {
+            return None;
+        }
+        let leaf_id = *current_path.last()?;
+        let parent_path = &current_path[..current_path.len() - 1];
+        let siblings = self.children_at(parent_path);
+        let pos = siblings.iter().position(|&id| id == leaf_id)?;
+        let next_id = if forward {
+            siblings.get(pos + 1).copied()?
+        } else {
+            siblings.get(pos.checked_sub(1)?).copied()?
+        };
+        let mut next = parent_path.to_vec();
+        next.push(next_id);
+        Some(next)
+    }
+
     /// Deterministic `u64` fingerprint of active `expanded_edges` (`0` when empty).
     pub fn state_hash(&self) -> u64 {
         if self.expanded_edges.is_empty() {
@@ -3083,5 +3155,61 @@ mod tests {
         let cleared_again = stream.execute_command(StreamCommand::ClearSelection, &keys, 80.0);
         assert!(cleared_again.handled);
         assert!(!cleared_again.selection_changed);
+    }
+
+    #[test]
+    fn test_inline_reply_tree_step_parent_first_child_and_sibling() {
+        let mut tree = InlineReplyTree::new();
+
+        // h at root (None) is a safe no-op
+        assert_eq!(tree.step_parent(None), None);
+        assert_eq!(tree.step_parent(Some(&[100])), None);
+
+        // l at root auto-expands direct replies [201, 202, 203] and focuses first child
+        let (first, did_expand) = tree
+            .step_first_child(100, None, |parent| {
+                assert_eq!(parent, &[100]);
+                vec![203, 201, 202]
+            })
+            .expect("l should auto-expand and focus first child");
+        assert!(did_expand);
+        assert_eq!(first, vec![100, 201]);
+
+        // Repeating l from root when already expanded reuses existing children without re-expanding
+        let (first_again, did_expand_again) = tree
+            .step_first_child(100, None, |_| panic!("should not invoke targets_fn when already expanded"))
+            .expect("l should focus already-expanded first child");
+        assert!(!did_expand_again);
+        assert_eq!(first_again, vec![100, 201]);
+
+        // j/k sibling stepping clamps at boundaries
+        assert_eq!(tree.step_sibling(&[100, 201], false), None);
+        assert_eq!(tree.step_sibling(&[100, 201], true), Some(vec![100, 202]));
+        assert_eq!(tree.step_sibling(&[100, 202], true), Some(vec![100, 203]));
+        assert_eq!(tree.step_sibling(&[100, 203], true), None);
+        assert_eq!(tree.step_sibling(&[100, 203], false), Some(vec![100, 202]));
+
+        // l from depth 1 [100, 202] auto-expands depth 2 children [301, 302]
+        let (grandchild, did_expand_gc) = tree
+            .step_first_child(100, Some(&[100, 202]), |parent| {
+                assert_eq!(parent, &[100, 202]);
+                vec![301, 302]
+            })
+            .expect("l should auto-expand depth 2");
+        assert!(did_expand_gc);
+        assert_eq!(grandchild, vec![100, 202, 301]);
+
+        // j/k at depth 2 steps between [301, 302] and clamps
+        assert_eq!(tree.step_sibling(&[100, 202, 301], false), None);
+        assert_eq!(tree.step_sibling(&[100, 202, 301], true), Some(vec![100, 202, 302]));
+        assert_eq!(tree.step_sibling(&[100, 202, 302], true), None);
+
+        // h from depth 2 -> depth 1 -> root -> no-op
+        assert_eq!(tree.step_parent(Some(&[100, 202, 302])), Some(Some(vec![100, 202])));
+        assert_eq!(tree.step_parent(Some(&[100, 202])), Some(None));
+        assert_eq!(tree.step_parent(None), None);
+
+        // l on a leaf with no replies returns None
+        assert_eq!(tree.step_first_child(100, Some(&[100, 202, 302]), |_| Vec::new()), None);
     }
 }

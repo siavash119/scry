@@ -16,9 +16,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use scry_core::{
-    FeedItem, NavAction, PluginKeybindSpec, PluginTabStore, STREAM_ACTION_BOTTOM,
-    STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_REPLY_POST, STREAM_ACTION_SUBMIT_COMPOSER,
-    STREAM_ACTION_TOP, TabId,
+    FeedItem, NavAction, PluginKeybindSpec, PluginTabStore, STREAM_ACTION_ALIGN_BOTTOM,
+    STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM, STREAM_ACTION_NEXT, STREAM_ACTION_OPEN_COMPOSER,
+    STREAM_ACTION_PREV, STREAM_ACTION_REPLY_POST, STREAM_ACTION_SUBMIT_COMPOSER, STREAM_ACTION_TOP,
+    TabId,
 };
 use scry_runtime::{
     CrossUrlMode, PluginContext, PluginCore, PluginEvent, PluginHeaderAction, PluginHeaderContext,
@@ -613,11 +614,78 @@ impl PluginCore for NotesCore {
             PluginEvent::KeybindAction(action_id) => {
                 self.last_action_log = Some(action_id.clone());
                 match action_id.as_str() {
+                    STREAM_ACTION_NEXT | STREAM_ACTION_PREV => {
+                        let mut out = PluginOutcome::none();
+                        if let Some(tid) = ctx.active_tab {
+                            let is_priv = state.is_tab_private(tid);
+                            let para_count = state
+                                .route(tid)
+                                .and_then(|r| self.get_note(&r.slug, is_priv))
+                                .map(|d| d.paragraphs.len())
+                                .unwrap_or(0);
+                            if para_count > 0 {
+                                let is_down = action_id == STREAM_ACTION_NEXT;
+                                let tab = state.tab_or_default(tid, is_priv);
+                                let cur = tab.current_para_idx.unwrap_or(0).min(para_count - 1);
+                                let next = if is_down {
+                                    (cur + 1).min(para_count - 1)
+                                } else {
+                                    cur.saturating_sub(1)
+                                };
+                                tab.current_para_idx = Some(next);
+                                out = out.with_scroll_intent(ScrollIntent {
+                                    tab_id: tid,
+                                    scroller: StreamScrollerKind::Primary,
+                                    op: ScrollOp::AlignItem {
+                                        item_key: next as u64,
+                                        sub_path: None,
+                                        slot: ScrollSlot::Card,
+                                        mode: ScrollAlignMode::FocusStep { is_down },
+                                    },
+                                });
+                            }
+                        }
+                        out
+                    }
+                    STREAM_ACTION_ALIGN_TOP | STREAM_ACTION_ALIGN_BOTTOM => {
+                        let mut out = PluginOutcome::none();
+                        if let Some(tid) = ctx.active_tab {
+                            let is_priv = state.is_tab_private(tid);
+                            let para_count = state
+                                .route(tid)
+                                .and_then(|r| self.get_note(&r.slug, is_priv))
+                                .map(|d| d.paragraphs.len())
+                                .unwrap_or(0);
+                            if para_count > 0 {
+                                let align_top = action_id == STREAM_ACTION_ALIGN_TOP;
+                                let tab = state.tab_or_default(tid, is_priv);
+                                let cur = tab.current_para_idx.unwrap_or(0).min(para_count - 1);
+                                tab.current_para_idx = Some(cur);
+                                out = out.with_scroll_intent(ScrollIntent {
+                                    tab_id: tid,
+                                    scroller: StreamScrollerKind::Primary,
+                                    op: ScrollOp::AlignItem {
+                                        item_key: cur as u64,
+                                        sub_path: None,
+                                        slot: ScrollSlot::Card,
+                                        mode: ScrollAlignMode::AlignEdge { align_top },
+                                    },
+                                });
+                            }
+                        }
+                        out
+                    }
                     STREAM_ACTION_TOP => {
                         let mut out = PluginOutcome::none();
                         if let Some(tid) = ctx.active_tab {
                             let is_priv = state.is_tab_private(tid);
-                            state.tab_or_default(tid, is_priv).current_para_idx = Some(0);
+                            let tab = state.tab_or_default(tid, is_priv);
+                            let prev = tab.current_para_idx.unwrap_or(0);
+                            if prev != 0 {
+                                tab.jump_list
+                                    .record_jump(scry_core::StreamJumpEntry::root(prev as u64, 0.0));
+                            }
+                            tab.current_para_idx = Some(0);
                             out = out.with_scroll_intent(ScrollIntent {
                                 tab_id: tid,
                                 scroller: StreamScrollerKind::Primary,
@@ -634,7 +702,17 @@ impl PluginCore for NotesCore {
                                 .route(tid)
                                 .and_then(|r| self.get_note(&r.slug, is_priv))
                                 .and_then(|d| d.paragraphs.len().checked_sub(1));
-                            state.tab_or_default(tid, is_priv).current_para_idx = last_idx;
+                            let tab = state.tab_or_default(tid, is_priv);
+                            if let Some(last) = last_idx {
+                                let prev = tab.current_para_idx.unwrap_or(0);
+                                if prev != last {
+                                    tab.jump_list.record_jump(scry_core::StreamJumpEntry::root(
+                                        prev as u64,
+                                        0.0,
+                                    ));
+                                }
+                            }
+                            tab.current_para_idx = last_idx;
                             out = out.with_scroll_intent(ScrollIntent {
                                 tab_id: tid,
                                 scroller: StreamScrollerKind::Primary,
@@ -1535,6 +1613,221 @@ mod core_tests {
             router.search_status(&ws, NOTES_PLUGIN_ID, tid, "rust needle", &media).current_match_idx,
             Some(2)
         );
+    }
+
+    #[test]
+    fn test_notes_jk_tb_and_gg_jump_list_restoration() {
+        let sandbox = TestSandbox::new("notes_jk_tb_gg_jump");
+        let profile = ShellProfile::sandboxed("notes-nav", "Notes Nav", true, &sandbox);
+        let shell_settings = ShellSettings::default();
+        let mut notes = NotesPlugin::new();
+        notes.upsert_note(
+            NoteDocument {
+                slug: "nav".to_string(),
+                title: "Navigation Test Note".to_string(),
+                author: "Tester".to_string(),
+                updated_unix: 1_720_000_000,
+                paragraphs: vec![
+                    "Paragraph 0".to_string(),
+                    "Paragraph 1".to_string(),
+                    "Paragraph 2".to_string(),
+                    "Paragraph 3".to_string(),
+                ],
+                cross_links: Vec::new(),
+            },
+            false,
+        );
+        let mut router = RuntimeRouter::new().with_plugin(notes);
+        let _ = router.init_all(&profile, &shell_settings);
+
+        let wid = RuntimeWindowId::unique();
+        let tree = router.default_tree(true);
+        let (mut ws, startup_fx) =
+            ShellWorkspace::from_single_tree(wid, tree, WindowGeometry::default());
+        let mut media = MediaStore::new();
+        let _ = router.reconcile(
+            &ws,
+            &startup_fx,
+            KeyModifiers::EMPTY,
+            &mut media,
+            &shell_settings,
+            true,
+        );
+        let init_tid = ws.window(wid).and_then(|w| w.active_tab_id()).expect("tid");
+        let (nav, _) = router
+            .parse_url("notes://nav", None, false, &shell_settings, true)
+            .expect("parse notes://nav");
+        let nav_fx = ws.navigate_in_window(
+            wid,
+            Some(init_tid),
+            nav,
+            |a, b| router.routes_match(a, b),
+            false,
+        );
+        let _ = router.reconcile(
+            &ws,
+            &nav_fx,
+            KeyModifiers::EMPTY,
+            &mut media,
+            &shell_settings,
+            true,
+        );
+        let tid = ws.window(wid).and_then(|w| w.active_tab_id()).expect("nav tid");
+        let ctx = PluginUpdateContext {
+            active_tab: Some(tid),
+            is_private: false,
+            modifiers: KeyModifiers::EMPTY,
+            current_window: Some(wid),
+            window_size: Size2D::new(1280.0, 800.0),
+        };
+
+        // 1. j steps 0 -> 1 -> 2 -> 3 and clamps at 3
+        for expected in [1u64, 2, 3, 3] {
+            let out = router.dispatch_event(
+                &ws,
+                NOTES_PLUGIN_ID,
+                ctx,
+                &mut media,
+                PluginEvent::KeybindAction(STREAM_ACTION_NEXT.to_string()),
+            );
+            assert!(matches!(
+                out.scroll_intents.as_slice(),
+                [ScrollIntent {
+                    op: ScrollOp::AlignItem {
+                        item_key,
+                        mode: ScrollAlignMode::FocusStep { is_down: true },
+                        ..
+                    },
+                    ..
+                }] if *item_key == expected
+            ));
+        }
+
+        // 2. k steps 3 -> 2
+        let out_k = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::KeybindAction(STREAM_ACTION_PREV.to_string()),
+        );
+        assert!(matches!(
+            out_k.scroll_intents.as_slice(),
+            [ScrollIntent {
+                op: ScrollOp::AlignItem {
+                    item_key: 2,
+                    mode: ScrollAlignMode::FocusStep { is_down: false },
+                    ..
+                },
+                ..
+            }]
+        ));
+
+        // 3. t / b align current paragraph (2) to top / bottom
+        let out_t = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::KeybindAction(STREAM_ACTION_ALIGN_TOP.to_string()),
+        );
+        assert!(matches!(
+            out_t.scroll_intents.as_slice(),
+            [ScrollIntent {
+                op: ScrollOp::AlignItem {
+                    item_key: 2,
+                    mode: ScrollAlignMode::AlignEdge { align_top: true },
+                    ..
+                },
+                ..
+            }]
+        ));
+        let out_b = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::KeybindAction(STREAM_ACTION_ALIGN_BOTTOM.to_string()),
+        );
+        assert!(matches!(
+            out_b.scroll_intents.as_slice(),
+            [ScrollIntent {
+                op: ScrollOp::AlignItem {
+                    item_key: 2,
+                    mode: ScrollAlignMode::AlignEdge { align_top: false },
+                    ..
+                },
+                ..
+            }]
+        ));
+
+        // 4. g (from para 2 -> 0) pushes 2 to jump_list; Ctrl+o returns to para 2
+        let out_top = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::KeybindAction(STREAM_ACTION_TOP.to_string()),
+        );
+        assert!(matches!(
+            out_top.scroll_intents.as_slice(),
+            [ScrollIntent {
+                op: ScrollOp::SnapTop,
+                ..
+            }]
+        ));
+        let out_back1 = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::KeybindAction(scry_core::STREAM_ACTION_JUMP_BACK.to_string()),
+        );
+        assert!(matches!(
+            out_back1.scroll_intents.as_slice(),
+            [ScrollIntent {
+                op: ScrollOp::AlignItem {
+                    item_key: 2,
+                    mode: ScrollAlignMode::AlignEdge { align_top: true },
+                    ..
+                },
+                ..
+            }]
+        ));
+
+        // 5. G (from para 2 -> 3) pushes 2 to jump_list; Ctrl+o returns to para 2
+        let out_bot = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::KeybindAction(STREAM_ACTION_BOTTOM.to_string()),
+        );
+        assert!(matches!(
+            out_bot.scroll_intents.as_slice(),
+            [ScrollIntent {
+                op: ScrollOp::SnapBottom,
+                ..
+            }]
+        ));
+        let out_back2 = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::KeybindAction(scry_core::STREAM_ACTION_JUMP_BACK.to_string()),
+        );
+        assert!(matches!(
+            out_back2.scroll_intents.as_slice(),
+            [ScrollIntent {
+                op: ScrollOp::AlignItem {
+                    item_key: 2,
+                    mode: ScrollAlignMode::AlignEdge { align_top: true },
+                    ..
+                },
+                ..
+            }]
+        ));
     }
 }
 

@@ -3465,5 +3465,210 @@ async fn test_chan_quick_reply_panel_keybinds_remappable_and_zero_alt_p_alt_s_hi
     );
 }
 
+#[tokio::test]
+async fn test_chan_h_l_and_nested_j_k_keybinds_via_shell_core() {
+    use scry_core::{DomainKeyCode, KeyPressInput};
+    use scry_plugin_chan::model::api::index::{IndexPage, PageThread};
+    use scry_plugin_chan::model::command::ChanCommand;
+
+    assert_eq!(
+        ChanCommand::from_action_name(scry_core::STREAM_ACTION_NEST_PARENT),
+        Some(ChanCommand::NestParent)
+    );
+    assert_eq!(
+        ChanCommand::from_action_name(scry_core::STREAM_ACTION_NEST_CHILD),
+        Some(ChanCommand::NestChild)
+    );
+
+    let router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
+    let (_sandbox, mut core) = ShellCore::sandboxed("chan_h_l_nested_nav", router);
+    core.settle().await;
+    let win_id = primary_window(&core);
+
+    // 1. Open Thread tab with 2-level reply tree
+    let (nav, _) = parse_url_in_core(&mut core, "https://boards.4chan.org/g/thread/900", false)
+        .expect("thread url");
+    let thread_route = match nav {
+        NavAction::FocusOrOpen { route, .. } | NavAction::OpenNew { route, .. } => route,
+        other => panic!("unexpected: {other:?}"),
+    };
+    let tid = add_tab_and_get_id(&mut core, win_id, None, "/g/ - #900", thread_route, false, true);
+    core.settle().await;
+
+    let repo = chan_repo(&core);
+    core.dispatch(ShellAction::PluginMessage(chan_msg(Message::prepared_thread(
+        &repo,
+        false,
+        tid,
+        "g",
+        900,
+        false,
+        Ok(Thread::new(vec![
+            Post {
+                no: 900,
+                resto: 0,
+                time: 1000,
+                com: Some("OP".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 901,
+                resto: 900,
+                time: 1001,
+                com: Some("&gt;&gt;900 child 1".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 902,
+                resto: 900,
+                time: 1002,
+                com: Some("&gt;&gt;900 child 2".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 903,
+                resto: 900,
+                time: 1003,
+                com: Some("&gt;&gt;901 grandchild 1".to_string()),
+                ..Default::default()
+            },
+        ])),
+    ))));
+    core.settle().await;
+    core.set_settle_capture(false);
+
+    let press = |core: &mut ShellCore, ch: &str, code: DomainKeyCode| {
+        core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(win_id),
+            input: KeyPressInput::char(ch, code),
+            is_input_focused: false,
+        })
+    };
+
+    // Press `l` -> auto-expands replies of #900, focuses [900, 901], emits ScrollIntent
+    let fx = press(&mut core, "l", DomainKeyCode::KeyL);
+    assert!(
+        !fx.scroll_intents.is_empty(),
+        "l on Thread tab must emit ScrollIntent"
+    );
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .expect("thread tab")
+            .focused_nested_path(),
+        Some(&[900, 901][..])
+    );
+
+    // Press `l` again -> auto-expands replies of #901, focuses grandchild [900, 901, 903]
+    let fx = press(&mut core, "l", DomainKeyCode::KeyL);
+    assert!(!fx.scroll_intents.is_empty());
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .expect("thread tab")
+            .focused_nested_path(),
+        Some(&[900, 901, 903][..])
+    );
+
+    // Press `h` -> depth 2 -> depth 1 [900, 901]
+    let fx = press(&mut core, "h", DomainKeyCode::KeyH);
+    assert!(!fx.scroll_intents.is_empty());
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .expect("thread tab")
+            .focused_nested_path(),
+        Some(&[900, 901][..])
+    );
+
+    // Press `j` at depth 1 -> moves to sibling [900, 902]; second `j` clamps at [900, 902]
+    let fx = press(&mut core, "j", DomainKeyCode::KeyJ);
+    assert!(!fx.scroll_intents.is_empty());
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .expect("thread tab")
+            .focused_nested_path(),
+        Some(&[900, 902][..])
+    );
+    let fx_clamp = press(&mut core, "j", DomainKeyCode::KeyJ);
+    assert!(fx_clamp.scroll_intents.is_empty());
+    let tab = core
+        .router()
+        .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tid))
+        .expect("thread tab");
+    assert_eq!(tab.focused_idx(), 0);
+    assert_eq!(tab.focused_nested_path(), Some(&[900, 902][..]));
+
+    // Press `h` -> depth 1 -> root (None), open replies stay intact
+    let fx = press(&mut core, "h", DomainKeyCode::KeyH);
+    assert!(!fx.scroll_intents.is_empty());
+    let tab = core
+        .router()
+        .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tid))
+        .expect("thread tab");
+    assert_eq!(tab.focused_nested_path(), None);
+    assert!(!tab.nested_quotes().is_empty());
+
+    // Press `h` at root -> safe no-op
+    let fx_noop = press(&mut core, "h", DomainKeyCode::KeyH);
+    assert!(fx_noop.scroll_intents.is_empty());
+
+    // 2. Open Board tab -> `h` and `l` are safe no-ops
+    let (nav_b, _) =
+        parse_url_in_core(&mut core, "https://boards.4chan.org/g/", false).expect("board url");
+    let board_route = match nav_b {
+        NavAction::FocusOrOpen { route, .. } | NavAction::OpenNew { route, .. } => route,
+        other => panic!("unexpected: {other:?}"),
+    };
+    let bid = add_tab_and_get_id(&mut core, win_id, None, "/g/", board_route, false, true);
+    core.settle().await;
+    if let Some(session) = core
+        .router_mut()
+        .plugin_tabs_mut::<ChanCore>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get_mut(bid))
+    {
+        session.set_board_data(Some(IndexPage {
+            threads: vec![PageThread {
+                posts: vec![
+                    Post {
+                        no: 800,
+                        resto: 0,
+                        time: 2000,
+                        com: Some("Board OP".to_string()),
+                        ..Default::default()
+                    },
+                    Post {
+                        no: 801,
+                        resto: 800,
+                        time: 2001,
+                        com: Some("&gt;&gt;800 reply".to_string()),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+        }));
+    }
+    let fx_bl = press(&mut core, "l", DomainKeyCode::KeyL);
+    let fx_bh = press(&mut core, "h", DomainKeyCode::KeyH);
+    assert!(fx_bl.scroll_intents.is_empty());
+    assert!(fx_bh.scroll_intents.is_empty());
+    let btab = core
+        .router()
+        .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(bid))
+        .expect("board tab");
+    assert_eq!(btab.focused_nested_path(), None);
+    assert!(!btab.is_comment_expanded(800));
+}
+
+
 
 
