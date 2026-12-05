@@ -1,7 +1,7 @@
 //! Declarative 4-section settings schema for `RedditPlugin`:
-//! 1. `"reading"` — Reading & Display
-//! 2. `"storage"` — Storage & Archiving
-//! 3. `"session"` — Session & Network
+//! 1. `"reading"` — Reading
+//! 2. `"session"` — Session & Auth
+//! 3. `"storage"` — Archiving & Storage
 //! 4. `"filters"` — Filters
 
 use std::sync::Arc;
@@ -26,15 +26,15 @@ pub fn reddit_settings_sections() -> Vec<PluginSettingsSection> {
     vec![
         PluginSettingsSection {
             id: "reading".to_string(),
-            label: "Reading & Display".to_string(),
-        },
-        PluginSettingsSection {
-            id: "storage".to_string(),
-            label: "Storage & Archiving".to_string(),
+            label: "Reading".to_string(),
         },
         PluginSettingsSection {
             id: "session".to_string(),
-            label: "Session & Network".to_string(),
+            label: "Session & Auth".to_string(),
+        },
+        PluginSettingsSection {
+            id: "storage".to_string(),
+            label: "Archiving & Storage".to_string(),
         },
         PluginSettingsSection {
             id: "filters".to_string(),

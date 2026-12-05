@@ -98,6 +98,12 @@ pub fn ordered_settings_sections(
     out
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct ShellSettingsPresence {
+    explicit_screenshots: bool,
+    explicit_post_font_size: bool,
+}
+
 /// Toolkit-independent messages emitted by `SettingsWindow` / `SettingsTab` controls.
 #[derive(Debug, Clone)]
 pub enum ShellSettingsMessage {
@@ -116,6 +122,9 @@ pub enum ShellSettingsMessage {
     IncreaseTabFontSize,
     DecreaseTabFontSize,
     ResetTabFontSize,
+    IncreasePostFontSize,
+    DecreasePostFontSize,
+    ResetPostFontSize,
     ResetDisplayAndTypography,
     SetGlobalTheme(String),
     LoadPresetIntoGlobalCustom(String),
@@ -1117,17 +1126,25 @@ impl SettingsController {
     }
 
     fn load_with_io(mut profile: ShellProfile, io: Box<dyn SettingsIo>) -> Self {
-        let (mut settings, had_explicit_screenshots) =
+        let (mut settings, presence) =
             Self::load_effective_shell_settings(&profile, io.as_ref());
         profile.apply_shell_path_overrides(&settings);
-        let mut migrated_legacy_screenshots = false;
-        if !had_explicit_screenshots {
+        let mut migrated_legacy_chan = false;
+        if !presence.explicit_screenshots || !presence.explicit_post_font_size {
             let chan_cfg_path = profile.config_dir.join("plugins").join("chan.json");
             if let Some(chan_raw) = io.read_text_file(&chan_cfg_path)
                 && let Ok(chan_val) = serde_json::from_str::<serde_json::Value>(&chan_raw)
-                && settings.migrate_legacy_chan_plugin_json(&chan_val)
             {
-                migrated_legacy_screenshots = true;
+                if !presence.explicit_screenshots
+                    && settings.migrate_legacy_chan_plugin_json(&chan_val)
+                {
+                    migrated_legacy_chan = true;
+                }
+                if !presence.explicit_post_font_size
+                    && settings.migrate_legacy_chan_post_font_size(&chan_val)
+                {
+                    migrated_legacy_chan = true;
+                }
             }
         }
         let x_cfg_path = profile.config_dir.join("plugins").join("x.json");
@@ -1247,30 +1264,37 @@ impl SettingsController {
         };
         ctrl.recompile_unified_feed_filter_rules();
         ctrl.sync_unified_feed_filter_rules_text();
-        if migrated_legacy_screenshots {
+        if migrated_legacy_chan {
             ctrl.persist_shell_settings();
         }
         ctrl
     }
 
-    fn parse_shell_settings_from_io(path: &Path, io: &dyn SettingsIo) -> (ShellSettings, bool) {
+    fn parse_shell_settings_from_io(
+        path: &Path,
+        io: &dyn SettingsIo,
+    ) -> (ShellSettings, ShellSettingsPresence) {
         let Some(raw) = io.read_text_file(path) else {
-            return (ShellSettings::default(), false);
+            return (ShellSettings::default(), ShellSettingsPresence::default());
         };
-        let had_explicit_screenshots = serde_json::from_str::<serde_json::Value>(&raw)
-            .is_ok_and(|val| ShellSettings::json_has_explicit_screenshot_settings(&val));
+        let presence = serde_json::from_str::<serde_json::Value>(&raw)
+            .map(|val| ShellSettingsPresence {
+                explicit_screenshots: ShellSettings::json_has_explicit_screenshot_settings(&val),
+                explicit_post_font_size: ShellSettings::json_has_explicit_post_font_size(&val),
+            })
+            .unwrap_or_default();
         let parsed = serde_json::from_str::<ShellSettings>(&raw)
             .unwrap_or_default()
             .normalized();
-        (parsed, had_explicit_screenshots)
+        (parsed, presence)
     }
 
     fn load_effective_shell_settings(
         profile: &ShellProfile,
         io: &dyn SettingsIo,
-    ) -> (ShellSettings, bool) {
+    ) -> (ShellSettings, ShellSettingsPresence) {
         let bootstrap_path = profile.bootstrap_shell_settings_path();
-        let (bootstrap, bootstrap_explicit) =
+        let (bootstrap, bootstrap_presence) =
             Self::parse_shell_settings_from_io(&bootstrap_path, io);
         if let Some(ref custom_cfg) = bootstrap.custom_config_dir
             && !custom_cfg.as_os_str().is_empty()
@@ -1278,7 +1302,7 @@ impl SettingsController {
         {
             let relocated_path = custom_cfg.join("shell.json");
             if io.file_exists(&relocated_path) {
-                let (mut relocated, relocated_explicit) =
+                let (mut relocated, relocated_presence) =
                     Self::parse_shell_settings_from_io(&relocated_path, io);
                 if relocated.custom_config_dir.is_none() {
                     relocated.custom_config_dir = Some(custom_cfg.clone());
@@ -1289,10 +1313,18 @@ impl SettingsController {
                 if relocated.custom_session_file.is_none() {
                     relocated.custom_session_file = bootstrap.custom_session_file.clone();
                 }
-                return (relocated.normalized(), relocated_explicit || bootstrap_explicit);
+                return (
+                    relocated.normalized(),
+                    ShellSettingsPresence {
+                        explicit_screenshots: relocated_presence.explicit_screenshots
+                            || bootstrap_presence.explicit_screenshots,
+                        explicit_post_font_size: relocated_presence.explicit_post_font_size
+                            || bootstrap_presence.explicit_post_font_size,
+                    },
+                );
             }
         }
-        (bootstrap, bootstrap_explicit)
+        (bootstrap, bootstrap_presence)
     }
 
     pub(super) fn clear_all_drafts(&mut self) {
@@ -1883,6 +1915,9 @@ impl SettingsController {
             | ShellSettingsMessage::IncreaseTabFontSize
             | ShellSettingsMessage::DecreaseTabFontSize
             | ShellSettingsMessage::ResetTabFontSize
+            | ShellSettingsMessage::IncreasePostFontSize
+            | ShellSettingsMessage::DecreasePostFontSize
+            | ShellSettingsMessage::ResetPostFontSize
             | ShellSettingsMessage::ResetDisplayAndTypography
             | ShellSettingsMessage::SetGlobalTheme(_)
             | ShellSettingsMessage::LoadPresetIntoGlobalCustom(_)
@@ -2365,5 +2400,56 @@ mod tests {
                 if buttons.iter().any(|b| b.label == "Confirm Reset All")
             )
         }));
+    }
+
+    #[test]
+    fn test_post_font_size_stepper_and_one_time_chan_json_migration() {
+        use crate::settings_spec::SettingsControlSpec;
+
+        let sandbox = scry_core::TestSandbox::new("post_font_size_migration");
+        let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
+        let chan_cfg = profile.config_dir.join("plugins").join("chan.json");
+        std::fs::create_dir_all(chan_cfg.parent().expect("plugins dir"))
+            .expect("create plugins dir");
+        std::fs::write(&chan_cfg, r#"{ "post_font_size": 18 }"#).expect("write legacy chan.json");
+
+        // 1. First load with no shell.json migrates 18pt from chan.json and persists shell.json.
+        let mut ctrl = SettingsController::load(profile.clone());
+        assert_eq!(ctrl.shell_settings().effective_post_font_size(), 18);
+
+        let mut router = RuntimeRouter::new();
+        let appearance_spec = ctrl.global_section_spec("appearance", &router);
+        let post_stepper = appearance_spec.iter_controls().find(|c| {
+            matches!(
+                c,
+                SettingsControlSpec::Stepper { label, value_display, .. }
+                if label == "Post Font Size" && value_display == "18pt"
+            )
+        });
+        assert!(
+            post_stepper.is_some(),
+            "Expected 'Post Font Size' stepper with '18pt' in Appearance -> Display & Typography"
+        );
+
+        // 2. Stepper messages mutate and persist post_font_size, and Reset restores 13pt.
+        let _ = ctrl.handle(
+            SettingsEvent::ui(ShellSettingsMessage::IncreasePostFontSize, true),
+            &mut router,
+        );
+        assert_eq!(ctrl.shell_settings().effective_post_font_size(), 19);
+        let _ = ctrl.handle(
+            SettingsEvent::ui(ShellSettingsMessage::DecreasePostFontSize, true),
+            &mut router,
+        );
+        assert_eq!(ctrl.shell_settings().effective_post_font_size(), 18);
+        let _ = ctrl.handle(
+            SettingsEvent::ui(ShellSettingsMessage::ResetPostFontSize, true),
+            &mut router,
+        );
+        assert_eq!(ctrl.shell_settings().effective_post_font_size(), 13);
+
+        // 3. Reloading after explicit reset to 13pt does NOT re-migrate 18pt from chan.json!
+        let reloaded = SettingsController::load(profile);
+        assert_eq!(reloaded.shell_settings().effective_post_font_size(), 13);
     }
 }

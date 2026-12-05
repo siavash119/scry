@@ -135,7 +135,7 @@ pub fn ui_post_stream(
     let session = snap.tab(tab_id).unwrap_or(&core.default_state);
     let is_private = ctx.is_private || core.is_tab_private(snap.tabs, snap.topology(), tab_id);
     let tab_kind = variant.tab_kind();
-    let font_scale = core.settings.effective_post_font_scale();
+    let font_scale = scry_core::post_font_scale(ctx.post_font_size);
     let width_mode = core.settings.post_card_width_mode;
     let max_card_width = core.settings.effective_post_card_max_width();
 

@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock, RwLock};
+
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::Widget;
@@ -12,11 +15,16 @@ use crate::core::geometry::{
     GRID_CARD_GAP, GRID_VIEWPORT_PADDING, compute_catalog_thread_card_metrics,
 };
 use crate::gui::app::state::CatalogSort;
-use scry_iced::{PageLayout, Toolbar, toolbar_button, toolbar_toggle_button};
 use crate::gui::components::rich_comment::build_highlighted_comment_spans;
 use crate::gui::components::ViewContext;
+use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage};
 use crate::model::api::catalog::CatalogThread;
 use crate::model::settings::GalleryLayoutMode;
+use scry_iced::{
+    KeyedVirtualColumn, PageLayout, StreamScrollFilter, Toolbar, ViewEvent,
+    VirtualSliceMountSpec, compute_stream_geometry_key, mount_virtual_stream_slice,
+    should_emit_stream_scroll, toolbar_button, toolbar_toggle_button,
+};
 
 pub const CATALOG_SCROLLABLE_ID: &str = "catalog_scrollable";
 
@@ -70,6 +78,16 @@ fn count_shaped_visual_lines(
         .max(1)
 }
 
+type ShapedSubjectKey = (String, u32, u32, u32);
+type ShapedSubjectVal = Option<(String, usize, f32)>;
+
+const MAX_SHAPED_SUBJECT_CACHE_ENTRIES: usize = 4096;
+
+fn shaped_subject_cache() -> &'static RwLock<HashMap<ShapedSubjectKey, ShapedSubjectVal>> {
+    static CACHE: OnceLock<RwLock<HashMap<ShapedSubjectKey, ShapedSubjectVal>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
 /// Shapes and, when exceeding `MAX_SUBJECT_ROWS`, explicitly truncates the catalog subject with `'…'`
 /// so `cosmic-text` never shapes a 4th visual line past `sub_h` (`EllipsizeHeightLimit::Height`
 /// divides by `font_size` rather than `line_height` on plain paragraphs). Returns `(display_text, used_rows, sub_h)`.
@@ -85,52 +103,72 @@ fn shape_catalog_subject(
         return None;
     }
 
-    use iced::advanced::text::Paragraph as _;
     let row_h = row_h.max(1.0);
+    let cache_key: ShapedSubjectKey = (
+        clean.to_string(),
+        font_size.to_bits(),
+        row_h.to_bits(),
+        max_width.to_bits(),
+    );
+    if let Ok(guard) = shaped_subject_cache().read()
+        && let Some(cached) = guard.get(&cache_key)
+    {
+        return cached.clone();
+    }
+
+    use iced::advanced::text::Paragraph as _;
     let p_full = build_subject_paragraph(clean, font_size, row_h, max_width);
     let full_lines = count_shaped_visual_lines(&p_full);
 
-    if full_lines <= MAX_SUBJECT_ROWS {
+    let result = if full_lines <= MAX_SUBJECT_ROWS {
         let h = p_full.min_bounds().height.max(row_h);
         let used_rows = ((h / row_h).ceil() as usize)
             .max(full_lines)
             .clamp(1, MAX_TEASER_ROWS);
-        return Some((clean.to_string(), used_rows, (used_rows as f32) * row_h));
-    }
+        Some((clean.to_string(), used_rows, (used_rows as f32) * row_h))
+    } else {
+        let char_ends: Vec<usize> = clean
+            .char_indices()
+            .map(|(i, c)| i + c.len_utf8())
+            .collect();
+        let max_sub_h = (MAX_SUBJECT_ROWS as f32) * row_h;
+        let make_candidate = |idx: usize| -> String {
+            let prefix = clean[..char_ends[idx]].trim_end();
+            format!("{prefix}…")
+        };
 
-    let char_ends: Vec<usize> = clean
-        .char_indices()
-        .map(|(i, c)| i + c.len_utf8())
-        .collect();
-    let max_sub_h = (MAX_SUBJECT_ROWS as f32) * row_h;
-    let make_candidate = |idx: usize| -> String {
-        let prefix = clean[..char_ends[idx]].trim_end();
-        format!("{prefix}…")
+        let mut lo = 0_usize;
+        let mut hi = char_ends.len().saturating_sub(1);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            let cand = make_candidate(mid);
+            let p_cand = build_subject_paragraph(&cand, font_size, row_h, max_width);
+            let c_lines = count_shaped_visual_lines(&p_cand);
+            let c_h = p_cand.min_bounds().height;
+            if c_lines <= MAX_SUBJECT_ROWS && c_h <= max_sub_h + 0.5 {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+
+        let truncated = make_candidate(lo);
+        let p_final = build_subject_paragraph(&truncated, font_size, row_h, max_width);
+        let final_lines = count_shaped_visual_lines(&p_final);
+        let final_h = p_final.min_bounds().height.max(row_h);
+        let used_rows = ((final_h / row_h).ceil() as usize)
+            .max(final_lines)
+            .clamp(1, MAX_TEASER_ROWS);
+        Some((truncated, used_rows, (used_rows as f32) * row_h))
     };
 
-    let mut lo = 0_usize;
-    let mut hi = char_ends.len().saturating_sub(1);
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        let cand = make_candidate(mid);
-        let p_cand = build_subject_paragraph(&cand, font_size, row_h, max_width);
-        let c_lines = count_shaped_visual_lines(&p_cand);
-        let c_h = p_cand.min_bounds().height;
-        if c_lines <= MAX_SUBJECT_ROWS && c_h <= max_sub_h + 0.5 {
-            lo = mid;
-        } else {
-            hi = mid - 1;
+    if let Ok(mut guard) = shaped_subject_cache().write() {
+        if guard.len() >= MAX_SHAPED_SUBJECT_CACHE_ENTRIES {
+            guard.clear();
         }
+        guard.insert(cache_key, result.clone());
     }
-
-    let truncated = make_candidate(lo);
-    let p_final = build_subject_paragraph(&truncated, font_size, row_h, max_width);
-    let final_lines = count_shaped_visual_lines(&p_final);
-    let final_h = p_final.min_bounds().height.max(row_h);
-    let used_rows = ((final_h / row_h).ceil() as usize)
-        .max(final_lines)
-        .clamp(1, MAX_TEASER_ROWS);
-    Some((truncated, used_rows, (used_rows as f32) * row_h))
+    result
 }
 
 pub struct CatalogView;
@@ -607,19 +645,7 @@ impl CatalogView {
                 None
             };
 
-        let mut cards: Vec<Element<'a, crate::gui::iced_view::ChanIcedEvent>> =
-            Vec::with_capacity(threads.len());
-        for (idx, thread) in threads.iter().enumerate() {
-            let is_focused = idx == focused_idx;
-            let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
-            cards.push(
-                Self::card(board_code, thread, is_focused, is_matched, &ctx)
-                    .map(cat_ev)
-                    .boxed(),
-            );
-        }
-
-        let body_content: Element<'a, crate::gui::iced_view::ChanIcedEvent> = if cards.is_empty() {
+        let body_content: Element<'a, ChanIcedEvent> = if threads.is_empty() {
             if let Some(banner) = banner_opt {
                 scry_iced::autoscroll_scrollable(
                     scrollable(container(banner).padding(24).center_x(Length::Fill))
@@ -642,20 +668,145 @@ impl CatalogView {
                 .boxed()
             }
         } else {
-            let grid = row(cards)
-                .spacing(GRID_CARD_GAP)
-                .wrap()
-                .vertical_spacing(GRID_CARD_GAP);
-            let mut inner_col = column![].spacing(12);
-            if let Some(banner) = banner_opt {
-                inner_col = inner_col.push(banner);
+            let vstream = ctx.tab_state.stream();
+            let avail_w = (ctx.viewport_width - 2.0 * GRID_VIEWPORT_PADDING).max(CATALOG_CARD_OUTER_W);
+            let cols = (((avail_w + GRID_CARD_GAP) / (CATALOG_CARD_OUTER_W + GRID_CARD_GAP)).floor()
+                as usize)
+                .max(1);
+            let row_count = threads.len().div_ceil(cols);
+            let focused_row_idx = (focused_idx < threads.len()).then_some(focused_idx / cols);
+
+            let cat_state_hash = ((cols as u64) << 16)
+                ^ ((threads.len() as u64) << 4)
+                ^ ((ctx.gallery_layout_mode as u64) << 1)
+                ^ u64::from(banner_opt.is_some());
+            let cat_geom_key = compute_stream_geometry_key(
+                ctx.viewport_width,
+                ctx.viewport_height,
+                ctx.font_scale,
+                ctx.post_card_width_mode,
+                0.0,
+                cat_state_hash,
+                false,
+            );
+            if let Ok(mut guard) = ctx.view_cache.measured_layout_cache.write() {
+                guard.ensure_key(cat_geom_key);
             }
-            inner_col = inner_col.push(container(grid).center_x(Length::Fill).boxed());
+            let mut cat_list = KeyedVirtualColumn::new(
+                Arc::clone(&ctx.view_cache.measured_layout_cache),
+                cat_geom_key,
+            )
+            .spacing(GRID_CARD_GAP)
+            .padding(if banner_opt.is_some() {
+                0.0
+            } else {
+                GRID_VIEWPORT_PADDING
+            })
+            .cache_item_layouts(true);
+
+            mount_virtual_stream_slice(
+                &mut cat_list,
+                VirtualSliceMountSpec {
+                    stream: vstream,
+                    cache: &ctx.view_cache.measured_layout_cache,
+                    geometry_key: cat_geom_key,
+                    len: row_count,
+                    focused_vis_idx: focused_row_idx,
+                    spacing: GRID_CARD_GAP,
+                    unvirtualized: row_count <= 8,
+                    skip_premeasure_below_threshold: false,
+                    viewport_height_override: Some(ctx.viewport_height),
+                },
+                |row_i| {
+                    let start = row_i * cols;
+                    let end = (start + cols).min(threads.len());
+                    let first = threads[start];
+                    let mut state_bits: u64 = 0;
+                    for offset in 0..(end - start).min(16) {
+                        let idx = start + offset;
+                        if idx == focused_idx {
+                            state_bits |= 1u64 << (offset * 2);
+                        }
+                        if highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false) {
+                            state_bits |= 1u64 << (offset * 2 + 1);
+                        }
+                    }
+                    first.stream_item_key(board_code)
+                        ^ ((cols as u64) << 48)
+                        ^ ((row_i as u64) << 32)
+                        ^ state_bits.rotate_left(17)
+                },
+                |row_i, _| {
+                    let start = row_i * cols;
+                    let end = (start + cols).min(threads.len());
+                    let row_w = (end - start) as f32 * CATALOG_CARD_OUTER_W
+                        + ((end - start).saturating_sub(1) as f32) * GRID_CARD_GAP;
+                    let row_h = threads[start..end]
+                        .iter()
+                        .map(|t| {
+                            compute_catalog_thread_card_metrics(
+                                t,
+                                ctx.font_scale,
+                                ctx.gallery_layout_mode,
+                                None,
+                            )
+                            .iced_outer_height
+                        })
+                        .fold(80.0_f32, f32::max);
+                    (row_w, row_h)
+                },
+                |row_i, _| {
+                    let start = row_i * cols;
+                    let end = (start + cols).min(threads.len());
+                    let mut row_cards: Vec<Element<'a, ChanIcedEvent>> =
+                        Vec::with_capacity(end - start);
+                    for (offset, thread) in threads[start..end].iter().enumerate() {
+                        let idx = start + offset;
+                        let is_focused = idx == focused_idx;
+                        let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
+                        row_cards.push(
+                            Self::card(board_code, thread, is_focused, is_matched, &ctx)
+                                .map(cat_ev)
+                                .boxed(),
+                        );
+                    }
+                    container(
+                        row(row_cards)
+                            .spacing(GRID_CARD_GAP)
+                            .align_y(Alignment::Start),
+                    )
+                    .width(Length::Fill)
+                    .center_x(Length::Fill)
+                    .boxed()
+                },
+            );
+
+            let scroll_content: Element<'a, ChanIcedEvent> = if let Some(banner) = banner_opt {
+                container(
+                    column![banner, cat_list.into_element()]
+                        .spacing(12)
+                        .width(Length::Fill),
+                )
+                .padding(GRID_VIEWPORT_PADDING)
+                .width(Length::Fill)
+                .boxed()
+            } else {
+                cat_list.into_element()
+            };
+
+            let scroll_filter = StreamScrollFilter::from_stream(vstream);
             scry_iced::autoscroll_scrollable(
-                scrollable(container(inner_col).padding(GRID_VIEWPORT_PADDING))
+                scrollable(scroll_content)
                     .id(iced::widget::Id::new(CATALOG_SCROLLABLE_ID))
                     .smooth_scroll(ctx.smooth_wheel_scrolling)
-                    .height(Length::Fill),
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .on_scroll(move |scroll| {
+                        should_emit_stream_scroll(scroll_filter, scroll)
+                            .then_some(ViewEvent::View(ChanViewMessage::CatalogScrolled(
+                                scroll.viewport,
+                            )))
+                    }),
             )
         };
 

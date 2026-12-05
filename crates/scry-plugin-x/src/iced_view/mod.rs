@@ -3,7 +3,9 @@ pub mod composer;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
-use scry_core::{PluginTabStore, TabId, TimestampDisplayMode, clamp_stream_item_key};
+use scry_core::{
+    CardWidthMode, PluginTabStore, TabId, TimestampDisplayMode, clamp_stream_item_key,
+};
 use scry_iced::{
     AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CustomColorsExt,
     DockablePanelContent, IntoRegisteredPlugin, MediaCache, OffscreenScreenshotRenderer,
@@ -25,8 +27,8 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Padding, Task, Widget};
 
 use crate::core::card_spec::{
-    build_stream_item_card_spec_with_index, card_padding_for_depth, format_compact_count,
-    format_poll_option_line, format_x_post_timestamp, to_core_tile_kind,
+    build_nested_node_card_spec, build_stream_item_card_spec_with_index, card_padding_for_depth,
+    format_compact_count, format_poll_option_line, format_x_post_timestamp, to_core_tile_kind,
     unloaded_reply_count_for_post,
 };
 use crate::core::nested_replies::{
@@ -143,6 +145,7 @@ pub struct XIcedView {
     composer_buffers: XIcedComposerBuffers,
     smooth_wheel_scrolling: bool,
     smooth_keyboard_scrolling: bool,
+    last_post_font_size: std::cell::Cell<Option<u16>>,
 }
 
 impl XIcedView {
@@ -185,7 +188,8 @@ impl XIcedView {
         mut outer_col: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>>,
     ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
         let p = ctx.palette;
-        let scale: f32 = 1.0;
+        self.last_post_font_size.set(Some(ctx.post_font_size));
+        let scale = scry_core::post_font_scale(ctx.post_font_size);
 
         if let Some(tab) = tab_opt
             && let Some(ref recovery) = tab.auth_recovery
@@ -286,6 +290,7 @@ impl XIcedView {
             tab,
             active_highlight_q,
             timestamp_display_mode,
+            ctx.post_font_size,
         );
         config.cache_item_layouts = true;
 
@@ -711,6 +716,8 @@ impl XIcedView {
                                 search_matcher.as_ref(),
                                 scale,
                                 timestamp_display_mode,
+                                (core.settings.card_width_mode == CardWidthMode::Tight)
+                                    .then_some(inner_w),
                                 &p,
                                 false,
                             ));
@@ -751,7 +758,7 @@ impl XIcedView {
                                 &ctx,
                                 media_cache,
                                 search_matcher.as_ref(),
-                                (inner_w - 16.0).max(160.0),
+                                (inner_w - scry_core::NESTED_CARD_RAIL_INDENT).max(140.0),
                                 scale,
                                 &p,
                             ));
@@ -782,6 +789,7 @@ impl XIcedView {
         tab: &XTabSession,
         active_highlight_query: Option<&str>,
         timestamp_display_mode: TimestampDisplayMode,
+        post_font_size: u16,
     ) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         tab.projection(&core.settings).revision.hash(&mut h);
@@ -809,6 +817,7 @@ impl XIcedView {
         tab.downloading_player_posts.len().hash(&mut h);
         active_highlight_query.hash(&mut h);
         timestamp_display_mode.hash(&mut h);
+        post_font_size.hash(&mut h);
         h.finish()
     }
 }
@@ -1147,6 +1156,57 @@ fn render_iced_reply_pills_row<'a>(
     )
 }
 
+fn resolve_iced_nested_node_widths(
+    node: &ProjectedXNestedNode,
+    tab: &XTabSession,
+    settings: &crate::model::settings::XSettings,
+    media_cache: &MediaCache,
+    avail_outer_w: f32,
+    scale: f32,
+    timestamp_display_mode: TimestampDisplayMode,
+) -> (Length, Length, f32) {
+    if settings.card_width_mode == CardWidthMode::Tight {
+        let nested_spec = build_nested_node_card_spec(
+            node,
+            tab,
+            settings,
+            scale,
+            timestamp_display_mode,
+            &|mid| {
+                tab.media_origs
+                    .get(mid)
+                    .is_some_and(|fk| media_cache.store().is_media_available(fk.clone()))
+            },
+        );
+        let configured_max_w = settings.max_card_width as f32;
+        let max_avail_w = if configured_max_w > 0.0 {
+            avail_outer_w.min(configured_max_w).max(140.0)
+        } else {
+            avail_outer_w.max(140.0)
+        };
+        let (_, raw_outer_w, _) = compute_universal_card_geometry(
+            &nested_spec,
+            CardWidthMode::Tight,
+            max_avail_w,
+            max_avail_w,
+            720.0,
+            0.0,
+            true,
+        );
+        let child_outer_w = raw_outer_w.min(max_avail_w).max(140.0);
+        let rail_w = child_outer_w + scry_core::NESTED_CARD_RAIL_INDENT;
+        let child_inner_w = (child_outer_w - 26.0).max(140.0);
+        (
+            Length::Fixed(child_outer_w),
+            Length::Fixed(rail_w),
+            child_inner_w,
+        )
+    } else {
+        let child_inner_w = (avail_outer_w - 26.0).max(140.0);
+        (Length::Fill, Length::Fill, child_inner_w)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_iced_nested_nodes<'a>(
     tab_id: TabId,
@@ -1161,11 +1221,21 @@ fn render_iced_nested_nodes<'a>(
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
     let p_copy = *p;
+    let width_mode = core.settings.card_width_mode;
     let mut cards: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> =
         Vec::with_capacity(nodes.len());
 
     for node in nodes {
         let depth = node.path.depth();
+        let (card_w_len, rail_w_len, child_inner_w) = resolve_iced_nested_node_widths(
+            node,
+            tab,
+            &core.settings,
+            media_cache,
+            avail_inner_w,
+            scale,
+            ctx.timestamp_display_mode,
+        );
         let bg_color = if depth.is_multiple_of(2) {
             p.bg_input_alt
         } else {
@@ -1217,6 +1287,7 @@ fn render_iced_nested_nodes<'a>(
                 UniversalCard::new(depth, p)
                     .id(x_nested_card_id(tab_id, node.path.as_slice()))
                     .body_id(x_nested_body_id(tab_id, node.path.as_slice()))
+                    .width(card_w_len)
                     .background_override(Some(bg_color))
                     .padding(Padding::from([8.0, 12.0]))
                     .compact(true)
@@ -1230,7 +1301,7 @@ fn render_iced_nested_nodes<'a>(
                     )
                     .push_right_header_item(unnest_btn)
                     .into_element(),
-                Length::Fill,
+                rail_w_len,
                 is_sub_focused,
                 false,
                 p,
@@ -1249,6 +1320,7 @@ fn render_iced_nested_nodes<'a>(
         let mut card = UniversalCard::new(depth, p)
             .id(x_nested_card_id(tab_id, node.path.as_slice()))
             .body_id(x_nested_body_id(tab_id, node.path.as_slice()))
+            .width(card_w_len)
             .background_override(Some(bg_color))
             .padding(Padding::from([8.0, 12.0]))
             .font_scale(scale)
@@ -1346,7 +1418,7 @@ fn render_iced_nested_nodes<'a>(
             let active_tile =
                 tab.active_tile_for_nested_path(node.path, focused_media_tile, media_count);
             let mut grid = CardMediaGrid::for_item(post.status_id)
-                .layout_bounds((avail_inner_w - 24.0).max(140.0), 480.0)
+                .layout_bounds(child_inner_w.max(140.0), 480.0)
                 .after_body(true)
                 .view_context(ctx);
             for (t_idx, att) in post.media.iter().take(4).enumerate() {
@@ -1417,6 +1489,7 @@ fn render_iced_nested_nodes<'a>(
                 search_matcher,
                 scale,
                 ctx.timestamp_display_mode,
+                (width_mode == CardWidthMode::Tight).then_some(child_inner_w),
                 p,
                 false,
             ));
@@ -1448,7 +1521,7 @@ fn render_iced_nested_nodes<'a>(
                 ctx,
                 media_cache,
                 search_matcher,
-                (avail_inner_w - 20.0).max(140.0),
+                (child_inner_w - scry_core::NESTED_CARD_RAIL_INDENT).max(140.0),
                 scale,
                 p,
             ));
@@ -1456,21 +1529,26 @@ fn render_iced_nested_nodes<'a>(
 
         cards.push(universal_card_nested_rail(
             card.into_element(),
-            Length::Fill,
+            rail_w_len,
             is_sub_focused,
             false,
             p,
         ));
     }
 
-    container(column(cards).spacing(6).width(Length::Fill))
+    let container_w = if width_mode == CardWidthMode::Tight {
+        Length::Shrink
+    } else {
+        Length::Fill
+    };
+    container(column(cards).spacing(6).width(container_w))
         .padding(Padding {
             top: 4.0,
             right: 0.0,
             bottom: 0.0,
             left: 0.0,
         })
-        .width(Length::Fill)
+        .width(container_w)
         .boxed()
 }
 
@@ -1482,6 +1560,7 @@ fn render_quoted_post_element<'a>(
     search_matcher: Option<&CompiledTextMatcher>,
     scale: f32,
     timestamp_display_mode: TimestampDisplayMode,
+    tight_max_w: Option<f32>,
     p: &AppPalette,
     for_screenshot: bool,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
@@ -1529,9 +1608,12 @@ fn render_quoted_post_element<'a>(
     .spacing(4)
     .width(Length::Fill);
 
+    let box_width = tight_max_w
+        .map(|w| Length::Fixed(w.max(120.0)))
+        .unwrap_or(Length::Fill);
     let mut box_el = container(inner)
         .padding([8, 10])
-        .width(Length::Fill);
+        .width(box_width);
     if !for_screenshot {
         box_el = box_el.id(x_quoted_card_id(tab_id, origin_status_id, qp.status_id));
     }
@@ -1859,7 +1941,8 @@ impl PluginView<XCore> for XIcedView {
         ctx: PluginViewContext<'a>,
     ) -> Element<'a, ViewEvent<XMessage, Self::ViewMessage>> {
         let p = ctx.palette;
-        let scale: f32 = 1.0;
+        self.last_post_font_size.set(Some(ctx.post_font_size));
+        let scale = scry_core::post_font_scale(ctx.post_font_size);
         let tab_opt = snap.tab(tab_id);
         let mode = tab_opt
             .map(XTabSession::display_mode)
@@ -2210,6 +2293,11 @@ impl PluginView<XCore> for XIcedView {
                 (None, Task::none())
             }
             XIcedViewMsg::Stream(tab_id, vs_msg) => {
+                let post_font_size = self
+                    .last_post_font_size
+                    .get()
+                    .unwrap_or(scry_core::DEFAULT_POST_FONT_SIZE_PT);
+                let font_scale = scry_core::post_font_scale(post_font_size);
                 let (items, by_id, backlinks, width_mode, max_card_width, state_hash) = {
                     let Some(tab) = state.tab(tab_id) else {
                         return (None, Task::none());
@@ -2234,6 +2322,7 @@ impl PluginView<XCore> for XIcedView {
                             tab,
                             None,
                             TimestampDisplayMode::SystemTime,
+                            post_font_size,
                         ),
                     )
                 };
@@ -2250,6 +2339,7 @@ impl PluginView<XCore> for XIcedView {
                     let mut cfg = VirtualStreamConfig::new(scroller_id.clone());
                     cfg.width_mode = width_mode;
                     cfg.max_card_width = max_card_width;
+                    cfg.font_scale = font_scale;
                     cfg.state_hash = state_hash;
                     let own_cell: std::cell::OnceCell<HashSet<String>> = std::cell::OnceCell::new();
                     ctrl.estimate_card_heights_with_keys(
@@ -2268,7 +2358,7 @@ impl PluginView<XCore> for XIcedView {
                                 &items[idx],
                                 tab,
                                 &core.settings,
-                                1.0,
+                                font_scale,
                                 false,
                                 TimestampDisplayMode::SystemTime,
                                 &by_id,
@@ -2617,11 +2707,21 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
     let tab = &job.tab_state;
+    let width_mode = job.settings.card_width_mode;
     let mut cards: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> =
         Vec::with_capacity(nodes.len());
 
     for node in nodes {
         let depth = node.path.depth();
+        let (card_w_len, rail_w_len, child_inner_w) = resolve_iced_nested_node_widths(
+            node,
+            tab,
+            &job.settings,
+            media_cache,
+            avail_inner_w,
+            scale,
+            ctx.timestamp_display_mode,
+        );
         let bg_color = if depth.is_multiple_of(2) {
             p.bg_input_alt
         } else {
@@ -2631,6 +2731,7 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
             let lbl = format!("Post #{} unavailable", node.status_id);
             cards.push(universal_card_nested_rail(
                 UniversalCard::new(depth, p)
+                    .width(card_w_len)
                     .background_override(Some(bg_color))
                     .padding(Padding::from([8.0, 12.0]))
                     .compact(true)
@@ -2643,7 +2744,7 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
                             .boxed(),
                     )
                     .into_element(),
-                Length::Fill,
+                rail_w_len,
                 false,
                 true,
                 p,
@@ -2660,6 +2761,7 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
         };
 
         let mut card = UniversalCard::new(depth, p)
+            .width(card_w_len)
             .background_override(Some(bg_color))
             .padding(Padding::from([8.0, 12.0]))
             .font_scale(scale)
@@ -2712,7 +2814,7 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
         if !post.media.is_empty() {
             let root_id = node.path.root_id();
             let mut grid = CardMediaGrid::for_item(post.status_id)
-                .layout_bounds((avail_inner_w - 24.0).max(140.0), 480.0)
+                .layout_bounds(child_inner_w.max(140.0), 480.0)
                 .after_body(true)
                 .view_context(ctx);
             for (t_idx, att) in post.media.iter().take(4).enumerate() {
@@ -2754,6 +2856,7 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
                 None,
                 scale,
                 ctx.timestamp_display_mode,
+                (width_mode == CardWidthMode::Tight).then_some(child_inner_w),
                 p,
                 true,
             ));
@@ -2780,7 +2883,7 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
                 job,
                 ctx,
                 media_cache,
-                (avail_inner_w - 20.0).max(140.0),
+                (child_inner_w - scry_core::NESTED_CARD_RAIL_INDENT).max(140.0),
                 scale,
                 p,
             ));
@@ -2788,21 +2891,26 @@ fn render_iced_nested_nodes_for_screenshot<'a>(
 
         cards.push(universal_card_nested_rail(
             card.into_element(),
-            Length::Fill,
+            rail_w_len,
             false,
             true,
             p,
         ));
     }
 
-    container(column(cards).spacing(6).width(Length::Fill))
+    let container_w = if width_mode == CardWidthMode::Tight {
+        Length::Shrink
+    } else {
+        Length::Fill
+    };
+    container(column(cards).spacing(6).width(container_w))
         .padding(Padding {
             top: 4.0,
             right: 0.0,
             bottom: 0.0,
             left: 0.0,
         })
-        .width(Length::Fill)
+        .width(container_w)
         .boxed()
 }
 
@@ -2835,6 +2943,9 @@ pub fn render_x_screenshot_job(
         window_size: iced::Size::new(vp_w, vp_h),
         sidebar_width: 0.0,
         scale_factor: 1.0,
+        post_font_size: scry_core::normalize_post_font_size(
+            (f32::from(scry_core::DEFAULT_POST_FONT_SIZE_PT) * scale).round() as u16,
+        ),
         image_scaling_mode: scry_core::ImageScalingMode::default(),
         timestamp_display_mode: TimestampDisplayMode::SystemTime,
         scroll: scry_core::ScrollPrefs::default(),
@@ -3073,6 +3184,7 @@ pub fn render_x_screenshot_job(
                         None,
                         scale,
                         ctx.timestamp_display_mode,
+                        (width_mode == CardWidthMode::Tight).then_some(inner_w),
                         &palette,
                         true,
                     ));
@@ -3102,7 +3214,7 @@ pub fn render_x_screenshot_job(
                         job,
                         &ctx,
                         &media_cache,
-                        (inner_w - 16.0).max(160.0),
+                        (inner_w - scry_core::NESTED_CARD_RAIL_INDENT).max(140.0),
                         scale,
                         &palette,
                     ));
@@ -3116,4 +3228,114 @@ pub fn render_x_screenshot_job(
 
     let root = wrap_screenshot_card_column(cards, width_mode, max_outer_w, vp_w, &palette);
     render_element_to_rendered_screenshot(root, vp_w, job.crop_to_content_width, &palette)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::post::XAuthor;
+    use crate::model::settings::XSettings;
+
+    fn make_short_nested_node() -> ProjectedXNestedNode {
+        let root_path = XNestedPath::root(100);
+        let child_path = root_path.push(200).expect("child nested path");
+        ProjectedXNestedNode {
+            path: child_path,
+            parent_path: root_path,
+            status_id: 200,
+            post: Some(XPost {
+                status_id: 200,
+                author: XAuthor {
+                    rest_id: "u_200".to_string(),
+                    handle: "alice".to_string(),
+                    name: "Alice".to_string(),
+                    ..Default::default()
+                },
+                text: "Short nested reply.".to_string(),
+                created_at_display: "2026-01-01".to_string(),
+                created_at_unix: 1_767_225_600,
+                in_reply_to_status_id: Some(100),
+                in_reply_to_handle: Some("bob".to_string()),
+                like_count: 1,
+                ..Default::default()
+            }),
+            is_loading: false,
+            backlinks: Vec::new(),
+            children: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn post_font_size_changes_iced_state_hash() {
+        let core = XCore::new();
+        let tab = XTabSession::default();
+        let h_13 = XIcedView::compute_state_hash_with_search(
+            &core,
+            &tab,
+            None,
+            TimestampDisplayMode::SystemTime,
+            13,
+        );
+        let h_20 = XIcedView::compute_state_hash_with_search(
+            &core,
+            &tab,
+            None,
+            TimestampDisplayMode::SystemTime,
+            20,
+        );
+        assert_ne!(
+            h_13, h_20,
+            "Changing post_font_size from 13 to 20 must invalidate iced state_hash"
+        );
+    }
+
+    #[test]
+    fn iced_nested_node_widths_snug_in_tight_and_fill_in_fixed() {
+        let tab = XTabSession::default();
+        let node = make_short_nested_node();
+        let media_cache = MediaCache::new();
+
+        let tight_settings = XSettings {
+            card_width_mode: CardWidthMode::Tight,
+            max_card_width: 960,
+            ..Default::default()
+        };
+
+        let (card_len, rail_len, _) = resolve_iced_nested_node_widths(
+            &node,
+            &tab,
+            &tight_settings,
+            &media_cache,
+            940.0,
+            1.0,
+            TimestampDisplayMode::SystemTime,
+        );
+        match (card_len, rail_len) {
+            (Length::Fixed(card_w), Length::Fixed(rail_w)) => {
+                assert!(
+                    card_w < 620.0,
+                    "Tight nested card width should be snug (< 620px), got {card_w}px"
+                );
+                assert!(
+                    (rail_w - (card_w + scry_core::NESTED_CARD_RAIL_INDENT)).abs() < 0.01,
+                    "Rail width should equal card_w + NESTED_CARD_RAIL_INDENT"
+                );
+            }
+            other => panic!("Expected Fixed widths in Tight mode, got {other:?}"),
+        }
+
+        let mut fixed_settings = tight_settings;
+        fixed_settings.card_width_mode = CardWidthMode::Fixed;
+        let (card_len, rail_len, _) = resolve_iced_nested_node_widths(
+            &node,
+            &tab,
+            &fixed_settings,
+            &media_cache,
+            940.0,
+            1.0,
+            TimestampDisplayMode::SystemTime,
+        );
+        assert_eq!(card_len, Length::Fill);
+        assert_eq!(rail_len, Length::Fill);
+    }
 }

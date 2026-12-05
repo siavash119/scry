@@ -125,8 +125,11 @@ pub struct RedditCardSpec {
 impl RedditCardSpec {
     /// Estimates a content-hugging outer card width in logical pixels for [`CardWidthMode::Tight`],
     /// clamped to `[260.0, cap]` so short posts/comments hug tightly while longer prose wraps cleanly
-    /// up to `max_width_px` (or `avail_w` when `max_width_px == 0.0`).
-    pub fn tight_width_px(&self, avail_w: f32) -> f32 {
+    /// up to `max_width_px` (or `avail_w` when `max_width_px == 0.0`). Character width estimates
+    /// scale proportionally with `font_scale` so larger global `post_font_size` values don't wrap
+    /// prematurely.
+    pub fn tight_width_px(&self, avail_w: f32, font_scale: f32) -> f32 {
+        let scale = font_scale.max(0.5);
         let cap = if self.max_width_px > 0.0 {
             self.max_width_px.max(260.0).min(avail_w.max(260.0))
         } else {
@@ -141,9 +144,11 @@ impl RedditCardSpec {
                 .header_items
                 .iter()
                 .map(|it| match it {
-                    RedditHeaderItem::Badge { label, .. } => label.chars().count() as f32 * 7.2 + 22.0,
+                    RedditHeaderItem::Badge { label, .. } => {
+                        label.chars().count() as f32 * (7.2 * scale) + 22.0
+                    }
                     RedditHeaderItem::Text { text, bold, .. } => {
-                        let cw = if *bold { 7.8 } else { 7.2 };
+                        let cw = (if *bold { 7.8 } else { 7.2 }) * scale;
                         text.chars().count() as f32 * cw + 10.0
                     }
                 })
@@ -167,7 +172,7 @@ impl RedditCardSpec {
                 }
             }
             max_line_chars = max_line_chars.max(cur_line_chars);
-            let body_w = (max_line_chars as f32 * 7.8) + 36.0;
+            let body_w = (max_line_chars as f32 * (7.8 * scale)) + 36.0;
             natural_w = natural_w.max(body_w);
         }
 
@@ -176,7 +181,7 @@ impl RedditCardSpec {
             let ftr_w: f32 = self
                 .footer_pills
                 .iter()
-                .map(|p| p.label.chars().count() as f32 * 7.2 + 24.0)
+                .map(|p| p.label.chars().count() as f32 * (7.2 * scale) + 24.0)
                 .sum::<f32>()
                 + 28.0;
             natural_w = natural_w.max(ftr_w);
@@ -195,30 +200,38 @@ impl RedditCardSpec {
 
 impl RedditNestedCardNode {
     /// Content-hugging outer width for a root comment card including its visually nested replies.
-    pub fn tight_width_px(&self, avail_w: f32, max_visual_depth: u16) -> f32 {
+    pub fn tight_width_px(&self, avail_w: f32, max_visual_depth: u16, font_scale: f32) -> f32 {
         let cap = if self.spec.max_width_px > 0.0 {
             self.spec.max_width_px.max(260.0).min(avail_w.max(260.0))
         } else {
             avail_w.max(260.0)
         };
-        let mut w = self.spec.tight_width_px(cap);
+        let mut w = self.spec.tight_width_px(cap, font_scale);
         fn max_child_w(
             nodes: &[RedditNestedCardNode],
             depth: u16,
             max_depth: u16,
             cap: f32,
+            font_scale: f32,
             acc: &mut f32,
         ) {
             for n in nodes {
                 let indent = f32::from(depth.min(max_depth)) * 22.0;
-                *acc = acc.max((n.spec.tight_width_px(cap) + indent).min(cap));
+                *acc = acc.max((n.spec.tight_width_px(cap, font_scale) + indent).min(cap));
                 if *acc >= cap {
                     return;
                 }
-                max_child_w(&n.children, depth.saturating_add(1), max_depth, cap, acc);
+                max_child_w(
+                    &n.children,
+                    depth.saturating_add(1),
+                    max_depth,
+                    cap,
+                    font_scale,
+                    acc,
+                );
             }
         }
-        max_child_w(&self.children, 1, max_visual_depth, cap, &mut w);
+        max_child_w(&self.children, 1, max_visual_depth, cap, font_scale, &mut w);
         w.clamp(260.0, cap)
     }
 }

@@ -51,7 +51,7 @@ pub fn ui_board_view(
     let session = snap.tab(tab_id).unwrap_or(&core.default_state);
     let is_private = ctx.is_private || core.is_tab_private(snap.tabs, snap.topology(), tab_id);
     let tab_kind = TabKind::View(route.clone());
-    let scale = core.settings.effective_post_font_scale();
+    let scale = scry_core::post_font_scale(ctx.post_font_size);
     let width_mode = core.settings.post_card_width_mode;
     let max_card_width = core.settings.effective_post_card_max_width();
     let op_max_h_setting = core.settings.effective_op_comment_max_height();
@@ -1005,7 +1005,7 @@ fn render_board_preview_reply(
     out_messages: &mut Vec<Message>,
 ) -> (CardSlotRects, Vec<egui::Rect>) {
     let p = ctx.palette;
-    let scale = core.settings.effective_post_font_scale();
+    let scale = scry_core::post_font_scale(ctx.post_font_size);
     let s_body = (11.0 * scale).round();
     let s_meta = (10.0 * scale).round();
     let width_mode = core.settings.post_card_width_mode;

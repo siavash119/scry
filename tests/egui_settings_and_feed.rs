@@ -565,6 +565,18 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
     assert_eq!(shell.settings().shell_settings().ui_font_size, 14);
     assert_eq!(shell.settings().shell_settings().tab_font_size, 13);
 
+    // Post Font Size now lives globally in BrowserShell Appearance -> Display & Typography
+    // (no longer duplicated inside ChanPlugin's Reading section).
+    for _ in 0..3 {
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::IncreasePostFontSize,
+            true,
+        ));
+    }
+    assert_eq!(shell.settings().shell_settings().effective_post_font_size(), 16);
+    let out_post_16pt = shell.run_headless_frame(&ctx, base_raw());
+    assert_output_tessellates_without_ppp_mismatch(&ctx, &out_post_16pt, "post_font_size 16pt");
+
     shell.apply_settings_event(SettingsEvent::ui(
         ShellSettingsMessage::SelectSection("chan:general".to_string()),
         true,
@@ -573,26 +585,9 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
     assert_output_tessellates_without_ppp_mismatch(&ctx, &out_chan_gen, "chan:general root");
     let chan_gen_texts = child_rendered_texts.lock().expect("lock").clone();
     assert!(
-        chan_gen_texts.iter().any(|t| t.contains("Post Font Size")),
-        "4chan plugin settings must expose 'Post Font Size' in pt"
+        !chan_gen_texts.iter().any(|t| t.contains("Post Font Size")),
+        "4chan plugin settings must not duplicate global 'Post Font Size'"
     );
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        scry_plugin_chan::Message::Settings(scry_plugin_chan::model::settings::SettingsMessage::NumericInputChanged {
-            field: scry_plugin_chan::model::settings::SettingsNumericField::PostFontSizePt,
-            value: "16".to_string(),
-        }),
-    );
-    assert_eq!(
-        shell
-            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .expect("chan")
-            .settings
-            .effective_post_font_size(),
-        16
-    );
-    let out_post_16pt = shell.run_headless_frame(&ctx, base_raw());
-    assert_output_tessellates_without_ppp_mismatch(&ctx, &out_post_16pt, "post_font_size 16pt");
 
     // 3. Press `Ctrl+=`, `Ctrl+-`, and `Ctrl+0` BOTH on the root browser window AND mid-frame inside
     //    the Immediate `SettingsWindow` child viewport, verifying ZERO `pixels_per_point` mismatch!

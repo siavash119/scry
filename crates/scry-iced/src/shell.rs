@@ -4392,6 +4392,11 @@ impl BrowserShell {
                     window_size,
                     sidebar_width: if sidebar_visible { sidebar_width } else { 0.0 },
                     scale_factor: eff_scale_factor,
+                    post_font_size: self
+                        .core
+                        .settings()
+                        .shell_settings()
+                        .effective_post_font_size(),
                     image_scaling_mode: self.core.settings().image_scaling_mode,
                     timestamp_display_mode: self
                         .core
@@ -4807,6 +4812,7 @@ impl BrowserShell {
                         image_scaling_mode: view_ctx.image_scaling_mode,
                         timestamp_display_mode: view_ctx.timestamp_display_mode,
                         scale_factor: view_ctx.scale_factor,
+                        post_font_size: view_ctx.post_font_size,
                         smooth_wheel_scrolling: view_ctx.smooth_wheel_scrolling,
                         card_width_mode: surface.card_width_mode,
                         max_card_width: surface.max_card_width,

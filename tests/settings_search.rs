@@ -97,15 +97,26 @@ mod iced_tests {
             "keybindings must be ordered last: {sec_ids:?}"
         );
 
-        let chan_font_res = shell
+        let post_font_res = shell
             .settings()
-            .search_settings("chan font", shell.router().runtime());
+            .search_settings("post font", shell.router().runtime());
         assert!(
-            chan_font_res
+            post_font_res
+                .groups
+                .iter()
+                .any(|g| g.section_id == "appearance"),
+            "expected global appearance match for 'post font'"
+        );
+
+        let chan_width_res = shell
+            .settings()
+            .search_settings("chan width", shell.router().runtime());
+        assert!(
+            chan_width_res
                 .groups
                 .iter()
                 .any(|g| g.section_id.starts_with("chan:")),
-            "expected chan match for 'chan font'"
+            "expected chan match for 'chan width'"
         );
 
         // 2. Live in-place mutation of a global Toggle directly from SettingsSearchResults

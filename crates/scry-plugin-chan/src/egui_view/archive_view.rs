@@ -52,7 +52,7 @@ pub fn ui_archive_view(
     let session = snap.tab(tab_id).unwrap_or(&core.default_state);
     let is_private = ctx.is_private || core.is_tab_private(snap.tabs, snap.topology(), tab_id);
     let tab_kind = TabKind::View(route.clone());
-    let font_scale = core.settings.effective_post_font_scale();
+    let font_scale = scry_core::post_font_scale(ctx.post_font_size);
     let width_mode = core.settings.post_card_width_mode;
     let max_card_width = core.settings.effective_post_card_max_width();
     let op_max_h_setting = core.settings.effective_op_comment_max_height();
@@ -526,7 +526,7 @@ fn render_archive_record_card(
     out_messages: &mut Vec<Message>,
 ) -> scry_egui::UniversalCardResponse {
     let p = ctx.palette;
-    let scale = core.settings.effective_post_font_scale();
+    let scale = scry_core::post_font_scale(ctx.post_font_size);
     let s_body = (13.0 * scale).round();
     let s_meta = (11.0 * scale).round();
     let width_mode = core.settings.post_card_width_mode;

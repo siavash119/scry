@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
-use scry_core::{TabId, TimestampDisplayMode, VIRTUAL_STREAM_CARD_SPACING};
+use scry_core::{CardWidthMode, TabId, TimestampDisplayMode, VIRTUAL_STREAM_CARD_SPACING};
 use scry_egui::{
     AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CardSlotRects,
     CustomColorsExt, EguiPanelMeta, EguiViewContext, EguiVirtualStreamState, IntoRegisteredPlugin,
@@ -27,8 +27,8 @@ use egui::{
 };
 
 use crate::core::card_spec::{
-    build_stream_item_card_spec_with_index, card_padding_for_depth, format_compact_count,
-    format_poll_option_line, format_x_post_timestamp, to_core_tile_kind,
+    build_nested_node_card_spec, build_stream_item_card_spec_with_index, card_padding_for_depth,
+    format_compact_count, format_poll_option_line, format_x_post_timestamp, to_core_tile_kind,
     unloaded_reply_count_for_post,
 };
 use crate::core::nested_replies::{
@@ -318,7 +318,7 @@ impl XEguiView {
         emit: &mut dyn FnMut(XMessage),
     ) {
         let p = ctx.palette;
-        let scale: f32 = 1.0;
+        let scale = scry_core::post_font_scale(ctx.post_font_size);
 
         if let Some(tab) = tab_opt
             && let Some(ref recovery) = tab.auth_recovery
@@ -385,7 +385,8 @@ impl XEguiView {
         let max_card_w = core.settings.max_card_width as f32;
 
         let timestamp_display_mode = ctx.timestamp_display_mode;
-        let filter_hash = Self::compute_filter_hash(core, tab, timestamp_display_mode);
+        let filter_hash =
+            Self::compute_filter_hash(core, tab, timestamp_display_mode, ctx.post_font_size);
         let width_key = compute_egui_stream_geometry_key(
             vp_w,
             vp_h,
@@ -1157,6 +1158,7 @@ impl XEguiView {
         core: &XCore,
         tab: &XTabSession,
         timestamp_display_mode: TimestampDisplayMode,
+        post_font_size: u16,
     ) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         tab.projection(&core.settings).revision.hash(&mut h);
@@ -1183,6 +1185,7 @@ impl XEguiView {
         tab.stream.selection.state_hash().hash(&mut h);
         tab.stream.sub_focus.hash(&mut h);
         timestamp_display_mode.hash(&mut h);
+        post_font_size.hash(&mut h);
         h.finish()
     }
 }
@@ -1303,6 +1306,8 @@ fn render_egui_nested_nodes(
     row_emits_ref: &std::cell::RefCell<Vec<XMessage>>,
     nested_slots_ref: &std::cell::RefCell<Vec<NestedSlotEntry>>,
 ) {
+    let width_mode = core.settings.card_width_mode;
+    let max_card_w = core.settings.max_card_width as f32;
     Frame::NONE
         .inner_margin(Margin {
             left: 0,
@@ -1325,6 +1330,20 @@ fn render_egui_nested_nodes(
                         Some(XSubKey::NestedPost { path, .. }) if path == node.path
                     );
                     let path_copy = node.path;
+                    let nested_spec = (width_mode == CardWidthMode::Tight).then(|| {
+                        build_nested_node_card_spec(
+                            node,
+                            tab,
+                            &core.settings,
+                            scale,
+                            timestamp_display_mode,
+                            &|mid| {
+                                tab.media_origs
+                                    .get(mid)
+                                    .is_some_and(|fk| store.is_media_available(fk.clone()))
+                            },
+                        )
+                    });
 
                     let Some(ref post) = node.post else {
                         let lbl = if node.is_loading {
@@ -1335,6 +1354,7 @@ fn render_egui_nested_nodes(
                         let resp = show_nested_card_rail(ui, is_sub_focused, false, p, |ui| {
                             UniversalCard::new(depth, p)
                                 .id(Id::unique(("x_egui_nested_placeholder", tab_id, path_copy)))
+                                .width_mode(width_mode, max_card_w, nested_spec.as_ref())
                                 .background_override(Some(bg_color))
                                 .padding([8.0, 12.0])
                                 .compact(true)
@@ -1378,6 +1398,7 @@ fn render_egui_nested_nodes(
                     let nested_tile_rects_cell = std::cell::RefCell::new(Vec::<egui::Rect>::new());
                     let mut card = UniversalCard::new(depth, p)
                         .id(Id::unique(("x_egui_nested_card", tab_id, path_copy)))
+                        .width_mode(width_mode, max_card_w, nested_spec.as_ref())
                         .background_override(Some(bg_color))
                         .padding([8.0, 12.0])
                         .font_scale(scale)
@@ -2238,7 +2259,7 @@ impl PluginView<XCore> for XEguiView {
         emit: &mut dyn FnMut(XMessage),
     ) {
         let p = ctx.palette;
-        let scale: f32 = 1.0;
+        let scale = scry_core::post_font_scale(ctx.post_font_size);
         let tab_opt = snap.tab(tab_id);
         let mode = tab_opt
             .map(XTabSession::display_mode)
@@ -2707,6 +2728,8 @@ fn render_egui_nested_nodes_for_screenshot(
     let tab = &job.tab_state;
     let tab_id = job.tab_id;
     let timestamp_display_mode = TimestampDisplayMode::SystemTime;
+    let width_mode = job.settings.card_width_mode;
+    let max_card_w = job.settings.max_card_width as f32;
 
     Frame::NONE
         .inner_margin(Margin {
@@ -2725,6 +2748,20 @@ fn render_egui_nested_nodes_for_screenshot(
                     } else {
                         p.bg_input
                     };
+                    let nested_spec = (width_mode == CardWidthMode::Tight).then(|| {
+                        build_nested_node_card_spec(
+                            node,
+                            tab,
+                            &job.settings,
+                            scale,
+                            timestamp_display_mode,
+                            &|mid| {
+                                tab.media_origs
+                                    .get(mid)
+                                    .is_some_and(|fk| store.is_media_available(fk.clone()))
+                            },
+                        )
+                    });
                     let Some(ref post) = node.post else {
                         let lbl = format!("Post #{} unavailable", node.status_id);
                         let _ = show_nested_card_rail(ui, false, true, p, |ui| {
@@ -2734,6 +2771,7 @@ fn render_egui_nested_nodes_for_screenshot(
                                     tab_id,
                                     node.path.as_slice(),
                                 )))
+                                .width_mode(width_mode, max_card_w, nested_spec.as_ref())
                                 .background_override(Some(bg_color))
                                 .padding(scry_egui::CardPadding::new(8.0, 12.0, 8.0, 12.0))
                                 .compact(true)
@@ -2753,6 +2791,7 @@ fn render_egui_nested_nodes_for_screenshot(
 
                     let mut card = UniversalCard::new(depth, p)
                         .id(Id::unique(("x_shot_nested", tab_id, node.path.as_slice())))
+                        .width_mode(width_mode, max_card_w, nested_spec.as_ref())
                         .background_override(Some(bg_color))
                         .padding(scry_egui::CardPadding::new(8.0, 12.0, 8.0, 12.0))
                         .font_scale(scale)
@@ -3303,4 +3342,21 @@ pub fn render_x_screenshot_job(
                 });
             });
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn post_font_size_changes_egui_filter_hash() {
+        let core = XCore::new();
+        let tab = XTabSession::default();
+        let h_13 = XEguiView::compute_filter_hash(&core, &tab, TimestampDisplayMode::SystemTime, 13);
+        let h_20 = XEguiView::compute_filter_hash(&core, &tab, TimestampDisplayMode::SystemTime, 20);
+        assert_ne!(
+            h_13, h_20,
+            "Changing post_font_size from 13 to 20 must invalidate egui filter_hash"
+        );
+    }
 }

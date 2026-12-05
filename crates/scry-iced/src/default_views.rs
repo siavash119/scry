@@ -504,6 +504,7 @@ pub struct UnifiedFeedViewContext<'a, 'b> {
     pub image_scaling_mode: ImageScalingMode,
     pub timestamp_display_mode: scry_core::TimestampDisplayMode,
     pub scale_factor: f32,
+    pub post_font_size: u16,
     pub smooth_wheel_scrolling: bool,
     pub card_width_mode: CardWidthMode,
     pub max_card_width: f32,
@@ -532,6 +533,7 @@ pub fn view_container_unified_feed<'a>(
     let image_scaling_mode = ctx.image_scaling_mode;
     let timestamp_display_mode = ctx.timestamp_display_mode;
     let scale_factor = ctx.scale_factor;
+    let font_scale = scry_core::post_font_scale(ctx.post_font_size);
     let smooth_wheel = ctx.smooth_wheel_scrolling;
     let card_width_mode = ctx.card_width_mode;
     let max_card_width = ctx.max_card_width;
@@ -646,12 +648,16 @@ pub fn view_container_unified_feed<'a>(
             .focused(Some(focused_idx));
         cfg.width_mode = card_width_mode;
         cfg.max_card_width = max_card_width;
-        let extra_stub_hash = if collapsed_stub_reasons.is_empty() && filter_query.is_empty() {
+        let extra_stub_hash = if collapsed_stub_reasons.is_empty()
+            && filter_query.is_empty()
+            && ctx.post_font_size == scry_core::DEFAULT_POST_FONT_SIZE_PT
+        {
             0
         } else {
             let mut stub_hasher = std::collections::hash_map::DefaultHasher::new();
             collapsed_stub_reasons.len().hash(&mut stub_hasher);
             filter_query.hash(&mut stub_hasher);
+            ctx.post_font_size.hash(&mut stub_hasher);
             stub_hasher.finish()
         };
         cfg.state_hash = unified_feed_state_hash(
@@ -672,7 +678,7 @@ pub fn view_container_unified_feed<'a>(
                 let item = &items[idx];
                 let item_key = item.stable_u64_key();
                 let is_matched = matched_flags.get(idx).copied().unwrap_or(false);
-                unified_feed_card_spec(
+                let mut spec = unified_feed_card_spec(
                     item,
                     collapsed_stub_reasons.get(&item_key).map(String::as_str),
                     is_matched,
@@ -680,7 +686,9 @@ pub fn view_container_unified_feed<'a>(
                     Some(media_cache),
                     est_inner_w,
                     max_exp_h,
-                )
+                );
+                spec.font_scale = font_scale;
+                spec
             },
             |idx, width_len, outer_w| {
                 let item = &items[idx];
@@ -698,6 +706,7 @@ pub fn view_container_unified_feed<'a>(
                     return UniversalCard::new(idx, &p)
                         .id(unified_feed_card_id(container_id, idx))
                         .width(width_len)
+                        .font_scale(font_scale)
                         .focused(is_focused)
                         .matched(is_matched)
                         .collapsed_stub(
@@ -744,6 +753,7 @@ pub fn view_container_unified_feed<'a>(
                 let mut card = UniversalCard::new(idx, &p)
                     .id(unified_feed_card_id(container_id, idx))
                     .width(width_len)
+                    .font_scale(font_scale)
                     .focused(is_focused)
                     .matched(is_matched)
                     .semantic_border(semantic_border)
@@ -779,13 +789,16 @@ pub fn view_container_unified_feed<'a>(
                         && !a.is_empty()
                     {
                         card = card.push_header_item(
-                            text(a.clone()).size(13.5).color(p.text_primary).boxed(),
+                            text(a.clone())
+                                .size(13.5 * font_scale)
+                                .color(p.text_primary)
+                                .boxed(),
                         );
                     }
                     if !handle.is_empty() {
                         card = card.push_header_item(
                             text(handle.clone())
-                                .size(12.5)
+                                .size(12.5 * font_scale)
                                 .color(p.text_secondary)
                                 .boxed(),
                         );
@@ -808,13 +821,16 @@ pub fn view_container_unified_feed<'a>(
                             );
                             card = card.push_header_item(
                                 iced::widget::rich_text(built)
-                                    .size(13.5)
+                                    .size(13.5 * font_scale)
                                     .color(p.accent)
                                     .boxed(),
                             );
                         } else {
                             card = card.push_header_item(
-                                text(t.clone()).size(13.5).color(p.accent).boxed(),
+                                text(t.clone())
+                                    .size(13.5 * font_scale)
+                                    .color(p.accent)
+                                    .boxed(),
                             );
                         }
                     }
@@ -835,13 +851,16 @@ pub fn view_container_unified_feed<'a>(
                         );
                         card = card.push_header_item(
                             iced::widget::rich_text(built)
-                                .size(13.5)
+                                .size(13.5 * font_scale)
                                 .color(p.accent)
                                 .boxed(),
                         );
                     } else {
                         card = card.push_header_item(
-                            text(hdr_txt).size(13.5).color(p.accent).boxed(),
+                            text(hdr_txt)
+                                .size(13.5 * font_scale)
+                                .color(p.accent)
+                                .boxed(),
                         );
                     }
                 }
@@ -849,7 +868,7 @@ pub fn view_container_unified_feed<'a>(
                 if !time_str.is_empty() {
                     card = card.push_header_item(
                         text(time_str)
-                            .size(11.5)
+                            .size(11.5 * font_scale)
                             .wrapping(iced::widget::text::Wrapping::None)
                             .color(p.text_muted)
                             .boxed(),
@@ -863,7 +882,7 @@ pub fn view_container_unified_feed<'a>(
                 for sub_line in unified_feed_sub_header_lines(item) {
                     card = card.push_sub_header(
                         text(sub_line)
-                            .size(11.5)
+                            .size(11.5 * font_scale)
                             .color(p.text_secondary)
                             .boxed(),
                     );
@@ -887,7 +906,7 @@ pub fn view_container_unified_feed<'a>(
                             false,
                         );
                         iced::widget::rich_text(built)
-                            .size(13.0)
+                            .size(13.0 * font_scale)
                             .color(p.text_primary)
                             .width(Length::Fill)
                             .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
@@ -899,7 +918,7 @@ pub fn view_container_unified_feed<'a>(
                             item_key,
                             None,
                             &item.body_summary,
-                            SelectableBodyStyle::new(&p, 1.0, 13.0),
+                            SelectableBodyStyle::new(&p, font_scale, 13.0),
                             move |message| DefaultViewMessage::UnifiedFeedStream {
                                 container_id,
                                 message,
@@ -1085,9 +1104,12 @@ pub fn view_container_unified_feed<'a>(
                     };
                     let quote_el = button(
                         column![
-                            text(q_author).size(12).color(p.text_primary).boxed(),
+                            text(q_author)
+                                .size(12.0 * font_scale)
+                                .color(p.text_primary)
+                                .boxed(),
                             text(q_body)
-                                .size(12.5)
+                                .size(12.5 * font_scale)
                                 .color(p.text_secondary)
                                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                                 .boxed(),

@@ -4520,13 +4520,12 @@ fn test_egui_post_selection_includes_post_number_skips_replies_label_and_post_fo
         .map(|s| s.content_height())
         .unwrap_or(0.0);
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::Settings(SettingsMessage::NumericInputChanged {
-            field: scry_plugin_chan::model::settings::SettingsNumericField::PostFontSizePt,
-            value: "22".to_string(),
-        }),
-    );
+    for _ in 0..9 {
+        shell.apply_settings_event(scry_runtime::SettingsEvent::ui(
+            scry_runtime::ShellSettingsMessage::IncreasePostFontSize,
+            false,
+        ));
+    }
     settle_frames(&mut shell, &ctx);
 
     let h_22pt = scry_egui::card_rect_by_id(
@@ -4680,7 +4679,6 @@ fn test_egui_post_header_and_filename_compact_spacing_on_you_and_search_match_po
 fn test_egui_comment_galleys_never_corrupt_atlas_uvs_across_scaling_and_style_updates() {
     use scry_core::ShellCommand;
     use scry_runtime::{SettingsEvent, ShellSettingsMessage};
-    use scry_plugin_chan::core::SettingsMessage;
     use scry_plugin_chan::egui_view::rich_comment::{RenderedCommentInspection, build_comment_layout_job};
 
     let (_sandbox, mut shell, ctx) =
@@ -4793,17 +4791,16 @@ fn test_egui_comment_galleys_never_corrupt_atlas_uvs_across_scaling_and_style_up
     let _ = shell.run_headless_frame(&ctx, raw());
     check_uvs(&ctx, "after_global_theme_transfer_fn_atlas_reset");
 
-    // Minimised Repro 2 (Scaling / `fill_ratio() > 0.8` atlas wipe): Step through post font sizes &
-    // UI scales until `GlyphAtlas` exceeds 80% fill and resets at `begin_pass`, then return to `13pt` `1.0x`!
+    // Minimised Repro 2 (Scaling / `fill_ratio() > 0.8` atlas wipe): Step through global post font
+    // sizes & UI scales until `GlyphAtlas` exceeds 80% fill and resets at `begin_pass`, then return
+    // to `13pt` `1.0x`!
     for step in 0..22_u32 {
-        let pt = 12 + (step % 14);
-        shell.send_plugin_message::<ChanPlugin>(
-            CHAN_PLUGIN_ID,
-            Message::Settings(SettingsMessage::NumericInputChanged {
-                field: scry_plugin_chan::model::settings::SettingsNumericField::PostFontSizePt,
-                value: pt.to_string(),
-            }),
-        );
+        let msg = if (step / 10).is_multiple_of(2) {
+            ShellSettingsMessage::IncreasePostFontSize
+        } else {
+            ShellSettingsMessage::DecreasePostFontSize
+        };
+        shell.apply_settings_event(SettingsEvent::ui(msg, false));
         shell.execute_shell_command(Some(wid), ShellCommand::IncreaseUiScale);
         ctx.fonts_mut(|f| {
             let sample: String = (0..96_u32)
@@ -4818,13 +4815,10 @@ fn test_egui_comment_galleys_never_corrupt_atlas_uvs_across_scaling_and_style_up
         let _ = shell.run_headless_frame(&ctx, raw());
     }
     shell.execute_shell_command(Some(wid), ShellCommand::ResetUiScale);
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::Settings(SettingsMessage::NumericInputChanged {
-            field: scry_plugin_chan::model::settings::SettingsNumericField::PostFontSizePt,
-            value: "13".to_string(),
-        }),
-    );
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::ResetPostFontSize,
+        false,
+    ));
     let _ = shell.run_headless_frame(&ctx, raw());
     let _ = shell.run_headless_frame(&ctx, raw());
     check_uvs(&ctx, "after_scaling_atlas_overflow_reset");
