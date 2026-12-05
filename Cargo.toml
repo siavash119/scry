@@ -39,7 +39,7 @@ fontique = { version = "0.14.0", default-features = false, features = ["system",
 harfrust = "0.16.2"
 skrifa = { version = "0.50.0", default-features = false, features = ["std", "autohint_shaping"] }
 system-fonts = "0.1.2"
-wgpu = { version = "31.0", default-features = false, features = ["std", "wgsl", "vulkan", "gles", "metal", "dx12"] }
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "vulkan", "gles", "metal", "dx12"] }
 pollster = "1.0"
 arboard = "3.7"
 bytes = "1.12"

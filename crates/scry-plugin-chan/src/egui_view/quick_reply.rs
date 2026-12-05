@@ -1809,8 +1809,8 @@ fn render_auth_and_captcha_section(
                                     .corner_radius(CornerRadius::same(3))
                                     .inner_margin(Margin::same(2))
                                     .show(ui, |ui| {
-                                        let ratio = title_tex.size_vec2().x
-                                            / title_tex.size_vec2().y.max(1.0);
+                                        let ratio = title_tex.resolution_vec2().x
+                                            / title_tex.resolution_vec2().y.max(1.0);
                                         let tw = (48.0 * ratio).clamp(80.0, 260.0);
                                         ui.add(
                                             Image::from_texture((
@@ -1980,7 +1980,7 @@ fn render_auth_and_captcha_section(
                                     (challenge.bg_width as f32)
                                         * (img_h / (challenge.img_height.max(1) as f32))
                                 } else {
-                                    bg_tex.size_vec2().x
+                                    bg_tex.resolution_vec2().x
                                 };
                                 let bg_rect = Rect::from_min_size(
                                     puzzle_rect.min + Vec2::new(draft.captcha_slider_offset, 0.0),

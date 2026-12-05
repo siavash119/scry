@@ -58,6 +58,7 @@ struct CachedPlatformFonts {
 struct BitmapEmojiFont {
     bytes: Arc<Vec<u8>>,
     index: u32,
+    harf_font: harfrust::Font,
 }
 
 impl BitmapEmojiFont {
@@ -66,9 +67,12 @@ impl BitmapEmojiFont {
         if font_ref.bitmap_strikes().is_empty() {
             return None;
         }
+        let dyn_bytes: Arc<dyn AsRef<[u8]> + Send + Sync> = blob.bytes.clone();
+        let harf_font = harfrust::Font::new(dyn_bytes, blob.index)?;
         Some(Self {
             bytes: blob.bytes,
             index: blob.index,
+            harf_font,
         })
     }
 
@@ -82,7 +86,7 @@ impl BitmapEmojiFont {
         }
 
         let font_ref = skrifa::FontRef::from_index(self.bytes.as_slice(), self.index).ok()?;
-        let glyph_id = resolve_cluster_glyph_id(&font_ref, req.cluster)?;
+        let glyph_id = resolve_cluster_glyph_id(&self.harf_font, req.cluster)?;
         let strikes = font_ref.bitmap_strikes();
         let bmp = strikes.glyph_for_size(skrifa::instance::Size::new(font_size_px), glyph_id)?;
 
@@ -157,31 +161,30 @@ fn should_rasterize_as_color_emoji(cluster: &str) -> bool {
 }
 
 fn resolve_cluster_glyph_id(
-    font_ref: &skrifa::FontRef<'_>,
+    harf_font: &harfrust::Font,
     cluster: &str,
 ) -> Option<skrifa::GlyphId> {
     // Strip presentation variation selectors when shaping against color bitmap fonts whose `cmap`
     // maps base codepoints directly (e.g. `🕶️` -> `🕶`) if the full cluster leaves `.notdef`s.
-    if let Some(gid) = shape_single_glyph_id(font_ref, cluster) {
+    if let Some(gid) = shape_single_glyph_id(harf_font, cluster) {
         return Some(gid);
     }
     if cluster.contains('\u{FE0F}') {
         let stripped: String = cluster.chars().filter(|&c| c != '\u{FE0F}').collect();
         if !stripped.is_empty() {
-            return shape_single_glyph_id(font_ref, &stripped);
+            return shape_single_glyph_id(harf_font, &stripped);
         }
     }
     None
 }
 
-fn shape_single_glyph_id(font_ref: &skrifa::FontRef<'_>, text: &str) -> Option<skrifa::GlyphId> {
-    let shaper_data = harfrust::ShaperData::new(font_ref);
-    let shaper = shaper_data.shaper(font_ref).build();
-    let mut buffer = harfrust::UnicodeBuffer::new();
+fn shape_single_glyph_id(harf_font: &harfrust::Font, text: &str) -> Option<skrifa::GlyphId> {
+    let shaper = harfrust::ShaperFont::new(harf_font);
+    let mut buffer = harfrust::Buffer::new();
     buffer.push_str(text);
     buffer.guess_segment_properties();
-    let output = shaper.shape(buffer, harfrust::ShapeOptions::default());
-    let infos = output.glyph_infos();
+    harfrust::shape(&shaper, &mut buffer, harfrust::ShapeOptions::default()).ok()?;
+    let infos = buffer.glyph_infos();
     if infos.len() != 1 {
         return None;
     }

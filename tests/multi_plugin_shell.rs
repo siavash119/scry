@@ -7819,6 +7819,101 @@ fn test_detached_reply_window_never_steals_focus_on_periodic_ticks_or_unrelated_
     );
 }
 
+#[test]
+fn test_user_defined_short_protocols_defaults_and_settings_editing() {
+    let sandbox = TestSandbox::new("short_protocols_defaults_and_custom");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
+    let mut router = ViewRouter::new();
+    router.register_plugin(ChanPlugin::new_plugin());
+    router.register_plugin(scry_plugin_x::XPlugin::new());
+    router.register_plugin(scry_plugin_reddit::RedditPlugin::new());
+    router.register_plugin(NotesPlugin::new());
+    let (mut shell, _) = BrowserShell::new(profile, router);
+
+    let submit = |shell: &mut BrowserShell, url: &str| {
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+            url.to_string(),
+        )));
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+    };
+    let active_route = |shell: &BrowserShell| {
+        shell
+            .workspace()
+            .focused_window()
+            .and_then(|w| w.tab_tree().get_active_tab())
+            .and_then(|n| n.kind.as_view())
+            .cloned()
+    };
+
+    // 1. Default `4:` -> 4chan
+    submit(&mut shell, "4:/g/");
+    let r4 = active_route(&shell).expect("4chan route");
+    assert_eq!(r4.plugin_id, CHAN_PLUGIN_ID);
+    assert!(
+        r4.uri.contains("boards.4chan.org/g"),
+        "expected 4chan /g/ route, got {}",
+        r4.uri
+    );
+
+    // 2. Default `8:` -> 8chan.moe
+    submit(&mut shell, "8:/v/");
+    let r8 = active_route(&shell).expect("8chan route");
+    assert_eq!(r8.plugin_id, CHAN_PLUGIN_ID);
+    assert!(
+        r8.uri.contains("8chan.moe/v"),
+        "expected 8chan /v/ route, got {}",
+        r8.uri
+    );
+
+    // 3. Default `x:` -> x.com
+    submit(&mut shell, "x:rustlang");
+    let rx = active_route(&shell).expect("x route");
+    assert_eq!(rx.plugin_id, scry_plugin_x::X_PLUGIN_ID);
+    assert!(
+        rx.uri.contains("x.com/rustlang"),
+        "expected x.com/rustlang route, got {}",
+        rx.uri
+    );
+
+    // 4. Default `r:` -> reddit (`r:/r/rust` -> subreddit route)
+    submit(&mut shell, "r:/r/rust");
+    let reddit_route = active_route(&shell).expect("reddit route");
+    assert_eq!(reddit_route.plugin_id, scry_plugin_reddit::REDDIT_PLUGIN_ID);
+    assert!(
+        reddit_route.uri.contains("/r/rust"),
+        "expected /r/rust route, got {}",
+        reddit_route.uri
+    );
+
+    // 5. User-defined custom short protocol via SettingsController
+    let custom_text = format!(
+        "{}\nrs: = https://www.reddit.com/r/\n",
+        scry_core::format_short_protocols_text(&scry_core::default_short_protocols())
+    );
+    let _ = shell.update(ShellMessage::Settings(scry_iced::SettingsEvent::ui(
+        scry_runtime::ShellSettingsMessage::SetShortProtocolsText(custom_text),
+        false,
+    )));
+    submit(&mut shell, "rs:programming");
+    let custom_route = active_route(&shell).expect("custom reddit route");
+    assert_eq!(custom_route.plugin_id, scry_plugin_reddit::REDDIT_PLUGIN_ID);
+    assert!(
+        custom_route.uri.contains("/r/programming"),
+        "expected /r/programming route, got {}",
+        custom_route.uri
+    );
+
+    // 6. ResetShortProtocols restores defaults
+    let _ = shell.update(ShellMessage::Settings(scry_iced::SettingsEvent::ui(
+        scry_runtime::ShellSettingsMessage::ResetShortProtocols,
+        false,
+    )));
+    assert_eq!(
+        shell.settings().short_protocols,
+        scry_core::default_short_protocols()
+    );
+}
+
 
 
 

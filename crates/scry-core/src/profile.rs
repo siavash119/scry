@@ -436,6 +436,163 @@ impl TimestampDisplayMode {
     }
 }
 
+/// A user-defined short protocol alias mapping a prefix (such as `4`, `8`, `x`, or `r`)
+/// to a base URL (or `{}`-templated URL) for fast address-bar and CLI navigation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortProtocolMapping {
+    pub prefix: String,
+    pub target: String,
+}
+
+const RESERVED_SHORT_PROTOCOLS: &[&str] = &[
+    "http",
+    "https",
+    "scry",
+    "note",
+    "file",
+    "about",
+    "mailto",
+    "javascript",
+    "data",
+];
+
+/// Returns the default short protocol mappings (`4:`, `8:`, `x:`, `r:`).
+pub fn default_short_protocols() -> Vec<ShortProtocolMapping> {
+    vec![
+        ShortProtocolMapping {
+            prefix: "4".to_string(),
+            target: "https://boards.4chan.org/".to_string(),
+        },
+        ShortProtocolMapping {
+            prefix: "8".to_string(),
+            target: "https://8chan.moe/".to_string(),
+        },
+        ShortProtocolMapping {
+            prefix: "x".to_string(),
+            target: "https://x.com/".to_string(),
+        },
+        ShortProtocolMapping {
+            prefix: "r".to_string(),
+            target: "https://www.reddit.com/".to_string(),
+        },
+    ]
+}
+
+/// Normalizes a short protocol prefix (strips trailing `:`, lowercases, validates characters,
+/// and rejects reserved built-in schemes such as `http`, `https`, `scry`, and `note`).
+pub fn normalize_short_protocol_prefix(raw: &str) -> Option<String> {
+    let stripped = raw.trim().trim_end_matches(':').trim();
+    if stripped.is_empty() {
+        return None;
+    }
+    if !stripped
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-'))
+    {
+        return None;
+    }
+    let lower = stripped.to_ascii_lowercase();
+    if RESERVED_SHORT_PROTOCOLS.contains(&lower.as_str()) {
+        return None;
+    }
+    Some(lower)
+}
+
+/// Normalizes and deduplicates a list of [`ShortProtocolMapping`] entries.
+pub fn normalize_short_protocols(entries: Vec<ShortProtocolMapping>) -> Vec<ShortProtocolMapping> {
+    let mut out: Vec<ShortProtocolMapping> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some(prefix) = normalize_short_protocol_prefix(&entry.prefix) else {
+            continue;
+        };
+        let target: String = entry
+            .target
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n')
+            .collect();
+        let target = target.trim().to_string();
+        if target.is_empty() {
+            continue;
+        }
+        if let Some(existing) = out.iter_mut().find(|e| e.prefix == prefix) {
+            existing.target = target;
+        } else {
+            out.push(ShortProtocolMapping { prefix, target });
+        }
+    }
+    out
+}
+
+/// Expands a short protocol input such as `r:/r/rust`, `4:/g/`, `8:/v/`, or `x:rustlang`
+/// using `protocols`. Returns `None` when `raw` does not match any configured prefix.
+pub fn expand_short_protocol(raw: &str, protocols: &[ShortProtocolMapping]) -> Option<String> {
+    let trimmed = raw.trim();
+    let (raw_prefix, rest) = trimmed.split_once(':')?;
+    let prefix = normalize_short_protocol_prefix(raw_prefix)?;
+    let mapping = protocols
+        .iter()
+        .find(|p| p.prefix.eq_ignore_ascii_case(&prefix))?;
+    let target = mapping.target.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let rest_trimmed = rest.trim();
+    if target.contains("{}") {
+        return Some(target.replace("{}", rest_trimmed));
+    }
+    let base = target.trim_end_matches('/');
+    let tail = rest_trimmed.trim_start_matches('/');
+    if tail.is_empty() {
+        Some(format!("{base}/"))
+    } else {
+        Some(format!("{base}/{tail}"))
+    }
+}
+
+/// Formats short protocol mappings as editable `prefix: = target` lines.
+pub fn format_short_protocols_text(protocols: &[ShortProtocolMapping]) -> String {
+    protocols
+        .iter()
+        .map(|p| format!("{}: = {}", p.prefix, p.target))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Parses multiline `prefix: = target` (or `prefix = target`) text into normalized
+/// [`ShortProtocolMapping`] entries, ignoring blank lines and `#` comments.
+pub fn parse_short_protocols_text(input: &str) -> Result<Vec<ShortProtocolMapping>, String> {
+    let mut parsed = Vec::new();
+    for (idx, line) in input.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let line_no = idx + 1;
+        let Some((lhs, rhs)) = trimmed.split_once('=') else {
+            return Err(format!(
+                "Line {line_no}: expected `prefix: = https://example.com/`"
+            ));
+        };
+        let Some(prefix) = normalize_short_protocol_prefix(lhs) else {
+            return Err(format!(
+                "Line {line_no}: invalid or reserved protocol prefix `{}`",
+                lhs.trim()
+            ));
+        };
+        let target = rhs.trim();
+        if target.is_empty() {
+            return Err(format!(
+                "Line {line_no}: target URL for `{prefix}:` cannot be empty"
+            ));
+        }
+        parsed.push(ShortProtocolMapping {
+            prefix,
+            target: target.to_string(),
+        });
+    }
+    Ok(normalize_short_protocols(parsed))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShellSettings {
     #[serde(default = "default_ui_scale")]
@@ -547,6 +704,9 @@ pub struct ShellSettings {
     /// Token-expanded filename templates for single-card, `StreamSelection`, and full-stream captures.
     #[serde(default)]
     pub screenshot_filename_config: crate::screenshot::ScreenshotFilenameConfig,
+    /// User-defined short protocol aliases (`4:`, `8:`, `x:`, `r:` by default).
+    #[serde(default = "default_short_protocols")]
+    pub short_protocols: Vec<ShortProtocolMapping>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_config_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -602,6 +762,7 @@ impl Default for ShellSettings {
             screenshot_storage_mode: crate::screenshot::ScreenshotStorageMode::default(),
             screenshot_render_width: None,
             screenshot_filename_config: crate::screenshot::ScreenshotFilenameConfig::default(),
+            short_protocols: default_short_protocols(),
             custom_config_dir: None,
             custom_data_dir: None,
             custom_session_file: None,
@@ -633,6 +794,7 @@ impl ShellSettings {
         self.screenshot_render_width =
             crate::screenshot::normalize_screenshot_render_width(self.screenshot_render_width);
         self.screenshot_filename_config.normalize();
+        self.short_protocols = normalize_short_protocols(std::mem::take(&mut self.short_protocols));
         let sanitized_ua: String = self
             .default_user_agent
             .chars()
@@ -995,6 +1157,11 @@ impl ShellSettings {
     /// Resets `tab_font_size` to [`DEFAULT_TAB_FONT_SIZE_PT`] (`12`).
     pub fn reset_tab_font_size(&mut self) {
         self.tab_font_size = DEFAULT_TAB_FONT_SIZE_PT;
+    }
+
+    /// Expands `raw` against [`ShellSettings::short_protocols`] if its prefix matches.
+    pub fn expand_short_protocol(&self, raw: &str) -> Option<String> {
+        expand_short_protocol(raw, &self.short_protocols)
     }
 
     /// Returns the normalized global post/card/note font point size (`9..=28`, default `13`).
@@ -1917,5 +2084,58 @@ mod tests {
         let imported_explicit =
             SettingsBundle::from_json_str(explicit_bundle_json).expect("import explicit bundle");
         assert_eq!(imported_explicit.shell.post_font_size, 14);
+    }
+
+    #[test]
+    fn test_short_protocols_defaults_expansion_and_text_roundtrip() {
+        let s = ShellSettings::default();
+        assert_eq!(
+            s.expand_short_protocol("4:/g/").as_deref(),
+            Some("https://boards.4chan.org/g/")
+        );
+        assert_eq!(
+            s.expand_short_protocol("4:g/catalog").as_deref(),
+            Some("https://boards.4chan.org/g/catalog")
+        );
+        assert_eq!(
+            s.expand_short_protocol("8:/v/").as_deref(),
+            Some("https://8chan.moe/v/")
+        );
+        assert_eq!(
+            s.expand_short_protocol("x:rustlang").as_deref(),
+            Some("https://x.com/rustlang")
+        );
+        assert_eq!(
+            s.expand_short_protocol("r:/r/rust").as_deref(),
+            Some("https://www.reddit.com/r/rust")
+        );
+        assert_eq!(
+            s.expand_short_protocol("R:r/rust/comments/abc123/test").as_deref(),
+            Some("https://www.reddit.com/r/rust/comments/abc123/test")
+        );
+
+        // Reserved schemes are never shadowed
+        assert_eq!(s.expand_short_protocol("https://boards.4chan.org/g/"), None);
+        assert_eq!(s.expand_short_protocol("scry://settings"), None);
+        assert_eq!(s.expand_short_protocol("note:welcome"), None);
+
+        // Round-trip formatting + custom protocols + `{}` template
+        let formatted = format_short_protocols_text(&s.short_protocols);
+        let with_custom = format!(
+            "{formatted}\n# custom\ngh: = https://github.com/\nddg = https://duckduckgo.com/?q={{}}\n"
+        );
+        let parsed = parse_short_protocols_text(&with_custom).expect("parse custom protocols");
+        assert_eq!(
+            expand_short_protocol("gh:rust-lang/rust", &parsed).as_deref(),
+            Some("https://github.com/rust-lang/rust")
+        );
+        assert_eq!(
+            expand_short_protocol("ddg:rust", &parsed).as_deref(),
+            Some("https://duckduckgo.com/?q=rust")
+        );
+
+        // Reserved scheme rejected in parser
+        assert!(parse_short_protocols_text("https: = https://evil.example/").is_err());
+        assert!(parse_short_protocols_text("broken line without equals").is_err());
     }
 }

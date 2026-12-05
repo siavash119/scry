@@ -851,9 +851,11 @@ where
         if trimmed.is_empty() {
             return None;
         }
+        let expanded = self.settings.expand_short_protocol(trimmed);
+        let effective = expanded.as_deref().unwrap_or(trimmed);
         let is_standalone = self.settings.profile().is_standalone;
         if let Some((parsed_nav, fetch_task)) = self.router.as_mut().parse_url(
-            trimmed,
+            effective,
             active_route,
             is_private,
             &self.settings,
@@ -870,10 +872,10 @@ where
             .map(str::trim)
             .is_some_and(|s| !s.is_empty());
         if allow_os_default_fallback || has_explicit_fallback {
-            self.launch_or_record_external_url(trimmed, fx);
+            self.launch_or_record_external_url(effective, fx);
             None
         } else {
-            let unclaimed_route = PluginRoute::unclaimed(trimmed);
+            let unclaimed_route = PluginRoute::unclaimed(effective);
             let title = unclaimed_route.title.clone();
             Some(NavAction::FocusOrOpen {
                 route: unclaimed_route,
