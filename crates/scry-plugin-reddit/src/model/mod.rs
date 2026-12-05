@@ -12,7 +12,9 @@ pub use route::{
     RedditCommentSort, RedditListingSort, RedditRoute, RedditSearchSort, RedditTimeRange,
     RedditUserTab,
 };
-pub use settings::{RedditFilterAction, RedditFilterRule, RedditSettings};
+pub use settings::{
+    RedditFilterAction, RedditFilterRule, RedditSettings, RedditThreadViewMode,
+};
 pub use submission::{
     RedditCrosspost, RedditGalleryItem, RedditListingPage, RedditMediaKind, RedditSubmission,
     is_gif_url, resolve_giphy_urls,

@@ -30,6 +30,7 @@ pub enum RedditLinkTarget {
     ToggleArchiveThread(String),
     RevealSensitive(String),
     RevealStub(String),
+    JumpToComment(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

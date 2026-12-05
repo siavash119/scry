@@ -178,8 +178,8 @@ fn parse_old_reddit_html(html: &str, fallback_subreddit: &str) -> RedditListingP
         cursor = body_start;
 
         if has_truthy_attr(open_tag, "data-promoted")
-            || open_tag.contains("promotedlink")
-            || open_tag.contains("promoted ")
+            || has_css_class(open_tag, "promotedlink")
+            || has_css_class(open_tag, "promoted")
         {
             continue;
         }
@@ -243,9 +243,10 @@ fn parse_old_reddit_html(html: &str, fallback_subreddit: &str) -> RedditListingP
             .and_then(|s| s.trim().parse::<i64>().ok())
             .map(|ms| if ms > 10_000_000_000 { ms / 1000 } else { ms })
             .unwrap_or(0);
-        let over_18 = has_truthy_attr(open_tag, "data-nsfw") || open_tag.contains("over18");
-        let spoiler = has_truthy_attr(open_tag, "data-spoiler") || open_tag.contains("spoiler");
-        let stickied = open_tag.contains("stickied");
+        let over_18 = has_truthy_attr(open_tag, "data-nsfw") || has_css_class(open_tag, "over18");
+        let spoiler =
+            has_truthy_attr(open_tag, "data-spoiler") || has_css_class(open_tag, "spoiler");
+        let stickied = has_css_class(open_tag, "stickied");
 
         let media = infer_shreddit_media("", &url, &domain, snippet, "");
 
@@ -374,6 +375,11 @@ fn get_attr(tag: &str, name: &str) -> Option<String> {
         i += 1;
     }
     None
+}
+
+fn has_css_class(tag: &str, class_name: &str) -> bool {
+    get_attr(tag, "class")
+        .is_some_and(|cls| cls.split_whitespace().any(|tok| tok == class_name))
 }
 
 fn has_truthy_attr(tag: &str, name: &str) -> bool {

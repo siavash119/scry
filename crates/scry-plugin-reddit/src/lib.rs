@@ -31,8 +31,8 @@ pub use model::{
     RedditComment, RedditCommentNode, RedditCommentSort, RedditCommentTree, RedditCrosspost,
     RedditFilterAction, RedditFilterRule, RedditGalleryItem, RedditInlineMedia, RedditListingPage,
     RedditListingSort, RedditMediaKind, RedditMoreStub, RedditRoute, RedditSearchSort,
-    RedditSettings, RedditSubmission, RedditTimeRange, RedditUserTab, is_gif_url,
-    resolve_giphy_urls,
+    RedditSettings, RedditSubmission, RedditThreadViewMode, RedditTimeRange, RedditUserTab,
+    is_gif_url, resolve_giphy_urls,
 };
 pub use store::{CachedListingRecord, CachedThreadRecord, RedditStore, RedditStoreStats};
 

@@ -598,6 +598,17 @@ impl PluginView<RedditCore> for RedditEguiView {
                                     emit(RedditMessage::SelectCommentSort { tab_id, sort: s });
                                 }
                             }
+                            let thread_mode = sess.effective_thread_view_mode(&core.settings);
+                            let is_flat = thread_mode == crate::model::RedditThreadViewMode::Flat;
+                            if ui
+                                .selectable_label(
+                                    is_flat,
+                                    if is_flat { "≡ Flat" } else { "↳ Threaded" },
+                                )
+                                .clicked()
+                            {
+                                emit(RedditMessage::ToggleThreadViewMode(tab_id));
+                            }
                             if !is_priv {
                                 let lbl = if sess.is_archived {
                                     "💾 Archived"
