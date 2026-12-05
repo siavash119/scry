@@ -2177,6 +2177,11 @@ fn render_egui_trend_location_picker(
                             if resp.changed() {
                                 emit(XMessage::SetTrendLocationFilter { tab_id, query: q });
                             }
+                            if resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                emit(XMessage::SubmitTrendLocationFilter(tab_id));
+                            }
                             ui.label(
                                 RichText::new(summary_txt)
                                     .size((12.0 * scale).round())
@@ -2185,7 +2190,17 @@ fn render_egui_trend_location_picker(
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                            let typed_woeid = tab
+                                .location_filter_query
+                                .trim()
+                                .parse::<u32>()
+                                .ok()
+                                .filter(|&n| n > 0);
+                            let mut saw_typed_woeid = false;
                             for loc in filtered.into_iter().take(24) {
+                                if typed_woeid == Some(loc.woeid) {
+                                    saw_typed_woeid = true;
+                                }
                                 let is_active = loc.woeid == active_woeid;
                                 if ui
                                     .selectable_label(is_active, loc.display_label())
@@ -2196,6 +2211,14 @@ fn render_egui_trend_location_picker(
                                         woeid: loc.woeid,
                                     });
                                 }
+                            }
+                            if let Some(w) = typed_woeid
+                                && !saw_typed_woeid
+                                && ui
+                                    .selectable_label(w == active_woeid, format!("WOEID {w}"))
+                                    .clicked()
+                            {
+                                emit(XMessage::SelectTrendLocation { tab_id, woeid: w });
                             }
                         });
                     });
@@ -2254,9 +2277,9 @@ impl PluginView<XCore> for XEguiView {
                         if !snap.is_tab_private(tab_id) {
                             let is_pinned = tab_opt.is_some_and(|t| t.is_pinned);
                             let pin_lbl = if is_pinned {
-                                "📌 Pinned"
+                                "💾 Archived"
                             } else {
-                                "📌 Pin / Archive"
+                                "💾 Archive"
                             };
                             let r = ui.selectable_label(is_pinned, pin_lbl);
                             record_w(&r);

@@ -4802,6 +4802,7 @@ dependencies = [
  "scry-iced",
  "scry-plugin-chan",
  "scry-plugin-notes",
+ "scry-plugin-reddit",
  "scry-plugin-x",
  "scry-runtime",
  "serde_json",
@@ -4912,6 +4913,28 @@ dependencies = [
  "scry-runtime",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "scry-plugin-reddit"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "egui",
+ "egui_virtual_list",
+ "iced",
+ "reqwest",
+ "rusqlite",
+ "scry-core",
+ "scry-egui",
+ "scry-iced",
+ "scry-runtime",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

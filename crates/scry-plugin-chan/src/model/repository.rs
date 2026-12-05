@@ -101,7 +101,7 @@ pub fn is_cached_page_stale(
     }
     match refreshed_at_unix {
         None => true,
-        Some(ts) => now_unix.saturating_sub(ts) >= i64::from(stale_after_mins) * 60,
+        Some(ts) => scry_runtime::is_cache_stale(ts, stale_after_mins, now_unix),
     }
 }
 

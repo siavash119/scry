@@ -230,13 +230,13 @@ impl XCore {
                         SettingsControlSpec::SegmentedChoices {
                             label: Some("Retention Policy".to_string()),
                             description: Some(
-                                "Choose bounded RollingCache + PinnedArchive, permanent ArchiveEverything (preserving remotely deleted posts), or RAM-first PinnedOnly."
+                                "Choose bounded RollingCache + ThreadArchive, permanent ArchiveEverything (preserving remotely deleted posts), or RAM-first ArchivedOnly."
                                     .to_string(),
                             ),
                             options: vec![
                                 SettingsChoiceOption::new(
                                     "rolling_with_pinned",
-                                    "Rolling + Pinned",
+                                    "Rolling + Archived",
                                     self.settings.retention_policy
                                         == RetentionPolicy::RollingWithPinned,
                                     XMessage::SetRetentionPolicy(
@@ -254,7 +254,7 @@ impl XCore {
                                 ),
                                 SettingsChoiceOption::new(
                                     "pinned_only",
-                                    "Pinned Only",
+                                    "Archived Only",
                                     self.settings.retention_policy == RetentionPolicy::PinnedOnly,
                                     XMessage::SetRetentionPolicy(RetentionPolicy::PinnedOnly),
                                 ),
@@ -568,29 +568,71 @@ impl XCore {
                         ),
                         SettingsControlSpec::SegmentedChoices {
                             label: Some("Card Width Mode".to_string()),
-                            description: None,
+                            description: Some(
+                                "Tight shrinks cards horizontally to fit content up to max width; Fixed forces exact width; Expand stretches to full stream width."
+                                    .to_string(),
+                            ),
                             options: vec![
                                 SettingsChoiceOption::new(
                                     "tight",
-                                    "Tight",
+                                    "Tight (Hug Content)",
                                     self.settings.card_width_mode == CardWidthMode::Tight,
                                     XMessage::SetCardWidthMode(CardWidthMode::Tight),
                                 ),
                                 SettingsChoiceOption::new(
                                     "fixed",
-                                    "Fixed",
+                                    "Fixed Width",
                                     self.settings.card_width_mode == CardWidthMode::Fixed,
                                     XMessage::SetCardWidthMode(CardWidthMode::Fixed),
                                 ),
                                 SettingsChoiceOption::new(
                                     "expand",
-                                    "Expand",
+                                    "Expand (Full Width)",
                                     self.settings.card_width_mode == CardWidthMode::Expand,
                                     XMessage::SetCardWidthMode(CardWidthMode::Expand),
                                 ),
                             ],
                             trailing_badges: Vec::new(),
                             reset: None,
+                        },
+                        SettingsControlSpec::Stepper {
+                            label: "Card Max / Fixed Width".to_string(),
+                            description: Some(
+                                "Width in px for Tight max width or Fixed width (0 = unlimited / expand, or >= 240px with no upper limit)."
+                                    .to_string(),
+                            ),
+                            value_display: if self.settings.max_card_width == 0 {
+                                "Unlimited".to_string()
+                            } else {
+                                format!("{} px", self.settings.max_card_width)
+                            },
+                            inline_input: Some(
+                                SettingsInlineInput::new(
+                                    self.max_card_width_draft.clone(),
+                                    scry_core::DEFAULT_CARD_MAX_WIDTH.to_string(),
+                                    68.0,
+                                    XMessage::SetMaxCardWidthInput,
+                                )
+                                .with_submit(XMessage::CommitMaxCardWidthInput),
+                            ),
+                            decrement_label: "−40px".to_string(),
+                            on_decrement: Some(XMessage::StepMaxCardWidth(-40)),
+                            increment_label: "+40px".to_string(),
+                            on_increment: Some(XMessage::StepMaxCardWidth(40)),
+                            extra_chips: vec![SettingsButtonSpec::chip(
+                                "0 (No Cap)",
+                                XMessage::SetMaxCardWidth(0),
+                            )],
+                            reset: (self.settings.max_card_width
+                                != scry_core::DEFAULT_CARD_MAX_WIDTH)
+                                .then(|| {
+                                    SettingsButtonSpec::chip(
+                                        "Reset",
+                                        XMessage::SetMaxCardWidth(
+                                            scry_core::DEFAULT_CARD_MAX_WIDTH,
+                                        ),
+                                    )
+                                }),
                         },
                         SettingsControlSpec::toggle(
                             "Blur Sensitive Media Thumbnails",
@@ -601,16 +643,30 @@ impl XCore {
                             self.settings.blur_sensitive_media,
                             XMessage::ToggleBlurSensitive,
                         ),
-                        SettingsControlSpec::text_input(
-                            "Default Trend Location",
-                            Some(format!(
-                                "City, country, or numeric WOEID used when opening Trends (currently WOEID {}). Never mutates server-side X settings.",
+                        SettingsControlSpec::TextInput {
+                            label: "Default Trend Location".to_string(),
+                            description: Some(format!(
+                                "City, country, or numeric WOEID used when opening Trends (resolved: {} · WOEID {}). Press Enter or Apply to match partial names.",
+                                self.settings.default_trend_location_label,
                                 self.settings.default_trend_woeid
                             )),
-                            self.settings.default_trend_location_label.clone(),
-                            "Worldwide",
-                            XMessage::SetDefaultTrendLocationInput,
-                        ),
+                            value: self.default_trend_location_draft.clone(),
+                            placeholder: "Worldwide, United States, Tokyo, or WOEID…".to_string(),
+                            is_password: false,
+                            input_width: Some(220.0),
+                            on_input: std::sync::Arc::new(XMessage::SetDefaultTrendLocationInput),
+                            on_submit: Some(XMessage::CommitDefaultTrendLocationInput),
+                            trailing_button: Some(SettingsButtonSpec::chip(
+                                "Apply",
+                                XMessage::CommitDefaultTrendLocationInput,
+                            )),
+                            reset: (self.settings.default_trend_woeid != 1).then(|| {
+                                SettingsButtonSpec::chip(
+                                    "Reset",
+                                    XMessage::ResetDefaultTrendLocation,
+                                )
+                            }),
+                        },
                         SettingsControlSpec::Stepper {
                             label: "Background Auto-Refresh Interval".to_string(),
                             description: Some(

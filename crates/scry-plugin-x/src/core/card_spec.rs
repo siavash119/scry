@@ -129,9 +129,9 @@ pub fn compute_post_footer_natural_width(
     }
     if !is_private {
         labels.push(if is_pinned {
-            "📌 Pinned".to_string()
+            "💾 Archived".to_string()
         } else {
-            "📌 Archive".to_string()
+            "💾 Archive".to_string()
         });
     }
     labels.push("↗ Web".to_string());

@@ -109,6 +109,15 @@ pub fn format_last_refreshed_pill_at(
     Some(label)
 }
 
+/// Returns `true` when `stale_after_mins > 0` and at least `stale_after_mins` minutes have
+/// elapsed between `cached_at_unix` and `now_unix`.
+pub fn is_cache_stale(cached_at_unix: i64, stale_after_mins: u32, now_unix: i64) -> bool {
+    if stale_after_mins == 0 || cached_at_unix <= 0 {
+        return false;
+    }
+    now_unix.saturating_sub(cached_at_unix) >= i64::from(stale_after_mins) * 60
+}
+
 /// Formats `unix_ts` for the toolbar `"Refreshed …"` pill using `chrono::Local::now()` and `mode`.
 pub fn format_last_refreshed_pill(
     unix_ts: Option<i64>,

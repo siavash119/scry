@@ -1,0 +1,166 @@
+//! Shared HTTP challenge detection, [`AuthRecoveryState`] classification, rate-limit backoff
+//! wiring, and structured HTTP tracing helpers for web plugins (`ChanPlugin`, `XPlugin`,
+//! `RedditPlugin`).
+
+use std::time::Duration;
+
+use scry_core::AuthRecoveryState;
+
+use crate::rate_limiter::EndpointRateLimiter;
+
+/// Returns `true` when an HTML/text response body contains Cloudflare Turnstile or interstitial
+/// anti-bot challenge markers.
+pub fn is_cloudflare_challenge_html(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    lower.contains("just a moment...")
+        || lower.contains("cf-browser-verification")
+        || lower.contains("challenge-platform")
+        || lower.contains("cf_chl_opt")
+        || lower.contains("attention required! | cloudflare")
+        || lower.contains("challenges.cloudflare.com")
+        || lower.contains("enable javascript and cookies to continue")
+}
+
+/// Returns `true` when an HTTP response indicates a Cloudflare/anti-bot challenge via either the
+/// `cf-mitigated: challenge` header or challenge HTML markers on a `403`/`429`/`503` response.
+pub fn is_cloudflare_challenge_response(
+    status: u16,
+    cf_mitigated: Option<&str>,
+    content_type: Option<&str>,
+    body: &str,
+) -> bool {
+    if let Some(val) = cf_mitigated
+        && val.eq_ignore_ascii_case("challenge")
+    {
+        return true;
+    }
+    if matches!(status, 403 | 429 | 503) {
+        let is_html = content_type
+            .is_none_or(|ct| ct.to_ascii_lowercase().contains("text/html"));
+        if is_html && is_cloudflare_challenge_html(body) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Maps an HTTP error/challenge status into a standardized [`AuthRecoveryState`] banner for
+/// `AuthRecoveryBanner` rendering across `iced` and `egui`.
+pub fn classify_auth_recovery(
+    domain: &str,
+    url: &str,
+    status: u16,
+    is_challenge: bool,
+) -> Option<AuthRecoveryState> {
+    if is_challenge {
+        return Some(AuthRecoveryState::cloudflare_challenge(domain, url));
+    }
+    match status {
+        401 | 403 => Some(AuthRecoveryState::missing_session(domain, url)),
+        _ => None,
+    }
+}
+
+/// Parses `Retry-After` / `x-ratelimit-reset` headers on `429`/`503` responses and records the
+/// resulting backoff window in `limiter` for `endpoint`.
+pub fn apply_rate_limit_backoff(
+    limiter: &EndpointRateLimiter,
+    endpoint: &str,
+    status: u16,
+    retry_after: Option<&str>,
+    reset_secs: Option<&str>,
+) -> Option<Duration> {
+    if !matches!(status, 429 | 503) {
+        return None;
+    }
+    Some(limiter.record_backoff(endpoint, retry_after.or(reset_secs)))
+}
+
+/// Emits a structured debug trace for an outbound plugin HTTP request.
+pub fn log_http_request(plugin: &str, method: &str, url: &str, context: &str) {
+    tracing::debug!(
+        plugin = plugin,
+        method = method,
+        url = url,
+        context = context,
+        "http request"
+    );
+}
+
+/// Emits a structured debug trace for a completed plugin HTTP response.
+pub fn log_http_response(
+    plugin: &str,
+    method: &str,
+    url: &str,
+    status: u16,
+    elapsed_ms: u128,
+    bytes: usize,
+) {
+    tracing::debug!(
+        plugin = plugin,
+        method = method,
+        url = url,
+        status = status,
+        elapsed_ms = elapsed_ms,
+        bytes = bytes,
+        "http response"
+    );
+}
+
+/// Emits a structured warn trace for a failed plugin HTTP request.
+pub fn log_http_error(plugin: &str, method: &str, url: &str, err: &str) {
+    tracing::warn!(
+        plugin = plugin,
+        method = method,
+        url = url,
+        error = err,
+        "http error"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cloudflare_challenge_and_auth_recovery_classification() {
+        assert!(is_cloudflare_challenge_response(
+            403,
+            Some("challenge"),
+            Some("text/html"),
+            "ok"
+        ));
+        assert!(is_cloudflare_challenge_response(
+            503,
+            None,
+            Some("text/html; charset=utf-8"),
+            "<html><title>Just a moment...</title></html>"
+        ));
+        assert!(!is_cloudflare_challenge_response(
+            403,
+            None,
+            Some("application/json"),
+            "{\"error\": 403}"
+        ));
+
+        let ch = classify_auth_recovery("reddit.com", "https://www.reddit.com/r/rust", 403, true)
+            .expect("challenge");
+        assert_eq!(ch.domain, "reddit.com");
+
+        let unauth = classify_auth_recovery("reddit.com", "https://www.reddit.com/r/priv", 401, false)
+            .expect("401");
+        assert_eq!(unauth.domain, "reddit.com");
+
+        assert!(classify_auth_recovery("reddit.com", "https://www.reddit.com/r/rust", 404, false).is_none());
+    }
+
+    #[test]
+    fn test_apply_rate_limit_backoff_records_retry_after() {
+        let limiter = EndpointRateLimiter::new(crate::rate_limiter::EndpointRateLimitConfig::default());
+        let applied = apply_rate_limit_backoff(&limiter, "reddit:listing", 429, Some("12"), None);
+        assert_eq!(applied, Some(Duration::from_secs(12)));
+        assert!(
+            apply_rate_limit_backoff(&limiter, "reddit:listing", 200, Some("12"), None).is_none()
+        );
+    }
+}

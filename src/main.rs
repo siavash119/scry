@@ -15,6 +15,10 @@ macro_rules! register_compiled_plugins {
         {
             $router.register_plugin(scry_plugin_x::XPlugin::new());
         }
+        #[cfg(feature = "reddit")]
+        {
+            $router.register_plugin(scry_plugin_reddit::RedditPlugin::new());
+        }
     };
 }
 

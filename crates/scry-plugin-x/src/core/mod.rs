@@ -284,10 +284,7 @@ impl Default for XTabSession {
 /// `stale_after_mins` minutes should automatically trigger a remote refresh on open.
 /// When `stale_after_mins == 0` (the default), automatic refresh on open is disabled.
 pub fn is_x_cache_stale(cached_at_unix: i64, stale_after_mins: u32, now_unix: i64) -> bool {
-    if stale_after_mins == 0 {
-        return false;
-    }
-    now_unix.saturating_sub(cached_at_unix) >= i64::from(stale_after_mins) * 60
+    scry_runtime::is_cache_stale(cached_at_unix, stale_after_mins, now_unix)
 }
 
 /// Formats `last_refreshed_unix` into a compact toolbar pill label honoring
@@ -815,6 +812,7 @@ pub enum XMessage {
         tab_id: TabId,
         query: String,
     },
+    SubmitTrendLocationFilter(TabId),
     SelectTrendLocation {
         tab_id: TabId,
         woeid: u32,
@@ -824,6 +822,8 @@ pub enum XMessage {
         category: Option<ExploreCategory>,
     },
     SetDefaultTrendLocationInput(String),
+    CommitDefaultTrendLocationInput,
+    ResetDefaultTrendLocation,
     ActivateTrend {
         tab_id: TabId,
         query: String,
@@ -905,6 +905,10 @@ pub enum XMessage {
     },
     SetDefaultConversationMode(ConversationDisplayMode),
     SetCardWidthMode(CardWidthMode),
+    SetMaxCardWidthInput(String),
+    CommitMaxCardWidthInput,
+    StepMaxCardWidth(i32),
+    SetMaxCardWidth(u32),
     ToggleBlurSensitive(bool),
     ToggleEnforceRateLimits(bool),
     SettingsImportBrowserCookies,
@@ -1184,6 +1188,8 @@ pub struct XCore {
     pub rolling_max_size_mib_draft: String,
     pub auto_refresh_interval_secs_draft: String,
     pub auto_refresh_stale_pages_mins_draft: String,
+    pub max_card_width_draft: String,
+    pub default_trend_location_draft: String,
     pub pinned_archive_dir_draft: String,
     pub rolling_cache_dir_draft: String,
     pub archive_naming_draft: XArchiveNamingConfig,
@@ -1360,6 +1366,8 @@ impl XCore {
             rolling_max_size_mib_draft: DEFAULT_ROLLING_MAX_SIZE_MIB.to_string(),
             auto_refresh_interval_secs_draft: DEFAULT_AUTO_REFRESH_INTERVAL_SECS.to_string(),
             auto_refresh_stale_pages_mins_draft: DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS.to_string(),
+            max_card_width_draft: scry_core::DEFAULT_CARD_MAX_WIDTH.to_string(),
+            default_trend_location_draft: "Worldwide".to_string(),
             pinned_archive_dir_draft: String::new(),
             rolling_cache_dir_draft: String::new(),
             archive_naming_draft: XArchiveNamingConfig::default(),
@@ -1403,6 +1411,8 @@ impl XCore {
         self.auto_refresh_interval_secs_draft = self.settings.auto_refresh_interval_secs.to_string();
         self.auto_refresh_stale_pages_mins_draft =
             self.settings.auto_refresh_stale_pages_mins.to_string();
+        self.max_card_width_draft = self.settings.max_card_width.to_string();
+        self.default_trend_location_draft = self.settings.default_trend_location_label.clone();
         self.pinned_archive_dir_draft = self
             .effective_pinned_archive_dir()
             .to_string_lossy()
@@ -3425,7 +3435,7 @@ impl PluginCore for XCore {
             ),
             PluginKeybindSpec::tab(
                 ACTION_TOGGLE_PIN_THREAD,
-                "Pin / Archive Current Thread",
+                "Archive Current Thread",
                 ["p"],
                 CAT,
             ),
@@ -4140,15 +4150,40 @@ impl PluginCore for XCore {
                 }
             }
             XMessage::ToggleTrendLocationPicker(tab_id) => {
-                if let Some(tab) = state.tab_mut(tab_id) {
-                    tab.location_picker_open = !tab.location_picker_open;
-                }
+                let is_priv = state.is_tab_private(tab_id);
+                let tab = state.tab_or_default(tab_id, is_priv);
+                tab.location_picker_open = !tab.location_picker_open;
                 PluginOutcome::none()
             }
             XMessage::SetTrendLocationFilter { tab_id, query } => {
-                if let Some(tab) = state.tab_mut(tab_id) {
-                    tab.location_filter_query = query;
-                    tab.location_picker_open = true;
+                let is_priv = state.is_tab_private(tab_id);
+                let tab = state.tab_or_default(tab_id, is_priv);
+                tab.location_filter_query = query;
+                tab.location_picker_open = true;
+                PluginOutcome::none()
+            }
+            XMessage::SubmitTrendLocationFilter(tab_id) => {
+                let query = state
+                    .tab(tab_id)
+                    .map(|t| t.location_filter_query.trim().to_string())
+                    .unwrap_or_default();
+                let locs = state
+                    .tab(tab_id)
+                    .filter(|t| !t.trend_locations.is_empty())
+                    .map(|t| t.trend_locations.clone())
+                    .or_else(|| self.client.cached_trend_locations().map(|(_, l)| l))
+                    .unwrap_or_else(fallback_common_trend_locations);
+                let target_woeid = if let Some(matched) = resolve_trend_location(&locs, &query) {
+                    Some(matched.woeid)
+                } else {
+                    query.parse::<u32>().ok().filter(|&n| n > 0)
+                };
+                if let Some(woeid) = target_woeid {
+                    return self.update(
+                        ctx,
+                        state,
+                        XMessage::SelectTrendLocation { tab_id, woeid },
+                    );
                 }
                 PluginOutcome::none()
             }
@@ -4213,8 +4248,8 @@ impl PluginCore for XCore {
                 )
             }
             XMessage::SetDefaultTrendLocationInput(raw_input) => {
+                self.default_trend_location_draft = raw_input.clone();
                 let trimmed = raw_input.trim();
-                self.settings.default_trend_location_label = trimmed.to_string();
                 let cached_locs = self
                     .client
                     .cached_trend_locations()
@@ -4223,14 +4258,65 @@ impl PluginCore for XCore {
                 if trimmed.is_empty() {
                     self.settings.default_trend_woeid = 1;
                     self.settings.default_trend_location_label = "Worldwide".to_string();
-                } else if let Some(matched) = resolve_trend_location(&cached_locs, trimmed) {
+                    return PluginOutcome::none().with_save_settings();
+                }
+                if let Ok(num) = trimmed.parse::<u32>()
+                    && num > 0
+                {
+                    self.settings.default_trend_woeid = num;
+                    self.settings.default_trend_location_label = cached_locs
+                        .iter()
+                        .find(|l| l.woeid == num)
+                        .map(|l| l.name.clone())
+                        .unwrap_or_else(|| format!("WOEID {num}"));
+                    return PluginOutcome::none().with_save_settings();
+                }
+                let lower = trimmed.to_ascii_lowercase();
+                if let Some(exact) = cached_locs.iter().find(|l| {
+                    l.name.to_ascii_lowercase() == lower
+                        || (l
+                            .country_code
+                            .as_ref()
+                            .is_some_and(|cc| cc.to_ascii_lowercase() == lower)
+                            && l.place_type.eq_ignore_ascii_case("Country"))
+                }) {
+                    self.settings.default_trend_woeid = exact.woeid;
+                    self.settings.default_trend_location_label = exact.name.clone();
+                    return PluginOutcome::none().with_save_settings();
+                }
+                PluginOutcome::none()
+            }
+            XMessage::CommitDefaultTrendLocationInput => {
+                let trimmed = self.default_trend_location_draft.trim().to_string();
+                let cached_locs = self
+                    .client
+                    .cached_trend_locations()
+                    .map(|(_, l)| l)
+                    .unwrap_or_else(fallback_common_trend_locations);
+                if trimmed.is_empty() {
+                    self.settings.default_trend_woeid = 1;
+                    self.settings.default_trend_location_label = "Worldwide".to_string();
+                    self.default_trend_location_draft = "Worldwide".to_string();
+                } else if let Some(matched) = resolve_trend_location(&cached_locs, &trimmed) {
                     self.settings.default_trend_woeid = matched.woeid;
                     self.settings.default_trend_location_label = matched.name.clone();
+                    self.default_trend_location_draft = matched.name.clone();
                 } else if let Ok(num) = trimmed.parse::<u32>()
                     && num > 0
                 {
                     self.settings.default_trend_woeid = num;
+                    self.settings.default_trend_location_label = format!("WOEID {num}");
+                    self.default_trend_location_draft = num.to_string();
+                } else {
+                    self.default_trend_location_draft =
+                        self.settings.default_trend_location_label.clone();
                 }
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::ResetDefaultTrendLocation => {
+                self.settings.default_trend_woeid = 1;
+                self.settings.default_trend_location_label = "Worldwide".to_string();
+                self.default_trend_location_draft = "Worldwide".to_string();
                 PluginOutcome::none().with_save_settings()
             }
             XMessage::SwitchHomeMode { tab_id, mode } => {
@@ -4612,6 +4698,46 @@ impl PluginCore for XCore {
             }
             XMessage::SetCardWidthMode(mode) => {
                 self.settings.card_width_mode = mode;
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::SetMaxCardWidthInput(raw) => {
+                self.max_card_width_draft = raw;
+                if let Ok(parsed) = self.max_card_width_draft.trim().parse::<u32>() {
+                    let next = if parsed == 0 { 0 } else { parsed.max(240) };
+                    if parsed == 0 || parsed >= 240 {
+                        self.settings.max_card_width = next;
+                        return PluginOutcome::none().with_save_settings();
+                    }
+                }
+                PluginOutcome::none()
+            }
+            XMessage::CommitMaxCardWidthInput => {
+                if let Ok(parsed) = self.max_card_width_draft.trim().parse::<u32>() {
+                    let next = if parsed == 0 { 0 } else { parsed.max(240) };
+                    self.settings.max_card_width = next;
+                    self.max_card_width_draft = next.to_string();
+                    PluginOutcome::none().with_save_settings()
+                } else {
+                    self.max_card_width_draft = self.settings.max_card_width.to_string();
+                    PluginOutcome::none()
+                }
+            }
+            XMessage::StepMaxCardWidth(delta) => {
+                let cur = self.settings.max_card_width as i32;
+                let next = if cur == 0 && delta > 0 {
+                    240
+                } else {
+                    let sum = cur + delta;
+                    if sum < 240 { 0 } else { sum as u32 }
+                };
+                self.settings.max_card_width = next;
+                self.max_card_width_draft = next.to_string();
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::SetMaxCardWidth(val) => {
+                let next = if val == 0 { 0 } else { val.max(240) };
+                self.settings.max_card_width = next;
+                self.max_card_width_draft = next.to_string();
                 PluginOutcome::none().with_save_settings()
             }
             XMessage::ToggleBlurSensitive(val) => {
@@ -7692,5 +7818,97 @@ mod tests {
         assert!(tabs.get(tab_id).is_some_and(|t| t.loading));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_default_trend_location_editing_and_card_max_width_input() {
+        let mut core = XCore::new();
+        let workspace = scry_runtime::ShellWorkspace::new();
+        let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
+        let mut media = scry_runtime::MediaStore::new();
+        let ctx = PluginUpdateContext::default();
+
+        // 1. Backspacing "Worldwide" must NOT snap the draft back mid-keystroke
+        let _ = core.update(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
+                media: &mut media,
+            },
+            XMessage::SetDefaultTrendLocationInput("Worldwid".to_string()),
+        );
+        assert_eq!(core.default_trend_location_draft, "Worldwid");
+
+        let _ = core.update(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
+                media: &mut media,
+            },
+            XMessage::SetDefaultTrendLocationInput(String::new()),
+        );
+        assert_eq!(core.default_trend_location_draft, "");
+        assert_eq!(core.settings.default_trend_woeid, 1);
+
+        // 2. Typing partial name "united" keeps draft untouched, then Enter/Apply resolves United States
+        let _ = core.update(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
+                media: &mut media,
+            },
+            XMessage::SetDefaultTrendLocationInput("united".to_string()),
+        );
+        assert_eq!(core.default_trend_location_draft, "united");
+
+        let _ = core.update(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
+                media: &mut media,
+            },
+            XMessage::CommitDefaultTrendLocationInput,
+        );
+        assert_eq!(core.settings.default_trend_woeid, 23424977);
+        assert_eq!(core.settings.default_trend_location_label, "United States");
+        assert_eq!(core.default_trend_location_draft, "United States");
+
+        let parsed = core
+            .parse_url("https://x.com/explore", None, false)
+            .expect("x.com/explore parses");
+        assert_eq!(
+            *parsed.0.route(),
+            XRoute::Trends {
+                woeid: 23424977,
+                explore_tab: None
+            }
+        );
+
+        // 3. Card max / fixed width inline input + 0 (No Cap)
+        let _ = core.update(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
+                media: &mut media,
+            },
+            XMessage::SetMaxCardWidthInput("920".to_string()),
+        );
+        assert_eq!(core.settings.max_card_width, 920);
+        let _ = core.update(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: scry_runtime::PluginTopology::new(&workspace, X_PLUGIN_ID, None, &[]),
+                media: &mut media,
+            },
+            XMessage::SetMaxCardWidth(0),
+        );
+        assert_eq!(core.settings.max_card_width, 0);
+        assert_eq!(core.max_card_width_draft, "0");
     }
 }

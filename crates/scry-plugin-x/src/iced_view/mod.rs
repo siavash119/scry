@@ -1736,13 +1736,24 @@ fn render_trend_location_picker<'a>(
         .on_input(move |q| {
             ViewEvent::Core(XMessage::SetTrendLocationFilter { tab_id, query: q })
         })
+        .on_submit(ViewEvent::Core(XMessage::SubmitTrendLocationFilter(tab_id)))
         .padding(6)
         .width(Length::Fixed(260.0))
         .style(move |_t, status| text_input_style(&p_copy, status))
         .boxed();
 
     let mut chips: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = Vec::new();
+    let typed_woeid = tab
+        .location_filter_query
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|&n| n > 0);
+    let mut saw_typed_woeid = false;
     for loc in filtered.into_iter().take(24) {
+        if typed_woeid == Some(loc.woeid) {
+            saw_typed_woeid = true;
+        }
         let is_active = loc.woeid == active_woeid;
         let lbl = loc.display_label();
         let target_woeid = loc.woeid;
@@ -1753,6 +1764,21 @@ fn render_trend_location_picker<'a>(
                 .on_press(ViewEvent::Core(XMessage::SelectTrendLocation {
                     tab_id,
                     woeid: target_woeid,
+                }))
+                .boxed(),
+        );
+    }
+    if let Some(w) = typed_woeid
+        && !saw_typed_woeid
+    {
+        let is_active = w == active_woeid;
+        chips.push(
+            button(text(format!("WOEID {w}")).size((11.5 * scale).round()))
+                .padding([4, 8])
+                .style(move |_t, status| toolbar_toggle_button_style(&p_copy, is_active, status))
+                .on_press(ViewEvent::Core(XMessage::SelectTrendLocation {
+                    tab_id,
+                    woeid: w,
                 }))
                 .boxed(),
         );
@@ -1864,9 +1890,9 @@ impl PluginView<XCore> for XIcedView {
                 let is_pinned = tab_opt.is_some_and(|t| t.is_pinned);
                 if !is_priv {
                     let pin_lbl = if is_pinned {
-                        "📌 Pinned"
+                        "💾 Archived"
                     } else {
-                        "📌 Pin / Archive"
+                        "💾 Archive"
                     };
                     toolbar = toolbar.push_toggle_button(
                         pin_lbl,

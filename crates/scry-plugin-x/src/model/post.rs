@@ -571,16 +571,7 @@ impl XStreamItem {
 }
 
 pub fn unescape_x_html_entities(input: &str) -> String {
-    if !input.contains('&') {
-        return input.to_string();
-    }
-    input
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
+    scry_core::decode_html_entities(input)
 }
 
 pub fn unwrap_tco_urls(raw: &str, entities: &[XEntityUrl]) -> String {

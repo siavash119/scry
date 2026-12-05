@@ -1,0 +1,727 @@
+//! `iced` `0.15-dev` [`PluginView<RedditCore>`] implementation (`RedditIcedView`).
+
+use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
+use iced::{Alignment, Element, Length, Task, Widget};
+use scry_core::TabId;
+use scry_iced::{
+    AppPalette, CoreUpdateContext, IntoRegisteredPlugin, PageLayout, PluginSnapshot,
+    PluginStateRef, PluginView, PluginViewContext, RegisteredPluginBundle, Toolbar, ViewEvent,
+    render_rich_text_spans, toolbar_button, toolbar_pill, toolbar_toggle_button,
+};
+use scry_runtime::ScrollIntent;
+
+use crate::core::card_spec::{
+    RedditCardSpec, RedditCardTone, RedditHeaderItem, RedditLinkTarget, RedditNestedCardNode,
+};
+use crate::core::{RedditCore, RedditMessage, RedditTabSession};
+use crate::model::route::{
+    RedditCommentSort, RedditListingSort, RedditRoute, RedditSearchSort, RedditTimeRange,
+    RedditUserTab,
+};
+
+#[derive(Debug, Clone)]
+pub enum RedditIcedViewMsg {
+    Noop,
+}
+
+#[derive(Default)]
+pub struct RedditIcedView {
+    smooth_keyboard_scrolling: bool,
+}
+
+impl RedditIcedView {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+pub fn reddit_scroller_id(tab_id: TabId) -> Id {
+    Id::from(format!("reddit_stream_scroll_{tab_id}"))
+}
+
+pub fn reddit_card_id(tab_id: TabId, item_key: u64) -> Id {
+    Id::from(format!("reddit_card_{tab_id}_{item_key}"))
+}
+
+impl IntoRegisteredPlugin for RedditCore {
+    fn into_registered_plugin(self) -> RegisteredPluginBundle {
+        RegisteredPluginBundle::from_core_and_view(self, RedditIcedView::new())
+    }
+}
+
+fn tone_color(tone: RedditCardTone, p: &AppPalette) -> iced::Color {
+    match tone {
+        RedditCardTone::Primary => p.text_primary,
+        RedditCardTone::Secondary => p.text_secondary,
+        RedditCardTone::Muted | RedditCardTone::Neutral => p.text_muted,
+        RedditCardTone::Accent => p.accent,
+        RedditCardTone::Success => p.accent_green,
+        RedditCardTone::Warning => p.accent_orange,
+        RedditCardTone::Danger => p.danger,
+    }
+}
+
+fn render_reddit_card<'a>(
+    tab_id: TabId,
+    item_key: u64,
+    spec: RedditCardSpec,
+    stream_avail_w: f32,
+    p: &AppPalette,
+) -> Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> {
+    let pal = *p;
+    let indent_px = f32::from(spec.nesting_depth) * 16.0;
+    let tight_w = spec.tight_width_px((stream_avail_w - indent_px).max(260.0));
+
+    let mut card_col = column![].spacing(6).width(Length::Fill);
+
+    if !spec.header_items.is_empty() {
+        let mut hdr = row![].spacing(6).align_y(Alignment::Center);
+        for item in spec.header_items {
+            match item {
+                RedditHeaderItem::Badge { label, .. } => {
+                    hdr = hdr.push(toolbar_pill(label, &pal));
+                }
+                RedditHeaderItem::Text { text: txt, tone, .. } => {
+                    hdr = hdr.push(text(txt).size(12).color(tone_color(tone, &pal)).boxed());
+                }
+            }
+        }
+        card_col = card_col.push(hdr.wrap().boxed());
+    }
+
+    if !spec.body_spans.is_empty() {
+        let rich = render_rich_text_spans(
+            &spec.body_spans,
+            13.0,
+            pal.text_primary,
+            &pal,
+            true,
+            false,
+            move |target| ViewEvent::Core(RedditMessage::OpenLink { tab_id, target }),
+        );
+        card_col = card_col.push(rich);
+    }
+
+    if let Some(grid) = spec.media_grid {
+        let mut media_row = row![].spacing(6).align_y(Alignment::Center);
+        if grid.sensitive_blurred {
+            let lbl = grid
+                .sensitive_label
+                .unwrap_or_else(|| "Sensitive media — Click to reveal".to_string());
+            media_row = media_row.push(toolbar_button(
+                lbl,
+                &pal,
+                ViewEvent::Core(RedditMessage::RevealSensitive {
+                    tab_id,
+                    submission_id: grid.submission_id,
+                }),
+            ));
+        } else {
+            for tile in grid.tiles {
+                let badge = tile
+                    .badge
+                    .unwrap_or_else(|| if tile.is_video { "▶ Video" } else { "🖼 Image" }.to_string());
+                if let Some(full) = tile.full_key {
+                    let msg = if tile.is_video {
+                        RedditMessage::OpenInExternalPlayer(full)
+                    } else {
+                        RedditMessage::OpenLink {
+                            tab_id,
+                            target: RedditLinkTarget::ExternalUrl(full),
+                        }
+                    };
+                    media_row = media_row.push(toolbar_button(badge, &pal, ViewEvent::Core(msg)));
+                } else {
+                    media_row = media_row.push(toolbar_pill(badge, &pal));
+                }
+            }
+        }
+        card_col = card_col.push(media_row.wrap().boxed());
+    }
+
+    if let Some(quote) = spec.embedded_quote {
+        let mut q_col = column![
+            row![
+                text(quote.author_label).size(11).color(pal.accent),
+                text(quote.timestamp_label).size(11).color(pal.text_muted),
+            ]
+            .spacing(8)
+            .boxed(),
+            render_rich_text_spans(
+                &quote.body_spans,
+                12.0,
+                pal.text_secondary,
+                &pal,
+                true,
+                false,
+                move |target| ViewEvent::Core(RedditMessage::OpenLink { tab_id, target }),
+            ),
+        ]
+        .spacing(4);
+        if let Some(meta) = quote.meta_label {
+            q_col = q_col.push(text(meta).size(11).color(pal.text_muted).boxed());
+        }
+        let q_box = container(q_col)
+            .padding([8, 10])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(pal.bg_surface.into()),
+                border: iced::Border {
+                    color: pal.border_subtle,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            });
+        card_col = card_col.push(q_box.boxed());
+    }
+
+    if !spec.footer_pills.is_empty() {
+        let mut ftr = row![].spacing(6).align_y(Alignment::Center);
+        for pill in spec.footer_pills {
+            if let Some(target) = pill.action {
+                ftr = ftr.push(toolbar_button(
+                    pill.label,
+                    &pal,
+                    ViewEvent::Core(RedditMessage::OpenLink { tab_id, target }),
+                ));
+            } else {
+                ftr = ftr.push(toolbar_pill(pill.label, &pal));
+            }
+        }
+        card_col = card_col.push(ftr.wrap().boxed());
+    }
+
+    let border_col = if spec.is_focused {
+        pal.accent
+    } else if spec.is_selected {
+        pal.accent_green
+    } else {
+        pal.border_subtle
+    };
+
+    let card_width = match spec.width_mode {
+        scry_core::CardWidthMode::Expand => Length::Fill,
+        scry_core::CardWidthMode::Fixed => {
+            if spec.max_width_px > 0.0 {
+                Length::Fixed((spec.max_width_px - indent_px).max(260.0).min(stream_avail_w))
+            } else {
+                Length::Fill
+            }
+        }
+        scry_core::CardWidthMode::Tight => Length::Fixed(tight_w),
+    };
+
+    let card: Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> = container(card_col)
+        .id(reddit_card_id(tab_id, item_key))
+        .padding([10, 12])
+        .width(card_width)
+        .style(move |_| container::Style {
+            background: Some(pal.bg_card.into()),
+            border: iced::Border {
+                color: border_col,
+                width: if spec.is_focused { 1.5 } else { 1.0 },
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        })
+        .boxed();
+
+    if indent_px > 0.0 {
+        let rail_color = match spec.nesting_depth % 4 {
+            1 => pal.accent,
+            2 => pal.accent_orange,
+            3 => pal.accent_green,
+            _ => pal.border_subtle,
+        };
+        let rail = container(Space::new().width(Length::Fixed(2.0)).height(Length::Fill))
+            .style(move |_| container::Style {
+                background: Some(rail_color.into()),
+                ..Default::default()
+            });
+        row![
+            Space::new().width(Length::Fixed((indent_px - 6.0).max(0.0))),
+            rail,
+            Space::new().width(Length::Fixed(4.0)),
+            card,
+        ]
+        .width(Length::Fill)
+        .boxed()
+    } else {
+        card.boxed()
+    }
+}
+
+const MIN_NESTED_CARD_WIDTH: f32 = 280.0;
+const NESTED_INDENT_STEP: f32 = 14.0;
+
+fn render_reddit_nested_node<'a>(
+    tab_id: TabId,
+    node: RedditNestedCardNode,
+    visual_depth: u16,
+    max_visual_depth: u16,
+    avail_width: f32,
+    p: &AppPalette,
+) -> Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> {
+    let pal = *p;
+    let is_nested = visual_depth > 0;
+    let tight_w = if is_nested {
+        0.0
+    } else {
+        node.tight_width_px(avail_width, max_visual_depth)
+    };
+    let bg_color = if !is_nested {
+        pal.bg_card
+    } else if visual_depth.is_multiple_of(2) {
+        pal.bg_input_alt
+    } else {
+        pal.bg_input
+    };
+    let border_col = if node.spec.is_focused {
+        pal.accent
+    } else if node.spec.is_selected {
+        pal.accent_green
+    } else {
+        pal.border_subtle
+    };
+
+    let mut card_col: iced::widget::Column<Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>>> =
+        column![].spacing(6).width(Length::Fill);
+
+    if !node.spec.header_items.is_empty() {
+        let mut hdr = row![].spacing(6).align_y(Alignment::Center);
+        for item in node.spec.header_items {
+            match item {
+                RedditHeaderItem::Badge { label, .. } => {
+                    hdr = hdr.push(toolbar_pill(label, &pal));
+                }
+                RedditHeaderItem::Text { text: txt, tone, .. } => {
+                    hdr = hdr.push(text(txt).size(12).color(tone_color(tone, &pal)).boxed());
+                }
+            }
+        }
+        card_col = card_col.push(hdr.wrap().boxed());
+    }
+
+    if !node.spec.body_spans.is_empty() {
+        let rich = render_rich_text_spans(
+            &node.spec.body_spans,
+            13.0,
+            pal.text_primary,
+            &pal,
+            true,
+            false,
+            move |target| ViewEvent::Core(RedditMessage::OpenLink { tab_id, target }),
+        );
+        card_col = card_col.push(rich);
+    }
+
+    if !node.spec.footer_pills.is_empty() {
+        let mut ftr = row![].spacing(6).align_y(Alignment::Center);
+        for pill in node.spec.footer_pills {
+            if let Some(target) = pill.action {
+                ftr = ftr.push(toolbar_button(
+                    pill.label,
+                    &pal,
+                    ViewEvent::Core(RedditMessage::OpenLink { tab_id, target }),
+                ));
+            } else {
+                ftr = ftr.push(toolbar_pill(pill.label, &pal));
+            }
+        }
+        card_col = card_col.push(ftr.wrap().boxed());
+    }
+
+    let can_indent_children = visual_depth < max_visual_depth
+        && (avail_width - NESTED_INDENT_STEP) >= MIN_NESTED_CARD_WIDTH;
+    let mut flattened_siblings: Vec<RedditNestedCardNode> = Vec::new();
+    if !node.children.is_empty() {
+        if can_indent_children {
+            let mut nested_col: iced::widget::Column<
+                Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>>,
+            > = column![].spacing(6).width(Length::Fill);
+            let child_avail = (avail_width - NESTED_INDENT_STEP).max(MIN_NESTED_CARD_WIDTH);
+            for child in node.children {
+                nested_col = nested_col.push(render_reddit_nested_node(
+                    tab_id,
+                    child,
+                    visual_depth.saturating_add(1),
+                    max_visual_depth,
+                    child_avail,
+                    &pal,
+                ));
+            }
+            card_col = card_col.push(nested_col.boxed());
+        } else {
+            flattened_siblings = node.children;
+        }
+    }
+
+    let card_width = if is_nested {
+        Length::Fill
+    } else {
+        match node.spec.width_mode {
+            scry_core::CardWidthMode::Expand => Length::Fill,
+            scry_core::CardWidthMode::Fixed => {
+                if node.spec.max_width_px > 0.0 {
+                    Length::Fixed(node.spec.max_width_px.max(260.0).min(avail_width))
+                } else {
+                    Length::Fill
+                }
+            }
+            scry_core::CardWidthMode::Tight => Length::Fixed(tight_w),
+        }
+    };
+
+    let rail_color = if node.spec.is_focused {
+        pal.accent
+    } else {
+        match node.raw_depth % 4 {
+            1 => pal.accent,
+            2 => pal.accent_orange,
+            3 => pal.accent_green,
+            _ => pal.border_subtle,
+        }
+    };
+
+    let card_inner = container(card_col)
+        .id(reddit_card_id(tab_id, node.item_key))
+        .padding(if is_nested { [8, 10] } else { [10, 12] })
+        .width(card_width)
+        .style(move |_| container::Style {
+            background: Some(bg_color.into()),
+            border: iced::Border {
+                color: if is_nested && !node.spec.is_focused {
+                    rail_color
+                } else {
+                    border_col
+                },
+                width: if node.spec.is_focused { 1.5 } else { 1.0 },
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        });
+
+    let self_el: Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> = if is_nested {
+        container(card_inner)
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 10.0,
+            })
+            .width(Length::Fill)
+            .boxed()
+    } else {
+        card_inner.boxed()
+    };
+
+    if flattened_siblings.is_empty() {
+        self_el
+    } else {
+        let mut flat_col: iced::widget::Column<
+            Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>>,
+        > = column![self_el].spacing(6).width(Length::Fill);
+        for child in flattened_siblings {
+            flat_col = flat_col.push(render_reddit_nested_node(
+                tab_id,
+                child,
+                visual_depth,
+                max_visual_depth,
+                avail_width,
+                &pal,
+            ));
+        }
+        flat_col.boxed()
+    }
+}
+
+impl PluginView<RedditCore> for RedditIcedView {
+    type ViewMessage = RedditIcedViewMsg;
+
+    fn view<'a>(
+        &'a self,
+        core: &'a RedditCore,
+        tab_id: TabId,
+        route: &RedditRoute,
+        snap: PluginSnapshot<'a, RedditRoute, RedditTabSession>,
+        ctx: PluginViewContext<'a>,
+    ) -> Element<'a, ViewEvent<RedditMessage, Self::ViewMessage>> {
+        let p = ctx.palette;
+        let sess = snap.tab(tab_id).unwrap_or(&core.default_session);
+        let is_priv = snap.is_tab_private(tab_id);
+
+        let mut tb = Toolbar::new(&p).title(format!("Reddit · {}", route.default_title()));
+        if let Some(tree) = &sess.thread {
+            tb = tb.push_pill(format!("{} comments", tree.submission.num_comments));
+        } else if let Some(page) = &sess.listing {
+            tb = tb.push_pill(format!("{} posts", page.submissions.len()));
+        }
+        if let Some(refreshed) = sess.formatted_refreshed_pill(ctx.timestamp_display_mode) {
+            tb = tb.push_pill(refreshed);
+        }
+
+        match route {
+            RedditRoute::Subreddit { sort, time, .. } => {
+                for s in RedditListingSort::ALL {
+                    tb = tb.push_left(toolbar_toggle_button(
+                        s.label(),
+                        *sort == s,
+                        &p,
+                        ViewEvent::Core(RedditMessage::SelectListingSort { tab_id, sort: s }),
+                    ));
+                }
+                if *sort == RedditListingSort::Top {
+                    let cur_t = time.unwrap_or_default();
+                    for t in RedditTimeRange::ALL {
+                        tb = tb.push_left(toolbar_toggle_button(
+                            t.label(),
+                            cur_t == t,
+                            &p,
+                            ViewEvent::Core(RedditMessage::SelectTimeRange { tab_id, time: t }),
+                        ));
+                    }
+                }
+            }
+            RedditRoute::Thread { sort, .. } => {
+                let cur_s = sort.unwrap_or(core.settings.default_comment_sort);
+                for s in [RedditCommentSort::Best, RedditCommentSort::Top, RedditCommentSort::New] {
+                    tb = tb.push_left(toolbar_toggle_button(
+                        s.label(),
+                        cur_s == s,
+                        &p,
+                        ViewEvent::Core(RedditMessage::SelectCommentSort { tab_id, sort: s }),
+                    ));
+                }
+                if !is_priv {
+                    let arch_lbl = if sess.is_archived {
+                        "💾 Archived"
+                    } else {
+                        "💾 Archive"
+                    };
+                    tb = tb.push_right(toolbar_toggle_button(
+                        arch_lbl,
+                        sess.is_archived,
+                        &p,
+                        ViewEvent::Core(RedditMessage::ToggleArchiveThread(tab_id)),
+                    ));
+                }
+            }
+            RedditRoute::User {
+                tab, sort, time, ..
+            } => {
+                for t in RedditUserTab::ALL {
+                    tb = tb.push_left(toolbar_toggle_button(
+                        t.label(),
+                        *tab == t,
+                        &p,
+                        ViewEvent::Core(RedditMessage::SelectUserTab { tab_id, tab: t }),
+                    ));
+                }
+                if *sort == RedditListingSort::Top {
+                    let cur_t = time.unwrap_or_default();
+                    for tr in RedditTimeRange::ALL {
+                        tb = tb.push_left(toolbar_toggle_button(
+                            tr.label(),
+                            cur_t == tr,
+                            &p,
+                            ViewEvent::Core(RedditMessage::SelectTimeRange { tab_id, time: tr }),
+                        ));
+                    }
+                }
+            }
+            RedditRoute::Search { sort, time, .. } => {
+                for s in [
+                    RedditSearchSort::Relevance,
+                    RedditSearchSort::Top,
+                    RedditSearchSort::New,
+                ] {
+                    tb = tb.push_left(toolbar_toggle_button(
+                        s.label(),
+                        *sort == s,
+                        &p,
+                        ViewEvent::Core(RedditMessage::SelectSearchSort { tab_id, sort: s }),
+                    ));
+                }
+                let cur_t = time.unwrap_or_default();
+                for tr in RedditTimeRange::ALL {
+                    tb = tb.push_left(toolbar_toggle_button(
+                        tr.label(),
+                        cur_t == tr,
+                        &p,
+                        ViewEvent::Core(RedditMessage::SelectTimeRange { tab_id, time: tr }),
+                    ));
+                }
+            }
+        }
+
+        let toolbar = tb
+            .search_for_tab(tab_id, "Filter", &sess.filter_query, move |q| {
+                ViewEvent::Core(RedditMessage::SetFilterQuery { tab_id, query: q })
+            })
+            .refresh(
+                sess.loading,
+                ViewEvent::Core(RedditMessage::RefreshTab(tab_id)),
+            )
+            .view();
+
+        let mut list_col: iced::widget::Column<Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>>> =
+            column![].spacing(10).padding(16).width(Length::Fill);
+
+        if let Some(ref rec) = sess.auth_recovery {
+            let mut banner_col: iced::widget::Column<
+                Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>>,
+            > = column![
+                text(crate::client::auth_recovery_title(rec.kind).to_string())
+                    .size(13)
+                    .color(p.accent_orange)
+                    .boxed(),
+                text(rec.detail.clone().unwrap_or_default())
+                    .size(12)
+                    .color(p.text_secondary)
+                    .boxed(),
+                row![
+                    toolbar_button(
+                        "Import Cookies",
+                        &p,
+                        ViewEvent::Core(RedditMessage::AuthRecoveryAction {
+                            tab_id,
+                            action: scry_core::AuthRecoveryAction::ImportFromBrowser,
+                        }),
+                    ),
+                    toolbar_button(
+                        "Open in Browser",
+                        &p,
+                        ViewEvent::Core(RedditMessage::AuthRecoveryAction {
+                            tab_id,
+                            action: scry_core::AuthRecoveryAction::OpenBrowser,
+                        }),
+                    ),
+                    toolbar_button(
+                        "Retry",
+                        &p,
+                        ViewEvent::Core(RedditMessage::AuthRecoveryAction {
+                            tab_id,
+                            action: scry_core::AuthRecoveryAction::Retry,
+                        }),
+                    ),
+                ]
+                .spacing(6)
+                .boxed(),
+            ]
+            .spacing(6);
+            if let Some(ref fb) = rec.status_feedback {
+                banner_col = banner_col.push(text(fb.clone()).size(11).color(p.text_muted).boxed());
+            }
+            let banner = container(banner_col)
+                .padding([10, 12])
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(p.bg_card.into()),
+                    border: iced::Border {
+                        color: p.accent_orange,
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    ..Default::default()
+                });
+            list_col = list_col.push(banner.boxed());
+        }
+
+        if let Some(ref err) = sess.error_message {
+            list_col = list_col.push(text(err.clone()).size(12).color(p.danger).boxed());
+        }
+
+        let stream_avail_w = (ctx.window_size.width - ctx.sidebar_width - 48.0).max(320.0);
+        if let Some((op_card, comment_roots)) =
+            sess.project_thread_tree(&core.settings, ctx.timestamp_display_mode)
+        {
+            list_col = list_col.push(render_reddit_card(tab_id, 0, op_card, stream_avail_w, &p));
+            let max_visual_depth = core.settings.max_comment_indent_depth.clamp(1, 5);
+            for root_node in comment_roots {
+                list_col = list_col.push(render_reddit_nested_node(
+                    tab_id,
+                    root_node,
+                    0,
+                    max_visual_depth,
+                    stream_avail_w,
+                    &p,
+                ));
+            }
+        } else {
+            let cards = sess.project_cards(&core.settings, ctx.timestamp_display_mode);
+            if cards.is_empty() && !sess.loading {
+                list_col = list_col.push(
+                    text("No Reddit items loaded yet. Click Refresh to fetch.")
+                        .size(13)
+                        .color(p.text_muted)
+                        .boxed(),
+                );
+            } else {
+                for (idx, (_, spec)) in cards.into_iter().enumerate() {
+                    list_col = list_col.push(render_reddit_card(
+                        tab_id,
+                        idx as u64,
+                        spec,
+                        stream_avail_w,
+                        &p,
+                    ));
+                }
+            }
+        }
+
+        if let Some(ref page) = sess.listing
+            && page.after.is_some()
+        {
+            let lbl = if sess.loading_more {
+                "Loading more…"
+            } else {
+                "Load more"
+            };
+            list_col = list_col.push(
+                button(text(lbl).size(12).color(p.text_primary))
+                    .padding([8, 16])
+                    .on_press(ViewEvent::Core(RedditMessage::LoadMoreListing(tab_id)))
+                    .boxed(),
+            );
+        }
+
+        let body = scry_iced::scroll_ops::autoscroll_scrollable(
+            scrollable(list_col)
+                .id(reddit_scroller_id(tab_id))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .on_scroll(move |vp| {
+                    ViewEvent::Core(RedditMessage::SyncViewport {
+                        tab_id,
+                        scroll_y: vp.viewport.absolute_offset().y,
+                        viewport_height: vp.viewport.bounds.height,
+                    })
+                }),
+        );
+
+        PageLayout::view(toolbar, body, &p)
+    }
+
+    fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
+        self.smooth_keyboard_scrolling = settings.smooth_keyboard_scrolling;
+    }
+
+    fn on_core_outcome(
+        &mut self,
+        _core: &RedditCore,
+        _ctx: CoreUpdateContext,
+        _state: PluginStateRef<'_, RedditRoute, RedditTabSession>,
+        scroll_intents: &[ScrollIntent],
+    ) -> Task<ViewEvent<RedditMessage, Self::ViewMessage>> {
+        if scroll_intents.is_empty() {
+            return Task::none();
+        }
+        scry_iced::scroll_ops::execute_scroll_intents_with_animation(
+            scroll_intents,
+            self.smooth_keyboard_scrolling,
+            |tid, _| reddit_scroller_id(tid),
+            |tid, item_key, _, _| reddit_card_id(tid, item_key),
+        )
+    }
+}

@@ -1,0 +1,716 @@
+//! Toolkit-free [`RedditCardSpec`] projection for [`RedditSubmission`], [`RedditComment`],
+//! and [`RedditMoreStub`], shared identically by `RedditIcedView` and `RedditEguiView`.
+
+use std::collections::HashSet;
+
+use scry_core::{
+    CardWidthMode, MarkdownLinkTarget, MediaExpansionMode, RichTextSpan, RichTextStyle,
+    TimestampDisplayMode, parse_markdown_spans,
+};
+use scry_runtime::format_post_timestamp;
+
+use crate::model::comment::{RedditComment, RedditMoreStub};
+use crate::model::route::RedditRoute;
+use crate::model::settings::RedditSettings;
+use crate::model::submission::{RedditMediaKind, RedditSubmission};
+
+/// Interactive link target emitted from Reddit rich-text spans and card actions.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RedditLinkTarget {
+    Route(RedditRoute),
+    ExternalUrl(String),
+    ExternalVideo(String),
+    ToggleCollapse(String),
+    LoadMore {
+        stub_id: String,
+        parent_id: String,
+        children_ids: Vec<String>,
+        depth: u16,
+    },
+    ToggleArchiveThread(String),
+    RevealSensitive(String),
+    RevealStub(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedditCardTone {
+    Primary,
+    Secondary,
+    Muted,
+    Neutral,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+}
+
+#[derive(Debug, Clone)]
+pub enum RedditHeaderItem {
+    Badge {
+        label: String,
+        tone: RedditCardTone,
+    },
+    Text {
+        text: String,
+        tone: RedditCardTone,
+        bold: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct RedditMediaTile {
+    pub thumb_key: String,
+    pub full_key: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub badge: Option<String>,
+    pub is_video: bool,
+    pub alt_text: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RedditMediaGrid {
+    pub submission_id: String,
+    pub tiles: Vec<RedditMediaTile>,
+    pub expansion_mode: MediaExpansionMode,
+    pub sensitive_blurred: bool,
+    pub sensitive_label: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RedditQuoteCard {
+    pub author_label: String,
+    pub timestamp_label: String,
+    pub body_spans: Vec<RichTextSpan<RedditLinkTarget>>,
+    pub meta_label: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RedditFooterPill {
+    pub label: String,
+    pub tone: RedditCardTone,
+    pub action: Option<RedditLinkTarget>,
+}
+
+/// Owned, toolkit-independent nested comment card node (matching X and Chan's inline reply tree)
+/// carrying a pre-order `item_key` (`1..=N`) for 1-to-1 keyboard navigation and scroll targeting.
+#[derive(Debug, Clone)]
+pub struct RedditNestedCardNode {
+    pub item_key: u64,
+    pub card_key: String,
+    pub raw_depth: u16,
+    pub spec: RedditCardSpec,
+    pub children: Vec<RedditNestedCardNode>,
+}
+
+/// Owned, toolkit-independent card projection rendered by both `RedditIcedView` and
+/// `RedditEguiView`.
+#[derive(Debug, Clone)]
+pub struct RedditCardSpec {
+    pub header_items: Vec<RedditHeaderItem>,
+    pub body_spans: Vec<RichTextSpan<RedditLinkTarget>>,
+    pub media_grid: Option<RedditMediaGrid>,
+    pub embedded_quote: Option<RedditQuoteCard>,
+    pub footer_pills: Vec<RedditFooterPill>,
+    pub nesting_depth: u16,
+    pub is_focused: bool,
+    pub is_selected: bool,
+    pub is_stub: bool,
+    pub width_mode: CardWidthMode,
+    pub max_width_px: f32,
+}
+
+impl RedditCardSpec {
+    /// Estimates a content-hugging outer card width in logical pixels for [`CardWidthMode::Tight`],
+    /// clamped to `[260.0, cap]` so short posts/comments hug tightly while longer prose wraps cleanly
+    /// up to `max_width_px` (or `avail_w` when `max_width_px == 0.0`).
+    pub fn tight_width_px(&self, avail_w: f32) -> f32 {
+        let cap = if self.max_width_px > 0.0 {
+            self.max_width_px.max(260.0).min(avail_w.max(260.0))
+        } else {
+            avail_w.max(260.0)
+        };
+
+        let mut natural_w: f32 = 260.0;
+
+        // Header row estimate
+        if !self.header_items.is_empty() {
+            let hdr_w: f32 = self
+                .header_items
+                .iter()
+                .map(|it| match it {
+                    RedditHeaderItem::Badge { label, .. } => label.chars().count() as f32 * 7.2 + 22.0,
+                    RedditHeaderItem::Text { text, bold, .. } => {
+                        let cw = if *bold { 7.8 } else { 7.2 };
+                        text.chars().count() as f32 * cw + 10.0
+                    }
+                })
+                .sum::<f32>()
+                + 28.0;
+            natural_w = natural_w.max(hdr_w);
+        }
+
+        // Longest single line in body prose
+        if !self.body_spans.is_empty() {
+            let mut cur_line_chars = 0usize;
+            let mut max_line_chars = 0usize;
+            for span in &self.body_spans {
+                for ch in span.text.chars() {
+                    if ch == '\n' {
+                        max_line_chars = max_line_chars.max(cur_line_chars);
+                        cur_line_chars = 0;
+                    } else {
+                        cur_line_chars += 1;
+                    }
+                }
+            }
+            max_line_chars = max_line_chars.max(cur_line_chars);
+            let body_w = (max_line_chars as f32 * 7.8) + 36.0;
+            natural_w = natural_w.max(body_w);
+        }
+
+        // Footer pills row estimate
+        if !self.footer_pills.is_empty() {
+            let ftr_w: f32 = self
+                .footer_pills
+                .iter()
+                .map(|p| p.label.chars().count() as f32 * 7.2 + 24.0)
+                .sum::<f32>()
+                + 28.0;
+            natural_w = natural_w.max(ftr_w);
+        }
+
+        if self.media_grid.is_some() {
+            natural_w = natural_w.max(360.0);
+        }
+        if self.embedded_quote.is_some() {
+            natural_w = natural_w.max(460.0);
+        }
+
+        natural_w.clamp(260.0, cap)
+    }
+}
+
+impl RedditNestedCardNode {
+    /// Content-hugging outer width for a root comment card including its visually nested replies.
+    pub fn tight_width_px(&self, avail_w: f32, max_visual_depth: u16) -> f32 {
+        let cap = if self.spec.max_width_px > 0.0 {
+            self.spec.max_width_px.max(260.0).min(avail_w.max(260.0))
+        } else {
+            avail_w.max(260.0)
+        };
+        let mut w = self.spec.tight_width_px(cap);
+        fn max_child_w(
+            nodes: &[RedditNestedCardNode],
+            depth: u16,
+            max_depth: u16,
+            cap: f32,
+            acc: &mut f32,
+        ) {
+            for n in nodes {
+                let indent = f32::from(depth.min(max_depth)) * 22.0;
+                *acc = acc.max((n.spec.tight_width_px(cap) + indent).min(cap));
+                if *acc >= cap {
+                    return;
+                }
+                max_child_w(&n.children, depth.saturating_add(1), max_depth, cap, acc);
+            }
+        }
+        max_child_w(&self.children, 1, max_visual_depth, cap, &mut w);
+        w.clamp(260.0, cap)
+    }
+}
+
+/// Resolves Markdown link targets (`[text](url)`, bare URLs, `r/sub`, `u/user`) into
+/// [`RedditLinkTarget`], routing Reddit URLs internally when recognized by [`RedditRoute::parse`].
+pub fn parse_reddit_markdown(raw: &str) -> Vec<RichTextSpan<RedditLinkTarget>> {
+    parse_markdown_spans(raw, |target| match target {
+        MarkdownLinkTarget::Subreddit(sub) => Some(RedditLinkTarget::Route(RedditRoute::Subreddit {
+            subreddit: sub.to_string(),
+            sort: Default::default(),
+            time: None,
+        })),
+        MarkdownLinkTarget::User(user) => Some(RedditLinkTarget::Route(RedditRoute::User {
+            username: user.to_string(),
+            tab: Default::default(),
+            sort: Default::default(),
+            time: None,
+        })),
+        MarkdownLinkTarget::Url(u) => {
+            if let Some(route) = RedditRoute::parse(u) {
+                Some(RedditLinkTarget::Route(route))
+            } else {
+                Some(RedditLinkTarget::ExternalUrl(u.to_string()))
+            }
+        }
+    })
+}
+
+fn build_submission_media_grid(
+    sub: &RedditSubmission,
+    settings: &RedditSettings,
+    revealed_sensitive: &HashSet<String>,
+    expanded_mode: MediaExpansionMode,
+) -> Option<RedditMediaGrid> {
+    let is_sensitive =
+        (sub.over_18 && settings.blur_nsfw_media) || (sub.spoiler && settings.blur_spoiler_media);
+    let sensitive_blurred = is_sensitive && !revealed_sensitive.contains(&sub.id);
+    let sensitive_label = if sub.over_18 {
+        Some("NSFW — Click to reveal".to_string())
+    } else if sub.spoiler {
+        Some("Spoiler — Click to reveal".to_string())
+    } else {
+        None
+    };
+
+    match &sub.media {
+        RedditMediaKind::SelfText => None,
+        RedditMediaKind::Image {
+            url,
+            thumb_url,
+            width,
+            height,
+        } => Some(RedditMediaGrid {
+            submission_id: sub.id.clone(),
+            tiles: vec![RedditMediaTile {
+                thumb_key: thumb_url.clone().unwrap_or_else(|| url.clone()),
+                full_key: Some(url.clone()),
+                width: *width,
+                height: *height,
+                badge: None,
+                is_video: false,
+                alt_text: None,
+            }],
+            expansion_mode: expanded_mode,
+            sensitive_blurred,
+            sensitive_label,
+        }),
+        RedditMediaKind::Gallery { items } => {
+            let tiles: Vec<RedditMediaTile> = items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| RedditMediaTile {
+                    thumb_key: item
+                        .thumb_url
+                        .clone()
+                        .unwrap_or_else(|| item.url.clone()),
+                    full_key: Some(item.url.clone()),
+                    width: item.width,
+                    height: item.height,
+                    badge: Some(format!("{}/{}", i + 1, items.len())),
+                    is_video: false,
+                    alt_text: item.caption.clone(),
+                })
+                .collect();
+            if tiles.is_empty() {
+                None
+            } else {
+                Some(RedditMediaGrid {
+                    submission_id: sub.id.clone(),
+                    tiles,
+                    expansion_mode: expanded_mode,
+                    sensitive_blurred,
+                    sensitive_label,
+                })
+            }
+        }
+        RedditMediaKind::Video {
+            fallback_url,
+            poster_url,
+            duration_secs,
+            width,
+            height,
+            ..
+        } => {
+            let dur_badge = duration_secs.map(|d| format!("▶ {}:{:02}", d / 60, d % 60));
+            Some(RedditMediaGrid {
+                submission_id: sub.id.clone(),
+                tiles: vec![RedditMediaTile {
+                    thumb_key: poster_url
+                        .clone()
+                        .unwrap_or_else(|| fallback_url.clone()),
+                    full_key: Some(fallback_url.clone()),
+                    width: *width,
+                    height: *height,
+                    badge: Some(dur_badge.unwrap_or_else(|| "▶ Video".to_string())),
+                    is_video: true,
+                    alt_text: Some("Play in external player".to_string()),
+                }],
+                expansion_mode: expanded_mode,
+                sensitive_blurred,
+                sensitive_label,
+            })
+        }
+        RedditMediaKind::ExternalLink {
+            url,
+            domain,
+            thumb_url,
+        } => {
+            let thumb = thumb_url.as_ref()?;
+            Some(RedditMediaGrid {
+                submission_id: sub.id.clone(),
+                tiles: vec![RedditMediaTile {
+                    thumb_key: thumb.clone(),
+                    full_key: Some(url.clone()),
+                    width: None,
+                    height: None,
+                    badge: Some(domain.clone()),
+                    is_video: false,
+                    alt_text: Some(url.clone()),
+                }],
+                expansion_mode: MediaExpansionMode::Thumbnail,
+                sensitive_blurred,
+                sensitive_label,
+            })
+        }
+    }
+}
+
+/// Projects a [`RedditSubmission`] into a [`RedditCardSpec`].
+#[allow(clippy::too_many_arguments)]
+pub fn project_submission_card(
+    sub: &RedditSubmission,
+    settings: &RedditSettings,
+    timestamp_mode: TimestampDisplayMode,
+    revealed_sensitive: &HashSet<String>,
+    expanded_mode: MediaExpansionMode,
+    is_focused: bool,
+    is_selected: bool,
+    in_thread_view: bool,
+) -> RedditCardSpec {
+    let ts_label = format_post_timestamp(sub.created_utc, timestamp_mode, None);
+
+    let mut header_items = vec![
+        RedditHeaderItem::Badge {
+            label: format!("r/{}", sub.subreddit),
+            tone: RedditCardTone::Accent,
+        },
+        RedditHeaderItem::Text {
+            text: format!("u/{}", sub.author),
+            tone: RedditCardTone::Secondary,
+            bold: true,
+        },
+        RedditHeaderItem::Text {
+            text: ts_label,
+            tone: RedditCardTone::Muted,
+            bold: false,
+        },
+    ];
+    if let Some(flair) = &sub.flair_text {
+        header_items.push(RedditHeaderItem::Badge {
+            label: flair.clone(),
+            tone: RedditCardTone::Neutral,
+        });
+    }
+    if sub.over_18 {
+        header_items.push(RedditHeaderItem::Badge {
+            label: "NSFW".to_string(),
+            tone: RedditCardTone::Danger,
+        });
+    }
+    if sub.spoiler {
+        header_items.push(RedditHeaderItem::Badge {
+            label: "Spoiler".to_string(),
+            tone: RedditCardTone::Warning,
+        });
+    }
+    if sub.stickied {
+        header_items.push(RedditHeaderItem::Badge {
+            label: "Stickied".to_string(),
+            tone: RedditCardTone::Success,
+        });
+    }
+    if sub.locked {
+        header_items.push(RedditHeaderItem::Badge {
+            label: "Locked".to_string(),
+            tone: RedditCardTone::Muted,
+        });
+    }
+
+    let mut body_spans = Vec::new();
+    let mut title_span = RichTextSpan::plain(&sub.title);
+    title_span.bold = true;
+    if !in_thread_view {
+        title_span.link = Some(RedditLinkTarget::Route(RedditRoute::Thread {
+            subreddit: sub.subreddit.clone(),
+            submission_id: sub.id.clone(),
+            slug: None,
+            comment_id: None,
+            sort: None,
+        }));
+    }
+    body_spans.push(title_span);
+
+    if !sub.selftext.trim().is_empty() {
+        let preview = if !in_thread_view && sub.selftext.chars().count() > 280 {
+            let truncated: String = sub.selftext.chars().take(280).collect();
+            format!("{truncated}…")
+        } else {
+            sub.selftext.clone()
+        };
+        body_spans.push(RichTextSpan::plain("\n\n"));
+        body_spans.extend(parse_reddit_markdown(&preview));
+    }
+
+    if let RedditMediaKind::ExternalLink { url, domain, .. } = &sub.media {
+        body_spans.push(RichTextSpan::plain("\n"));
+        body_spans.push(RichTextSpan::link(
+            format!("🔗 {domain} — {url}"),
+            RedditLinkTarget::ExternalUrl(url.clone()),
+        ));
+    }
+
+    let media_grid =
+        build_submission_media_grid(sub, settings, revealed_sensitive, expanded_mode);
+
+    let embedded_quote = sub.crosspost.as_ref().map(|cp| RedditQuoteCard {
+        author_label: format!("r/{} · u/{}", cp.subreddit, cp.author),
+        timestamp_label: format_post_timestamp(cp.created_utc, timestamp_mode, None),
+        body_spans: vec![RichTextSpan::link(
+            cp.title.clone(),
+            RedditLinkTarget::Route(RedditRoute::Thread {
+                subreddit: cp.subreddit.clone(),
+                submission_id: cp.id.clone(),
+                slug: None,
+                comment_id: None,
+                sort: None,
+            }),
+        )],
+        meta_label: Some(format!("▲ {} · {} comments", cp.score, cp.num_comments)),
+    });
+
+    let mut footer_pills = vec![
+        RedditFooterPill {
+            label: format!("▲ {}", sub.score),
+            tone: RedditCardTone::Neutral,
+            action: None,
+        },
+        RedditFooterPill {
+            label: format!("💬 {} comments", sub.num_comments),
+            tone: RedditCardTone::Accent,
+            action: Some(RedditLinkTarget::Route(RedditRoute::Thread {
+                subreddit: sub.subreddit.clone(),
+                submission_id: sub.id.clone(),
+                slug: None,
+                comment_id: None,
+                sort: None,
+            })),
+        },
+    ];
+    if let RedditMediaKind::Video { fallback_url, .. } = &sub.media {
+        footer_pills.push(RedditFooterPill {
+            label: "▶ External Player".to_string(),
+            tone: RedditCardTone::Accent,
+            action: Some(RedditLinkTarget::ExternalVideo(fallback_url.clone())),
+        });
+    }
+    if !matches!(sub.media, RedditMediaKind::SelfText) {
+        footer_pills.push(RedditFooterPill {
+            label: format!("🌐 {}", sub.domain),
+            tone: RedditCardTone::Muted,
+            action: Some(RedditLinkTarget::ExternalUrl(sub.url.clone())),
+        });
+    }
+
+    RedditCardSpec {
+        header_items,
+        body_spans,
+        media_grid,
+        embedded_quote,
+        footer_pills,
+        nesting_depth: 0,
+        is_focused,
+        is_selected,
+        is_stub: false,
+        width_mode: settings.card_width_mode,
+        max_width_px: settings.max_card_width_px as f32,
+    }
+}
+
+/// Projects a [`RedditComment`] into a [`RedditCardSpec`] with depth-capped vertical nesting rail
+/// and collapsed-subtree stub support.
+#[allow(clippy::too_many_arguments)]
+pub fn project_comment_card(
+    comment: &RedditComment,
+    collapsed: bool,
+    hidden_descendants: usize,
+    settings: &RedditSettings,
+    timestamp_mode: TimestampDisplayMode,
+    is_focused: bool,
+    is_selected: bool,
+) -> RedditCardSpec {
+    let ts_label = format_post_timestamp(comment.created_utc, timestamp_mode, None);
+    let max_visual = settings.max_comment_indent_depth.clamp(1, 5);
+    let capped_depth = comment.depth.min(max_visual);
+
+    let mut header_items = vec![
+        RedditHeaderItem::Text {
+            text: format!("u/{}", comment.author),
+            tone: if comment.is_submitter {
+                RedditCardTone::Accent
+            } else {
+                RedditCardTone::Primary
+            },
+            bold: true,
+        },
+        RedditHeaderItem::Text {
+            text: format!("▲ {}", comment.score),
+            tone: RedditCardTone::Secondary,
+            bold: false,
+        },
+        RedditHeaderItem::Text {
+            text: ts_label.clone(),
+            tone: RedditCardTone::Muted,
+            bold: false,
+        },
+    ];
+    if comment.depth > max_visual {
+        header_items.push(RedditHeaderItem::Badge {
+            label: format!("↳ L{}", comment.depth),
+            tone: RedditCardTone::Muted,
+        });
+    }
+    if comment.is_submitter {
+        header_items.push(RedditHeaderItem::Badge {
+            label: "OP".to_string(),
+            tone: RedditCardTone::Accent,
+        });
+    }
+    if comment.distinguished.as_deref() == Some("moderator") {
+        header_items.push(RedditHeaderItem::Badge {
+            label: "MOD".to_string(),
+            tone: RedditCardTone::Success,
+        });
+    } else if comment.distinguished.as_deref() == Some("admin") {
+        header_items.push(RedditHeaderItem::Badge {
+            label: "ADMIN".to_string(),
+            tone: RedditCardTone::Danger,
+        });
+    }
+    if let Some(flair) = &comment.author_flair {
+        header_items.push(RedditHeaderItem::Badge {
+            label: flair.clone(),
+            tone: RedditCardTone::Neutral,
+        });
+    }
+
+    if collapsed {
+        let stub_lbl = format!(
+            "[+ {} hidden] u/{} · ▲ {} · {}",
+            hidden_descendants + 1,
+            comment.author,
+            comment.score,
+            ts_label
+        );
+        return RedditCardSpec {
+            header_items,
+            body_spans: vec![RichTextSpan::link(
+                stub_lbl,
+                RedditLinkTarget::ToggleCollapse(comment.id.clone()),
+            )],
+            media_grid: None,
+            embedded_quote: None,
+            footer_pills: Vec::new(),
+            nesting_depth: capped_depth,
+            is_focused,
+            is_selected,
+            is_stub: true,
+            width_mode: settings.card_width_mode,
+            max_width_px: settings.max_card_width_px as f32,
+        };
+    }
+
+    let body_spans = parse_reddit_markdown(&comment.body);
+    let footer_pills = vec![RedditFooterPill {
+        label: "− Collapse".to_string(),
+        tone: RedditCardTone::Muted,
+        action: Some(RedditLinkTarget::ToggleCollapse(comment.id.clone())),
+    }];
+
+    RedditCardSpec {
+        header_items,
+        body_spans,
+        media_grid: None,
+        embedded_quote: None,
+        footer_pills,
+        nesting_depth: capped_depth,
+        is_focused,
+        is_selected,
+        is_stub: false,
+        width_mode: settings.card_width_mode,
+        max_width_px: settings.max_card_width_px as f32,
+    }
+}
+
+/// Projects a 1-line collapsed filter stub card (`;stub` rule match) with click-to-reveal.
+pub fn project_stub_card(
+    item_key: &str,
+    summary_label: String,
+    depth: u16,
+    settings: &RedditSettings,
+    is_focused: bool,
+) -> RedditCardSpec {
+    RedditCardSpec {
+        header_items: vec![
+            RedditHeaderItem::Badge {
+                label: "Filtered".to_string(),
+                tone: RedditCardTone::Muted,
+            },
+            RedditHeaderItem::Text {
+                text: summary_label,
+                tone: RedditCardTone::Muted,
+                bold: false,
+            },
+        ],
+        body_spans: Vec::new(),
+        media_grid: None,
+        embedded_quote: None,
+        footer_pills: vec![RedditFooterPill {
+            label: "Expand".to_string(),
+            tone: RedditCardTone::Accent,
+            action: Some(RedditLinkTarget::RevealStub(item_key.to_string())),
+        }],
+        nesting_depth: depth.min(settings.max_comment_indent_depth.max(1)),
+        is_focused,
+        is_selected: false,
+        is_stub: true,
+        width_mode: settings.card_width_mode,
+        max_width_px: settings.max_card_width_px as f32,
+    }
+}
+
+/// Projects a [`RedditMoreStub`] into an interactive `"Load N more replies"` card.
+pub fn project_more_stub_card(
+    stub: &RedditMoreStub,
+    settings: &RedditSettings,
+    is_focused: bool,
+) -> RedditCardSpec {
+    let capped_depth = stub.depth.min(settings.max_comment_indent_depth.max(1));
+    let label = if stub.count == 1 {
+        "Load 1 more reply…".to_string()
+    } else {
+        format!("Load {} more replies…", stub.count)
+    };
+    RedditCardSpec {
+        header_items: Vec::new(),
+        body_spans: vec![RichTextSpan::styled(label.clone(), RichTextStyle::Accent)],
+        media_grid: None,
+        embedded_quote: None,
+        footer_pills: vec![RedditFooterPill {
+            label,
+            tone: RedditCardTone::Accent,
+            action: Some(RedditLinkTarget::LoadMore {
+                stub_id: stub.id.clone(),
+                parent_id: stub.parent_id.clone(),
+                children_ids: stub.children_ids.clone(),
+                depth: stub.depth,
+            }),
+        }],
+        nesting_depth: capped_depth,
+        is_focused,
+        is_selected: false,
+        is_stub: true,
+        width_mode: settings.card_width_mode,
+        max_width_px: settings.max_card_width_px as f32,
+    }
+}

@@ -8,6 +8,7 @@ members = [
     "crates/scry-plugin-notes",
     "crates/scry-plugin-chan",
     "crates/scry-plugin-x",
+    "crates/scry-plugin-reddit",
     "crates/scry-chan",
     "crates/scry-x",
 ]
@@ -26,6 +27,7 @@ scry-egui = { path = "crates/scry-egui" }
 scry-plugin-notes = { path = "crates/scry-plugin-notes", default-features = false }
 scry-plugin-chan = { path = "crates/scry-plugin-chan", default-features = false }
 scry-plugin-x = { path = "crates/scry-plugin-x", default-features = false }
+scry-plugin-reddit = { path = "crates/scry-plugin-reddit", default-features = false }
 iced = { git = "https://github.com/iced-rs/iced", branch = "master", features = ["image", "tokio", "svg", "advanced", "advanced-shaping"] }
 egui = { version = "0.37.0", default-features = false, features = ["bytemuck", "default_fonts", "monochrome_emoji_fonts"] }
 eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "x11"] }
@@ -61,13 +63,14 @@ license.workspace = true
 description = "Multi-window Tree Style Tab desktop browser and archiver"
 
 [features]
-default = ["iced", "chan", "notes", "x"]
+default = ["iced", "chan", "notes", "x", "reddit"]
 iced = [
     "dep:scry-iced",
     "dep:iced",
     "scry-plugin-chan?/iced",
     "scry-plugin-notes?/iced",
     "scry-plugin-x?/iced",
+    "scry-plugin-reddit?/iced",
 ]
 egui = [
     "dep:scry-egui",
@@ -76,6 +79,7 @@ egui = [
     "scry-plugin-chan?/egui",
     "scry-plugin-notes?/egui",
     "scry-plugin-x?/egui",
+    "scry-plugin-reddit?/egui",
 ]
 egui-glow = [
     "dep:scry-egui",
@@ -84,10 +88,12 @@ egui-glow = [
     "scry-plugin-chan?/egui",
     "scry-plugin-notes?/egui",
     "scry-plugin-x?/egui",
+    "scry-plugin-reddit?/egui",
 ]
 chan = ["dep:scry-plugin-chan"]
 notes = ["dep:scry-plugin-notes"]
 x = ["dep:scry-plugin-x"]
+reddit = ["dep:scry-plugin-reddit"]
 
 [dependencies]
 mimalloc.workspace = true
@@ -98,6 +104,7 @@ scry-egui = { workspace = true, optional = true, default-features = false }
 scry-plugin-chan = { workspace = true, optional = true }
 scry-plugin-notes = { workspace = true, optional = true }
 scry-plugin-x = { workspace = true, optional = true }
+scry-plugin-reddit = { workspace = true, optional = true }
 iced = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
 

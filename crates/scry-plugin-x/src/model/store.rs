@@ -21,17 +21,20 @@ pub const DEFAULT_ROLLING_MAX_SIZE_MIB: u32 = 2048;
 #[serde(rename_all = "snake_case")]
 pub enum RetentionPolicy {
     #[default]
+    #[serde(alias = "rolling_with_archived", alias = "RollingWithArchived")]
     RollingWithPinned,
+    #[serde(alias = "ArchiveEverything")]
     ArchiveEverything,
+    #[serde(alias = "archived_only", alias = "ArchivedOnly")]
     PinnedOnly,
 }
 
 impl RetentionPolicy {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::RollingWithPinned => "Rolling + Pinned",
+            Self::RollingWithPinned => "Rolling + Archived",
             Self::ArchiveEverything => "Archive Everything",
-            Self::PinnedOnly => "Pinned Only",
+            Self::PinnedOnly => "Archived Only",
         }
     }
 
@@ -107,18 +110,7 @@ impl TierPaths {
     }
 
     fn open_rw(&self) -> Result<Connection, String> {
-        if let Some(parent) = self.db_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create store dir {}: {e}", parent.display()))?;
-        }
-        let conn = Connection::open(&self.db_path)
-            .map_err(|e| format!("Failed to open {}: {e}", self.db_path.display()))?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|e| format!("Failed to set WAL mode: {e}"))?;
-        conn.pragma_update(None, "synchronous", "NORMAL")
-            .map_err(|e| format!("Failed to set synchronous=NORMAL: {e}"))?;
-        conn.pragma_update(None, "foreign_keys", "ON")
-            .map_err(|e| format!("Failed to enable foreign_keys: {e}"))?;
+        let conn = scry_runtime::open_sqlite_rw(&self.db_path)?;
         XStore::init_schema(&conn)?;
         Ok(conn)
     }

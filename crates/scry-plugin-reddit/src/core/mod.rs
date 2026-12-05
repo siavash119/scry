@@ -1,0 +1,2175 @@
+//! [`RedditCore`], [`RedditTabSession`], [`RedditMessage`], and [`PluginCore`] implementation.
+
+pub mod card_spec;
+pub mod settings_spec;
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use scry_core::{
+    AuthRecoveryAction, AuthRecoveryState, CardWidthMode, CookieDomainSpec, FeedItem, NavAction,
+    PluginKeybindSpec, PluginTabStore, StreamCommand, StreamScrollTarget, TabId,
+    TimestampDisplayMode, VirtualStream,
+};
+use scry_runtime::cookies::SharedCookieStore;
+use scry_runtime::plugin::{
+    AuthRecoveryRequest, CrossUrlMode, CrossUrlRequest, PluginCore, PluginEvent,
+    PluginHeaderContext, PluginOutcome, PluginSnapshot, PluginStateRef, PluginTask,
+    PluginUpdateContext, SearchStatus,
+};
+use scry_runtime::{
+    PluginContext, PluginHeaderAction, PluginRouteMeta, PluginSettingsSection, RetentionPolicy,
+    ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, SettingsSectionSpec, StreamScrollerKind,
+    format_last_refreshed_pill, is_cache_stale,
+};
+
+use crate::client::{RedditClient, RedditClientError, reddit_cookie_domain_specs};
+use crate::model::comment::{FlatCommentEntry, RedditCommentNode, RedditCommentTree};
+use crate::model::route::{
+    RedditCommentSort, RedditListingSort, RedditRoute, RedditSearchSort, RedditTimeRange,
+    RedditUserTab,
+};
+use crate::model::settings::{
+    RedditFilterAction, RedditSettings, parse_reddit_filter_rules_text,
+};
+use crate::model::submission::{RedditListingPage, RedditMediaKind, RedditSubmission};
+use crate::store::{RedditStore, RedditStoreStats};
+
+use card_spec::{
+    RedditCardSpec, RedditLinkTarget, RedditNestedCardNode, project_comment_card,
+    project_more_stub_card, project_stub_card, project_submission_card,
+};
+use settings_spec::reddit_settings_sections;
+
+pub const REDDIT_PLUGIN_ID: &str = "reddit";
+
+/// Per-tab state owned by [`RedditCore`] for an open [`RedditRoute`].
+#[derive(Debug, Clone)]
+pub struct RedditTabSession {
+    pub route: RedditRoute,
+    pub listing: Option<RedditListingPage>,
+    pub thread: Option<RedditCommentTree>,
+    pub is_archived: bool,
+    pub last_refreshed_unix: Option<i64>,
+    pub loading: bool,
+    pub loading_more: bool,
+    pub error_message: Option<String>,
+    pub auth_recovery: Option<AuthRecoveryState>,
+    pub filter_query: String,
+    pub search_query: String,
+    pub search_matches: Vec<usize>,
+    pub search_cursor: Option<usize>,
+    pub collapsed_comments: HashSet<String>,
+    pub revealed_sensitive: HashSet<String>,
+    pub revealed_stubs: HashSet<String>,
+    pub stream: VirtualStream<String>,
+}
+
+impl Default for RedditTabSession {
+    fn default() -> Self {
+        Self::new(RedditRoute::Subreddit {
+            subreddit: "popular".to_string(),
+            sort: RedditListingSort::Hot,
+            time: None,
+        })
+    }
+}
+
+impl RedditTabSession {
+    pub fn new(route: RedditRoute) -> Self {
+        Self {
+            route,
+            listing: None,
+            thread: None,
+            is_archived: false,
+            last_refreshed_unix: None,
+            loading: false,
+            loading_more: false,
+            error_message: None,
+            auth_recovery: None,
+            filter_query: String::new(),
+            search_query: String::new(),
+            search_matches: Vec::new(),
+            search_cursor: None,
+            collapsed_comments: HashSet::new(),
+            revealed_sensitive: HashSet::new(),
+            revealed_stubs: HashSet::new(),
+            stream: VirtualStream::new(),
+        }
+    }
+
+    pub fn visible_submission_indices(&self, settings: &RedditSettings) -> Vec<usize> {
+        let Some(page) = &self.listing else {
+            return Vec::new();
+        };
+        let q = self.filter_query.trim().to_ascii_lowercase();
+        page.submissions
+            .iter()
+            .enumerate()
+            .filter(|(_, sub)| {
+                let hidden_by_rule = settings
+                    .filter_rules
+                    .iter()
+                    .any(|r| r.action == RedditFilterAction::Hide && r.matches_submission(sub));
+                if hidden_by_rule {
+                    return false;
+                }
+                if !q.is_empty() {
+                    return sub.title.to_ascii_lowercase().contains(&q)
+                        || sub.author.to_ascii_lowercase().contains(&q)
+                        || sub.subreddit.to_ascii_lowercase().contains(&q)
+                        || sub.selftext.to_ascii_lowercase().contains(&q);
+                }
+                true
+            })
+            .map(|(idx, _)| idx)
+            .collect()
+    }
+
+    /// Projects all visible cards in this tab (either listing submissions or submission +
+    /// flattened comment tree) into [`RedditCardSpec`]s.
+    pub fn project_cards(
+        &self,
+        settings: &RedditSettings,
+        timestamp_mode: TimestampDisplayMode,
+    ) -> Vec<(String, RedditCardSpec)> {
+        let mut out = Vec::new();
+        if let Some(tree) = &self.thread {
+            let sub_key = format!("sub:{}", tree.submission.id);
+            let sub_idx = 0usize;
+            let expanded = self.stream.media_expansion_mode(sub_idx as u64, None);
+            out.push((
+                sub_key,
+                project_submission_card(
+                    &tree.submission,
+                    settings,
+                    timestamp_mode,
+                    &self.revealed_sensitive,
+                    expanded,
+                    self.stream.focused_idx == sub_idx,
+                    self.stream.is_card_selected(sub_idx as u64),
+                    true,
+                ),
+            ));
+
+            let q = self.filter_query.trim().to_ascii_lowercase();
+            let flat = tree.flatten_visible(&self.collapsed_comments);
+            for entry in flat {
+                match entry {
+                    FlatCommentEntry::Comment {
+                        comment,
+                        collapsed,
+                        hidden_descendants,
+                    } => {
+                        let hidden_by_rule = settings.filter_rules.iter().any(|r| {
+                            r.action == RedditFilterAction::Hide
+                                && r.matches_comment(&comment.author, &comment.body)
+                        });
+                        if hidden_by_rule {
+                            continue;
+                        }
+                        if !q.is_empty()
+                            && !comment.body.to_ascii_lowercase().contains(&q)
+                            && !comment.author.to_ascii_lowercase().contains(&q)
+                        {
+                            continue;
+                        }
+                        let key = format!("c:{}", comment.id);
+                        let idx = out.len();
+                        let stubbed = !self.revealed_stubs.contains(&key)
+                            && settings.filter_rules.iter().any(|r| {
+                                r.action == RedditFilterAction::Stub
+                                    && r.matches_comment(&comment.author, &comment.body)
+                            });
+                        if stubbed {
+                            out.push((
+                                key.clone(),
+                                project_stub_card(
+                                    &key,
+                                    format!("u/{} (filtered comment)", comment.author),
+                                    comment.depth,
+                                    settings,
+                                    self.stream.focused_idx == idx,
+                                ),
+                            ));
+                        } else {
+                            out.push((
+                                key,
+                                project_comment_card(
+                                    comment,
+                                    collapsed,
+                                    hidden_descendants,
+                                    settings,
+                                    timestamp_mode,
+                                    self.stream.focused_idx == idx,
+                                    self.stream.is_card_selected(idx as u64),
+                                ),
+                            ));
+                        }
+                    }
+                    FlatCommentEntry::More(stub) => {
+                        if !q.is_empty() {
+                            continue;
+                        }
+                        let key = format!("more:{}", stub.id);
+                        let idx = out.len();
+                        out.push((
+                            key,
+                            project_more_stub_card(
+                                stub,
+                                settings,
+                                self.stream.focused_idx == idx,
+                            ),
+                        ));
+                    }
+                }
+            }
+        } else if let Some(page) = &self.listing {
+            for sub_idx in self.visible_submission_indices(settings) {
+                if let Some(sub) = page.submissions.get(sub_idx) {
+                    let key = format!("sub:{}", sub.id);
+                    let idx = out.len();
+                    let stubbed = !self.revealed_stubs.contains(&key)
+                        && settings.filter_rules.iter().any(|r| {
+                            r.action == RedditFilterAction::Stub && r.matches_submission(sub)
+                        });
+                    if stubbed {
+                        out.push((
+                            key.clone(),
+                            project_stub_card(
+                                &key,
+                                format!("r/{} — {}", sub.subreddit, sub.title),
+                                0,
+                                settings,
+                                self.stream.focused_idx == idx,
+                            ),
+                        ));
+                    } else {
+                        let expanded = self.stream.media_expansion_mode(idx as u64, None);
+                        out.push((
+                            key,
+                            project_submission_card(
+                                sub,
+                                settings,
+                                timestamp_mode,
+                                &self.revealed_sensitive,
+                                expanded,
+                                self.stream.focused_idx == idx,
+                                self.stream.is_card_selected(idx as u64),
+                                false,
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn formatted_refreshed_pill(&self, mode: TimestampDisplayMode) -> Option<String> {
+        format_last_refreshed_pill(self.last_refreshed_unix, mode)
+    }
+
+    /// Projects a thread tab into `(op_submission_card, nested_comment_tree)` where each
+    /// [`RedditNestedCardNode`] carries the exact same pre-order `item_key` (`1..=N`) as
+    /// [`Self::project_cards`], enabling nested X/Chan-style rendering with 1-to-1 `j`/`k`/`h`/`l`
+    /// focus and scroll targeting.
+    pub fn project_thread_tree(
+        &self,
+        settings: &RedditSettings,
+        timestamp_mode: TimestampDisplayMode,
+    ) -> Option<(RedditCardSpec, Vec<RedditNestedCardNode>)> {
+        let tree = self.thread.as_ref()?;
+        let expanded = self.stream.media_expansion_mode(0, None);
+        let op_card = project_submission_card(
+            &tree.submission,
+            settings,
+            timestamp_mode,
+            &self.revealed_sensitive,
+            expanded,
+            self.stream.focused_idx == 0,
+            self.stream.is_card_selected(0),
+            true,
+        );
+        let q = self.filter_query.trim().to_ascii_lowercase();
+        let mut next_idx = 1usize;
+        let roots = self.project_comment_nodes_recursive(
+            &tree.roots,
+            settings,
+            timestamp_mode,
+            &q,
+            &mut next_idx,
+        );
+        Some((op_card, roots))
+    }
+
+    fn project_comment_nodes_recursive(
+        &self,
+        nodes: &[RedditCommentNode],
+        settings: &RedditSettings,
+        timestamp_mode: TimestampDisplayMode,
+        q: &str,
+        next_idx: &mut usize,
+    ) -> Vec<RedditNestedCardNode> {
+        let mut out = Vec::new();
+        for node in nodes {
+            match node {
+                RedditCommentNode::Comment { comment, replies } => {
+                    let collapsed = self.collapsed_comments.contains(&comment.id);
+                    let hidden_descendants = if collapsed {
+                        node.total_descendant_count()
+                    } else {
+                        0
+                    };
+                    let hidden_by_rule = settings.filter_rules.iter().any(|r| {
+                        r.action == RedditFilterAction::Hide
+                            && r.matches_comment(&comment.author, &comment.body)
+                    });
+                    let matches_q = q.is_empty()
+                        || comment.body.to_ascii_lowercase().contains(q)
+                        || comment.author.to_ascii_lowercase().contains(q);
+                    if hidden_by_rule || !matches_q {
+                        if !collapsed {
+                            out.extend(self.project_comment_nodes_recursive(
+                                replies,
+                                settings,
+                                timestamp_mode,
+                                q,
+                                next_idx,
+                            ));
+                        }
+                        continue;
+                    }
+                    let idx = *next_idx;
+                    *next_idx += 1;
+                    let key = format!("c:{}", comment.id);
+                    let stubbed = !self.revealed_stubs.contains(&key)
+                        && settings.filter_rules.iter().any(|r| {
+                            r.action == RedditFilterAction::Stub
+                                && r.matches_comment(&comment.author, &comment.body)
+                        });
+                    let spec = if stubbed {
+                        project_stub_card(
+                            &key,
+                            format!("u/{} (filtered comment)", comment.author),
+                            comment.depth,
+                            settings,
+                            self.stream.focused_idx == idx,
+                        )
+                    } else {
+                        project_comment_card(
+                            comment,
+                            collapsed,
+                            hidden_descendants,
+                            settings,
+                            timestamp_mode,
+                            self.stream.focused_idx == idx,
+                            self.stream.is_card_selected(idx as u64),
+                        )
+                    };
+                    let children = if collapsed {
+                        Vec::new()
+                    } else {
+                        self.project_comment_nodes_recursive(
+                            replies,
+                            settings,
+                            timestamp_mode,
+                            q,
+                            next_idx,
+                        )
+                    };
+                    out.push(RedditNestedCardNode {
+                        item_key: idx as u64,
+                        card_key: key,
+                        raw_depth: comment.depth,
+                        spec,
+                        children,
+                    });
+                }
+                RedditCommentNode::More(stub) => {
+                    if !q.is_empty() {
+                        continue;
+                    }
+                    let idx = *next_idx;
+                    *next_idx += 1;
+                    let key = format!("more:{}", stub.id);
+                    out.push(RedditNestedCardNode {
+                        item_key: idx as u64,
+                        card_key: key,
+                        raw_depth: stub.depth,
+                        spec: project_more_stub_card(stub, settings, self.stream.focused_idx == idx),
+                        children: Vec::new(),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Finds parent, first-child, and sibling item keys for `target_item_key` in the visible
+    /// nested comment tree.
+    pub fn find_comment_nav_neighbors(
+        &self,
+        settings: &RedditSettings,
+        target_item_key: u64,
+    ) -> Option<CommentNavNeighbors> {
+        let (_, roots) = self.project_thread_tree(settings, TimestampDisplayMode::SystemTime)?;
+        if target_item_key == 0 {
+            return Some(CommentNavNeighbors {
+                parent_key: None,
+                first_child_key: roots.first().map(|n| n.item_key),
+                prev_sibling_key: None,
+                next_sibling_key: None,
+                comment_id: None,
+            });
+        }
+        fn walk(
+            siblings: &[RedditNestedCardNode],
+            parent_key: Option<u64>,
+            target: u64,
+        ) -> Option<CommentNavNeighbors> {
+            for (i, node) in siblings.iter().enumerate() {
+                if node.item_key == target {
+                    return Some(CommentNavNeighbors {
+                        parent_key,
+                        first_child_key: node.children.first().map(|c| c.item_key),
+                        prev_sibling_key: i
+                            .checked_sub(1)
+                            .and_then(|pi| siblings.get(pi))
+                            .map(|n| n.item_key),
+                        next_sibling_key: siblings.get(i + 1).map(|n| n.item_key),
+                        comment_id: node.card_key.strip_prefix("c:").map(str::to_string),
+                    });
+                }
+                if let Some(found) = walk(&node.children, Some(node.item_key), target) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        walk(&roots, Some(0), target_item_key)
+    }
+}
+
+/// Neighbor item keys for `h` / `l` / `J` / `K` navigation inside a nested Reddit comment tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentNavNeighbors {
+    pub parent_key: Option<u64>,
+    pub first_child_key: Option<u64>,
+    pub prev_sibling_key: Option<u64>,
+    pub next_sibling_key: Option<u64>,
+    pub comment_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum RedditMessage {
+    RefreshTab(TabId),
+    LoadMoreListing(TabId),
+    LoadMoreComments {
+        tab_id: TabId,
+        stub_id: String,
+        children_ids: Vec<String>,
+        depth: u16,
+    },
+    ToggleCollapseComment {
+        tab_id: TabId,
+        comment_id: String,
+    },
+    RevealSensitive {
+        tab_id: TabId,
+        submission_id: String,
+    },
+    ToggleArchiveThread(TabId),
+    SetFilterQuery {
+        tab_id: TabId,
+        query: String,
+    },
+    SelectListingSort {
+        tab_id: TabId,
+        sort: RedditListingSort,
+    },
+    SelectTimeRange {
+        tab_id: TabId,
+        time: RedditTimeRange,
+    },
+    SelectCommentSort {
+        tab_id: TabId,
+        sort: RedditCommentSort,
+    },
+    SelectUserTab {
+        tab_id: TabId,
+        tab: RedditUserTab,
+    },
+    SelectSearchSort {
+        tab_id: TabId,
+        sort: RedditSearchSort,
+    },
+    OpenLink {
+        tab_id: TabId,
+        target: RedditLinkTarget,
+    },
+    OpenInExternalPlayer(String),
+    ListingFetched {
+        tab_id: TabId,
+        route: RedditRoute,
+        append: bool,
+        result: Result<RedditListingPage, RedditClientError>,
+    },
+    ThreadFetched {
+        tab_id: TabId,
+        route: RedditRoute,
+        result: Result<Box<RedditCommentTree>, RedditClientError>,
+    },
+    MoreCommentsFetched {
+        tab_id: TabId,
+        stub_id: String,
+        result: Result<Vec<RedditCommentNode>, RedditClientError>,
+    },
+    // Settings messages
+    SetDefaultSubredditSort(RedditListingSort),
+    SetDefaultCommentSort(RedditCommentSort),
+    StepMaxCommentIndentDepth(i32),
+    SetMaxCommentIndentDepth(u16),
+    StepAutoRefreshStaleMins(i32),
+    SetAutoRefreshStaleMins(u32),
+    ToggleBlurNsfw(bool),
+    ToggleBlurSpoiler(bool),
+    SetCardWidthMode(CardWidthMode),
+    SetMaxCardWidthInput(String),
+    CommitMaxCardWidthInput,
+    StepMaxCardWidthPx(i32),
+    SetMaxCardWidthPx(u32),
+    ToggleArchiveAllVisited(bool),
+    SetRetentionPolicy(RetentionPolicy),
+    ToggleArchiveDownloadMedia(bool),
+    StepRollingCacheMaxThreads(i32),
+    SetRollingCacheMaxThreads(u32),
+    SetCustomDataDirText(String),
+    ResetCustomDataDir,
+    SetUserAgent(String),
+    StepRequestIntervalMs(i64),
+    SetRequestIntervalMs(u64),
+    ToggleEnforceRateLimits(bool),
+    SetFilterRulesText(String),
+    RevealStub {
+        tab_id: TabId,
+        item_key: String,
+    },
+    AuthRecoveryAction {
+        tab_id: TabId,
+        action: AuthRecoveryAction,
+    },
+    SyncViewport {
+        tab_id: TabId,
+        scroll_y: f32,
+        viewport_height: f32,
+    },
+}
+
+fn scroll_intent_from_target(
+    tab_id: TabId,
+    target: StreamScrollTarget<String>,
+) -> ScrollIntent {
+    match target {
+        StreamScrollTarget::SnapStart => ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::SnapTop,
+        },
+        StreamScrollTarget::SnapEnd => ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::SnapBottom,
+        },
+        StreamScrollTarget::FocusStep { index, is_down, .. } => ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::AlignItem {
+                item_key: index as u64,
+                sub_path: None,
+                slot: ScrollSlot::Card,
+                mode: ScrollAlignMode::FocusStep { is_down },
+            },
+        },
+        StreamScrollTarget::FocusBody { index, is_down, .. } => ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::AlignItem {
+                item_key: index as u64,
+                sub_path: None,
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::FocusStep { is_down },
+            },
+        },
+        StreamScrollTarget::AlignEdge {
+            index, align_top, ..
+        } => ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::AlignItem {
+                item_key: index as u64,
+                sub_path: None,
+                slot: ScrollSlot::Card,
+                mode: ScrollAlignMode::AlignEdge { align_top },
+            },
+        },
+        StreamScrollTarget::AlignBody {
+            index, align_top, ..
+        } => ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::AlignItem {
+                item_key: index as u64,
+                sub_path: None,
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::AlignEdge { align_top },
+            },
+        },
+    }
+}
+
+fn compute_search_matches(
+    sess: &RedditTabSession,
+    settings: &RedditSettings,
+    query: &str,
+) -> Vec<usize> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let cards = sess.project_cards(settings, TimestampDisplayMode::SystemTime);
+    cards
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, spec))| {
+            spec.header_items.iter().any(|h| match h {
+                card_spec::RedditHeaderItem::Badge { label, .. } => {
+                    label.to_ascii_lowercase().contains(&q)
+                }
+                card_spec::RedditHeaderItem::Text { text, .. } => {
+                    text.to_ascii_lowercase().contains(&q)
+                }
+            }) || spec
+                .body_spans
+                .iter()
+                .any(|s| s.text.to_ascii_lowercase().contains(&q))
+        })
+        .map(|(idx, _)| idx)
+        .collect()
+}
+
+/// Toolkit-independent [`PluginCore`] for `RedditPlugin`.
+pub struct RedditCore {
+    pub settings: RedditSettings,
+    pub cookies: SharedCookieStore,
+    pub client: RedditClient,
+    pub store: RedditStore,
+    pub cached_store_stats: RedditStoreStats,
+    pub max_card_width_draft: String,
+    pub default_data_dir: PathBuf,
+    pub shell_user_agent: Option<String>,
+    pub allow_account_cookies_in_private: bool,
+    pub is_sandboxed: bool,
+    pub default_session: RedditTabSession,
+}
+
+impl Default for RedditCore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RedditCore {
+    pub fn new() -> Self {
+        let default_dir = std::env::temp_dir().join("scry-reddit-default");
+        let cookies = SharedCookieStore::in_memory_with_specs(
+            "reddit.com",
+            &reddit_cookie_domain_specs(),
+        );
+        let settings = RedditSettings::default();
+        let client = RedditClient::new(
+            cookies.clone(),
+            settings.request_interval_ms,
+            settings.enforce_rate_limits,
+        );
+        let store = RedditStore::new(default_dir.clone());
+        Self {
+            settings,
+            cookies,
+            client,
+            store,
+            cached_store_stats: RedditStoreStats::default(),
+            max_card_width_draft: crate::model::settings::DEFAULT_REDDIT_MAX_CARD_WIDTH_PX
+                .to_string(),
+            default_data_dir: default_dir,
+            shell_user_agent: None,
+            allow_account_cookies_in_private: false,
+            is_sandboxed: false,
+            default_session: RedditTabSession::default(),
+        }
+    }
+
+    /// Creates a `RedditCore` pointed at a custom base URL (for loopback integration tests).
+    pub fn with_base_url(base_url: impl Into<String>, data_dir: PathBuf) -> Self {
+        let mut core = Self::new();
+        core.default_data_dir = data_dir.clone();
+        core.store = RedditStore::new(data_dir);
+        core.client = RedditClient::with_base_url(
+            base_url,
+            core.cookies.clone(),
+            core.settings.request_interval_ms,
+            core.settings.enforce_rate_limits,
+        );
+        core
+    }
+
+    fn effective_data_dir(&self) -> PathBuf {
+        self.settings
+            .custom_data_dir
+            .clone()
+            .unwrap_or_else(|| self.default_data_dir.clone())
+    }
+
+    fn refresh_store_path(&mut self) {
+        self.store = RedditStore::new(self.effective_data_dir());
+    }
+
+    fn effective_user_agent(&self) -> String {
+        self.settings
+            .effective_user_agent(self.shell_user_agent.as_deref())
+    }
+
+    fn spawn_fetch_route(
+        &self,
+        tab_id: TabId,
+        route: RedditRoute,
+        after: Option<String>,
+        is_private: bool,
+    ) -> PluginTask<RedditMessage> {
+        let client = self.client.clone();
+        let ua = self.effective_user_agent();
+        let allow_priv = self.allow_account_cookies_in_private;
+        let append = after.is_some();
+
+        match route {
+            RedditRoute::Thread { .. } => {
+                let r = route.clone();
+                PluginTask::future(async move {
+                    let result = client
+                        .fetch_thread(&r, &ua, is_private, allow_priv)
+                        .await
+                        .map(Box::new);
+                    RedditMessage::ThreadFetched {
+                        tab_id,
+                        route: r,
+                        result,
+                    }
+                })
+            }
+            _ => {
+                let r = route.clone();
+                PluginTask::future(async move {
+                    let result = client
+                        .fetch_listing(&r, after.as_deref(), &ua, is_private, allow_priv)
+                        .await;
+                    RedditMessage::ListingFetched {
+                        tab_id,
+                        route: r,
+                        append,
+                        result,
+                    }
+                })
+            }
+        }
+    }
+
+    fn load_route_for_tab(
+        &self,
+        tab_id: TabId,
+        route: &RedditRoute,
+        state: &mut PluginStateRef<'_, RedditRoute, RedditTabSession>,
+        is_private: bool,
+        force_remote: bool,
+    ) -> Option<PluginTask<RedditMessage>> {
+        let now = chrono::Utc::now().timestamp();
+        let session = state.tab_or_default(tab_id, is_private);
+        session.route = route.clone();
+        session.error_message = None;
+        session.auth_recovery = None;
+
+        if !force_remote && !is_private {
+            match route {
+                RedditRoute::Thread {
+                    submission_id,
+                    comment_id,
+                    sort,
+                    ..
+                } => {
+                    if comment_id.is_none()
+                        && sort.is_none()
+                        && let Ok(Some(rec)) = self.store.load_thread(submission_id)
+                    {
+                        session.thread = Some(rec.tree);
+                        session.listing = None;
+                        session.is_archived = rec.archived;
+                        session.last_refreshed_unix = Some(rec.cached_at_unix);
+                        session.loading = false;
+                        if !is_cache_stale(
+                            rec.cached_at_unix,
+                            self.settings.auto_refresh_stale_pages_mins,
+                            now,
+                        ) {
+                            return None;
+                        }
+                    }
+                }
+                _ => {
+                    if let Ok(Some(rec)) = self.store.load_listing(&route.cache_key()) {
+                        session.listing = Some(rec.page);
+                        session.thread = None;
+                        session.last_refreshed_unix = Some(rec.cached_at_unix);
+                        session.loading = false;
+                        if !is_cache_stale(
+                            rec.cached_at_unix,
+                            self.settings.auto_refresh_stale_pages_mins,
+                            now,
+                        ) {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+
+        session.loading = true;
+        Some(self.spawn_fetch_route(tab_id, route.clone(), None, is_private))
+    }
+
+    fn spawn_archive_media_download(&self, sub: &RedditSubmission) {
+        if !self.settings.archive_download_media {
+            return;
+        }
+        let mut urls = Vec::new();
+        match &sub.media {
+            RedditMediaKind::Image { url, .. } => urls.push(url.clone()),
+            RedditMediaKind::Gallery { items } => {
+                for item in items {
+                    urls.push(item.url.clone());
+                }
+            }
+            RedditMediaKind::Video {
+                poster_url: Some(p),
+                ..
+            } => urls.push(p.clone()),
+            _ => {}
+        }
+        if urls.is_empty() {
+            return;
+        }
+        let client = self.client.clone();
+        let store = self.store.clone();
+        let ua = self.effective_user_agent();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                for u in urls {
+                    match client.fetch_media_bytes(&u, &ua).await {
+                        Ok(bytes) => {
+                            let store_bg = store.clone();
+                            let url_bg = u.clone();
+                            match tokio::task::spawn_blocking(move || {
+                                store_bg.persist_verified_image(&url_bg, &bytes)
+                            })
+                            .await
+                            {
+                                Ok(Ok(_)) => {}
+                                Ok(Err(e)) => {
+                                    tracing::warn!(target: "scry::reddit", "Archive media persist failed for {u}: {e}");
+                                }
+                                Err(e) => {
+                                    tracing::warn!(target: "scry::reddit", "Archive media task join error: {e}");
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!(target: "scry::reddit", "Archive media download failed for {u}: {e}");
+                        }
+                    }
+                }
+            });
+        }
+    }
+}
+
+impl PluginCore for RedditCore {
+    type Route = RedditRoute;
+    type TabState = RedditTabSession;
+    type Message = RedditMessage;
+    type Settings = RedditSettings;
+
+    fn id(&self) -> &'static str {
+        REDDIT_PLUGIN_ID
+    }
+
+    fn name(&self) -> &'static str {
+        "Reddit"
+    }
+
+    fn short_display_name(&self) -> &str {
+        "Reddit"
+    }
+
+    fn description(&self) -> &'static str {
+        "Read-only Reddit (reddit.com / redd.it) browsing, comment trees, and local archiving"
+    }
+
+    fn init(
+        &mut self,
+        ctx: &PluginContext,
+        settings: Self::Settings,
+        _tabs: &mut PluginTabStore<Self::TabState>,
+    ) -> PluginTask<Self::Message> {
+        self.default_data_dir = ctx.plugin_data_dir.clone();
+        self.is_sandboxed = ctx.is_sandboxed;
+        self.shell_user_agent = Some(ctx.default_user_agent.clone());
+        self.allow_account_cookies_in_private = ctx.use_account_cookies_in_private_tabs;
+        self.cookies = SharedCookieStore::load_from_path(
+            ctx.plugin_data_dir.join("cookies.json"),
+            "reddit.com",
+            &reddit_cookie_domain_specs(),
+        );
+        self.settings = settings;
+        self.max_card_width_draft = self.settings.max_card_width_px.to_string();
+        self.refresh_store_path();
+        self.cached_store_stats = self.store.stats();
+        self.client = RedditClient::new(
+            self.cookies.clone(),
+            self.settings.request_interval_ms,
+            self.settings.enforce_rate_limits,
+        );
+        PluginTask::none()
+    }
+
+    fn settings(&self) -> Self::Settings {
+        self.settings.clone()
+    }
+
+    fn apply_settings(
+        &mut self,
+        settings: Self::Settings,
+        _tabs: &mut PluginTabStore<Self::TabState>,
+    ) {
+        self.settings = settings;
+        self.max_card_width_draft = self.settings.max_card_width_px.to_string();
+        self.refresh_store_path();
+        self.cached_store_stats = self.store.stats();
+        self.client.set_rate_limit_config(
+            self.settings.request_interval_ms,
+            self.settings.enforce_rate_limits,
+        );
+    }
+
+    fn cookie_store(&self) -> Option<SharedCookieStore> {
+        Some(self.cookies.clone())
+    }
+
+    fn cookie_domains(&self) -> Vec<CookieDomainSpec> {
+        reddit_cookie_domain_specs()
+    }
+
+    fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+        PluginRouteMeta {
+            canonical_uri: Some(route.canonical_url()),
+            default_title: route.default_title(),
+            display_type: match route {
+                RedditRoute::Subreddit { .. } => "Subreddit".to_string(),
+                RedditRoute::Thread { .. } => "Thread".to_string(),
+                RedditRoute::User { .. } => "User".to_string(),
+                RedditRoute::Search { .. } => "Search".to_string(),
+            },
+            icon: "🔴".to_string(),
+        }
+    }
+
+    fn parse_url(
+        &mut self,
+        raw: &str,
+        _active_route: Option<&Self::Route>,
+        _is_private: bool,
+    ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+        let route = RedditRoute::parse(raw)?;
+        let title = route.default_title();
+        Some((
+            NavAction::FocusOrOpen {
+                title,
+                route,
+                focus: true,
+            },
+            PluginTask::none(),
+        ))
+    }
+
+    fn standalone_default_tabs(&self) -> Vec<(String, Self::Route)> {
+        vec![(
+            "r/popular".to_string(),
+            RedditRoute::Subreddit {
+                subreddit: "popular".to_string(),
+                sort: self.settings.default_subreddit_sort,
+                time: None,
+            },
+        )]
+    }
+
+    fn sidebar_header_actions(&self, _ctx: PluginHeaderContext<'_>) -> Vec<PluginHeaderAction> {
+        vec![PluginHeaderAction {
+            action_id: "open_popular".to_string(),
+            icon: "🔴".to_string(),
+            label: "r/popular".to_string(),
+            is_active: false,
+        }]
+    }
+
+    fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
+        vec![PluginKeybindSpec::tab(
+            "archive_thread",
+            "Archive Current Thread",
+            ["Alt+a"],
+            Some("Reddit"),
+        )]
+    }
+
+    fn supports_shared_stream_keybinds(&self) -> bool {
+        true
+    }
+
+    fn update(
+        &mut self,
+        _ctx: PluginUpdateContext,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        msg: Self::Message,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let mut out = PluginOutcome::none();
+        match msg {
+            RedditMessage::RefreshTab(tab_id) => {
+                let is_priv = state.is_tab_private(tab_id);
+                if let Some(route) = state.route(tab_id).cloned()
+                    && let Some(task) =
+                        self.load_route_for_tab(tab_id, &route, &mut state, is_priv, true)
+                {
+                    out.tasks = task;
+                }
+            }
+            RedditMessage::LoadMoreListing(tab_id) => {
+                let is_priv = state.is_tab_private(tab_id);
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && !sess.loading_more
+                    && let Some(after) = sess.listing.as_ref().and_then(|l| l.after.clone())
+                {
+                    let route = sess.route.clone();
+                    sess.loading_more = true;
+                    out.tasks = self.spawn_fetch_route(tab_id, route, Some(after), is_priv);
+                }
+            }
+            RedditMessage::LoadMoreComments {
+                tab_id,
+                stub_id,
+                children_ids,
+                depth,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                if let Some(sess) = state.tab(tab_id)
+                    && let Some(tree) = &sess.thread
+                {
+                    let link_fullname = tree.submission.fullname.clone();
+                    let client = self.client.clone();
+                    let ua = self.effective_user_agent();
+                    let allow_priv = self.allow_account_cookies_in_private;
+                    out.tasks = PluginTask::future(async move {
+                        let result = client
+                            .fetch_more_children(
+                                &link_fullname,
+                                &children_ids,
+                                depth,
+                                &ua,
+                                is_priv,
+                                allow_priv,
+                            )
+                            .await;
+                        RedditMessage::MoreCommentsFetched {
+                            tab_id,
+                            stub_id,
+                            result,
+                        }
+                    });
+                }
+            }
+            RedditMessage::ToggleCollapseComment { tab_id, comment_id } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    let was_collapsed = sess.collapsed_comments.remove(&comment_id);
+                    if !was_collapsed {
+                        sess.collapsed_comments.insert(comment_id.clone());
+                    }
+                    let cards = sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let target_key = format!("c:{comment_id}");
+                    if let Some(idx) = cards.iter().position(|(k, _)| k == &target_key) {
+                        sess.stream.focused_idx = idx;
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::AlignItem {
+                                item_key: idx as u64,
+                                sub_path: None,
+                                slot: ScrollSlot::Card,
+                                mode: if was_collapsed {
+                                    ScrollAlignMode::ExpandedCard
+                                } else {
+                                    ScrollAlignMode::CollapsedCard
+                                },
+                            },
+                        });
+                    }
+                }
+            }
+            RedditMessage::RevealSensitive {
+                tab_id,
+                submission_id,
+            } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.revealed_sensitive.insert(submission_id.clone());
+                    let cards = sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let target_key = format!("sub:{submission_id}");
+                    if let Some(idx) = cards.iter().position(|(k, _)| k == &target_key) {
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::AlignItem {
+                                item_key: idx as u64,
+                                sub_path: None,
+                                slot: ScrollSlot::Card,
+                                mode: ScrollAlignMode::ExpandedCard,
+                            },
+                        });
+                    }
+                }
+            }
+            RedditMessage::ToggleArchiveThread(tab_id) => {
+                let is_priv = state.is_tab_private(tab_id);
+                if !is_priv
+                    && let Some(sess) = state.tab_mut(tab_id)
+                    && let Some(tree) = sess.thread.clone()
+                {
+                    let target_arch = !sess.is_archived;
+                    let now = chrono::Utc::now().timestamp();
+                    if target_arch {
+                        if let Ok(arch) = self.store.save_thread(
+                            &tree,
+                            self.settings.retention_policy,
+                            true,
+                            self.settings.rolling_cache_max_threads,
+                            now,
+                        ) {
+                            sess.is_archived = arch;
+                            self.spawn_archive_media_download(&tree.submission);
+                        }
+                    } else if self
+                        .store
+                        .set_thread_archived(&tree.submission.id, false)
+                        .is_ok()
+                    {
+                        sess.is_archived = false;
+                    }
+                }
+            }
+            RedditMessage::SetFilterQuery { tab_id, query } => {
+                let is_priv = state.is_tab_private(tab_id);
+                state.tab_or_default(tab_id, is_priv).filter_query = query;
+            }
+            RedditMessage::SelectListingSort { tab_id, sort } => {
+                if let Some(route) = state.route(tab_id) {
+                    let new_route = match route {
+                        RedditRoute::Subreddit {
+                            subreddit, time, ..
+                        } => Some(RedditRoute::Subreddit {
+                            subreddit: subreddit.clone(),
+                            sort,
+                            time: if sort == RedditListingSort::Top {
+                                Some(time.unwrap_or_default())
+                            } else {
+                                None
+                            },
+                        }),
+                        RedditRoute::User {
+                            username,
+                            tab,
+                            time,
+                            ..
+                        } => Some(RedditRoute::User {
+                            username: username.clone(),
+                            tab: *tab,
+                            sort,
+                            time: if sort == RedditListingSort::Top {
+                                Some(time.unwrap_or_default())
+                            } else {
+                                None
+                            },
+                        }),
+                        _ => None,
+                    };
+                    if let Some(r) = new_route {
+                        let title = r.default_title();
+                        out.nav_actions
+                            .push((Some(tab_id), NavAction::ReplaceActive { title, route: r }));
+                    }
+                }
+            }
+            RedditMessage::SelectTimeRange { tab_id, time } => {
+                if let Some(route) = state.route(tab_id) {
+                    let new_route = match route {
+                        RedditRoute::Subreddit {
+                            subreddit, sort, ..
+                        } => Some(RedditRoute::Subreddit {
+                            subreddit: subreddit.clone(),
+                            sort: *sort,
+                            time: Some(time),
+                        }),
+                        RedditRoute::User {
+                            username,
+                            tab,
+                            sort,
+                            ..
+                        } => Some(RedditRoute::User {
+                            username: username.clone(),
+                            tab: *tab,
+                            sort: *sort,
+                            time: Some(time),
+                        }),
+                        RedditRoute::Search {
+                            query,
+                            subreddit,
+                            sort,
+                            ..
+                        } => Some(RedditRoute::Search {
+                            query: query.clone(),
+                            subreddit: subreddit.clone(),
+                            sort: *sort,
+                            time: Some(time),
+                        }),
+                        RedditRoute::Thread { .. } => None,
+                    };
+                    if let Some(r) = new_route {
+                        let title = r.default_title();
+                        out.nav_actions
+                            .push((Some(tab_id), NavAction::ReplaceActive { title, route: r }));
+                    }
+                }
+            }
+            RedditMessage::SelectCommentSort { tab_id, sort } => {
+                if let Some(RedditRoute::Thread {
+                    subreddit,
+                    submission_id,
+                    slug,
+                    comment_id,
+                    ..
+                }) = state.route(tab_id)
+                {
+                    let r = RedditRoute::Thread {
+                        subreddit: subreddit.clone(),
+                        submission_id: submission_id.clone(),
+                        slug: slug.clone(),
+                        comment_id: comment_id.clone(),
+                        sort: Some(sort),
+                    };
+                    let title = r.default_title();
+                    out.nav_actions
+                        .push((Some(tab_id), NavAction::ReplaceActive { title, route: r }));
+                }
+            }
+            RedditMessage::SelectUserTab { tab_id, tab } => {
+                if let Some(RedditRoute::User {
+                    username,
+                    sort,
+                    time,
+                    ..
+                }) = state.route(tab_id)
+                {
+                    let r = RedditRoute::User {
+                        username: username.clone(),
+                        tab,
+                        sort: *sort,
+                        time: *time,
+                    };
+                    let title = r.default_title();
+                    out.nav_actions
+                        .push((Some(tab_id), NavAction::ReplaceActive { title, route: r }));
+                }
+            }
+            RedditMessage::SelectSearchSort { tab_id, sort } => {
+                if let Some(RedditRoute::Search {
+                    query,
+                    subreddit,
+                    time,
+                    ..
+                }) = state.route(tab_id)
+                {
+                    let r = RedditRoute::Search {
+                        query: query.clone(),
+                        subreddit: subreddit.clone(),
+                        sort,
+                        time: *time,
+                    };
+                    let title = r.default_title();
+                    out.nav_actions
+                        .push((Some(tab_id), NavAction::ReplaceActive { title, route: r }));
+                }
+            }
+            RedditMessage::OpenLink { tab_id, target } => match target {
+                RedditLinkTarget::Route(route) => {
+                    let title = route.default_title();
+                    out.nav_actions
+                        .push((Some(tab_id), NavAction::OpenNew { title, route }));
+                }
+                RedditLinkTarget::ExternalUrl(url) => {
+                    out.cross_url_actions.push(CrossUrlRequest {
+                        source_tab: Some(tab_id),
+                        url,
+                        mode: CrossUrlMode::ForceExternal,
+                    });
+                }
+                RedditLinkTarget::ExternalVideo(url) => {
+                    let player = scry_runtime::ExternalMediaPlayer::new();
+                    let _ = player.play_url(&url, self.is_sandboxed);
+                }
+                RedditLinkTarget::ToggleCollapse(comment_id) => {
+                    return self.update(
+                        _ctx,
+                        state,
+                        RedditMessage::ToggleCollapseComment { tab_id, comment_id },
+                    );
+                }
+                RedditLinkTarget::LoadMore {
+                    stub_id,
+                    children_ids,
+                    depth,
+                    ..
+                } => {
+                    return self.update(
+                        _ctx,
+                        state,
+                        RedditMessage::LoadMoreComments {
+                            tab_id,
+                            stub_id,
+                            children_ids,
+                            depth,
+                        },
+                    );
+                }
+                RedditLinkTarget::ToggleArchiveThread(_) => {
+                    return self.update(_ctx, state, RedditMessage::ToggleArchiveThread(tab_id));
+                }
+                RedditLinkTarget::RevealSensitive(submission_id) => {
+                    return self.update(
+                        _ctx,
+                        state,
+                        RedditMessage::RevealSensitive {
+                            tab_id,
+                            submission_id,
+                        },
+                    );
+                }
+                RedditLinkTarget::RevealStub(item_key) => {
+                    return self.update(
+                        _ctx,
+                        state,
+                        RedditMessage::RevealStub { tab_id, item_key },
+                    );
+                }
+            },
+            RedditMessage::RevealStub { tab_id, item_key } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.revealed_stubs.insert(item_key.clone());
+                    let cards = sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    if let Some(idx) = cards.iter().position(|(k, _)| k == &item_key) {
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::AlignItem {
+                                item_key: idx as u64,
+                                sub_path: None,
+                                slot: ScrollSlot::Card,
+                                mode: ScrollAlignMode::ExpandedCard,
+                            },
+                        });
+                    }
+                }
+            }
+            RedditMessage::SyncViewport {
+                tab_id,
+                scroll_y,
+                viewport_height,
+            } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.stream.scroll_y = scroll_y.max(0.0);
+                    if viewport_height > 0.0 {
+                        sess.stream.viewport_height = viewport_height;
+                    }
+                }
+            }
+            RedditMessage::AuthRecoveryAction { tab_id, action } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let browser_url = state
+                    .tab(tab_id)
+                    .and_then(|s| s.auth_recovery.as_ref().map(|r| r.browser_url.clone()))
+                    .or_else(|| state.route(tab_id).map(|r| r.canonical_url()))
+                    .unwrap_or_else(|| "https://www.reddit.com/".to_string());
+                out.auth_recovery_requests.push(AuthRecoveryRequest {
+                    tab_id: Some(tab_id),
+                    sub_key: None,
+                    is_private: is_priv,
+                    domain: "reddit.com".to_string(),
+                    browser_url,
+                    action,
+                    sandbox_browser_dirs: Vec::new(),
+                });
+            }
+            RedditMessage::OpenInExternalPlayer(url) => {
+                let player = scry_runtime::ExternalMediaPlayer::new();
+                if let Err(e) = player.play_url(&url, self.is_sandboxed) {
+                    tracing::warn!(target: "scry::reddit", "External player failed for {url}: {e}");
+                }
+            }
+            RedditMessage::ListingFetched {
+                tab_id,
+                route,
+                append,
+                result,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let sess = state.tab_or_default(tab_id, is_priv);
+                sess.loading = false;
+                sess.loading_more = false;
+                match result {
+                    Ok(page) => {
+                        let now = chrono::Utc::now().timestamp();
+                        sess.error_message = None;
+                        sess.auth_recovery = None;
+                        sess.last_refreshed_unix = Some(now);
+                        if append && let Some(existing) = sess.listing.as_mut() {
+                            let seen: HashSet<String> = existing
+                                .submissions
+                                .iter()
+                                .map(|s| s.id.clone())
+                                .collect();
+                            for sub in page.submissions {
+                                if !seen.contains(&sub.id) {
+                                    existing.submissions.push(sub);
+                                }
+                            }
+                            existing.after = page.after;
+                            existing.before = page.before;
+                        } else {
+                            sess.listing = Some(page);
+                            sess.stream.focused_idx = 0;
+                            sess.stream.scroll_y = 0.0;
+                            out.scroll_intents.push(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::SnapTop,
+                            });
+                        }
+                        if !is_priv && let Some(ref cur) = sess.listing {
+                            if let Err(e) = self.store.save_listing(
+                                &route.cache_key(),
+                                cur,
+                                self.settings.retention_policy,
+                                now,
+                            ) {
+                                tracing::warn!(target: "scry::reddit", "Failed to cache Reddit listing: {e}");
+                            }
+                            self.cached_store_stats = self.store.stats();
+                        }
+                    }
+                    Err(RedditClientError::AuthRecovery(st)) => {
+                        sess.auth_recovery = Some(st);
+                    }
+                    Err(err) => {
+                        sess.error_message = Some(err.to_string());
+                    }
+                }
+            }
+            RedditMessage::ThreadFetched {
+                tab_id,
+                route: _,
+                result,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let sess = state.tab_or_default(tab_id, is_priv);
+                sess.loading = false;
+                match result {
+                    Ok(tree) => {
+                        let tree = *tree;
+                        let now = chrono::Utc::now().timestamp();
+                        sess.error_message = None;
+                        sess.auth_recovery = None;
+                        sess.last_refreshed_unix = Some(now);
+                        let sub_clone = tree.submission.clone();
+                        let title = sub_clone.title.clone();
+                        if !is_priv
+                            && let Ok(arch) = self.store.save_thread(
+                                &tree,
+                                self.settings.retention_policy,
+                                false,
+                                self.settings.rolling_cache_max_threads,
+                                now,
+                            )
+                        {
+                            sess.is_archived = arch;
+                            if arch {
+                                self.spawn_archive_media_download(&sub_clone);
+                            }
+                        }
+                        sess.thread = Some(tree);
+                        sess.listing = None;
+                        sess.stream.focused_idx = 0;
+                        sess.stream.scroll_y = 0.0;
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::SnapTop,
+                        });
+                        if !is_priv {
+                            self.cached_store_stats = self.store.stats();
+                        }
+                        out.title_updates.push((tab_id, title));
+                    }
+                    Err(RedditClientError::AuthRecovery(st)) => {
+                        sess.auth_recovery = Some(st);
+                    }
+                    Err(err) => {
+                        sess.error_message = Some(err.to_string());
+                    }
+                }
+            }
+            RedditMessage::MoreCommentsFetched {
+                tab_id,
+                stub_id,
+                result,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    match result {
+                        Ok(nodes) => {
+                            if let Some(tree) = sess.thread.as_mut() {
+                                tree.replace_more_stub(&stub_id, nodes);
+                                if !is_priv {
+                                    let now = chrono::Utc::now().timestamp();
+                                    let _ = self.store.save_thread(
+                                        tree,
+                                        self.settings.retention_policy,
+                                        sess.is_archived,
+                                        self.settings.rolling_cache_max_threads,
+                                        now,
+                                    );
+                                }
+                            }
+                        }
+                        Err(RedditClientError::AuthRecovery(st)) => {
+                            sess.auth_recovery = Some(st);
+                        }
+                        Err(err) => {
+                            sess.error_message = Some(err.to_string());
+                        }
+                    }
+                }
+            }
+            // Settings mutations
+            RedditMessage::SetDefaultSubredditSort(s) => {
+                self.settings.default_subreddit_sort = s;
+                out.save_settings = true;
+            }
+            RedditMessage::SetDefaultCommentSort(s) => {
+                self.settings.default_comment_sort = s;
+                out.save_settings = true;
+            }
+            RedditMessage::StepMaxCommentIndentDepth(delta) => {
+                let next = (i32::from(self.settings.max_comment_indent_depth) + delta).clamp(1, 16);
+                self.settings.max_comment_indent_depth = next as u16;
+                out.save_settings = true;
+            }
+            RedditMessage::SetMaxCommentIndentDepth(v) => {
+                self.settings.max_comment_indent_depth = v.clamp(1, 16);
+                out.save_settings = true;
+            }
+            RedditMessage::StepAutoRefreshStaleMins(delta) => {
+                let next =
+                    (self.settings.auto_refresh_stale_pages_mins as i32 + delta).clamp(0, 1440);
+                self.settings.auto_refresh_stale_pages_mins = next as u32;
+                out.save_settings = true;
+            }
+            RedditMessage::SetAutoRefreshStaleMins(v) => {
+                self.settings.auto_refresh_stale_pages_mins = v.min(1440);
+                out.save_settings = true;
+            }
+            RedditMessage::ToggleBlurNsfw(v) => {
+                self.settings.blur_nsfw_media = v;
+                out.save_settings = true;
+            }
+            RedditMessage::ToggleBlurSpoiler(v) => {
+                self.settings.blur_spoiler_media = v;
+                out.save_settings = true;
+            }
+            RedditMessage::SetCardWidthMode(m) => {
+                self.settings.card_width_mode = m;
+                out.save_settings = true;
+            }
+            RedditMessage::SetMaxCardWidthInput(raw) => {
+                self.max_card_width_draft = raw;
+                if let Ok(parsed) = self.max_card_width_draft.trim().parse::<u32>()
+                    && (parsed == 0 || parsed >= 240)
+                {
+                    self.settings.max_card_width_px = parsed;
+                    out.save_settings = true;
+                }
+            }
+            RedditMessage::CommitMaxCardWidthInput => {
+                if let Ok(parsed) = self.max_card_width_draft.trim().parse::<u32>() {
+                    let next = if parsed == 0 { 0 } else { parsed.max(240) };
+                    self.settings.max_card_width_px = next;
+                    self.max_card_width_draft = next.to_string();
+                    out.save_settings = true;
+                } else {
+                    self.max_card_width_draft = self.settings.max_card_width_px.to_string();
+                }
+            }
+            RedditMessage::StepMaxCardWidthPx(delta) => {
+                let cur = self.settings.max_card_width_px as i32;
+                let next = if cur == 0 && delta > 0 {
+                    240
+                } else {
+                    let sum = cur + delta;
+                    if sum < 240 { 0 } else { sum as u32 }
+                };
+                self.settings.max_card_width_px = next;
+                self.max_card_width_draft = next.to_string();
+                out.save_settings = true;
+            }
+            RedditMessage::SetMaxCardWidthPx(v) => {
+                let next = if v == 0 { 0 } else { v.max(240) };
+                self.settings.max_card_width_px = next;
+                self.max_card_width_draft = next.to_string();
+                out.save_settings = true;
+            }
+            RedditMessage::ToggleArchiveAllVisited(enabled) => {
+                self.settings.set_archive_all_visited(enabled);
+                out.save_settings = true;
+            }
+            RedditMessage::SetRetentionPolicy(pol) => {
+                self.settings.retention_policy = pol;
+                out.save_settings = true;
+            }
+            RedditMessage::ToggleArchiveDownloadMedia(v) => {
+                self.settings.archive_download_media = v;
+                out.save_settings = true;
+            }
+            RedditMessage::StepRollingCacheMaxThreads(delta) => {
+                let next =
+                    (self.settings.rolling_cache_max_threads as i32 + delta).clamp(50, 50_000);
+                self.settings.rolling_cache_max_threads = next as u32;
+                out.save_settings = true;
+            }
+            RedditMessage::SetRollingCacheMaxThreads(v) => {
+                self.settings.rolling_cache_max_threads = v.clamp(50, 50_000);
+                out.save_settings = true;
+            }
+            RedditMessage::SetCustomDataDirText(raw) => {
+                let trimmed = raw.trim();
+                self.settings.custom_data_dir = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(trimmed))
+                };
+                self.refresh_store_path();
+                out.save_settings = true;
+            }
+            RedditMessage::ResetCustomDataDir => {
+                self.settings.custom_data_dir = None;
+                self.refresh_store_path();
+                out.save_settings = true;
+            }
+            RedditMessage::SetUserAgent(ua) => {
+                self.settings.user_agent = ua;
+                out.save_settings = true;
+            }
+            RedditMessage::StepRequestIntervalMs(delta) => {
+                let next = (self.settings.request_interval_ms as i64 + delta).clamp(200, 10_000);
+                self.settings.request_interval_ms = next as u64;
+                self.client.set_rate_limit_config(
+                    self.settings.request_interval_ms,
+                    self.settings.enforce_rate_limits,
+                );
+                out.save_settings = true;
+            }
+            RedditMessage::SetRequestIntervalMs(v) => {
+                self.settings.request_interval_ms = v.clamp(200, 10_000);
+                self.client.set_rate_limit_config(
+                    self.settings.request_interval_ms,
+                    self.settings.enforce_rate_limits,
+                );
+                out.save_settings = true;
+            }
+            RedditMessage::ToggleEnforceRateLimits(v) => {
+                self.settings.enforce_rate_limits = v;
+                self.client.set_rate_limit_config(
+                    self.settings.request_interval_ms,
+                    self.settings.enforce_rate_limits,
+                );
+                out.save_settings = true;
+            }
+            RedditMessage::SetFilterRulesText(raw) => {
+                self.settings.filter_rules = parse_reddit_filter_rules_text(&raw);
+                out.save_settings = true;
+            }
+        }
+        out
+    }
+
+    fn on_event(
+        &mut self,
+        ctx: PluginUpdateContext,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        event: PluginEvent<Self::Route>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let mut out = PluginOutcome::none();
+        match event {
+            PluginEvent::TabActivated {
+                tab_id,
+                route,
+                is_private,
+            } => {
+                let already_loaded = state.tab(tab_id).is_some_and(|s| {
+                    s.route == route && (s.listing.is_some() || s.thread.is_some() || s.loading)
+                });
+                if !already_loaded
+                    && let Some(task) =
+                        self.load_route_for_tab(tab_id, &route, &mut state, is_private, false)
+                {
+                    out.tasks = task;
+                }
+            }
+            PluginEvent::AllPrivateClosed => {
+                self.cookies.clear_private_overlay();
+            }
+            PluginEvent::ProfilePathsChanged(ctx) => {
+                self.default_data_dir = ctx.plugin_data_dir.clone();
+                self.is_sandboxed = ctx.is_sandboxed;
+                self.shell_user_agent = Some(ctx.default_user_agent.clone());
+                self.allow_account_cookies_in_private = ctx.use_account_cookies_in_private_tabs;
+                self.cookies = SharedCookieStore::load_from_path(
+                    ctx.plugin_data_dir.join("cookies.json"),
+                    "reddit.com",
+                    &reddit_cookie_domain_specs(),
+                );
+                self.refresh_store_path();
+                self.cached_store_stats = self.store.stats();
+                self.client = RedditClient::new(
+                    self.cookies.clone(),
+                    self.settings.request_interval_ms,
+                    self.settings.enforce_rate_limits,
+                );
+            }
+            PluginEvent::AuthRecoveryResolved(res) => {
+                if let Some(tab_id) = res.tab_id {
+                    if let Some(sess) = state.tab_mut(tab_id)
+                        && let Some(rec) = sess.auth_recovery.as_mut()
+                    {
+                        rec.status_feedback = res.status_feedback.clone();
+                    }
+                    if (res.imported_count > 0 || res.is_manual_retry)
+                        && let Some(route) = state.route(tab_id).cloned()
+                        && let Some(task) = self.load_route_for_tab(
+                            tab_id,
+                            &route,
+                            &mut state,
+                            res.is_private,
+                            true,
+                        )
+                    {
+                        out.tasks = task;
+                    }
+                }
+            }
+            PluginEvent::HeaderAction(action_id) => {
+                if action_id == "open_popular" {
+                    let route = RedditRoute::Subreddit {
+                        subreddit: "popular".to_string(),
+                        sort: self.settings.default_subreddit_sort,
+                        time: None,
+                    };
+                    out.nav_actions.push((
+                        ctx.active_tab,
+                        NavAction::FocusOrOpen {
+                            title: route.default_title(),
+                            route,
+                            focus: true,
+                        },
+                    ));
+                }
+            }
+            PluginEvent::KeybindAction(action_id) => {
+                let Some(tab_id) = ctx.active_tab else {
+                    return out;
+                };
+                if action_id == "archive_thread" {
+                    return self.update(ctx, state, RedditMessage::ToggleArchiveThread(tab_id));
+                } else if let Some(cmd) = StreamCommand::from_action_name(&action_id) {
+                    if let Some(sess) = state.tab_mut(tab_id) {
+                        // In a Reddit thread, j/k stays on the same comment level (sibling-to-sibling,
+                        // or OP <-> first top-level comment), while h/l moves shallower/deeper.
+                        if sess.thread.is_some()
+                            && matches!(cmd, StreamCommand::Next | StreamCommand::Prev)
+                        {
+                            let cur_idx = sess.stream.focused_idx as u64;
+                            if let Some(nav) =
+                                sess.find_comment_nav_neighbors(&self.settings, cur_idx)
+                            {
+                                let (target_key, is_down) = match cmd {
+                                    StreamCommand::Next => {
+                                        let next = if cur_idx == 0 {
+                                            nav.first_child_key
+                                        } else {
+                                            nav.next_sibling_key
+                                        };
+                                        (next, true)
+                                    }
+                                    StreamCommand::Prev => {
+                                        let prev = nav.prev_sibling_key.or_else(|| {
+                                            (nav.parent_key == Some(0)).then_some(0)
+                                        });
+                                        (prev, false)
+                                    }
+                                    _ => (None, true),
+                                };
+                                if let Some(target) = target_key {
+                                    sess.stream.focused_idx = target as usize;
+                                    out.scroll_intents.push(ScrollIntent {
+                                        tab_id,
+                                        scroller: StreamScrollerKind::Primary,
+                                        op: ScrollOp::AlignItem {
+                                            item_key: target,
+                                            sub_path: None,
+                                            slot: ScrollSlot::Card,
+                                            mode: ScrollAlignMode::FocusStep { is_down },
+                                        },
+                                    });
+                                }
+                            }
+                        } else {
+                            let count = sess
+                                .project_cards(&self.settings, TimestampDisplayMode::SystemTime)
+                                .len();
+                            let keys: Vec<u64> = (0..count as u64).collect();
+                            let res = sess.stream.execute_command(cmd, &keys, 80.0);
+                            if let Some(y) = res.scroll_to_y {
+                                out.scroll_intents.push(ScrollIntent {
+                                    tab_id,
+                                    scroller: StreamScrollerKind::Primary,
+                                    op: ScrollOp::ScrollToY(y),
+                                });
+                            } else if let Some(delta) = res.scroll_delta {
+                                out.scroll_intents.push(ScrollIntent {
+                                    tab_id,
+                                    scroller: StreamScrollerKind::Primary,
+                                    op: ScrollOp::ScrollBy(delta),
+                                });
+                            } else if let Some(target) = res.scroll_target {
+                                out.scroll_intents
+                                    .push(scroll_intent_from_target(tab_id, target));
+                            }
+                        }
+                    }
+                } else if action_id == scry_core::STREAM_ACTION_ACTIVATE {
+                    let target_opt = state.tab(tab_id).and_then(|sess| {
+                        let cards =
+                            sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                        let (_, spec) = cards.get(sess.stream.focused_idx)?;
+                        spec.footer_pills.iter().find_map(|p| p.action.clone())
+                    });
+                    if let Some(target) = target_opt {
+                        return self.update(
+                            ctx,
+                            state,
+                            RedditMessage::OpenLink { tab_id, target },
+                        );
+                    }
+                } else if action_id == scry_core::STREAM_ACTION_REFRESH {
+                    return self.update(ctx, state, RedditMessage::RefreshTab(tab_id));
+                } else if action_id == scry_core::STREAM_ACTION_NEST_CHILD {
+                    // `l`: go deeper into child replies (or uncollapse a collapsed comment and enter its first child)
+                    let cur_idx = state.tab(tab_id).map(|s| s.stream.focused_idx).unwrap_or(0);
+                    if let Some(sess) = state.tab(tab_id)
+                        && let Some(nav) =
+                            sess.find_comment_nav_neighbors(&self.settings, cur_idx as u64)
+                    {
+                        if let Some(child_key) = nav.first_child_key {
+                            if let Some(sess_mut) = state.tab_mut(tab_id) {
+                                sess_mut.stream.focused_idx = child_key as usize;
+                            }
+                            out.scroll_intents.push(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::AlignItem {
+                                    item_key: child_key,
+                                    sub_path: None,
+                                    slot: ScrollSlot::Card,
+                                    mode: ScrollAlignMode::FocusStep { is_down: true },
+                                },
+                            });
+                        } else if let Some(cid) = nav.comment_id
+                            && sess.collapsed_comments.contains(&cid)
+                        {
+                            // Uncollapse and step into first child if present
+                            if let Some(sess_mut) = state.tab_mut(tab_id) {
+                                sess_mut.collapsed_comments.remove(&cid);
+                                if let Some(next_nav) = sess_mut
+                                    .find_comment_nav_neighbors(&self.settings, cur_idx as u64)
+                                    && let Some(child_key) = next_nav.first_child_key
+                                {
+                                    sess_mut.stream.focused_idx = child_key as usize;
+                                    out.scroll_intents.push(ScrollIntent {
+                                        tab_id,
+                                        scroller: StreamScrollerKind::Primary,
+                                        op: ScrollOp::AlignItem {
+                                            item_key: child_key,
+                                            sub_path: None,
+                                            slot: ScrollSlot::Card,
+                                            mode: ScrollAlignMode::FocusStep { is_down: true },
+                                        },
+                                    });
+                                }
+                            }
+                        } else {
+                            // If focused on a `more` stub, expand it on `l`
+                            let more_target = sess
+                                .project_cards(&self.settings, TimestampDisplayMode::SystemTime)
+                                .get(cur_idx)
+                                .and_then(|(_, spec)| {
+                                    spec.footer_pills.iter().find_map(|p| {
+                                        matches!(p.action, Some(RedditLinkTarget::LoadMore { .. }))
+                                            .then(|| p.action.clone())
+                                            .flatten()
+                                    })
+                                });
+                            if let Some(target) = more_target {
+                                return self.update(
+                                    ctx,
+                                    state,
+                                    RedditMessage::OpenLink { tab_id, target },
+                                );
+                            }
+                        }
+                    }
+                } else if action_id == scry_core::STREAM_ACTION_NEST_PARENT {
+                    // `h`: go up to parent comment level (or OP from top-level comment)
+                    let cur_idx = state.tab(tab_id).map(|s| s.stream.focused_idx).unwrap_or(0);
+                    if let Some(sess) = state.tab(tab_id)
+                        && let Some(nav) =
+                            sess.find_comment_nav_neighbors(&self.settings, cur_idx as u64)
+                        && let Some(parent_key) = nav.parent_key
+                    {
+                        if let Some(sess_mut) = state.tab_mut(tab_id) {
+                            sess_mut.stream.focused_idx = parent_key as usize;
+                        }
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::AlignItem {
+                                item_key: parent_key,
+                                sub_path: None,
+                                slot: ScrollSlot::Card,
+                                mode: ScrollAlignMode::FocusStep { is_down: false },
+                            },
+                        });
+                    }
+                } else if action_id == scry_core::STREAM_ACTION_NEXT_NESTED
+                    || action_id == scry_core::STREAM_ACTION_PREV_NESTED
+                {
+                    // `J` / `K`: jump to next / previous sibling comment at the same nesting level
+                    let is_next = action_id == scry_core::STREAM_ACTION_NEXT_NESTED;
+                    let cur_idx = state.tab(tab_id).map(|s| s.stream.focused_idx).unwrap_or(0);
+                    if let Some(sess) = state.tab(tab_id)
+                        && let Some(nav) =
+                            sess.find_comment_nav_neighbors(&self.settings, cur_idx as u64)
+                    {
+                        let target = if is_next {
+                            nav.next_sibling_key
+                        } else {
+                            nav.prev_sibling_key
+                        };
+                        if let Some(sib_key) = target {
+                            if let Some(sess_mut) = state.tab_mut(tab_id) {
+                                sess_mut.stream.focused_idx = sib_key as usize;
+                            }
+                            out.scroll_intents.push(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::AlignItem {
+                                    item_key: sib_key,
+                                    sub_path: None,
+                                    slot: ScrollSlot::Card,
+                                    mode: ScrollAlignMode::FocusStep { is_down: is_next },
+                                },
+                            });
+                        }
+                    }
+                } else if action_id == scry_core::STREAM_ACTION_TOGGLE_POST_NESTING
+                    || action_id == scry_core::STREAM_ACTION_TOGGLE_SUB_NESTING
+                {
+                    let focused_comment = state.tab(tab_id).and_then(|sess| {
+                        let cards =
+                            sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                        let idx = sess.stream.focused_idx;
+                        let key = &cards.get(idx)?.0;
+                        key.strip_prefix("c:").map(str::to_string)
+                    });
+                    if let Some(cid) = focused_comment {
+                        return self.update(
+                            ctx,
+                            state,
+                            RedditMessage::ToggleCollapseComment {
+                                tab_id,
+                                comment_id: cid,
+                            },
+                        );
+                    }
+                }
+            }
+            PluginEvent::SearchQueryChanged { tab_id, query } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.search_query = query.clone();
+                    sess.search_matches = compute_search_matches(sess, &self.settings, &query);
+                    if let Some(&first_idx) = sess.search_matches.first() {
+                        sess.search_cursor = Some(0);
+                        sess.stream.focused_idx = first_idx;
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::AlignItem {
+                                item_key: first_idx as u64,
+                                sub_path: None,
+                                slot: ScrollSlot::Card,
+                                mode: ScrollAlignMode::AlignEdge { align_top: true },
+                            },
+                        });
+                    } else {
+                        sess.search_cursor = None;
+                    }
+                }
+            }
+            PluginEvent::SearchStep {
+                tab_id,
+                forward,
+                query,
+            } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    if sess.search_query != query {
+                        sess.search_query = query.clone();
+                        sess.search_matches =
+                            compute_search_matches(sess, &self.settings, &query);
+                    }
+                    let match_count = sess.search_matches.len();
+                    if match_count > 0 {
+                        let next_cursor = match sess.search_cursor {
+                            Some(cur) if forward => (cur + 1) % match_count,
+                            Some(cur) => (cur + match_count - 1) % match_count,
+                            None => 0,
+                        };
+                        sess.search_cursor = Some(next_cursor);
+                        if let Some(&card_idx) = sess.search_matches.get(next_cursor) {
+                            sess.stream.focused_idx = card_idx;
+                            out.scroll_intents.push(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::AlignItem {
+                                    item_key: card_idx as u64,
+                                    sub_path: None,
+                                    slot: ScrollSlot::Card,
+                                    mode: ScrollAlignMode::AlignEdge { align_top: true },
+                                },
+                            });
+                        }
+                    }
+                }
+            }
+            PluginEvent::SearchClosed { tab_id } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.search_query.clear();
+                    sess.search_matches.clear();
+                    sess.search_cursor = None;
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn search_status(
+        &self,
+        tab_id: TabId,
+        _query: &str,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> SearchStatus {
+        snap.tab(tab_id)
+            .map(|sess| SearchStatus {
+                match_count: sess.search_matches.len(),
+                current_match_idx: sess.search_cursor,
+            })
+            .unwrap_or_default()
+    }
+
+    fn feed_items(
+        &self,
+        tab_id: TabId,
+        _route: &Self::Route,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<FeedItem> {
+        let Some(sess) = snap.tab(tab_id) else {
+            return Vec::new();
+        };
+        let mut subs: Vec<&RedditSubmission> = Vec::new();
+        if let Some(tree) = &sess.thread {
+            subs.push(&tree.submission);
+        } else if let Some(page) = &sess.listing {
+            for idx in sess.visible_submission_indices(&self.settings) {
+                if let Some(sub) = page.submissions.get(idx) {
+                    subs.push(sub);
+                }
+            }
+        }
+        subs.into_iter()
+            .map(|sub| FeedItem {
+                id: format!("reddit:{}", sub.id),
+                plugin_id: REDDIT_PLUGIN_ID.to_string(),
+                plugin_badge: "Reddit".to_string(),
+                source_tab_id: tab_id,
+                source_label: format!("r/{}", sub.subreddit),
+                author: Some(format!("u/{}", sub.author)),
+                title: Some(sub.title.clone()),
+                body_summary: sub.selftext.clone(),
+                timestamp_unix: sub.created_utc,
+                timestamp_display: String::new(),
+                footer_badges: vec![
+                    format!("▲ {}", sub.score),
+                    format!("💬 {}", sub.num_comments),
+                ],
+                target_url: sub.full_permalink_url(),
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    fn settings_sections(&self) -> Vec<PluginSettingsSection> {
+        reddit_settings_sections()
+    }
+
+    fn settings_section_spec(&self, section_id: &str) -> SettingsSectionSpec<Self::Message> {
+        self.build_settings_section_spec(section_id)
+    }
+}
