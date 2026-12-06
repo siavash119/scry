@@ -528,6 +528,10 @@ pub fn normalize_short_protocols(entries: Vec<ShortProtocolMapping>) -> Vec<Shor
 pub fn expand_short_protocol(raw: &str, protocols: &[ShortProtocolMapping]) -> Option<String> {
     let trimmed = raw.trim();
     let (raw_prefix, rest) = trimmed.split_once(':')?;
+    // Never hijack full URI schemes with authority syntax (e.g. `x://trends`, `scry://settings`).
+    if rest.starts_with("//") {
+        return None;
+    }
     let prefix = normalize_short_protocol_prefix(raw_prefix)?;
     let mapping = protocols
         .iter()
@@ -2117,6 +2121,8 @@ mod tests {
         // Reserved schemes are never shadowed
         assert_eq!(s.expand_short_protocol("https://boards.4chan.org/g/"), None);
         assert_eq!(s.expand_short_protocol("scry://settings"), None);
+        assert_eq!(s.expand_short_protocol("x://trends"), None);
+        assert_eq!(s.expand_short_protocol("x://home"), None);
         assert_eq!(s.expand_short_protocol("note:welcome"), None);
 
         // Round-trip formatting + custom protocols + `{}` template

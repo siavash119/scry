@@ -309,7 +309,7 @@ impl BrowserShell {
             }
         }
 
-        let geom = WindowGeometry {
+        let geom = scry_core::WindowGeometry {
             width: shell.settings().window_width.max(480.0),
             height: shell.settings().window_height.max(360.0),
             sidebar_visible: true,
