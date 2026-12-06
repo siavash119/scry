@@ -824,6 +824,22 @@ impl PluginView<RedditCore> for RedditEguiView {
                                 if ui.selectable_label(sess.is_archived, lbl).clicked() {
                                     emit(RedditMessage::ToggleArchiveThread(tab_id));
                                 }
+                                let full_lbl = if sess.full_media_inflight > 0 {
+                                    "⬇ Archiving…"
+                                } else if sess.is_full_media_archived {
+                                    "✓ Full Media"
+                                } else {
+                                    "⬇ Archive Full"
+                                };
+                                if ui
+                                    .selectable_label(
+                                        sess.is_full_media_archived || sess.full_media_inflight > 0,
+                                        full_lbl,
+                                    )
+                                    .clicked()
+                                {
+                                    emit(RedditMessage::ArchiveThreadFullMedia(tab_id));
+                                }
                             }
                         }
                         RedditRoute::User {

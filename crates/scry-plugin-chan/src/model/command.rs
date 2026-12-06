@@ -5,23 +5,25 @@ pub use scry_core::{
 };
 use scry_core::{
     KeybindScope, STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP,
-    STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLEAR_SELECTION,
-    STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT, STREAM_ACTION_DELETE_POST,
-    STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_JUMP_TO_NESTED_POST,
-    STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT, STREAM_ACTION_NEXT,
-    STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_BACKGROUND,
-    STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
-    STREAM_ACTION_OPEN_PRIVATE, STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN,
-    STREAM_ACTION_PAGE_UP, STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_PREV,
-    STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH,
-    STREAM_ACTION_REPLY_POST, STREAM_ACTION_SCREENSHOT_SAVE_AS,
-    STREAM_ACTION_SCREENSHOT_SELECTED, STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_SCROLL_DOWN,
-    STREAM_ACTION_SCROLL_UP, STREAM_ACTION_SUBMIT_COMPOSER, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
-    STREAM_ACTION_TOGGLE_AUTO_REFRESH, STREAM_ACTION_TOGGLE_INLINE_EXPAND,
-    STREAM_ACTION_TOGGLE_MEDIA_ONLY, STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
-    STREAM_ACTION_TOGGLE_POST_NESTING, STREAM_ACTION_TOGGLE_SELECTED_ONLY,
-    STREAM_ACTION_TOGGLE_SELECTION, STREAM_ACTION_TOGGLE_SUB_NESTING, STREAM_ACTION_TOP,
-    STREAM_ACTION_ZOOM_MEDIA, deduplicate_keybind_sequences,
+    STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA, STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM,
+    STREAM_ACTION_CLEAR_SELECTION, STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT,
+    STREAM_ACTION_DELETE_POST, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD,
+    STREAM_ACTION_JUMP_TO_NESTED_POST, STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT,
+    STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED,
+    STREAM_ACTION_OPEN_BACKGROUND, STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
+    STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_PRIVATE,
+    STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
+    STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT,
+    STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH, STREAM_ACTION_REPLY_POST,
+    STREAM_ACTION_SCREENSHOT_SAVE_AS, STREAM_ACTION_SCREENSHOT_SELECTED,
+    STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP,
+    STREAM_ACTION_SUBMIT_COMPOSER, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
+    STREAM_ACTION_TOGGLE_ARCHIVE_THREAD, STREAM_ACTION_TOGGLE_AUTO_REFRESH,
+    STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_MEDIA_ONLY,
+    STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_POST_NESTING,
+    STREAM_ACTION_TOGGLE_SELECTED_ONLY, STREAM_ACTION_TOGGLE_SELECTION,
+    STREAM_ACTION_TOGGLE_SUB_NESTING, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
+    deduplicate_keybind_sequences,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -113,6 +115,8 @@ pub enum ChanCommand {
     ScreenshotSelectedPosts,
     ScreenshotThread,
     ScreenshotSaveAs,
+    ToggleArchiveThread,
+    ArchiveThreadFullMedia,
 }
 
 impl ChanCommand {
@@ -247,6 +251,8 @@ impl ChanCommand {
             ChanCommand::ScreenshotSelectedPosts,
             ChanCommand::ScreenshotThread,
             ChanCommand::ScreenshotSaveAs,
+            ChanCommand::ToggleArchiveThread,
+            ChanCommand::ArchiveThreadFullMedia,
         ]
     }
 
@@ -298,6 +304,8 @@ impl ChanCommand {
                 | ChanCommand::ScreenshotSelectedPosts
                 | ChanCommand::ScreenshotThread
                 | ChanCommand::ScreenshotSaveAs
+                | ChanCommand::ToggleArchiveThread
+                | ChanCommand::ArchiveThreadFullMedia
                 | ChanCommand::OpenQuickReply
                 | ChanCommand::QuoteSelectedPost
                 | ChanCommand::SubmitPost
@@ -423,6 +431,8 @@ impl ChanCommand {
             ChanCommand::ScreenshotSelectedPosts => STREAM_ACTION_SCREENSHOT_SELECTED,
             ChanCommand::ScreenshotThread => STREAM_ACTION_SCREENSHOT_STREAM,
             ChanCommand::ScreenshotSaveAs => STREAM_ACTION_SCREENSHOT_SAVE_AS,
+            ChanCommand::ToggleArchiveThread => STREAM_ACTION_TOGGLE_ARCHIVE_THREAD,
+            ChanCommand::ArchiveThreadFullMedia => STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA,
         }
     }
 
@@ -506,6 +516,8 @@ impl ChanCommand {
             ChanCommand::ScreenshotSelectedPosts => "Screenshot Focused / Selected Card(s)",
             ChanCommand::ScreenshotThread => "Screenshot Entire Stream",
             ChanCommand::ScreenshotSaveAs => "Save Screenshot As…",
+            ChanCommand::ToggleArchiveThread => "Archive / Unarchive Current Thread",
+            ChanCommand::ArchiveThreadFullMedia => "Archive Full Media for Current Thread",
         }
     }
 
@@ -621,6 +633,8 @@ impl ChanCommand {
             STREAM_ACTION_SCREENSHOT_SAVE_AS | "save_screenshot_as" => {
                 Some(ChanCommand::ScreenshotSaveAs)
             }
+            STREAM_ACTION_TOGGLE_ARCHIVE_THREAD => Some(ChanCommand::ToggleArchiveThread),
+            STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA => Some(ChanCommand::ArchiveThreadFullMedia),
             _ => None,
         }
     }
@@ -646,6 +660,8 @@ impl ChanCommand {
                 | ChanCommand::OpenArchive
                 | ChanCommand::ScreenshotThread
                 | ChanCommand::ScreenshotSaveAs
+                | ChanCommand::ToggleArchiveThread
+                | ChanCommand::ArchiveThreadFullMedia
                 | ChanCommand::TogglePostSelection
                 | ChanCommand::ClearPostSelection
                 | ChanCommand::ToggleSelectedOnly
@@ -905,7 +921,7 @@ mod tests {
     #[test]
     fn test_all_48_shared_stream_actions_map_cleanly_in_app_command() {
         let shared = default_stream_keybind_specs();
-        assert_eq!(shared.len(), 48);
+        assert_eq!(shared.len(), 50);
         for spec in &shared {
             let cmd = ChanCommand::from_action_name(&spec.action_id).unwrap_or_else(|| {
                 panic!(

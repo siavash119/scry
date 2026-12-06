@@ -767,10 +767,12 @@ pub fn prepare_x_cli_screenshot(
                         {
                             Ok(outcome) => {
                                 let now = now_unix_secs();
+                                let eff_archive = settings_cloned
+                                    .effective_archive_settings(scry_core::ArchiveSettings::default());
                                 let eff_thread = store
                                     .ingest_thread(
                                         &outcome.thread,
-                                        settings_cloned.retention_policy,
+                                        eff_archive.retention_policy,
                                         settings_cloned.auto_pin_threads,
                                         now,
                                     )

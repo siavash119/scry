@@ -8235,7 +8235,7 @@ fn test_egui_catalog_tight_vs_fixed_layout_and_title_ratio_invariance() {
 fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_thread_toolbar_all_posts_no_early_wrap");
-    let wide_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 860.0));
+    let wide_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1700.0, 860.0));
     let raw_for = |rect: egui::Rect| egui::RawInput {
         screen_rect: Some(rect),
         predicted_dt: 0.016,
@@ -8289,7 +8289,7 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
         shapes.iter().find_map(|c| walk(&c.shape, needle))
     }
 
-    // 1. 1500px window (sidebar open): ALL left & right toolbar controls fit on Row 0
+    // 1. 1700px window (sidebar open): ALL left & right toolbar controls (including 💾 Archive + ⬇ Archive Full) fit on Row 0
     //    (previously 55%/45% capped right_ui to ~545px and wrapped "All Posts" onto Row 2!).
     let out_wide = shell.run_headless_frame(&ctx, raw_for(wide_screen));
     let shot_wide = find_text_rect_substr(&out_wide.shapes, "📸 Thread").expect("📸 Thread");
@@ -8298,14 +8298,14 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
     assert!(
         (all_wide.center().y - shot_wide.center().y).abs() < 3.0
             && (auto_wide.center().y - shot_wide.center().y).abs() < 3.0,
-        "At 1500px, All Posts ({all_wide:?}) and ⏱ Auto ({auto_wide:?}) must share Row 0 with 📸 Thread ({shot_wide:?})"
+        "At 1700px, All Posts ({all_wide:?}) and ⏱ Auto ({auto_wide:?}) must share Row 0 with 📸 Thread ({shot_wide:?})"
     );
     assert!(all_wide.min.x > shot_wide.max.x);
-    assert!(auto_wide.max.x > 1460.0, "Rightmost toolbar control must be right-aligned: {auto_wide:?}");
+    assert!(auto_wide.max.x > 1660.0, "Rightmost toolbar control must be right-aligned: {auto_wide:?}");
 
-    // 2. 1360px window (sidebar open): ⏱ Auto wraps to Row 2, while All Posts, 📷 Images,
+    // 2. 1560px window (sidebar open): ⏱ Auto wraps to Row 2, while All Posts, 📷 Images,
     //    🖼 Gallery, ✓ Selected, Filter, and ↻ Refresh all fit and stay right-aligned on Row 0!
-    let med_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1360.0, 860.0));
+    let med_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1560.0, 860.0));
     let out_med = shell.run_headless_frame(&ctx, raw_for(med_screen));
     let shot_med = find_text_rect_substr(&out_med.shapes, "📸 Thread").expect("📸 Thread");
     let all_med = find_text_rect_substr(&out_med.shapes, "All Posts").expect("All Posts");
@@ -8324,23 +8324,23 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
         );
     }
     assert!(all_med.min.x > shot_med.max.x);
-    assert!(refresh_med.max.x > 1320.0, "Fitting Row 0 controls must stay right-aligned: {refresh_med:?}");
+    assert!(refresh_med.max.x > 1520.0, "Fitting Row 0 controls must stay right-aligned: {refresh_med:?}");
 
-    // 3. 960px window (sidebar open, ~680px toolbar): only All Posts + 📷 Images fit after
-    //    📸 Thread, and All Posts MUST still stay on Row 0 while rightmost controls wrap!
-    let narrow_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 860.0));
+    // 3. 1160px window (sidebar open): only All Posts + 📷 Images fit after
+    //    📸 Thread (with 💾 Archive + ⬇ Archive Full), and All Posts MUST still stay on Row 0 while rightmost controls wrap!
+    let narrow_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1160.0, 860.0));
     let out_narrow = shell.run_headless_frame(&ctx, raw_for(narrow_screen));
     let shot_narrow = find_text_rect_substr(&out_narrow.shapes, "📸 Thread").expect("📸 Thread");
     let all_narrow = find_text_rect_substr(&out_narrow.shapes, "All Posts").expect("All Posts");
     let refresh_narrow = find_text_rect_substr(&out_narrow.shapes, "↻ Refresh").expect("↻ Refresh");
     assert!(
         (all_narrow.center().y - shot_narrow.center().y).abs() < 3.0,
-        "At 960px, All Posts ({all_narrow:?}) wrapped early despite room after 📸 Thread ({shot_narrow:?})"
+        "At 1160px, All Posts ({all_narrow:?}) wrapped early despite room after 📸 Thread ({shot_narrow:?})"
     );
     assert!(all_narrow.min.x > shot_narrow.max.x);
     assert!(
         refresh_narrow.center().y > shot_narrow.center().y + 15.0,
-        "At 960px, rightmost ↻ Refresh ({refresh_narrow:?}) should wrap onto Row 2"
+        "At 1160px, rightmost ↻ Refresh ({refresh_narrow:?}) should wrap onto Row 2"
     );
 }
 

@@ -152,6 +152,84 @@ pub fn fetch_thread(
     fetch_thread_with_existing(repo, None, tab_id, board_code, thread_no)
 }
 
+pub fn archive_thread_task(
+    repo: ScopedChanRepo,
+    tab_id: TabId,
+    board_code: &str,
+    thread_no: u64,
+    thread: Option<Thread>,
+    trigger_full_media: bool,
+) -> PluginTask<Message> {
+    let clean_b = ChanRepository::clean_board(board_code);
+    let b_for_msg = clean_b.clone();
+    PluginTask::perform(
+        async move { repo.archive_thread(&clean_b, thread_no, thread).await },
+        move |res| match res {
+            Ok(is_fully_archived) => Message::ThreadArchiveToggled {
+                tab_id,
+                board_code: b_for_msg,
+                thread_no,
+                is_archived: true,
+                is_fully_archived,
+                trigger_full_media,
+                result: Ok(()),
+            },
+            Err(e) => Message::ThreadArchiveToggled {
+                tab_id,
+                board_code: b_for_msg,
+                thread_no,
+                is_archived: false,
+                is_fully_archived: false,
+                trigger_full_media: false,
+                result: Err(e),
+            },
+        },
+    )
+}
+
+pub fn unarchive_thread_task(
+    repo: ScopedChanRepo,
+    tab_id: TabId,
+    board_code: &str,
+    thread_no: u64,
+    policy: scry_core::RetentionPolicy,
+) -> PluginTask<Message> {
+    let clean_b = ChanRepository::clean_board(board_code);
+    let b_for_msg = clean_b.clone();
+    PluginTask::perform(
+        async move { repo.unarchive_thread(&clean_b, thread_no, policy).await },
+        move |res| Message::ThreadArchiveToggled {
+            tab_id,
+            board_code: b_for_msg,
+            thread_no,
+            is_archived: false,
+            is_fully_archived: false,
+            trigger_full_media: false,
+            result: res,
+        },
+    )
+}
+
+pub fn archive_thread_full_media_task(
+    repo: ScopedChanRepo,
+    tab_id: TabId,
+    board_code: &str,
+    thread_no: u64,
+    thread: Thread,
+) -> PluginTask<Message> {
+    let clean_b = ChanRepository::clean_board(board_code);
+    let b_for_msg = clean_b.clone();
+    PluginTask::perform(
+        async move { repo.archive_thread_full_media(&clean_b, thread_no, thread).await },
+        move |result| Message::ThreadFullMediaArchived {
+            tab_id,
+            board_code: b_for_msg,
+            thread_no,
+            result,
+        },
+    )
+}
+
 pub fn fetch_thread_with_existing(
     repo: ScopedChanRepo,
     existing_in_ram: Option<Thread>,
@@ -167,6 +245,27 @@ pub fn fetch_thread_with_existing(
         thread_no,
         RequestPriority::Interactive,
         false,
+        false,
+    )
+}
+
+pub fn fetch_thread_with_existing_and_opt_out(
+    repo: ScopedChanRepo,
+    existing_in_ram: Option<Thread>,
+    tab_id: TabId,
+    board_code: &str,
+    thread_no: u64,
+    explicitly_unarchived: bool,
+) -> PluginTask<Message> {
+    fetch_thread_with_existing_and_mode(
+        repo,
+        existing_in_ram,
+        tab_id,
+        board_code,
+        thread_no,
+        RequestPriority::Interactive,
+        false,
+        explicitly_unarchived,
     )
 }
 
@@ -178,6 +277,26 @@ pub fn fetch_thread_auto_update(
     thread_no: u64,
     priority: RequestPriority,
 ) -> PluginTask<Message> {
+    fetch_thread_auto_update_with_opt_out(
+        repo,
+        existing_in_ram,
+        tab_id,
+        board_code,
+        thread_no,
+        priority,
+        false,
+    )
+}
+
+pub fn fetch_thread_auto_update_with_opt_out(
+    repo: ScopedChanRepo,
+    existing_in_ram: Option<Thread>,
+    tab_id: TabId,
+    board_code: &str,
+    thread_no: u64,
+    priority: RequestPriority,
+    explicitly_unarchived: bool,
+) -> PluginTask<Message> {
     fetch_thread_with_existing_and_mode(
         repo,
         existing_in_ram,
@@ -186,9 +305,11 @@ pub fn fetch_thread_auto_update(
         thread_no,
         priority,
         true,
+        explicitly_unarchived,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fetch_thread_with_existing_and_mode(
     repo: ScopedChanRepo,
     existing_in_ram: Option<Thread>,
@@ -197,12 +318,19 @@ fn fetch_thread_with_existing_and_mode(
     thread_no: u64,
     priority: RequestPriority,
     is_auto_update: bool,
+    explicitly_unarchived: bool,
 ) -> PluginTask<Message> {
     let clean_b = ChanRepository::clean_board(board_code);
     let b_for_msg = clean_b.clone();
     PluginTask::perform(
         async move {
-            repo.fetch_thread_prepared(&clean_b, thread_no, existing_in_ram, priority)
+            repo.fetch_thread_prepared_with_opt_out(
+                &clean_b,
+                thread_no,
+                existing_in_ram,
+                priority,
+                explicitly_unarchived,
+            )
                 .await
         },
         move |result| Message::PreparedThreadLoaded {

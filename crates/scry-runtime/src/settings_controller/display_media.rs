@@ -831,6 +831,48 @@ impl SettingsController {
                 host.sync_shell_settings(&self.settings);
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::SetGlobalArchiveRetentionPolicy(policy) => {
+                self.settings.archive.retention_policy = policy;
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetGlobalRollingMaxAgeDaysInput(val) => {
+                let digits: String = val.chars().filter(char::is_ascii_digit).take(5).collect();
+                self.archive_rolling_max_age_draft = digits.clone();
+                if let Ok(days) = digits.parse::<u32>() {
+                    self.settings.archive.rolling_max_age_days = days.min(36500);
+                    self.persist_shell_settings();
+                    host.sync_shell_settings(&self.settings);
+                }
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetGlobalRollingMaxSizeMibInput(val) => {
+                let digits: String = val.chars().filter(char::is_ascii_digit).take(7).collect();
+                self.archive_rolling_max_size_draft = digits.clone();
+                if let Ok(mib) = digits.parse::<u32>() {
+                    self.settings.archive.rolling_max_size_mib = mib.min(1_048_576);
+                    self.persist_shell_settings();
+                    host.sync_shell_settings(&self.settings);
+                }
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ToggleGlobalArchiveFullMedia(enabled) => {
+                self.settings.archive.archive_full_media_by_default = enabled;
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetGlobalArchiveSettings => {
+                self.settings.archive = scry_core::ArchiveSettings::default();
+                self.archive_rolling_max_age_draft =
+                    self.settings.archive.rolling_max_age_days.to_string();
+                self.archive_rolling_max_size_draft =
+                    self.settings.archive.rolling_max_size_mib.to_string();
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::SetExternalPlayerCommand(cmd) => {
                 let sanitized: String = cmd.chars().filter(|&c| c != '\r' && c != '\n').collect();
                 self.external_player_draft = sanitized.clone();

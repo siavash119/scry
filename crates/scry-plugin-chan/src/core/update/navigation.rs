@@ -7,8 +7,7 @@ use crate::core::geometry::clamp_focus_to_viewport_headless;
 use crate::core::message::Message;
 use crate::core::tasks::{
     fetch_archive_threads_filtered, fetch_board_remote, fetch_catalog_remote,
-    fetch_container_remote, fetch_thread_auto_update, fetch_thread_from_post_url,
-    fetch_thread_with_existing, load_board_initial, load_catalog_initial, load_container_initial,
+    fetch_container_remote, fetch_thread_from_post_url, load_board_initial, load_catalog_initial, load_container_initial,
     load_thread_initial,
 };
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, SessionTransition, TabSession};
@@ -743,18 +742,19 @@ impl ChanCore {
                             *thread_no,
                         );
                     }
-                    let existing_in_ram = {
+                    let (existing_in_ram, explicitly_unarchived) = {
                         let state = tabs.entry_or_default(tab_id, is_private);
                         state.reset_refresh_timer();
                         state.set_is_auto_updating(false);
-                        state.thread_data().cloned()
+                        (state.thread_data().cloned(), state.explicitly_unarchived())
                     };
-                    return fetch_thread_with_existing(
+                    return crate::core::tasks::fetch_thread_with_existing_and_opt_out(
                         scoped_repo,
                         existing_in_ram,
                         tab_id,
                         board_code,
                         *thread_no,
+                        explicitly_unarchived,
                     );
                 }
                 TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
@@ -843,12 +843,14 @@ impl ChanCore {
             state.reset_refresh_timer();
             state.set_is_auto_updating(false);
             let existing_in_ram = state.thread_data().cloned();
-            tasks.push(fetch_thread_with_existing(
+            let explicitly_unarchived = state.explicitly_unarchived();
+            tasks.push(crate::core::tasks::fetch_thread_with_existing_and_opt_out(
                 other_repo,
                 existing_in_ram,
                 other_tid,
                 &b,
                 tno,
+                explicitly_unarchived,
             ));
         }
         let count = tasks.len();
@@ -895,13 +897,15 @@ impl ChanCore {
             state.reset_refresh_timer();
             state.set_is_auto_updating(true);
             let existing_in_ram = state.thread_data().cloned();
-            tasks.push(fetch_thread_auto_update(
+            let explicitly_unarchived = state.explicitly_unarchived();
+            tasks.push(crate::core::tasks::fetch_thread_auto_update_with_opt_out(
                 tab_repo,
                 existing_in_ram,
                 tab_id,
                 &board_code,
                 thread_no,
                 crate::model::api::RequestPriority::Interactive,
+                explicitly_unarchived,
             ));
         }
 

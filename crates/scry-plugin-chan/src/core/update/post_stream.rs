@@ -9,7 +9,6 @@ use scry_runtime::{
 use crate::core::geometry::clamp_focus_to_viewport_headless;
 use crate::core::message::{IngestionPhase, Message, PostStreamMessage, QuickReplyMessage};
 use crate::core::screenshot::ChanScreenshotJob;
-use crate::core::tasks::fetch_thread_with_existing;
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
 use crate::model::api::Thread;
 use crate::model::api::post::QuoteTarget;
@@ -212,10 +211,30 @@ impl ChanCore {
                     auto_scroll_background_at_bottom,
                     filters: &self.compiled_filters,
                 };
-                let (tr, loaded_thread) = {
+                let (tr, loaded_thread, should_sync_full_media, explicitly_unarchived) = {
                     let state = tabs.entry_or_default(tab_id, is_private);
                     let tr = state.ingest_thread(prepared.thread, ingest_params);
-                    (tr, state.thread_data().cloned())
+                    if !is_private {
+                        state.set_permanently_archived(prepared.is_permanently_archived);
+                        if prepared.is_fully_archived {
+                            state.set_fully_archived(true);
+                        } else if !prepared.is_permanently_archived {
+                            state.set_fully_archived(false);
+                        }
+                    } else {
+                        state.reset_archive_flags();
+                    }
+                    let wants_full = !is_private
+                        && state.is_permanently_archived()
+                        && (state.full_media_archive_requested() || state.is_fully_archived())
+                        && !state.full_media_downloading()
+                        && !prepared.is_fully_archived;
+                    (
+                        tr,
+                        state.thread_data().cloned(),
+                        wants_full,
+                        state.explicitly_unarchived(),
+                    )
                 };
 
                 if let (Some((expected_board, actual_tno)), Some(loaded)) =
@@ -263,22 +282,43 @@ impl ChanCore {
                     let existing_in_ram = tabs.get(tab_id).and_then(|s| s.thread_data().cloned());
                     let tab_repo = self.scoped_repo_for_tab(tabs, topo, tab_id);
                     if is_auto_update {
-                        return crate::core::tasks::fetch_thread_auto_update(
+                        return crate::core::tasks::fetch_thread_auto_update_with_opt_out(
                             tab_repo,
                             existing_in_ram,
                             tab_id,
                             expected_board,
                             actual_tno,
                             crate::model::api::RequestPriority::Background,
+                            explicitly_unarchived,
                         );
                     }
-                    return fetch_thread_with_existing(
+                    return crate::core::tasks::fetch_thread_with_existing_and_opt_out(
                         tab_repo,
                         existing_in_ram,
                         tab_id,
                         expected_board,
                         actual_tno,
+                        explicitly_unarchived,
                     );
+                }
+
+                if should_sync_full_media
+                    && let (Some((expected_board, actual_tno)), Some(loaded)) =
+                        (resolved_board_and_tno.as_ref(), loaded_thread)
+                {
+                    let has_any_file = loaded.posts.iter().any(|p| p.has_file());
+                    if has_any_file {
+                        let state = tabs.entry_or_default(tab_id, is_private);
+                        state.set_full_media_downloading(true);
+                        let tab_repo = self.scoped_repo_for_tab(tabs, topo, tab_id);
+                        return crate::core::tasks::archive_thread_full_media_task(
+                            tab_repo,
+                            tab_id,
+                            expected_board,
+                            *actual_tno,
+                            loaded,
+                        );
+                    }
                 }
             }
             Err(prepared_err) => {
@@ -1060,6 +1100,18 @@ impl ChanCore {
             PostStreamMessage::ScreenshotThread => {
                 self.trigger_active_screenshot(tabs, topo, out, ScreenshotScope::EntireThread)
             }
+            PostStreamMessage::ToggleArchiveThread => {
+                if let Some(id) = active_id {
+                    return self.toggle_archive_thread_on_tab(tabs, topo, out, id);
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::ArchiveThreadFullMedia => {
+                if let Some(id) = active_id {
+                    return self.archive_thread_full_media_on_tab(tabs, topo, out, id);
+                }
+                PluginTask::none()
+            }
             PostStreamMessage::CfOpenInBrowser { url } => {
                 out.auth_recovery_requests.push(scry_runtime::AuthRecoveryRequest {
                     tab_id: active_id,
@@ -1442,6 +1494,100 @@ impl ChanCore {
                 post_key,
             )
         }
+    }
+
+    pub(crate) fn toggle_archive_thread_on_tab(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        _out: &mut ChanOutcome,
+        tab_id: TabId,
+    ) -> PluginTask<Message> {
+        if self.is_tab_private(tabs, topo, tab_id) {
+            return PluginTask::none();
+        }
+        let Some(TabKind::View(ChanRoute::Thread {
+            board_code,
+            thread_no,
+            ..
+        })) = Self::tab_kind(topo, tab_id)
+        else {
+            return PluginTask::none();
+        };
+        let eff = self.effective_archive_settings();
+        let (currently_archived, thread_opt) = {
+            let state = tabs.entry_or_default(tab_id, false);
+            (state.is_permanently_archived(), state.thread_data().cloned())
+        };
+        let tab_repo = self.scoped_repo_for_tab(tabs, topo, tab_id);
+        if currently_archived {
+            if eff.retention_policy.archives_all_visited() {
+                tabs.entry_or_default(tab_id, false)
+                    .set_explicitly_unarchived(true);
+            }
+            crate::core::tasks::unarchive_thread_task(
+                tab_repo,
+                tab_id,
+                &board_code,
+                thread_no,
+                eff.retention_policy,
+            )
+        } else {
+            tabs.entry_or_default(tab_id, false)
+                .set_explicitly_unarchived(false);
+            crate::core::tasks::archive_thread_task(
+                tab_repo,
+                tab_id,
+                &board_code,
+                thread_no,
+                thread_opt,
+                eff.archive_full_media_by_default,
+            )
+        }
+    }
+
+    pub(crate) fn archive_thread_full_media_on_tab(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        _out: &mut ChanOutcome,
+        tab_id: TabId,
+    ) -> PluginTask<Message> {
+        if self.is_tab_private(tabs, topo, tab_id) {
+            return PluginTask::none();
+        }
+        let Some(TabKind::View(ChanRoute::Thread {
+            board_code,
+            thread_no,
+            ..
+        })) = Self::tab_kind(topo, tab_id)
+        else {
+            return PluginTask::none();
+        };
+        let thread_opt = {
+            let state = tabs.entry_or_default(tab_id, false);
+            if state.full_media_downloading() {
+                return PluginTask::none();
+            }
+            let Some(thread) = state.thread_data().cloned() else {
+                return PluginTask::none();
+            };
+            state.set_explicitly_unarchived(false);
+            state.set_full_media_archive_requested(true);
+            state.set_full_media_downloading(true);
+            Some(thread)
+        };
+        let Some(thread) = thread_opt else {
+            return PluginTask::none();
+        };
+        let tab_repo = self.scoped_repo_for_tab(tabs, topo, tab_id);
+        crate::core::tasks::archive_thread_full_media_task(
+            tab_repo,
+            tab_id,
+            &board_code,
+            thread_no,
+            thread,
+        )
     }
 
     pub(crate) fn trigger_active_screenshot_save_as(

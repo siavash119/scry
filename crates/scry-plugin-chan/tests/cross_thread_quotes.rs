@@ -625,6 +625,10 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
             files: vec!["g".to_string(), "v".to_string(), "a".to_string()],
             min_interval_ms_override: None,
         }],
+        archive_override: scry_core::PluginArchiveOverride::custom(scry_core::ArchiveSettings {
+            retention_policy: scry_core::RetentionPolicy::ArchiveEverything,
+            ..Default::default()
+        }),
         ..Default::default()
     };
 

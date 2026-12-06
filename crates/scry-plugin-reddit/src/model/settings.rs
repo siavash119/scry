@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
-use scry_core::CardWidthMode;
-use scry_runtime::{CompiledTextMatcher, RetentionPolicy};
+use scry_core::{ArchiveSettings, CardWidthMode, PluginArchiveOverride, RetentionPolicy};
+use scry_runtime::CompiledTextMatcher;
 use serde::{Deserialize, Serialize};
 
 use super::route::{RedditCommentSort, RedditListingSort};
@@ -11,7 +11,6 @@ use super::submission::RedditSubmission;
 
 pub const DEFAULT_REDDIT_USER_AGENT: &str = "scry-reddit/0.1 (desktop reader)";
 pub const DEFAULT_MAX_COMMENT_INDENT_DEPTH: u16 = 8;
-pub const DEFAULT_ROLLING_CACHE_MAX_THREADS: u32 = 500;
 pub const DEFAULT_REDDIT_MAX_CARD_WIDTH_PX: u32 = 820;
 
 /// Display mode for Reddit comment threads: hierarchical nested tree (`Threaded`) or
@@ -173,7 +172,7 @@ pub fn parse_reddit_filter_rules_text(raw: &str) -> Vec<RedditFilterRule> {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "RedditSettingsSerde")]
 pub struct RedditSettings {
     // Reading & Display
     pub default_subreddit_sort: RedditListingSort,
@@ -187,9 +186,7 @@ pub struct RedditSettings {
     pub max_card_width_px: u32,
 
     // Storage & Archiving
-    pub retention_policy: RetentionPolicy,
-    pub archive_download_media: bool,
-    pub rolling_cache_max_threads: u32,
+    pub archive_override: PluginArchiveOverride,
     pub custom_data_dir: Option<PathBuf>,
 
     // Session & Network
@@ -199,6 +196,101 @@ pub struct RedditSettings {
 
     // Filters
     pub filter_rules: Vec<RedditFilterRule>,
+}
+
+/// Wire deserialization helper supporting seamless migration from legacy `reddit.json` files
+/// that stored `retention_policy` / `archive_download_media` / `rolling_cache_max_threads`
+/// before `archive_override` was introduced.
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+struct RedditSettingsSerde {
+    default_subreddit_sort: RedditListingSort,
+    default_comment_sort: RedditCommentSort,
+    thread_view_mode: RedditThreadViewMode,
+    max_comment_indent_depth: u16,
+    blur_nsfw_media: bool,
+    blur_spoiler_media: bool,
+    auto_refresh_stale_pages_mins: u32,
+    card_width_mode: CardWidthMode,
+    max_card_width_px: u32,
+    archive_override: Option<PluginArchiveOverride>,
+    // Legacy fields (pre-unified ArchiveSettings)
+    retention_policy: Option<RetentionPolicy>,
+    archive_download_media: Option<bool>,
+    #[allow(dead_code)]
+    rolling_cache_max_threads: Option<u32>,
+    custom_data_dir: Option<PathBuf>,
+    user_agent: String,
+    request_interval_ms: u64,
+    enforce_rate_limits: bool,
+    filter_rules: Vec<RedditFilterRule>,
+}
+
+impl Default for RedditSettingsSerde {
+    fn default() -> Self {
+        let d = RedditSettings::default();
+        Self {
+            default_subreddit_sort: d.default_subreddit_sort,
+            default_comment_sort: d.default_comment_sort,
+            thread_view_mode: d.thread_view_mode,
+            max_comment_indent_depth: d.max_comment_indent_depth,
+            blur_nsfw_media: d.blur_nsfw_media,
+            blur_spoiler_media: d.blur_spoiler_media,
+            auto_refresh_stale_pages_mins: d.auto_refresh_stale_pages_mins,
+            card_width_mode: d.card_width_mode,
+            max_card_width_px: d.max_card_width_px,
+            archive_override: None,
+            retention_policy: None,
+            archive_download_media: None,
+            rolling_cache_max_threads: None,
+            custom_data_dir: d.custom_data_dir,
+            user_agent: d.user_agent,
+            request_interval_ms: d.request_interval_ms,
+            enforce_rate_limits: d.enforce_rate_limits,
+            filter_rules: d.filter_rules,
+        }
+    }
+}
+
+impl From<RedditSettingsSerde> for RedditSettings {
+    fn from(raw: RedditSettingsSerde) -> Self {
+        let archive_override = if let Some(ov) = raw.archive_override {
+            ov
+        } else {
+            let legacy_policy = raw.retention_policy;
+            let legacy_download = raw.archive_download_media;
+            let has_non_default_policy =
+                legacy_policy.is_some_and(|p| p != RetentionPolicy::RollingWithArchived);
+            let has_non_default_media = legacy_download == Some(true);
+            if has_non_default_policy || has_non_default_media {
+                PluginArchiveOverride::custom(ArchiveSettings {
+                    retention_policy: legacy_policy.unwrap_or_default(),
+                    rolling_max_age_days: scry_core::DEFAULT_ROLLING_MAX_AGE_DAYS,
+                    rolling_max_size_mib: scry_core::DEFAULT_ROLLING_MAX_SIZE_MIB,
+                    archive_full_media_by_default: legacy_download.unwrap_or(false),
+                })
+            } else {
+                PluginArchiveOverride::inherited()
+            }
+        };
+        Self {
+            default_subreddit_sort: raw.default_subreddit_sort,
+            default_comment_sort: raw.default_comment_sort,
+            thread_view_mode: raw.thread_view_mode,
+            max_comment_indent_depth: raw.max_comment_indent_depth,
+            blur_nsfw_media: raw.blur_nsfw_media,
+            blur_spoiler_media: raw.blur_spoiler_media,
+            auto_refresh_stale_pages_mins: raw.auto_refresh_stale_pages_mins,
+            card_width_mode: raw.card_width_mode,
+            max_card_width_px: raw.max_card_width_px,
+            archive_override,
+            custom_data_dir: raw.custom_data_dir,
+            user_agent: raw.user_agent,
+            request_interval_ms: raw.request_interval_ms,
+            enforce_rate_limits: raw.enforce_rate_limits,
+            filter_rules: raw.filter_rules,
+        }
+    }
 }
 
 impl Default for RedditSettings {
@@ -213,9 +305,7 @@ impl Default for RedditSettings {
             auto_refresh_stale_pages_mins: 0,
             card_width_mode: CardWidthMode::Fixed,
             max_card_width_px: DEFAULT_REDDIT_MAX_CARD_WIDTH_PX,
-            retention_policy: RetentionPolicy::RollingWithArchived,
-            archive_download_media: false,
-            rolling_cache_max_threads: DEFAULT_ROLLING_CACHE_MAX_THREADS,
+            archive_override: PluginArchiveOverride::inherited(),
             custom_data_dir: None,
             user_agent: DEFAULT_REDDIT_USER_AGENT.to_string(),
             request_interval_ms: 1200,
@@ -226,16 +316,10 @@ impl Default for RedditSettings {
 }
 
 impl RedditSettings {
-    pub fn archive_all_visited(&self) -> bool {
-        self.retention_policy == RetentionPolicy::ArchiveEverything
-    }
-
-    pub fn set_archive_all_visited(&mut self, enabled: bool) {
-        self.retention_policy = if enabled {
-            RetentionPolicy::ArchiveEverything
-        } else {
-            RetentionPolicy::RollingWithArchived
-        };
+    /// Resolves effective [`ArchiveSettings`] by applying any per-plugin override on top of the
+    /// shell's global archive defaults.
+    pub fn effective_archive(&self, global: ArchiveSettings) -> ArchiveSettings {
+        self.archive_override.resolve(global)
     }
 
     pub fn effective_user_agent(&self, shell_default_ua: Option<&str>) -> String {

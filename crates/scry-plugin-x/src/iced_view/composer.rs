@@ -470,9 +470,9 @@ pub fn render_iced_post_footer<'a>(
     }
     if !is_private {
         let pin_lbl = if is_post_pinned {
-            "📌 Pinned"
+            "💾 Archived"
         } else {
-            "📌 Archive"
+            "💾 Archive"
         };
         items.push(compact_action_chip(
             pin_lbl.to_string(),

@@ -30,8 +30,9 @@ impl XCore {
                 }
             }
         }
-        let persist_to_disk = self.settings.retention_policy.persists_unpinned();
-        let pinned = self.settings.retention_policy.pins_all_ingested();
+        let policy = self.effective_archive_settings().retention_policy;
+        let persist_to_disk = policy.persists_unpinned();
+        let pinned = policy.pins_all_ingested();
         self.spawn_thumbnail_downloads_for_attachments(
             tab_id,
             attachments,
@@ -142,6 +143,28 @@ impl XCore {
         pinned: bool,
         is_private: bool,
     ) -> PluginTask<XMessage> {
+        self.spawn_orig_download_with_priority(
+            tab_id,
+            owner_status_id,
+            att,
+            persist_to_disk,
+            pinned,
+            is_private,
+            RequestPriority::Interactive,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_orig_download_with_priority(
+        &self,
+        tab_id: TabId,
+        owner_status_id: u64,
+        att: &XMediaAttachment,
+        persist_to_disk: bool,
+        pinned: bool,
+        is_private: bool,
+        priority: RequestPriority,
+    ) -> PluginTask<XMessage> {
         if att.full_urls.is_empty() {
             return PluginTask::none();
         }
@@ -153,8 +176,7 @@ impl XCore {
             .flatten();
 
         PluginTask::future(async move {
-            let Some((bytes, ext)) =
-                fetch_verified_image_bytes(&client, &urls, RequestPriority::Interactive).await
+            let Some((bytes, ext)) = fetch_verified_image_bytes(&client, &urls, priority).await
             else {
                 return XMessage::Noop;
             };
@@ -200,12 +222,30 @@ impl XCore {
         existing_thumbs: &HashMap<String, MediaKey>,
         existing_origs: &HashMap<String, MediaKey>,
     ) -> PluginTask<XMessage> {
+        self.spawn_pin_archive_media_downloads_with_priority(
+            tab_id,
+            thread,
+            existing_thumbs,
+            existing_origs,
+            RequestPriority::Interactive,
+        )
+    }
+
+    pub(crate) fn spawn_pin_archive_media_downloads_with_priority(
+        &self,
+        tab_id: TabId,
+        thread: &ConversationThreadData,
+        existing_thumbs: &HashMap<String, MediaKey>,
+        existing_origs: &HashMap<String, MediaKey>,
+        priority: RequestPriority,
+    ) -> PluginTask<XMessage> {
         let attachments = collect_thread_attachments_with_status(thread);
-        self.spawn_pin_media_downloads_for_attachments(
+        self.spawn_pin_media_downloads_for_attachments_with_priority(
             tab_id,
             attachments,
             existing_thumbs,
             existing_origs,
+            priority,
         )
     }
 
@@ -225,20 +265,22 @@ impl XCore {
                 attachments.push((qp.status_id, m.clone()));
             }
         }
-        self.spawn_pin_media_downloads_for_attachments(
+        self.spawn_pin_media_downloads_for_attachments_with_priority(
             tab_id,
             attachments,
             existing_thumbs,
             existing_origs,
+            RequestPriority::Interactive,
         )
     }
 
-    pub(crate) fn spawn_pin_media_downloads_for_attachments(
+    pub(crate) fn spawn_pin_media_downloads_for_attachments_with_priority(
         &self,
         tab_id: TabId,
         attachments: Vec<(u64, XMediaAttachment)>,
         existing_thumbs: &HashMap<String, MediaKey>,
         existing_origs: &HashMap<String, MediaKey>,
+        priority: RequestPriority,
     ) -> PluginTask<XMessage> {
         let Some(ref store_ref) = self.store else {
             return PluginTask::none();
@@ -259,7 +301,7 @@ impl XCore {
                     let Some((bytes, ext)) = fetch_verified_image_bytes(
                         &client,
                         std::slice::from_ref(&turl),
-                        RequestPriority::Interactive,
+                        priority,
                     )
                     .await
                     else {
@@ -294,8 +336,8 @@ impl XCore {
             }
             match att.kind {
                 XMediaKind::Image if !att.full_urls.is_empty() => {
-                    tasks.push(self.spawn_orig_download(
-                        tab_id, owner_sid, &att, true, true, false,
+                    tasks.push(self.spawn_orig_download_with_priority(
+                        tab_id, owner_sid, &att, true, true, false, priority,
                     ));
                 }
                 XMediaKind::Video | XMediaKind::Gif => {
@@ -305,12 +347,8 @@ impl XCore {
                         let mid = att.media_id.clone();
                         let vurl = mp4_url.clone();
                         tasks.push(PluginTask::future(async move {
-                            let Some((bytes, suffix)) = fetch_verified_mp4_bytes(
-                                &client,
-                                &vurl,
-                                RequestPriority::Interactive,
-                            )
-                            .await
+                            let Some((bytes, suffix)) =
+                                fetch_verified_mp4_bytes(&client, &vurl, priority).await
                             else {
                                 return XMessage::Noop;
                             };

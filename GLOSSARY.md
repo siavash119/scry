@@ -146,6 +146,22 @@ _Avoid_: ViewportPinMode, OffscreenRetentionFlag
 The lifecycle classification (`Thumbnail` versus `FullOriginal`) attached to tab-scoped in-memory media payloads inside `MediaStore`, allowing compact stream thumbnails to remain resident for open and stashed tabs while multi-megabyte unpinned originals demote under `MediaResidencyPolicy`.
 _Avoid_: EphemeralKind, TempMediaType
 
+**RetentionPolicy**:
+The user-selected local persistence rule for normal tabs — `RollingWithArchived`, `ArchiveEverything`, or `ArchivedOnly` — configured globally in `BrowserShell` with optional per-plugin overrides, governing whether browsed threads write to evictable **RollingCache**, directly to permanent **ThreadArchive**, or stay in memory unless explicitly archived.
+_Avoid_: CacheMode, StorageFlag, RollingWithPinned, PinnedOnly
+
+**RollingCache**:
+A bounded, eviction-eligible local cache of recently visited threads, listings, and preview media maintained by a `ViewPlugin` under `BrowserShell`'s **RetentionPolicy** for fast reopening and offline history, kept separate from permanent **ThreadArchive** storage.
+_Avoid_: TempDB, EphemeralArchive
+
+**ThreadArchive**:
+The eviction-exempt permanent local archive of explicitly saved or auto-archived threads and their media that preserves remotely deleted posts locally instead of purging them, regardless of **RollingCache** age or size budgets.
+_Avoid_: PinnedArchive, SavedThreads, BookmarkCache
+
+**FullMediaArchive**:
+A **ThreadArchive** entry whose post and reply attachments have all been downloaded and verified locally as original full-resolution media files rather than thumbnails alone.
+_Avoid_: CompleteThread, OfflineThread
+
 **DockablePanel**:
 A floating, draggable, resizable secondary panel hosted by `BrowserShell` on behalf of a `ViewPlugin` — either workspace-scoped (a single panel across tabs, optionally pinned to one tab) or tab-scoped (at most one panel per tab, visible inline only on its owning tab when docked and remaining bound to its owning tab when detached) — that switches seamlessly between an in-window viewport-clamped overlay and a detached operating-system `AuxiliaryWindow`.
 _Avoid_: FloatingModal, PopoutWidget

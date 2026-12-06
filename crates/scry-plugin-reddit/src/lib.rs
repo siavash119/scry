@@ -34,7 +34,9 @@ pub use model::{
     RedditSettings, RedditSubmission, RedditThreadViewMode, RedditTimeRange, RedditUserTab,
     is_gif_url, resolve_giphy_urls,
 };
-pub use store::{CachedListingRecord, CachedThreadRecord, RedditStore, RedditStoreStats};
+pub use store::{
+    CachedListingRecord, CachedThreadRecord, RedditStore, RedditStoreStats, SavedThreadFlags,
+};
 
 /// Canonical multi-toolkit plugin type alias matching `XPlugin` and `NotesPlugin`.
 pub type RedditPlugin = RedditCore;

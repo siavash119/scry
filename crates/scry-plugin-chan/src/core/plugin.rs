@@ -28,7 +28,9 @@ use crate::model::command::{
 };
 use crate::model::cookie_store::ChanCookieStore;
 use crate::model::session::ThreadViewMode;
-use crate::model::settings::{AppSettings, chan_settings_section_spec};
+use crate::model::settings::{
+    AppSettings, chan_settings_section_spec_with_global_archive,
+};
 use crate::model::tab::{ChanRoute, TabKind};
 
 impl ChanCore {
@@ -39,7 +41,7 @@ impl ChanCore {
         if self.repo.maintenance().storage_dir() != self.settings.storage_directory
             || self.repo.site() != self.settings.default_site_config()
             || self.repo.is_fixture() != self.should_use_fixture_transport()
-            || self.repo.auto_archive() != self.settings.auto_archive
+            || self.repo.archive_settings() != self.effective_archive_settings()
             || self.repo.is_sandboxed() != self.is_sandboxed()
         {
             let snapshot = self.settings.clone();
@@ -880,6 +882,14 @@ impl PluginCore for ChanCore {
                 scry_core::STREAM_ACTION_SCREENSHOT_SAVE_AS,
                 scry_core::STREAM_ACTION_SCREENSHOT_SAVE_AS,
             ),
+            (
+                scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD,
+                scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD,
+            ),
+            (
+                scry_core::STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA,
+                scry_core::STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA,
+            ),
             ("open_quick_reply", scry_core::STREAM_ACTION_OPEN_COMPOSER),
             (
                 scry_core::STREAM_ACTION_OPEN_COMPOSER,
@@ -1355,6 +1365,9 @@ impl PluginCore for ChanCore {
     }
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
+        self.global_archive = settings.effective_archive_settings(CHAN_PLUGIN_ID);
+        self.repo
+            .set_archive_settings(self.effective_archive_settings());
         self.media_player = scry_runtime::ExternalMediaPlayer::from_settings(settings);
         self.repo.set_media_player(self.media_player.clone());
         self.cookie_store
@@ -1699,11 +1712,12 @@ impl PluginCore for ChanCore {
 
     fn settings_section_spec(&self, section_id: &str) -> SettingsSectionSpec<Self::Message> {
         let default_storage = self.default_storage_directory();
-        chan_settings_section_spec(
+        chan_settings_section_spec_with_global_archive(
             section_id,
             &self.settings_state,
             &self.settings,
             &default_storage,
+            self.global_archive,
         )
         .map(Message::Settings)
     }

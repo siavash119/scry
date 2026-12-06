@@ -17,8 +17,8 @@ use crate::model::command::ChanCommand;
 use crate::model::db::{ArchivedThreadRecord, ScanReport};
 use crate::model::repository::ChanRepository;
 pub use crate::model::repository::{
-    CrossQuoteFetchOutcome, IngestionPhase, PreparedBoardData, PreparedCatalogData,
-    PreparedMergedData, PreparedThreadData, PreparedThreadError,
+    CrossQuoteFetchOutcome, FullMediaArchiveOutcome, IngestionPhase, PreparedBoardData,
+    PreparedCatalogData, PreparedMergedData, PreparedThreadData, PreparedThreadError,
 };
 use crate::model::session::{CatalogSort, MergedPostItem, PostDestination, ThreadViewMode};
 use crate::model::settings::SettingsMessage;
@@ -247,6 +247,8 @@ pub enum PostStreamMessage {
     ClearSelectedPosts,
     ScreenshotSelectedPosts,
     ScreenshotThread,
+    ToggleArchiveThread,
+    ArchiveThreadFullMedia,
     CfOpenInBrowser {
         url: String,
     },
@@ -522,6 +524,23 @@ pub enum Message {
     ArchiveRescanComplete {
         tab_id: TabId,
         result: Result<(ScanReport, Vec<ArchivedThreadRecord>, Vec<String>), String>,
+    },
+    ToggleArchiveThread(TabId),
+    ArchiveThreadFullMedia(TabId),
+    ThreadArchiveToggled {
+        tab_id: TabId,
+        board_code: String,
+        thread_no: u64,
+        is_archived: bool,
+        is_fully_archived: bool,
+        trigger_full_media: bool,
+        result: Result<(), String>,
+    },
+    ThreadFullMediaArchived {
+        tab_id: TabId,
+        board_code: String,
+        thread_no: u64,
+        result: Result<FullMediaArchiveOutcome, String>,
     },
     ArchiveRescanFilteredComplete {
         tab_id: TabId,

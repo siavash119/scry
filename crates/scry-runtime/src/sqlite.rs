@@ -3,39 +3,7 @@
 
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
-
-/// User-selected local persistence rule for normal (non-private) tabs across two-tier
-/// `RollingCache` + `ThreadArchive` stores.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum RetentionPolicy {
-    /// Save visited streams to bounded `RollingCache` and keep explicitly archived threads
-    /// permanently in `ThreadArchive`.
-    #[default]
-    #[serde(alias = "RollingWithPinned")]
-    RollingWithArchived,
-    /// Permanently archive every visited thread and stream into `ThreadArchive`.
-    ArchiveEverything,
-    /// Do not retain normal browsing in `RollingCache`; persist only explicitly archived threads.
-    #[serde(alias = "PinnedOnly")]
-    ArchivedOnly,
-}
-
-impl RetentionPolicy {
-    pub const ALL: [Self; 3] = [
-        Self::RollingWithArchived,
-        Self::ArchiveEverything,
-        Self::ArchivedOnly,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::RollingWithArchived => "Rolling Cache + Archived",
-            Self::ArchiveEverything => "Archive Everything",
-            Self::ArchivedOnly => "Archived Only",
-        }
-    }
-}
+pub use scry_core::RetentionPolicy;
 
 /// Opens (or creates) a read-write SQLite database at `path` with standardized production pragmas:
 /// - Creates parent directories if missing.

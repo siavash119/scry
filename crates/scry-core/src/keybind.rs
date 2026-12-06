@@ -1960,8 +1960,11 @@ pub const STREAM_ACTION_SUBMIT_COMPOSER: &str = "submit_composer";
 pub const STREAM_ACTION_PASTE_COMPOSER: &str = "paste_composer_clipboard";
 pub const STREAM_ACTION_ATTACH_COMPOSER: &str = "attach_composer_file";
 
-/// Canonical 46-action `SharedKeybind` registry (`ShellSettings::stream_keybinds`) governing
-/// `UnifiedFeed` and opted-in stream/composer plugins (`ChanPlugin`, `XPlugin`, `NotesPlugin`)
+pub const STREAM_ACTION_TOGGLE_ARCHIVE_THREAD: &str = "toggle_archive_thread";
+pub const STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA: &str = "archive_thread_full_media";
+
+/// Canonical 50-action `SharedKeybind` registry (`ShellSettings::stream_keybinds`) governing
+/// `UnifiedFeed` and opted-in stream/composer plugins (`ChanPlugin`, `XPlugin`, `RedditPlugin`, `NotesPlugin`)
 /// with zero [`ShellCommand`] collisions.
 pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
     const NAV: Option<&str> = Some("Stream Navigation");
@@ -1969,6 +1972,7 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
     const MEDIA: Option<&str> = Some("Media & Stream Actions");
     const SHOT: Option<&str> = Some("Screenshots & Selection");
     const COMP: Option<&str> = Some("Composer & Replies");
+    const ARCHIVE: Option<&str> = Some("Archiving");
 
     vec![
         // 1. Stream Navigation & Scrolling (12)
@@ -2236,6 +2240,19 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
             ["Alt+a"],
             true,
             COMP,
+        ),
+        // 6. Shared Archiving Actions (2)
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_TOGGLE_ARCHIVE_THREAD,
+            "Archive / Unarchive Current Thread",
+            ["Ctrl+Alt+a"],
+            ARCHIVE,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA,
+            "Archive Full Media for Current Thread",
+            ["Alt+Shift+a"],
+            ARCHIVE,
         ),
     ]
 }

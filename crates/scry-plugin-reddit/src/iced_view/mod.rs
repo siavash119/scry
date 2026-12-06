@@ -722,6 +722,19 @@ impl PluginView<RedditCore> for RedditIcedView {
                         &p,
                         ViewEvent::Core(RedditMessage::ToggleArchiveThread(tab_id)),
                     ));
+                    let full_lbl = if sess.full_media_inflight > 0 {
+                        "⬇ Archiving…"
+                    } else if sess.is_full_media_archived {
+                        "✓ Full Media"
+                    } else {
+                        "⬇ Archive Full"
+                    };
+                    tb = tb.push_right(toolbar_toggle_button(
+                        full_lbl,
+                        sess.is_full_media_archived || sess.full_media_inflight > 0,
+                        &p,
+                        ViewEvent::Core(RedditMessage::ArchiveThreadFullMedia(tab_id)),
+                    ));
                 }
             }
             RedditRoute::User {

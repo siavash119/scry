@@ -145,6 +145,7 @@ pub(crate) struct ChanClient {
     rate_limiter: EndpointRateLimiter,
     external_archives: Arc<RwLock<Vec<ExternalArchiveProvider>>>,
     auto_archive: Arc<AtomicBool>,
+    archive_settings: Arc<RwLock<scry_core::ArchiveSettings>>,
     cookie_store: scry_runtime::SharedCookieStore,
     is_sandboxed: Arc<AtomicBool>,
     is_private_scope: bool,
@@ -264,6 +265,10 @@ impl ChanClient {
             rate_limiter: EndpointRateLimiter::new(rate_limits.to_endpoint_config()),
             external_archives: Arc::new(RwLock::new(default_archives)),
             auto_archive: Arc::new(AtomicBool::new(true)),
+            archive_settings: Arc::new(RwLock::new(scry_core::ArchiveSettings {
+                retention_policy: scry_core::RetentionPolicy::ArchiveEverything,
+                ..scry_core::ArchiveSettings::default()
+            })),
             cookie_store: scry_runtime::SharedCookieStore::in_memory_with_specs(
                 &fallback_dom,
                 &specs,
@@ -288,6 +293,10 @@ impl ChanClient {
             rate_limiter: EndpointRateLimiter::new(RateLimitConfig::default().to_endpoint_config()),
             external_archives: Arc::new(RwLock::new(default_archives)),
             auto_archive: Arc::new(AtomicBool::new(true)),
+            archive_settings: Arc::new(RwLock::new(scry_core::ArchiveSettings {
+                retention_policy: scry_core::RetentionPolicy::ArchiveEverything,
+                ..scry_core::ArchiveSettings::default()
+            })),
             cookie_store: scry_runtime::SharedCookieStore::in_memory_with_specs(
                 &fallback_dom,
                 &specs,
@@ -714,6 +723,7 @@ impl ChanClient {
         self.rate_limiter = other.rate_limiter.clone();
         self.external_archives = Arc::clone(&other.external_archives);
         self.auto_archive = Arc::clone(&other.auto_archive);
+        self.archive_settings = Arc::clone(&other.archive_settings);
         self.cookie_store = other.cookie_store.clone();
         self.is_sandboxed = Arc::clone(&other.is_sandboxed);
     }
@@ -733,10 +743,34 @@ impl ChanClient {
 
     pub fn set_auto_archive(&self, enabled: bool) {
         self.auto_archive.store(enabled, Ordering::Release);
+        if let Ok(mut g) = self.archive_settings.write() {
+            g.retention_policy = if enabled {
+                scry_core::RetentionPolicy::ArchiveEverything
+            } else {
+                scry_core::RetentionPolicy::ArchivedOnly
+            };
+        }
     }
 
     pub fn auto_archive(&self) -> bool {
         self.auto_archive.load(Ordering::Acquire)
+    }
+
+    pub fn set_archive_settings(&self, settings: scry_core::ArchiveSettings) {
+        self.auto_archive.store(
+            settings.retention_policy != scry_core::RetentionPolicy::ArchivedOnly,
+            Ordering::Release,
+        );
+        if let Ok(mut g) = self.archive_settings.write() {
+            *g = settings;
+        }
+    }
+
+    pub fn archive_settings(&self) -> scry_core::ArchiveSettings {
+        match self.archive_settings.read() {
+            Ok(g) => *g,
+            Err(p) => *p.into_inner(),
+        }
     }
 
     pub fn rate_limiter(&self) -> &EndpointRateLimiter {
@@ -1843,6 +1877,26 @@ impl ChanClient {
         existing_in_ram: Option<Thread>,
         priority: RequestPriority,
     ) -> Result<Thread, ApiError> {
+        self.fetch_thread_with_existing_priority_and_opt_out(
+            board,
+            thread_no,
+            store,
+            existing_in_ram,
+            priority,
+            false,
+        )
+        .await
+    }
+
+    pub async fn fetch_thread_with_existing_priority_and_opt_out(
+        &self,
+        board: &str,
+        thread_no: u64,
+        store: Option<&ArchiveStore>,
+        existing_in_ram: Option<Thread>,
+        priority: RequestPriority,
+        explicitly_unarchived: bool,
+    ) -> Result<Thread, ApiError> {
         let clean_board = ArchiveStore::clean_board(board);
         if matches!(self.transport, HttpTransport::Fixture) {
             return self
@@ -1854,13 +1908,14 @@ impl ChanClient {
                     priority,
                     ThreadFetchGoal::Standard,
                     None,
+                    explicitly_unarchived,
                 )
                 .await;
         }
 
         let bucket = self.site_rate_limit_origin().bucket_key();
         let coalesce_key = format!(
-            "thread:{clean_board}:{thread_no}:store={}:priv={}",
+            "thread:{clean_board}:{thread_no}:store={}:priv={}:optout={explicitly_unarchived}",
             store.is_some(),
             self.is_private_scope
         );
@@ -1881,6 +1936,7 @@ impl ChanClient {
                             priority,
                             ThreadFetchGoal::Standard,
                             Some(&handle),
+                            explicitly_unarchived,
                         )
                         .await
                         .map_err(CoalescedThreadError::from)
@@ -2160,6 +2216,7 @@ impl ChanClient {
                 force_refresh,
             },
             None,
+            false,
         )
         .await
     }
@@ -2174,7 +2231,15 @@ impl ChanClient {
         priority: RequestPriority,
         goal: ThreadFetchGoal,
         inflight: Option<&EndpointInflightHandle>,
+        explicitly_unarchived: bool,
     ) -> Result<Thread, ApiError> {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum ThreadSaveMode {
+            Permanent,
+            Rolling,
+            RamOnly,
+        }
+
         let is_fixture = matches!(self.transport, HttpTransport::Fixture);
         let raw_disk_existing = store.and_then(|s| s.load_thread(clean_board, thread_no));
         let had_poisoned_disk_thread = !is_fixture
@@ -2184,10 +2249,55 @@ impl ChanClient {
                 .is_some_and(Self::is_poisoned_bundled_fixture_thread);
         let disk_existing = raw_disk_existing.filter(|_| !had_poisoned_disk_thread);
         let has_disk_json = disk_existing.is_some();
-        let has_disk_archive = has_disk_json
-            || (!had_poisoned_disk_thread
-                && store.is_some_and(|s| s.find_thread_dir(clean_board, thread_no).is_some()));
-        let save_store = store.filter(|_| self.auto_archive() || has_disk_archive);
+        let is_permanently_archived = !had_poisoned_disk_thread
+            && store.is_some_and(|s| s.is_thread_permanently_archived(clean_board, thread_no));
+        let arch_settings = self.archive_settings();
+        let save_mode = match store {
+            None => ThreadSaveMode::RamOnly,
+            Some(_) if is_permanently_archived => ThreadSaveMode::Permanent,
+            Some(_) => match arch_settings.retention_policy {
+                scry_core::RetentionPolicy::ArchiveEverything => {
+                    if explicitly_unarchived {
+                        ThreadSaveMode::RamOnly
+                    } else {
+                        ThreadSaveMode::Permanent
+                    }
+                }
+                scry_core::RetentionPolicy::RollingWithArchived => ThreadSaveMode::Rolling,
+                scry_core::RetentionPolicy::ArchivedOnly => ThreadSaveMode::RamOnly,
+            },
+        };
+        let save_store = store.filter(|_| save_mode != ThreadSaveMode::RamOnly);
+        let persist_thread = |ss: &ArchiveStore, thread: &Thread| {
+            match save_mode {
+                ThreadSaveMode::Permanent => {
+                    let _ = ss.save_thread(clean_board, thread_no, thread);
+                }
+                ThreadSaveMode::Rolling => {
+                    let _ = ss.save_thread_to_rolling_cache(clean_board, thread_no, thread);
+                    ss.maybe_prune_rolling_cache(
+                        arch_settings.rolling_max_age_days,
+                        arch_settings.rolling_max_size_mib,
+                    );
+                }
+                ThreadSaveMode::RamOnly => {}
+            }
+        };
+        let persist_thread_json = |ss: &ArchiveStore, raw_json: &str| {
+            match save_mode {
+                ThreadSaveMode::Permanent => {
+                    let _ = ss.save_thread_json(clean_board, thread_no, raw_json);
+                }
+                ThreadSaveMode::Rolling => {
+                    let _ = ss.save_thread_json_to_rolling_cache(clean_board, thread_no, raw_json);
+                    ss.maybe_prune_rolling_cache(
+                        arch_settings.rolling_max_age_days,
+                        arch_settings.rolling_max_size_mib,
+                    );
+                }
+                ThreadSaveMode::RamOnly => {}
+            }
+        };
 
         if let ThreadFetchGoal::CrossQuote {
             target_post_key,
@@ -2291,13 +2401,15 @@ impl ChanClient {
                             thread.external_archive_synced = false;
                         }
                         if let Some(ss) = save_store {
-                            let _ = ss.save_thread(clean_board, thread_no, thread);
+                            persist_thread(ss, thread);
                         }
                     }
-                    if let Some(s) = store {
+                    if let Some(s) = save_store
+                        && save_mode == ThreadSaveMode::Permanent
+                    {
                         s.promote_board_thumbnails_for_thread(clean_board, thread);
                     }
-                    self.download_thread_thumbnails(save_store.or(store), clean_board, thread);
+                    self.download_thread_thumbnails(save_store, clean_board, thread);
                     return Ok(thread.clone());
                 }
             }
@@ -2340,13 +2452,9 @@ impl ChanClient {
                                 || existing_opt.is_some()
                                 || supplemented_from_ext
                             {
-                                if ss.save_thread(clean_board, thread_no, &final_thread).is_none()
-                                    && self.site.dialect == ChanDialect::FourChan
-                                {
-                                    ss.save_thread_json(clean_board, thread_no, &text);
-                                }
+                                persist_thread(ss, &final_thread);
                             } else {
-                                ss.save_thread_json(clean_board, thread_no, &text);
+                                persist_thread_json(ss, &text);
                             }
                         }
                         self.download_thread_thumbnails(save_store, clean_board, &final_thread);
@@ -2382,7 +2490,7 @@ impl ChanClient {
                         }
                         merged.external_archive_synced = true;
                         if let Some(ss) = save_store {
-                            let _ = ss.save_thread(clean_board, thread_no, &merged);
+                            persist_thread(ss, &merged);
                         }
                         self.download_thread_thumbnails(save_store, clean_board, &merged);
                         return Ok(merged);
@@ -2394,7 +2502,7 @@ impl ChanClient {
                         existing_thread.external_archive_synced = true;
                     }
                     if let Some(ss) = save_store {
-                        let _ = ss.save_thread(clean_board, thread_no, &existing_thread);
+                        persist_thread(ss, &existing_thread);
                     }
                     self.download_thread_thumbnails(save_store, clean_board, &existing_thread);
                     return Ok(existing_thread);
@@ -2412,7 +2520,7 @@ impl ChanClient {
                             }
                             archive_thread.external_archive_synced = true;
                             if let Some(s) = save_store {
-                                let _ = s.save_thread(clean_board, thread_no, &archive_thread);
+                                persist_thread(s, &archive_thread);
                             }
                             self.download_thread_thumbnails(
                                 save_store,
@@ -2575,7 +2683,9 @@ impl ChanClient {
         if thread_no == 0 {
             return;
         }
-        if let Some(s) = store {
+        if let Some(s) = store
+            && s.is_thread_permanently_archived(&clean_board, thread_no)
+        {
             s.promote_board_thumbnails_for_thread(&clean_board, thread);
         }
         if matches!(self.transport, HttpTransport::Fixture) {
@@ -2594,7 +2704,13 @@ impl ChanClient {
 
         self.spawn_background_download(async move {
             if let Some(ref s) = store_cloned {
-                let _ = s.ensure_thread_dir(&b, op_time, thread_no, op_title.as_deref());
+                if let Some(existing) = s.find_thread_dir(&b, thread_no) {
+                    let _ = std::fs::create_dir_all(existing.join("thumbnails"));
+                } else if client.archive_settings().retention_policy.archives_all_visited() {
+                    let _ = s.ensure_thread_dir(&b, op_time, thread_no, op_title.as_deref());
+                } else if client.archive_settings().retention_policy.persists_rolling() {
+                    let _ = s.ensure_rolling_thread_dir(&b, op_time, thread_no, op_title.as_deref());
+                }
             }
 
             for p in posts {

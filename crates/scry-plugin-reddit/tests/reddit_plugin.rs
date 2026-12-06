@@ -567,7 +567,16 @@ fn test_two_tier_store_archive_all_and_legacy_retention_policy_serde() {
     assert_eq!(p1.label(), "Rolling Cache + Archived");
     assert_eq!(p2.label(), "Archived Only");
 
-    // Save 3 threads with max_rolling = 1; archive thread #1 -> thread #1 survives eviction
+    // Save 3 threads; archive thread #1 -> thread #1 survives both age and size eviction
+    let unlimited = scry_core::ArchiveSettings {
+        retention_policy: RetentionPolicy::RollingWithArchived,
+        rolling_max_age_days: 0,
+        rolling_max_size_mib: 0,
+        archive_full_media_by_default: false,
+    };
+    let day = 86_400i64;
+    let now = 1_700_000_100i64;
+    let timestamps = [now - 40 * day, now - 40 * day, now];
     for (idx, id) in ["t1", "t2", "t3"].into_iter().enumerate() {
         let tree = RedditCommentTree {
             submission: RedditSubmission {
@@ -576,7 +585,7 @@ fn test_two_tier_store_archive_all_and_legacy_retention_policy_serde() {
                 subreddit: "rust".to_string(),
                 author: "ferris".to_string(),
                 title: format!("Thread {id}"),
-                selftext: String::new(),
+                selftext: "body".repeat(200),
                 permalink: format!("/r/rust/comments/{id}/"),
                 url: format!("https://www.reddit.com/r/rust/comments/{id}/"),
                 domain: "self.rust".to_string(),
@@ -596,15 +605,14 @@ fn test_two_tier_store_archive_all_and_legacy_retention_policy_serde() {
         };
         let is_arch = id == "t1";
         store
-            .save_thread(
-                &tree,
-                RetentionPolicy::RollingWithArchived,
-                is_arch,
-                1,
-                1_700_000_100 + idx as i64,
-            )
+            .save_thread(&tree, unlimited, is_arch, false, timestamps[idx])
             .expect("save thread");
     }
+
+    // Age prune (30 days): t1 (archived, 40d old) survives; t2 (rolling, 40d old) evicted; t3 (rolling, now) kept.
+    store
+        .prune_rolling_cache_with_budget_bytes(30, 0, now)
+        .expect("age prune");
 
     let stats = store.stats();
     assert_eq!(stats.archived_threads, 1);
@@ -654,12 +662,12 @@ fn test_settings_sections_and_card_projection_sensitive_blur() {
     assert_eq!(sections[3].id, "filters");
     assert_eq!(sections[3].label, "Filters");
 
-    // Verify SettingsSearch can find "Archive all visited threads" inside Reddit's storage spec
+    // Verify SettingsSearch can find "Inherit Global Archiving & Cache" inside Reddit's storage spec
     let storage_spec = core.settings_section_spec("storage");
     let spec_lower = format!("{storage_spec:?}").to_ascii_lowercase();
     assert!(
-        spec_lower.contains("archive all visited threads"),
-        "expected Archive all visited threads toggle in storage settings spec: {spec_lower}"
+        spec_lower.contains("inherit global archiving & cache"),
+        "expected Inherit Global Archiving & Cache toggle in storage settings spec: {spec_lower}"
     );
     assert!(
         !spec_lower.contains("pinned"),
@@ -2579,5 +2587,635 @@ fn test_reddit_op_image_expand_and_zoom_keybinds() {
             .stream
             .media_expansion_mode(0, None),
         MediaExpansionMode::Thumbnail
+    );
+}
+
+
+#[test]
+fn test_t5_settings_legacy_migration_and_global_archive_inheritance_override() {
+    use scry_core::PluginTabStore;
+    use scry_runtime::plugin::{PluginStateRef, PluginTopology, PluginUpdateContext};
+    use scry_runtime::{MediaStore, ShellWorkspace};
+    use scry_plugin_reddit::RedditMessage;
+    // 1. Fresh RedditSettings::default() inherits global archive settings
+    let fresh = RedditSettings::default();
+    assert!(fresh.archive_override.inherit_global);
+    assert_eq!(fresh.archive_override, scry_core::PluginArchiveOverride::inherited());
+
+    // 2. Legacy reddit.json with default values stays inherited
+    let legacy_default: RedditSettings = serde_json::from_str(
+        r#"{"retention_policy":"RollingWithArchived","archive_download_media":false,"rolling_cache_max_threads":500}"#,
+    )
+    .expect("deserialize legacy default");
+    assert!(legacy_default.archive_override.inherit_global);
+
+    // 3. Legacy reddit.json with non-default retention_policy migrates to custom override
+    let legacy_arch_all: RedditSettings =
+        serde_json::from_str(r#"{"retention_policy":"ArchiveEverything"}"#)
+            .expect("deserialize legacy archive all");
+    assert!(!legacy_arch_all.archive_override.inherit_global);
+    assert_eq!(
+        legacy_arch_all.archive_override.settings.retention_policy,
+        RetentionPolicy::ArchiveEverything
+    );
+    assert!(!legacy_arch_all.archive_override.settings.archive_full_media_by_default);
+
+    // 4. Legacy reddit.json with archive_download_media: true migrates to custom override
+    let legacy_media: RedditSettings = serde_json::from_str(
+        r#"{"retention_policy":"PinnedOnly","archive_download_media":true}"#,
+    )
+    .expect("deserialize legacy media");
+    assert!(!legacy_media.archive_override.inherit_global);
+    assert_eq!(
+        legacy_media.archive_override.settings.retention_policy,
+        RetentionPolicy::ArchivedOnly
+    );
+    assert!(legacy_media.archive_override.settings.archive_full_media_by_default);
+
+    // 5. RedditCore inherits ShellSettings::archive via on_shell_settings_changed, then overrides locally
+    let mut core = RedditCore::new();
+    let shell = scry_core::ShellSettings {
+        archive: scry_core::ArchiveSettings {
+            retention_policy: RetentionPolicy::ArchiveEverything,
+            rolling_max_age_days: 14,
+            rolling_max_size_mib: 512,
+            archive_full_media_by_default: true,
+        },
+        ..Default::default()
+    };
+    core.on_shell_settings_changed(&shell);
+    assert_eq!(core.effective_archive(), shell.archive);
+
+    // Storage section shows Inherit Global toggle while inheriting
+    let spec_inherited = format!("{:?}", core.settings_section_spec("storage")).to_ascii_lowercase();
+    assert!(spec_inherited.contains("inherit global archiving & cache"));
+    assert!(spec_inherited.contains("archive everything"));
+
+    // Disable inheritance -> seeds from global and reveals per-plugin override controls
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let ws = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let ctx = PluginUpdateContext::default();
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", None, &[]),
+        media: &mut media,
+    };
+    let out = core.update(ctx, state, RedditMessage::ToggleInheritGlobalArchive(false));
+    assert!(out.save_settings);
+    assert!(!core.settings.archive_override.inherit_global);
+    assert_eq!(core.effective_archive(), shell.archive);
+
+    let spec_custom = format!("{:?}", core.settings_section_spec("storage")).to_ascii_lowercase();
+    assert!(spec_custom.contains("retention policy"));
+    assert!(spec_custom.contains("rolling cache max age (days)"));
+    assert!(spec_custom.contains("rolling cache max size (mib)"));
+    assert!(spec_custom.contains("download full media on archive"));
+
+    // Override per-plugin values independently of global shell settings
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", None, &[]),
+        media: &mut media,
+    };
+    core.update(
+        ctx,
+        state,
+        RedditMessage::SetRetentionPolicy(RetentionPolicy::ArchivedOnly),
+    );
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", None, &[]),
+        media: &mut media,
+    };
+    core.update(ctx, state, RedditMessage::SetRollingMaxAgeDays(7));
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", None, &[]),
+        media: &mut media,
+    };
+    core.update(ctx, state, RedditMessage::SetRollingMaxSizeMib(256));
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", None, &[]),
+        media: &mut media,
+    };
+    core.update(ctx, state, RedditMessage::ToggleArchiveDownloadMedia(false));
+
+    let eff = core.effective_archive();
+    assert_eq!(eff.retention_policy, RetentionPolicy::ArchivedOnly);
+    assert_eq!(eff.rolling_max_age_days, 7);
+    assert_eq!(eff.rolling_max_size_mib, 256);
+    assert!(!eff.archive_full_media_by_default);
+}
+
+#[test]
+fn test_t5_shared_keybinds_alt_a_unarchive_semantics_across_all_three_policies() {
+    use scry_core::{PluginTabStore, TabId};
+    use scry_runtime::plugin::{PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext};
+    use scry_runtime::{MediaStore, ShellWorkspace};
+    use scry_plugin_reddit::RedditMessage;
+    let sandbox = scry_core::TestSandbox::new("reddit_t5_unarchive_semantics");
+    let mut core = RedditCore::with_base_url("http://127.0.0.1:9", sandbox.path().to_path_buf());
+
+    // Local "archive_thread" keybind must be retired in favor of SharedKeybind
+    assert!(
+        core.keybind_specs()
+            .iter()
+            .all(|k| k.action_id != "archive_thread"),
+        "local archive_thread keybind must be replaced by SharedKeybind"
+    );
+
+    let route = RedditRoute::Thread {
+        subreddit: "rust".to_string(),
+        submission_id: "arch1".to_string(),
+        slug: Some("arch_test".to_string()),
+        comment_id: None,
+        sort: None,
+    };
+    let make_tree = || RedditCommentTree {
+        submission: RedditSubmission {
+            id: "arch1".to_string(),
+            fullname: "t3_arch1".to_string(),
+            subreddit: "rust".to_string(),
+            author: "ferris".to_string(),
+            title: "Archive semantics test".to_string(),
+            selftext: "Body".to_string(),
+            permalink: "/r/rust/comments/arch1/arch_test/".to_string(),
+            url: "https://www.reddit.com/r/rust/comments/arch1/arch_test/".to_string(),
+            domain: "self.rust".to_string(),
+            score: 10,
+            num_comments: 0,
+            created_utc: 1_700_000_000,
+            flair_text: None,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            media: RedditMediaKind::SelfText,
+            crosspost: None,
+        },
+        roots: Vec::new(),
+    };
+
+    let tab_id: TabId = 77;
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let sess = tabs.entry_or_default(tab_id, false);
+    sess.route = route.clone();
+    sess.thread = Some(make_tree());
+
+    let ws = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..Default::default()
+    };
+
+    // --- Policy 1: RollingWithArchived ---
+    // Alt+a archives, Alt+a again demotes to rolling cache (archived = false, row still exists)
+    core.global_archive.retention_policy = RetentionPolicy::RollingWithArchived;
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+        media: &mut media,
+    };
+    core.on_event(
+        ctx,
+        state,
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
+    );
+    assert!(tabs.get(tab_id).expect("tab").is_archived);
+    assert!(core.store.load_thread("arch1").expect("load").expect("row").archived);
+
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+        media: &mut media,
+    };
+    core.on_event(
+        ctx,
+        state,
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
+    );
+    assert!(!tabs.get(tab_id).expect("tab").is_archived);
+    let demoted = core
+        .store
+        .load_thread("arch1")
+        .expect("load")
+        .expect("demoted row remains in rolling cache");
+    assert!(!demoted.archived);
+
+    // --- Policy 2: ArchivedOnly ---
+    // Alt+a archives, Alt+a again deletes DB row while keeping open tab in RAM
+    core.global_archive.retention_policy = RetentionPolicy::ArchivedOnly;
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+        media: &mut media,
+    };
+    core.on_event(
+        ctx,
+        state,
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
+    );
+    assert!(tabs.get(tab_id).expect("tab").is_archived);
+    assert!(core.store.load_thread("arch1").expect("load").is_some());
+
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+        media: &mut media,
+    };
+    core.on_event(
+        ctx,
+        state,
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
+    );
+    assert!(!tabs.get(tab_id).expect("tab").is_archived);
+    assert!(
+        tabs.get(tab_id).expect("tab").thread.is_some(),
+        "open tab must remain in RAM after unarchive under ArchivedOnly"
+    );
+    assert!(
+        core.store.load_thread("arch1").expect("load").is_none(),
+        "ArchivedOnly unarchive must delete row from reddit_threads"
+    );
+
+    // --- Policy 3: ArchiveEverything ---
+    // Archive -> Unarchive sets explicitly_unarchived = true -> subsequent ThreadFetched does NOT re-archive
+    core.global_archive.retention_policy = RetentionPolicy::ArchiveEverything;
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+        media: &mut media,
+    };
+    core.on_event(
+        ctx,
+        state,
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
+    );
+    assert!(tabs.get(tab_id).expect("tab").is_archived);
+
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+        media: &mut media,
+    };
+    core.on_event(
+        ctx,
+        state,
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
+    );
+    assert!(!tabs.get(tab_id).expect("tab").is_archived);
+    assert!(tabs.get(tab_id).expect("tab").explicitly_unarchived);
+    assert!(core.store.load_thread("arch1").expect("load").is_none());
+
+    // Live refresh (ThreadFetched) must respect explicitly_unarchived and NOT immediately re-archive
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+        media: &mut media,
+    };
+    core.update(
+        ctx,
+        state,
+        RedditMessage::ThreadFetched {
+            tab_id,
+            route: route.clone(),
+            result: Ok(Box::new(make_tree())),
+        },
+    );
+    assert!(
+        !tabs.get(tab_id).expect("tab").is_archived,
+        "refresh must not re-archive explicitly_unarchived tab under ArchiveEverything"
+    );
+    assert!(core.store.load_thread("arch1").expect("load").is_none());
+}
+
+#[test]
+fn test_t5_archive_full_media_downloads_submission_and_comment_media_and_live_refresh() {
+    use scry_core::{PluginTabStore, TabId};
+    use scry_runtime::plugin::{PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext};
+    use scry_runtime::{MediaStore, ShellWorkspace};
+    use scry_plugin_reddit::{RedditCommentNode, RedditMessage};
+    // Tiny valid 1x1 PNG bytes for verified_io magic-byte validation
+    let png_bytes: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let png_for_srv = png_bytes.clone();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let stop_srv = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_srv_bg = std::sync::Arc::clone(&stop_srv);
+    let server_handle = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        while !stop_srv_bg.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok((mut stream, _)) = listener.accept() {
+                if stop_srv_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    png_for_srv.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&png_for_srv);
+            }
+        }
+    });
+
+    let base_url = format!("http://{addr}");
+    let sub_img_url = format!("{base_url}/sub_img.png");
+    let c1_img_url = format!("{base_url}/c1_img.png");
+    let c2_img_url = format!("{base_url}/c2_new.png");
+
+    let sandbox = scry_core::TestSandbox::new("reddit_t5_archive_full_media");
+    let mut core = RedditCore::with_base_url(&base_url, sandbox.path().to_path_buf());
+    core.settings.enforce_rate_limits = false;
+    core.client.set_rate_limit_config(10, false);
+
+    let route = RedditRoute::Thread {
+        subreddit: "rust".to_string(),
+        submission_id: "full1".to_string(),
+        slug: None,
+        comment_id: None,
+        sort: None,
+    };
+
+    let make_comment = |id: &str, media_url: &str| RedditCommentNode::Comment {
+        comment: scry_plugin_reddit::RedditComment {
+            id: id.to_string(),
+            fullname: format!("t1_{id}"),
+            parent_id: "t3_full1".to_string(),
+            author: "alice".to_string(),
+            body: format!("Comment {id}"),
+            score: 5,
+            created_utc: 1_700_000_010,
+            depth: 0,
+            is_submitter: false,
+            distinguished: None,
+            author_flair: None,
+            stickied: false,
+            permalink: format!("/r/rust/comments/full1/_/{id}/"),
+            inline_media: vec![scry_plugin_reddit::RedditInlineMedia {
+                id: format!("m_{id}"),
+                url: media_url.to_string(),
+                thumb_url: None,
+                width: Some(1),
+                height: Some(1),
+                is_gif: false,
+            }],
+        },
+        replies: Vec::new(),
+    };
+
+    let initial_tree = RedditCommentTree {
+        submission: RedditSubmission {
+            id: "full1".to_string(),
+            fullname: "t3_full1".to_string(),
+            subreddit: "rust".to_string(),
+            author: "op".to_string(),
+            title: "Full media test".to_string(),
+            selftext: String::new(),
+            permalink: "/r/rust/comments/full1/".to_string(),
+            url: sub_img_url.clone(),
+            domain: "i.redd.it".to_string(),
+            score: 99,
+            num_comments: 1,
+            created_utc: 1_700_000_000,
+            flair_text: None,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            media: RedditMediaKind::Image {
+                url: sub_img_url.clone(),
+                thumb_url: None,
+                width: Some(1),
+                height: Some(1),
+            },
+            crosspost: None,
+        },
+        roots: vec![make_comment("c1", &c1_img_url)],
+    };
+
+    let tab_id: TabId = 88;
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let sess = tabs.entry_or_default(tab_id, false);
+    sess.route = route.clone();
+    sess.thread = Some(initial_tree.clone());
+
+    let ws = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..Default::default()
+    };
+
+    // Trigger Alt+Shift+a (STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA)
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+        media: &mut media,
+    };
+    let outcome = core.on_event(
+        ctx,
+        state,
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA.to_string()),
+    );
+    assert!(tabs.get(tab_id).expect("tab").is_archived);
+    assert!(tabs.get(tab_id).expect("tab").is_full_media_archived);
+    assert!(
+        core.store
+            .load_thread("full1")
+            .expect("load")
+            .expect("saved")
+            .full_media_archived
+    );
+
+    let rt = tokio::runtime::Runtime::new().expect("tokio rt");
+    let (immediate, futures) = outcome.tasks.into_parts();
+    let msgs = rt.block_on(async move {
+        let mut out = immediate;
+        for fut in futures {
+            out.push(fut.await);
+        }
+        out
+    });
+    for msg in msgs {
+        let state = PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        };
+        core.update(ctx, state, msg);
+    }
+
+    assert!(
+        core.store.has_persisted_media(&sub_img_url),
+        "submission image must be persisted locally on Archive Full"
+    );
+    assert!(
+        core.store.has_persisted_media(&c1_img_url),
+        "inline comment image must be persisted locally on Archive Full"
+    );
+    assert_eq!(tabs.get(tab_id).expect("tab").full_media_inflight, 0);
+
+    // Live refresh arrives with a new comment `c2` containing `c2_img_url`
+    let mut refreshed_tree = initial_tree;
+    refreshed_tree.roots.push(make_comment("c2", &c2_img_url));
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+        media: &mut media,
+    };
+    let refresh_outcome = core.update(
+        ctx,
+        state,
+        RedditMessage::ThreadFetched {
+            tab_id,
+            route,
+            result: Ok(Box::new(refreshed_tree)),
+        },
+    );
+    let (refresh_immediate, refresh_futures) = refresh_outcome.tasks.into_parts();
+    let refresh_msgs = rt.block_on(async move {
+        let mut out = refresh_immediate;
+        for fut in refresh_futures {
+            out.push(fut.await);
+        }
+        out
+    });
+    for msg in refresh_msgs {
+        let state = PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        };
+        core.update(ctx, state, msg);
+    }
+    assert!(
+        core.store.has_persisted_media(&c2_img_url),
+        "newly arriving comment media must be automatically downloaded on FullMediaArchive refresh"
+    );
+
+    stop_srv.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::net::TcpStream::connect(addr);
+    let _ = server_handle.join();
+}
+
+#[test]
+fn test_t5_private_tab_zero_disk_write_and_archive_controls_noop() {
+    use scry_core::{PluginTabStore, TabId};
+    use scry_runtime::plugin::{PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext};
+    use scry_runtime::{MediaStore, ShellWorkspace};
+    use scry_plugin_reddit::RedditMessage;
+    let sandbox = scry_core::TestSandbox::new("reddit_t5_private_tab");
+    let data_dir = sandbox.path().join("reddit_priv_data");
+    let mut core = RedditCore::with_base_url("http://127.0.0.1:9", data_dir.clone());
+    core.global_archive.retention_policy = RetentionPolicy::ArchiveEverything;
+    core.global_archive.archive_full_media_by_default = true;
+
+    let route = RedditRoute::Thread {
+        subreddit: "rust".to_string(),
+        submission_id: "priv1".to_string(),
+        slug: None,
+        comment_id: None,
+        sort: None,
+    };
+    let tree = RedditCommentTree {
+        submission: RedditSubmission {
+            id: "priv1".to_string(),
+            fullname: "t3_priv1".to_string(),
+            subreddit: "rust".to_string(),
+            author: "anon".to_string(),
+            title: "Private thread".to_string(),
+            selftext: "Secret".to_string(),
+            permalink: "/r/rust/comments/priv1/".to_string(),
+            url: "https://www.reddit.com/r/rust/comments/priv1/".to_string(),
+            domain: "self.rust".to_string(),
+            score: 1,
+            num_comments: 0,
+            created_utc: 1_700_000_000,
+            flair_text: None,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            media: RedditMediaKind::SelfText,
+            crosspost: None,
+        },
+        roots: Vec::new(),
+    };
+
+    let tab_id: TabId = 99;
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    tabs.entry_or_default(tab_id, true).route = route.clone();
+
+    let ws = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..Default::default()
+    };
+
+    // ThreadFetched in PrivateTab writes zero bytes even under ArchiveEverything
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+        media: &mut media,
+    };
+    core.update(
+        ctx,
+        state,
+        RedditMessage::ThreadFetched {
+            tab_id,
+            route,
+            result: Ok(Box::new(tree)),
+        },
+    );
+
+    // Alt+a and Alt+Shift+a are strict no-ops in PrivateTab
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+        media: &mut media,
+    };
+    core.on_event(
+        ctx,
+        state,
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
+    );
+    let state = PluginStateRef {
+        tabs: &mut tabs,
+        topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+        media: &mut media,
+    };
+    core.on_event(
+        ctx,
+        state,
+        PluginEvent::KeybindAction(scry_core::STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA.to_string()),
+    );
+
+    let sess = tabs.get(tab_id).expect("private tab");
+    assert!(!sess.is_archived);
+    assert!(!sess.is_full_media_archived);
+    assert!(
+        !data_dir.join("reddit_store.sqlite").exists(),
+        "PrivateTab must never create reddit_store.sqlite"
+    );
+    assert!(
+        !data_dir.join("media").exists(),
+        "PrivateTab must never create media directory"
     );
 }

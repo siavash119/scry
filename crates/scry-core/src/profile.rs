@@ -597,6 +597,153 @@ pub fn parse_short_protocols_text(input: &str) -> Result<Vec<ShortProtocolMappin
     Ok(normalize_short_protocols(parsed))
 }
 
+pub const DEFAULT_ROLLING_MAX_AGE_DAYS: u32 = 30;
+pub const DEFAULT_ROLLING_MAX_SIZE_MIB: u32 = 2048;
+
+fn default_rolling_max_age_days() -> u32 {
+    DEFAULT_ROLLING_MAX_AGE_DAYS
+}
+
+fn default_rolling_max_size_mib() -> u32 {
+    DEFAULT_ROLLING_MAX_SIZE_MIB
+}
+
+/// User-selected local persistence rule for normal (non-private) tabs across two-tier
+/// `RollingCache` + `ThreadArchive` stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RetentionPolicy {
+    /// Save visited streams to bounded `RollingCache` and keep explicitly archived threads
+    /// permanently in `ThreadArchive`.
+    #[default]
+    #[serde(
+        alias = "RollingWithPinned",
+        alias = "rolling_with_archived",
+        alias = "rolling_with_pinned"
+    )]
+    RollingWithArchived,
+    /// Permanently archive every visited thread and stream into `ThreadArchive`.
+    #[serde(alias = "archive_everything")]
+    ArchiveEverything,
+    /// Do not retain normal browsing in `RollingCache`; persist only explicitly archived threads.
+    #[serde(alias = "PinnedOnly", alias = "archived_only", alias = "pinned_only")]
+    ArchivedOnly,
+}
+
+impl RetentionPolicy {
+    pub const ALL: [Self; 3] = [
+        Self::RollingWithArchived,
+        Self::ArchiveEverything,
+        Self::ArchivedOnly,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RollingWithArchived => "Rolling Cache + Archived",
+            Self::ArchiveEverything => "Archive Everything",
+            Self::ArchivedOnly => "Archived Only",
+        }
+    }
+
+    /// Returns `true` when unarchived browsing writes to the bounded `RollingCache` tier.
+    pub fn persists_rolling(self) -> bool {
+        matches!(self, Self::RollingWithArchived)
+    }
+
+    /// Returns `true` when every visited thread is persisted directly into permanent `ThreadArchive`.
+    pub fn archives_all_visited(self) -> bool {
+        matches!(self, Self::ArchiveEverything)
+    }
+
+    /// Backwards-compatible alias for `persists_rolling() || archives_all_visited()`.
+    pub fn persists_unpinned(self) -> bool {
+        !matches!(self, Self::ArchivedOnly)
+    }
+
+    /// Backwards-compatible alias for `archives_all_visited()`.
+    pub fn pins_all_ingested(self) -> bool {
+        self.archives_all_visited()
+    }
+}
+
+/// Global or per-plugin local persistence, `RollingCache` eviction budget, and `FullMediaArchive`
+/// default settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveSettings {
+    #[serde(default)]
+    pub retention_policy: RetentionPolicy,
+    /// Maximum age in days for `RollingCache` entries (`0` = unlimited).
+    #[serde(default = "default_rolling_max_age_days")]
+    pub rolling_max_age_days: u32,
+    /// Maximum disk budget in MiB for `RollingCache` entries (`0` = unlimited).
+    #[serde(default = "default_rolling_max_size_mib")]
+    pub rolling_max_size_mib: u32,
+    /// When `true`, 1-click `Archive` also downloads all original full-resolution media into a
+    /// `FullMediaArchive`.
+    #[serde(default)]
+    pub archive_full_media_by_default: bool,
+}
+
+impl Default for ArchiveSettings {
+    fn default() -> Self {
+        Self {
+            retention_policy: RetentionPolicy::default(),
+            rolling_max_age_days: DEFAULT_ROLLING_MAX_AGE_DAYS,
+            rolling_max_size_mib: DEFAULT_ROLLING_MAX_SIZE_MIB,
+            archive_full_media_by_default: false,
+        }
+    }
+}
+
+impl ArchiveSettings {
+    pub fn rolling_max_size_bytes(self) -> u64 {
+        u64::from(self.rolling_max_size_mib) * 1024 * 1024
+    }
+
+    pub fn rolling_max_age_secs(self) -> u64 {
+        u64::from(self.rolling_max_age_days) * 86_400
+    }
+}
+
+/// Per-plugin override for [`ArchiveSettings`] stored in `ShellSettings::plugin_archives` or
+/// plugin-local config.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginArchiveOverride {
+    #[serde(default = "default_true")]
+    pub inherit_global: bool,
+    #[serde(default)]
+    pub settings: ArchiveSettings,
+}
+
+impl Default for PluginArchiveOverride {
+    fn default() -> Self {
+        Self {
+            inherit_global: true,
+            settings: ArchiveSettings::default(),
+        }
+    }
+}
+
+impl PluginArchiveOverride {
+    pub fn inherited() -> Self {
+        Self::default()
+    }
+
+    pub fn custom(settings: ArchiveSettings) -> Self {
+        Self {
+            inherit_global: false,
+            settings,
+        }
+    }
+
+    pub fn resolve(self, global: ArchiveSettings) -> ArchiveSettings {
+        if self.inherit_global {
+            global
+        } else {
+            self.settings
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShellSettings {
     #[serde(default = "default_ui_scale")]
@@ -711,6 +858,13 @@ pub struct ShellSettings {
     /// User-defined short protocol aliases (`4:`, `8:`, `x:`, `r:` by default).
     #[serde(default = "default_short_protocols")]
     pub short_protocols: Vec<ShortProtocolMapping>,
+    /// Global default `RetentionPolicy`, `RollingCache` eviction budgets, and `FullMediaArchive`
+    /// preference inherited by `ChanPlugin`, `XPlugin`, and `RedditPlugin` unless overridden.
+    #[serde(default)]
+    pub archive: ArchiveSettings,
+    /// Optional per-plugin `ArchiveSettings` overrides keyed by plugin ID (`"chan"`, `"x"`, `"reddit"`).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub plugin_archives: HashMap<String, PluginArchiveOverride>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_config_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -767,6 +921,8 @@ impl Default for ShellSettings {
             screenshot_render_width: None,
             screenshot_filename_config: crate::screenshot::ScreenshotFilenameConfig::default(),
             short_protocols: default_short_protocols(),
+            archive: ArchiveSettings::default(),
+            plugin_archives: HashMap::new(),
             custom_config_dir: None,
             custom_data_dir: None,
             custom_session_file: None,
@@ -1166,6 +1322,38 @@ impl ShellSettings {
     /// Expands `raw` against [`ShellSettings::short_protocols`] if its prefix matches.
     pub fn expand_short_protocol(&self, raw: &str) -> Option<String> {
         expand_short_protocol(raw, &self.short_protocols)
+    }
+
+    /// Resolves effective [`ArchiveSettings`] for `plugin_id`, applying any explicit per-plugin
+    /// override or inheriting [`ShellSettings::archive`].
+    pub fn effective_archive_settings(&self, plugin_id: &str) -> ArchiveSettings {
+        self.plugin_archives
+            .get(plugin_id)
+            .copied()
+            .unwrap_or_default()
+            .resolve(self.archive)
+    }
+
+    /// Returns `true` when `plugin_id` currently inherits global [`ShellSettings::archive`].
+    pub fn is_plugin_archive_inherited(&self, plugin_id: &str) -> bool {
+        self.plugin_archives
+            .get(plugin_id)
+            .is_none_or(|ov| ov.inherit_global)
+    }
+
+    /// Sets or clears a per-plugin [`PluginArchiveOverride`]. When `override_cfg.inherit_global`
+    /// is `true` and matches defaults, removes the map entry cleanly.
+    pub fn set_plugin_archive_override(
+        &mut self,
+        plugin_id: impl Into<String>,
+        override_cfg: PluginArchiveOverride,
+    ) {
+        let key = plugin_id.into();
+        if override_cfg.inherit_global {
+            self.plugin_archives.remove(&key);
+        } else {
+            self.plugin_archives.insert(key, override_cfg);
+        }
     }
 
     /// Returns the normalized global post/card/note font point size (`9..=28`, default `13`).
