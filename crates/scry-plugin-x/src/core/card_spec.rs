@@ -413,7 +413,7 @@ pub fn build_nested_node_card_spec(
         sub_headers.push(Cow::Owned(format!("↩ Replying to @{r_handle}")));
     }
     let (unloaded_replies, _) = unloaded_reply_count_for_post(post, &node.backlinks, tab);
-    let (reply_pills_w, wrapped_pills) =
+    let (_reply_pills_w, wrapped_pills) =
         compute_reply_pills_natural_width(&node.backlinks, unloaded_replies, scale);
     let is_pinned = tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
     let footer_w = compute_post_footer_natural_width(post, false, false, is_pinned, scale);
@@ -428,7 +428,6 @@ pub fn build_nested_node_card_spec(
         is_full_available,
     );
     let extra_h = estimate_extra_children_height(post, tab, scale) + children_h;
-    let pills_min_w = footer_w.max(reply_pills_w);
 
     UniversalCardSpec {
         font_scale: scale,
@@ -440,10 +439,10 @@ pub fn build_nested_node_card_spec(
         wrapped_pills,
         body_text: (!post.text.is_empty()).then(|| Cow::Owned(post.text.clone())),
         is_body_expanded: true,
-        footer_min_width: pills_min_w,
+        footer_min_width: footer_w,
         footer_height: 28.0 * scale,
         extra_children_height: extra_h,
-        min_inner_width: pills_min_w.max(children_max_w).max(260.0),
+        min_inner_width: footer_w.max(children_max_w).max(260.0),
         ..Default::default()
     }
 }
@@ -627,7 +626,7 @@ pub fn build_stream_item_card_spec_with_index(
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             let (unloaded_replies, _) = unloaded_reply_count_for_post(post, backlinks, tab);
-            let (reply_pills_w, wrapped_pills) =
+            let (_reply_pills_w, wrapped_pills) =
                 compute_reply_pills_natural_width(backlinks, unloaded_replies, scale);
             let is_own = !post.author.rest_id.is_empty()
                 && own_author_ids.contains(post.author.rest_id.trim());
@@ -648,7 +647,6 @@ pub fn build_stream_item_card_spec_with_index(
 
             let media_spec = build_post_media_grid_spec(post, tab, settings, is_full_available);
             let extra_h = estimate_extra_children_height(post, tab, scale) + nested_h;
-            let pills_min_w = footer_w.max(reply_pills_w);
 
             UniversalCardSpec {
                 font_scale: scale,
@@ -661,10 +659,10 @@ pub fn build_stream_item_card_spec_with_index(
                 wrapped_pills,
                 body_text: (!post.text.is_empty()).then(|| Cow::Owned(post.text.clone())),
                 is_body_expanded: true,
-                footer_min_width: pills_min_w,
+                footer_min_width: footer_w,
                 footer_height: 28.0 * scale,
                 extra_children_height: extra_h,
-                min_inner_width: pills_min_w.max(nested_max_w).max(280.0),
+                min_inner_width: footer_w.max(nested_max_w).max(280.0),
                 ..Default::default()
             }
         }
@@ -798,6 +796,62 @@ mod tests {
         assert!(
             (ratio - (20.0 / 13.0)).abs() < 1e-3,
             "header font size should scale by 20/13, got ratio {ratio}"
+        );
+    }
+
+    #[test]
+    fn many_reply_pills_never_exceed_tight_max_card_width() {
+        let focal = make_short_post(100, "focal", "Long-form focal post with many replies.");
+        let mut by_id = HashMap::new();
+        by_id.insert(100, focal.clone());
+        let mut backlinks = Vec::new();
+        for i in 0..25_u64 {
+            let sid = 200 + i;
+            let handle = format!("replier_handle_{i:02}");
+            let mut reply = make_short_post(sid, &handle, "Nice post!");
+            reply.in_reply_to_status_id = Some(100);
+            by_id.insert(sid, reply);
+            backlinks.push(XReplyBacklink {
+                status_id: sid,
+                author_handle: handle,
+                is_quote: false,
+            });
+        }
+        let mut backlinks_map = HashMap::new();
+        backlinks_map.insert(100, backlinks);
+
+        let tab = XTabSession::default();
+        let settings = XSettings {
+            card_width_mode: scry_core::CardWidthMode::Tight,
+            max_card_width: 760,
+            ..Default::default()
+        };
+
+        let item = XStreamItem::Post {
+            post: Box::new(focal),
+            depth: 0,
+            is_focal: true,
+            is_ancestor: false,
+        };
+        let own_ids = HashSet::new();
+        let spec = build_stream_item_card_spec_with_index(
+            &item,
+            &tab,
+            &settings,
+            1.0,
+            false,
+            TimestampDisplayMode::SystemTime,
+            &by_id,
+            &backlinks_map,
+            &own_ids,
+            false,
+            &|_| false,
+        );
+
+        let outer_w = scry_core::compute_universal_card_width(&spec, 1800.0, 760.0, None);
+        assert!(
+            outer_w <= 760.5,
+            "25 reply pills must wrap inside max_card_width (760px) instead of stretching to 1800px, got {outer_w}"
         );
     }
 }
