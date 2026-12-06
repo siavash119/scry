@@ -662,12 +662,12 @@ fn test_settings_sections_and_card_projection_sensitive_blur() {
     assert_eq!(sections[3].id, "filters");
     assert_eq!(sections[3].label, "Filters");
 
-    // Verify SettingsSearch can find "Inherit Global Archiving & Cache" inside Reddit's storage spec
+    // Verify SettingsSearch can find "Inherit Global Archiving & Rolling Cache" inside Reddit's storage spec
     let storage_spec = core.settings_section_spec("storage");
     let spec_lower = format!("{storage_spec:?}").to_ascii_lowercase();
     assert!(
-        spec_lower.contains("inherit global archiving & cache"),
-        "expected Inherit Global Archiving & Cache toggle in storage settings spec: {spec_lower}"
+        spec_lower.contains("inherit global archiving & rolling cache"),
+        "expected Inherit Global Archiving & Rolling Cache toggle in storage settings spec: {spec_lower}"
     );
     assert!(
         !spec_lower.contains("pinned"),
@@ -2648,7 +2648,7 @@ fn test_t5_settings_legacy_migration_and_global_archive_inheritance_override() {
 
     // Storage section shows Inherit Global toggle while inheriting
     let spec_inherited = format!("{:?}", core.settings_section_spec("storage")).to_ascii_lowercase();
-    assert!(spec_inherited.contains("inherit global archiving & cache"));
+    assert!(spec_inherited.contains("inherit global archiving & rolling cache"));
     assert!(spec_inherited.contains("archive everything"));
 
     // Disable inheritance -> seeds from global and reveals per-plugin override controls
@@ -2772,54 +2772,82 @@ fn test_t5_shared_keybinds_alt_a_unarchive_semantics_across_all_three_policies()
         ..Default::default()
     };
 
+    let rt = tokio::runtime::Runtime::new().expect("tokio rt");
+    let drive_tasks = |core: &mut RedditCore,
+                       tabs: &mut PluginTabStore<RedditTabSession>,
+                       media: &mut MediaStore,
+                       task: scry_runtime::plugin::PluginTask<RedditMessage>| {
+        let (immediate, futures) = task.into_parts();
+        let msgs = rt.block_on(async move {
+            let mut out = immediate;
+            for fut in futures {
+                out.push(fut.await);
+            }
+            out
+        });
+        for msg in msgs {
+            let state = PluginStateRef {
+                tabs,
+                topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+                media,
+            };
+            core.update(ctx, state, msg);
+        }
+    };
+
     // --- Policy 1: RollingWithArchived ---
-    // Alt+a archives, Alt+a again demotes to rolling cache (archived = false, row still exists)
+    // Ctrl+Alt+a archives, Ctrl+Alt+a again demotes to rolling cache (archived = false, row still exists)
     core.global_archive.retention_policy = RetentionPolicy::RollingWithArchived;
     let state = PluginStateRef {
         tabs: &mut tabs,
         topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
         media: &mut media,
     };
-    core.on_event(
+    let out = core.on_event(
         ctx,
         state,
         PluginEvent::KeybindAction(scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
     );
-    assert!(tabs.get(tab_id).expect("tab").is_archived);
+    assert!(tabs.get(tab_id).expect("tab").archive_state.is_archived);
+    drive_tasks(&mut core, &mut tabs, &mut media, out.tasks);
     assert!(core.store.load_thread("arch1").expect("load").expect("row").archived);
+    assert_eq!(core.cached_store_stats.archived_threads, 1);
 
     let state = PluginStateRef {
         tabs: &mut tabs,
         topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
         media: &mut media,
     };
-    core.on_event(
+    let out = core.on_event(
         ctx,
         state,
         PluginEvent::KeybindAction(scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
     );
-    assert!(!tabs.get(tab_id).expect("tab").is_archived);
+    assert!(!tabs.get(tab_id).expect("tab").archive_state.is_archived);
+    drive_tasks(&mut core, &mut tabs, &mut media, out.tasks);
     let demoted = core
         .store
         .load_thread("arch1")
         .expect("load")
         .expect("demoted row remains in rolling cache");
     assert!(!demoted.archived);
+    assert_eq!(core.cached_store_stats.archived_threads, 0);
 
     // --- Policy 2: ArchivedOnly ---
-    // Alt+a archives, Alt+a again deletes DB row while keeping open tab in RAM
+    // Ctrl+Alt+a archives, Ctrl+Alt+a again deletes DB row while keeping open tab in RAM
     core.global_archive.retention_policy = RetentionPolicy::ArchivedOnly;
     let state = PluginStateRef {
         tabs: &mut tabs,
         topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
         media: &mut media,
     };
-    core.on_event(
+    let out = core.on_event(
         ctx,
         state,
         PluginEvent::KeybindAction(scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
     );
-    assert!(tabs.get(tab_id).expect("tab").is_archived);
+    assert!(tabs.get(tab_id).expect("tab").archive_state.is_archived);
+    drive_tasks(&mut core, &mut tabs, &mut media, out.tasks);
     assert!(core.store.load_thread("arch1").expect("load").is_some());
 
     let state = PluginStateRef {
@@ -2827,12 +2855,13 @@ fn test_t5_shared_keybinds_alt_a_unarchive_semantics_across_all_three_policies()
         topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
         media: &mut media,
     };
-    core.on_event(
+    let out = core.on_event(
         ctx,
         state,
         PluginEvent::KeybindAction(scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
     );
-    assert!(!tabs.get(tab_id).expect("tab").is_archived);
+    assert!(!tabs.get(tab_id).expect("tab").archive_state.is_archived);
+    drive_tasks(&mut core, &mut tabs, &mut media, out.tasks);
     assert!(
         tabs.get(tab_id).expect("tab").thread.is_some(),
         "open tab must remain in RAM after unarchive under ArchivedOnly"
@@ -2850,25 +2879,27 @@ fn test_t5_shared_keybinds_alt_a_unarchive_semantics_across_all_three_policies()
         topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
         media: &mut media,
     };
-    core.on_event(
+    let out = core.on_event(
         ctx,
         state,
         PluginEvent::KeybindAction(scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
     );
-    assert!(tabs.get(tab_id).expect("tab").is_archived);
+    assert!(tabs.get(tab_id).expect("tab").archive_state.is_archived);
+    drive_tasks(&mut core, &mut tabs, &mut media, out.tasks);
 
     let state = PluginStateRef {
         tabs: &mut tabs,
         topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
         media: &mut media,
     };
-    core.on_event(
+    let out = core.on_event(
         ctx,
         state,
         PluginEvent::KeybindAction(scry_core::STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
     );
-    assert!(!tabs.get(tab_id).expect("tab").is_archived);
-    assert!(tabs.get(tab_id).expect("tab").explicitly_unarchived);
+    assert!(!tabs.get(tab_id).expect("tab").archive_state.is_archived);
+    assert!(tabs.get(tab_id).expect("tab").archive_state.explicitly_unarchived);
+    drive_tasks(&mut core, &mut tabs, &mut media, out.tasks);
     assert!(core.store.load_thread("arch1").expect("load").is_none());
 
     // Live refresh (ThreadFetched) must respect explicitly_unarchived and NOT immediately re-archive
@@ -2877,7 +2908,7 @@ fn test_t5_shared_keybinds_alt_a_unarchive_semantics_across_all_three_policies()
         topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
         media: &mut media,
     };
-    core.update(
+    let out = core.update(
         ctx,
         state,
         RedditMessage::ThreadFetched {
@@ -2886,8 +2917,9 @@ fn test_t5_shared_keybinds_alt_a_unarchive_semantics_across_all_three_policies()
             result: Ok(Box::new(make_tree())),
         },
     );
+    drive_tasks(&mut core, &mut tabs, &mut media, out.tasks);
     assert!(
-        !tabs.get(tab_id).expect("tab").is_archived,
+        !tabs.get(tab_id).expect("tab").archive_state.is_archived,
         "refresh must not re-archive explicitly_unarchived tab under ArchiveEverything"
     );
     assert!(core.store.load_thread("arch1").expect("load").is_none());
@@ -3032,15 +3064,8 @@ fn test_t5_archive_full_media_downloads_submission_and_comment_media_and_live_re
         state,
         PluginEvent::KeybindAction(scry_core::STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA.to_string()),
     );
-    assert!(tabs.get(tab_id).expect("tab").is_archived);
-    assert!(tabs.get(tab_id).expect("tab").is_full_media_archived);
-    assert!(
-        core.store
-            .load_thread("full1")
-            .expect("load")
-            .expect("saved")
-            .full_media_archived
-    );
+    assert!(tabs.get(tab_id).expect("tab").archive_state.is_archived);
+    assert!(tabs.get(tab_id).expect("tab").archive_state.is_full_media_archived);
 
     let rt = tokio::runtime::Runtime::new().expect("tokio rt");
     let (immediate, futures) = outcome.tasks.into_parts();
@@ -3061,6 +3086,13 @@ fn test_t5_archive_full_media_downloads_submission_and_comment_media_and_live_re
     }
 
     assert!(
+        core.store
+            .load_thread("full1")
+            .expect("load")
+            .expect("saved")
+            .full_media_archived
+    );
+    assert!(
         core.store.has_persisted_media(&sub_img_url),
         "submission image must be persisted locally on Archive Full"
     );
@@ -3069,6 +3101,17 @@ fn test_t5_archive_full_media_downloads_submission_and_comment_media_and_live_re
         "inline comment image must be persisted locally on Archive Full"
     );
     assert_eq!(tabs.get(tab_id).expect("tab").full_media_inflight, 0);
+    assert!(
+        !tabs
+            .get(tab_id)
+            .expect("tab")
+            .archive_state
+            .full_media_downloading
+    );
+    assert!(
+        !tabs.get(tab_id).expect("tab").has_missing_archive_media(),
+        "all media verified after Archive Full"
+    );
 
     // Live refresh arrives with a new comment `c2` containing `c2_img_url`
     let mut refreshed_tree = initial_tree;
@@ -3208,8 +3251,8 @@ fn test_t5_private_tab_zero_disk_write_and_archive_controls_noop() {
     );
 
     let sess = tabs.get(tab_id).expect("private tab");
-    assert!(!sess.is_archived);
-    assert!(!sess.is_full_media_archived);
+    assert!(!sess.archive_state.is_archived);
+    assert!(!sess.archive_state.is_full_media_archived);
     assert!(
         !data_dir.join("reddit_store.sqlite").exists(),
         "PrivateTab must never create reddit_store.sqlite"

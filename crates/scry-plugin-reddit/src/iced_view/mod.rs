@@ -710,31 +710,15 @@ impl PluginView<RedditCore> for RedditIcedView {
                     &p,
                     ViewEvent::Core(RedditMessage::ToggleThreadViewMode(tab_id)),
                 ));
-                if !is_priv {
-                    let arch_lbl = if sess.is_archived {
-                        "💾 Archived"
-                    } else {
-                        "💾 Archive"
-                    };
-                    tb = tb.push_right(toolbar_toggle_button(
-                        arch_lbl,
-                        sess.is_archived,
-                        &p,
-                        ViewEvent::Core(RedditMessage::ToggleArchiveThread(tab_id)),
-                    ));
-                    let full_lbl = if sess.full_media_inflight > 0 {
-                        "⬇ Archiving…"
-                    } else if sess.is_full_media_archived {
-                        "✓ Full Media"
-                    } else {
-                        "⬇ Archive Full"
-                    };
-                    tb = tb.push_right(toolbar_toggle_button(
-                        full_lbl,
-                        sess.is_full_media_archived || sess.full_media_inflight > 0,
-                        &p,
-                        ViewEvent::Core(RedditMessage::ArchiveThreadFullMedia(tab_id)),
-                    ));
+                if let Some(archive_ctrl) = scry_iced::view_archive_toolbar_controls(
+                    sess.archive_state,
+                    is_priv,
+                    sess.has_missing_archive_media(),
+                    p,
+                    ViewEvent::Core(RedditMessage::ToggleArchiveThread(tab_id)),
+                    ViewEvent::Core(RedditMessage::ArchiveThreadFullMedia(tab_id)),
+                ) {
+                    tb = tb.push_right(archive_ctrl);
                 }
             }
             RedditRoute::User {

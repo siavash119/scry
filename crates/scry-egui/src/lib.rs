@@ -1,5 +1,6 @@
 //! Idiomatic `egui` / `eframe` `0.37` `BrowserShell`, `ViewRouter`, and `PluginView` frontend for scry.
 
+pub mod archive_toolbar;
 pub mod auth_recovery;
 pub mod default_views;
 pub mod dockable_panel;
@@ -49,6 +50,7 @@ pub use scry_runtime::{
     seed_sandbox_gecko_profile,
 };
 
+pub use archive_toolbar::{ArchiveToolbarAction, ui_archive_toolbar_controls};
 pub use auth_recovery::{AuthRecoveryBanner, AuthRecoveryBannerResponse};
 pub use dockable_panel::{DockablePanelId, DockablePanelState, DockablePanelUiAction};
 pub use fonts::{
@@ -4411,16 +4413,31 @@ mod tests {
             shapes.iter().any(|c| walk(&c.shape, target))
         }
 
-        // 1. Default style is `SidebarTabStyle::Minimal` (no background on idle rows, left-aligned text, no `📄` route emoji)
+        // 1. Default style is `SidebarTabStyle::Filled` (colored background on idle rows, left-aligned text, no `📄` route emoji)
+        assert_eq!(
+            shell.settings().shell_settings().sidebar_tab_style,
+            SidebarTabStyle::Filled
+        );
+        let out_filled = shell.run_headless_frame(&ctx, base_input());
+        assert!(
+            find_text_pos(&out_filled.shapes, "📄").is_none(),
+            "Tab rows must not clutter titles with per-route 📄 emojis"
+        );
+        let blank_rect_filled = crate::sidebar_tab_row_rect(&ctx, wid, root_blank).unwrap();
+        assert!(
+            has_filled_rect_matching(&out_filled.shapes, blank_rect_filled),
+            "Filled sidebar tab style must render colored background on idle tab rows"
+        );
+
+        // 2. Switch to `SidebarTabStyle::Minimal` -> idle rows omit background fill while active tab stays clearly highlighted
+        shell
+            .settings_mut()
+            .set_sidebar_tab_style(SidebarTabStyle::Minimal);
         assert_eq!(
             shell.settings().shell_settings().sidebar_tab_style,
             SidebarTabStyle::Minimal
         );
         let out_min = shell.run_headless_frame(&ctx, base_input());
-        assert!(
-            find_text_pos(&out_min.shapes, "📄").is_none(),
-            "Tab rows must not clutter titles with per-route 📄 emojis"
-        );
 
         let blank_rect = crate::sidebar_tab_row_rect(&ctx, wid, root_blank).unwrap();
         let alpha_rect = crate::sidebar_tab_row_rect(&ctx, wid, alpha_tab).unwrap();
@@ -4448,22 +4465,7 @@ mod tests {
         );
         assert!(
             has_filled_rect_matching(&out_min.shapes, alpha_rect),
-            "Active tab row must still render accent highlight in Minimal mode"
-        );
-
-        // 2. Switch to `SidebarTabStyle::Filled` -> idle rows render card backgrounds
-        shell
-            .settings_mut()
-            .set_sidebar_tab_style(SidebarTabStyle::Filled);
-        assert_eq!(
-            shell.settings().shell_settings().sidebar_tab_style,
-            SidebarTabStyle::Filled
-        );
-        let out_filled = shell.run_headless_frame(&ctx, base_input());
-        let blank_rect_filled = crate::sidebar_tab_row_rect(&ctx, wid, root_blank).unwrap();
-        assert!(
-            has_filled_rect_matching(&out_filled.shapes, blank_rect_filled),
-            "Filled sidebar tab style must render colored background on idle tab rows"
+            "Active tab row must still render surface highlight + accent border in Minimal mode"
         );
     }
 

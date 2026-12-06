@@ -2458,18 +2458,18 @@ fn test_sidebar_header_new_tab_container_and_tab_style_toggle() {
         vec![child1, child2]
     );
 
-    // 5. Toggle SidebarTabStyle between Minimal (default) and Filled and verify view renders both
+    // 5. Toggle SidebarTabStyle between Filled (default) and Minimal and verify view renders both
     assert_eq!(
         app.shell.settings().sidebar_tab_style,
-        scry_core::SidebarTabStyle::Minimal
+        scry_core::SidebarTabStyle::Filled
     );
     let _ = app.view();
     app.shell
         .settings_mut()
-        .set_sidebar_tab_style(scry_core::SidebarTabStyle::Filled);
+        .set_sidebar_tab_style(scry_core::SidebarTabStyle::Minimal);
     assert_eq!(
         app.shell.settings().sidebar_tab_style,
-        scry_core::SidebarTabStyle::Filled
+        scry_core::SidebarTabStyle::Minimal
     );
     let _ = app.view();
 }

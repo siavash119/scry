@@ -913,39 +913,51 @@ impl ChanCore {
                     Ok(()) => {
                         let (should_dl_full, thread_opt) = {
                             let state = tabs.entry_or_default(tab_id, false);
-                            state.set_permanently_archived(is_archived);
+                            let arch = state.archive_state_mut();
+                            arch.is_archived = is_archived;
                             if is_archived {
-                                state.set_explicitly_unarchived(false);
-                                if is_fully_archived {
-                                    state.set_fully_archived(true);
+                                arch.explicitly_unarchived = false;
+                                if trigger_full_media && !is_fully_archived {
+                                    arch.is_full_media_archived = true;
+                                    arch.full_media_downloading = true;
+                                } else {
+                                    arch.finish_full_media_download(is_fully_archived);
                                 }
-                            } else if self
-                                .effective_archive_settings()
-                                .retention_policy
-                                .archives_all_visited()
-                            {
-                                state.set_explicitly_unarchived(true);
+                            } else {
+                                arch.is_full_media_archived = false;
+                                arch.full_media_downloading = false;
+                                if self
+                                    .effective_archive_settings()
+                                    .retention_policy
+                                    .archives_all_visited()
+                                {
+                                    arch.explicitly_unarchived = true;
+                                }
                             }
                             let should_dl =
                                 is_archived && trigger_full_media && !is_fully_archived;
-                            if should_dl {
-                                state.set_full_media_archive_requested(true);
-                                state.set_full_media_downloading(true);
-                            }
                             (should_dl, state.thread_data().cloned())
                         };
-                        if should_dl_full && let Some(thread) = thread_opt {
-                            let tab_repo = self.scoped_repo_for_tab(tabs, topo, tab_id);
-                            return crate::core::tasks::archive_thread_full_media_task(
-                                tab_repo,
-                                tab_id,
-                                &board_code,
-                                thread_no,
-                                thread,
-                            );
+                        if should_dl_full {
+                            if let Some(thread) = thread_opt {
+                                let tab_repo = self.scoped_repo_for_tab(tabs, topo, tab_id);
+                                return crate::core::tasks::archive_thread_full_media_task(
+                                    tab_repo,
+                                    tab_id,
+                                    &board_code,
+                                    thread_no,
+                                    thread,
+                                );
+                            } else {
+                                tabs.entry_or_default(tab_id, false)
+                                    .archive_state_mut()
+                                    .finish_full_media_download(false);
+                            }
                         }
                     }
                     Err(e) => {
+                        tabs.entry_or_default(tab_id, false)
+                            .set_full_media_downloading(false);
                         tracing::warn!(tab_id, board = %board_code, thread_no, error = %e, "Failed toggling thread archive state");
                     }
                 }
@@ -962,17 +974,15 @@ impl ChanCore {
                     return PluginTask::none();
                 }
                 let state = tabs.entry_or_default(tab_id, false);
-                state.set_full_media_downloading(false);
                 match result {
                     Ok(outcome) => {
-                        state.set_permanently_archived(true);
-                        state.set_explicitly_unarchived(false);
-                        state.set_full_media_archive_requested(true);
-                        if outcome.is_fully_archived {
-                            state.set_fully_archived(true);
-                        }
+                        let arch = state.archive_state_mut();
+                        arch.is_archived = true;
+                        arch.explicitly_unarchived = false;
+                        arch.finish_full_media_download(outcome.is_fully_archived);
                     }
                     Err(e) => {
+                        state.archive_state_mut().finish_full_media_download(false);
                         tracing::warn!(tab_id, board = %board_code, thread_no, error = %e, "Failed archiving full thread media");
                     }
                 }

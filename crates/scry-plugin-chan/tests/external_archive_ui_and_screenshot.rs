@@ -844,7 +844,10 @@ async fn test_cli_screenshot_warm_404_catchup_finds_tail_post_and_honors_auto_ar
 
     let warm_out_png = warm_sandbox.path().join("warm_tail_77702.png");
     let warm_settings = AppSettings {
-        auto_archive: true,
+        archive_override: scry_core::PluginArchiveOverride::custom(scry_core::ArchiveSettings {
+            retention_policy: scry_core::RetentionPolicy::ArchiveEverything,
+            ..Default::default()
+        }),
         enforce_rate_limits: false,
         storage_directory: warm_storage_dir.clone(),
         site_registry: scry_plugin_chan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
@@ -891,7 +894,10 @@ async fn test_cli_screenshot_warm_404_catchup_finds_tail_post_and_honors_auto_ar
     let untouched_storage_dir = eph_sandbox.path().join("untouched_archives");
     let eph_out_png = eph_sandbox.path().join("ephemeral_shot.png");
     let no_arch_settings = AppSettings {
-        auto_archive: false,
+        archive_override: scry_core::PluginArchiveOverride::custom(scry_core::ArchiveSettings {
+            retention_policy: scry_core::RetentionPolicy::ArchivedOnly,
+            ..Default::default()
+        }),
         enforce_rate_limits: false,
         storage_directory: untouched_storage_dir.clone(),
         site_registry: scry_plugin_chan::model::api::SiteRegistry::with_default_site(ChanSite::custom(

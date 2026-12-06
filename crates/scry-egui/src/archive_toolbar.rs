@@ -1,0 +1,82 @@
+//! Shared egui thread-toolbar controls for 1-click `ThreadArchive` and `FullMediaArchive`
+//! across `ChanPlugin`, `XPlugin`, and `RedditPlugin`.
+
+use egui::{CornerRadius, RichText, Stroke, Ui};
+use scry_core::{FullMediaButtonState, ThreadArchiveState};
+
+use crate::theme::AppPalette;
+
+/// Action emitted by [`ui_archive_toolbar_controls`] when clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveToolbarAction {
+    ToggleArchive,
+    ArchiveFullMedia,
+}
+
+/// Renders the canonical `💾 Archive` / `💾 Archived` + `⬇ Archive Full` / `⬇ Archiving…` /
+/// `✓ Full Media` toolbar buttons from a [`ThreadArchiveState`].
+///
+/// Renders nothing and returns `None` in `PrivateTab`s (strict zero-disk-write invariant).
+pub fn ui_archive_toolbar_controls(
+    ui: &mut Ui,
+    state: ThreadArchiveState,
+    is_private: bool,
+    has_missing_media: bool,
+    p: &AppPalette,
+) -> Option<ArchiveToolbarAction> {
+    if is_private {
+        return None;
+    }
+
+    let mut action = None;
+
+    let archive_fill = if state.is_archived {
+        p.accent
+    } else {
+        p.bg_card
+    };
+    let archive_fg = if state.is_archived {
+        p.text_primary
+    } else {
+        p.text_secondary
+    };
+    let archive_stroke = Stroke::new(
+        1.0,
+        if state.is_archived {
+            p.accent
+        } else {
+            p.border_color
+        },
+    );
+    let archive_btn = egui::Button::new(
+        RichText::new(state.archive_button_label())
+            .size(12.0)
+            .color(archive_fg),
+    )
+    .fill(archive_fill)
+    .stroke(archive_stroke)
+    .corner_radius(CornerRadius::same(4));
+    if ui.add(archive_btn).clicked() {
+        action = Some(ArchiveToolbarAction::ToggleArchive);
+    }
+
+    let full_state = state.full_media_button_state(has_missing_media);
+    let is_complete = matches!(full_state, FullMediaButtonState::Complete);
+    let full_fg = if is_complete {
+        p.accent
+    } else if full_state.is_enabled() {
+        p.text_secondary
+    } else {
+        p.text_muted
+    };
+    let full_stroke = Stroke::new(1.0, if is_complete { p.accent } else { p.border_color });
+    let full_btn = egui::Button::new(RichText::new(full_state.label()).size(12.0).color(full_fg))
+        .fill(p.bg_card)
+        .stroke(full_stroke)
+        .corner_radius(CornerRadius::same(4));
+    if ui.add_enabled(full_state.is_enabled(), full_btn).clicked() {
+        action = Some(ArchiveToolbarAction::ArchiveFullMedia);
+    }
+
+    action
+}

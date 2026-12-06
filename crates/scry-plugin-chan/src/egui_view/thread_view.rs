@@ -193,27 +193,24 @@ pub fn ui_post_stream(
                         ui_toolbar_pill(left_ui, &format!("🏛 {domain}"), &p);
                     }
 
-                    if !is_private {
-                        let is_archived = session.is_permanently_archived();
-                        let archive_lbl = if is_archived {
-                            "💾 Archived"
-                        } else {
-                            "💾 Archive"
-                        };
-                        if ui_toolbar_toggle_button(left_ui, archive_lbl, is_archived, &p).clicked()
-                        {
-                            out_messages
-                                .push(Message::PostStream(PostStreamMessage::ToggleArchiveThread));
-                        }
-
-                        if session.full_media_downloading() {
-                            ui_toolbar_disabled_button(left_ui, "⬇ Archiving…", &p);
-                        } else if session.is_fully_archived() {
-                            ui_toolbar_disabled_button(left_ui, "✓ Full Media", &p);
-                        } else if ui_toolbar_button(left_ui, "⬇ Archive Full", &p).clicked() {
-                            out_messages.push(Message::PostStream(
-                                PostStreamMessage::ArchiveThreadFullMedia,
-                            ));
+                    if let Some(action) = scry_egui::ui_archive_toolbar_controls(
+                        left_ui,
+                        session.archive_state(),
+                        is_private,
+                        !session.is_fully_archived(),
+                        &p,
+                    ) {
+                        match action {
+                            scry_egui::ArchiveToolbarAction::ToggleArchive => {
+                                out_messages.push(Message::PostStream(
+                                    PostStreamMessage::ToggleArchiveThread,
+                                ));
+                            }
+                            scry_egui::ArchiveToolbarAction::ArchiveFullMedia => {
+                                out_messages.push(Message::PostStream(
+                                    PostStreamMessage::ArchiveThreadFullMedia,
+                                ));
+                            }
                         }
                     }
 

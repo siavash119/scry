@@ -71,7 +71,7 @@ impl ChanCore {
                 PluginTask::none()
             }
             SettingsMessage::BrowseRollingCacheDirectory => {
-                let start = self.settings.effective_rolling_cache_dir();
+                let start = self.effective_rolling_cache_dir();
                 out.file_dialogs.push(FileDialogRequest::new(
                     FileDialogSpec::directory("Select Rolling Cache Directory", Some(start)),
                     |picked| Message::Settings(SettingsMessage::RollingCacheDirectoryPicked(picked)),
@@ -79,7 +79,7 @@ impl ChanCore {
                 PluginTask::none()
             }
             SettingsMessage::OpenRollingCacheDirectoryInFileManager => {
-                let dir = self.settings.effective_rolling_cache_dir();
+                let dir = self.effective_rolling_cache_dir();
                 self.open_directory_in_file_manager(out, &dir);
                 PluginTask::none()
             }
@@ -195,10 +195,12 @@ impl ChanCore {
             other => {
                 let prev = self.settings.clone();
                 let default_storage = self.default_storage_directory();
-                let outcome = self.settings_state.apply_message(
+                let default_rolling = self.default_rolling_cache_directory();
+                let outcome = self.settings_state.apply_message_with_rolling_default(
                     &mut self.settings,
                     &mut self.cookie_store,
                     &default_storage,
+                    &default_rolling,
                     other,
                 );
                 let diff = self.reconcile_settings_change(&prev, Some(tabs), Some(topo));

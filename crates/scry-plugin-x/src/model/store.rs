@@ -1,9 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use scry_core::MediaKey;
 use scry_runtime::RequestPriority;
+use scry_runtime::rolling_cache::{RollingPruneItem, RollingPruneThrottle, plan_rolling_evictions};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::client::conversation::{fetch_conversation_thread, fetch_expand_reply_cursor};
@@ -29,6 +31,7 @@ pub type PostMediaAndPins = (
 pub struct CachedThreadRecord {
     pub thread: ConversationThreadData,
     pub pinned: bool,
+    pub full_media_archived: bool,
     pub deleted: bool,
     pub is_full_thread: bool,
     pub cached_at_unix: i64,
@@ -125,6 +128,7 @@ pub struct XStore {
     rolling: TierPaths,
     legacy_root: Option<TierPaths>,
     naming: XArchiveNamingConfig,
+    prune_throttle: Arc<RollingPruneThrottle>,
 }
 
 pub fn now_unix_secs() -> i64 {
@@ -529,6 +533,7 @@ impl XStore {
             rolling: TierPaths::new(base.join("rolling_cache")),
             legacy_root: None,
             naming: XArchiveNamingConfig::default(),
+            prune_throttle: Arc::new(RollingPruneThrottle::new()),
         }
     }
 
@@ -542,13 +547,24 @@ impl XStore {
             rolling: TierPaths::new(rolling_cache_dir.as_ref().to_path_buf()),
             legacy_root: None,
             naming: naming.normalized(),
+            prune_throttle: Arc::new(RollingPruneThrottle::new()),
         }
     }
 
     pub fn from_settings(plugin_data_dir: impl AsRef<Path>, settings: &XSettings) -> Self {
         let base = plugin_data_dir.as_ref();
+        Self::from_settings_with_rolling_dir(base, base.join("rolling_cache"), settings)
+    }
+
+    pub fn from_settings_with_rolling_dir(
+        plugin_data_dir: impl AsRef<Path>,
+        default_rolling_dir: impl AsRef<Path>,
+        settings: &XSettings,
+    ) -> Self {
+        let base = plugin_data_dir.as_ref();
         let pinned_dir = settings.effective_pinned_archive_dir(base);
-        let rolling_dir = settings.effective_rolling_cache_dir(base);
+        let rolling_dir =
+            settings.effective_rolling_cache_dir_with_default(default_rolling_dir.as_ref());
         let legacy_root = (pinned_dir != base && rolling_dir != base)
             .then(|| TierPaths::new(base.to_path_buf()));
         Self {
@@ -556,6 +572,7 @@ impl XStore {
             rolling: TierPaths::new(rolling_dir),
             legacy_root,
             naming: settings.archive_naming.clone().normalized(),
+            prune_throttle: Arc::new(RollingPruneThrottle::new()),
         }
     }
 
@@ -1868,21 +1885,22 @@ impl XStore {
             let Some(conn) = tier.open_if_exists()? else {
                 continue;
             };
-            let row_opt: Option<(i64, i64, String, i64)> = conn
+            let row_opt: Option<(i64, i64, i64, String, i64)> = conn
                 .query_row(
-                    "SELECT pinned, deleted, thread_json, ingested_at_unix FROM threads WHERE focal_status_id = ?1",
+                    "SELECT pinned, full_media_archived, deleted, thread_json, ingested_at_unix FROM threads WHERE focal_status_id = ?1",
                     params![focal_status_id as i64],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()
                 .map_err(|e| format!("Failed to query thread {focal_status_id}: {e}"))?;
-            if let Some((pinned_int, del_int, thread_json, ingested_at_unix)) = row_opt {
+            if let Some((pinned_int, full_media_int, del_int, thread_json, ingested_at_unix)) = row_opt {
                 let thread: ConversationThreadData = serde_json::from_str(&thread_json)
                     .map_err(|e| format!("Failed to decode cached thread {focal_status_id}: {e}"))?;
                 let (media_thumbs, media_origs) = self.collect_media_keys_for_thread(&thread)?;
                 return Ok(Some(CachedThreadRecord {
                     thread,
                     pinned: pinned_int != 0,
+                    full_media_archived: pinned_int != 0 && full_media_int != 0,
                     deleted: del_int != 0,
                     is_full_thread: true,
                     cached_at_unix: ingested_at_unix,
@@ -1941,6 +1959,7 @@ impl XStore {
             return Ok(Some(CachedThreadRecord {
                 thread,
                 pinned: pinned_int != 0,
+                full_media_archived: false,
                 deleted: del_int != 0,
                 is_full_thread: false,
                 cached_at_unix: ingested_at_unix,
@@ -2173,6 +2192,21 @@ impl XStore {
         }
     }
 
+    /// Automatic rolling-cache prune invoked during background ingests.
+    /// Throttled to at most once every 30 seconds (`DEFAULT_ROLLING_PRUNE_THROTTLE_SECS`).
+    pub fn prune_rolling_cache_throttled(
+        &self,
+        now_unix: i64,
+        max_age_days: u32,
+        max_size_mib: u32,
+    ) -> Result<bool, String> {
+        if !self.prune_throttle.should_run_default(now_unix) {
+            return Ok(false);
+        }
+        self.prune_rolling_cache(now_unix, max_age_days, max_size_mib)?;
+        Ok(true)
+    }
+
     pub fn prune_rolling_cache(
         &self,
         now_unix: i64,
@@ -2180,7 +2214,7 @@ impl XStore {
         max_size_mib: u32,
     ) -> Result<(), String> {
         let budget_bytes = if max_size_mib == 0 {
-            u64::MAX
+            0
         } else {
             u64::from(max_size_mib).saturating_mul(1024 * 1024)
         };
@@ -2213,13 +2247,23 @@ impl XStore {
         max_age_days: u32,
         max_size_bytes: u64,
     ) -> Result<(), String> {
+        enum PruneEntryKind {
+            Thread(i64),
+            StandalonePost(i64),
+            OrphanMedia {
+                media_id: String,
+                thumb_rel: Option<String>,
+                orig_rel: Option<String>,
+            },
+        }
+
         let Some(mut conn) = tier.open_if_exists()? else {
             return Ok(());
         };
         let cutoff_unix = if max_age_days == 0 {
-            i64::MIN
+            None
         } else {
-            now_unix.saturating_sub(i64::from(max_age_days).saturating_mul(86_400))
+            Some(now_unix.saturating_sub(i64::from(max_age_days).saturating_mul(86_400)))
         };
 
         let mut files_to_remove: Vec<PathBuf> = Vec::new();
@@ -2228,43 +2272,195 @@ impl XStore {
                 .transaction()
                 .map_err(|e| format!("Failed to begin prune transaction: {e}"))?;
 
-            // 1. Prune expired unpinned threads (`pinned = 0 AND ingested_at_unix < cutoff`) & stale feed_views
-            tx.execute(
-                "DELETE FROM feed_views WHERE updated_at_unix < ?1",
-                params![cutoff_unix],
-            )
-            .map_err(|e| format!("Failed to delete expired feed_views: {e}"))?;
-            tx.execute(
-                "DELETE FROM thread_posts WHERE focal_status_id IN (SELECT focal_status_id FROM threads WHERE pinned = 0 AND ingested_at_unix < ?1)",
-                params![cutoff_unix],
-            )
-            .map_err(|e| format!("Failed to delete expired thread_posts: {e}"))?;
-            tx.execute(
-                "DELETE FROM threads WHERE pinned = 0 AND ingested_at_unix < ?1",
-                params![cutoff_unix],
-            )
-            .map_err(|e| format!("Failed to delete expired threads: {e}"))?;
+            // 1. Prune expired `feed_views` snapshots when max_age_days > 0
+            if let Some(cut) = cutoff_unix {
+                tx.execute(
+                    "DELETE FROM feed_views WHERE updated_at_unix < ?1",
+                    params![cut],
+                )
+                .map_err(|e| format!("Failed to delete expired feed_views: {e}"))?;
+            }
 
-            // 2. Prune expired unpinned posts not referenced by any remaining pinned thread
-            tx.execute(
-                r#"
-                DELETE FROM posts
-                WHERE pinned = 0
-                  AND ingested_at_unix < ?1
-                  AND status_id NOT IN (
-                      SELECT tp.status_id
-                      FROM thread_posts tp
-                      JOIN threads t ON t.focal_status_id = tp.focal_status_id
-                      WHERE t.pinned = 1
-                  )
-                "#,
-                params![cutoff_unix],
-            )
-            .map_err(|e| format!("Failed to delete expired posts: {e}"))?;
+            // 2. Collect all unpinned eviction-eligible entries across threads, standalone posts, and orphan media
+            let mut items: Vec<RollingPruneItem> = Vec::new();
+            let mut kinds: Vec<PruneEntryKind> = Vec::new();
 
-            // 3. Collect and delete expired or orphaned unpinned media_assets
             {
                 let mut stmt = tx
+                    .prepare(
+                        r#"
+                        SELECT t.focal_status_id, t.ingested_at_unix,
+                            COALESCE((
+                                SELECT SUM(LENGTH(p.post_json))
+                                FROM posts p
+                                WHERE p.pinned = 0
+                                  AND p.status_id IN (
+                                      SELECT tp.status_id FROM thread_posts tp WHERE tp.focal_status_id = t.focal_status_id
+                                  )
+                                  AND p.status_id NOT IN (
+                                      SELECT tp2.status_id
+                                      FROM thread_posts tp2
+                                      JOIN threads t2 ON t2.focal_status_id = tp2.focal_status_id
+                                      WHERE t2.pinned = 1
+                                  )
+                            ), 0) +
+                            COALESCE((
+                                SELECT SUM(m.thumb_bytes + m.orig_bytes)
+                                FROM media_assets m
+                                WHERE m.pinned = 0
+                                  AND m.status_id IN (
+                                      SELECT tp.status_id FROM thread_posts tp WHERE tp.focal_status_id = t.focal_status_id
+                                  )
+                                  AND m.status_id NOT IN (SELECT p2.status_id FROM posts p2 WHERE p2.pinned = 1)
+                            ), 0)
+                        FROM threads t
+                        WHERE t.pinned = 0
+                        "#,
+                    )
+                    .map_err(|e| format!("Failed to prepare rolling threads prune query: {e}"))?;
+                let rows = stmt
+                    .query_map([], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+                    })
+                    .map_err(|e| format!("Failed to iterate rolling threads: {e}"))?;
+                for row in rows.flatten() {
+                    let (fid, ingested_at, bytes) = row;
+                    items.push(RollingPruneItem {
+                        key: format!("t:{fid}"),
+                        cached_at_unix: ingested_at,
+                        byte_len: bytes.max(0) as u64,
+                    });
+                    kinds.push(PruneEntryKind::Thread(fid));
+                }
+            }
+
+            {
+                let mut stmt = tx
+                    .prepare(
+                        r#"
+                        SELECT p.status_id, p.ingested_at_unix,
+                            LENGTH(p.post_json) + COALESCE((
+                                SELECT SUM(m.thumb_bytes + m.orig_bytes)
+                                FROM media_assets m
+                                WHERE m.pinned = 0 AND m.status_id = p.status_id
+                            ), 0)
+                        FROM posts p
+                        WHERE p.pinned = 0
+                          AND p.status_id NOT IN (SELECT status_id FROM thread_posts)
+                        "#,
+                    )
+                    .map_err(|e| format!("Failed to prepare rolling posts prune query: {e}"))?;
+                let rows = stmt
+                    .query_map([], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+                    })
+                    .map_err(|e| format!("Failed to iterate rolling posts: {e}"))?;
+                for row in rows.flatten() {
+                    let (pid, ingested_at, bytes) = row;
+                    items.push(RollingPruneItem {
+                        key: format!("p:{pid}"),
+                        cached_at_unix: ingested_at,
+                        byte_len: bytes.max(0) as u64,
+                    });
+                    kinds.push(PruneEntryKind::StandalonePost(pid));
+                }
+            }
+
+            {
+                let mut stmt = tx
+                    .prepare(
+                        r#"
+                        SELECT media_id, updated_at_unix, thumb_bytes + orig_bytes, thumb_rel_path, orig_rel_path
+                        FROM media_assets
+                        WHERE pinned = 0
+                          AND (status_id = 0 OR status_id NOT IN (SELECT status_id FROM posts))
+                        "#,
+                    )
+                    .map_err(|e| format!("Failed to prepare orphan rolling media query: {e}"))?;
+                let rows = stmt
+                    .query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                            r.get::<_, Option<String>>(4)?,
+                        ))
+                    })
+                    .map_err(|e| format!("Failed to iterate orphan rolling media: {e}"))?;
+                for row in rows.flatten() {
+                    let (mid, updated_at, bytes, trel, orel) = row;
+                    items.push(RollingPruneItem {
+                        key: format!("m:{mid}"),
+                        cached_at_unix: updated_at,
+                        byte_len: bytes.max(0) as u64,
+                    });
+                    kinds.push(PruneEntryKind::OrphanMedia {
+                        media_id: mid,
+                        thumb_rel: trel,
+                        orig_rel: orel,
+                    });
+                }
+            }
+
+            // 3. Plan age-cutoff + oldest-first byte-budget evictions via shared scry-runtime planner
+            let evicted_indices =
+                plan_rolling_evictions(&items, max_age_days, max_size_bytes, now_unix);
+            for idx in evicted_indices {
+                let Some(kind) = kinds.get(idx) else {
+                    continue;
+                };
+                match kind {
+                    PruneEntryKind::Thread(fid) => {
+                        tx.execute(
+                            r#"
+                            DELETE FROM posts
+                            WHERE pinned = 0
+                              AND status_id IN (SELECT status_id FROM thread_posts WHERE focal_status_id = ?1)
+                              AND status_id NOT IN (SELECT status_id FROM thread_posts WHERE focal_status_id != ?1)
+                            "#,
+                            params![fid],
+                        )
+                        .map_err(|e| format!("Failed to delete evicted thread rolling posts: {e}"))?;
+                        tx.execute(
+                            "DELETE FROM thread_posts WHERE focal_status_id = ?1",
+                            params![fid],
+                        )
+                        .map_err(|e| format!("Failed to delete evicted thread_posts: {e}"))?;
+                        tx.execute(
+                            "DELETE FROM threads WHERE focal_status_id = ?1 AND pinned = 0",
+                            params![fid],
+                        )
+                        .map_err(|e| format!("Failed to delete evicted thread: {e}"))?;
+                    }
+                    PruneEntryKind::StandalonePost(pid) => {
+                        tx.execute(
+                            "DELETE FROM posts WHERE status_id = ?1 AND pinned = 0",
+                            params![pid],
+                        )
+                        .map_err(|e| format!("Failed to delete evicted post: {e}"))?;
+                    }
+                    PruneEntryKind::OrphanMedia {
+                        media_id,
+                        thumb_rel,
+                        orig_rel,
+                    } => {
+                        if let Some(r) = thumb_rel {
+                            files_to_remove.extend(tier.candidate_removal_paths(r));
+                        }
+                        if let Some(r) = orig_rel {
+                            files_to_remove.extend(tier.candidate_removal_paths(r));
+                        }
+                        tx.execute("DELETE FROM media_assets WHERE media_id = ?1", params![media_id])
+                            .map_err(|e| format!("Failed to delete evicted media: {e}"))?;
+                    }
+                }
+            }
+
+            // 4. Clean up unpinned media_assets orphaned by evicted threads/posts or expired by age
+            {
+                let cut = cutoff_unix.unwrap_or(i64::MIN);
+                let mut m_stmt = tx
                     .prepare(
                         r#"
                         SELECT media_id, thumb_rel_path, orig_rel_path
@@ -2277,128 +2473,9 @@ impl XStore {
                           AND status_id NOT IN (SELECT status_id FROM posts WHERE pinned = 1)
                         "#,
                     )
-                    .map_err(|e| format!("Failed to prepare expired media query: {e}"))?;
-                let expired_media: Vec<(String, Option<String>, Option<String>)> = stmt
-                    .query_map(params![cutoff_unix], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                    .map_err(|e| format!("Failed to iterate expired media: {e}"))?
-                    .filter_map(Result::ok)
-                    .collect();
-                for (mid, trel, orel) in expired_media {
-                    if let Some(r) = trel {
-                        files_to_remove.extend(tier.candidate_removal_paths(&r));
-                    }
-                    if let Some(r) = orel {
-                        files_to_remove.extend(tier.candidate_removal_paths(&r));
-                    }
-                    tx.execute("DELETE FROM media_assets WHERE media_id = ?1", params![mid])
-                        .map_err(|e| format!("Failed to delete expired media_asset: {e}"))?;
-                }
-            }
-
-            // 4. Enforce RollingCache byte budget (`max_size_bytes`) oldest-first across unpinned threads & posts
-            loop {
-                let rolling_media_sum: i64 = tx
-                    .query_row(
-                        "SELECT COALESCE(SUM(thumb_bytes + orig_bytes), 0) FROM media_assets WHERE pinned = 0",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .unwrap_or(0);
-                let rolling_json_sum: i64 = tx
-                    .query_row(
-                        "SELECT COALESCE(SUM(LENGTH(post_json)), 0) FROM posts WHERE pinned = 0",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .unwrap_or(0);
-                let total_unpinned = (rolling_media_sum.max(0) as u64)
-                    .saturating_add(rolling_json_sum.max(0) as u64);
-                if total_unpinned <= max_size_bytes {
-                    break;
-                }
-
-                let oldest_thread: Option<i64> = tx
-                    .query_row(
-                        "SELECT focal_status_id FROM threads WHERE pinned = 0 ORDER BY ingested_at_unix ASC LIMIT 1",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(|e| format!("Failed to query oldest rolling thread: {e}"))?;
-
-                if let Some(fid) = oldest_thread {
-                    tx.execute(
-                        r#"
-                        DELETE FROM posts
-                        WHERE pinned = 0
-                          AND status_id IN (SELECT status_id FROM thread_posts WHERE focal_status_id = ?1)
-                          AND status_id NOT IN (SELECT status_id FROM thread_posts WHERE focal_status_id != ?1)
-                        "#,
-                        params![fid],
-                    )
-                    .map_err(|e| format!("Failed to delete evicted thread rolling posts: {e}"))?;
-                    tx.execute(
-                        "DELETE FROM thread_posts WHERE focal_status_id = ?1",
-                        params![fid],
-                    )
-                    .map_err(|e| format!("Failed to delete evicted thread_posts: {e}"))?;
-                    tx.execute(
-                        "DELETE FROM threads WHERE focal_status_id = ?1 AND pinned = 0",
-                        params![fid],
-                    )
-                    .map_err(|e| format!("Failed to delete evicted thread: {e}"))?;
-                } else {
-                    let oldest_post: Option<i64> = tx
-                        .query_row(
-                            "SELECT status_id FROM posts WHERE pinned = 0 ORDER BY ingested_at_unix ASC LIMIT 1",
-                            [],
-                            |r| r.get(0),
-                        )
-                        .optional()
-                        .map_err(|e| format!("Failed to query oldest rolling post: {e}"))?;
-                    if let Some(pid) = oldest_post {
-                        tx.execute(
-                            "DELETE FROM posts WHERE status_id = ?1 AND pinned = 0",
-                            params![pid],
-                        )
-                        .map_err(|e| format!("Failed to delete evicted post: {e}"))?;
-                    } else {
-                        let oldest_media: Option<(String, Option<String>, Option<String>)> = tx
-                            .query_row(
-                                "SELECT media_id, thumb_rel_path, orig_rel_path FROM media_assets WHERE pinned = 0 ORDER BY updated_at_unix ASC LIMIT 1",
-                                [],
-                                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                            )
-                            .optional()
-                            .map_err(|e| format!("Failed to query oldest rolling media: {e}"))?;
-                        if let Some((mid, trel, orel)) = oldest_media {
-                            if let Some(r) = trel {
-                                files_to_remove.extend(tier.candidate_removal_paths(&r));
-                            }
-                            if let Some(r) = orel {
-                                files_to_remove.extend(tier.candidate_removal_paths(&r));
-                            }
-                            tx.execute("DELETE FROM media_assets WHERE media_id = ?1", params![mid])
-                                .map_err(|e| format!("Failed to delete evicted media: {e}"))?;
-                            continue;
-                        }
-                        break;
-                    }
-                }
-
-                let mut m_stmt = tx
-                    .prepare(
-                        r#"
-                        SELECT media_id, thumb_rel_path, orig_rel_path
-                        FROM media_assets
-                        WHERE pinned = 0
-                          AND status_id != 0
-                          AND status_id NOT IN (SELECT status_id FROM posts)
-                        "#,
-                    )
                     .map_err(|e| format!("Failed to prepare budget media cleanup: {e}"))?;
                 let evicted_media: Vec<(String, Option<String>, Option<String>)> = m_stmt
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .query_map(params![cut], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                     .map_err(|e| format!("Failed to iterate budget media cleanup: {e}"))?
                     .filter_map(Result::ok)
                     .collect();

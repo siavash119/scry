@@ -815,30 +815,20 @@ impl PluginView<RedditCore> for RedditEguiView {
                             {
                                 emit(RedditMessage::ToggleThreadViewMode(tab_id));
                             }
-                            if !is_priv {
-                                let lbl = if sess.is_archived {
-                                    "💾 Archived"
-                                } else {
-                                    "💾 Archive"
-                                };
-                                if ui.selectable_label(sess.is_archived, lbl).clicked() {
-                                    emit(RedditMessage::ToggleArchiveThread(tab_id));
-                                }
-                                let full_lbl = if sess.full_media_inflight > 0 {
-                                    "⬇ Archiving…"
-                                } else if sess.is_full_media_archived {
-                                    "✓ Full Media"
-                                } else {
-                                    "⬇ Archive Full"
-                                };
-                                if ui
-                                    .selectable_label(
-                                        sess.is_full_media_archived || sess.full_media_inflight > 0,
-                                        full_lbl,
-                                    )
-                                    .clicked()
-                                {
-                                    emit(RedditMessage::ArchiveThreadFullMedia(tab_id));
+                            if let Some(action) = scry_egui::ui_archive_toolbar_controls(
+                                ui,
+                                sess.archive_state,
+                                is_priv,
+                                sess.has_missing_archive_media(),
+                                &p,
+                            ) {
+                                match action {
+                                    scry_egui::ArchiveToolbarAction::ToggleArchive => {
+                                        emit(RedditMessage::ToggleArchiveThread(tab_id));
+                                    }
+                                    scry_egui::ArchiveToolbarAction::ArchiveFullMedia => {
+                                        emit(RedditMessage::ArchiveThreadFullMedia(tab_id));
+                                    }
                                 }
                             }
                         }

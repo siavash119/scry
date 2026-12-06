@@ -589,9 +589,9 @@ fn core_exposes_declarative_storage_settings_and_enforces_auto_pin_and_pinned_on
             topology: PluginTopology::new(&workspace, "x", None, &[]),
             media: &mut media,
         },
-        XMessage::ToggleAutoPinThreads(true),
+        XMessage::ToggleArchiveFullMediaByDefault(true),
     );
-    assert!(core.settings().auto_pin_threads);
+    assert!(core.effective_archive_settings().archive_full_media_by_default);
 
     let _ = core.update(
         uctx,
@@ -624,7 +624,7 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
     use base64::Engine as _;
     use scry_core::ShellCommand;
     use scry_plugin_x::client::XEndpoints;
-    use scry_plugin_x::{RetentionPolicy, XMessage, XPlugin, XStore, X_PLUGIN_ID};
+    use scry_plugin_x::{RetentionPolicy, XMessage, XPlugin, X_PLUGIN_ID};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -860,7 +860,7 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
 
     // --- PART B: Offline-first SQLite hydration, PinnedOnly -> Pin/Archive action, & GhostPost badge across Iced + egui ---
     let shared_sandbox = TestSandbox::new("dual_storage_pin_and_ghost");
-    let x_data_dir = shared_sandbox.join("data").join("plugins").join("x");
+    let _x_data_dir = shared_sandbox.join("data").join("plugins").join("x");
     {
         let iced_profile =
             scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &shared_sandbox);
@@ -892,7 +892,10 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
             .focused_tree()
             .and_then(|t| t.active_tab_id)
             .expect("tab 800");
-        let store = XStore::new(&x_data_dir);
+        let store = shell
+            .plugin::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|c| c.store.clone())
+            .expect("store");
         assert!(
             store.load_thread(800).expect("q").is_none(),
             "PinnedOnly must keep unpinned thread in RAM only"
@@ -987,7 +990,7 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
             let th = tstate
                 .thread()
                 .expect("offline-first SQLite WAL cache must hydrate thread immediately before network refresh");
-            assert!(tstate.is_pinned);
+            assert!(tstate.is_archived());
             let r801 = th.find_post(801).expect("cached ghost post 801");
             assert!(r801.deleted);
             assert_eq!(r801.text, "Precious reply 801 preserved forever!");
@@ -1024,10 +1027,9 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
         );
     }
 
-    // --- PART D: RollingWithPinned + auto_pin_threads = true & inline expand ':orig' fallback verification ---
+    // --- PART D: RollingWithArchived is strictly manual (never auto-archives), ArchiveEverything auto-archives, & inline expand ':orig' fallback ---
     {
         let auto_sandbox = TestSandbox::new("auto_pin_and_inline_orig_fallback");
-        let auto_data_dir = auto_sandbox.join("data").join("plugins").join("x");
         let auto_profile =
             scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &auto_sandbox);
         let router = scry_iced::ViewRouter::new()
@@ -1044,10 +1046,6 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
             X_PLUGIN_ID,
             XMessage::SetRetentionPolicy(RetentionPolicy::RollingWithArchived),
         );
-        let _ = shell.send_plugin_message::<XPlugin>(
-            X_PLUGIN_ID,
-            XMessage::ToggleAutoPinThreads(true),
-        );
 
         let _ = shell.update(scry_iced::ShellMessage::Sidebar(
             scry_iced::SidebarMessage::UrlInputChanged("https://x.com/arch_focal/status/800".into()),
@@ -1061,10 +1059,29 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
             .focused_tree()
             .and_then(|t| t.active_tab_id)
             .expect("auto_tid");
-        let auto_store = XStore::new(&auto_data_dir);
+        let auto_store = shell
+            .plugin::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|c| c.store.clone())
+            .expect("auto_store");
+        assert!(
+            !auto_store.is_thread_pinned(800).expect("q"),
+            "RollingWithArchived must be strictly manual and NEVER auto-archive visited threads"
+        );
+        assert!(
+            auto_store.load_thread(800).expect("q").is_some(),
+            "RollingWithArchived must persist visited thread in RollingCache"
+        );
+
+        // Switching to ArchiveEverything and refreshing DOES auto-archive the thread
+        let _ = shell.send_plugin_message::<XPlugin>(
+            X_PLUGIN_ID,
+            XMessage::SetRetentionPolicy(RetentionPolicy::ArchiveEverything),
+        );
+        let _ = shell.send_plugin_message::<XPlugin>(X_PLUGIN_ID, XMessage::RefreshTab(auto_tid));
+        shell.settle_plugin_tasks_async().await;
         assert!(
             auto_store.is_thread_pinned(800).expect("q"),
-            "RollingWithPinned with auto_pin_threads=true must auto-pin opened ConversationThread"
+            "ArchiveEverything must auto-archive opened ConversationThread"
         );
 
         // Inline expand image tile 0 -> fetches & verifies 4096x4096 fallback after orig 404!
@@ -1266,7 +1283,7 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
 
     // 1. Browse all 6 non-thread feed/profile routes under RollingWithPinned -> verify SQLite ingestion + thumb retention!
     let sandbox = TestSandbox::new("x_feed_persistence_and_card_pin");
-    let x_data_dir = sandbox.join("data").join("plugins").join("x");
+    let _x_data_dir = sandbox.join("data").join("plugins").join("x");
     {
         let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &sandbox);
         let router = scry_iced::ViewRouter::new()
@@ -1300,7 +1317,10 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
             shell.settle_plugin_tasks_async().await;
         }
 
-        let store = XStore::new(&x_data_dir);
+        let store = shell
+            .plugin::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|c| c.store.clone())
+            .expect("store");
         let stats = store.stats().expect("stats");
         assert!(
             stats.rolling_posts >= 6,
@@ -1487,6 +1507,7 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
                 status_id: 9101,
             },
         );
+        shell.settle_plugin_tasks_async().await;
         assert!(
             !store.is_post_pinned(9101).expect("q"),
             "Second TogglePinPost must unpin post 9101"
@@ -1713,18 +1734,15 @@ fn declarative_x_storage_directories_templates_and_typable_steppers_work_end_to_
     // 1. Inspect `x:storage` 3-card structure + `x:reading` typable stepper
     let storage_spec = core.settings_section_spec("storage");
     assert_eq!(storage_spec.cards.len(), 3);
-    assert_eq!(
-        storage_spec.cards[0].title,
-        "Two-Tier Persistence & Media Retention"
-    );
+    assert_eq!(storage_spec.cards[0].title, "Archiving & Rolling Cache");
     assert_eq!(storage_spec.cards[1].title, "Storage & Cache Directories");
     assert_eq!(storage_spec.cards[2].title, "Archive Naming Templates");
 
-    // Verify "Inherit Global Archiving & Cache" toggle is present by default, then switch to custom override
+    // Verify "Inherit Global Archiving & Rolling Cache" toggle is present by default, then switch to custom override
     assert!(storage_spec.cards[0].controls.iter().any(|c| matches!(
         c,
         SettingsControlSpec::Toggle { label, value, .. }
-            if label == "Inherit Global Archiving & Cache" && *value
+            if label == "Inherit Global Archiving & Rolling Cache" && *value
     )));
     let mut media = MediaStore::new();
     let workspace = ShellWorkspace::new();
@@ -1738,8 +1756,11 @@ fn declarative_x_storage_directories_templates_and_typable_steppers_work_end_to_
         XMessage::ToggleArchiveInheritGlobal(false),
     );
     let storage_spec = core.settings_section_spec("storage");
-    // Verify typable inline_input on Rolling Cache Max Age, Rolling Cache Disk Budget, and Background Auto-Refresh Interval
-    for label_expected in ["Rolling Cache Max Age", "Rolling Cache Disk Budget"] {
+    // Verify typable inline_input on Rolling Cache Max Age (days) and Rolling Cache Max Size (MiB)
+    for label_expected in [
+        "Rolling Cache Max Age (days)",
+        "Rolling Cache Max Size (MiB)",
+    ] {
         assert!(
             storage_spec.cards[0].controls.iter().any(|c| matches!(
                 c,
@@ -1930,18 +1951,32 @@ fn declarative_x_storage_directories_templates_and_typable_steppers_work_end_to_
     );
 }
 
-#[test]
-fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics() {
+#[tokio::test]
+async fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics() {
     use scry_core::{
-        ArchiveSettings, PluginTabStore, STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA,
-        STREAM_ACTION_TOGGLE_ARCHIVE_THREAD, ShellSettings, TestSandbox,
+        ArchiveSettings, FullMediaButtonState, PluginTabStore,
+        STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA, STREAM_ACTION_TOGGLE_ARCHIVE_THREAD,
+        ShellSettings, TestSandbox, default_stream_keybind_specs,
     };
     use scry_plugin_x::model::settings::XSettings;
-    use scry_plugin_x::{XMessage, XPlugin, XRoute, XStore, X_PLUGIN_ID};
+    use scry_plugin_x::{XMessage, XPlugin, XRoute, X_PLUGIN_ID};
     use scry_runtime::{
-        MediaStore, PluginContext, PluginCore, PluginEvent, PluginStateRef, PluginTopology,
-        PluginUpdateContext, ShellWorkspace,
+        MediaStore, PluginContext, PluginCore, PluginEvent, PluginStateRef, PluginTask,
+        PluginTopology, PluginUpdateContext, ShellWorkspace,
     };
+
+    // 0. Verify canonical SharedKeybind defaults: Ctrl+Alt+a and Alt+Shift+a
+    let stream_specs = default_stream_keybind_specs();
+    let toggle_spec = stream_specs
+        .iter()
+        .find(|s| s.action_id == STREAM_ACTION_TOGGLE_ARCHIVE_THREAD)
+        .expect("toggle_archive_thread spec");
+    assert_eq!(toggle_spec.default_sequences, vec!["Ctrl+Alt+a"]);
+    let full_spec = stream_specs
+        .iter()
+        .find(|s| s.action_id == STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA)
+        .expect("archive_thread_full_media spec");
+    assert_eq!(full_spec.default_sequences, vec!["Alt+Shift+a"]);
 
     // 1. Fresh default XSettings inherits global ArchiveSettings
     let fresh = XSettings::default();
@@ -1974,6 +2009,19 @@ fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics
     assert_eq!(migrated.archive_override.settings.rolling_max_age_days, 14);
     assert_eq!(migrated.archive_override.settings.rolling_max_size_mib, 1024);
 
+    // Legacy x.json with auto_pin_threads: true and no archive_override migrates once to ArchiveEverything
+    let legacy_auto_pin_json = r#"{
+        "retention_policy": "RollingWithPinned",
+        "auto_pin_threads": true
+    }"#;
+    let migrated_auto: XSettings =
+        serde_json::from_str(legacy_auto_pin_json).expect("legacy auto_pin x.json parses");
+    assert!(!migrated_auto.archive_override.inherit_global);
+    assert_eq!(
+        migrated_auto.archive_override.settings.retention_policy,
+        RetentionPolicy::ArchiveEverything
+    );
+
     // Legacy x.json with all-default values stays inherited
     let legacy_default_json = r#"{
         "retention_policy": "RollingWithPinned",
@@ -1985,9 +2033,10 @@ fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics
         serde_json::from_str(legacy_default_json).expect("legacy default x.json parses");
     assert!(migrated_default.archive_override.inherit_global);
 
-    // 3. Global inheritance + per-plugin override via on_shell_settings_changed
+    // 3. Global inheritance + per-plugin override via on_shell_settings_changed + shared rolling_cache_dir
     let sandbox = TestSandbox::new("x_unified_archive_semantics");
     let data_dir = sandbox.join("data");
+    let shared_rolling_dir = sandbox.join("rolling_cache").join("x");
     let mut core = XPlugin::new();
     let mut tabs: PluginTabStore<scry_plugin_x::XTabSession> = PluginTabStore::new();
     let ctx = PluginContext {
@@ -2000,6 +2049,7 @@ fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics
         plugin_config_dir: sandbox.join("config"),
         plugin_data_dir: data_dir.clone(),
         plugin_cache_dir: sandbox.join("cache"),
+        rolling_cache_dir: shared_rolling_dir.clone(),
         effective_theme: Default::default(),
         default_user_agent: "scry-test/1.0".to_string(),
         use_account_cookies_in_private_tabs: false,
@@ -2013,7 +2063,13 @@ fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics
         screenshot_save_to_disk: true,
         screenshot_copy_to_clipboard: false,
     };
-    let _ = core.init(&ctx, XSettings::default(), &mut tabs);
+    let init_task = core.init(&ctx, XSettings::default(), &mut tabs);
+    let store = core.store.clone().expect("store");
+    assert_eq!(
+        store.rolling_cache_dir(),
+        shared_rolling_dir.as_path(),
+        "XStore must default to shared app-wide pctx.rolling_cache_dir"
+    );
 
     let shell_settings = ShellSettings {
         archive: ArchiveSettings {
@@ -2085,14 +2141,44 @@ fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics
     tabs.entry_or_default(priv_tab_id, true)
         .set_thread(Some(sample_thread(6200, 6201, "Private thread", 1_794_700_800)));
 
-    let store = XStore::new(&data_dir);
     let ctx_for = |tid: scry_core::TabId| PluginUpdateContext {
         active_tab: Some(tid),
         ..Default::default()
     };
 
-    // 4. SharedKeybind `Alt+a` (STREAM_ACTION_TOGGLE_ARCHIVE_THREAD) archives & unarchives under RollingWithArchived
-    let _ = core.on_event(
+    async fn pump_task(
+        core: &mut XPlugin,
+        tabs: &mut PluginTabStore<scry_plugin_x::XTabSession>,
+        workspace: &ShellWorkspace,
+        media: &mut MediaStore,
+        active_tab: scry_core::TabId,
+        task: PluginTask<XMessage>,
+    ) {
+        let (ready, futs) = task.into_parts();
+        let mut msgs = ready;
+        for f in futs {
+            msgs.push(f.await);
+        }
+        for msg in msgs {
+            let _ = core.update(
+                PluginUpdateContext {
+                    active_tab: Some(active_tab),
+                    ..Default::default()
+                },
+                PluginStateRef {
+                    tabs,
+                    topology: PluginTopology::new(workspace, "x", Some(active_tab), &[]),
+                    media,
+                },
+                msg,
+            );
+        }
+    }
+
+    pump_task(&mut core, &mut tabs, &workspace, &mut media, tab_id, init_task).await;
+
+    // 4. SharedKeybind `Ctrl+Alt+a` (STREAM_ACTION_TOGGLE_ARCHIVE_THREAD) archives & unarchives under RollingWithArchived
+    let out = core.on_event(
         ctx_for(tab_id),
         PluginStateRef {
             tabs: &mut tabs,
@@ -2101,12 +2187,14 @@ fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics
         },
         PluginEvent::KeybindAction(STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
     );
-    assert!(tabs.get(tab_id).expect("t").is_pinned);
-    assert!(!tabs.get(tab_id).expect("t").full_media_archived);
+    assert!(tabs.get(tab_id).expect("t").is_archived());
+    assert!(!tabs.get(tab_id).expect("t").archive_state.is_full_media_archived);
+    pump_task(&mut core, &mut tabs, &workspace, &mut media, tab_id, out.tasks).await;
     assert!(store.is_thread_pinned(6100).expect("q"));
+    assert_eq!(core.cached_store_stats.pinned_threads, 1);
 
     // Unarchive under RollingWithArchived -> demotes back to rolling cache (pinned = false, still cached)
-    let _ = core.on_event(
+    let out = core.on_event(
         ctx_for(tab_id),
         PluginStateRef {
             tabs: &mut tabs,
@@ -2115,7 +2203,8 @@ fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics
         },
         PluginEvent::KeybindAction(STREAM_ACTION_TOGGLE_ARCHIVE_THREAD.to_string()),
     );
-    assert!(!tabs.get(tab_id).expect("t").is_pinned);
+    assert!(!tabs.get(tab_id).expect("t").is_archived());
+    pump_task(&mut core, &mut tabs, &workspace, &mut media, tab_id, out.tasks).await;
     assert!(!store.is_thread_pinned(6100).expect("q"));
     let demoted = store
         .load_thread(6100)
@@ -2124,7 +2213,7 @@ fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics
     assert!(!demoted.pinned);
 
     // 5. SharedKeybind `Alt+Shift+a` (STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA) archives & marks full_media_archived
-    let _ = core.on_event(
+    let out = core.on_event(
         ctx_for(tab_id),
         PluginStateRef {
             tabs: &mut tabs,
@@ -2133,8 +2222,52 @@ fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics
         },
         PluginEvent::KeybindAction(STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA.to_string()),
     );
-    assert!(tabs.get(tab_id).expect("t").is_pinned);
-    assert!(tabs.get(tab_id).expect("t").full_media_archived);
+    assert!(tabs.get(tab_id).expect("t").is_archived());
+    assert!(tabs.get(tab_id).expect("t").archive_state.is_full_media_archived);
+    // While full-media downloads are in flight, button is Downloading (disabled)
+    assert_eq!(
+        tabs.get(tab_id)
+            .expect("t")
+            .archive_state
+            .full_media_button_state(true),
+        FullMediaButtonState::Downloading
+    );
+    assert!(
+        !tabs
+            .get(tab_id)
+            .expect("t")
+            .archive_state
+            .full_media_button_state(true)
+            .is_enabled()
+    );
+    // Once full-media downloads finish verified, button is Complete (disabled) until any media is missing
+    tabs.get_mut(tab_id)
+        .expect("t")
+        .archive_state
+        .finish_full_media_download(true);
+    assert_eq!(
+        tabs.get(tab_id)
+            .expect("t")
+            .archive_state
+            .full_media_button_state(false),
+        FullMediaButtonState::Complete
+    );
+    assert!(
+        !tabs
+            .get(tab_id)
+            .expect("t")
+            .archive_state
+            .full_media_button_state(false)
+            .is_enabled()
+    );
+    assert_eq!(
+        tabs.get(tab_id)
+            .expect("t")
+            .archive_state
+            .full_media_button_state(true),
+        FullMediaButtonState::Actionable
+    );
+    pump_task(&mut core, &mut tabs, &workspace, &mut media, tab_id, out.tasks).await;
     assert!(store.is_thread_pinned(6100).expect("q"));
 
     // 6. Unarchive under ArchivedOnly -> removes from disk while keeping tab in RAM
@@ -2147,7 +2280,7 @@ fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics
         },
         XMessage::SetRetentionPolicy(RetentionPolicy::ArchivedOnly),
     );
-    let _ = core.update(
+    let out = core.update(
         ctx_for(tab_id),
         PluginStateRef {
             tabs: &mut tabs,
@@ -2156,8 +2289,9 @@ fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics
         },
         XMessage::TogglePinThread(tab_id),
     );
-    assert!(!tabs.get(tab_id).expect("t").is_pinned);
+    assert!(!tabs.get(tab_id).expect("t").is_archived());
     assert!(tabs.get(tab_id).expect("t").thread().is_some(), "open tab stays in RAM");
+    pump_task(&mut core, &mut tabs, &workspace, &mut media, tab_id, out.tasks).await;
     assert!(
         store.load_thread(6100).expect("q").is_none(),
         "ArchivedOnly unarchive must remove thread from disk"
@@ -2173,7 +2307,7 @@ fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics
         },
         XMessage::SetRetentionPolicy(RetentionPolicy::ArchiveEverything),
     );
-    let _ = core.update(
+    let out = core.update(
         ctx_for(tab_id),
         PluginStateRef {
             tabs: &mut tabs,
@@ -2182,8 +2316,9 @@ fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics
         },
         XMessage::TogglePinThread(tab_id),
     );
-    assert!(tabs.get(tab_id).expect("t").is_pinned);
-    let _ = core.update(
+    assert!(tabs.get(tab_id).expect("t").is_archived());
+    pump_task(&mut core, &mut tabs, &workspace, &mut media, tab_id, out.tasks).await;
+    let out = core.update(
         ctx_for(tab_id),
         PluginStateRef {
             tabs: &mut tabs,
@@ -2192,16 +2327,17 @@ fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics
         },
         XMessage::TogglePinThread(tab_id),
     );
-    assert!(!tabs.get(tab_id).expect("t").is_pinned);
-    assert!(tabs.get(tab_id).expect("t").explicitly_unarchived);
+    assert!(!tabs.get(tab_id).expect("t").is_archived());
+    assert!(tabs.get(tab_id).expect("t").archive_state.explicitly_unarchived);
+    pump_task(&mut core, &mut tabs, &workspace, &mut media, tab_id, out.tasks).await;
     assert!(store.load_thread(6100).expect("q").is_none());
 
-    // 8. PrivateTab is strictly zero-disk-write for both Alt+a and Alt+Shift+a
+    // 8. PrivateTab is strictly zero-disk-write for both Ctrl+Alt+a and Alt+Shift+a
     for action_id in [
         STREAM_ACTION_TOGGLE_ARCHIVE_THREAD,
         STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA,
     ] {
-        let _ = core.on_event(
+        let out = core.on_event(
             ctx_for(priv_tab_id),
             PluginStateRef {
                 tabs: &mut tabs,
@@ -2210,10 +2346,61 @@ fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_semantics
             },
             PluginEvent::KeybindAction(action_id.to_string()),
         );
+        pump_task(&mut core, &mut tabs, &workspace, &mut media, priv_tab_id, out.tasks).await;
     }
-    assert!(!tabs.get(priv_tab_id).expect("pt").is_pinned);
-    assert!(!tabs.get(priv_tab_id).expect("pt").full_media_archived);
+    assert!(!tabs.get(priv_tab_id).expect("pt").is_archived());
+    assert!(
+        !tabs
+            .get(priv_tab_id)
+            .expect("pt")
+            .archive_state
+            .is_full_media_archived
+    );
     assert!(store.load_thread(6200).expect("q").is_none());
+
+    // 9. RollingPruneThrottle throttles automatic ingests to at most once every 30s,
+    //    while explicit manual prune_rolling_cache bypasses the throttle immediately!
+    let t0 = 1_800_000_000i64;
+    let expired_thread = sample_thread(6300, 6301, "Expired rolling thread", t0 - 40 * 86_400);
+    store
+        .ingest_thread(
+            &expired_thread,
+            RetentionPolicy::RollingWithArchived,
+            false,
+            t0 - 40 * 86_400,
+        )
+        .expect("ingest expired");
+    assert!(store.prune_rolling_cache_throttled(t0, 30, 2048).expect("first throttled"));
+    assert!(store.load_thread(6300).expect("q").is_none());
+
+    // Second automatic prune 10s later is throttled and does not run
+    let expired_thread2 = sample_thread(6302, 6303, "Expired rolling thread 2", t0 - 40 * 86_400);
+    store
+        .ingest_thread(
+            &expired_thread2,
+            RetentionPolicy::RollingWithArchived,
+            false,
+            t0 - 40 * 86_400,
+        )
+        .expect("ingest expired 2");
+    assert!(
+        !store
+            .prune_rolling_cache_throttled(t0 + 10, 30, 2048)
+            .expect("throttled skip")
+    );
+    assert!(
+        store.load_thread(6302).expect("q").is_some(),
+        "throttled automatic prune must skip within 30s window"
+    );
+
+    // Explicit manual prune bypasses the 30s throttle immediately
+    store
+        .prune_rolling_cache(t0 + 10, 30, 2048)
+        .expect("manual prune");
+    assert!(
+        store.load_thread(6302).expect("q").is_none(),
+        "explicit manual prune must bypass 30s throttle"
+    );
 }
 
 

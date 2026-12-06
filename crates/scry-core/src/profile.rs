@@ -369,15 +369,15 @@ impl MediaResidencyConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SidebarTabStyle {
-    /// Transparent idle tab rows (highlighted only when active, hovered, dragged, or blinking).
-    #[default]
+    /// Transparent idle tab rows (highlighted with surface fill + accent border when active, hovered, dragged, or blinking).
     Minimal,
     /// Card-filled tab rows (`bg_card` fill with subtle border when idle, `bg_card_hover` + `accent` border when active).
+    #[default]
     Filled,
 }
 
 impl SidebarTabStyle {
-    pub const ALL: &'static [Self] = &[Self::Minimal, Self::Filled];
+    pub const ALL: &'static [Self] = &[Self::Filled, Self::Minimal];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -862,9 +862,10 @@ pub struct ShellSettings {
     /// preference inherited by `ChanPlugin`, `XPlugin`, and `RedditPlugin` unless overridden.
     #[serde(default)]
     pub archive: ArchiveSettings,
-    /// Optional per-plugin `ArchiveSettings` overrides keyed by plugin ID (`"chan"`, `"x"`, `"reddit"`).
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub plugin_archives: HashMap<String, PluginArchiveOverride>,
+    /// Optional custom directory override for the shared app-wide `RollingCache` root
+    /// (defaults to `<cache_dir>/rolling_cache/`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolling_cache_dir_override: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_config_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -922,7 +923,7 @@ impl Default for ShellSettings {
             screenshot_filename_config: crate::screenshot::ScreenshotFilenameConfig::default(),
             short_protocols: default_short_protocols(),
             archive: ArchiveSettings::default(),
-            plugin_archives: HashMap::new(),
+            rolling_cache_dir_override: None,
             custom_config_dir: None,
             custom_data_dir: None,
             custom_session_file: None,
@@ -1322,38 +1323,6 @@ impl ShellSettings {
     /// Expands `raw` against [`ShellSettings::short_protocols`] if its prefix matches.
     pub fn expand_short_protocol(&self, raw: &str) -> Option<String> {
         expand_short_protocol(raw, &self.short_protocols)
-    }
-
-    /// Resolves effective [`ArchiveSettings`] for `plugin_id`, applying any explicit per-plugin
-    /// override or inheriting [`ShellSettings::archive`].
-    pub fn effective_archive_settings(&self, plugin_id: &str) -> ArchiveSettings {
-        self.plugin_archives
-            .get(plugin_id)
-            .copied()
-            .unwrap_or_default()
-            .resolve(self.archive)
-    }
-
-    /// Returns `true` when `plugin_id` currently inherits global [`ShellSettings::archive`].
-    pub fn is_plugin_archive_inherited(&self, plugin_id: &str) -> bool {
-        self.plugin_archives
-            .get(plugin_id)
-            .is_none_or(|ov| ov.inherit_global)
-    }
-
-    /// Sets or clears a per-plugin [`PluginArchiveOverride`]. When `override_cfg.inherit_global`
-    /// is `true` and matches defaults, removes the map entry cleanly.
-    pub fn set_plugin_archive_override(
-        &mut self,
-        plugin_id: impl Into<String>,
-        override_cfg: PluginArchiveOverride,
-    ) {
-        let key = plugin_id.into();
-        if override_cfg.inherit_global {
-            self.plugin_archives.remove(&key);
-        } else {
-            self.plugin_archives.insert(key, override_cfg);
-        }
     }
 
     /// Returns the normalized global post/card/note font point size (`9..=28`, default `13`).

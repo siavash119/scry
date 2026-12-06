@@ -403,7 +403,7 @@ impl ChanRepository {
             ChanClient::new_with_rate_limits(site, settings.rate_limit_config())
         };
         client.set_cookie_store(cookie_store);
-        settings.apply_to_client(&client);
+        settings.apply_to_client(&client, scry_core::ArchiveSettings::default());
         let archive = ArchiveStore::with_site_and_naming(
             &settings.storage_directory,
             sid,
@@ -580,14 +580,6 @@ impl ChanRepository {
         self.client.set_is_sandboxed(sandboxed);
     }
 
-    pub fn auto_archive(&self) -> bool {
-        self.client.auto_archive()
-    }
-
-    pub fn set_auto_archive(&self, enabled: bool) {
-        self.client.set_auto_archive(enabled);
-    }
-
     pub fn archive_settings(&self) -> scry_core::ArchiveSettings {
         self.client.archive_settings()
     }
@@ -684,6 +676,7 @@ impl ChanRepository {
         cookie_store: SharedCookieStore,
         force_fixture: bool,
         external_archives: Vec<ExternalArchiveProvider>,
+        global_archive: scry_core::ArchiveSettings,
     ) {
         let prev_private = self.client.private_bytes().clone();
         let site = settings.default_site_config().clone();
@@ -695,7 +688,7 @@ impl ChanRepository {
         };
         next.share_session_state_from(&self.client);
         next.set_cookie_store(cookie_store);
-        settings.apply_to_client(&next);
+        settings.apply_to_client(&next, global_archive);
         next.set_external_archives(external_archives);
         next.bind_private_bytes(prev_private);
         self.client = next;
@@ -1093,7 +1086,11 @@ impl ScopedChanRepo {
 
     fn media_save_archive_for_thread(&self, board: &str, thread_no: u64) -> Option<&ArchiveStore> {
         match &self.storage {
-            RepoStorageScope::Public { archive, .. } => (self.client.auto_archive()
+            RepoStorageScope::Public { archive, .. } => (self
+                .client
+                .archive_settings()
+                .retention_policy
+                != scry_core::RetentionPolicy::ArchivedOnly
                 || archive.find_thread_dir(board, thread_no).is_some())
             .then_some(archive),
             RepoStorageScope::Private => None,
@@ -3292,7 +3289,10 @@ impl MaintenanceRepo {
         let clean_board = ArchiveStore::clean_board(board_code);
         let store = &self.repo.archive;
         let client = &self.repo.client;
-        client.set_auto_archive(true);
+        client.set_archive_settings(scry_core::ArchiveSettings {
+            retention_policy: scry_core::RetentionPolicy::ArchiveEverything,
+            ..client.archive_settings()
+        });
 
         let mut thread = client
             .fetch_thread(&clean_board, thread_no, Some(store))

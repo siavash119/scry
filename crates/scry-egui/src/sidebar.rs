@@ -472,18 +472,23 @@ pub fn ui_sidebar_for_window(
                         let (bg_fill, border_stroke, title_color) = match tab_style {
                             SidebarTabStyle::Minimal => {
                                 let fill = if item.is_active {
-                                    Some(p.accent)
+                                    Some(p.bg_card_hover)
                                 } else if is_hovered {
                                     Some(p.bg_card)
                                 } else {
                                     None
                                 };
+                                let stroke = if item.is_active {
+                                    Stroke::new(1.5, p.accent)
+                                } else {
+                                    Stroke::NONE
+                                };
                                 let fg = if item.is_active {
-                                    contrast_text_on_color(&p, p.accent)
+                                    p.text_primary
                                 } else {
                                     p.text_secondary
                                 };
-                                (fill, Stroke::NONE, fg)
+                                (fill, stroke, fg)
                             }
                             SidebarTabStyle::Filled => {
                                 let fill = if item.is_active || is_hovered {
@@ -536,9 +541,6 @@ pub fn ui_sidebar_for_window(
                             let close_fg = if over_close {
                                 painter.rect_filled(close_rect, CornerRadius::same(3), p.danger);
                                 contrast_text_on_color(&p, p.danger)
-                            } else if item.is_active && matches!(tab_style, SidebarTabStyle::Minimal)
-                            {
-                                title_color.gamma_multiply(0.85)
                             } else if item.is_active || is_hovered {
                                 p.text_secondary
                             } else {

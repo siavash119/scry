@@ -6,13 +6,11 @@
 
 use std::sync::Arc;
 
-use scry_core::{
-    CardWidthMode, DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB, RetentionPolicy,
-};
+use scry_core::CardWidthMode;
 use scry_runtime::{
-    PluginSettingsSection, SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec,
-    SettingsChoiceOption, SettingsControlSpec, SettingsPathRowData, SettingsSectionSpec,
-    SettingsTone,
+    ArchiveSettingsCardConfig, PluginSettingsSection, SettingsBadgeSpec, SettingsButtonSpec,
+    SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsPathRowData,
+    SettingsSectionSpec, SettingsTone, build_archive_settings_card, format_bytes_human,
 };
 
 use crate::model::route::{RedditCommentSort, RedditListingSort};
@@ -278,202 +276,99 @@ impl RedditCore {
         let s = &self.settings;
         let stats = self.cached_store_stats;
         let inherit = s.archive_override.inherit_global;
-        let effective = self.effective_archive();
 
-        let mut controls = vec![SettingsControlSpec::Toggle {
-            id: Some("reddit_archive_inherit_global".to_string()),
-            label: "Inherit Global Archiving & Cache".to_string(),
-            description: Some(
-                "Follow global Archiving & Rolling Cache defaults from Session & Privacy. Disable to customize Reddit's retention policy, rolling cache limits, and full-media archiving independently."
-                    .to_string(),
-            ),
-            value: inherit,
-            enabled: true,
-            on_toggle: Arc::new(RedditMessage::ToggleInheritGlobalArchive),
-        }];
-
-        if inherit {
-            let age_str = if effective.rolling_max_age_days == 0 {
-                "Unlimited".to_string()
-            } else {
-                format!("{} days", effective.rolling_max_age_days)
-            };
-            let size_str = if effective.rolling_max_size_mib == 0 {
-                "Unlimited".to_string()
-            } else {
-                format!("{} MiB", effective.rolling_max_size_mib)
-            };
-            let full_str = if effective.archive_full_media_by_default {
-                "On"
-            } else {
-                "Off"
-            };
-            controls.push(SettingsControlSpec::InfoCallout {
-                id: Some("reddit_archive_inherited_summary".to_string()),
+        let extra_controls = vec![
+            SettingsControlSpec::StatusBadges {
+                badges: vec![
+                    SettingsBadgeSpec::muted(format!(
+                        "Rolling listings: {}",
+                        stats.rolling_listings
+                    )),
+                    SettingsBadgeSpec::muted(format!(
+                        "Rolling threads: {}",
+                        stats.rolling_threads
+                    )),
+                    SettingsBadgeSpec::muted(format!(
+                        "Rolling size: {}",
+                        format_bytes_human(stats.rolling_bytes)
+                    )),
+                    SettingsBadgeSpec::new(
+                        format!("Archived threads: {}", stats.archived_threads),
+                        SettingsTone::Success,
+                    ),
+                ],
+            },
+            SettingsControlSpec::InfoCallout {
+                id: Some("reddit_rolling_prune_callout".to_string()),
                 text: format!(
-                    "Inheriting global Archiving & Cache defaults: {} · Rolling Cache Max Age: {age_str} · Rolling Cache Max Size: {size_str} · Download Full Media on Archive: {full_str}",
-                    effective.retention_policy.label()
+                    "Rolling media directory: {}",
+                    self.store.rolling_media_dir().display()
                 ),
                 tone: SettingsTone::Muted,
-                trailing_button: None,
-            });
-        } else {
-            let custom = s.archive_override.settings;
-            let retention_opts: Vec<SettingsChoiceOption<RedditMessage>> = RetentionPolicy::ALL
-                .into_iter()
-                .map(|pol| {
-                    SettingsChoiceOption::new(
-                        format!("reddit_retention_{}", pol.label()),
-                        pol.label(),
-                        custom.retention_policy == pol,
-                        RedditMessage::SetRetentionPolicy(pol),
-                    )
-                })
-                .collect();
-
-            controls.push(SettingsControlSpec::SegmentedChoices {
-                label: Some("Retention Policy".to_string()),
-                description: Some(
-                    "Choose bounded RollingCache + ThreadArchive, permanent ArchiveEverything, or ArchivedOnly."
-                        .to_string(),
-                ),
-                options: retention_opts,
-                trailing_badges: Vec::new(),
-                reset: None,
-            });
-
-            controls.push(SettingsControlSpec::Stepper {
-                label: "Rolling Cache Max Age (days)".to_string(),
-                description: Some(
-                    "Evict unarchived rolling-cache threads and listings older than this many days (0 = unlimited)."
-                        .to_string(),
-                ),
-                value_display: if custom.rolling_max_age_days == 0 {
-                    "Unlimited".to_string()
-                } else {
-                    format!("{} days", custom.rolling_max_age_days)
-                },
-                inline_input: Some(scry_runtime::SettingsInlineInput::new(
-                    self.rolling_max_age_draft.clone(),
-                    DEFAULT_ROLLING_MAX_AGE_DAYS.to_string(),
-                    68.0,
-                    RedditMessage::SetRollingMaxAgeDaysInput,
+                trailing_button: Some(SettingsButtonSpec::chip(
+                    "Prune Rolling Cache",
+                    RedditMessage::PruneRollingCache,
                 )),
-                decrement_label: "−5d".to_string(),
-                on_decrement: (custom.rolling_max_age_days > 0)
-                    .then_some(RedditMessage::StepRollingMaxAgeDays(-5)),
-                increment_label: "+5d".to_string(),
-                on_increment: Some(RedditMessage::StepRollingMaxAgeDays(5)),
-                extra_chips: vec![SettingsButtonSpec::chip(
-                    "0 (Unlimited)",
-                    RedditMessage::SetRollingMaxAgeDays(0),
-                )],
-                reset: (custom.rolling_max_age_days != DEFAULT_ROLLING_MAX_AGE_DAYS).then(|| {
-                    SettingsButtonSpec::chip(
-                        "Reset",
-                        RedditMessage::SetRollingMaxAgeDays(DEFAULT_ROLLING_MAX_AGE_DAYS),
+            },
+            SettingsControlSpec::PathRow(SettingsPathRowData {
+                label: "Reddit Data Directory".to_string(),
+                description: Some(
+                    "Location of reddit_store.sqlite and archived media files.".to_string(),
+                ),
+                draft_value: self.store.root_dir().to_string_lossy().into_owned(),
+                active_value: self.store.root_dir().to_string_lossy().into_owned(),
+                show_active_caption: false,
+                always_enable_save: false,
+                placeholder: "Default plugin data directory".to_string(),
+                on_input: Arc::new(RedditMessage::SetCustomDataDirText),
+                on_save: None,
+                on_browse: None,
+                browse_dialog: (!self.is_sandboxed).then(|| {
+                    scry_runtime::FileDialogRequest::pick_directory(
+                        "Select Reddit Data Directory",
+                        Some(self.store.root_dir().to_path_buf()),
+                        |picked| {
+                            RedditMessage::SetCustomDataDirText(
+                                picked
+                                    .map(|p| p.to_string_lossy().into_owned())
+                                    .unwrap_or_default(),
+                            )
+                        },
                     )
                 }),
-            });
-
-            controls.push(SettingsControlSpec::Stepper {
-                label: "Rolling Cache Max Size (MiB)".to_string(),
-                description: Some(
-                    "Evict oldest unarchived rolling-cache entries once disk usage exceeds this budget (0 = unlimited)."
-                        .to_string(),
-                ),
-                value_display: if custom.rolling_max_size_mib == 0 {
-                    "Unlimited".to_string()
-                } else {
-                    format!("{} MiB", custom.rolling_max_size_mib)
-                },
-                inline_input: Some(scry_runtime::SettingsInlineInput::new(
-                    self.rolling_max_size_draft.clone(),
-                    DEFAULT_ROLLING_MAX_SIZE_MIB.to_string(),
-                    76.0,
-                    RedditMessage::SetRollingMaxSizeMibInput,
-                )),
-                decrement_label: "−256".to_string(),
-                on_decrement: (custom.rolling_max_size_mib > 0)
-                    .then_some(RedditMessage::StepRollingMaxSizeMib(-256)),
-                increment_label: "+256".to_string(),
-                on_increment: Some(RedditMessage::StepRollingMaxSizeMib(256)),
-                extra_chips: vec![SettingsButtonSpec::chip(
-                    "0 (Unlimited)",
-                    RedditMessage::SetRollingMaxSizeMib(0),
-                )],
-                reset: (custom.rolling_max_size_mib != DEFAULT_ROLLING_MAX_SIZE_MIB).then(|| {
-                    SettingsButtonSpec::chip(
-                        "Reset",
-                        RedditMessage::SetRollingMaxSizeMib(DEFAULT_ROLLING_MAX_SIZE_MIB),
-                    )
-                }),
-            });
-
-            controls.push(SettingsControlSpec::Toggle {
-                id: Some("reddit_archive_download_media".to_string()),
-                label: "Download Full Media on Archive".to_string(),
-                description: Some(
-                    "Persist verified submission and inline comment media locally (0600) whenever a thread is archived."
-                        .to_string(),
-                ),
-                value: custom.archive_full_media_by_default,
-                enabled: true,
-                on_toggle: Arc::new(RedditMessage::ToggleArchiveDownloadMedia),
-            });
-        }
-
-        controls.push(SettingsControlSpec::StatusBadges {
-            badges: vec![
-                SettingsBadgeSpec::muted(format!(
-                    "Rolling listings: {}",
-                    stats.rolling_listings
-                )),
-                SettingsBadgeSpec::muted(format!(
-                    "Rolling threads: {}",
-                    stats.rolling_threads
-                )),
-                SettingsBadgeSpec::new(
-                    format!("Archived threads: {}", stats.archived_threads),
-                    SettingsTone::Success,
-                ),
-            ],
-        });
-
-        controls.push(SettingsControlSpec::PathRow(SettingsPathRowData {
-            label: "Reddit Data Directory".to_string(),
-            description: Some(
-                "Location of reddit_store.sqlite and archived media files.".to_string(),
-            ),
-            draft_value: self.store.root_dir().to_string_lossy().into_owned(),
-            active_value: self.store.root_dir().to_string_lossy().into_owned(),
-            show_active_caption: false,
-            always_enable_save: false,
-            placeholder: "Default plugin data directory".to_string(),
-            on_input: Arc::new(RedditMessage::SetCustomDataDirText),
-            on_save: None,
-            on_browse: None,
-            browse_dialog: (!self.is_sandboxed).then(|| {
-                scry_runtime::FileDialogRequest::pick_directory(
-                    "Select Reddit Data Directory",
-                    Some(self.store.root_dir().to_path_buf()),
-                    |picked| {
-                        RedditMessage::SetCustomDataDirText(
-                            picked
-                                .map(|p| p.to_string_lossy().into_owned())
-                                .unwrap_or_default(),
-                        )
-                    },
-                )
+                on_open_folder: None,
+                on_reset: s
+                    .custom_data_dir
+                    .as_ref()
+                    .map(|_| RedditMessage::ResetCustomDataDir),
             }),
-            on_open_folder: None,
-            on_reset: s
-                .custom_data_dir
-                .as_ref()
-                .map(|_| RedditMessage::ResetCustomDataDir),
-        }));
+        ];
 
-        let archive_card = SettingsCardSpec::new("Cache & ThreadArchive Policy", controls);
+        let archive_card = build_archive_settings_card(ArchiveSettingsCardConfig {
+            card_id: "reddit_archive_settings".to_string(),
+            id_prefix: "reddit".to_string(),
+            title: "Archiving & Rolling Cache".to_string(),
+            subtitle: "Configure how browsed Reddit listings and threads are retained locally and whether full media is persisted on archive.".to_string(),
+            inherit_toggle: Some((
+                inherit,
+                self.global_archive,
+                Arc::new(RedditMessage::ToggleInheritGlobalArchive),
+            )),
+            active_settings: s.archive_override.settings,
+            max_age_draft: self.archive_drafts.max_age_days.clone(),
+            max_size_draft: self.archive_drafts.max_size_mib.clone(),
+            on_set_policy: Arc::new(RedditMessage::SetRetentionPolicy),
+            on_step_age: Arc::new(RedditMessage::StepRollingMaxAgeDays),
+            on_input_age: Arc::new(RedditMessage::SetRollingMaxAgeDaysInput),
+            on_commit_age: Some(RedditMessage::CommitRollingMaxAgeDaysInput),
+            on_step_size: Arc::new(RedditMessage::StepRollingMaxSizeMib),
+            on_input_size: Arc::new(RedditMessage::SetRollingMaxSizeMibInput),
+            on_commit_size: Some(RedditMessage::CommitRollingMaxSizeMibInput),
+            on_toggle_full_media: Arc::new(RedditMessage::ToggleArchiveDownloadMedia),
+            header_reset: None,
+            extra_controls,
+            rolling_dir_path_row: None,
+        });
 
         SettingsSectionSpec::new(vec![archive_card])
     }

@@ -221,7 +221,7 @@ impl XCore {
         thread: &ConversationThreadData,
         existing_thumbs: &HashMap<String, MediaKey>,
         existing_origs: &HashMap<String, MediaKey>,
-    ) -> PluginTask<XMessage> {
+    ) -> (usize, PluginTask<XMessage>) {
         self.spawn_pin_archive_media_downloads_with_priority(
             tab_id,
             thread,
@@ -238,7 +238,7 @@ impl XCore {
         existing_thumbs: &HashMap<String, MediaKey>,
         existing_origs: &HashMap<String, MediaKey>,
         priority: RequestPriority,
-    ) -> PluginTask<XMessage> {
+    ) -> (usize, PluginTask<XMessage>) {
         let attachments = collect_thread_attachments_with_status(thread);
         self.spawn_pin_media_downloads_for_attachments_with_priority(
             tab_id,
@@ -272,6 +272,7 @@ impl XCore {
             existing_origs,
             RequestPriority::Interactive,
         )
+        .1
     }
 
     pub(crate) fn spawn_pin_media_downloads_for_attachments_with_priority(
@@ -281,11 +282,12 @@ impl XCore {
         existing_thumbs: &HashMap<String, MediaKey>,
         existing_origs: &HashMap<String, MediaKey>,
         priority: RequestPriority,
-    ) -> PluginTask<XMessage> {
+    ) -> (usize, PluginTask<XMessage>) {
         let Some(ref store_ref) = self.store else {
-            return PluginTask::none();
+            return (0, PluginTask::none());
         };
         let mut tasks = Vec::new();
+        let mut orig_count = 0usize;
 
         for (owner_sid, att) in attachments {
             let need_thumb = !att.thumb_url.is_empty()
@@ -336,12 +338,41 @@ impl XCore {
             }
             match att.kind {
                 XMediaKind::Image if !att.full_urls.is_empty() => {
-                    tasks.push(self.spawn_orig_download_with_priority(
-                        tab_id, owner_sid, &att, true, true, false, priority,
-                    ));
+                    orig_count += 1;
+                    let client = self.client.clone();
+                    let store = store_ref.clone();
+                    let mid = att.media_id.clone();
+                    let urls = att.full_urls.clone();
+                    tasks.push(PluginTask::future(async move {
+                        let Some((bytes, ext)) =
+                            fetch_verified_image_bytes(&client, &urls, priority).await
+                        else {
+                            return XMessage::FullMediaItemFailed { tab_id };
+                        };
+                        let suffix = format!("orig.{ext}");
+                        match store.write_orig_bytes(
+                            owner_sid,
+                            &mid,
+                            &suffix,
+                            &bytes,
+                            true,
+                            now_unix_secs(),
+                        ) {
+                            Ok(path) => XMessage::MediaFetched {
+                                tab_id,
+                                media_id: mid,
+                                is_orig: true,
+                                is_private: false,
+                                disk_path: Some(path),
+                                bytes: None,
+                            },
+                            Err(_) => XMessage::FullMediaItemFailed { tab_id },
+                        }
+                    }));
                 }
                 XMediaKind::Video | XMediaKind::Gif => {
                     if let Some(ref mp4_url) = att.video_mp4_url {
+                        orig_count += 1;
                         let client = self.client.clone();
                         let store = store_ref.clone();
                         let mid = att.media_id.clone();
@@ -350,7 +381,7 @@ impl XCore {
                             let Some((bytes, suffix)) =
                                 fetch_verified_mp4_bytes(&client, &vurl, priority).await
                             else {
-                                return XMessage::Noop;
+                                return XMessage::FullMediaItemFailed { tab_id };
                             };
                             match store.write_orig_bytes(
                                 owner_sid,
@@ -368,7 +399,7 @@ impl XCore {
                                     disk_path: Some(path),
                                     bytes: None,
                                 },
-                                Err(_) => XMessage::Noop,
+                                Err(_) => XMessage::FullMediaItemFailed { tab_id },
                             }
                         }));
                     }
@@ -376,6 +407,6 @@ impl XCore {
                 _ => {}
             }
         }
-        PluginTask::batch(tasks)
+        (orig_count, PluginTask::batch(tasks))
     }
 }

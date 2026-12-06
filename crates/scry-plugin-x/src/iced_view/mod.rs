@@ -527,8 +527,9 @@ impl XIcedView {
         tab.projection(&core.settings).revision.hash(&mut h);
         tab.loading_more.hash(&mut h);
         tab.location_picker_open.hash(&mut h);
-        tab.is_pinned.hash(&mut h);
-        tab.full_media_archived.hash(&mut h);
+        tab.archive_state.is_archived.hash(&mut h);
+        tab.archive_state.is_full_media_archived.hash(&mut h);
+        tab.archive_state.full_media_downloading.hash(&mut h);
         tab.pinned_post_ids.len().hash(&mut h);
         let mut pin_xor = 0u64;
         for &pid in &tab.pinned_post_ids {
@@ -1231,7 +1232,7 @@ fn render_iced_post_card<'a>(
     }
 
     let is_own = rcx.is_own_post(post);
-    let is_post_pinned = tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
+    let is_post_pinned = tab.is_archived() || tab.pinned_post_ids.contains(&post.status_id);
     let is_dl_play = !rcx.for_screenshot && tab.downloading_player_posts.contains(&post.status_id);
     card = card.footer(render_iced_post_footer(
         tab_id,
@@ -1644,7 +1645,7 @@ fn render_iced_nested_nodes_with_widths<'a>(
         }
 
         let is_own = rcx.is_own_post(post);
-        let is_pinned = tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
+        let is_pinned = tab.is_archived() || tab.pinned_post_ids.contains(&post.status_id);
         let is_dl_play = !for_screenshot && tab.downloading_player_posts.contains(&post.status_id);
         card = card.footer(render_iced_post_footer(
             tab_id,
@@ -2110,33 +2111,15 @@ impl PluginView<XCore> for XIcedView {
         match route {
             XRoute::ConversationThread { .. } => {
                 let is_priv = snap.is_tab_private(tab_id);
-                let is_pinned = tab_opt.is_some_and(|t| t.is_pinned);
-                if !is_priv {
-                    let pin_lbl = if is_pinned {
-                        "💾 Archived"
-                    } else {
-                        "💾 Archive"
-                    };
-                    toolbar = toolbar.push_toggle_button(
-                        pin_lbl,
-                        is_pinned,
-                        ViewEvent::Core(XMessage::TogglePinThread(tab_id)),
-                    );
-                    let is_full_complete = tab_opt.is_some_and(|t| t.is_full_media_complete());
-                    let is_full_archiving = tab_opt
-                        .is_some_and(|t| t.full_media_archived && t.has_missing_full_media());
-                    let full_lbl = if is_full_complete {
-                        "✓ Full Media"
-                    } else if is_full_archiving {
-                        "⬇ Archiving…"
-                    } else {
-                        "⬇ Archive Full"
-                    };
-                    toolbar = toolbar.push_toggle_button(
-                        full_lbl,
-                        is_full_complete || is_full_archiving,
-                        ViewEvent::Core(XMessage::ArchiveThreadFullMedia(tab_id)),
-                    );
+                if let Some(archive_controls) = scry_iced::view_archive_toolbar_controls(
+                    tab_opt.map(|t| t.archive_state).unwrap_or_default(),
+                    is_priv,
+                    tab_opt.is_some_and(|t| t.has_missing_full_media()),
+                    p,
+                    ViewEvent::Core(XMessage::TogglePinThread(tab_id)),
+                    ViewEvent::Core(XMessage::ArchiveThreadFullMedia(tab_id)),
+                ) {
+                    toolbar = toolbar.push_right(archive_controls);
                 }
                 toolbar = toolbar
                     .push_toggle_button(

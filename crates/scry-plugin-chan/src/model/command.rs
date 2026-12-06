@@ -1045,6 +1045,34 @@ mod tests {
     }
 
     #[test]
+    fn test_archive_thread_keybinds_ctrl_alt_a_and_alt_shift_a() {
+        let empty = HashMap::new();
+        let ctrl_alt_a = KeyPressInput::char("a", DomainKeyCode::KeyA)
+            .with_ctrl()
+            .with_alt();
+        assert_eq!(
+            match_chan_or_shared(&ctrl_alt_a, false, &empty, &empty),
+            Some(ChanCommand::ToggleArchiveThread)
+        );
+        assert_eq!(
+            ChanCommand::ToggleArchiveThread.action_name(),
+            STREAM_ACTION_TOGGLE_ARCHIVE_THREAD
+        );
+
+        let alt_shift_a = KeyPressInput::char("A", DomainKeyCode::KeyA)
+            .with_alt()
+            .with_shift();
+        assert_eq!(
+            match_chan_or_shared(&alt_shift_a, false, &empty, &empty),
+            Some(ChanCommand::ArchiveThreadFullMedia)
+        );
+        assert_eq!(
+            ChanCommand::ArchiveThreadFullMedia.action_name(),
+            STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA
+        );
+    }
+
+    #[test]
     fn test_editor_navigation_and_editing_keys_do_not_leak_when_input_focused() {
         let empty = HashMap::new();
         let enter = KeyPressInput::named(DomainNamedKey::Enter, DomainKeyCode::Enter);

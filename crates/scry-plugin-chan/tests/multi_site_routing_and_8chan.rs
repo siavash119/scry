@@ -1372,7 +1372,10 @@ async fn test_multiboard_4chan_and_8chan_moe_progressive_fanout_sorting_pills_an
 
     let mut settings = AppSettings {
         storage_directory: storage_dir.clone(),
-        auto_archive: true,
+        archive_override: scry_core::PluginArchiveOverride::custom(scry_core::ArchiveSettings {
+            retention_policy: scry_core::RetentionPolicy::ArchiveEverything,
+            ..Default::default()
+        }),
         ..AppSettings::default()
     };
     let four_base = format!("http://{four_addr}");

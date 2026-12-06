@@ -3,6 +3,7 @@
 //! unified feed projections, `VirtualStream` window/hydration planning, `ShellSettings`,
 //! CLI/IPC open requests, and keybinding sequence compilation.
 
+pub mod archive_state;
 pub mod auth_recovery;
 pub mod cookie;
 pub mod feed;
@@ -17,6 +18,9 @@ pub mod universal_card;
 pub mod virtual_stream;
 pub mod workspace;
 
+pub use archive_state::{
+    ArchiveToggleEffect, FullMediaButtonState, RefreshArchiveEffect, ThreadArchiveState,
+};
 pub use auth_recovery::{AuthRecoveryAction, AuthRecoveryKind, AuthRecoveryState};
 pub use cookie::{
     BrowserKind, CookieClass, CookieDomainSpec, CookieImportBatch, CookieImportFormat,

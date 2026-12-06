@@ -1,0 +1,300 @@
+//! Shared app-wide `RollingCache` prune planner, 30-second throttle, and disk-usage inspector
+//! reused across `ChanPlugin`, `XPlugin`, and `RedditPlugin` (keeping physical `ThreadArchive`
+//! storage layouts distinct per ADR 0017).
+
+use std::path::Path;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+/// Default minimum interval in seconds between automatic `RollingCache` prune sweeps.
+pub const DEFAULT_ROLLING_PRUNE_THROTTLE_SECS: i64 = 30;
+
+/// Single eviction-eligible entry in a plugin's `RollingCache`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RollingPruneItem {
+    pub key: String,
+    pub cached_at_unix: i64,
+    pub byte_len: u64,
+}
+
+/// Pure eviction planner for `RollingCache` entries.
+///
+/// Returns the indices into `items` that should be evicted to satisfy:
+/// 1. `max_age_days > 0`: any item with `cached_at_unix < now_unix - max_age_days * 86_400`.
+/// 2. `max_size_bytes > 0`: oldest remaining items (`cached_at_unix ASC`, tie-broken by `key ASC`)
+///    until total remaining `byte_len <= max_size_bytes`.
+///
+/// `0` means unlimited for either dimension.
+pub fn plan_rolling_evictions(
+    items: &[RollingPruneItem],
+    max_age_days: u32,
+    max_size_bytes: u64,
+    now_unix: i64,
+) -> Vec<usize> {
+    if items.is_empty() || (max_age_days == 0 && max_size_bytes == 0) {
+        return Vec::new();
+    }
+
+    let cutoff = if max_age_days > 0 {
+        Some(now_unix.saturating_sub(i64::from(max_age_days).saturating_mul(86_400)))
+    } else {
+        None
+    };
+
+    let mut evicted = Vec::new();
+    let mut survivors: Vec<(usize, &RollingPruneItem)> = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        if let Some(cut) = cutoff
+            && item.cached_at_unix < cut
+        {
+            evicted.push(idx);
+        } else {
+            survivors.push((idx, item));
+        }
+    }
+
+    if max_size_bytes > 0 {
+        let mut total_bytes: u64 = survivors
+            .iter()
+            .fold(0u64, |acc, (_, item)| acc.saturating_add(item.byte_len));
+        if total_bytes > max_size_bytes {
+            survivors.sort_by(|(_, a), (_, b)| {
+                a.cached_at_unix
+                    .cmp(&b.cached_at_unix)
+                    .then_with(|| a.key.cmp(&b.key))
+            });
+            for (idx, item) in survivors {
+                if total_bytes <= max_size_bytes {
+                    break;
+                }
+                evicted.push(idx);
+                total_bytes = total_bytes.saturating_sub(item.byte_len);
+            }
+        }
+    }
+
+    evicted
+}
+
+/// Lock-free atomic throttle preventing redundant `RollingCache` prune sweeps during bursts.
+#[derive(Debug, Default)]
+pub struct RollingPruneThrottle {
+    last_prune_unix: AtomicI64,
+}
+
+impl RollingPruneThrottle {
+    pub const fn new() -> Self {
+        Self {
+            last_prune_unix: AtomicI64::new(0),
+        }
+    }
+
+    /// Returns `true` and records `now_unix` if at least `min_interval_secs` have elapsed since
+    /// the last prune sweep.
+    pub fn should_run(&self, now_unix: i64, min_interval_secs: i64) -> bool {
+        let prev = self.last_prune_unix.load(Ordering::Relaxed);
+        if prev != 0 && now_unix.saturating_sub(prev) < min_interval_secs {
+            return false;
+        }
+        self.last_prune_unix
+            .compare_exchange(prev, now_unix, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    pub fn should_run_default(&self, now_unix: i64) -> bool {
+        self.should_run(now_unix, DEFAULT_ROLLING_PRUNE_THROTTLE_SECS)
+    }
+
+    pub fn reset(&self) {
+        self.last_prune_unix.store(0, Ordering::Release);
+    }
+}
+
+/// Live disk usage breakdown across the shared app-wide `RollingCache` directory
+/// (`<rolling_cache_root>/{chan,x,reddit}/`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AppRollingCacheStats {
+    pub chan_bytes: u64,
+    pub x_bytes: u64,
+    pub reddit_bytes: u64,
+    pub other_bytes: u64,
+}
+
+impl AppRollingCacheStats {
+    pub fn total_bytes(self) -> u64 {
+        self.chan_bytes
+            .saturating_add(self.x_bytes)
+            .saturating_add(self.reddit_bytes)
+            .saturating_add(self.other_bytes)
+    }
+
+    pub fn summary_line(self, max_size_mib: u32) -> String {
+        let total = format_bytes_human(self.total_bytes());
+        let budget = if max_size_mib == 0 {
+            "Unlimited".to_string()
+        } else {
+            format!("{max_size_mib} MiB")
+        };
+        format!(
+            "Total: {total} / {budget} (Chan: {} · X: {} · Reddit: {})",
+            format_bytes_human(self.chan_bytes),
+            format_bytes_human(self.x_bytes),
+            format_bytes_human(self.reddit_bytes),
+        )
+    }
+}
+
+/// Recursively sums file sizes under `root`, returning `0` when missing or unreadable.
+pub fn dir_size_bytes(root: &Path) -> u64 {
+    if !root.exists() {
+        return 0;
+    }
+    if root.is_file() {
+        return std::fs::metadata(root).map(|m| m.len()).unwrap_or(0);
+    }
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
+/// Computes per-plugin disk usage under the shared app-wide `rolling_cache_root`.
+pub fn inspect_app_rolling_cache(rolling_cache_root: &Path) -> AppRollingCacheStats {
+    let mut stats = AppRollingCacheStats::default();
+    let Ok(entries) = std::fs::read_dir(rolling_cache_root) else {
+        return stats;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let bytes = dir_size_bytes(&entry.path());
+        match name.to_string_lossy().as_ref() {
+            "chan" => stats.chan_bytes = stats.chan_bytes.saturating_add(bytes),
+            "x" => stats.x_bytes = stats.x_bytes.saturating_add(bytes),
+            "reddit" => stats.reddit_bytes = stats.reddit_bytes.saturating_add(bytes),
+            _ => stats.other_bytes = stats.other_bytes.saturating_add(bytes),
+        }
+    }
+    stats
+}
+
+/// Deletes all ephemeral files and subdirectories inside `rolling_cache_root` without ever
+/// touching permanent `ThreadArchive` directories. Returns approximate bytes reclaimed.
+pub fn clear_app_rolling_cache(rolling_cache_root: &Path) -> Result<u64, String> {
+    if !rolling_cache_root.exists() {
+        return Ok(0);
+    }
+    let before = inspect_app_rolling_cache(rolling_cache_root).total_bytes();
+    let entries = std::fs::read_dir(rolling_cache_root).map_err(|e| {
+        format!(
+            "Failed to read rolling cache directory {}: {e}",
+            rolling_cache_root.display()
+        )
+    })?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Ok(before)
+}
+
+/// Formats a byte count in human-readable units (`B`, `KiB`, `MiB`, `GiB`).
+pub fn format_bytes_human(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.2} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.0} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scry_core::TestSandbox;
+
+    #[test]
+    fn plan_rolling_evictions_enforces_age_cutoff_and_oldest_first_size_budget() {
+        let now = 10_000_000i64;
+        let items = vec![
+            RollingPruneItem {
+                key: "expired".into(),
+                cached_at_unix: now - 35 * 86_400,
+                byte_len: 100,
+            },
+            RollingPruneItem {
+                key: "old_survivor".into(),
+                cached_at_unix: now - 5 * 86_400,
+                byte_len: 600,
+            },
+            RollingPruneItem {
+                key: "mid_survivor".into(),
+                cached_at_unix: now - 2 * 86_400,
+                byte_len: 500,
+            },
+            RollingPruneItem {
+                key: "newest".into(),
+                cached_at_unix: now - 10,
+                byte_len: 400,
+            },
+        ];
+
+        // Age 30d evicts "expired" (idx 0); remaining = 1500 bytes > 1000 budget -> evicts "old_survivor" (idx 1) leaving 900 bytes
+        let evicted = plan_rolling_evictions(&items, 30, 1000, now);
+        assert_eq!(evicted, vec![0, 1]);
+
+        // Unlimited (0, 0) evicts nothing
+        assert!(plan_rolling_evictions(&items, 0, 0, now).is_empty());
+    }
+
+    #[test]
+    fn throttle_and_app_rolling_cache_inspect_and_clear() {
+        let throttle = RollingPruneThrottle::new();
+        assert!(throttle.should_run(1_000, 30));
+        assert!(!throttle.should_run(1_010, 30));
+        assert!(throttle.should_run(1_030, 30));
+
+        let sb = TestSandbox::new("app_rolling_cache_inspect_clear");
+        let root = sb.root().join("rolling_cache");
+        std::fs::create_dir_all(root.join("chan/4chan/g")).unwrap();
+        std::fs::create_dir_all(root.join("x/media")).unwrap();
+        std::fs::create_dir_all(root.join("reddit")).unwrap();
+        std::fs::write(root.join("chan/4chan/g/t.json"), vec![0u8; 500]).unwrap();
+        std::fs::write(root.join("x/media/a.jpg"), vec![0u8; 300]).unwrap();
+        std::fs::write(root.join("reddit/r.bin"), vec![0u8; 200]).unwrap();
+
+        let stats = inspect_app_rolling_cache(&root);
+        assert_eq!(stats.chan_bytes, 500);
+        assert_eq!(stats.x_bytes, 300);
+        assert_eq!(stats.reddit_bytes, 200);
+        assert_eq!(stats.total_bytes(), 1000);
+
+        let cleared = clear_app_rolling_cache(&root).unwrap();
+        assert_eq!(cleared, 1000);
+        assert_eq!(inspect_app_rolling_cache(&root).total_bytes(), 0);
+    }
+}

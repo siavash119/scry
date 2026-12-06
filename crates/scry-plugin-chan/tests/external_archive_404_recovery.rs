@@ -1558,8 +1558,11 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
         "AllPrivateClosed must purge ExternalArchive ephemeral media bytes"
     );
 
-    // 7. Public tab with `auto_archive == false` recovers cold-404 into RAM without writing thread.json to disk
-    repo_ref.set_auto_archive(false);
+    // 7. Public tab with `ArchivedOnly` recovers cold-404 into RAM without writing thread.json to disk
+    repo_ref.set_archive_settings(scry_core::ArchiveSettings {
+        retention_policy: scry_core::RetentionPolicy::ArchivedOnly,
+        ..Default::default()
+    });
     let recovered_99001 = repo_ref
         .scoped(false)
         .fetch_thread_raw("g", 99001)
@@ -2037,7 +2040,14 @@ async fn test_warm_404_catchup_in_private_tab_and_without_auto_archive_preserves
         let store = ArchiveStore::new(&storage_dir);
 
         let settings = AppSettings {
-            auto_archive,
+            archive_override: scry_core::PluginArchiveOverride::custom(scry_core::ArchiveSettings {
+                retention_policy: if auto_archive {
+                    scry_core::RetentionPolicy::ArchiveEverything
+                } else {
+                    scry_core::RetentionPolicy::ArchivedOnly
+                },
+                ..Default::default()
+            }),
             enforce_rate_limits: false,
             storage_directory: storage_dir,
             site_registry: scry_plugin_chan::model::api::SiteRegistry::with_default_site(

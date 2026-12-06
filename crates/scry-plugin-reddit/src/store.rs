@@ -2,10 +2,14 @@
 //! [`scry_runtime::open_sqlite_rw`] and [`scry_core::ArchiveSettings`] / [`scry_core::RetentionPolicy`].
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rusqlite::params;
 use scry_core::{ArchiveSettings, RetentionPolicy};
 use scry_runtime::open_sqlite_rw;
+use scry_runtime::rolling_cache::{
+    RollingPruneItem, RollingPruneThrottle, plan_rolling_evictions,
+};
 use scry_runtime::verified_io::{verify_media_payload, write_atomic_0600};
 use sha2::{Digest, Sha256};
 
@@ -40,11 +44,10 @@ pub struct RedditStoreStats {
     pub rolling_bytes: u64,
 }
 
-struct RollingEntry {
-    is_thread: bool,
-    key: String,
-    cached_at_unix: i64,
-    byte_len: u64,
+enum PruneCandidate {
+    Thread(String),
+    Listing(String),
+    Media { url_hash: String, rel_path: String },
 }
 
 /// Isolated SQLite persistence layer for `RedditPlugin`.
@@ -53,16 +56,25 @@ pub struct RedditStore {
     root_dir: PathBuf,
     db_path: PathBuf,
     media_dir: PathBuf,
+    rolling_media_dir: PathBuf,
+    prune_throttle: Arc<RollingPruneThrottle>,
 }
 
 impl RedditStore {
     pub fn new(root_dir: PathBuf) -> Self {
+        let rolling_media_dir = root_dir.join("rolling_media");
+        Self::new_with_rolling_dir(root_dir, rolling_media_dir)
+    }
+
+    pub fn new_with_rolling_dir(root_dir: PathBuf, rolling_media_dir: PathBuf) -> Self {
         let db_path = root_dir.join("reddit_store.sqlite");
         let media_dir = root_dir.join("media");
         Self {
             root_dir,
             db_path,
             media_dir,
+            rolling_media_dir,
+            prune_throttle: Arc::new(RollingPruneThrottle::new()),
         }
     }
 
@@ -72,6 +84,38 @@ impl RedditStore {
 
     pub fn media_dir(&self) -> &Path {
         &self.media_dir
+    }
+
+    pub fn rolling_media_dir(&self) -> &Path {
+        &self.rolling_media_dir
+    }
+
+    fn resolve_media_rel_path(&self, rel_path: &str) -> PathBuf {
+        if let Some(rest) = rel_path.strip_prefix("rolling/") {
+            self.rolling_media_dir.join(rest)
+        } else {
+            self.media_dir.join(rel_path)
+        }
+    }
+
+    fn url_hash_and_filename(url: &str) -> (String, String) {
+        let ext = url
+            .split('?')
+            .next()
+            .and_then(|u| u.rsplit('.').next())
+            .filter(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "jpg" | "jpeg" | "png" | "gif" | "webp"
+                )
+            })
+            .unwrap_or("jpg");
+        let mut hasher = Sha256::new();
+        hasher.update(url.as_bytes());
+        let digest = hasher.finalize();
+        let hex: String = digest.iter().take(12).map(|b| format!("{b:02x}")).collect();
+        let filename = format!("{hex}.{ext}");
+        (hex, filename)
     }
 
     fn open_rw(&self) -> Result<rusqlite::Connection, String> {
@@ -92,7 +136,16 @@ impl RedditStore {
                 cached_at_unix INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_reddit_threads_archived_ts
-                ON reddit_threads (archived, cached_at_unix DESC);",
+                ON reddit_threads (archived, cached_at_unix DESC);
+            CREATE TABLE IF NOT EXISTS reddit_media (
+                url_hash TEXT PRIMARY KEY,
+                submission_id TEXT,
+                rel_path TEXT NOT NULL,
+                byte_len INTEGER NOT NULL,
+                cached_at_unix INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_reddit_media_submission
+                ON reddit_media (submission_id);",
         )
         .map_err(|e| format!("Failed to initialize RedditStore schema: {e}"))?;
 
@@ -119,94 +172,148 @@ impl RedditStore {
         Ok(conn)
     }
 
+    fn delete_media_for_submission(&self, conn: &rusqlite::Connection, submission_id: &str) {
+        let mut to_remove: Vec<(String, String)> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT url_hash, rel_path FROM reddit_media WHERE submission_id = ?1",
+        ) && let Ok(rows) = stmt.query_map(params![submission_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) {
+            to_remove.extend(rows.flatten());
+        }
+        for (url_hash, rel_path) in to_remove {
+            let path = self.resolve_media_rel_path(&rel_path);
+            let _ = std::fs::remove_file(&path);
+            if let Err(e) = conn.execute(
+                "DELETE FROM reddit_media WHERE url_hash = ?1",
+                params![url_hash],
+            ) {
+                tracing::warn!(target: "scry::reddit", "Failed to delete reddit_media row: {e}");
+            }
+        }
+    }
+
     fn prune_rolling_conn(
+        &self,
         conn: &rusqlite::Connection,
         max_age_days: u32,
         max_size_bytes: u64,
         now_unix: i64,
     ) {
-        // 1. Age-based eviction (`0` = unlimited) — archived = 1 threads are permanently exempt.
-        if max_age_days > 0 {
-            let cutoff = now_unix.saturating_sub(i64::from(max_age_days).saturating_mul(86_400));
-            if let Err(e) = conn.execute(
-                "DELETE FROM reddit_threads WHERE archived = 0 AND cached_at_unix < ?1",
-                params![cutoff],
-            ) {
-                tracing::warn!(target: "scry::reddit", "Failed to age-prune rolling threads: {e}");
-            }
-            if let Err(e) = conn.execute(
-                "DELETE FROM reddit_listings WHERE cached_at_unix < ?1",
-                params![cutoff],
-            ) {
-                tracing::warn!(target: "scry::reddit", "Failed to age-prune rolling listings: {e}");
+        if max_age_days == 0 && max_size_bytes == 0 {
+            return;
+        }
+
+        let mut items: Vec<RollingPruneItem> = Vec::new();
+        let mut candidates: Vec<PruneCandidate> = Vec::new();
+
+        // 1. Eviction-eligible rolling threads (`archived = 0` only; `archived = 1` is permanently exempt).
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT submission_id, cached_at_unix, LENGTH(CAST(payload_json AS BLOB))
+             FROM reddit_threads WHERE archived = 0",
+        ) && let Ok(rows) = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?.max(0) as u64,
+            ))
+        }) {
+            for (submission_id, cached_at_unix, byte_len) in rows.flatten() {
+                items.push(RollingPruneItem {
+                    key: format!("thread:{submission_id}"),
+                    cached_at_unix,
+                    byte_len,
+                });
+                candidates.push(PruneCandidate::Thread(submission_id));
             }
         }
 
-        // 2. Disk-size-budget eviction (`0` = unlimited) — evict oldest unarchived rows first.
-        if max_size_bytes > 0 {
-            let mut entries: Vec<RollingEntry> = Vec::new();
-            if let Ok(mut stmt) = conn.prepare(
-                "SELECT submission_id, cached_at_unix, LENGTH(CAST(payload_json AS BLOB))
-                 FROM reddit_threads WHERE archived = 0",
-            ) && let Ok(rows) = stmt.query_map([], |row| {
-                Ok(RollingEntry {
-                    is_thread: true,
-                    key: row.get(0)?,
-                    cached_at_unix: row.get(1)?,
-                    byte_len: row.get::<_, i64>(2)?.max(0) as u64,
-                })
-            }) {
-                entries.extend(rows.flatten());
+        // 2. Eviction-eligible rolling listings.
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT cache_key, cached_at_unix, LENGTH(CAST(payload_json AS BLOB))
+             FROM reddit_listings",
+        ) && let Ok(rows) = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?.max(0) as u64,
+            ))
+        }) {
+            for (cache_key, cached_at_unix, byte_len) in rows.flatten() {
+                items.push(RollingPruneItem {
+                    key: format!("listing:{cache_key}"),
+                    cached_at_unix,
+                    byte_len,
+                });
+                candidates.push(PruneCandidate::Listing(cache_key));
             }
-            if let Ok(mut stmt) = conn.prepare(
-                "SELECT cache_key, cached_at_unix, LENGTH(CAST(payload_json AS BLOB))
-                 FROM reddit_listings",
-            ) && let Ok(rows) = stmt.query_map([], |row| {
-                Ok(RollingEntry {
-                    is_thread: false,
-                    key: row.get(0)?,
-                    cached_at_unix: row.get(1)?,
-                    byte_len: row.get::<_, i64>(2)?.max(0) as u64,
-                })
-            }) {
-                entries.extend(rows.flatten());
+        }
+
+        // 3. Eviction-eligible rolling/unreferenced media (files referenced by `archived = 1`
+        //    threads are excluded and NEVER deleted).
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT m.url_hash, m.rel_path, m.byte_len, m.cached_at_unix
+             FROM reddit_media m
+             LEFT JOIN reddit_threads t ON t.submission_id = m.submission_id
+             WHERE t.archived IS NULL OR t.archived = 0",
+        ) && let Ok(rows) = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?.max(0) as u64,
+                row.get::<_, i64>(3)?,
+            ))
+        }) {
+            for (url_hash, rel_path, byte_len, cached_at_unix) in rows.flatten() {
+                items.push(RollingPruneItem {
+                    key: format!("media:{url_hash}"),
+                    cached_at_unix,
+                    byte_len,
+                });
+                candidates.push(PruneCandidate::Media { url_hash, rel_path });
             }
+        }
 
-            entries.sort_by(|a, b| {
-                a.cached_at_unix
-                    .cmp(&b.cached_at_unix)
-                    .then_with(|| a.key.cmp(&b.key))
-            });
-
-            let mut total_bytes: u64 = entries
-                .iter()
-                .fold(0u64, |acc, e| acc.saturating_add(e.byte_len));
-
-            for entry in entries {
-                if total_bytes <= max_size_bytes {
-                    break;
-                }
-                let res = if entry.is_thread {
-                    conn.execute(
+        let evicted = plan_rolling_evictions(&items, max_age_days, max_size_bytes, now_unix);
+        for idx in evicted {
+            let Some(candidate) = candidates.get(idx) else {
+                continue;
+            };
+            match candidate {
+                PruneCandidate::Thread(submission_id) => {
+                    if let Err(e) = conn.execute(
                         "DELETE FROM reddit_threads WHERE submission_id = ?1 AND archived = 0",
-                        params![entry.key],
-                    )
-                } else {
-                    conn.execute(
+                        params![submission_id],
+                    ) {
+                        tracing::warn!(target: "scry::reddit", "Failed to prune rolling thread: {e}");
+                    } else {
+                        self.delete_media_for_submission(conn, submission_id);
+                    }
+                }
+                PruneCandidate::Listing(cache_key) => {
+                    if let Err(e) = conn.execute(
                         "DELETE FROM reddit_listings WHERE cache_key = ?1",
-                        params![entry.key],
-                    )
-                };
-                if let Err(e) = res {
-                    tracing::warn!(target: "scry::reddit", "Failed to size-prune rolling cache entry: {e}");
-                } else {
-                    total_bytes = total_bytes.saturating_sub(entry.byte_len);
+                        params![cache_key],
+                    ) {
+                        tracing::warn!(target: "scry::reddit", "Failed to prune rolling listing: {e}");
+                    }
+                }
+                PruneCandidate::Media { url_hash, rel_path } => {
+                    let path = self.resolve_media_rel_path(rel_path);
+                    let _ = std::fs::remove_file(&path);
+                    if let Err(e) = conn.execute(
+                        "DELETE FROM reddit_media WHERE url_hash = ?1",
+                        params![url_hash],
+                    ) {
+                        tracing::warn!(target: "scry::reddit", "Failed to prune rolling media row: {e}");
+                    }
                 }
             }
         }
     }
 
-    /// Prunes unarchived rolling threads and listings according to `archive`'s age and size limits.
+    /// Prunes unarchived rolling threads, listings, and unreferenced rolling media according to
+    /// `archive`'s age and size limits. Explicit calls bypass the 30-second automatic throttle.
     pub fn prune_rolling_cache(
         &self,
         archive: ArchiveSettings,
@@ -219,8 +326,9 @@ impl RedditStore {
         )
     }
 
-    /// Prunes unarchived rolling threads and listings using explicit `(max_age_days, max_size_bytes)`
-    /// budgets (`0` = unlimited for either dimension). `archived = 1` rows are permanently exempt.
+    /// Prunes unarchived rolling threads, listings, and unreferenced rolling media using explicit
+    /// `(max_age_days, max_size_bytes)` budgets (`0` = unlimited for either dimension). `archived = 1`
+    /// rows and their media files are permanently exempt. Explicit calls bypass the throttle.
     pub fn prune_rolling_cache_with_budget_bytes(
         &self,
         max_age_days: u32,
@@ -231,7 +339,7 @@ impl RedditStore {
             return Ok(());
         }
         let conn = self.open_rw()?;
-        Self::prune_rolling_conn(&conn, max_age_days, max_size_bytes, now_unix);
+        self.prune_rolling_conn(&conn, max_age_days, max_size_bytes, now_unix);
         Ok(())
     }
 
@@ -257,12 +365,14 @@ impl RedditStore {
             params![cache_key, json, now_unix],
         )
         .map_err(|e| format!("Failed to save Reddit listing: {e}"))?;
-        Self::prune_rolling_conn(
-            &conn,
-            archive.rolling_max_age_days,
-            archive.rolling_max_size_bytes(),
-            now_unix,
-        );
+        if self.prune_throttle.should_run_default(now_unix) {
+            self.prune_rolling_conn(
+                &conn,
+                archive.rolling_max_age_days,
+                archive.rolling_max_size_bytes(),
+                now_unix,
+            );
+        }
         Ok(())
     }
 
@@ -338,12 +448,14 @@ impl RedditStore {
         )
         .map_err(|e| format!("Failed to save Reddit thread: {e}"))?;
 
-        Self::prune_rolling_conn(
-            &conn,
-            archive.rolling_max_age_days,
-            archive.rolling_max_size_bytes(),
-            now_unix,
-        );
+        if self.prune_throttle.should_run_default(now_unix) {
+            self.prune_rolling_conn(
+                &conn,
+                archive.rolling_max_age_days,
+                archive.rolling_max_size_bytes(),
+                now_unix,
+            );
+        }
 
         let (final_archived, final_full): (i64, i64) = conn
             .query_row(
@@ -389,7 +501,40 @@ impl RedditStore {
             params![submission_id],
         )
         .map_err(|e| format!("Failed to delete Reddit thread: {e}"))?;
+        self.delete_media_for_submission(&conn, submission_id);
         Ok(())
+    }
+
+    /// Fast single-row indexed lookup of a thread's stored archive flags.
+    pub fn load_thread_archive_flags(
+        &self,
+        submission_id: &str,
+    ) -> Result<Option<SavedThreadFlags>, String> {
+        if !self.db_path.is_file() {
+            return Ok(None);
+        }
+        let conn = self.open_rw()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT archived, full_media_archived FROM reddit_threads WHERE submission_id = ?1",
+            )
+            .map_err(|e| format!("Failed to prepare thread flags query: {e}"))?;
+        let mut rows = stmt
+            .query(params![submission_id])
+            .map_err(|e| format!("Failed to query thread flags: {e}"))?;
+        if let Some(row) = rows
+            .next()
+            .map_err(|e| format!("Failed to read thread flags row: {e}"))?
+        {
+            let archived_i: i64 = row.get(0).map_err(|e| e.to_string())?;
+            let full_media_i: i64 = row.get(1).map_err(|e| e.to_string())?;
+            Ok(Some(SavedThreadFlags {
+                archived: archived_i != 0,
+                full_media_archived: full_media_i != 0,
+            }))
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn load_thread(&self, submission_id: &str) -> Result<Option<CachedThreadRecord>, String> {
@@ -470,32 +615,38 @@ impl RedditStore {
             )
             .unwrap_or(0)
             .max(0) as u64;
+        let rolling_media_bytes = conn
+            .query_row(
+                "SELECT COALESCE(SUM(m.byte_len), 0)
+                 FROM reddit_media m
+                 LEFT JOIN reddit_threads t ON t.submission_id = m.submission_id
+                 WHERE t.archived IS NULL OR t.archived = 0",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            .max(0) as u64;
         RedditStoreStats {
             rolling_listings,
             rolling_threads,
             archived_threads,
-            rolling_bytes: rolling_thread_bytes.saturating_add(rolling_listing_bytes),
+            rolling_bytes: rolling_thread_bytes
+                .saturating_add(rolling_listing_bytes)
+                .saturating_add(rolling_media_bytes),
         }
     }
 
     /// Computes the deterministic local path for an archived media URL inside `media_dir`.
     pub fn media_path_for_url(&self, url: &str) -> PathBuf {
-        let ext = url
-            .split('?')
-            .next()
-            .and_then(|u| u.rsplit('.').next())
-            .filter(|e| {
-                matches!(
-                    e.to_ascii_lowercase().as_str(),
-                    "jpg" | "jpeg" | "png" | "gif" | "webp"
-                )
-            })
-            .unwrap_or("jpg");
-        let mut hasher = Sha256::new();
-        hasher.update(url.as_bytes());
-        let digest = hasher.finalize();
-        let hex: String = digest.iter().take(12).map(|b| format!("{b:02x}")).collect();
-        self.media_dir.join(format!("{hex}.{ext}"))
+        let (_, filename) = Self::url_hash_and_filename(url);
+        self.media_dir.join(filename)
+    }
+
+    /// Computes the deterministic local path for an unarchived rolling media URL inside
+    /// `rolling_media_dir`.
+    pub fn rolling_media_path_for_url(&self, url: &str) -> PathBuf {
+        let (_, filename) = Self::url_hash_and_filename(url);
+        self.rolling_media_dir.join(filename)
     }
 
     /// Returns `true` if verified media bytes for `url` are already persisted on disk.
@@ -503,12 +654,73 @@ impl RedditStore {
         self.media_path_for_url(url).is_file()
     }
 
+    /// Saves verified image bytes to the permanent archive media directory with `0600`
+    /// permissions and tracks them in `reddit_media` (protected while `submission_id` is
+    /// `archived = 1`).
+    pub fn persist_verified_image_for_submission(
+        &self,
+        submission_id: Option<&str>,
+        url: &str,
+        bytes: &[u8],
+        now_unix: i64,
+    ) -> Result<PathBuf, String> {
+        verify_media_payload(bytes, None)?;
+        let (url_hash, filename) = Self::url_hash_and_filename(url);
+        let path = self.media_dir.join(&filename);
+        write_atomic_0600(&path, bytes).map_err(|e| e.to_string())?;
+        let conn = self.open_rw()?;
+        conn.execute(
+            "INSERT INTO reddit_media (url_hash, submission_id, rel_path, byte_len, cached_at_unix)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(url_hash) DO UPDATE SET
+                submission_id = COALESCE(excluded.submission_id, reddit_media.submission_id),
+                rel_path = excluded.rel_path,
+                byte_len = excluded.byte_len,
+                cached_at_unix = excluded.cached_at_unix",
+            params![url_hash, submission_id, filename, bytes.len() as i64, now_unix],
+        )
+        .map_err(|e| format!("Failed to record reddit_media row: {e}"))?;
+        Ok(path)
+    }
+
+    /// Saves verified unarchived rolling media bytes under `rolling_media_dir` (`0600`) and
+    /// tracks them in `reddit_media` so `RollingPrunePlanner` accounts for their disk usage and
+    /// evicts them on age/size budget overflow.
+    pub fn persist_rolling_media(
+        &self,
+        submission_id: Option<&str>,
+        url: &str,
+        bytes: &[u8],
+        now_unix: i64,
+    ) -> Result<PathBuf, String> {
+        verify_media_payload(bytes, None)?;
+        let (url_hash, filename) = Self::url_hash_and_filename(url);
+        let path = self.rolling_media_dir.join(&filename);
+        write_atomic_0600(&path, bytes).map_err(|e| e.to_string())?;
+        let rel_path = format!("rolling/{filename}");
+        let conn = self.open_rw()?;
+        conn.execute(
+            "INSERT INTO reddit_media (url_hash, submission_id, rel_path, byte_len, cached_at_unix)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(url_hash) DO UPDATE SET
+                submission_id = COALESCE(excluded.submission_id, reddit_media.submission_id),
+                rel_path = excluded.rel_path,
+                byte_len = excluded.byte_len,
+                cached_at_unix = excluded.cached_at_unix",
+            params![url_hash, submission_id, rel_path, bytes.len() as i64, now_unix],
+        )
+        .map_err(|e| format!("Failed to record rolling reddit_media row: {e}"))?;
+        Ok(path)
+    }
+
     /// Saves verified image bytes to the local archive media directory with `0600` permissions.
     pub fn persist_verified_image(&self, url: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-        verify_media_payload(bytes, None)?;
-        let path = self.media_path_for_url(url);
-        write_atomic_0600(&path, bytes).map_err(|e| e.to_string())?;
-        Ok(path)
+        self.persist_verified_image_for_submission(
+            None,
+            url,
+            bytes,
+            chrono::Utc::now().timestamp(),
+        )
     }
 }
 
@@ -632,5 +844,160 @@ mod tests {
             .expect("t5 archive-all");
         assert!(f5.archived);
         assert_eq!(store.stats().archived_threads, 2);
+    }
+
+    #[test]
+    fn test_reddit_media_orphan_and_rolling_cleanup_protects_archived_media() {
+        let sandbox = TestSandbox::new("reddit_media_cleanup_protects_archived");
+        let data_dir = sandbox.path().join("data/reddit");
+        let rolling_dir = sandbox.path().join("rolling_cache/reddit");
+        let store = RedditStore::new_with_rolling_dir(data_dir, rolling_dir.clone());
+        let day = 86_400i64;
+        let now = 1_700_000_000i64;
+
+        // Valid 1x1 PNG payload for verified_io
+        let png_bytes: Vec<u8> = vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let unlimited = ArchiveSettings {
+            retention_policy: RetentionPolicy::RollingWithArchived,
+            rolling_max_age_days: 0,
+            rolling_max_size_mib: 0,
+            archive_full_media_by_default: false,
+        };
+
+        // 1. Archived thread with persisted media (40 days old)
+        store
+            .save_thread(&sample_tree("arch_t", 100), unlimited, true, true, now - 40 * day)
+            .expect("save arch_t");
+        let arch_media_path = store
+            .persist_verified_image_for_submission(
+                Some("arch_t"),
+                "https://i.redd.it/arch_keep.png",
+                &png_bytes,
+                now - 40 * day,
+            )
+            .expect("persist arch media");
+
+        // 2. Rolling thread with rolling media (40 days old)
+        store
+            .save_thread(&sample_tree("roll_t", 100), unlimited, false, false, now - 40 * day)
+            .expect("save roll_t");
+        let roll_media_path = store
+            .persist_rolling_media(
+                Some("roll_t"),
+                "https://i.redd.it/roll_evict.png",
+                &png_bytes,
+                now - 40 * day,
+            )
+            .expect("persist rolling media");
+        assert!(roll_media_path.starts_with(&rolling_dir));
+
+        // 3. Orphan media (no submission_id, 40 days old)
+        let orphan_media_path = store
+            .persist_verified_image_for_submission(
+                None,
+                "https://i.redd.it/orphan_evict.png",
+                &png_bytes,
+                now - 40 * day,
+            )
+            .expect("persist orphan media");
+
+        // 4. Delete-target thread with media (recent, deleted explicitly via delete_thread)
+        store
+            .save_thread(&sample_tree("del_t", 100), unlimited, true, true, now)
+            .expect("save del_t");
+        let del_media_path = store
+            .persist_verified_image_for_submission(
+                Some("del_t"),
+                "https://i.redd.it/del_remove.png",
+                &png_bytes,
+                now,
+            )
+            .expect("persist del media");
+
+        assert!(arch_media_path.is_file());
+        assert!(roll_media_path.is_file());
+        assert!(orphan_media_path.is_file());
+        assert!(del_media_path.is_file());
+
+        // Age prune (30d): evicts rolling thread + rolling media + orphan media,
+        // NEVER touches archived thread media!
+        store
+            .prune_rolling_cache_with_budget_bytes(30, 0, now)
+            .expect("age prune");
+        assert!(
+            arch_media_path.is_file(),
+            "archived = 1 thread media must NEVER be deleted on prune"
+        );
+        assert!(
+            !roll_media_path.is_file(),
+            "rolling thread media must be deleted on prune"
+        );
+        assert!(
+            !orphan_media_path.is_file(),
+            "orphan media must be deleted on prune"
+        );
+
+        // Explicit delete_thread cleans up that thread's media while preserving arch_t's media
+        store.delete_thread("del_t").expect("delete_thread");
+        assert!(
+            !del_media_path.is_file(),
+            "delete_thread must clean up thread's tracked media"
+        );
+        assert!(
+            arch_media_path.is_file(),
+            "archived = 1 thread media must survive unrelated delete_thread"
+        );
+    }
+
+    #[test]
+    fn test_reddit_store_30s_throttle_on_auto_save_and_explicit_prune_bypass() {
+        let sandbox = TestSandbox::new("reddit_store_throttle");
+        let store = RedditStore::new(sandbox.path().join("reddit"));
+        let day = 86_400i64;
+        let t0 = 1_700_000_000i64;
+
+        let policy = ArchiveSettings {
+            retention_policy: RetentionPolicy::RollingWithArchived,
+            rolling_max_age_days: 30,
+            rolling_max_size_mib: 0,
+            archive_full_media_by_default: false,
+        };
+
+        // First save at t0 triggers automatic prune (sets throttle timestamp = t0)
+        store
+            .save_thread(&sample_tree("recent1", 100), policy, false, false, t0)
+            .expect("save recent1");
+
+        // Insert an expired row using unlimited policy (won't prune) at t0 - 40d, then save
+        // another row at t0 + 5s (within 30s throttle window): automatic prune is skipped!
+        let unlimited = ArchiveSettings {
+            rolling_max_age_days: 0,
+            ..policy
+        };
+        store
+            .save_thread(&sample_tree("expired_a", 100), unlimited, false, false, t0 - 40 * day)
+            .expect("save expired_a");
+        store
+            .save_thread(&sample_tree("recent2", 100), policy, false, false, t0 + 5)
+            .expect("save recent2 within throttle");
+        assert!(
+            store.load_thread("expired_a").expect("q").is_some(),
+            "automatic prune must be throttled within 30s"
+        );
+
+        // Explicit prune_rolling_cache bypasses the 30s throttle immediately!
+        store
+            .prune_rolling_cache(policy, t0 + 5)
+            .expect("explicit prune");
+        assert!(
+            store.load_thread("expired_a").expect("q").is_none(),
+            "explicit prune_rolling_cache must bypass throttle"
+        );
     }
 }

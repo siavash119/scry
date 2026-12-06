@@ -8,11 +8,12 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 use scry_core::{
-    ArchiveSettings, AuthRecoveryAction, AuthRecoveryState, CardWidthMode, CookieDomainSpec,
-    EphemeralMediaRole, FeedItem, FlatNestedTree, FlatTreeNeighbors, MediaExpansionMode, MediaKey,
-    NavAction, NestedStreamCommand, NestedStreamOutcome, PluginKeybindSpec, PluginTabStore,
-    RetentionPolicy, STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA, STREAM_ACTION_TOGGLE_ARCHIVE_THREAD,
-    StreamCommand, StreamScrollTarget, TabId, TimestampDisplayMode, VirtualStream,
+    ArchiveSettings, ArchiveToggleEffect, AuthRecoveryAction, AuthRecoveryState, CardWidthMode,
+    CookieDomainSpec, EphemeralMediaRole, FeedItem, FlatNestedTree, FlatTreeNeighbors,
+    MediaExpansionMode, MediaKey, NavAction, NestedStreamCommand, NestedStreamOutcome,
+    PluginKeybindSpec, PluginTabStore, RetentionPolicy, STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA,
+    STREAM_ACTION_TOGGLE_ARCHIVE_THREAD, StreamCommand, StreamScrollTarget, TabId,
+    ThreadArchiveState, TimestampDisplayMode, VirtualStream,
 };
 use scry_runtime::cookies::SharedCookieStore;
 use scry_runtime::plugin::{
@@ -21,9 +22,10 @@ use scry_runtime::plugin::{
     PluginUpdateContext, SearchStatus,
 };
 use scry_runtime::{
-    PluginContext, PluginHeaderAction, PluginRouteMeta, PluginSettingsSection, ScrollAlignMode,
-    ScrollIntent, ScrollOp, ScrollSlot, SettingsSectionSpec, StreamScrollerKind,
-    format_last_refreshed_pill, is_cache_stale,
+    ArchiveSettingsDrafts, PluginContext, PluginHeaderAction, PluginRouteMeta,
+    PluginSettingsSection, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
+    SettingsSectionSpec, StreamScrollerKind, clamp_rolling_age_days, clamp_rolling_size_mib,
+    format_last_refreshed_pill, is_cache_stale, step_rolling_age_days, step_rolling_size_mib,
 };
 
 use crate::client::{RedditClient, RedditClientError, reddit_cookie_domain_specs};
@@ -61,11 +63,9 @@ pub struct RedditTabSession {
     pub route: RedditRoute,
     pub listing: Option<RedditListingPage>,
     pub thread: Option<RedditCommentTree>,
-    pub is_archived: bool,
-    pub is_full_media_archived: bool,
+    pub archive_state: ThreadArchiveState,
     pub full_media_inflight: usize,
     pub archived_media_urls: HashSet<String>,
-    pub explicitly_unarchived: bool,
     pub last_refreshed_unix: Option<i64>,
     pub loading: bool,
     pub loading_more: bool,
@@ -100,11 +100,9 @@ impl RedditTabSession {
             route,
             listing: None,
             thread: None,
-            is_archived: false,
-            is_full_media_archived: false,
+            archive_state: ThreadArchiveState::new(),
             full_media_inflight: 0,
             archived_media_urls: HashSet::new(),
-            explicitly_unarchived: false,
             last_refreshed_unix: None,
             loading: false,
             loading_more: false,
@@ -133,6 +131,17 @@ impl RedditTabSession {
     /// Resolves the [`MediaKey`] stored in `MediaStore` for a downloaded media URL, if ready.
     pub fn media_key_for_url(&self, url: &str) -> Option<MediaKey> {
         self.downloaded_media.get(url).cloned()
+    }
+
+    /// Returns `true` if the open thread has at least one full-media URL not yet verified in
+    /// `archived_media_urls`.
+    pub fn has_missing_archive_media(&self) -> bool {
+        let Some(tree) = &self.thread else {
+            return false;
+        };
+        RedditCore::collect_full_media_urls_for_tree(tree)
+            .iter()
+            .any(|url| !self.archived_media_urls.contains(url))
     }
 
     pub fn visible_submission_indices(&self, settings: &RedditSettings) -> Vec<usize> {
@@ -808,11 +817,15 @@ pub enum RedditMessage {
     SetRetentionPolicy(RetentionPolicy),
     ToggleArchiveDownloadMedia(bool),
     SetRollingMaxAgeDaysInput(String),
+    CommitRollingMaxAgeDaysInput,
     StepRollingMaxAgeDays(i32),
     SetRollingMaxAgeDays(u32),
     SetRollingMaxSizeMibInput(String),
+    CommitRollingMaxSizeMibInput,
     StepRollingMaxSizeMib(i32),
     SetRollingMaxSizeMib(u32),
+    PruneRollingCache,
+    StoreStatsLoaded(RedditStoreStats),
     SetCustomDataDirText(String),
     ResetCustomDataDir,
     SetUserAgent(String),
@@ -956,9 +969,9 @@ pub struct RedditCore {
     pub store: RedditStore,
     pub cached_store_stats: RedditStoreStats,
     pub max_card_width_draft: String,
-    pub rolling_max_age_draft: String,
-    pub rolling_max_size_draft: String,
+    pub archive_drafts: ArchiveSettingsDrafts,
     pub default_data_dir: PathBuf,
+    pub rolling_cache_dir: PathBuf,
     pub shell_user_agent: Option<String>,
     pub allow_account_cookies_in_private: bool,
     pub is_sandboxed: bool,
@@ -974,6 +987,7 @@ impl Default for RedditCore {
 impl RedditCore {
     pub fn new() -> Self {
         let default_dir = std::env::temp_dir().join("scry-reddit-default");
+        let rolling_cache_dir = default_dir.join("rolling_media");
         let cookies = SharedCookieStore::in_memory_with_specs(
             "reddit.com",
             &reddit_cookie_domain_specs(),
@@ -985,18 +999,12 @@ impl RedditCore {
             settings.request_interval_ms,
             settings.enforce_rate_limits,
         );
-        let store = RedditStore::new(default_dir.clone());
+        let store =
+            RedditStore::new_with_rolling_dir(default_dir.clone(), rolling_cache_dir.clone());
+        let archive_drafts =
+            ArchiveSettingsDrafts::from_settings(settings.archive_override.settings);
         Self {
-            rolling_max_age_draft: settings
-                .archive_override
-                .settings
-                .rolling_max_age_days
-                .to_string(),
-            rolling_max_size_draft: settings
-                .archive_override
-                .settings
-                .rolling_max_size_mib
-                .to_string(),
+            archive_drafts,
             settings,
             global_archive,
             cookies,
@@ -1006,6 +1014,7 @@ impl RedditCore {
             max_card_width_draft: crate::model::settings::DEFAULT_REDDIT_MAX_CARD_WIDTH_PX
                 .to_string(),
             default_data_dir: default_dir,
+            rolling_cache_dir,
             shell_user_agent: None,
             allow_account_cookies_in_private: false,
             is_sandboxed: false,
@@ -1017,7 +1026,9 @@ impl RedditCore {
     pub fn with_base_url(base_url: impl Into<String>, data_dir: PathBuf) -> Self {
         let mut core = Self::new();
         core.default_data_dir = data_dir.clone();
-        core.store = RedditStore::new(data_dir);
+        core.rolling_cache_dir = data_dir.join("rolling_media");
+        core.store =
+            RedditStore::new_with_rolling_dir(data_dir, core.rolling_cache_dir.clone());
         core.client = RedditClient::with_base_url(
             base_url,
             core.cookies.clone(),
@@ -1034,18 +1045,8 @@ impl RedditCore {
     }
 
     fn sync_archive_drafts(&mut self) {
-        self.rolling_max_age_draft = self
-            .settings
-            .archive_override
-            .settings
-            .rolling_max_age_days
-            .to_string();
-        self.rolling_max_size_draft = self
-            .settings
-            .archive_override
-            .settings
-            .rolling_max_size_mib
-            .to_string();
+        self.archive_drafts
+            .sync_from(self.settings.archive_override.settings);
     }
 
     fn effective_data_dir(&self) -> PathBuf {
@@ -1056,7 +1057,126 @@ impl RedditCore {
     }
 
     fn refresh_store_path(&mut self) {
-        self.store = RedditStore::new(self.effective_data_dir());
+        self.store = RedditStore::new_with_rolling_dir(
+            self.effective_data_dir(),
+            self.rolling_cache_dir.clone(),
+        );
+    }
+
+    fn spawn_refresh_store_stats(&self) -> PluginTask<RedditMessage> {
+        let store = self.store.clone();
+        PluginTask::future(async move {
+            let stats = tokio::task::spawn_blocking(move || store.stats())
+                .await
+                .unwrap_or_default();
+            RedditMessage::StoreStatsLoaded(stats)
+        })
+    }
+
+    fn spawn_save_listing(
+        &self,
+        cache_key: String,
+        page: RedditListingPage,
+        archive: ArchiveSettings,
+        now_unix: i64,
+    ) -> PluginTask<RedditMessage> {
+        let store = self.store.clone();
+        PluginTask::future(async move {
+            let stats = tokio::task::spawn_blocking(move || {
+                if let Err(e) = store.save_listing(&cache_key, &page, archive, now_unix) {
+                    tracing::warn!(target: "scry::reddit", "Failed to cache Reddit listing: {e}");
+                }
+                store.stats()
+            })
+            .await
+            .unwrap_or_default();
+            RedditMessage::StoreStatsLoaded(stats)
+        })
+    }
+
+    fn spawn_save_thread(
+        &self,
+        tree: RedditCommentTree,
+        archive: ArchiveSettings,
+        explicit_archive: bool,
+        full_media_archived: bool,
+        now_unix: i64,
+    ) -> PluginTask<RedditMessage> {
+        let store = self.store.clone();
+        PluginTask::future(async move {
+            let stats = tokio::task::spawn_blocking(move || {
+                if let Err(e) = store.save_thread(
+                    &tree,
+                    archive,
+                    explicit_archive,
+                    full_media_archived,
+                    now_unix,
+                ) {
+                    tracing::warn!(target: "scry::reddit", "Failed to save Reddit thread: {e}");
+                }
+                store.stats()
+            })
+            .await
+            .unwrap_or_default();
+            RedditMessage::StoreStatsLoaded(stats)
+        })
+    }
+
+    fn spawn_set_thread_archived(
+        &self,
+        submission_id: String,
+        archived: bool,
+    ) -> PluginTask<RedditMessage> {
+        let store = self.store.clone();
+        PluginTask::future(async move {
+            let stats = tokio::task::spawn_blocking(move || {
+                if let Err(e) = store.set_thread_archived(&submission_id, archived) {
+                    tracing::warn!(target: "scry::reddit", "Failed to update thread archived flag: {e}");
+                }
+                store.stats()
+            })
+            .await
+            .unwrap_or_default();
+            RedditMessage::StoreStatsLoaded(stats)
+        })
+    }
+
+    fn spawn_delete_thread(&self, submission_id: String) -> PluginTask<RedditMessage> {
+        let store = self.store.clone();
+        PluginTask::future(async move {
+            let stats = tokio::task::spawn_blocking(move || {
+                if let Err(e) = store.delete_thread(&submission_id) {
+                    tracing::warn!(target: "scry::reddit", "Failed to delete Reddit thread: {e}");
+                }
+                store.stats()
+            })
+            .await
+            .unwrap_or_default();
+            RedditMessage::StoreStatsLoaded(stats)
+        })
+    }
+
+    fn spawn_prune_rolling_cache(&self, archive: ArchiveSettings, now_unix: i64) -> PluginTask<RedditMessage> {
+        let store = self.store.clone();
+        PluginTask::future(async move {
+            let stats = tokio::task::spawn_blocking(move || {
+                if let Err(e) = store.prune_rolling_cache(archive, now_unix) {
+                    tracing::warn!(target: "scry::reddit", "Failed to prune Reddit rolling cache: {e}");
+                }
+                store.stats()
+            })
+            .await
+            .unwrap_or_default();
+            RedditMessage::StoreStatsLoaded(stats)
+        })
+    }
+
+    fn seed_persisted_media_urls(&self, sess: &mut RedditTabSession, tree: &RedditCommentTree) {
+        for url in Self::collect_full_media_urls_for_tree(tree) {
+            if !sess.archived_media_urls.contains(&url) && self.store.has_persisted_media(&url) {
+                sess.archived_media_urls.insert(url);
+            }
+        }
     }
 
     fn effective_user_agent(&self) -> String {
@@ -1134,11 +1254,16 @@ impl RedditCore {
                         && sort.is_none()
                         && let Ok(Some(rec)) = self.store.load_thread(submission_id)
                     {
-                        session.thread = Some(rec.tree);
+                        let tree = rec.tree;
+                        self.seed_persisted_media_urls(session, &tree);
+                        session.thread = Some(tree);
                         session.listing = None;
-                        session.is_archived = rec.archived;
-                        session.is_full_media_archived = rec.full_media_archived;
-                        session.explicitly_unarchived = false;
+                        session.archive_state = ThreadArchiveState {
+                            is_archived: rec.archived,
+                            is_full_media_archived: rec.full_media_archived,
+                            full_media_downloading: false,
+                            explicitly_unarchived: false,
+                        };
                         session.last_refreshed_unix = Some(rec.cached_at_unix);
                         session.loading = false;
                         if !is_cache_stale(
@@ -1317,10 +1442,12 @@ impl RedditCore {
     ) -> PluginTask<RedditMessage> {
         let urls = Self::collect_full_media_urls_for_tree(tree);
         if urls.is_empty() {
+            sess.archive_state.finish_full_media_download(true);
             return PluginTask::none();
         }
         let mut tasks = Vec::new();
         let ua = self.effective_user_agent();
+        let submission_id = tree.submission.id.clone();
         for url in urls {
             if sess.archived_media_urls.contains(&url) {
                 continue;
@@ -1333,13 +1460,20 @@ impl RedditCore {
             let client = self.client.clone();
             let store = self.store.clone();
             let ua_clone = ua.clone();
+            let sub_id_clone = submission_id.clone();
             tasks.push(PluginTask::future(async move {
                 let persisted_path = match client.fetch_media_bytes(&url, &ua_clone).await {
                     Ok(bytes) => {
                         let store_bg = store.clone();
                         let url_bg = url.clone();
+                        let now = chrono::Utc::now().timestamp();
                         match tokio::task::spawn_blocking(move || {
-                            store_bg.persist_verified_image(&url_bg, &bytes)
+                            store_bg.persist_verified_image_for_submission(
+                                Some(&sub_id_clone),
+                                &url_bg,
+                                &bytes,
+                                now,
+                            )
                         })
                         .await
                         {
@@ -1376,6 +1510,10 @@ impl RedditCore {
             }));
         }
         if tasks.is_empty() {
+            if sess.full_media_inflight == 0 {
+                let all_verified = !sess.has_missing_archive_media();
+                sess.archive_state.finish_full_media_download(all_verified);
+            }
             PluginTask::none()
         } else {
             PluginTask::batch(tasks)
@@ -1412,6 +1550,7 @@ impl PluginCore for RedditCore {
         _tabs: &mut PluginTabStore<Self::TabState>,
     ) -> PluginTask<Self::Message> {
         self.default_data_dir = ctx.plugin_data_dir.clone();
+        self.rolling_cache_dir = ctx.rolling_cache_dir.clone();
         self.is_sandboxed = ctx.is_sandboxed;
         self.shell_user_agent = Some(ctx.default_user_agent.clone());
         self.allow_account_cookies_in_private = ctx.use_account_cookies_in_private_tabs;
@@ -1424,13 +1563,12 @@ impl PluginCore for RedditCore {
         self.max_card_width_draft = self.settings.max_card_width_px.to_string();
         self.sync_archive_drafts();
         self.refresh_store_path();
-        self.cached_store_stats = self.store.stats();
         self.client = RedditClient::new(
             self.cookies.clone(),
             self.settings.request_interval_ms,
             self.settings.enforce_rate_limits,
         );
-        PluginTask::none()
+        self.spawn_refresh_store_stats()
     }
 
     fn settings(&self) -> Self::Settings {
@@ -1446,7 +1584,6 @@ impl PluginCore for RedditCore {
         self.max_card_width_draft = self.settings.max_card_width_px.to_string();
         self.sync_archive_drafts();
         self.refresh_store_path();
-        self.cached_store_stats = self.store.stats();
         self.client.set_rate_limit_config(
             self.settings.request_interval_ms,
             self.settings.enforce_rate_limits,
@@ -1454,7 +1591,7 @@ impl PluginCore for RedditCore {
     }
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
-        self.global_archive = settings.effective_archive_settings(REDDIT_PLUGIN_ID);
+        self.global_archive = settings.archive;
     }
 
     fn cookie_store(&self) -> Option<SharedCookieStore> {
@@ -1642,64 +1779,56 @@ impl PluginCore for RedditCore {
             }
             RedditMessage::ToggleArchiveThread(tab_id) => {
                 let is_priv = state.is_tab_private(tab_id);
-                if !is_priv
-                    && let Some(sess) = state.tab_mut(tab_id)
+                if let Some(sess) = state.tab_mut(tab_id)
                     && let Some(tree) = sess.thread.clone()
                 {
                     let effective = self.effective_archive();
                     let now = chrono::Utc::now().timestamp();
-                    if !sess.is_archived {
-                        sess.explicitly_unarchived = false;
-                        let want_full =
-                            effective.archive_full_media_by_default || sess.is_full_media_archived;
-                        if let Ok(flags) =
-                            self.store.save_thread(&tree, effective, true, want_full, now)
-                        {
-                            sess.is_archived = flags.archived;
-                            sess.is_full_media_archived = flags.full_media_archived;
-                            self.cached_store_stats = self.store.stats();
-                            if sess.is_full_media_archived {
+                    if let Some(effect) = sess.archive_state.toggle_archive(is_priv, effective) {
+                        match effect {
+                            ArchiveToggleEffect::Archive {
+                                download_full_media,
+                            } => {
+                                let save_task = self.spawn_save_thread(
+                                    tree.clone(),
+                                    effective,
+                                    true,
+                                    download_full_media,
+                                    now,
+                                );
+                                let media_task = if download_full_media {
+                                    self.spawn_full_media_archive_downloads(tab_id, sess, &tree)
+                                } else {
+                                    PluginTask::none()
+                                };
+                                out.tasks = PluginTask::batch(vec![save_task, media_task]);
+                            }
+                            ArchiveToggleEffect::DemoteToRolling => {
+                                sess.archived_media_urls.clear();
+                                sess.full_media_inflight = 0;
                                 out.tasks =
-                                    self.spawn_full_media_archive_downloads(tab_id, sess, &tree);
+                                    self.spawn_set_thread_archived(tree.submission.id, false);
                             }
-                        }
-                    } else {
-                        let unarchive_ok = match effective.retention_policy {
-                            RetentionPolicy::RollingWithArchived => {
-                                self.store.set_thread_archived(&tree.submission.id, false)
+                            ArchiveToggleEffect::RemoveFromArchive => {
+                                sess.archived_media_urls.clear();
+                                sess.full_media_inflight = 0;
+                                out.tasks = self.spawn_delete_thread(tree.submission.id);
                             }
-                            RetentionPolicy::ArchivedOnly => {
-                                self.store.delete_thread(&tree.submission.id)
-                            }
-                            RetentionPolicy::ArchiveEverything => {
-                                sess.explicitly_unarchived = true;
-                                self.store.delete_thread(&tree.submission.id)
-                            }
-                        };
-                        if unarchive_ok.is_ok() {
-                            sess.is_archived = false;
-                            sess.is_full_media_archived = false;
-                            sess.archived_media_urls.clear();
-                            self.cached_store_stats = self.store.stats();
                         }
                     }
                 }
             }
             RedditMessage::ArchiveThreadFullMedia(tab_id) => {
                 let is_priv = state.is_tab_private(tab_id);
-                if !is_priv
-                    && let Some(sess) = state.tab_mut(tab_id)
+                if let Some(sess) = state.tab_mut(tab_id)
                     && let Some(tree) = sess.thread.clone()
+                    && sess.archive_state.request_full_media(is_priv)
                 {
                     let effective = self.effective_archive();
                     let now = chrono::Utc::now().timestamp();
-                    sess.explicitly_unarchived = false;
-                    if let Ok(flags) = self.store.save_thread(&tree, effective, true, true, now) {
-                        sess.is_archived = flags.archived;
-                        sess.is_full_media_archived = true;
-                        self.cached_store_stats = self.store.stats();
-                        out.tasks = self.spawn_full_media_archive_downloads(tab_id, sess, &tree);
-                    }
+                    let save_task = self.spawn_save_thread(tree.clone(), effective, true, true, now);
+                    let media_task = self.spawn_full_media_archive_downloads(tab_id, sess, &tree);
+                    out.tasks = PluginTask::batch(vec![save_task, media_task]);
                 }
             }
             RedditMessage::ArchiveMediaPersisted {
@@ -1711,6 +1840,11 @@ impl PluginCore for RedditCore {
                     sess.full_media_inflight = sess.full_media_inflight.saturating_sub(1);
                     if persisted_path.is_some() {
                         sess.archived_media_urls.insert(url);
+                    }
+                    if sess.full_media_inflight == 0 {
+                        let all_verified = !sess.has_missing_archive_media();
+                        sess.archive_state.finish_full_media_download(all_verified);
+                        out.tasks = self.spawn_refresh_store_stats();
                     }
                 }
             }
@@ -2153,19 +2287,21 @@ impl PluginCore for RedditCore {
                                 op: ScrollOp::SnapTop,
                             });
                         }
-                        if !is_priv && let Some(ref cur) = sess.listing {
-                            if let Err(e) = self.store.save_listing(
-                                &route.cache_key(),
+                        let save_task = if !is_priv
+                            && let Some(cur) = sess.listing.clone()
+                        {
+                            self.spawn_save_listing(
+                                route.cache_key(),
                                 cur,
                                 self.effective_archive(),
                                 now,
-                            ) {
-                                tracing::warn!(target: "scry::reddit", "Failed to cache Reddit listing: {e}");
-                            }
-                            self.cached_store_stats = self.store.stats();
-                        }
+                            )
+                        } else {
+                            PluginTask::none()
+                        };
                         let thumb_urls = Self::collect_thumb_urls_for_session(sess);
-                        out.tasks = self.spawn_media_downloads(tab_id, sess, thumb_urls, false);
+                        let thumb_task = self.spawn_media_downloads(tab_id, sess, thumb_urls, false);
+                        out.tasks = PluginTask::batch(vec![save_task, thumb_task]);
                     }
                     Err(RedditClientError::AuthRecovery(st)) => {
                         sess.auth_recovery = Some(st);
@@ -2192,30 +2328,18 @@ impl PluginCore for RedditCore {
                         sess.last_refreshed_unix = Some(now);
                         let title = tree.submission.title.clone();
                         let effective = self.effective_archive();
-                        let skip_rearchive = sess.explicitly_unarchived
-                            && effective.retention_policy == RetentionPolicy::ArchiveEverything;
-                        let mut archive_media_task = PluginTask::none();
-                        if !is_priv && !skip_rearchive {
-                            let want_full = sess.is_full_media_archived
-                                || (effective.archive_full_media_by_default
-                                    && (sess.is_archived
-                                        || effective.retention_policy
-                                            == RetentionPolicy::ArchiveEverything));
-                            if let Ok(flags) = self.store.save_thread(
-                                &tree,
-                                effective,
-                                sess.is_archived,
-                                want_full,
-                                now,
-                            ) {
-                                sess.is_archived = flags.archived;
-                                sess.is_full_media_archived = flags.full_media_archived;
-                                if sess.is_full_media_archived {
-                                    archive_media_task = self
-                                        .spawn_full_media_archive_downloads(tab_id, sess, &tree);
-                                }
-                            }
-                        }
+
+                        let (stored_archived, stored_full_media) = if !is_priv {
+                            self.seed_persisted_media_urls(sess, &tree);
+                            self.store
+                                .load_thread_archive_flags(&tree.submission.id)
+                                .ok()
+                                .flatten()
+                                .map(|f| (f.archived, f.full_media_archived))
+                                .unwrap_or((false, false))
+                        } else {
+                            (false, false)
+                        };
                         sess.thread = Some(tree);
                         sess.listing = None;
                         sess.stream.focused_idx = 0;
@@ -2225,12 +2349,37 @@ impl PluginCore for RedditCore {
                             scroller: StreamScrollerKind::Primary,
                             op: ScrollOp::SnapTop,
                         });
-                        if !is_priv {
-                            self.cached_store_stats = self.store.stats();
+
+                        let has_missing_media = !is_priv && sess.has_missing_archive_media();
+                        let effect = sess.archive_state.on_thread_refreshed(
+                            is_priv,
+                            effective,
+                            stored_archived,
+                            stored_full_media,
+                            has_missing_media,
+                        );
+
+                        let mut save_task = PluginTask::none();
+                        let mut archive_media_task = PluginTask::none();
+                        if let Some(tree_clone) = sess.thread.clone() {
+                            if effect.persist_permanent || effect.persist_rolling {
+                                save_task = self.spawn_save_thread(
+                                    tree_clone.clone(),
+                                    effective,
+                                    effect.persist_permanent,
+                                    sess.archive_state.is_full_media_archived,
+                                    now,
+                                );
+                            }
+                            if effect.download_missing_full_media {
+                                archive_media_task = self
+                                    .spawn_full_media_archive_downloads(tab_id, sess, &tree_clone);
+                            }
                         }
                         let thumb_urls = Self::collect_thumb_urls_for_session(sess);
                         let thumb_task = self.spawn_media_downloads(tab_id, sess, thumb_urls, false);
-                        out.tasks = PluginTask::batch(vec![thumb_task, archive_media_task]);
+                        out.tasks =
+                            PluginTask::batch(vec![save_task, thumb_task, archive_media_task]);
                         out.title_updates.push((tab_id, title));
                     }
                     Err(RedditClientError::AuthRecovery(st)) => {
@@ -2250,34 +2399,48 @@ impl PluginCore for RedditCore {
                 if let Some(sess) = state.tab_mut(tab_id) {
                     match result {
                         Ok(nodes) => {
-                            let mut archive_media_task = PluginTask::none();
                             let effective = self.effective_archive();
-                            let skip_rearchive = sess.explicitly_unarchived
-                                && effective.retention_policy == RetentionPolicy::ArchiveEverything;
                             if let Some(tree) = sess.thread.as_mut() {
                                 tree.replace_more_stub(&stub_id, nodes);
-                                if !is_priv && !skip_rearchive {
+                            }
+                            let mut save_task = PluginTask::none();
+                            let mut archive_media_task = PluginTask::none();
+                            if let Some(tree_clone) = sess.thread.clone() {
+                                if !is_priv {
+                                    self.seed_persisted_media_urls(sess, &tree_clone);
+                                }
+                                let has_missing_media =
+                                    !is_priv && sess.has_missing_archive_media();
+                                let effect = sess.archive_state.on_thread_refreshed(
+                                    is_priv,
+                                    effective,
+                                    sess.archive_state.is_archived,
+                                    sess.archive_state.is_full_media_archived,
+                                    has_missing_media,
+                                );
+                                if effect.persist_permanent || effect.persist_rolling {
                                     let now = chrono::Utc::now().timestamp();
-                                    let _ = self.store.save_thread(
-                                        tree,
+                                    save_task = self.spawn_save_thread(
+                                        tree_clone.clone(),
                                         effective,
-                                        sess.is_archived,
-                                        sess.is_full_media_archived,
+                                        effect.persist_permanent,
+                                        sess.archive_state.is_full_media_archived,
                                         now,
                                     );
                                 }
-                            }
-                            if !is_priv
-                                && sess.is_full_media_archived
-                                && let Some(tree_clone) = sess.thread.clone()
-                            {
-                                archive_media_task = self
-                                    .spawn_full_media_archive_downloads(tab_id, sess, &tree_clone);
+                                if effect.download_missing_full_media {
+                                    archive_media_task = self.spawn_full_media_archive_downloads(
+                                        tab_id,
+                                        sess,
+                                        &tree_clone,
+                                    );
+                                }
                             }
                             let thumb_urls = Self::collect_thumb_urls_for_session(sess);
                             let thumb_task =
                                 self.spawn_media_downloads(tab_id, sess, thumb_urls, false);
-                            out.tasks = PluginTask::batch(vec![thumb_task, archive_media_task]);
+                            out.tasks =
+                                PluginTask::batch(vec![save_task, thumb_task, archive_media_task]);
                         }
                         Err(RedditClientError::AuthRecovery(st)) => {
                             sess.auth_recovery = Some(st);
@@ -2387,52 +2550,66 @@ impl PluginCore for RedditCore {
                 out.save_settings = true;
             }
             RedditMessage::SetRollingMaxAgeDaysInput(raw) => {
-                self.rolling_max_age_draft = raw;
-                if let Ok(parsed) = self.rolling_max_age_draft.trim().parse::<u32>() {
+                if let Some(clamped) = self.archive_drafts.update_age_draft(&raw) {
                     self.settings.archive_override.inherit_global = false;
-                    self.settings.archive_override.settings.rolling_max_age_days =
-                        parsed.min(3650);
+                    self.settings.archive_override.settings.rolling_max_age_days = clamped;
                     out.save_settings = true;
                 }
             }
+            RedditMessage::CommitRollingMaxAgeDaysInput => {
+                self.sync_archive_drafts();
+            }
             RedditMessage::StepRollingMaxAgeDays(delta) => {
-                let cur = self.settings.archive_override.settings.rolling_max_age_days as i32;
-                let next = (cur + delta).clamp(0, 3650) as u32;
+                let next = step_rolling_age_days(
+                    self.settings.archive_override.settings.rolling_max_age_days,
+                    delta,
+                );
                 self.settings.archive_override.inherit_global = false;
                 self.settings.archive_override.settings.rolling_max_age_days = next;
-                self.rolling_max_age_draft = next.to_string();
+                self.sync_archive_drafts();
                 out.save_settings = true;
             }
             RedditMessage::SetRollingMaxAgeDays(v) => {
-                let next = v.min(3650);
+                let next = clamp_rolling_age_days(v);
                 self.settings.archive_override.inherit_global = false;
                 self.settings.archive_override.settings.rolling_max_age_days = next;
-                self.rolling_max_age_draft = next.to_string();
+                self.sync_archive_drafts();
                 out.save_settings = true;
             }
             RedditMessage::SetRollingMaxSizeMibInput(raw) => {
-                self.rolling_max_size_draft = raw;
-                if let Ok(parsed) = self.rolling_max_size_draft.trim().parse::<u32>() {
+                if let Some(clamped) = self.archive_drafts.update_size_draft(&raw) {
                     self.settings.archive_override.inherit_global = false;
-                    self.settings.archive_override.settings.rolling_max_size_mib =
-                        parsed.min(1_048_576);
+                    self.settings.archive_override.settings.rolling_max_size_mib = clamped;
                     out.save_settings = true;
                 }
             }
+            RedditMessage::CommitRollingMaxSizeMibInput => {
+                self.sync_archive_drafts();
+            }
             RedditMessage::StepRollingMaxSizeMib(delta) => {
-                let cur = self.settings.archive_override.settings.rolling_max_size_mib as i32;
-                let next = (cur + delta).clamp(0, 1_048_576) as u32;
+                let next = step_rolling_size_mib(
+                    self.settings.archive_override.settings.rolling_max_size_mib,
+                    delta,
+                );
                 self.settings.archive_override.inherit_global = false;
                 self.settings.archive_override.settings.rolling_max_size_mib = next;
-                self.rolling_max_size_draft = next.to_string();
+                self.sync_archive_drafts();
                 out.save_settings = true;
             }
             RedditMessage::SetRollingMaxSizeMib(v) => {
-                let next = v.min(1_048_576);
+                let next = clamp_rolling_size_mib(v);
                 self.settings.archive_override.inherit_global = false;
                 self.settings.archive_override.settings.rolling_max_size_mib = next;
-                self.rolling_max_size_draft = next.to_string();
+                self.sync_archive_drafts();
                 out.save_settings = true;
+            }
+            RedditMessage::PruneRollingCache => {
+                let effective = self.effective_archive();
+                let now = chrono::Utc::now().timestamp();
+                out.tasks = self.spawn_prune_rolling_cache(effective, now);
+            }
+            RedditMessage::StoreStatsLoaded(stats) => {
+                self.cached_store_stats = stats;
             }
             RedditMessage::SetCustomDataDirText(raw) => {
                 let trimmed = raw.trim();
@@ -2442,11 +2619,13 @@ impl PluginCore for RedditCore {
                     Some(PathBuf::from(trimmed))
                 };
                 self.refresh_store_path();
+                out.tasks = self.spawn_refresh_store_stats();
                 out.save_settings = true;
             }
             RedditMessage::ResetCustomDataDir => {
                 self.settings.custom_data_dir = None;
                 self.refresh_store_path();
+                out.tasks = self.spawn_refresh_store_stats();
                 out.save_settings = true;
             }
             RedditMessage::SetUserAgent(ua) => {
@@ -2514,6 +2693,7 @@ impl PluginCore for RedditCore {
             }
             PluginEvent::ProfilePathsChanged(ctx) => {
                 self.default_data_dir = ctx.plugin_data_dir.clone();
+                self.rolling_cache_dir = ctx.rolling_cache_dir.clone();
                 self.is_sandboxed = ctx.is_sandboxed;
                 self.shell_user_agent = Some(ctx.default_user_agent.clone());
                 self.allow_account_cookies_in_private = ctx.use_account_cookies_in_private_tabs;
@@ -2523,12 +2703,12 @@ impl PluginCore for RedditCore {
                     &reddit_cookie_domain_specs(),
                 );
                 self.refresh_store_path();
-                self.cached_store_stats = self.store.stats();
                 self.client = RedditClient::new(
                     self.cookies.clone(),
                     self.settings.request_interval_ms,
                     self.settings.enforce_rate_limits,
                 );
+                out.tasks = self.spawn_refresh_store_stats();
             }
             PluginEvent::AuthRecoveryResolved(res) => {
                 if let Some(tab_id) = res.tab_id {
