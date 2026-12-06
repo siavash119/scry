@@ -415,7 +415,7 @@ pub fn build_nested_node_card_spec(
     let (unloaded_replies, _) = unloaded_reply_count_for_post(post, &node.backlinks, tab);
     let (_reply_pills_w, wrapped_pills) =
         compute_reply_pills_natural_width(&node.backlinks, unloaded_replies, scale);
-    let is_pinned = tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
+    let is_pinned = tab.is_archived() || tab.pinned_post_ids.contains(&post.status_id);
     let footer_w = compute_post_footer_natural_width(post, false, false, is_pinned, scale);
     let media_spec =
         build_post_media_grid_spec_for_path(post, Some(node.path), tab, settings, is_full_available);
@@ -630,7 +630,7 @@ pub fn build_stream_item_card_spec_with_index(
                 compute_reply_pills_natural_width(backlinks, unloaded_replies, scale);
             let is_own = !post.author.rest_id.is_empty()
                 && own_author_ids.contains(post.author.rest_id.trim());
-            let is_pinned = tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
+            let is_pinned = tab.is_archived() || tab.pinned_post_ids.contains(&post.status_id);
             let footer_w =
                 compute_post_footer_natural_width(post, is_own, is_private, is_pinned, scale);
 

@@ -242,48 +242,15 @@ impl PostStreamView {
                     toolbar = toolbar.push_pill(format!("🏛 {}", domain));
                 }
 
-                if !ctx.is_private {
-                    let is_archived = ctx.tab_state.is_permanently_archived();
-                    let archive_lbl = if is_archived {
-                        "💾 Archived"
-                    } else {
-                        "💾 Archive"
-                    };
-                    let archive_btn = toolbar_toggle_button(
-                        archive_lbl,
-                        is_archived,
-                        palette,
-                        post_stream_event(PostStreamMessage::ToggleArchiveThread),
-                    );
-                    toolbar = toolbar.push_left(archive_btn);
-
-                    let full_btn: Element<'a, ChanIcedEvent> =
-                        if ctx.tab_state.full_media_downloading() {
-                            button(
-                                text("⬇ Archiving…")
-                                    .size(12)
-                                    .wrapping(Wrapping::None),
-                            )
-                            .padding([4, 8])
-                            .style(move |_theme, _status| toolbar_disabled_button_style(&p))
-                            .boxed()
-                        } else if ctx.tab_state.is_fully_archived() {
-                            button(
-                                text("✓ Full Media")
-                                    .size(12)
-                                    .wrapping(Wrapping::None),
-                            )
-                            .padding([4, 8])
-                            .style(move |_theme, _status| toolbar_disabled_button_style(&p))
-                            .boxed()
-                        } else {
-                            toolbar_button(
-                                "⬇ Archive Full",
-                                palette,
-                                post_stream_event(PostStreamMessage::ArchiveThreadFullMedia),
-                            )
-                        };
-                    toolbar = toolbar.push_left(full_btn);
+                if let Some(archive_controls) = scry_iced::view_archive_toolbar_controls(
+                    ctx.tab_state.archive_state(),
+                    ctx.is_private,
+                    !ctx.tab_state.is_fully_archived(),
+                    p,
+                    post_stream_event(PostStreamMessage::ToggleArchiveThread),
+                    post_stream_event(PostStreamMessage::ArchiveThreadFullMedia),
+                ) {
+                    toolbar = toolbar.push_left(archive_controls);
                 }
 
                 if unread_count > 0 {

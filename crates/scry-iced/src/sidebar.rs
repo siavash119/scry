@@ -665,10 +665,7 @@ impl Sidebar {
                 .unwrap_or(false);
 
             let tab_text_color = if is_active {
-                match tab_style {
-                    SidebarTabStyle::Minimal => contrast_text_on_color(&p, p.accent),
-                    SidebarTabStyle::Filled => p.text_primary,
-                }
+                p.text_primary
             } else if is_blinking {
                 p.accent
             } else if is_drag_child {
@@ -787,7 +784,7 @@ impl Sidebar {
                         match tab_style {
                             SidebarTabStyle::Minimal => {
                                 if is_active {
-                                    Some(p.accent.into())
+                                    Some(p.bg_card_hover.into())
                                 } else if is_hovered {
                                     Some(p.bg_card.into())
                                 } else {
@@ -818,10 +815,20 @@ impl Sidebar {
                         }
                     } else {
                         match tab_style {
-                            SidebarTabStyle::Minimal => iced::Border {
-                                radius: 4.0.into(),
-                                ..Default::default()
-                            },
+                            SidebarTabStyle::Minimal => {
+                                if is_active {
+                                    iced::Border {
+                                        color: p.accent,
+                                        width: 1.5,
+                                        radius: 4.0.into(),
+                                    }
+                                } else {
+                                    iced::Border {
+                                        radius: 4.0.into(),
+                                        ..Default::default()
+                                    }
+                                }
+                            }
                             SidebarTabStyle::Filled => {
                                 if is_active {
                                     iced::Border {
@@ -929,13 +936,7 @@ impl Sidebar {
                 };
 
                 if show_close_btn {
-                    let close_idle_fg = if is_active && matches!(tab_style, SidebarTabStyle::Minimal)
-                    {
-                        iced::Color {
-                            a: 0.85,
-                            ..tab_text_color
-                        }
-                    } else if is_active {
+                    let close_idle_fg = if is_active {
                         p.text_secondary
                     } else {
                         p.text_muted

@@ -144,7 +144,6 @@ pub(crate) struct ChanClient {
     http_validators: SharedHttpValidators,
     rate_limiter: EndpointRateLimiter,
     external_archives: Arc<RwLock<Vec<ExternalArchiveProvider>>>,
-    auto_archive: Arc<AtomicBool>,
     archive_settings: Arc<RwLock<scry_core::ArchiveSettings>>,
     cookie_store: scry_runtime::SharedCookieStore,
     is_sandboxed: Arc<AtomicBool>,
@@ -264,11 +263,7 @@ impl ChanClient {
             http_validators: Arc::new(RwLock::new(HashMap::new())),
             rate_limiter: EndpointRateLimiter::new(rate_limits.to_endpoint_config()),
             external_archives: Arc::new(RwLock::new(default_archives)),
-            auto_archive: Arc::new(AtomicBool::new(true)),
-            archive_settings: Arc::new(RwLock::new(scry_core::ArchiveSettings {
-                retention_policy: scry_core::RetentionPolicy::ArchiveEverything,
-                ..scry_core::ArchiveSettings::default()
-            })),
+            archive_settings: Arc::new(RwLock::new(scry_core::ArchiveSettings::default())),
             cookie_store: scry_runtime::SharedCookieStore::in_memory_with_specs(
                 &fallback_dom,
                 &specs,
@@ -292,11 +287,7 @@ impl ChanClient {
             http_validators: Arc::new(RwLock::new(HashMap::new())),
             rate_limiter: EndpointRateLimiter::new(RateLimitConfig::default().to_endpoint_config()),
             external_archives: Arc::new(RwLock::new(default_archives)),
-            auto_archive: Arc::new(AtomicBool::new(true)),
-            archive_settings: Arc::new(RwLock::new(scry_core::ArchiveSettings {
-                retention_policy: scry_core::RetentionPolicy::ArchiveEverything,
-                ..scry_core::ArchiveSettings::default()
-            })),
+            archive_settings: Arc::new(RwLock::new(scry_core::ArchiveSettings::default())),
             cookie_store: scry_runtime::SharedCookieStore::in_memory_with_specs(
                 &fallback_dom,
                 &specs,
@@ -722,7 +713,6 @@ impl ChanClient {
         self.http_validators = Arc::clone(&other.http_validators);
         self.rate_limiter = other.rate_limiter.clone();
         self.external_archives = Arc::clone(&other.external_archives);
-        self.auto_archive = Arc::clone(&other.auto_archive);
         self.archive_settings = Arc::clone(&other.archive_settings);
         self.cookie_store = other.cookie_store.clone();
         self.is_sandboxed = Arc::clone(&other.is_sandboxed);
@@ -741,26 +731,7 @@ impl ChanClient {
         }
     }
 
-    pub fn set_auto_archive(&self, enabled: bool) {
-        self.auto_archive.store(enabled, Ordering::Release);
-        if let Ok(mut g) = self.archive_settings.write() {
-            g.retention_policy = if enabled {
-                scry_core::RetentionPolicy::ArchiveEverything
-            } else {
-                scry_core::RetentionPolicy::ArchivedOnly
-            };
-        }
-    }
-
-    pub fn auto_archive(&self) -> bool {
-        self.auto_archive.load(Ordering::Acquire)
-    }
-
     pub fn set_archive_settings(&self, settings: scry_core::ArchiveSettings) {
-        self.auto_archive.store(
-            settings.retention_policy != scry_core::RetentionPolicy::ArchivedOnly,
-            Ordering::Release,
-        );
         if let Ok(mut g) = self.archive_settings.write() {
             *g = settings;
         }
@@ -1294,7 +1265,8 @@ impl ChanClient {
                 return Some(MediaKey::Disk(disk_path));
             }
             if self.is_private_scope
-                || self.auto_archive()
+                || self.archive_settings().retention_policy
+                    != scry_core::RetentionPolicy::ArchivedOnly
                 || s.find_thread_dir(board, thread_no).is_some()
             {
                 return None;
@@ -1319,7 +1291,8 @@ impl ChanClient {
                 return Some(MediaKey::Disk(disk_path));
             }
             if self.is_private_scope
-                || self.auto_archive()
+                || self.archive_settings().retention_policy
+                    != scry_core::RetentionPolicy::ArchivedOnly
                 || s.find_thread_dir(board, thread_no).is_some()
             {
                 return None;

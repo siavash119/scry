@@ -3107,4 +3107,103 @@ mod tests {
             "In-flight private worker job must not resurrect 512k handles after clear_private()"
         );
     }
+
+    #[tokio::test]
+    async fn test_progressive_async_expanded_survives_invalidation_without_stretched_thumbnail() {
+        use iced::advanced::Widget as _;
+        use iced::advanced::layout;
+        use iced::advanced::renderer::{self, Headless};
+        use iced::advanced::widget::tree::Tree;
+        use iced::{Rectangle, Size};
+
+        let mut renderer = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("tiny-skia headless renderer");
+
+        let sandbox = scry_core::TestSandbox::new("repro_progressive_async_thumb_fallback");
+        let thumb_path = sandbox.join("thumb_red.png");
+        let full_path = sandbox.join("full_green_800x600.png");
+        std::fs::write(&thumb_path, encode_test_png(120, 80, [220, 30, 30, 255]))
+            .expect("write thumb");
+        std::fs::write(&full_path, encode_test_png(800, 600, [30, 220, 30, 255]))
+            .expect("write full");
+
+        let thumb_key = MediaKey::from(thumb_path.as_path());
+        let full_key = MediaKey::from(full_path.as_path());
+
+        let viewport = Rectangle::with_size(Size::new(800.0, 600.0));
+        let style = iced::advanced::renderer::Style {
+            text_color: iced::Color::WHITE,
+        };
+
+        let render_center = |renderer: &mut iced::Renderer,
+                             cache: &MediaCache,
+                             mode: ImageScalingMode|
+         -> [u8; 3] {
+            let built = CardMedia::<()>::for_item(1)
+                .thumbnail(thumb_key.clone())
+                .full_media(full_key.clone())
+                .thumbnail_dims(Some((120, 80)))
+                .natural_dims(Some((800, 600)))
+                .expanded(true)
+                .image_scaling_mode(mode)
+                .scale_factor(1.0)
+                .layout_bounds(800.0, 600.0)
+                .build(cache, &crate::theme::DARK_PALETTE);
+            let mut el = built.element;
+            let mut tree = Tree::empty();
+            tree.diff(&mut el);
+            el.layout(
+                &mut tree,
+                renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(800.0, 600.0)),
+            );
+            <iced::Renderer as iced::advanced::Renderer>::reset(renderer, viewport);
+            el.draw(
+                &tree,
+                renderer,
+                &iced::Theme::Dark,
+                &style,
+                iced::advanced::Layout::new(tree.size),
+                iced::mouse::Cursor::Unavailable,
+                &viewport,
+            );
+            let rgba = renderer.screenshot(Size::new(800, 600), 1.0, iced::Color::BLACK);
+            let idx = (300 * 800 + 400) * 4;
+            [rgba[idx], rgba[idx + 1], rgba[idx + 2]]
+        };
+
+        for mode in [ImageScalingMode::TiledCpu, ImageScalingMode::DirectGpu] {
+            let cache = MediaCache::new();
+            cache.set_progressive_async(true);
+            let _ = cache.resolve_handle(thumb_key.clone());
+
+            // Frame 1: triggers progressive load
+            let _f1 = render_center(&mut renderer, &cache, mode);
+            assert!(cache.wait_for_background_idle(Duration::from_secs(5)));
+
+            // Frame 2: MUST be GREEN (full original)
+            let f2 = render_center(&mut renderer, &cache, mode);
+            assert!(
+                f2[1] > 180 && f2[0] < 80,
+                "[{mode:?}] Frame 2 expected GREEN full original, got {f2:?}"
+            );
+
+            // Simulate handle cache clear (e.g. MAX_CACHED_IMAGE_HANDLES overflow during thread refresh)
+            // OR invalidate_handle(full_key)
+            cache.invalidate_handle(full_key.clone());
+
+            // Frame 3: render again after eviction -> wait for any background decode -> Frame 4
+            let _f3 = render_center(&mut renderer, &cache, mode);
+            assert!(cache.wait_for_background_idle(Duration::from_secs(5)));
+            let f4 = render_center(&mut renderer, &cache, mode);
+            assert!(
+                f4[1] > 180 && f4[0] < 80,
+                "[{mode:?}] BUG REPRODUCED: Frame 4 stuck on stretched RED thumbnail ({f4:?}) instead of GREEN full original!"
+            );
+        }
+    }
 }

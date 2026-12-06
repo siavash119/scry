@@ -634,7 +634,10 @@ pub async fn run_cli_download_with_options(
         .map_err(|e| format!("Failed to create storage directory {}: {}", storage_dir.display(), e))?;
 
     let repo = build_cli_repository(&settings, opts);
-    repo.set_auto_archive(true);
+    repo.set_archive_settings(scry_core::ArchiveSettings {
+        retention_policy: scry_core::RetentionPolicy::ArchiveEverything,
+        ..repo.archive_settings()
+    });
     let maint = repo.maintenance_for_site(&target_site_id);
 
     let (board_code, thread_no) = match site_parsed {
@@ -781,7 +784,11 @@ pub async fn prepare_cli_screenshot_with_options(
             .archive()
             .find_thread_dir(&clean_board, thread_no)
             .is_some();
-    let persist_to_archive = settings.auto_archive || already_archived;
+    let persist_to_archive = settings
+        .effective_archive_settings(scry_core::ArchiveSettings::default())
+        .retention_policy
+        .archives_all_visited()
+        || already_archived;
 
     let (storage_dir, ephemeral_dir) = if persist_to_archive {
         std::fs::create_dir_all(&persistent_dir).map_err(|e| {
@@ -796,7 +803,10 @@ pub async fn prepare_cli_screenshot_with_options(
         let eph = std::sync::Arc::new(EphemeralScreenshotDir::create()?);
         let eph_path = eph.path().to_path_buf();
         repo.rebind_storage_directory(&eph_path);
-        repo.set_auto_archive(true);
+        repo.set_archive_settings(scry_core::ArchiveSettings {
+            retention_policy: scry_core::RetentionPolicy::ArchiveEverything,
+            ..repo.archive_settings()
+        });
         (eph_path, Some(eph))
     };
 

@@ -51,7 +51,6 @@ pub struct AppSettings {
     pub archive_override: scry_core::PluginArchiveOverride,
     pub archive_naming_config: ArchiveNamingConfig,
     pub site_registry: SiteRegistry,
-    pub auto_archive: bool,
     pub auto_update_threads: bool,
     pub auto_update_interval_secs: u64,
     pub auto_refresh_stale_boards_mins: u32,
@@ -158,7 +157,7 @@ impl From<AppSettings> for AppSettingsWire {
             site_registry: Some(s.site_registry),
             site: None,
             api_base_url: None,
-            auto_archive: Some(s.auto_archive),
+            auto_archive: None,
             auto_update_threads: s.auto_update_threads,
             auto_update_interval_secs: s.auto_update_interval_secs,
             auto_refresh_stale_boards_mins: AppSettings::clamp_auto_refresh_stale_boards_mins(
@@ -260,32 +259,21 @@ impl From<AppSettingsWire> for AppSettings {
             .rolling_cache_dir
             .filter(|p| !p.as_os_str().is_empty());
 
-        let (archive_override, auto_archive) = match (w.archive_override, w.auto_archive) {
-            (Some(ov), legacy_flag) => {
-                let synced_auto = if !ov.inherit_global
-                    && ov.settings.retention_policy == scry_core::RetentionPolicy::ArchivedOnly
-                {
-                    false
-                } else {
-                    legacy_flag.unwrap_or(true)
-                };
-                (ov, synced_auto)
-            }
-            (None, Some(true)) => (
+        let archive_override = match (w.archive_override, w.auto_archive) {
+            (Some(ov), _) => ov,
+            (None, Some(true)) => {
                 scry_core::PluginArchiveOverride::custom(scry_core::ArchiveSettings {
                     retention_policy: scry_core::RetentionPolicy::ArchiveEverything,
                     ..scry_core::ArchiveSettings::default()
-                }),
-                true,
-            ),
-            (None, Some(false)) => (
+                })
+            }
+            (None, Some(false)) => {
                 scry_core::PluginArchiveOverride::custom(scry_core::ArchiveSettings {
                     retention_policy: scry_core::RetentionPolicy::ArchivedOnly,
                     ..scry_core::ArchiveSettings::default()
-                }),
-                false,
-            ),
-            (None, None) => (scry_core::PluginArchiveOverride::inherited(), true),
+                })
+            }
+            (None, None) => scry_core::PluginArchiveOverride::inherited(),
         };
 
         Self {
@@ -295,7 +283,6 @@ impl From<AppSettingsWire> for AppSettings {
             archive_override,
             archive_naming_config: w.archive_naming_config,
             site_registry,
-            auto_archive,
             auto_update_threads: w.auto_update_threads,
             auto_update_interval_secs: w.auto_update_interval_secs,
             auto_refresh_stale_boards_mins: AppSettings::clamp_auto_refresh_stale_boards_mins(
@@ -425,7 +412,6 @@ impl Default for AppSettings {
             archive_override: scry_core::PluginArchiveOverride::inherited(),
             archive_naming_config: ArchiveNamingConfig::default(),
             site_registry: SiteRegistry::default(),
-            auto_archive: true,
             auto_update_threads: true,
             auto_update_interval_secs: DEFAULT_AUTO_UPDATE_INTERVAL_SECS,
             auto_refresh_stale_boards_mins: DEFAULT_AUTO_REFRESH_STALE_BOARDS_MINS,
@@ -627,12 +613,6 @@ impl AppSettings {
         if !self.archive_override.inherit_global {
             return self.archive_override.settings;
         }
-        if !self.auto_archive {
-            return scry_core::ArchiveSettings {
-                retention_policy: scry_core::RetentionPolicy::ArchivedOnly,
-                ..global
-            };
-        }
         global
     }
 
@@ -646,11 +626,25 @@ impl AppSettings {
             .unwrap_or_else(|| self.storage_directory.join("rolling_cache"))
     }
 
+    /// Resolves the effective rolling cache directory against a profile-supplied default
+    /// (`PluginContext::rolling_cache_dir`).
+    pub fn effective_rolling_cache_dir_with_default(&self, default_rolling: &Path) -> PathBuf {
+        self.rolling_cache_dir
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .cloned()
+            .unwrap_or_else(|| default_rolling.to_path_buf())
+    }
+
     /// Synchronizes rate limits, external archive registry, and effective archive settings onto `client`.
-    pub(crate) fn apply_to_client(&self, client: &crate::model::api::ChanClient) {
+    pub(crate) fn apply_to_client(
+        &self,
+        client: &crate::model::api::ChanClient,
+        global_archive: scry_core::ArchiveSettings,
+    ) {
         client.apply_rate_limits(self.rate_limit_config());
         client.set_external_archives(self.external_archives.clone());
-        client.set_archive_settings(self.effective_archive_settings(scry_core::ArchiveSettings::default()));
+        client.set_archive_settings(self.effective_archive_settings(global_archive));
     }
 
     fn bind_dir_field(
@@ -841,7 +835,6 @@ pub struct SettingsReconciliation {
     pub sites_changed: bool,
     pub rate_limits_changed: bool,
     pub external_archives_changed: bool,
-    pub auto_archive_changed: bool,
     pub filters_changed: bool,
     pub show_archive_subposts_changed: bool,
 }
@@ -867,7 +860,6 @@ pub fn reconcile_settings_change(
         sites_changed: prev.site_registry != next.site_registry,
         rate_limits_changed,
         external_archives_changed,
-        auto_archive_changed: prev.auto_archive != next.auto_archive,
         filters_changed: prev.post_filters != next.post_filters,
         show_archive_subposts_changed: prev.show_archive_subposts != next.show_archive_subposts,
     }
@@ -1242,8 +1234,7 @@ pub struct ChanSettingsState {
     pub filter_draft_error: Option<String>,
     pub storage_input: String,
     pub rolling_cache_input: String,
-    pub rolling_max_age_input: String,
-    pub rolling_max_size_input: String,
+    pub archive_drafts: scry_runtime::ArchiveSettingsDrafts,
     pub selected_site_id: SiteId,
     pub site_name_input: String,
     pub site_dialect_input: ChanDialect,
@@ -1312,16 +1303,9 @@ impl ChanSettingsState {
                 .effective_rolling_cache_dir()
                 .to_string_lossy()
                 .to_string(),
-            rolling_max_age_input: settings
-                .archive_override
-                .settings
-                .rolling_max_age_days
-                .to_string(),
-            rolling_max_size_input: settings
-                .archive_override
-                .settings
-                .rolling_max_size_mib
-                .to_string(),
+            archive_drafts: scry_runtime::ArchiveSettingsDrafts::from_settings(
+                settings.archive_override.settings,
+            ),
             selected_site_id: selected_site.id.clone(),
             site_name_input: selected_site.name.clone(),
             site_dialect_input: selected_site.dialect,
@@ -1379,6 +1363,19 @@ impl ChanSettingsState {
         state
     }
 
+    pub fn new_with_rolling_default(
+        settings: &AppSettings,
+        cookie_store: &ChanCookieStore,
+        default_rolling: &Path,
+    ) -> Self {
+        let mut state = Self::new_with(settings, cookie_store);
+        state.rolling_cache_input = settings
+            .effective_rolling_cache_dir_with_default(default_rolling)
+            .to_string_lossy()
+            .to_string();
+        state
+    }
+
     pub fn numeric_input(&self, field: SettingsNumericField) -> &str {
         self.numeric_inputs
             .get(&field)
@@ -1400,16 +1397,8 @@ impl ChanSettingsState {
             .effective_rolling_cache_dir()
             .to_string_lossy()
             .to_string();
-        self.rolling_max_age_input = settings
-            .archive_override
-            .settings
-            .rolling_max_age_days
-            .to_string();
-        self.rolling_max_size_input = settings
-            .archive_override
-            .settings
-            .rolling_max_size_mib
-            .to_string();
+        self.archive_drafts
+            .sync_from(settings.archive_override.settings);
         self.sync_site_inputs(settings);
         self.default_name_input = settings.default_post_name.clone();
         self.deletion_password_input = settings.deletion_password.clone();
@@ -1793,6 +1782,24 @@ impl ChanSettingsState {
         default_storage: &Path,
         msg: SettingsMessage,
     ) -> SettingsApplyOutcome {
+        let default_rolling = default_storage.join("rolling_cache");
+        self.apply_message_with_rolling_default(
+            settings,
+            cookie_store,
+            default_storage,
+            &default_rolling,
+            msg,
+        )
+    }
+
+    pub fn apply_message_with_rolling_default(
+        &mut self,
+        settings: &mut AppSettings,
+        cookie_store: &mut ChanCookieStore,
+        default_storage: &Path,
+        default_rolling: &Path,
+        msg: SettingsMessage,
+    ) -> SettingsApplyOutcome {
         match msg {
             SettingsMessage::StorageInputChanged(val) => {
                 self.storage_input = val;
@@ -1835,57 +1842,67 @@ impl ChanSettingsState {
                     default_dir.display()
                 ))
             }
-            SettingsMessage::ToggleAutoArchive => {
-                settings.auto_archive = !settings.auto_archive;
-                let next_policy = if settings.auto_archive {
-                    scry_core::RetentionPolicy::ArchiveEverything
-                } else {
-                    scry_core::RetentionPolicy::ArchivedOnly
-                };
-                settings.archive_override.inherit_global = false;
-                settings.archive_override.settings.retention_policy = next_policy;
-                SettingsApplyOutcome::none()
-            }
             SettingsMessage::ToggleInheritGlobalArchive(inherit) => {
                 settings.archive_override.inherit_global = inherit;
-                if inherit {
-                    settings.auto_archive = true;
-                } else {
-                    settings.auto_archive = settings.archive_override.settings.retention_policy
-                        != scry_core::RetentionPolicy::ArchivedOnly;
-                    self.rolling_max_age_input = settings
-                        .archive_override
-                        .settings
-                        .rolling_max_age_days
-                        .to_string();
-                    self.rolling_max_size_input = settings
-                        .archive_override
-                        .settings
-                        .rolling_max_size_mib
-                        .to_string();
+                if !inherit {
+                    self.archive_drafts
+                        .sync_from(settings.archive_override.settings);
                 }
                 SettingsApplyOutcome::none()
             }
             SettingsMessage::SetArchiveRetentionPolicy(policy) => {
                 settings.archive_override.inherit_global = false;
                 settings.archive_override.settings.retention_policy = policy;
-                settings.auto_archive = policy != scry_core::RetentionPolicy::ArchivedOnly;
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::StepRollingMaxAgeDays(delta) => {
+                settings.archive_override.inherit_global = false;
+                let next = scry_runtime::step_rolling_age_days(
+                    settings.archive_override.settings.rolling_max_age_days,
+                    delta,
+                );
+                settings.archive_override.settings.rolling_max_age_days = next;
+                self.archive_drafts.max_age_days = next.to_string();
                 SettingsApplyOutcome::none()
             }
             SettingsMessage::SetRollingMaxAgeDaysInput(raw) => {
-                self.rolling_max_age_input = raw.clone();
-                if let Ok(days) = raw.trim().parse::<u32>() {
+                if let Some(days) = self.archive_drafts.update_age_draft(&raw) {
                     settings.archive_override.inherit_global = false;
                     settings.archive_override.settings.rolling_max_age_days = days;
                 }
                 SettingsApplyOutcome::none()
             }
+            SettingsMessage::CommitRollingMaxAgeDays => {
+                self.archive_drafts.max_age_days = settings
+                    .archive_override
+                    .settings
+                    .rolling_max_age_days
+                    .to_string();
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::StepRollingMaxSizeMib(delta) => {
+                settings.archive_override.inherit_global = false;
+                let next = scry_runtime::step_rolling_size_mib(
+                    settings.archive_override.settings.rolling_max_size_mib,
+                    delta,
+                );
+                settings.archive_override.settings.rolling_max_size_mib = next;
+                self.archive_drafts.max_size_mib = next.to_string();
+                SettingsApplyOutcome::none()
+            }
             SettingsMessage::SetRollingMaxSizeMibInput(raw) => {
-                self.rolling_max_size_input = raw.clone();
-                if let Ok(mib) = raw.trim().parse::<u32>() {
+                if let Some(mib) = self.archive_drafts.update_size_draft(&raw) {
                     settings.archive_override.inherit_global = false;
                     settings.archive_override.settings.rolling_max_size_mib = mib;
                 }
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::CommitRollingMaxSizeMib => {
+                self.archive_drafts.max_size_mib = settings
+                    .archive_override
+                    .settings
+                    .rolling_max_size_mib
+                    .to_string();
                 SettingsApplyOutcome::none()
             }
             SettingsMessage::ToggleArchiveFullMediaByDefault(enabled) => {
@@ -1895,17 +1912,8 @@ impl ChanSettingsState {
             }
             SettingsMessage::ResetArchiveOverride => {
                 settings.archive_override = scry_core::PluginArchiveOverride::inherited();
-                settings.auto_archive = true;
-                self.rolling_max_age_input = settings
-                    .archive_override
-                    .settings
-                    .rolling_max_age_days
-                    .to_string();
-                self.rolling_max_size_input = settings
-                    .archive_override
-                    .settings
-                    .rolling_max_size_mib
-                    .to_string();
+                self.archive_drafts
+                    .sync_from(settings.archive_override.settings);
                 SettingsApplyOutcome::force_save_ok("Reset Chan archiving & cache settings to inherit global defaults.")
             }
             SettingsMessage::RollingCacheInputChanged(val) => {
@@ -1917,7 +1925,6 @@ impl ChanSettingsState {
                     return SettingsApplyOutcome::none();
                 };
                 self.rolling_cache_input = path.to_string_lossy().to_string();
-                let default_rolling = settings.storage_directory.join("rolling_cache");
                 settings.rolling_cache_dir = (path != default_rolling).then_some(path.clone());
                 SettingsApplyOutcome::force_save_ok(format!(
                     "Saved rolling cache directory: {}",
@@ -1928,7 +1935,7 @@ impl ChanSettingsState {
                 let trimmed = self.rolling_cache_input.trim();
                 if trimmed.is_empty() {
                     settings.rolling_cache_dir = None;
-                    let def = settings.effective_rolling_cache_dir();
+                    let def = settings.effective_rolling_cache_dir_with_default(default_rolling);
                     self.rolling_cache_input = def.to_string_lossy().to_string();
                     SettingsApplyOutcome::force_save_ok(format!(
                         "Reset rolling cache directory to default: {}",
@@ -1936,7 +1943,6 @@ impl ChanSettingsState {
                     ))
                 } else {
                     let path = PathBuf::from(trimmed);
-                    let default_rolling = settings.storage_directory.join("rolling_cache");
                     settings.rolling_cache_dir = (path != default_rolling).then_some(path.clone());
                     self.rolling_cache_input = path.to_string_lossy().to_string();
                     SettingsApplyOutcome::force_save_ok(format!(
@@ -1947,7 +1953,7 @@ impl ChanSettingsState {
             }
             SettingsMessage::ResetRollingCacheDirectoryToDefault => {
                 settings.rolling_cache_dir = None;
-                let def = settings.effective_rolling_cache_dir();
+                let def = settings.effective_rolling_cache_dir_with_default(default_rolling);
                 self.rolling_cache_input = def.to_string_lossy().to_string();
                 SettingsApplyOutcome::force_save_ok(format!(
                     "Reset rolling cache directory to default: {}",
@@ -2653,11 +2659,14 @@ pub enum SettingsMessage {
     StorageDirectoryPicked(Option<PathBuf>),
     ResetStorageDirectoryToDefault,
     OpenStorageDirectoryInFileManager,
-    ToggleAutoArchive,
     ToggleInheritGlobalArchive(bool),
     SetArchiveRetentionPolicy(scry_core::RetentionPolicy),
+    StepRollingMaxAgeDays(i32),
     SetRollingMaxAgeDaysInput(String),
+    CommitRollingMaxAgeDays,
+    StepRollingMaxSizeMib(i32),
     SetRollingMaxSizeMibInput(String),
+    CommitRollingMaxSizeMib,
     ToggleArchiveFullMediaByDefault(bool),
     ResetArchiveOverride,
     RollingCacheInputChanged(String),
@@ -2867,11 +2876,13 @@ pub fn chan_settings_section_spec(
     settings: &AppSettings,
     default_storage_dir: &Path,
 ) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
+    let default_rolling = default_storage_dir.join("rolling_cache");
     chan_settings_section_spec_with_global_archive(
         section_id,
         state,
         settings,
         default_storage_dir,
+        &default_rolling,
         scry_core::ArchiveSettings::default(),
     )
 }
@@ -2884,11 +2895,18 @@ pub fn chan_settings_section_spec_with_global_archive(
     state: &ChanSettingsState,
     settings: &AppSettings,
     default_storage_dir: &Path,
+    default_rolling_cache_dir: &Path,
     global_archive: scry_core::ArchiveSettings,
 ) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
     match section_id {
         "auth" => build_auth_section_spec(state, settings),
-        "storage" => build_storage_section_spec(state, settings, default_storage_dir, global_archive),
+        "storage" => build_storage_section_spec(
+            state,
+            settings,
+            default_storage_dir,
+            default_rolling_cache_dir,
+            global_archive,
+        ),
         "external_archives" => build_external_archives_section_spec(state, settings),
         "filters" => build_filters_section_spec(state, settings),
         _ => build_general_section_spec(state, settings),
@@ -3907,129 +3925,42 @@ fn build_storage_section_spec(
     state: &ChanSettingsState,
     settings: &AppSettings,
     default_storage_dir: &Path,
+    default_rolling_cache_dir: &Path,
     global_archive: scry_core::ArchiveSettings,
 ) -> scry_runtime::SettingsSectionSpec<SettingsMessage> {
     use scry_runtime::{
-        FileDialogRequest, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
+        ArchiveSettingsCardConfig, FileDialogRequest, SettingsButtonSpec, SettingsCardSpec,
         SettingsControlSpec, SettingsPathRowData, SettingsSectionSpec, SettingsTone,
+        build_archive_settings_card,
     };
 
     let inherit_global = settings.archive_override.inherit_global;
-    let effective = settings.effective_archive_settings(global_archive);
-    let mut archive_controls = vec![SettingsControlSpec::Toggle {
-        id: Some("chan_inherit_global_archive".to_string()),
-        label: "Inherit Global Archiving & Cache".to_string(),
-        description: Some(
-            "Use global Archiving & Rolling Cache defaults from Session & Privacy settings."
-                .to_string(),
-        ),
-        value: inherit_global,
-        enabled: true,
-        on_toggle: std::sync::Arc::new(SettingsMessage::ToggleInheritGlobalArchive),
-    }];
-
-    if inherit_global {
-        let age_str = if effective.rolling_max_age_days == 0 {
-            "unlimited".to_string()
-        } else {
-            format!("{}d", effective.rolling_max_age_days)
-        };
-        let size_str = if effective.rolling_max_size_mib == 0 {
-            "unlimited".to_string()
-        } else {
-            format!("{} MiB", effective.rolling_max_size_mib)
-        };
-        let full_str = if effective.archive_full_media_by_default {
-            "full media on archive"
-        } else {
-            "thumbnails + expanded media on archive"
-        };
-        archive_controls.push(SettingsControlSpec::InfoCallout {
-            id: Some("chan_archive_inherited_summary".to_string()),
-            text: format!(
-                "Inherited: {} · Rolling cache budget: {}, {} · {}",
-                effective.retention_policy.label(),
-                age_str,
-                size_str,
-                full_str,
-            ),
-            tone: SettingsTone::Muted,
-            trailing_button: None,
-        });
-    } else {
-        let custom = settings.archive_override.settings;
-        archive_controls.push(SettingsControlSpec::SegmentedChoices {
-            label: Some("Retention Policy".to_string()),
-            description: Some(
-                "Controls whether unarchived threads write to rolling_cache/, permanent storage, or RAM only."
-                    .to_string(),
-            ),
-            options: scry_core::RetentionPolicy::ALL
-                .into_iter()
-                .map(|p| {
-                    SettingsChoiceOption::new(
-                        format!("chan_retention_{p:?}"),
-                        p.label(),
-                        custom.retention_policy == p,
-                        SettingsMessage::SetArchiveRetentionPolicy(p),
-                    )
-                })
-                .collect(),
-            trailing_badges: Vec::new(),
-            reset: None,
-        });
-        archive_controls.push(SettingsControlSpec::TextInput {
-            label: "Rolling Cache Max Age (days)".to_string(),
-            description: Some(
-                "Evict unarchived rolling-cache threads older than this many days (0 = unlimited)."
-                    .to_string(),
-            ),
-            value: state.rolling_max_age_input.clone(),
-            placeholder: scry_core::DEFAULT_ROLLING_MAX_AGE_DAYS.to_string(),
-            is_password: false,
-            input_width: Some(110.0),
-            on_input: std::sync::Arc::new(SettingsMessage::SetRollingMaxAgeDaysInput),
-            on_submit: None,
-            trailing_button: None,
-            reset: None,
-        });
-        archive_controls.push(SettingsControlSpec::TextInput {
-            label: "Rolling Cache Max Size (MiB)".to_string(),
-            description: Some(
-                "Evict oldest unarchived rolling-cache folders once disk usage exceeds this budget (0 = unlimited)."
-                    .to_string(),
-            ),
-            value: state.rolling_max_size_input.clone(),
-            placeholder: scry_core::DEFAULT_ROLLING_MAX_SIZE_MIB.to_string(),
-            is_password: false,
-            input_width: Some(110.0),
-            on_input: std::sync::Arc::new(SettingsMessage::SetRollingMaxSizeMibInput),
-            on_submit: None,
-            trailing_button: None,
-            reset: None,
-        });
-        archive_controls.push(SettingsControlSpec::Toggle {
-            id: Some("chan_archive_full_media_by_default".to_string()),
-            label: "Download Full Media on Archive".to_string(),
-            description: Some(
-                "When enabled, archiving a thread also downloads all original full-resolution attachments."
-                    .to_string(),
-            ),
-            value: custom.archive_full_media_by_default,
-            enabled: true,
-            on_toggle: std::sync::Arc::new(SettingsMessage::ToggleArchiveFullMediaByDefault),
-        });
-    }
-
-    let mut auto_archive_card = SettingsCardSpec::new("Archiving & Rolling Cache", archive_controls)
-        .with_id("chan_settings_archiving_cache_card")
-        .with_subtitle("Two-tier RollingCache and permanent ThreadArchive policy for normal tabs (Private tabs never write to disk).");
-    if !inherit_global {
-        auto_archive_card = auto_archive_card.with_reset(
-            "Inherit Global",
-            SettingsMessage::ResetArchiveOverride,
-        );
-    }
+    let auto_archive_card = build_archive_settings_card(ArchiveSettingsCardConfig {
+        card_id: "chan_settings_archiving_cache_card".to_string(),
+        id_prefix: "chan".to_string(),
+        title: "Archiving & Rolling Cache".to_string(),
+        subtitle: "Two-tier RollingCache and permanent ThreadArchive policy for normal tabs (Private tabs never write to disk).".to_string(),
+        inherit_toggle: Some((
+            inherit_global,
+            global_archive,
+            std::sync::Arc::new(SettingsMessage::ToggleInheritGlobalArchive),
+        )),
+        active_settings: settings.archive_override.settings,
+        max_age_draft: state.archive_drafts.max_age_days.clone(),
+        max_size_draft: state.archive_drafts.max_size_mib.clone(),
+        on_set_policy: std::sync::Arc::new(SettingsMessage::SetArchiveRetentionPolicy),
+        on_step_age: std::sync::Arc::new(SettingsMessage::StepRollingMaxAgeDays),
+        on_input_age: std::sync::Arc::new(SettingsMessage::SetRollingMaxAgeDaysInput),
+        on_commit_age: Some(SettingsMessage::CommitRollingMaxAgeDays),
+        on_step_size: std::sync::Arc::new(SettingsMessage::StepRollingMaxSizeMib),
+        on_input_size: std::sync::Arc::new(SettingsMessage::SetRollingMaxSizeMibInput),
+        on_commit_size: Some(SettingsMessage::CommitRollingMaxSizeMib),
+        on_toggle_full_media: std::sync::Arc::new(SettingsMessage::ToggleArchiveFullMediaByDefault),
+        header_reset: (!inherit_global)
+            .then(|| ("Inherit Global".to_string(), SettingsMessage::ResetArchiveOverride)),
+        extra_controls: Vec::new(),
+        rolling_dir_path_row: None,
+    });
 
     let active_storage = settings.storage_directory.to_string_lossy().to_string();
     let path_data = SettingsPathRowData::new(
@@ -4053,13 +3984,12 @@ fn build_storage_section_spec(
             .then_some(SettingsMessage::ResetStorageDirectoryToDefault),
     );
 
-    let active_rolling = settings
-        .effective_rolling_cache_dir()
-        .to_string_lossy()
-        .to_string();
+    let effective_rolling =
+        settings.effective_rolling_cache_dir_with_default(default_rolling_cache_dir);
+    let active_rolling = effective_rolling.to_string_lossy().to_string();
     let rolling_path_data = SettingsPathRowData::new(
         "Rolling Cache Directory",
-        "Default: {storage_directory}/rolling_cache",
+        format!("Default: {}", default_rolling_cache_dir.display()),
         &state.rolling_cache_input,
         active_rolling,
         SettingsMessage::RollingCacheInputChanged,
@@ -4067,7 +3997,7 @@ fn build_storage_section_spec(
     .with_description("Optional custom directory for temporary rolling-cache threads (excluded from archive rescan/rebuild-db).")
     .with_browse_dialog(FileDialogRequest::pick_directory(
         "Select Rolling Cache Directory",
-        Some(settings.effective_rolling_cache_dir()),
+        Some(effective_rolling),
         SettingsMessage::RollingCacheDirectoryPicked,
     ))
     .with_on_browse(SettingsMessage::BrowseRollingCacheDirectory)
@@ -4636,7 +4566,11 @@ mod tests {
             "https://api.example.invalid"
         );
         assert!(loaded.site_registry.get("8chan.moe").is_some());
-        assert!(!loaded.auto_archive);
+        assert!(!loaded.archive_override.inherit_global);
+        assert_eq!(
+            loaded.archive_override.settings.retention_policy,
+            scry_core::RetentionPolicy::ArchivedOnly
+        );
         assert!(loaded.auto_update_threads);
         assert_eq!(loaded.post_font_size, 17);
     }
@@ -5411,5 +5345,106 @@ mod tests {
             empty_json.effective_archive_settings(global).retention_policy,
             scry_core::RetentionPolicy::RollingWithArchived
         );
+
+        // Re-serializing AppSettings never emits legacy `auto_archive` shadow field
+        let serialized = serde_json::to_string(&empty_json).expect("serialize");
+        assert!(!serialized.contains("auto_archive"));
+    }
+
+    #[test]
+    fn test_build_archive_settings_card_steppers_and_rolling_cache_root_rebind() {
+        use scry_core::{ArchiveSettings, PluginTabStore, RetentionPolicy, ShellSettings, TestSandbox};
+        use scry_runtime::{PluginCore, SettingsControlSpec, ShellProfile};
+
+        let mut settings = AppSettings::default();
+        let mut state = ChanSettingsState::new(&settings);
+        let mut cookies = ChanCookieStore::in_memory();
+        let def_storage = PathBuf::from("/tmp/scry-chan-test-storage");
+        let def_rolling = PathBuf::from("/tmp/scry-chan-test-rolling/chan");
+
+        // Switch off global inheritance and step age/size via shared helpers
+        let _ = state.apply_message_with_rolling_default(
+            &mut settings,
+            &mut cookies,
+            &def_storage,
+            &def_rolling,
+            SettingsMessage::ToggleInheritGlobalArchive(false),
+        );
+        let _ = state.apply_message_with_rolling_default(
+            &mut settings,
+            &mut cookies,
+            &def_storage,
+            &def_rolling,
+            SettingsMessage::StepRollingMaxAgeDays(7),
+        );
+        assert_eq!(settings.archive_override.settings.rolling_max_age_days, 37);
+        assert_eq!(state.archive_drafts.max_age_days, "37");
+
+        let _ = state.apply_message_with_rolling_default(
+            &mut settings,
+            &mut cookies,
+            &def_storage,
+            &def_rolling,
+            SettingsMessage::StepRollingMaxSizeMib(-256),
+        );
+        assert_eq!(settings.archive_override.settings.rolling_max_size_mib, 1792);
+        assert_eq!(state.archive_drafts.max_size_mib, "1792");
+
+        // Verify declarative storage section builds the shared Stepper controls
+        let spec = chan_settings_section_spec_with_global_archive(
+            "storage",
+            &state,
+            &settings,
+            &def_storage,
+            &def_rolling,
+            ArchiveSettings::default(),
+        );
+        let arch_card = spec
+            .cards
+            .iter()
+            .find(|c| c.id.as_deref() == Some("chan_settings_archiving_cache_card"))
+            .expect("archiving card");
+        let stepper_count = arch_card
+            .controls
+            .iter()
+            .filter(|c| matches!(c, SettingsControlSpec::Stepper { .. }))
+            .count();
+        assert_eq!(stepper_count, 2);
+
+        // Verify ChanCore::init uses PluginContext::rolling_cache_dir and on_shell_settings_changed
+        // updates both global_archive and rolling_cache_dir_override + preserves global_archive across rebuild_transport
+        let sandbox = TestSandbox::new("chan_rolling_cache_and_global_archive");
+        let profile = ShellProfile::sandboxed("scry", "scry", true, &sandbox);
+        let pctx = profile.plugin_context(crate::core::CHAN_PLUGIN_ID);
+        let mut core = crate::core::ChanCore::new();
+        let mut tabs = PluginTabStore::new();
+        let _ = core.init(&pctx, AppSettings::default(), &mut tabs);
+        assert_eq!(
+            core.repo.archive_store().rolling_cache_root(),
+            pctx.rolling_cache_dir
+        );
+
+        let custom_rolling_root = sandbox.path().join("custom_app_rolling");
+        let shell_settings = ShellSettings {
+            archive: ArchiveSettings {
+                retention_policy: RetentionPolicy::ArchiveEverything,
+                rolling_max_age_days: 14,
+                rolling_max_size_mib: 512,
+                archive_full_media_by_default: true,
+            },
+            rolling_cache_dir_override: Some(custom_rolling_root.clone()),
+            ..Default::default()
+        };
+        core.on_shell_settings_changed(&shell_settings);
+        assert_eq!(core.global_archive, shell_settings.archive);
+        assert_eq!(core.repo.archive_settings(), shell_settings.archive);
+        assert_eq!(
+            core.repo.archive_store().rolling_cache_root(),
+            custom_rolling_root.join(crate::core::CHAN_PLUGIN_ID)
+        );
+
+        // Rebuilding transport must preserve global_archive (never clobber with ArchiveSettings::default())
+        core.rebuild_repo_transport();
+        assert_eq!(core.repo.archive_settings(), shell_settings.archive);
     }
 }

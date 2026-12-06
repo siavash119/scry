@@ -350,7 +350,7 @@ impl ChanCore {
             || diff.rolling_cache_dir_changed
             || self.repo.maintenance().storage_dir() != self.settings.storage_directory
             || self.repo.archive_store().rolling_cache_root()
-                != self.settings.effective_rolling_cache_dir()
+                != self.effective_rolling_cache_dir()
         {
             self.rebuild_repo_storage();
         }
@@ -379,8 +379,7 @@ impl ChanCore {
                 self.repo.set_external_archives(desired_archives);
             }
             let desired_arch = self.effective_archive_settings();
-            if diff.auto_archive_changed
-                || diff.archive_override_changed
+            if diff.archive_override_changed
                 || self.repo.archive_settings() != desired_arch
             {
                 self.repo.set_archive_settings(desired_arch);
@@ -431,18 +430,30 @@ impl ChanCore {
             self.cookie_store.shared().clone(),
             force_fixture,
             ext_archives,
+            self.global_archive,
         );
-        self.repo.set_archive_settings(self.effective_archive_settings());
         self.sync_cookie_and_privacy_to_repo();
     }
 
     pub fn rebuild_repo_storage(&mut self) {
-        self.repo.rebind_storage_and_rolling_cache(
-            &self.settings.storage_directory,
-            self.settings.rolling_cache_dir.clone(),
-        );
+        let rolling = self.effective_rolling_cache_dir();
+        self.repo
+            .rebind_storage_and_rolling_cache(&self.settings.storage_directory, Some(rolling));
         self.repo
             .set_archive_naming_config(self.settings.archive_naming_config.clone());
+    }
+
+    pub fn default_rolling_cache_directory(&self) -> PathBuf {
+        self.plugin_ctx
+            .as_ref()
+            .filter(|c| !c.rolling_cache_dir.as_os_str().is_empty())
+            .map(|c| c.rolling_cache_dir.clone())
+            .unwrap_or_else(|| self.settings.storage_directory.join("rolling_cache"))
+    }
+
+    pub fn effective_rolling_cache_dir(&self) -> PathBuf {
+        self.settings
+            .effective_rolling_cache_dir_with_default(&self.default_rolling_cache_directory())
     }
 
     pub fn default_storage_directory(&self) -> PathBuf {

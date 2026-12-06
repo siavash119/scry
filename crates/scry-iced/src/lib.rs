@@ -1,3 +1,4 @@
+pub mod archive_toolbar;
 pub mod auth_recovery;
 pub mod collapsible;
 pub mod default_views;
@@ -40,6 +41,7 @@ pub use scry_runtime::{
     import_from_local_browsers, parse_rate_limit_headers, seed_sandbox_chromium_profile,
     seed_sandbox_gecko_profile,
 };
+pub use archive_toolbar::view_archive_toolbar_controls;
 pub use auth_recovery::{
     AuthRecoveryBanner, auth_recovery_banner_id, auth_recovery_custom_dir_btn_id,
     auth_recovery_import_cookies_btn_id, auth_recovery_open_browser_btn_id,

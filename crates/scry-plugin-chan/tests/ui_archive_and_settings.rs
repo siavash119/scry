@@ -2334,9 +2334,14 @@ fn test_user_settings_storage_directory_workflow() {
     );
 
     // 7. Toggle preferences
-    let orig_archive = app.chan().settings.auto_archive;
-    let _ = app.send(Message::Settings(SettingsMessage::ToggleAutoArchive));
-    assert_eq!(app.chan().settings.auto_archive, !orig_archive);
+    let _ = app.send(Message::Settings(SettingsMessage::SetArchiveRetentionPolicy(
+        scry_core::RetentionPolicy::ArchivedOnly,
+    )));
+    assert!(!app.chan().settings.archive_override.inherit_global);
+    assert_eq!(
+        app.chan().settings.archive_override.settings.retention_policy,
+        scry_core::RetentionPolicy::ArchivedOnly
+    );
 
     let orig_update = app.chan().settings.auto_update_threads;
     let _ = app.send(Message::Settings(SettingsMessage::ToggleAutoUpdate));

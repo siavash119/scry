@@ -685,11 +685,7 @@ pub struct TabSession {
     load_error: Option<String>,
     last_refreshed_unix: Option<i64>,
     show_archive_subposts: bool,
-    is_permanently_archived: bool,
-    is_fully_archived: bool,
-    full_media_archive_requested: bool,
-    full_media_downloading: bool,
-    explicitly_unarchived: bool,
+    archive_state: scry_core::ThreadArchiveState,
     cross_quote_states: HashMap<u64, CrossQuoteState>,
     cross_threads: HashMap<(String, u64), std::sync::Arc<Thread>>,
     cross_threads_replies: HashMap<(String, u64), std::sync::Arc<ThreadRepliesMap>>,
@@ -733,11 +729,7 @@ impl Default for TabSession {
             load_error: None,
             last_refreshed_unix: None,
             show_archive_subposts: true,
-            is_permanently_archived: false,
-            is_fully_archived: false,
-            full_media_archive_requested: false,
-            full_media_downloading: false,
-            explicitly_unarchived: false,
+            archive_state: scry_core::ThreadArchiveState::new(),
             cross_quote_states: HashMap::new(),
             cross_threads: HashMap::new(),
             cross_threads_replies: HashMap::new(),
@@ -768,61 +760,55 @@ impl TabSession {
         s
     }
 
+    pub fn archive_state(&self) -> scry_core::ThreadArchiveState {
+        self.archive_state
+    }
+
+    pub fn archive_state_mut(&mut self) -> &mut scry_core::ThreadArchiveState {
+        &mut self.archive_state
+    }
+
     pub fn is_permanently_archived(&self) -> bool {
-        self.is_permanently_archived
+        self.archive_state.is_archived
     }
 
     pub fn set_permanently_archived(&mut self, archived: bool) {
-        self.is_permanently_archived = archived;
+        self.archive_state.is_archived = archived;
         if !archived {
-            self.is_fully_archived = false;
-            self.full_media_archive_requested = false;
-            self.full_media_downloading = false;
+            self.archive_state.is_full_media_archived = false;
+            self.archive_state.full_media_downloading = false;
         }
     }
 
     pub fn is_fully_archived(&self) -> bool {
-        self.is_fully_archived
+        self.archive_state.is_full_media_archived
     }
 
     pub fn set_fully_archived(&mut self, full: bool) {
-        self.is_fully_archived = full;
+        self.archive_state.is_full_media_archived = full;
         if full {
-            self.is_permanently_archived = true;
-            self.full_media_archive_requested = true;
+            self.archive_state.is_archived = true;
         }
     }
 
-    pub fn full_media_archive_requested(&self) -> bool {
-        self.full_media_archive_requested
-    }
-
-    pub fn set_full_media_archive_requested(&mut self, requested: bool) {
-        self.full_media_archive_requested = requested;
-    }
-
     pub fn full_media_downloading(&self) -> bool {
-        self.full_media_downloading
+        self.archive_state.full_media_downloading
     }
 
     pub fn set_full_media_downloading(&mut self, downloading: bool) {
-        self.full_media_downloading = downloading;
+        self.archive_state.full_media_downloading = downloading;
     }
 
     pub fn explicitly_unarchived(&self) -> bool {
-        self.explicitly_unarchived
+        self.archive_state.explicitly_unarchived
     }
 
     pub fn set_explicitly_unarchived(&mut self, opt_out: bool) {
-        self.explicitly_unarchived = opt_out;
+        self.archive_state.explicitly_unarchived = opt_out;
     }
 
     pub fn reset_archive_flags(&mut self) {
-        self.is_permanently_archived = false;
-        self.is_fully_archived = false;
-        self.full_media_archive_requested = false;
-        self.full_media_downloading = false;
-        self.explicitly_unarchived = false;
+        self.archive_state = scry_core::ThreadArchiveState::new();
     }
 
     /// Returns the monotonic [`SessionRevisions`] counters for pull-based view cache reconciliation.

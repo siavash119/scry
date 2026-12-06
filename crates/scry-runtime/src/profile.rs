@@ -251,6 +251,30 @@ impl ShellProfile {
             .unwrap_or_else(|| self.default_screenshots_dir())
     }
 
+    /// Default shared app-wide `RollingCache` root (`<cache_dir>/rolling_cache/`).
+    pub fn default_rolling_cache_root(&self) -> PathBuf {
+        self.cache_dir.join("rolling_cache")
+    }
+
+    /// Effective shared app-wide `RollingCache` root, honoring `rolling_cache_dir_override`.
+    pub fn effective_rolling_cache_root(&self, settings: &ShellSettings) -> PathBuf {
+        settings
+            .rolling_cache_dir_override
+            .clone()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| self.default_rolling_cache_root())
+    }
+
+    /// Per-plugin subdirectory under the shared app-wide `RollingCache` root
+    /// (`<effective_rolling_cache_root>/<plugin_id>`).
+    pub fn plugin_rolling_cache_dir(
+        &self,
+        settings: &ShellSettings,
+        plugin_id: &str,
+    ) -> PathBuf {
+        self.effective_rolling_cache_root(settings).join(plugin_id)
+    }
+
     pub fn plugin_context(&self, plugin_id: &str) -> PluginContext {
         let default_settings = ShellSettings::default();
         self.build_plugin_context(
@@ -305,6 +329,7 @@ impl ShellProfile {
             plugin_config_dir: self.config_dir.join("plugins").join(plugin_id),
             plugin_data_dir: self.data_dir.join("plugins").join(plugin_id),
             plugin_cache_dir: self.cache_dir.join("plugins").join(plugin_id),
+            rolling_cache_dir: self.plugin_rolling_cache_dir(shell_settings, plugin_id),
             effective_theme,
             default_user_agent,
             use_account_cookies_in_private_tabs,
@@ -333,6 +358,9 @@ pub struct PluginContext {
     pub plugin_config_dir: PathBuf,
     pub plugin_data_dir: PathBuf,
     pub plugin_cache_dir: PathBuf,
+    /// Plugin-scoped subdirectory inside the shared app-wide `RollingCache` root
+    /// (`<rolling_cache_root>/<plugin_id>`).
+    pub rolling_cache_dir: PathBuf,
     pub effective_theme: scry_core::CustomColors,
     pub default_user_agent: String,
     pub use_account_cookies_in_private_tabs: bool,

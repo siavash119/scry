@@ -773,12 +773,15 @@ pub fn prepare_x_cli_screenshot(
                                     .ingest_thread(
                                         &outcome.thread,
                                         eff_archive.retention_policy,
-                                        settings_cloned.auto_pin_threads,
+                                        eff_archive.retention_policy.archives_all_visited(),
                                         now,
                                     )
                                     .unwrap_or(outcome.thread);
-                                tab_state.is_pinned = store.is_thread_pinned(*status_id).unwrap_or(false);
+                                tab_state.archive_state.is_archived =
+                                    store.is_thread_pinned(*status_id).unwrap_or(false);
                                 if let Ok(Some(rec)) = store.load_thread(*status_id) {
+                                    tab_state.archive_state.is_full_media_archived =
+                                        rec.full_media_archived;
                                     tab_state.media_thumbs.extend(rec.media_thumbs);
                                     tab_state.media_origs.extend(rec.media_origs);
                                 }
@@ -786,7 +789,9 @@ pub fn prepare_x_cli_screenshot(
                             }
                             Err(err) => {
                                 if let Some(rec) = cached {
-                                    tab_state.is_pinned = rec.pinned;
+                                    tab_state.archive_state.is_archived = rec.pinned;
+                                    tab_state.archive_state.is_full_media_archived =
+                                        rec.full_media_archived;
                                     tab_state.media_thumbs.extend(rec.media_thumbs);
                                     tab_state.media_origs.extend(rec.media_origs);
                                     tab_state.set_thread(Some(rec.thread));

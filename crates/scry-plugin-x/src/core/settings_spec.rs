@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use scry_core::CardWidthMode;
 use scry_runtime::{
-    FileDialogRequest, PluginSettingsSection, SettingsButtonSpec, SettingsCardSpec,
-    SettingsChoiceOption, SettingsControlSpec, SettingsInlineInput, SettingsPathRowData,
-    SettingsSectionSpec, SettingsTone,
+    ArchiveSettingsCardConfig, FileDialogRequest, PluginSettingsSection, SettingsButtonSpec,
+    SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsInlineInput,
+    SettingsPathRowData, SettingsSectionSpec, SettingsTone, build_archive_settings_card,
 };
 
 use crate::model::filter::{XFilterAction, XFilterKind};
@@ -13,9 +13,6 @@ use crate::model::settings::{
     DEFAULT_AUTO_REFRESH_INTERVAL_SECS, DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS,
     DEFAULT_X_MEDIA_FILENAME_TEMPLATE, DEFAULT_X_THREAD_FOLDER_TEMPLATE,
     MAX_AUTO_REFRESH_STALE_PAGES_MINS, XArchiveNamingConfig, XExternalPlaybackMode,
-};
-use crate::model::store::{
-    DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB, RetentionPolicy,
 };
 
 use super::{XCore, XMessage};
@@ -205,12 +202,7 @@ impl XCore {
                 ])
             }
             "storage" => {
-                let eff_arch = self.effective_archive_settings();
-                let stats = self
-                    .store
-                    .as_ref()
-                    .and_then(|s| s.stats().ok())
-                    .unwrap_or_default();
+                let stats = self.cached_store_stats;
                 let summary_text = format!(
                     "ThreadArchive: {} thread(s), {} post(s) · RollingCache: {} thread(s), {} post(s) ({:.1} MiB media). Private tabs never touch SQLite or disk.",
                     stats.pinned_threads,
@@ -219,162 +211,49 @@ impl XCore {
                     stats.rolling_posts,
                     (stats.rolling_media_bytes as f64) / (1024.0 * 1024.0),
                 );
-                let mut retention_controls = vec![
-                    SettingsControlSpec::InfoCallout {
-                        id: None,
-                        text: summary_text,
-                        tone: SettingsTone::Info,
-                        trailing_button: None,
-                    },
-                    SettingsControlSpec::toggle(
-                        "Inherit Global Archiving & Cache",
-                        Some(
-                            "Use the global Archiving & Cache policy from Settings → Archiving & Cache, or disable to configure X-specific overrides."
-                                .to_string(),
-                        ),
+                let card = build_archive_settings_card(ArchiveSettingsCardConfig {
+                    card_id: "x_archiving".to_string(),
+                    id_prefix: "x".to_string(),
+                    title: "Archiving & Rolling Cache".to_string(),
+                    subtitle: "Per-plugin override for X ThreadArchive & RollingCache retention. Private tabs never touch SQLite or disk.".to_string(),
+                    inherit_toggle: Some((
                         self.settings.archive_override.inherit_global,
-                        XMessage::ToggleArchiveInheritGlobal,
-                    ),
-                ];
-                if self.settings.archive_override.inherit_global {
-                    let age_str = if eff_arch.rolling_max_age_days == 0 {
-                        "Unlimited".to_string()
-                    } else {
-                        format!("{}d", eff_arch.rolling_max_age_days)
-                    };
-                    let size_str = if eff_arch.rolling_max_size_mib == 0 {
-                        "Unlimited".to_string()
-                    } else {
-                        format!("{} MiB", eff_arch.rolling_max_size_mib)
-                    };
-                    let full_str = if eff_arch.archive_full_media_by_default {
-                        "On"
-                    } else {
-                        "Off"
-                    };
-                    retention_controls.push(SettingsControlSpec::InfoCallout {
-                        id: Some("x_archive_inherited_summary".to_string()),
-                        text: format!(
-                            "Inheriting Global: {} · Rolling Cache: {} / {} · Full Media on Archive: {}",
-                            eff_arch.retention_policy.label(),
-                            age_str,
-                            size_str,
-                            full_str,
-                        ),
-                        tone: SettingsTone::Muted,
-                        trailing_button: None,
-                    });
-                } else {
-                    let custom = self.settings.archive_override.settings;
-                    retention_controls.push(SettingsControlSpec::SegmentedChoices {
-                        label: Some("Retention Policy".to_string()),
-                        description: Some(
-                            "Choose bounded RollingCache + ThreadArchive, permanent ArchiveEverything (preserving remotely deleted posts), or RAM-first ArchivedOnly."
-                                .to_string(),
-                        ),
-                        options: RetentionPolicy::ALL
-                            .into_iter()
-                            .map(|p| {
-                                SettingsChoiceOption::new(
-                                    format!("x_retention_{p:?}").to_ascii_lowercase(),
-                                    p.label(),
-                                    custom.retention_policy == p,
-                                    XMessage::SetRetentionPolicy(p),
-                                )
-                            })
-                            .collect(),
-                        trailing_badges: Vec::new(),
-                        reset: None,
-                    });
-                    retention_controls.push(SettingsControlSpec::Stepper {
-                        label: "Rolling Cache Max Age".to_string(),
-                        description: Some(
-                            "Evict unarchived RollingCache rows and thumbnails older than this window (0 = unlimited, 1 – 3650 days)."
-                                .to_string(),
-                        ),
-                        value_display: if custom.rolling_max_age_days == 0 {
-                            "Unlimited".to_string()
-                        } else {
-                            format!("{} days", custom.rolling_max_age_days)
+                        self.global_archive,
+                        Arc::new(XMessage::ToggleArchiveInheritGlobal),
+                    )),
+                    active_settings: self.effective_archive_settings(),
+                    max_age_draft: self.rolling_max_age_days_draft.clone(),
+                    max_size_draft: self.rolling_max_size_mib_draft.clone(),
+                    on_set_policy: Arc::new(XMessage::SetRetentionPolicy),
+                    on_step_age: Arc::new(XMessage::StepRollingMaxAgeDays),
+                    on_input_age: Arc::new(XMessage::SetRollingMaxAgeDaysInput),
+                    on_commit_age: Some(XMessage::CommitRollingMaxAgeDaysInput),
+                    on_step_size: Arc::new(XMessage::StepRollingMaxSizeMib),
+                    on_input_size: Arc::new(XMessage::SetRollingMaxSizeMibInput),
+                    on_commit_size: Some(XMessage::CommitRollingMaxSizeMibInput),
+                    on_toggle_full_media: Arc::new(XMessage::ToggleArchiveFullMediaByDefault),
+                    header_reset: None,
+                    rolling_dir_path_row: None,
+                    extra_controls: vec![
+                        SettingsControlSpec::InfoCallout {
+                            id: Some("x_store_stats_summary".to_string()),
+                            text: summary_text,
+                            tone: SettingsTone::Info,
+                            trailing_button: None,
                         },
-                        inline_input: Some(
-                            SettingsInlineInput::new(
-                                self.rolling_max_age_days_draft.clone(),
-                                DEFAULT_ROLLING_MAX_AGE_DAYS.to_string(),
-                                56.0,
-                                XMessage::SetRollingMaxAgeDaysInput,
-                            )
-                            .with_submit(XMessage::CommitRollingMaxAgeDaysInput),
-                        ),
-                        decrement_label: "−5d".to_string(),
-                        on_decrement: (custom.rolling_max_age_days > 0)
-                            .then_some(XMessage::StepRollingMaxAgeDays(-5)),
-                        increment_label: "+5d".to_string(),
-                        on_increment: (custom.rolling_max_age_days < 3650)
-                            .then_some(XMessage::StepRollingMaxAgeDays(5)),
-                        extra_chips: Vec::new(),
-                        reset: Some(SettingsButtonSpec::reset_chip_if(
-                            custom.rolling_max_age_days != DEFAULT_ROLLING_MAX_AGE_DAYS,
-                            XMessage::ResetRollingMaxAgeDays,
-                        )),
-                    });
-                    retention_controls.push(SettingsControlSpec::Stepper {
-                        label: "Rolling Cache Disk Budget".to_string(),
-                        description: Some(
-                            "Maximum disk budget for unarchived RollingCache items before oldest-first pruning (0 = unlimited, 64 – 65536 MiB)."
-                                .to_string(),
-                        ),
-                        value_display: if custom.rolling_max_size_mib == 0 {
-                            "Unlimited".to_string()
-                        } else {
-                            format!("{} MiB", custom.rolling_max_size_mib)
+                        SettingsControlSpec::ButtonRow {
+                            label: Some("Maintenance".to_string()),
+                            description: Some(
+                                "Immediately prune expired or over-budget unarchived RollingCache items."
+                                    .to_string(),
+                            ),
+                            buttons: vec![SettingsButtonSpec::secondary(
+                                "Prune Rolling Cache Now",
+                                XMessage::SettingsPruneRollingCacheNow,
+                            )],
                         },
-                        inline_input: Some(
-                            SettingsInlineInput::new(
-                                self.rolling_max_size_mib_draft.clone(),
-                                DEFAULT_ROLLING_MAX_SIZE_MIB.to_string(),
-                                64.0,
-                                XMessage::SetRollingMaxSizeMibInput,
-                            )
-                            .with_submit(XMessage::CommitRollingMaxSizeMibInput),
-                        ),
-                        decrement_label: "−256 MiB".to_string(),
-                        on_decrement: (custom.rolling_max_size_mib > 0)
-                            .then_some(XMessage::StepRollingMaxSizeMib(-256)),
-                        increment_label: "+256 MiB".to_string(),
-                        on_increment: (custom.rolling_max_size_mib < 65_536)
-                            .then_some(XMessage::StepRollingMaxSizeMib(256)),
-                        extra_chips: Vec::new(),
-                        reset: Some(SettingsButtonSpec::reset_chip_if(
-                            custom.rolling_max_size_mib != DEFAULT_ROLLING_MAX_SIZE_MIB,
-                            XMessage::ResetRollingMaxSizeMib,
-                        )),
-                    });
-                    retention_controls.push(SettingsControlSpec::toggle(
-                        "Download Full Media on Archive",
-                        Some(
-                            "When enabled, clicking Archive also downloads full-resolution original images and videos into a FullMediaArchive."
-                                .to_string(),
-                        ),
-                        custom.archive_full_media_by_default,
-                        XMessage::ToggleArchiveFullMediaByDefault,
-                    ));
-                }
-                retention_controls.push(SettingsControlSpec::ButtonRow {
-                    label: Some("Maintenance".to_string()),
-                    description: Some(
-                        "Immediately prune expired or over-budget unarchived RollingCache items."
-                            .to_string(),
-                    ),
-                    buttons: vec![SettingsButtonSpec::secondary(
-                        "Prune Rolling Cache Now",
-                        XMessage::SettingsPruneRollingCacheNow,
-                    )],
+                    ],
                 });
-                let card = SettingsCardSpec::new(
-                    "Two-Tier Persistence & Media Retention",
-                    retention_controls,
-                );
 
                 let eff_pinned_dir = self.effective_pinned_archive_dir();
                 let eff_pinned_str = eff_pinned_dir.to_string_lossy().into_owned();

@@ -837,21 +837,47 @@ impl SettingsController {
                 host.sync_shell_settings(&self.settings);
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::StepGlobalRollingMaxAgeDays(delta) => {
+                self.settings.archive.rolling_max_age_days =
+                    crate::archive_settings_ui::step_rolling_age_days(
+                        self.settings.archive.rolling_max_age_days,
+                        delta,
+                    );
+                self.archive_rolling_max_age_draft =
+                    self.settings.archive.rolling_max_age_days.to_string();
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::SetGlobalRollingMaxAgeDaysInput(val) => {
                 let digits: String = val.chars().filter(char::is_ascii_digit).take(5).collect();
                 self.archive_rolling_max_age_draft = digits.clone();
                 if let Ok(days) = digits.parse::<u32>() {
-                    self.settings.archive.rolling_max_age_days = days.min(36500);
+                    self.settings.archive.rolling_max_age_days =
+                        crate::archive_settings_ui::clamp_rolling_age_days(days);
                     self.persist_shell_settings();
                     host.sync_shell_settings(&self.settings);
                 }
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::StepGlobalRollingMaxSizeMib(delta) => {
+                self.settings.archive.rolling_max_size_mib =
+                    crate::archive_settings_ui::step_rolling_size_mib(
+                        self.settings.archive.rolling_max_size_mib,
+                        delta,
+                    );
+                self.archive_rolling_max_size_draft =
+                    self.settings.archive.rolling_max_size_mib.to_string();
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
                 SettingsOutcome::none()
             }
             ShellSettingsMessage::SetGlobalRollingMaxSizeMibInput(val) => {
                 let digits: String = val.chars().filter(char::is_ascii_digit).take(7).collect();
                 self.archive_rolling_max_size_draft = digits.clone();
                 if let Ok(mib) = digits.parse::<u32>() {
-                    self.settings.archive.rolling_max_size_mib = mib.min(1_048_576);
+                    self.settings.archive.rolling_max_size_mib =
+                        crate::archive_settings_ui::clamp_rolling_size_mib(mib);
                     self.persist_shell_settings();
                     host.sync_shell_settings(&self.settings);
                 }
@@ -863,12 +889,64 @@ impl SettingsController {
                 host.sync_shell_settings(&self.settings);
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::SetGlobalRollingCacheDirInput(val) => {
+                self.rolling_cache_dir_draft = val;
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SaveGlobalRollingCacheDir => {
+                let trimmed = self.rolling_cache_dir_draft.trim();
+                let default_root = self.profile.default_rolling_cache_root();
+                if trimmed.is_empty() || std::path::Path::new(trimmed) == default_root.as_path() {
+                    self.settings.rolling_cache_dir_override = None;
+                } else {
+                    self.settings.rolling_cache_dir_override = Some(PathBuf::from(trimmed));
+                }
+                let eff = self.profile.effective_rolling_cache_root(&self.settings);
+                self.rolling_cache_dir_draft = eff.to_string_lossy().into_owned();
+                self.cached_rolling_cache_stats =
+                    crate::rolling_cache::inspect_app_rolling_cache(&eff);
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetGlobalRollingCacheDir => {
+                self.settings.rolling_cache_dir_override = None;
+                let eff = self.profile.effective_rolling_cache_root(&self.settings);
+                self.rolling_cache_dir_draft = eff.to_string_lossy().into_owned();
+                self.cached_rolling_cache_stats =
+                    crate::rolling_cache::inspect_app_rolling_cache(&eff);
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ClearAppRollingCache => {
+                let root = self.profile.effective_rolling_cache_root(&self.settings);
+                match crate::rolling_cache::clear_app_rolling_cache(&root) {
+                    Ok(freed) => {
+                        self.cached_rolling_cache_stats =
+                            crate::rolling_cache::inspect_app_rolling_cache(&root);
+                        self.status = Some(SettingsStatus::Success(format!(
+                            "Cleared rolling cache ({} reclaimed)",
+                            crate::rolling_cache::format_bytes_human(freed)
+                        )));
+                    }
+                    Err(err) => {
+                        self.status = Some(SettingsStatus::Error(err));
+                    }
+                }
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::ResetGlobalArchiveSettings => {
                 self.settings.archive = scry_core::ArchiveSettings::default();
+                self.settings.rolling_cache_dir_override = None;
                 self.archive_rolling_max_age_draft =
                     self.settings.archive.rolling_max_age_days.to_string();
                 self.archive_rolling_max_size_draft =
                     self.settings.archive.rolling_max_size_mib.to_string();
+                let eff = self.profile.effective_rolling_cache_root(&self.settings);
+                self.rolling_cache_dir_draft = eff.to_string_lossy().into_owned();
+                self.cached_rolling_cache_stats =
+                    crate::rolling_cache::inspect_app_rolling_cache(&eff);
                 self.persist_shell_settings();
                 host.sync_shell_settings(&self.settings);
                 SettingsOutcome::none()

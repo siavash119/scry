@@ -799,10 +799,25 @@ impl ResidencyState {
             if rec.last_seq != 0 {
                 self.order.remove(&rec.last_seq);
             }
+            let still_expanded_in_live_tab =
+                self.tab_expanded_keys.values().any(|keys| keys.contains(key));
             if rec.ephemeral_orig_bytes > 0
+                && !still_expanded_in_live_tab
                 && let Some(ephem) = key.as_ephemeral_key()
             {
                 evicted_ephemeral_originals.push(ephem.to_string());
+            } else if rec.ephemeral_orig_bytes > 0 && still_expanded_in_live_tab {
+                // Keep compressed ephemeral bytes resident while still expanded in a live tab so
+                // scrolling back can re-decode instead of sticking permanently on a stretched thumbnail.
+                let kept = FullResRecord {
+                    ephemeral_orig_bytes: rec.ephemeral_orig_bytes,
+                    last_seq: rec.last_seq,
+                    ..Default::default()
+                };
+                if kept.last_seq != 0 {
+                    self.order.insert(kept.last_seq, key.clone());
+                }
+                self.records.insert(key.clone(), kept);
             }
         }
         if emit_adapter_eviction {

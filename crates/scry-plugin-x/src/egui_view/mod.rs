@@ -743,8 +743,9 @@ impl XEguiView {
         tab.projection(&core.settings).revision.hash(&mut h);
         tab.loading_more.hash(&mut h);
         tab.location_picker_open.hash(&mut h);
-        tab.is_pinned.hash(&mut h);
-        tab.full_media_archived.hash(&mut h);
+        tab.archive_state.is_archived.hash(&mut h);
+        tab.archive_state.is_full_media_archived.hash(&mut h);
+        tab.archive_state.full_media_downloading.hash(&mut h);
         tab.pinned_post_ids.len().hash(&mut h);
         let mut pin_xor = 0u64;
         for &pid in &tab.pinned_post_ids {
@@ -1386,7 +1387,7 @@ fn render_egui_post_card(
     }
 
     let is_own = rcx.is_own_post(post);
-    let is_post_pinned = tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
+    let is_post_pinned = tab.is_archived() || tab.pinned_post_ids.contains(&post.status_id);
     let is_dl_play = !for_screenshot && tab.downloading_player_posts.contains(&post.status_id);
     let row_emits_ref = &row_emits;
     card = card.footer(move |ui| {
@@ -1952,7 +1953,7 @@ fn render_egui_nested_nodes_with_widths(
 
                     let is_own = rcx.is_own_post(post);
                     let is_pinned =
-                        tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
+                        tab.is_archived() || tab.pinned_post_ids.contains(&post.status_id);
                     let is_dl_play =
                         !for_screenshot && tab.downloading_player_posts.contains(&post.status_id);
                     let inner_ref = &inner_emits;
@@ -2562,35 +2563,20 @@ impl PluginView<XCore> for XEguiView {
             |ui, record_w| {
                 match route {
                     XRoute::ConversationThread { .. } => {
-                        if !snap.is_tab_private(tab_id) {
-                            let is_pinned = tab_opt.is_some_and(|t| t.is_pinned);
-                            let pin_lbl = if is_pinned {
-                                "💾 Archived"
-                            } else {
-                                "💾 Archive"
-                            };
-                            let r = ui.selectable_label(is_pinned, pin_lbl);
-                            record_w(&r);
-                            if r.clicked() {
-                                emit(XMessage::TogglePinThread(tab_id));
-                            }
-                            let is_full_complete =
-                                tab_opt.is_some_and(|t| t.is_full_media_complete());
-                            let is_full_archiving = tab_opt.is_some_and(|t| {
-                                t.full_media_archived && t.has_missing_full_media()
-                            });
-                            let full_lbl = if is_full_complete {
-                                "✓ Full Media"
-                            } else if is_full_archiving {
-                                "⬇ Archiving…"
-                            } else {
-                                "⬇ Archive Full"
-                            };
-                            let r_full = ui
-                                .selectable_label(is_full_complete || is_full_archiving, full_lbl);
-                            record_w(&r_full);
-                            if r_full.clicked() {
-                                emit(XMessage::ArchiveThreadFullMedia(tab_id));
+                        if let Some(action) = scry_egui::ui_archive_toolbar_controls(
+                            ui,
+                            tab_opt.map(|t| t.archive_state).unwrap_or_default(),
+                            snap.is_tab_private(tab_id),
+                            tab_opt.is_some_and(|t| t.has_missing_full_media()),
+                            &p,
+                        ) {
+                            match action {
+                                scry_egui::ArchiveToolbarAction::ToggleArchive => {
+                                    emit(XMessage::TogglePinThread(tab_id));
+                                }
+                                scry_egui::ArchiveToolbarAction::ArchiveFullMedia => {
+                                    emit(XMessage::ArchiveThreadFullMedia(tab_id));
+                                }
                             }
                         }
                         let threaded_active = mode == ConversationDisplayMode::ThreadedTree;

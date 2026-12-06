@@ -39,6 +39,8 @@ impl ChanCore {
         self.window_width = ctx.window_size.width;
         self.window_height = ctx.window_size.height;
         if self.repo.maintenance().storage_dir() != self.settings.storage_directory
+            || self.repo.archive_store().rolling_cache_root()
+                != self.effective_rolling_cache_dir()
             || self.repo.site() != self.settings.default_site_config()
             || self.repo.is_fixture() != self.should_use_fixture_transport()
             || self.repo.archive_settings() != self.effective_archive_settings()
@@ -111,7 +113,12 @@ impl ChanCore {
                 .bind_default_storage_dir(ctx.default_data_subdir("storage"));
         }
         let _ = self.reconcile_settings_change(&prev, Some(tabs), Some(topo));
-        self.settings_state = ChanSettingsState::new_with(&self.settings, &self.cookie_store);
+        let default_rolling = self.default_rolling_cache_directory();
+        self.settings_state = ChanSettingsState::new_with_rolling_default(
+            &self.settings,
+            &self.cookie_store,
+            &default_rolling,
+        );
     }
 
     fn handle_session_tree_loaded(
@@ -440,7 +447,12 @@ impl PluginCore for ChanCore {
                 st.set_show_archive_subposts(self.settings.show_archive_subposts);
             }
         }
-        self.settings_state = ChanSettingsState::new_with(&self.settings, &self.cookie_store);
+        let default_rolling = self.default_rolling_cache_directory();
+        self.settings_state = ChanSettingsState::new_with_rolling_default(
+            &self.settings,
+            &self.cookie_store,
+            &default_rolling,
+        );
     }
 
     fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
@@ -1365,9 +1377,25 @@ impl PluginCore for ChanCore {
     }
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
-        self.global_archive = settings.effective_archive_settings(CHAN_PLUGIN_ID);
+        self.global_archive = settings.archive;
         self.repo
             .set_archive_settings(self.effective_archive_settings());
+        if let Some(ref mut ctx) = self.plugin_ctx
+            && let Some(override_root) = settings
+                .rolling_cache_dir_override
+                .as_ref()
+                .filter(|p| !p.as_os_str().is_empty())
+        {
+            ctx.rolling_cache_dir = override_root.join(CHAN_PLUGIN_ID);
+        }
+        let eff_rolling = self.effective_rolling_cache_dir();
+        if self.repo.archive_store().rolling_cache_root() != eff_rolling {
+            self.rebuild_repo_storage();
+            if self.settings.rolling_cache_dir.is_none() {
+                self.settings_state.rolling_cache_input =
+                    eff_rolling.to_string_lossy().to_string();
+            }
+        }
         self.media_player = scry_runtime::ExternalMediaPlayer::from_settings(settings);
         self.repo.set_media_player(self.media_player.clone());
         self.cookie_store
@@ -1712,11 +1740,13 @@ impl PluginCore for ChanCore {
 
     fn settings_section_spec(&self, section_id: &str) -> SettingsSectionSpec<Self::Message> {
         let default_storage = self.default_storage_directory();
+        let default_rolling = self.default_rolling_cache_directory();
         chan_settings_section_spec_with_global_archive(
             section_id,
             &self.settings_state,
             &self.settings,
             &default_storage,
+            &default_rolling,
             self.global_archive,
         )
         .map(Message::Settings)

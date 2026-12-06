@@ -600,9 +600,12 @@ async fn test_chan_client_loopback_cf_challenge_multi_archive_fallback_private_i
         "PrivateTab still must never write Set-Cookie to disk even when reading AccountCookies!"
     );
 
-    // Normal tab (`auto_archive == false`, `store == None`, `is_private == false`) sends AccountCookies AND persists 200 Set-Cookie!
+    // Normal tab (`ArchivedOnly`, `store == None`, `is_private == false`) sends AccountCookies AND persists 200 Set-Cookie!
     repo.set_use_account_cookies_in_private_tabs(false);
-    repo.set_auto_archive(false);
+    repo.set_archive_settings(scry_core::ArchiveSettings {
+        retention_policy: scry_core::RetentionPolicy::ArchivedOnly,
+        ..Default::default()
+    });
     let _ = repo
         .scoped(false)
         .fetch_thread_raw("g", 888001)

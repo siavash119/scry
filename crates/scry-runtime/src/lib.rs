@@ -1,5 +1,6 @@
 //! Toolkit-independent runtime services for scry browser shells.
 
+pub mod archive_settings_ui;
 pub mod chrome_models;
 pub mod cookies;
 pub mod host_effects;
@@ -10,6 +11,7 @@ pub mod player;
 pub mod plugin;
 pub mod profile;
 pub mod rate_limiter;
+pub mod rolling_cache;
 pub mod route;
 pub mod router;
 pub mod settings_controller;
@@ -22,6 +24,11 @@ pub mod unified_feed_spec;
 pub mod verified_io;
 pub mod workspace;
 
+pub use archive_settings_ui::{
+    ArchiveSettingsCardConfig, ArchiveSettingsDrafts, MAX_ROLLING_AGE_DAYS, MAX_ROLLING_SIZE_MIB,
+    build_archive_settings_card, clamp_rolling_age_days, clamp_rolling_size_mib,
+    format_archive_settings_summary, step_rolling_age_days, step_rolling_size_mib,
+};
 pub use chrome_models::{
     BlankTabViewModel, ClosedTabHistoryRowModel, ClosedWindowHistoryRowModel,
     ContainerModeBarViewModel, ContainerModeButtonModel, ContainerSurfaceViewModel,
@@ -89,6 +96,11 @@ pub use profile::{
     launch_external_url, open_local_folder, persist_file_nonblocking,
     resolve_browser_binary_in_dirs, resolve_browser_binary_on_path, take_sandboxed_clipboard_png,
     user_home_dir,
+};
+pub use rolling_cache::{
+    AppRollingCacheStats, DEFAULT_ROLLING_PRUNE_THROTTLE_SECS, RollingPruneItem,
+    RollingPruneThrottle, clear_app_rolling_cache, dir_size_bytes, format_bytes_human,
+    inspect_app_rolling_cache, plan_rolling_evictions,
 };
 pub use scry_core::TestSandbox;
 pub use rate_limiter::{

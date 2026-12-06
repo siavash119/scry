@@ -213,9 +213,15 @@ pub enum ShellSettingsMessage {
     SetShortProtocolsText(String),
     ResetShortProtocols,
     SetGlobalArchiveRetentionPolicy(scry_core::RetentionPolicy),
+    StepGlobalRollingMaxAgeDays(i32),
     SetGlobalRollingMaxAgeDaysInput(String),
+    StepGlobalRollingMaxSizeMib(i32),
     SetGlobalRollingMaxSizeMibInput(String),
     ToggleGlobalArchiveFullMedia(bool),
+    SetGlobalRollingCacheDirInput(String),
+    SaveGlobalRollingCacheDir,
+    ResetGlobalRollingCacheDir,
+    ClearAppRollingCache,
     ResetGlobalArchiveSettings,
     SetExternalPlayerCommand(String),
     ResetExternalPlayerCommand,
@@ -1040,6 +1046,8 @@ pub struct SettingsController {
     short_protocols_error: Option<String>,
     archive_rolling_max_age_draft: String,
     archive_rolling_max_size_draft: String,
+    rolling_cache_dir_draft: String,
+    cached_rolling_cache_stats: crate::rolling_cache::AppRollingCacheStats,
     external_player_draft: String,
     yt_dlp_draft: String,
     media_warm_budget_draft: String,
@@ -1200,6 +1208,13 @@ impl SettingsController {
             scry_core::format_short_protocols_text(&settings.short_protocols);
         let archive_rolling_max_age_draft = settings.archive.rolling_max_age_days.to_string();
         let archive_rolling_max_size_draft = settings.archive.rolling_max_size_mib.to_string();
+        let rolling_cache_dir_draft = profile
+            .effective_rolling_cache_root(&settings)
+            .to_string_lossy()
+            .into_owned();
+        let cached_rolling_cache_stats = crate::rolling_cache::inspect_app_rolling_cache(
+            &profile.effective_rolling_cache_root(&settings),
+        );
         let external_player_draft = settings.external_player_command.clone();
         let yt_dlp_draft = if settings.yt_dlp_command == scry_core::DEFAULT_YT_DLP_COMMAND {
             String::new()
@@ -1255,6 +1270,8 @@ impl SettingsController {
             short_protocols_error: None,
             archive_rolling_max_age_draft,
             archive_rolling_max_size_draft,
+            rolling_cache_dir_draft,
+            cached_rolling_cache_stats,
             external_player_draft,
             yt_dlp_draft,
             media_warm_budget_draft,
@@ -1364,6 +1381,14 @@ impl SettingsController {
             self.settings.archive.rolling_max_age_days.to_string();
         self.archive_rolling_max_size_draft =
             self.settings.archive.rolling_max_size_mib.to_string();
+        self.rolling_cache_dir_draft = self
+            .profile
+            .effective_rolling_cache_root(&self.settings)
+            .to_string_lossy()
+            .into_owned();
+        self.cached_rolling_cache_stats = crate::rolling_cache::inspect_app_rolling_cache(
+            &self.profile.effective_rolling_cache_root(&self.settings),
+        );
         self.external_player_draft = self.settings.external_player_command.clone();
         self.yt_dlp_draft = if self.settings.yt_dlp_command == scry_core::DEFAULT_YT_DLP_COMMAND {
             String::new()
@@ -1720,6 +1745,11 @@ impl SettingsController {
             self.archive_rolling_max_size_draft =
                 self.settings.archive.rolling_max_size_mib.to_string();
         }
+        self.rolling_cache_dir_draft = self
+            .profile
+            .effective_rolling_cache_root(&self.settings)
+            .to_string_lossy()
+            .into_owned();
         if self.settings.external_player_command != prev_ext_player {
             self.external_player_draft = self.settings.external_player_command.clone();
         }
@@ -1995,9 +2025,15 @@ impl SettingsController {
             | ShellSettingsMessage::SetShortProtocolsText(_)
             | ShellSettingsMessage::ResetShortProtocols
             | ShellSettingsMessage::SetGlobalArchiveRetentionPolicy(_)
+            | ShellSettingsMessage::StepGlobalRollingMaxAgeDays(_)
             | ShellSettingsMessage::SetGlobalRollingMaxAgeDaysInput(_)
+            | ShellSettingsMessage::StepGlobalRollingMaxSizeMib(_)
             | ShellSettingsMessage::SetGlobalRollingMaxSizeMibInput(_)
             | ShellSettingsMessage::ToggleGlobalArchiveFullMedia(_)
+            | ShellSettingsMessage::SetGlobalRollingCacheDirInput(_)
+            | ShellSettingsMessage::SaveGlobalRollingCacheDir
+            | ShellSettingsMessage::ResetGlobalRollingCacheDir
+            | ShellSettingsMessage::ClearAppRollingCache
             | ShellSettingsMessage::ResetGlobalArchiveSettings
             | ShellSettingsMessage::SetExternalPlayerCommand(_)
             | ShellSettingsMessage::ResetExternalPlayerCommand

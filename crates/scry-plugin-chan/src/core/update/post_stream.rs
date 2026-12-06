@@ -211,28 +211,29 @@ impl ChanCore {
                     auto_scroll_background_at_bottom,
                     filters: &self.compiled_filters,
                 };
+                let eff_archive = self.effective_archive_settings();
                 let (tr, loaded_thread, should_sync_full_media, explicitly_unarchived) = {
                     let state = tabs.entry_or_default(tab_id, is_private);
                     let tr = state.ingest_thread(prepared.thread, ingest_params);
-                    if !is_private {
-                        state.set_permanently_archived(prepared.is_permanently_archived);
-                        if prepared.is_fully_archived {
-                            state.set_fully_archived(true);
-                        } else if !prepared.is_permanently_archived {
-                            state.set_fully_archived(false);
-                        }
-                    } else {
-                        state.reset_archive_flags();
-                    }
-                    let wants_full = !is_private
-                        && state.is_permanently_archived()
-                        && (state.full_media_archive_requested() || state.is_fully_archived())
-                        && !state.full_media_downloading()
-                        && !prepared.is_fully_archived;
+                    let already_downloading = state.full_media_downloading();
+                    let has_any_file = state
+                        .thread_data()
+                        .is_some_and(|t| t.posts.iter().any(|p| p.has_file()));
+                    let has_missing_media = !needs_remote_catchup
+                        && !already_downloading
+                        && !prepared.is_fully_archived
+                        && has_any_file;
+                    let refresh_effect = state.archive_state_mut().on_thread_refreshed(
+                        is_private,
+                        eff_archive,
+                        prepared.is_permanently_archived,
+                        prepared.is_fully_archived,
+                        has_missing_media,
+                    );
                     (
                         tr,
                         state.thread_data().cloned(),
-                        wants_full,
+                        refresh_effect.download_missing_full_media,
                         state.explicitly_unarchived(),
                     )
                 };
@@ -302,14 +303,10 @@ impl ChanCore {
                     );
                 }
 
-                if should_sync_full_media
-                    && let (Some((expected_board, actual_tno)), Some(loaded)) =
+                if should_sync_full_media {
+                    if let (Some((expected_board, actual_tno)), Some(loaded)) =
                         (resolved_board_and_tno.as_ref(), loaded_thread)
-                {
-                    let has_any_file = loaded.posts.iter().any(|p| p.has_file());
-                    if has_any_file {
-                        let state = tabs.entry_or_default(tab_id, is_private);
-                        state.set_full_media_downloading(true);
+                    {
                         let tab_repo = self.scoped_repo_for_tab(tabs, topo, tab_id);
                         return crate::core::tasks::archive_thread_full_media_task(
                             tab_repo,
@@ -318,6 +315,9 @@ impl ChanCore {
                             *actual_tno,
                             loaded,
                         );
+                    } else {
+                        tabs.entry_or_default(tab_id, is_private)
+                            .set_full_media_downloading(false);
                     }
                 }
             }
@@ -1515,34 +1515,44 @@ impl ChanCore {
             return PluginTask::none();
         };
         let eff = self.effective_archive_settings();
-        let (currently_archived, thread_opt) = {
+        let (toggle_effect, thread_opt) = {
             let state = tabs.entry_or_default(tab_id, false);
-            (state.is_permanently_archived(), state.thread_data().cloned())
+            let effect = state.archive_state_mut().toggle_archive(false, eff);
+            (effect, state.thread_data().cloned())
+        };
+        let Some(toggle_effect) = toggle_effect else {
+            return PluginTask::none();
         };
         let tab_repo = self.scoped_repo_for_tab(tabs, topo, tab_id);
-        if currently_archived {
-            if eff.retention_policy.archives_all_visited() {
-                tabs.entry_or_default(tab_id, false)
-                    .set_explicitly_unarchived(true);
-            }
-            crate::core::tasks::unarchive_thread_task(
-                tab_repo,
-                tab_id,
-                &board_code,
-                thread_no,
-                eff.retention_policy,
-            )
-        } else {
-            tabs.entry_or_default(tab_id, false)
-                .set_explicitly_unarchived(false);
-            crate::core::tasks::archive_thread_task(
+        match toggle_effect {
+            scry_core::ArchiveToggleEffect::Archive {
+                download_full_media,
+            } => crate::core::tasks::archive_thread_task(
                 tab_repo,
                 tab_id,
                 &board_code,
                 thread_no,
                 thread_opt,
-                eff.archive_full_media_by_default,
-            )
+                download_full_media,
+            ),
+            scry_core::ArchiveToggleEffect::DemoteToRolling => {
+                crate::core::tasks::unarchive_thread_task(
+                    tab_repo,
+                    tab_id,
+                    &board_code,
+                    thread_no,
+                    scry_core::RetentionPolicy::RollingWithArchived,
+                )
+            }
+            scry_core::ArchiveToggleEffect::RemoveFromArchive => {
+                crate::core::tasks::unarchive_thread_task(
+                    tab_repo,
+                    tab_id,
+                    &board_code,
+                    thread_no,
+                    eff.retention_policy,
+                )
+            }
         }
     }
 
@@ -1566,15 +1576,12 @@ impl ChanCore {
         };
         let thread_opt = {
             let state = tabs.entry_or_default(tab_id, false);
-            if state.full_media_downloading() {
-                return PluginTask::none();
-            }
             let Some(thread) = state.thread_data().cloned() else {
                 return PluginTask::none();
             };
-            state.set_explicitly_unarchived(false);
-            state.set_full_media_archive_requested(true);
-            state.set_full_media_downloading(true);
+            if !state.archive_state_mut().request_full_media(false) {
+                return PluginTask::none();
+            }
             Some(thread)
         };
         let Some(thread) = thread_opt else {

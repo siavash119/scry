@@ -361,8 +361,6 @@ pub struct XSettings {
     #[serde(default)]
     pub archive_override: PluginArchiveOverride,
     #[serde(default)]
-    pub auto_pin_threads: bool,
-    #[serde(default)]
     pub filter_rules: Vec<XFilterRule>,
     #[serde(default = "default_auto_refresh_interval_secs")]
     pub auto_refresh_interval_secs: u32,
@@ -428,7 +426,6 @@ impl From<XSettingsWire> for XSettings {
             default_trend_woeid: wire.default_trend_woeid,
             default_trend_location_label: wire.default_trend_location_label,
             archive_override,
-            auto_pin_threads,
             filter_rules: wire.filter_rules,
             auto_refresh_interval_secs: wire.auto_refresh_interval_secs,
             auto_refresh_stale_pages_mins: wire.auto_refresh_stale_pages_mins,
@@ -454,11 +451,15 @@ impl XSettings {
             .unwrap_or_else(|| plugin_data_dir.to_path_buf())
     }
 
-    pub fn effective_rolling_cache_dir(&self, plugin_data_dir: &Path) -> PathBuf {
+    pub fn effective_rolling_cache_dir_with_default(&self, default_rolling_dir: &Path) -> PathBuf {
         self.rolling_cache_dir
             .clone()
             .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| plugin_data_dir.join("rolling_cache"))
+            .unwrap_or_else(|| default_rolling_dir.to_path_buf())
+    }
+
+    pub fn effective_rolling_cache_dir(&self, plugin_data_dir: &Path) -> PathBuf {
+        self.effective_rolling_cache_dir_with_default(&plugin_data_dir.join("rolling_cache"))
     }
 }
 
@@ -473,7 +474,6 @@ impl Default for XSettings {
             default_trend_woeid: default_trend_woeid(),
             default_trend_location_label: default_trend_location_label(),
             archive_override: PluginArchiveOverride::inherited(),
-            auto_pin_threads: false,
             filter_rules: Vec::new(),
             auto_refresh_interval_secs: DEFAULT_AUTO_REFRESH_INTERVAL_SECS,
             auto_refresh_stale_pages_mins: DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS,

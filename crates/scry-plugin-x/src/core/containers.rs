@@ -65,7 +65,7 @@ impl XCore {
                 }
             }
             merged_pins.extend(child_tab.pinned_post_ids.iter().copied());
-            if child_tab.is_pinned {
+            if child_tab.is_archived() {
                 for p in child_tab.collect_all_posts() {
                     merged_pins.insert(p.status_id);
                 }

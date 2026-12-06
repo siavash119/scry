@@ -445,7 +445,7 @@ struct ArchiveCaches {
     valid_media: RwLock<HashSet<PathBuf>>,
     negative_media: RwLock<HashSet<PathBuf>>,
     media_aliases: RwLock<HashMap<(PathBuf, String), PathBuf>>,
-    last_rolling_prune_unix: std::sync::atomic::AtomicU64,
+    rolling_prune_throttle: scry_runtime::rolling_cache::RollingPruneThrottle,
 }
 
 /// Summary returned by [`ArchiveStore::prune_rolling_cache`].
@@ -1330,6 +1330,7 @@ impl ArchiveStore {
                 let clean_board = Self::clean_board(board);
                 let key = (store.site_id.clone(), clean_board.clone(), *thread_no);
                 let direct_dir = store.thread_dir(&clean_board, *post_time, *thread_no);
+                let rolling_dir = store.rolling_thread_dir(&clean_board, *post_time, *thread_no);
                 let thread_dir = store
                     .caches
                     .thread_dirs
@@ -1338,16 +1339,13 @@ impl ArchiveStore {
                     .and_then(|cache| cache.get(&key).cloned())
                     .unwrap_or_else(|| direct_dir.clone());
                 let clean_stem = strip_known_thumb_ext(thumb_stem);
-                for dir in [&thread_dir, &direct_dir] {
+                for dir in [&thread_dir, &direct_dir, &rolling_dir] {
                     let thumb_dir = dir.join("thumbnails");
                     if let Some(hit) = store.peek_cached_thumb_in_dir(&thumb_dir, thumb_stem) {
                         return Some(hit);
                     }
                     if let Some(aliased) = store.peek_media_alias(dir, clean_stem) {
                         return Some(aliased);
-                    }
-                    if *dir == direct_dir {
-                        break;
                     }
                 }
                 let mut candidate_yms = vec![Self::year_month_from_timestamp(*post_time)];
@@ -1397,6 +1395,7 @@ impl ArchiveStore {
                 let clean_board = Self::clean_board(board);
                 let key = (store.site_id.clone(), clean_board.clone(), *thread_no);
                 let direct_dir = store.thread_dir(&clean_board, *post_time, *thread_no);
+                let rolling_dir = store.rolling_thread_dir(&clean_board, *post_time, *thread_no);
                 let thread_dir = store
                     .caches
                     .thread_dirs
@@ -1404,16 +1403,13 @@ impl ArchiveStore {
                     .ok()
                     .and_then(|cache| cache.get(&key).cloned())
                     .unwrap_or_else(|| direct_dir.clone());
-                for dir in [&thread_dir, &direct_dir] {
+                for dir in [&thread_dir, &direct_dir, &rolling_dir] {
                     let candidate = dir.join(filename);
                     if store.is_cached_media_file(&candidate) {
                         return Some(candidate);
                     }
                     if let Some(aliased) = store.peek_media_alias(dir, filename) {
                         return Some(aliased);
-                    }
-                    if *dir == direct_dir {
-                        break;
                     }
                 }
                 None
@@ -2162,6 +2158,9 @@ impl ArchiveStore {
                     cache.insert(key, rolling_target);
                 }
                 self.invalidate_negative_caches();
+                if let Some(ref t) = parsed {
+                    self.warm_thread_media_cache(&clean_board, thread_no, t);
+                }
             } else {
                 if perm_dir.exists() {
                     std::fs::remove_dir_all(&perm_dir)
@@ -2183,6 +2182,10 @@ impl ArchiveStore {
         max_age_days: u32,
         max_size_mib: u32,
     ) -> RollingCachePruneReport {
+        use scry_runtime::rolling_cache::{
+            RollingPruneItem, dir_size_bytes, plan_rolling_evictions,
+        };
+
         let mut report = RollingCachePruneReport::default();
         if max_age_days == 0 && max_size_mib == 0 {
             return report;
@@ -2193,66 +2196,54 @@ impl ArchiveStore {
         }
 
         let folders = Self::find_archived_thread_folders_with_site(&root);
-        let now = std::time::SystemTime::now();
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
         let age_cutoff = if max_age_days > 0 {
-            now.checked_sub(std::time::Duration::from_secs(
-                u64::from(max_age_days).saturating_mul(86_400),
-            ))
+            Some(now_unix.saturating_sub(i64::from(max_age_days).saturating_mul(86_400)))
         } else {
             None
         };
 
-        struct RollingEntry {
-            path: PathBuf,
-            mtime: std::time::SystemTime,
-            size_bytes: u64,
-        }
-
-        let mut remaining: Vec<RollingEntry> = Vec::with_capacity(folders.len());
+        let mut items: Vec<RollingPruneItem> = Vec::with_capacity(folders.len());
+        let mut dirs: Vec<PathBuf> = Vec::with_capacity(folders.len());
         let mut total_bytes: u64 = 0;
 
         for (_sid, _board, dir) in folders {
-            let mtime = std::fs::metadata(dir.join("thread.json"))
+            let cached_at_unix = std::fs::metadata(dir.join("thread.json"))
                 .or_else(|_| std::fs::metadata(&dir))
                 .and_then(|m| m.modified())
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-            let size_bytes = dir_size_bytes(&dir);
-
-            if let Some(cutoff) = age_cutoff
-                && mtime < cutoff
-            {
-                if std::fs::remove_dir_all(&dir).is_ok() {
-                    self.evict_path_prefix_from_caches(&dir);
-                    cleanup_empty_parents(&dir, &root);
-                    report.evicted_age = report.evicted_age.saturating_add(1);
-                    report.freed_bytes = report.freed_bytes.saturating_add(size_bytes);
-                }
-                continue;
-            }
-
-            total_bytes = total_bytes.saturating_add(size_bytes);
-            remaining.push(RollingEntry {
-                path: dir,
-                mtime,
-                size_bytes,
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let byte_len = dir_size_bytes(&dir);
+            total_bytes = total_bytes.saturating_add(byte_len);
+            items.push(RollingPruneItem {
+                key: dir.to_string_lossy().into_owned(),
+                cached_at_unix,
+                byte_len,
             });
+            dirs.push(dir);
         }
 
-        if max_size_mib > 0 {
-            let max_bytes = u64::from(max_size_mib).saturating_mul(1024 * 1024);
-            if total_bytes > max_bytes {
-                remaining.sort_by(|a, b| a.mtime.cmp(&b.mtime).then_with(|| a.path.cmp(&b.path)));
-                for entry in remaining {
-                    if total_bytes <= max_bytes {
-                        break;
-                    }
-                    if std::fs::remove_dir_all(&entry.path).is_ok() {
-                        self.evict_path_prefix_from_caches(&entry.path);
-                        cleanup_empty_parents(&entry.path, &root);
-                        total_bytes = total_bytes.saturating_sub(entry.size_bytes);
-                        report.evicted_size = report.evicted_size.saturating_add(1);
-                        report.freed_bytes = report.freed_bytes.saturating_add(entry.size_bytes);
-                    }
+        let max_size_bytes = u64::from(max_size_mib).saturating_mul(1024 * 1024);
+        let evicted_indices =
+            plan_rolling_evictions(&items, max_age_days, max_size_bytes, now_unix);
+
+        for idx in evicted_indices {
+            if let (Some(item), Some(dir)) = (items.get(idx), dirs.get(idx))
+                && std::fs::remove_dir_all(dir).is_ok()
+            {
+                self.evict_path_prefix_from_caches(dir);
+                cleanup_empty_parents(dir, &root);
+                total_bytes = total_bytes.saturating_sub(item.byte_len);
+                report.freed_bytes = report.freed_bytes.saturating_add(item.byte_len);
+                if age_cutoff.is_some_and(|cut| item.cached_at_unix < cut) {
+                    report.evicted_age = report.evicted_age.saturating_add(1);
+                } else {
+                    report.evicted_size = report.evicted_size.saturating_add(1);
                 }
             }
         }
@@ -2266,27 +2257,14 @@ impl ArchiveStore {
         if max_age_days == 0 && max_size_mib == 0 {
             return;
         }
-        let now_secs = std::time::SystemTime::now()
+        let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
+            .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let last = self
-            .caches
-            .last_rolling_prune_unix
-            .load(std::sync::atomic::Ordering::Acquire);
-        if now_secs.saturating_sub(last) < 30 {
-            return;
-        }
         if self
             .caches
-            .last_rolling_prune_unix
-            .compare_exchange(
-                last,
-                now_secs,
-                std::sync::atomic::Ordering::AcqRel,
-                std::sync::atomic::Ordering::Relaxed,
-            )
-            .is_ok()
+            .rolling_prune_throttle
+            .should_run_default(now_unix)
         {
             let _ = self.prune_rolling_cache(max_age_days, max_size_mib);
         }
@@ -2829,24 +2807,6 @@ fn move_dir_atomic_or_copy(src: &Path, dst: &Path) -> Result<(), String> {
             Ok(())
         }
     }
-}
-
-fn dir_size_bytes(dir: &Path) -> u64 {
-    let mut total: u64 = 0;
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if let Ok(meta) = entry.metadata() {
-            if meta.is_dir() {
-                total = total.saturating_add(dir_size_bytes(&path));
-            } else if meta.is_file() {
-                total = total.saturating_add(meta.len());
-            }
-        }
-    }
-    total
 }
 
 fn cleanup_empty_parents(leaf: &Path, stop_at: &Path) {
