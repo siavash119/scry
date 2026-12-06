@@ -96,11 +96,17 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | `paste_composer_clipboard` | `AnyOpenPanel` | **Yes** | `["Alt+v"]` | Pastes clipboard image/file attachment or text into open `QuickReply` or `XComposer` |
 | `attach_composer_file` | `AnyOpenPanel` | **Yes** | `["Alt+a"]` | Opens file picker to attach media to open `QuickReply` or `XComposer` |
 
+### Archiving (`category: "Archiving"`, `KeybindScope::Tab` — 2 actions)
+| Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
+| :--- | :--- | :--- |
+| `toggle_archive_thread` | `["Ctrl+Alt+a"]` | 1-click archives/unarchives the current thread (`ThreadArchive` ↔ `RollingCache` / RAM; disabled in `PrivateTab`s) across `ChanPlugin`, `XPlugin`, and `RedditPlugin` |
+| `archive_thread_full_media` | `["Alt+Shift+a"]` | Upgrades the current thread to a `FullMediaArchive` by downloading all original attachments in the background (disabled in `PrivateTab`s) |
+
 ---
 
 ## 3. `ChanPlugin`-Unique Keybindings (`scry-plugin-chan::model::command`)
 
-`ChanPlugin` opts into all 46 `SharedKeybind`s above and declares **28 imageboard-specific actions** across 5 Title-Case sections:
+`ChanPlugin` opts into all 50 `SharedKeybind`s above and declares **28 imageboard-specific actions** across 5 Title-Case sections:
 
 | Section | Action ID | Scope | Default Sequences | Behavior |
 | :--- | :--- | :--- | :--- | :--- |
@@ -133,7 +139,7 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 
 ## 4. `XPlugin`-Unique & `NotesPlugin`-Unique Scoped Keybindings
 
-### 4.1 `XPlugin` (`scry-plugin-x::core` — opts into all 46 `SharedKeybind`s + 19 unique actions)
+### 4.1 `XPlugin` (`scry-plugin-x::core` — opts into all 50 `SharedKeybind`s + 18 unique actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |
 | :--- | :--- | :--- | :--- | :--- |
 | **X Stream & Media** | `media_tile_1` .. `media_tile_4` | `Tab` | `["1"]` .. `["4"]` | Focuses and expands/collapses media grid tile `1`–`4` on focused root or nested `XCard` (revealing sensitive blur first if blurred) |
@@ -144,7 +150,6 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | | `load_more_focal` / `load_more_selected` | `Tab` | `["m"]` / `["M"]` | Loads more posts for focal thread/timeline (`m`) or selected root/nested post (`M`) |
 | | `prev_subtab` / `next_subtab` | `Tab` | `["["]` / `["]"]` | Cycles route sub-tabs (`For You`/`Following`, `Posts`/`Replies`/`Media`/`Likes`, `Top`/`Latest`/`Media`, `Regional Trends`/`Explore`) |
 | | `toggle_location_picker` | `Tab` | `["L"]` | Opens/closes searchable 467-WOEID location picker on `Trends` tabs |
-| | `toggle_pin_thread` | `Tab` | `["p"]` | Pins/unpins active `ConversationThread` (or focused post) into `PinnedArchive` |
 | **X Post Actions** | `quote_focused_post` | `Tab` | `["Q"]` | Opens `"x_composer"` targeting `Quote { status_id, author_handle }` |
 | | `like_focused_post` | `Tab` | `["f"]` | Optimistically likes/unlikes focused post (`FavoriteTweet` / `UnfavoriteTweet`) |
 | | `bookmark_focused_post` | `Tab` | `["s"]` | Optimistically bookmarks/unbookmarks focused post (`CreateBookmark` / `DeleteBookmark`) |
