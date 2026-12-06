@@ -135,6 +135,7 @@ pub struct ChanCore {
     pub default_state: TabSession,
     pub settings: AppSettings,
     pub settings_state: ChanSettingsState,
+    pub global_archive: scry_core::ArchiveSettings,
     pub screenshot_prefs: ChanScreenshotPrefs,
     pub repo: ChanRepository,
     pub is_refreshing: bool,
@@ -197,6 +198,7 @@ impl ChanCore {
             default_state,
             settings,
             settings_state,
+            global_archive: scry_core::ArchiveSettings::default(),
             screenshot_prefs: ChanScreenshotPrefs::default(),
             repo,
             is_refreshing: false,
@@ -228,6 +230,12 @@ impl ChanCore {
             .filter(|&(_, ep)| ep == cur_epoch)
             .map_or(0, |(s, _)| s);
         self.latest_clipboard_screenshot_seq.max(priv_seq)
+    }
+
+    /// Resolves effective [`scry_core::ArchiveSettings`] combining `self.global_archive` with
+    /// `self.settings.archive_override`.
+    pub fn effective_archive_settings(&self) -> scry_core::ArchiveSettings {
+        self.settings.effective_archive_settings(self.global_archive)
     }
 
     pub fn is_sandboxed(&self) -> bool {
@@ -339,7 +347,10 @@ impl ChanCore {
         }
 
         if diff.storage_dir_changed
+            || diff.rolling_cache_dir_changed
             || self.repo.maintenance().storage_dir() != self.settings.storage_directory
+            || self.repo.archive_store().rolling_cache_root()
+                != self.settings.effective_rolling_cache_dir()
         {
             self.rebuild_repo_storage();
         }
@@ -367,8 +378,12 @@ impl ChanCore {
             if diff.external_archives_changed || self.repo.external_archives() != desired_archives {
                 self.repo.set_external_archives(desired_archives);
             }
-            if diff.auto_archive_changed || self.repo.auto_archive() != self.settings.auto_archive {
-                self.repo.set_auto_archive(self.settings.auto_archive);
+            let desired_arch = self.effective_archive_settings();
+            if diff.auto_archive_changed
+                || diff.archive_override_changed
+                || self.repo.archive_settings() != desired_arch
+            {
+                self.repo.set_archive_settings(desired_arch);
             }
             if diff.sites_changed
                 || diff.external_archives_changed
@@ -417,12 +432,15 @@ impl ChanCore {
             force_fixture,
             ext_archives,
         );
+        self.repo.set_archive_settings(self.effective_archive_settings());
         self.sync_cookie_and_privacy_to_repo();
     }
 
     pub fn rebuild_repo_storage(&mut self) {
-        self.repo
-            .rebind_storage_directory(&self.settings.storage_directory);
+        self.repo.rebind_storage_and_rolling_cache(
+            &self.settings.storage_directory,
+            self.settings.rolling_cache_dir.clone(),
+        );
         self.repo
             .set_archive_naming_config(self.settings.archive_naming_config.clone());
     }

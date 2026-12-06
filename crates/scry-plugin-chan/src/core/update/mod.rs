@@ -18,7 +18,7 @@ use crate::core::geometry::fast_archive_card_height_estimate;
 use crate::core::message::{ArchiveMessage, CatalogMessage, IngestionPhase, Message};
 use crate::core::tasks::{
     delete_archived_thread_for_site_task, fetch_archive_threads_filtered, fetch_board_remote,
-    fetch_catalog_remote, fetch_container_remote, fetch_thread_auto_update,
+    fetch_catalog_remote, fetch_container_remote,
     rescan_archive_filtered_task,
 };
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
@@ -105,13 +105,15 @@ impl ChanCore {
                     state.reset_refresh_timer();
                     state.set_is_auto_updating(true);
                     let existing_in_ram = state.thread_data().cloned();
-                    tasks.push(fetch_thread_auto_update(
+                    let explicitly_unarchived = state.explicitly_unarchived();
+                    tasks.push(crate::core::tasks::fetch_thread_auto_update_with_opt_out(
                         tab_repo,
                         existing_in_ram,
                         tab_id,
                         &board_code,
                         thread_no,
                         crate::model::api::RequestPriority::Background,
+                        explicitly_unarchived,
                     ));
                 }
 
@@ -884,6 +886,94 @@ impl ChanCore {
                     Err(e) => {
                         tracing::error!(tab_id, error = %e, "Archive rescan failed");
                         state.complete_archive_scan(Err(format!("Scan error: {}", e)));
+                    }
+                }
+                PluginTask::none()
+            }
+            Message::ToggleArchiveThread(tab_id) => {
+                self.toggle_archive_thread_on_tab(tabs, topo, out, tab_id)
+            }
+            Message::ArchiveThreadFullMedia(tab_id) => {
+                self.archive_thread_full_media_on_tab(tabs, topo, out, tab_id)
+            }
+            Message::ThreadArchiveToggled {
+                tab_id,
+                board_code,
+                thread_no,
+                is_archived,
+                is_fully_archived,
+                trigger_full_media,
+                result,
+            } => {
+                let is_private = self.is_tab_private(tabs, topo, tab_id);
+                if is_private {
+                    return PluginTask::none();
+                }
+                match result {
+                    Ok(()) => {
+                        let (should_dl_full, thread_opt) = {
+                            let state = tabs.entry_or_default(tab_id, false);
+                            state.set_permanently_archived(is_archived);
+                            if is_archived {
+                                state.set_explicitly_unarchived(false);
+                                if is_fully_archived {
+                                    state.set_fully_archived(true);
+                                }
+                            } else if self
+                                .effective_archive_settings()
+                                .retention_policy
+                                .archives_all_visited()
+                            {
+                                state.set_explicitly_unarchived(true);
+                            }
+                            let should_dl =
+                                is_archived && trigger_full_media && !is_fully_archived;
+                            if should_dl {
+                                state.set_full_media_archive_requested(true);
+                                state.set_full_media_downloading(true);
+                            }
+                            (should_dl, state.thread_data().cloned())
+                        };
+                        if should_dl_full && let Some(thread) = thread_opt {
+                            let tab_repo = self.scoped_repo_for_tab(tabs, topo, tab_id);
+                            return crate::core::tasks::archive_thread_full_media_task(
+                                tab_repo,
+                                tab_id,
+                                &board_code,
+                                thread_no,
+                                thread,
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(tab_id, board = %board_code, thread_no, error = %e, "Failed toggling thread archive state");
+                    }
+                }
+                PluginTask::none()
+            }
+            Message::ThreadFullMediaArchived {
+                tab_id,
+                board_code,
+                thread_no,
+                result,
+            } => {
+                let is_private = self.is_tab_private(tabs, topo, tab_id);
+                if is_private {
+                    return PluginTask::none();
+                }
+                let state = tabs.entry_or_default(tab_id, false);
+                state.set_full_media_downloading(false);
+                match result {
+                    Ok(outcome) => {
+                        state.set_permanently_archived(true);
+                        state.set_explicitly_unarchived(false);
+                        state.set_full_media_archive_requested(true);
+                        if outcome.is_fully_archived {
+                            state.set_fully_archived(true);
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(tab_id, board = %board_code, thread_no, error = %e, "Failed archiving full thread media");
                     }
                 }
                 PluginTask::none()

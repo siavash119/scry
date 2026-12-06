@@ -261,7 +261,7 @@ impl ArchiveNamingConfig {
                 && seg != ".."
                 && !matches!(
                     seg.as_str(),
-                    "thumbnails" | "screenshots" | "flags" | "index"
+                    "thumbnails" | "screenshots" | "flags" | "index" | "rolling_cache"
                 )
             {
                 segments.push(seg);
@@ -445,6 +445,16 @@ struct ArchiveCaches {
     valid_media: RwLock<HashSet<PathBuf>>,
     negative_media: RwLock<HashSet<PathBuf>>,
     media_aliases: RwLock<HashMap<(PathBuf, String), PathBuf>>,
+    last_rolling_prune_unix: std::sync::atomic::AtomicU64,
+}
+
+/// Summary returned by [`ArchiveStore::prune_rolling_cache`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RollingCachePruneReport {
+    pub evicted_age: usize,
+    pub evicted_size: usize,
+    pub freed_bytes: u64,
+    pub remaining_bytes: u64,
 }
 
 pub const VALID_1X1_JPEG: &[u8] = b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x01\x00H\x00H\x00\x00\xFF\xDB\x00C\x00\x08\x06\x06\x07\x06\x05\x08\x07\x07\x07\t\t\x08\n\x0c\x14\r\x0c\x0b\x0b\x0c\x19\x12\x13\x0f\x14\x1d\x1a\x1f\x1e\x1d\x1a\x1c\x1c $.' \",#\x1c\x1c(7),01444\x1f'9=82<.342\xFF\xC0\x00\x11\x08\x00\x01\x00\x01\x01\x01\x11\x00\xFF\xC4\x00\x1f\x00\x00\x01\x05\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\xFF\xDA\x00\x08\x01\x01\x00\x00?\x00\xbf\x00\xFF\xD9";
@@ -469,6 +479,7 @@ pub struct ArchivedThreadSummary {
 #[derive(Debug, Clone)]
 pub struct ArchiveStore {
     storage_dir: PathBuf,
+    rolling_cache_dir: Option<PathBuf>,
     site_id: SiteId,
     naming: Arc<RwLock<ArchiveNamingConfig>>,
     caches: Arc<ArchiveCaches>,
@@ -491,16 +502,34 @@ impl ArchiveStore {
         naming.normalize();
         Self {
             storage_dir: storage_dir.into(),
+            rolling_cache_dir: None,
             site_id,
             naming: Arc::new(RwLock::new(naming)),
             caches: Arc::new(ArchiveCaches::default()),
         }
     }
 
-    /// Returns a cloned handle sharing the underlying `storage_dir`, `ArchiveNamingConfig`, and `ArchiveCaches` but bound to `site_id`.
+    /// Configures an optional custom directory for `RollingCache` threads (defaults to
+    /// `{storage_dir}/rolling_cache`).
+    pub fn with_rolling_cache_dir(mut self, rolling_cache_dir: Option<PathBuf>) -> Self {
+        self.rolling_cache_dir = rolling_cache_dir.filter(|p| !p.as_os_str().is_empty());
+        self
+    }
+
+    /// Returns the effective root directory for temporary `RollingCache` threads.
+    pub fn rolling_cache_root(&self) -> PathBuf {
+        self.rolling_cache_dir
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .cloned()
+            .unwrap_or_else(|| self.storage_dir.join("rolling_cache"))
+    }
+
+    /// Returns a cloned handle sharing the underlying `storage_dir`, `rolling_cache_dir`, `ArchiveNamingConfig`, and `ArchiveCaches` but bound to `site_id`.
     pub fn with_site_id(&self, site_id: &SiteId) -> Self {
         Self {
             storage_dir: self.storage_dir.clone(),
+            rolling_cache_dir: self.rolling_cache_dir.clone(),
             site_id: site_id.clone(),
             naming: Arc::clone(&self.naming),
             caches: Arc::clone(&self.caches),
@@ -833,7 +862,7 @@ impl ArchiveStore {
             let dir_name_str = dir_name.to_string_lossy();
             if matches!(
                 dir_name_str.as_ref(),
-                "flags" | "screenshots" | "thumbnails" | "index"
+                "flags" | "screenshots" | "thumbnails" | "index" | "rolling_cache"
             ) || dir_name_str.starts_with('.')
             {
                 continue;
@@ -874,12 +903,160 @@ impl ArchiveStore {
         fallback_dir
     }
 
-    /// Finds an existing thread archive directory on disk, checking in order:
-    /// 1. In-memory `thread_dirs` cache,
-    /// 2. Indexed `folder_path` in SQLite `archive.db`,
-    /// 3. Site-namespaced `{storage_dir}/{site_id}/{board}/...` directories,
-    /// 4. Legacy site-less `{storage_dir}/{board}/{YYYY-MM}/{thread_no}` directories (for `4chan`),
-    /// 5. Recursive `thread.json` scan for custom multi-level folder templates.
+    /// Formats a new rolling-cache thread directory path under `rolling_cache_root()`.
+    pub fn rolling_thread_dir(&self, board: &str, op_time: u64, thread_no: u64) -> PathBuf {
+        self.rolling_thread_dir_with_title(board, op_time, thread_no, None)
+    }
+
+    /// Formats a new rolling-cache thread directory path under `rolling_cache_root()` using
+    /// `ArchiveNamingConfig` and an optional OP `title`.
+    pub fn rolling_thread_dir_with_title(
+        &self,
+        board: &str,
+        op_time: u64,
+        thread_no: u64,
+        title: Option<&str>,
+    ) -> PathBuf {
+        let rel = self.naming_config().format_thread_rel_path(
+            self.site_id.as_str(),
+            board,
+            op_time,
+            thread_no,
+            title,
+        );
+        self.rolling_cache_root().join(rel)
+    }
+
+    /// Finds an existing **permanent** thread archive directory inside `storage_dir` (never inside
+    /// `rolling_cache/`), checking SQLite `archive.db`, site-namespaced dirs, legacy 4chan dirs,
+    /// and custom multi-level folder templates.
+    pub fn find_permanent_thread_dir(&self, board: &str, thread_no: u64) -> Option<PathBuf> {
+        let clean = Self::clean_board(board);
+        let rolling_root = self.rolling_cache_root();
+
+        // Check SQLite `archive.db` recorded `folder_path` first when DB exists
+        if self.storage_dir.join("archive.db").exists()
+            && let Ok(db) = self.open_db()
+            && let Ok(Some(rec)) = db.get_thread_for_site(self.site_id.as_str(), &clean, thread_no)
+            && !rec.folder_path.trim().is_empty()
+        {
+            let candidate = if Path::new(&rec.folder_path).is_absolute() {
+                PathBuf::from(&rec.folder_path)
+            } else {
+                self.storage_dir.join(&rec.folder_path)
+            };
+            if !candidate.starts_with(&rolling_root)
+                && (candidate.join("thread.json").exists() || candidate.is_dir())
+            {
+                return Some(candidate);
+            }
+        }
+
+        // Site-namespaced `{storage_dir}/{site_id}/{board}/...`
+        let site_board_dir = self.site_root().join(&clean);
+        if let Some(found) = Self::scan_board_root_for_thread(&site_board_dir, thread_no) {
+            return Some(found);
+        }
+
+        // Legacy site-less `{storage_dir}/{board}/{YYYY-MM}/{thread}` fallback for 4chan
+        if self.site_id == SiteId::four_chan() {
+            let legacy_board_dir = self.storage_dir.join(&clean);
+            if let Some(found) = Self::scan_board_root_for_thread(&legacy_board_dir, thread_no) {
+                return Some(found);
+            }
+        }
+
+        // Custom multi-level template fallback
+        let t_str = thread_no.to_string();
+        let t_prefix = format!("{t_str}-");
+        for (sid, b_code, dir) in Self::find_archived_thread_folders_with_site(&self.storage_dir) {
+            if sid != self.site_id
+                && !(self.site_id == SiteId::four_chan() && sid == SiteId::four_chan())
+            {
+                continue;
+            }
+            if !b_code.eq_ignore_ascii_case(&clean) && b_code != "unknown" {
+                continue;
+            }
+            let leaf_matches = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == t_str || n.starts_with(&t_prefix));
+            if leaf_matches {
+                return Some(dir);
+            }
+            if let Ok(raw) = std::fs::read_to_string(dir.join("thread.json"))
+                && let Ok(parsed) = serde_json::from_str::<Thread>(&raw)
+                && parsed.op().is_some_and(|op| op.no == thread_no)
+            {
+                return Some(dir);
+            }
+        }
+
+        None
+    }
+
+    /// Finds an existing thread directory inside `rolling_cache_root()`.
+    pub fn find_rolling_thread_dir(&self, board: &str, thread_no: u64) -> Option<PathBuf> {
+        let clean = Self::clean_board(board);
+        let rolling_root = self.rolling_cache_root();
+        if !rolling_root.exists() {
+            return None;
+        }
+        let rolling_board_dir = rolling_root.join(self.site_id.as_str()).join(&clean);
+        if let Some(found) = Self::scan_board_root_for_thread(&rolling_board_dir, thread_no) {
+            return Some(found);
+        }
+        let t_str = thread_no.to_string();
+        let t_prefix = format!("{t_str}-");
+        for (sid, b_code, dir) in Self::find_archived_thread_folders_with_site(&rolling_root) {
+            if sid != self.site_id {
+                continue;
+            }
+            if !b_code.eq_ignore_ascii_case(&clean) && b_code != "unknown" {
+                continue;
+            }
+            let leaf_matches = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == t_str || n.starts_with(&t_prefix));
+            if leaf_matches {
+                return Some(dir);
+            }
+        }
+        None
+    }
+
+    /// Returns `true` if `(self.site_id, board, thread_no)` is permanently archived in
+    /// `archive.db` or on disk in permanent `storage_dir` (excluding `rolling_cache/`).
+    pub fn is_thread_permanently_archived(&self, board: &str, thread_no: u64) -> bool {
+        let clean = Self::clean_board(board);
+        if self.storage_dir.join("archive.db").exists()
+            && let Ok(db) = self.open_db()
+            && let Ok(Some(_)) = db.get_thread_for_site(self.site_id.as_str(), &clean, thread_no)
+        {
+            return true;
+        }
+        self.find_permanent_thread_dir(&clean, thread_no)
+            .is_some_and(|d| d.join("thread.json").exists())
+    }
+
+    /// Returns `true` if `(self.site_id, board, thread_no)` is indexed in `archive.db` with
+    /// `is_fully_archived == true`.
+    pub fn is_thread_fully_archived(&self, board: &str, thread_no: u64) -> bool {
+        let clean = Self::clean_board(board);
+        if !self.storage_dir.join("archive.db").exists() {
+            return false;
+        }
+        self.open_db()
+            .ok()
+            .and_then(|db| db.get_thread_for_site(self.site_id.as_str(), &clean, thread_no).ok())
+            .flatten()
+            .is_some_and(|rec| rec.is_fully_archived)
+    }
+
+    /// Finds an existing thread directory on disk, checking permanent `storage_dir` first and
+    /// falling back to `rolling_cache_root()`.
     pub fn find_thread_dir(&self, board: &str, thread_no: u64) -> Option<PathBuf> {
         let clean = Self::clean_board(board);
         let key = (self.site_id.clone(), clean.clone(), thread_no);
@@ -902,59 +1079,12 @@ impl ArchiveStore {
             Some(found)
         };
 
-        // Check SQLite `archive.db` recorded `folder_path` first when DB exists
-        if self.storage_dir.join("archive.db").exists()
-            && let Ok(db) = self.open_db()
-            && let Ok(Some(rec)) = db.get_thread_for_site(self.site_id.as_str(), &clean, thread_no)
-            && !rec.folder_path.trim().is_empty()
-        {
-            let candidate = if Path::new(&rec.folder_path).is_absolute() {
-                PathBuf::from(&rec.folder_path)
-            } else {
-                self.storage_dir.join(&rec.folder_path)
-            };
-            if candidate.join("thread.json").exists() || candidate.is_dir() {
-                return cache_hit(candidate);
-            }
+        if let Some(perm) = self.find_permanent_thread_dir(&clean, thread_no) {
+            return cache_hit(perm);
         }
 
-        // Site-namespaced `{storage_dir}/{site_id}/{board}/...`
-        let site_board_dir = self.site_root().join(&clean);
-        if let Some(found) = Self::scan_board_root_for_thread(&site_board_dir, thread_no) {
-            return cache_hit(found);
-        }
-
-        // Legacy site-less `{storage_dir}/{board}/{YYYY-MM}/{thread}` fallback for 4chan
-        if self.site_id == SiteId::four_chan() {
-            let legacy_board_dir = self.storage_dir.join(&clean);
-            if let Some(found) = Self::scan_board_root_for_thread(&legacy_board_dir, thread_no) {
-                return cache_hit(found);
-            }
-        }
-
-        // Custom multi-level template fallback (e.g. `{site}/{board}/{YYYY}/{MM}/{DD}/{thread}-{title}` or `{YYYY-MM}/{board}/{thread}`)
-        let t_str = thread_no.to_string();
-        let t_prefix = format!("{t_str}-");
-        for (sid, b_code, dir) in Self::find_archived_thread_folders_with_site(&self.storage_dir) {
-            if sid != self.site_id && !(self.site_id == SiteId::four_chan() && sid == SiteId::four_chan()) {
-                continue;
-            }
-            if !b_code.eq_ignore_ascii_case(&clean) && b_code != "unknown" {
-                continue;
-            }
-            let leaf_matches = dir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n == t_str || n.starts_with(&t_prefix));
-            if leaf_matches {
-                return cache_hit(dir);
-            }
-            if let Ok(raw) = std::fs::read_to_string(dir.join("thread.json"))
-                && let Ok(parsed) = serde_json::from_str::<Thread>(&raw)
-                && parsed.op().is_some_and(|op| op.no == thread_no)
-            {
-                return cache_hit(dir);
-            }
+        if let Some(rolling) = self.find_rolling_thread_dir(&clean, thread_no) {
+            return cache_hit(rolling);
         }
 
         if let Ok(mut missing) = self.caches.missing_thread_dirs.write() {
@@ -979,8 +1109,8 @@ impl ArchiveStore {
             .unwrap_or_else(|| self.thread_dir_with_title(board, fallback_time, thread_no, title))
     }
 
-    /// Ensures a thread's archive directory and `thumbnails/` subdirectory exist on disk
-    /// (reusing any existing directory first, or creating a new templated directory).
+    /// Ensures a thread's **permanent** archive directory and `thumbnails/` subdirectory exist on
+    /// disk (reusing any existing permanent directory first, or creating a new templated directory).
     pub fn ensure_thread_dir(
         &self,
         board: &str,
@@ -989,7 +1119,35 @@ impl ArchiveStore {
         title: Option<&str>,
     ) -> std::io::Result<PathBuf> {
         let clean = Self::clean_board(board);
-        let thread_dir = self.resolve_thread_dir_with_title(&clean, op_time, thread_no, title);
+        let thread_dir = self
+            .find_permanent_thread_dir(&clean, thread_no)
+            .unwrap_or_else(|| self.thread_dir_with_title(&clean, op_time, thread_no, title));
+        std::fs::create_dir_all(&thread_dir)?;
+        let _ = std::fs::create_dir_all(thread_dir.join("thumbnails"));
+        let key = (self.site_id.clone(), clean, thread_no);
+        if let Ok(mut cache) = self.caches.thread_dirs.write() {
+            cache.insert(key.clone(), thread_dir.clone());
+        }
+        if let Ok(mut missing) = self.caches.missing_thread_dirs.write() {
+            missing.remove(&key);
+        }
+        Ok(thread_dir)
+    }
+
+    /// Ensures a thread's **rolling cache** directory and `thumbnails/` subdirectory exist on disk.
+    pub fn ensure_rolling_thread_dir(
+        &self,
+        board: &str,
+        op_time: u64,
+        thread_no: u64,
+        title: Option<&str>,
+    ) -> std::io::Result<PathBuf> {
+        let clean = Self::clean_board(board);
+        let thread_dir = self
+            .find_rolling_thread_dir(&clean, thread_no)
+            .unwrap_or_else(|| {
+                self.rolling_thread_dir_with_title(&clean, op_time, thread_no, title)
+            });
         std::fs::create_dir_all(&thread_dir)?;
         let _ = std::fs::create_dir_all(thread_dir.join("thumbnails"));
         let key = (self.site_id.clone(), clean, thread_no);
@@ -1798,6 +1956,357 @@ impl ArchiveStore {
         None
     }
 
+    /// Saves thread JSON into `rolling_cache/{site}/{board}/{YYYY-MM}/{thread}/thread.json`
+    /// without indexing it into `archive.db`. If the thread is already permanently archived,
+    /// delegates to [`Self::save_thread_json`] so permanent archives keep updating in place.
+    pub fn save_thread_json_to_rolling_cache(
+        &self,
+        board: &str,
+        thread_no: u64,
+        content: &str,
+    ) -> Option<PathBuf> {
+        let clean_board = Self::clean_board(board);
+        if self.is_thread_permanently_archived(&clean_board, thread_no) {
+            return self.save_thread_json(&clean_board, thread_no, content);
+        }
+        let parsed = serde_json::from_str::<Thread>(content).ok();
+        let op_time = parsed
+            .as_ref()
+            .and_then(|t| t.posts.first().map(|p| p.time))
+            .unwrap_or(0);
+        let op_title = parsed
+            .as_ref()
+            .and_then(|t| t.op())
+            .and_then(|op| op.clean_sub().or_else(|| op.clean_com()));
+        let thread_dir = self
+            .ensure_rolling_thread_dir(&clean_board, op_time, thread_no, op_title.as_deref())
+            .ok()?;
+        let json_path = thread_dir.join("thread.json");
+        if std::fs::write(&json_path, content).is_ok() {
+            self.invalidate_negative_caches();
+            if let Some(ref thread) = parsed {
+                for post in &thread.posts {
+                    for att in post.effective_attachments().iter() {
+                        let _ = self.resolve_attachment_thumbnail_for_post(
+                            &clean_board,
+                            thread_no,
+                            post.time,
+                            post.no,
+                            att,
+                        );
+                    }
+                }
+            }
+            return Some(json_path);
+        }
+        None
+    }
+
+    /// Serializes `thread` and saves it into `rolling_cache/` without indexing it in `archive.db`
+    /// (unless the thread is already permanently archived).
+    pub fn save_thread_to_rolling_cache(
+        &self,
+        board: &str,
+        thread_no: u64,
+        thread: &Thread,
+    ) -> Option<PathBuf> {
+        let serialized = serde_json::to_string(thread).ok()?;
+        self.save_thread_json_to_rolling_cache(board, thread_no, &serialized)
+    }
+
+    fn evict_dir_from_caches(&self, dir: &Path, clean_board: &str, thread_no: u64) {
+        let key = (self.site_id.clone(), clean_board.to_string(), thread_no);
+        if let Ok(mut valid) = self.caches.valid_media.write() {
+            valid.retain(|p| !p.starts_with(dir));
+        }
+        if let Ok(mut neg) = self.caches.negative_media.write() {
+            neg.retain(|p| !p.starts_with(dir));
+        }
+        if let Ok(mut aliases) = self.caches.media_aliases.write() {
+            aliases.retain(|(d, _), v| !d.starts_with(dir) && !v.starts_with(dir));
+        }
+        if let Ok(mut cache) = self.caches.thread_dirs.write() {
+            cache.remove(&key);
+        }
+        if let Ok(mut missing) = self.caches.missing_thread_dirs.write() {
+            missing.remove(&key);
+        }
+    }
+
+    /// Promotes a thread from `rolling_cache/` (if present) or RAM into permanent
+    /// `storage_directory/{site}/{board}/{YYYY-MM}/{thread}/`, writes/updates `thread.json`,
+    /// and indexes it in `archive.db`.
+    pub fn archive_thread(
+        &self,
+        board: &str,
+        thread_no: u64,
+        thread: Option<&Thread>,
+    ) -> Result<PathBuf, String> {
+        let clean_board = Self::clean_board(board);
+        let key = (self.site_id.clone(), clean_board.clone(), thread_no);
+
+        // If already permanently archived, update thread.json if provided and ensure DB sync.
+        if let Some(perm_dir) = self.find_permanent_thread_dir(&clean_board, thread_no) {
+            if let Some(t) = thread {
+                let serialized = serde_json::to_string(t).map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(perm_dir.join("thumbnails"))
+                    .map_err(|e| format!("Failed to prepare thread dir: {e}"))?;
+                std::fs::write(perm_dir.join("thread.json"), &serialized)
+                    .map_err(|e| format!("Failed to write thread.json: {e}"))?;
+                self.sync_thread_dir_in_db(&clean_board, thread_no, &perm_dir, &serialized);
+                self.warm_thread_media_cache(&clean_board, thread_no, t);
+            } else {
+                self.sync_thread_in_db(&clean_board, thread_no);
+            }
+            if let Ok(mut cache) = self.caches.thread_dirs.write() {
+                cache.insert(key, perm_dir.clone());
+            }
+            return Ok(perm_dir);
+        }
+
+        let rolling_dir = self.find_rolling_thread_dir(&clean_board, thread_no);
+        let loaded_from_rolling: Option<Thread> = if thread.is_none() {
+            rolling_dir
+                .as_ref()
+                .and_then(|d| std::fs::read_to_string(d.join("thread.json")).ok())
+                .and_then(|raw| parse_thread(&raw).ok())
+        } else {
+            None
+        };
+        let eff_thread = thread.or(loaded_from_rolling.as_ref());
+        let op_time = eff_thread
+            .and_then(|t| t.posts.first().map(|p| p.time))
+            .unwrap_or(0);
+        let op_title = eff_thread
+            .and_then(|t| t.op())
+            .and_then(|op| op.clean_sub().or_else(|| op.clean_com()));
+        let target_dir =
+            self.thread_dir_with_title(&clean_board, op_time, thread_no, op_title.as_deref());
+
+        if let Some(src_rolling) = rolling_dir {
+            move_dir_atomic_or_copy(&src_rolling, &target_dir)?;
+            self.evict_dir_from_caches(&src_rolling, &clean_board, thread_no);
+            cleanup_empty_parents(&src_rolling, &self.rolling_cache_root());
+        } else {
+            std::fs::create_dir_all(target_dir.join("thumbnails"))
+                .map_err(|e| format!("Failed to create permanent archive dir: {e}"))?;
+        }
+
+        if let Ok(mut cache) = self.caches.thread_dirs.write() {
+            cache.insert(key.clone(), target_dir.clone());
+        }
+        if let Ok(mut missing) = self.caches.missing_thread_dirs.write() {
+            missing.remove(&key);
+        }
+
+        if let Some(t) = thread {
+            let serialized = serde_json::to_string(t).map_err(|e| e.to_string())?;
+            std::fs::write(target_dir.join("thread.json"), &serialized)
+                .map_err(|e| format!("Failed to write thread.json: {e}"))?;
+            self.invalidate_negative_caches();
+            self.promote_board_thumbnails_for_thread(&clean_board, t);
+            self.sync_thread_dir_in_db(&clean_board, thread_no, &target_dir, &serialized);
+            self.warm_thread_media_cache(&clean_board, thread_no, t);
+        } else if let Ok(raw) = std::fs::read_to_string(target_dir.join("thread.json")) {
+            self.invalidate_negative_caches();
+            self.sync_thread_dir_in_db(&clean_board, thread_no, &target_dir, &raw);
+        }
+
+        Ok(target_dir)
+    }
+
+    /// Demotes or removes a permanently archived thread:
+    /// - Always removes its row from `archive.db`.
+    /// - Under [`scry_core::RetentionPolicy::RollingWithArchived`]: moves its folder from
+    ///   permanent `storage_directory` back to `rolling_cache/`.
+    /// - Under [`scry_core::RetentionPolicy::ArchivedOnly`] or
+    ///   [`scry_core::RetentionPolicy::ArchiveEverything`]: removes the permanent folder on disk.
+    pub fn unarchive_thread(
+        &self,
+        board: &str,
+        thread_no: u64,
+        policy: scry_core::RetentionPolicy,
+    ) -> Result<(), String> {
+        let clean_board = Self::clean_board(board);
+        let key = (self.site_id.clone(), clean_board.clone(), thread_no);
+
+        if self.storage_dir.join("archive.db").exists()
+            && let Ok(db) = self.open_db()
+        {
+            let _ = db.delete_thread_for_site(self.site_id.as_str(), &clean_board, thread_no);
+        }
+
+        if let Some(perm_dir) = self.find_permanent_thread_dir(&clean_board, thread_no) {
+            if policy.persists_rolling() {
+                let parsed = std::fs::read_to_string(perm_dir.join("thread.json"))
+                    .ok()
+                    .and_then(|raw| parse_thread(&raw).ok());
+                let op_time = parsed
+                    .as_ref()
+                    .and_then(|t| t.posts.first().map(|p| p.time))
+                    .unwrap_or(0);
+                let op_title = parsed
+                    .as_ref()
+                    .and_then(|t| t.op())
+                    .and_then(|op| op.clean_sub().or_else(|| op.clean_com()));
+                let rolling_target = self.rolling_thread_dir_with_title(
+                    &clean_board,
+                    op_time,
+                    thread_no,
+                    op_title.as_deref(),
+                );
+                move_dir_atomic_or_copy(&perm_dir, &rolling_target)?;
+                self.evict_dir_from_caches(&perm_dir, &clean_board, thread_no);
+                cleanup_empty_parents(&perm_dir, &self.storage_dir);
+                if let Ok(mut cache) = self.caches.thread_dirs.write() {
+                    cache.insert(key, rolling_target);
+                }
+                self.invalidate_negative_caches();
+            } else {
+                if perm_dir.exists() {
+                    std::fs::remove_dir_all(&perm_dir)
+                        .map_err(|e| format!("Failed to remove archived thread dir: {e}"))?;
+                }
+                self.evict_dir_from_caches(&perm_dir, &clean_board, thread_no);
+                cleanup_empty_parents(&perm_dir, &self.storage_dir);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Evicts expired or over-budget thread folders from `rolling_cache_root()`:
+    /// - Deletes any folder whose `thread.json` mtime is older than `max_age_days` (when > 0).
+    /// - Evicts oldest-mtime folders until total rolling-cache size <= `max_size_mib` MiB (when > 0).
+    pub fn prune_rolling_cache(
+        &self,
+        max_age_days: u32,
+        max_size_mib: u32,
+    ) -> RollingCachePruneReport {
+        let mut report = RollingCachePruneReport::default();
+        if max_age_days == 0 && max_size_mib == 0 {
+            return report;
+        }
+        let root = self.rolling_cache_root();
+        if !root.exists() {
+            return report;
+        }
+
+        let folders = Self::find_archived_thread_folders_with_site(&root);
+        let now = std::time::SystemTime::now();
+        let age_cutoff = if max_age_days > 0 {
+            now.checked_sub(std::time::Duration::from_secs(
+                u64::from(max_age_days).saturating_mul(86_400),
+            ))
+        } else {
+            None
+        };
+
+        struct RollingEntry {
+            path: PathBuf,
+            mtime: std::time::SystemTime,
+            size_bytes: u64,
+        }
+
+        let mut remaining: Vec<RollingEntry> = Vec::with_capacity(folders.len());
+        let mut total_bytes: u64 = 0;
+
+        for (_sid, _board, dir) in folders {
+            let mtime = std::fs::metadata(dir.join("thread.json"))
+                .or_else(|_| std::fs::metadata(&dir))
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            let size_bytes = dir_size_bytes(&dir);
+
+            if let Some(cutoff) = age_cutoff
+                && mtime < cutoff
+            {
+                if std::fs::remove_dir_all(&dir).is_ok() {
+                    self.evict_path_prefix_from_caches(&dir);
+                    cleanup_empty_parents(&dir, &root);
+                    report.evicted_age = report.evicted_age.saturating_add(1);
+                    report.freed_bytes = report.freed_bytes.saturating_add(size_bytes);
+                }
+                continue;
+            }
+
+            total_bytes = total_bytes.saturating_add(size_bytes);
+            remaining.push(RollingEntry {
+                path: dir,
+                mtime,
+                size_bytes,
+            });
+        }
+
+        if max_size_mib > 0 {
+            let max_bytes = u64::from(max_size_mib).saturating_mul(1024 * 1024);
+            if total_bytes > max_bytes {
+                remaining.sort_by(|a, b| a.mtime.cmp(&b.mtime).then_with(|| a.path.cmp(&b.path)));
+                for entry in remaining {
+                    if total_bytes <= max_bytes {
+                        break;
+                    }
+                    if std::fs::remove_dir_all(&entry.path).is_ok() {
+                        self.evict_path_prefix_from_caches(&entry.path);
+                        cleanup_empty_parents(&entry.path, &root);
+                        total_bytes = total_bytes.saturating_sub(entry.size_bytes);
+                        report.evicted_size = report.evicted_size.saturating_add(1);
+                        report.freed_bytes = report.freed_bytes.saturating_add(entry.size_bytes);
+                    }
+                }
+            }
+        }
+
+        report.remaining_bytes = total_bytes;
+        report
+    }
+
+    /// Throttled wrapper around [`Self::prune_rolling_cache`] (at most once every 30 seconds).
+    pub fn maybe_prune_rolling_cache(&self, max_age_days: u32, max_size_mib: u32) {
+        if max_age_days == 0 && max_size_mib == 0 {
+            return;
+        }
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let last = self
+            .caches
+            .last_rolling_prune_unix
+            .load(std::sync::atomic::Ordering::Acquire);
+        if now_secs.saturating_sub(last) < 30 {
+            return;
+        }
+        if self
+            .caches
+            .last_rolling_prune_unix
+            .compare_exchange(
+                last,
+                now_secs,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .is_ok()
+        {
+            let _ = self.prune_rolling_cache(max_age_days, max_size_mib);
+        }
+    }
+
+    fn evict_path_prefix_from_caches(&self, dir: &Path) {
+        if let Ok(mut valid) = self.caches.valid_media.write() {
+            valid.retain(|p| !p.starts_with(dir));
+        }
+        if let Ok(mut neg) = self.caches.negative_media.write() {
+            neg.retain(|p| !p.starts_with(dir));
+        }
+        if let Ok(mut aliases) = self.caches.media_aliases.write() {
+            aliases.retain(|(d, _), v| !d.starts_with(dir) && !v.starts_with(dir));
+        }
+        if let Ok(mut cache) = self.caches.thread_dirs.write() {
+            cache.retain(|_, v| !v.starts_with(dir));
+        }
+    }
+
     /// Synchronizes an archived thread folder's `thread.json` and media status (`FullMediaArchive`)
     /// into SQLite `archive.db` for `self.site_id`.
     pub fn sync_thread_in_db(&self, board: &str, thread_no: u64) {
@@ -1884,6 +2393,7 @@ impl ArchiveStore {
                 || name_str == "screenshots"
                 || name_str == "thumbnails"
                 || name_str == "index"
+                || name_str == "rolling_cache"
             {
                 continue;
             }
@@ -2277,6 +2787,81 @@ fn strip_known_thumb_ext(raw: &str) -> &str {
     trimmed
 }
 
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else if file_type.is_file() {
+            std::fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn move_dir_atomic_or_copy(src: &Path, dst: &Path) -> Result<(), String> {
+    if src == dst {
+        return Ok(());
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create destination parent {}: {e}", parent.display()))?;
+    }
+    if dst.exists() {
+        copy_dir_recursive(src, dst)
+            .map_err(|e| format!("Failed to merge dir {} -> {}: {e}", src.display(), dst.display()))?;
+        let _ = std::fs::remove_dir_all(src);
+        return Ok(());
+    }
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            copy_dir_recursive(src, dst).map_err(|e| {
+                format!("Failed to copy dir {} -> {}: {e}", src.display(), dst.display())
+            })?;
+            std::fs::remove_dir_all(src).map_err(|e| {
+                format!("Failed to remove source dir {} after copy: {e}", src.display())
+            })?;
+            Ok(())
+        }
+    }
+}
+
+fn dir_size_bytes(dir: &Path) -> u64 {
+    let mut total: u64 = 0;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_dir() {
+                total = total.saturating_add(dir_size_bytes(&path));
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
+fn cleanup_empty_parents(leaf: &Path, stop_at: &Path) {
+    let mut cur = leaf.parent();
+    while let Some(dir) = cur {
+        if dir == stop_at || !dir.starts_with(stop_at) {
+            break;
+        }
+        if std::fs::remove_dir(dir).is_err() {
+            break;
+        }
+        cur = dir.parent();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2485,5 +3070,98 @@ mod tests {
             store.resolve_thread_screenshots_dir("g", 1_700_000_000, 777),
             saved_dir.join("screenshots")
         );
+    }
+
+    #[test]
+    fn test_rolling_cache_save_rescan_exclusion_promote_demote_and_eviction() {
+        let sandbox = TestSandbox::new("rolling_cache_two_tier");
+        let store = ArchiveStore::new(&sandbox);
+
+        let op1 = Post {
+            no: 1001,
+            time: 1_700_000_000,
+            name: "Anonymous".to_string(),
+            sub: Some("Rolling Thread One".to_string()),
+            tim: Some(1_700_000_000_001),
+            ext: Some(".jpg".to_string()),
+            ..Default::default()
+        };
+        let t1 = Thread::new(vec![op1.clone()]);
+        let rolling_json = store
+            .save_thread_to_rolling_cache("g", 1001, &t1)
+            .expect("save_thread_to_rolling_cache");
+        assert!(
+            rolling_json.starts_with(store.rolling_cache_root()),
+            "rolling save must write under rolling_cache/"
+        );
+        assert!(!store.is_thread_permanently_archived("g", 1001));
+        assert!(store.find_rolling_thread_dir("g", 1001).is_some());
+        assert!(store.load_thread("g", 1001).is_some());
+
+        // rescan and rebuild-db MUST skip rolling_cache/
+        let scan_report = store.rescan_archive(false).expect("rescan");
+        assert_eq!(scan_report.threads_found, 0);
+        let rebuild_report = store.rescan_archive(true).expect("rebuild-db");
+        assert_eq!(rebuild_report.threads_found, 0);
+
+        // Promote from rolling_cache/ to permanent storage_directory + archive.db
+        let perm_dir = store
+            .archive_thread("g", 1001, Some(&t1))
+            .expect("archive_thread promote");
+        assert!(!perm_dir.starts_with(store.rolling_cache_root()));
+        assert!(perm_dir.join("thread.json").exists());
+        assert!(store.find_rolling_thread_dir("g", 1001).is_none());
+        assert!(store.is_thread_permanently_archived("g", 1001));
+        let (indexed, _) = store.list_indexed_threads(Some("g"), None, None).unwrap();
+        assert_eq!(indexed.len(), 1);
+        assert_eq!(indexed[0].thread_no, 1001);
+
+        // Demote under RollingWithArchived moves back to rolling_cache/ & removes from archive.db
+        store
+            .unarchive_thread("g", 1001, scry_core::RetentionPolicy::RollingWithArchived)
+            .expect("unarchive_thread demote to rolling");
+        assert!(!store.is_thread_permanently_archived("g", 1001));
+        assert!(store.find_rolling_thread_dir("g", 1001).is_some());
+        let (indexed_after, _) = store.list_indexed_threads(Some("g"), None, None).unwrap();
+        assert!(indexed_after.is_empty());
+
+        // Promote again, then demote under ArchivedOnly deletes permanent dir completely
+        store
+            .archive_thread("g", 1001, Some(&t1))
+            .expect("re-archive");
+        store
+            .unarchive_thread("g", 1001, scry_core::RetentionPolicy::ArchivedOnly)
+            .expect("unarchive under ArchivedOnly");
+        assert!(!store.is_thread_permanently_archived("g", 1001));
+        assert!(store.find_rolling_thread_dir("g", 1001).is_none());
+        assert!(store.find_thread_dir("g", 1001).is_none());
+
+        // Size eviction on rolling_cache/
+        let op2 = Post {
+            no: 2001,
+            time: 1_700_000_100,
+            name: "Anonymous".to_string(),
+            com: Some("x".repeat(700_000)),
+            ..Default::default()
+        };
+        let op3 = Post {
+            no: 2002,
+            time: 1_700_000_200,
+            name: "Anonymous".to_string(),
+            com: Some("y".repeat(700_000)),
+            ..Default::default()
+        };
+        store
+            .save_thread_to_rolling_cache("g", 2001, &Thread::new(vec![op2]))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        store
+            .save_thread_to_rolling_cache("g", 2002, &Thread::new(vec![op3]))
+            .unwrap();
+        // Combined ~1.4 MB > 1 MiB budget -> oldest (#2001) evicted, #2002 preserved
+        let prune = store.prune_rolling_cache(0, 1);
+        assert_eq!(prune.evicted_size, 1);
+        assert!(store.find_rolling_thread_dir("g", 2001).is_none());
+        assert!(store.find_rolling_thread_dir("g", 2002).is_some());
     }
 }

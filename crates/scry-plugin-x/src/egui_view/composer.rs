@@ -397,9 +397,9 @@ pub fn render_egui_post_footer(
 
         if !is_private {
             let (pin_lbl, pin_fg) = if is_post_pinned {
-                ("📌 Pinned", p.accent_green)
+                ("💾 Archived", p.accent_green)
             } else {
-                ("📌 Archive", p.text_secondary)
+                ("💾 Archive", p.text_secondary)
             };
             let pin_btn = ui.small_button(
                 RichText::new(pin_lbl)

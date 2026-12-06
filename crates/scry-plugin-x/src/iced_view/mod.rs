@@ -528,6 +528,7 @@ impl XIcedView {
         tab.loading_more.hash(&mut h);
         tab.location_picker_open.hash(&mut h);
         tab.is_pinned.hash(&mut h);
+        tab.full_media_archived.hash(&mut h);
         tab.pinned_post_ids.len().hash(&mut h);
         let mut pin_xor = 0u64;
         for &pid in &tab.pinned_post_ids {
@@ -2120,6 +2121,21 @@ impl PluginView<XCore> for XIcedView {
                         pin_lbl,
                         is_pinned,
                         ViewEvent::Core(XMessage::TogglePinThread(tab_id)),
+                    );
+                    let is_full_complete = tab_opt.is_some_and(|t| t.is_full_media_complete());
+                    let is_full_archiving = tab_opt
+                        .is_some_and(|t| t.full_media_archived && t.has_missing_full_media());
+                    let full_lbl = if is_full_complete {
+                        "✓ Full Media"
+                    } else if is_full_archiving {
+                        "⬇ Archiving…"
+                    } else {
+                        "⬇ Archive Full"
+                    };
+                    toolbar = toolbar.push_toggle_button(
+                        full_lbl,
+                        is_full_complete || is_full_archiving,
+                        ViewEvent::Core(XMessage::ArchiveThreadFullMedia(tab_id)),
                     );
                 }
                 toolbar = toolbar

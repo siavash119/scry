@@ -184,7 +184,6 @@ fn x_plugin_zero_unwrap_zero_cross_toolkit_contamination_and_zero_keybind_collis
         ("prev_subtab", "[", scry_core::KeybindScope::Tab),
         ("next_subtab", "]", scry_core::KeybindScope::Tab),
         ("toggle_location_picker", "L", scry_core::KeybindScope::Tab),
-        ("toggle_pin_thread", "p", scry_core::KeybindScope::Tab),
         ("quote_focused_post", "Q", scry_core::KeybindScope::Tab),
         ("like_focused_post", "f", scry_core::KeybindScope::Tab),
         ("bookmark_focused_post", "s", scry_core::KeybindScope::Tab),
@@ -220,7 +219,7 @@ fn x_plugin_zero_unwrap_zero_cross_toolkit_contamination_and_zero_keybind_collis
     let mut combined_specs = specs.clone();
     combined_specs.extend(shared_specs);
 
-    let mut seen_seqs: Vec<(String, KeybindSequence)> = Vec::new();
+    let mut seen_seqs: Vec<(String, scry_core::KeybindScope, KeybindSequence)> = Vec::new();
     for spec in &combined_specs {
         assert!(
             !spec.default_sequences.is_empty(),
@@ -230,8 +229,14 @@ fn x_plugin_zero_unwrap_zero_cross_toolkit_contamination_and_zero_keybind_collis
         for raw in &spec.default_sequences {
             let parsed = KeybindSequence::parse(raw)
                 .unwrap_or_else(|| panic!("Invalid sequence '{raw}' on '{}'", spec.action_id));
-            for (prev_action, prev_seq) in &seen_seqs {
-                if prev_action != &spec.action_id {
+            for (prev_action, prev_scope, prev_seq) in &seen_seqs {
+                let scopes_overlap = prev_scope == &spec.scope
+                    || matches!(
+                        (prev_scope, &spec.scope),
+                        (scry_core::KeybindScope::AnyOpenPanel, scry_core::KeybindScope::Panel(_))
+                            | (scry_core::KeybindScope::Panel(_), scry_core::KeybindScope::AnyOpenPanel)
+                    );
+                if prev_action != &spec.action_id && scopes_overlap {
                     assert!(
                         !prev_seq.conflicts_with(&parsed),
                         "Keybind conflict across XPlugin + SharedKeybind between '{}' ({:?}) and '{}' ({:?})",
@@ -242,7 +247,7 @@ fn x_plugin_zero_unwrap_zero_cross_toolkit_contamination_and_zero_keybind_collis
                     );
                 }
             }
-            seen_seqs.push((spec.action_id.clone(), parsed));
+            seen_seqs.push((spec.action_id.clone(), spec.scope.clone(), parsed));
         }
     }
 

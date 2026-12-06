@@ -1,13 +1,14 @@
 use std::path::{Path, PathBuf};
 
-use scry_core::{CardWidthMode, DEFAULT_CARD_MAX_WIDTH, format_utc_strftime, sanitize_filename_slug};
+use scry_core::{
+    ArchiveSettings, CardWidthMode, DEFAULT_CARD_MAX_WIDTH, PluginArchiveOverride,
+    format_utc_strftime, sanitize_filename_slug,
+};
 use serde::{Deserialize, Serialize};
 
 use super::filter::XFilterRule;
 use super::post::{ConversationDisplayMode, ConversationThreadData};
-use super::store::{
-    DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB, RetentionPolicy,
-};
+use super::store::RetentionPolicy;
 
 pub const DEFAULT_AUTO_REFRESH_INTERVAL_SECS: u32 = 60;
 pub const DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS: u32 = 0;
@@ -283,12 +284,12 @@ const fn default_true() -> bool {
     true
 }
 
-const fn default_rolling_max_age_days() -> u32 {
-    DEFAULT_ROLLING_MAX_AGE_DAYS
+const fn default_card_width_mode() -> CardWidthMode {
+    CardWidthMode::Fixed
 }
 
-const fn default_rolling_max_size_mib() -> u32 {
-    DEFAULT_ROLLING_MAX_SIZE_MIB
+const fn default_max_card_width() -> u32 {
+    DEFAULT_CARD_MAX_WIDTH
 }
 
 fn default_trend_woeid() -> u32 {
@@ -299,7 +300,54 @@ fn default_trend_location_label() -> String {
     "Worldwide".to_string()
 }
 
+#[derive(Debug, Deserialize)]
+struct XSettingsWire {
+    #[serde(default)]
+    default_conversation_mode: ConversationDisplayMode,
+    #[serde(default = "default_card_width_mode")]
+    card_width_mode: CardWidthMode,
+    #[serde(default = "default_max_card_width")]
+    max_card_width: u32,
+    #[serde(default = "default_true")]
+    blur_sensitive_media: bool,
+    #[serde(default = "default_true")]
+    enforce_rate_limits: bool,
+    #[serde(default = "default_trend_woeid")]
+    default_trend_woeid: u32,
+    #[serde(default = "default_trend_location_label")]
+    default_trend_location_label: String,
+    #[serde(default)]
+    archive_override: Option<PluginArchiveOverride>,
+    #[serde(default)]
+    retention_policy: Option<RetentionPolicy>,
+    #[serde(default)]
+    auto_pin_threads: Option<bool>,
+    #[serde(default)]
+    rolling_max_age_days: Option<u32>,
+    #[serde(default)]
+    rolling_max_size_mib: Option<u32>,
+    #[serde(default)]
+    filter_rules: Vec<XFilterRule>,
+    #[serde(default = "default_auto_refresh_interval_secs")]
+    auto_refresh_interval_secs: u32,
+    #[serde(default)]
+    auto_refresh_stale_pages_mins: u32,
+    #[serde(default)]
+    external_playback_mode: XExternalPlaybackMode,
+    #[serde(default = "default_true")]
+    prefer_status_url_for_player: bool,
+    #[serde(default)]
+    hide_posts_before_op: bool,
+    #[serde(default)]
+    pinned_archive_dir: Option<PathBuf>,
+    #[serde(default)]
+    rolling_cache_dir: Option<PathBuf>,
+    #[serde(default)]
+    archive_naming: XArchiveNamingConfig,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "XSettingsWire")]
 pub struct XSettings {
     pub default_conversation_mode: ConversationDisplayMode,
     pub card_width_mode: CardWidthMode,
@@ -311,13 +359,9 @@ pub struct XSettings {
     #[serde(default = "default_trend_location_label")]
     pub default_trend_location_label: String,
     #[serde(default)]
-    pub retention_policy: RetentionPolicy,
+    pub archive_override: PluginArchiveOverride,
     #[serde(default)]
     pub auto_pin_threads: bool,
-    #[serde(default = "default_rolling_max_age_days")]
-    pub rolling_max_age_days: u32,
-    #[serde(default = "default_rolling_max_size_mib")]
-    pub rolling_max_size_mib: u32,
     #[serde(default)]
     pub filter_rules: Vec<XFilterRule>,
     #[serde(default = "default_auto_refresh_interval_secs")]
@@ -338,7 +382,71 @@ pub struct XSettings {
     pub archive_naming: XArchiveNamingConfig,
 }
 
+impl From<XSettingsWire> for XSettings {
+    fn from(wire: XSettingsWire) -> Self {
+        let auto_pin_threads = wire.auto_pin_threads.unwrap_or(false);
+        let archive_override = match wire.archive_override {
+            Some(ov) => ov,
+            None => {
+                let defaults = ArchiveSettings::default();
+                let legacy_policy = wire.retention_policy.unwrap_or(defaults.retention_policy);
+                let legacy_age = wire
+                    .rolling_max_age_days
+                    .unwrap_or(defaults.rolling_max_age_days);
+                let legacy_size = wire
+                    .rolling_max_size_mib
+                    .unwrap_or(defaults.rolling_max_size_mib);
+                let has_non_default_legacy = legacy_policy != defaults.retention_policy
+                    || legacy_age != defaults.rolling_max_age_days
+                    || legacy_size != defaults.rolling_max_size_mib
+                    || auto_pin_threads;
+                if has_non_default_legacy {
+                    let migrated_policy = if auto_pin_threads
+                        && legacy_policy == RetentionPolicy::RollingWithArchived
+                    {
+                        RetentionPolicy::ArchiveEverything
+                    } else {
+                        legacy_policy
+                    };
+                    PluginArchiveOverride::custom(ArchiveSettings {
+                        retention_policy: migrated_policy,
+                        rolling_max_age_days: legacy_age,
+                        rolling_max_size_mib: legacy_size,
+                        archive_full_media_by_default: false,
+                    })
+                } else {
+                    PluginArchiveOverride::inherited()
+                }
+            }
+        };
+        Self {
+            default_conversation_mode: wire.default_conversation_mode,
+            card_width_mode: wire.card_width_mode,
+            max_card_width: wire.max_card_width,
+            blur_sensitive_media: wire.blur_sensitive_media,
+            enforce_rate_limits: wire.enforce_rate_limits,
+            default_trend_woeid: wire.default_trend_woeid,
+            default_trend_location_label: wire.default_trend_location_label,
+            archive_override,
+            auto_pin_threads,
+            filter_rules: wire.filter_rules,
+            auto_refresh_interval_secs: wire.auto_refresh_interval_secs,
+            auto_refresh_stale_pages_mins: wire.auto_refresh_stale_pages_mins,
+            external_playback_mode: wire.external_playback_mode,
+            prefer_status_url_for_player: wire.prefer_status_url_for_player,
+            hide_posts_before_op: wire.hide_posts_before_op,
+            pinned_archive_dir: wire.pinned_archive_dir,
+            rolling_cache_dir: wire.rolling_cache_dir,
+            archive_naming: wire.archive_naming,
+        }
+    }
+}
+
 impl XSettings {
+    pub fn effective_archive_settings(&self, global: ArchiveSettings) -> ArchiveSettings {
+        self.archive_override.resolve(global)
+    }
+
     pub fn effective_pinned_archive_dir(&self, plugin_data_dir: &Path) -> PathBuf {
         self.pinned_archive_dir
             .clone()
@@ -364,10 +472,8 @@ impl Default for XSettings {
             enforce_rate_limits: true,
             default_trend_woeid: default_trend_woeid(),
             default_trend_location_label: default_trend_location_label(),
-            retention_policy: RetentionPolicy::RollingWithPinned,
+            archive_override: PluginArchiveOverride::inherited(),
             auto_pin_threads: false,
-            rolling_max_age_days: DEFAULT_ROLLING_MAX_AGE_DAYS,
-            rolling_max_size_mib: DEFAULT_ROLLING_MAX_SIZE_MIB,
             filter_rules: Vec::new(),
             auto_refresh_interval_secs: DEFAULT_AUTO_REFRESH_INTERVAL_SECS,
             auto_refresh_stale_pages_mins: DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS,

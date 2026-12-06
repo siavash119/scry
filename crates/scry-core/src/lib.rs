@@ -81,19 +81,20 @@ pub use keybind::{
     KeySequenceScope, KeySequenceState, KeybindAction, KeybindChord, KeybindCollision,
     KeybindScope, KeybindSequence, PluginKeybindSpec, SETTINGS_CARD_HEADER_HEIGHT,
     STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP,
-    STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLEAR_SELECTION,
-    STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT, STREAM_ACTION_DELETE_POST,
-    STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_JUMP_TO_NESTED_POST,
-    STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT, STREAM_ACTION_NEXT,
-    STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_BACKGROUND,
-    STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
-    STREAM_ACTION_OPEN_PRIVATE, STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN,
-    STREAM_ACTION_PAGE_UP, STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_PREV,
-    STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH,
-    STREAM_ACTION_REPLY_POST, STREAM_ACTION_SCREENSHOT_SAVE_AS,
-    STREAM_ACTION_SCREENSHOT_SELECTED, STREAM_ACTION_SCREENSHOT_STREAM,
-    STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP, STREAM_ACTION_SUBMIT_COMPOSER,
-    STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_AUTO_REFRESH,
+    STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA, STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM,
+    STREAM_ACTION_CLEAR_SELECTION, STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT,
+    STREAM_ACTION_DELETE_POST, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD,
+    STREAM_ACTION_JUMP_TO_NESTED_POST, STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT,
+    STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED,
+    STREAM_ACTION_OPEN_BACKGROUND, STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
+    STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_PRIVATE,
+    STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
+    STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT,
+    STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH, STREAM_ACTION_REPLY_POST,
+    STREAM_ACTION_SCREENSHOT_SAVE_AS, STREAM_ACTION_SCREENSHOT_SELECTED,
+    STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP,
+    STREAM_ACTION_SUBMIT_COMPOSER, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
+    STREAM_ACTION_TOGGLE_ARCHIVE_THREAD, STREAM_ACTION_TOGGLE_AUTO_REFRESH,
     STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_MEDIA_ONLY,
     STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_POST_NESTING,
     STREAM_ACTION_TOGGLE_SELECTED_ONLY, STREAM_ACTION_TOGGLE_SELECTION,
@@ -114,7 +115,8 @@ pub use rich_text::{
     trim_url_candidate,
 };
 pub use profile::{
-    DEFAULT_EXTERNAL_PLAYER_COMMAND, DEFAULT_MEDIA_WARM_BUDGET_MIB, DEFAULT_POST_FONT_SIZE_PT,
+    ArchiveSettings, DEFAULT_EXTERNAL_PLAYER_COMMAND, DEFAULT_MEDIA_WARM_BUDGET_MIB,
+    DEFAULT_POST_FONT_SIZE_PT, DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB,
     DEFAULT_SETTINGS_WINDOW_HEIGHT, DEFAULT_SETTINGS_WINDOW_WIDTH, DEFAULT_SHELL_USER_AGENT,
     DEFAULT_TAB_FONT_SIZE_PT, DEFAULT_THUMBNAIL_CACHE_BUDGET_MIB, DEFAULT_UI_FONT_SIZE_PT,
     DEFAULT_UI_SCALE, DEFAULT_YT_DLP_COMMAND, DockablePanelPrefs, EphemeralMediaRole,
@@ -123,14 +125,14 @@ pub use profile::{
     MIN_MEDIA_WARM_BUDGET_MIB, MIN_POST_FONT_SIZE_PT, MIN_SETTINGS_WINDOW_HEIGHT,
     MIN_SETTINGS_WINDOW_WIDTH, MIN_TAB_FONT_SIZE_PT, MIN_UI_FONT_SIZE_PT, MIN_UI_SCALE,
     MediaPinScope, MediaResidencyConfig, MediaResidencyPolicy, ParsedShellCli,
-    PluginCliSubcommand, SETTINGS_BUNDLE_VERSION, ScrollPrefs, SettingsBundle, ShellSettings,
-    ShortProtocolMapping, SidebarTabStyle, TestSandbox, TimestampDisplayMode, UI_SCALE_STEP,
-    cleanup_test_temp_root, default_short_protocols, expand_short_protocol, format_shell_help,
-    format_short_protocols_text, is_test_env, normalize_media_warm_budget_mib,
-    normalize_post_font_size, normalize_short_protocol_prefix, normalize_short_protocols,
-    normalize_tab_font_size, normalize_ui_font_size, normalize_ui_scale, parse_shell_cli_args,
-    parse_short_protocols_text, post_font_scale, strip_profile_dir_args, test_process_temp_dir,
-    test_temp_root,
+    PluginArchiveOverride, PluginCliSubcommand, RetentionPolicy, SETTINGS_BUNDLE_VERSION,
+    ScrollPrefs, SettingsBundle, ShellSettings, ShortProtocolMapping, SidebarTabStyle, TestSandbox,
+    TimestampDisplayMode, UI_SCALE_STEP, cleanup_test_temp_root, default_short_protocols,
+    expand_short_protocol, format_shell_help, format_short_protocols_text, is_test_env,
+    normalize_media_warm_budget_mib, normalize_post_font_size, normalize_short_protocol_prefix,
+    normalize_short_protocols, normalize_tab_font_size, normalize_ui_font_size, normalize_ui_scale,
+    parse_shell_cli_args, parse_short_protocols_text, post_font_scale, strip_profile_dir_args,
+    test_process_temp_dir, test_temp_root,
 };
 pub use tab::{
     ClosedTabEntry, ClosedWindowEntry, FlatTabItem, MAX_CLOSED_TABS, MAX_CLOSED_WINDOWS,
@@ -2309,9 +2311,9 @@ mod tests {
 
     #[test]
     fn test_shared_stream_keybind_registry_scoped_compilation_dedup_categories_and_legacy_migration() {
-        // 1. All 48 canonical SharedKeybind actions with exact scopes, g/Home top, t/b align, T nested jump, h/l comment-level nav, zero conflicts
+        // 1. All 50 canonical SharedKeybind actions with exact scopes, g/Home top, t/b align, T nested jump, h/l comment-level nav, zero conflicts
         let specs = default_stream_keybind_specs();
-        assert_eq!(specs.len(), 48);
+        assert_eq!(specs.len(), 50);
 
         let expected_actions = [
             (STREAM_ACTION_NEXT, "stream_next", KeybindScope::Tab, &["j"][..], false),
@@ -2362,6 +2364,8 @@ mod tests {
             (STREAM_ACTION_SUBMIT_COMPOSER, "submit_composer", KeybindScope::AnyOpenPanel, &["Ctrl+Enter", "Ctrl+s"][..], true),
             (STREAM_ACTION_PASTE_COMPOSER, "paste_composer_clipboard", KeybindScope::AnyOpenPanel, &["Alt+v"][..], true),
             (STREAM_ACTION_ATTACH_COMPOSER, "attach_composer_file", KeybindScope::AnyOpenPanel, &["Alt+a"][..], true),
+            (STREAM_ACTION_TOGGLE_ARCHIVE_THREAD, "toggle_archive_thread", KeybindScope::Tab, &["Ctrl+Alt+a"][..], false),
+            (STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA, "archive_thread_full_media", KeybindScope::Tab, &["Alt+Shift+a"][..], false),
         ];
         for (const_val, expected_id, expected_scope, expected_seqs, expected_allow_input) in expected_actions {
             assert_eq!(const_val, expected_id);

@@ -70,6 +70,19 @@ impl ChanCore {
                 self.open_directory_in_file_manager(out, &dir);
                 PluginTask::none()
             }
+            SettingsMessage::BrowseRollingCacheDirectory => {
+                let start = self.settings.effective_rolling_cache_dir();
+                out.file_dialogs.push(FileDialogRequest::new(
+                    FileDialogSpec::directory("Select Rolling Cache Directory", Some(start)),
+                    |picked| Message::Settings(SettingsMessage::RollingCacheDirectoryPicked(picked)),
+                ));
+                PluginTask::none()
+            }
+            SettingsMessage::OpenRollingCacheDirectoryInFileManager => {
+                let dir = self.settings.effective_rolling_cache_dir();
+                self.open_directory_in_file_manager(out, &dir);
+                PluginTask::none()
+            }
             SettingsMessage::LoginPass => {
                 let token = self.settings_state.pass_token_input.trim().to_string();
                 let pin = self.settings_state.pass_pin_input.trim().to_string();

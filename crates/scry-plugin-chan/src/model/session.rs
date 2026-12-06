@@ -685,6 +685,11 @@ pub struct TabSession {
     load_error: Option<String>,
     last_refreshed_unix: Option<i64>,
     show_archive_subposts: bool,
+    is_permanently_archived: bool,
+    is_fully_archived: bool,
+    full_media_archive_requested: bool,
+    full_media_downloading: bool,
+    explicitly_unarchived: bool,
     cross_quote_states: HashMap<u64, CrossQuoteState>,
     cross_threads: HashMap<(String, u64), std::sync::Arc<Thread>>,
     cross_threads_replies: HashMap<(String, u64), std::sync::Arc<ThreadRepliesMap>>,
@@ -728,6 +733,11 @@ impl Default for TabSession {
             load_error: None,
             last_refreshed_unix: None,
             show_archive_subposts: true,
+            is_permanently_archived: false,
+            is_fully_archived: false,
+            full_media_archive_requested: false,
+            full_media_downloading: false,
+            explicitly_unarchived: false,
             cross_quote_states: HashMap::new(),
             cross_threads: HashMap::new(),
             cross_threads_replies: HashMap::new(),
@@ -756,6 +766,63 @@ impl TabSession {
         s.stream.viewport_width = viewport_width;
         s.stream.viewport_height = viewport_height;
         s
+    }
+
+    pub fn is_permanently_archived(&self) -> bool {
+        self.is_permanently_archived
+    }
+
+    pub fn set_permanently_archived(&mut self, archived: bool) {
+        self.is_permanently_archived = archived;
+        if !archived {
+            self.is_fully_archived = false;
+            self.full_media_archive_requested = false;
+            self.full_media_downloading = false;
+        }
+    }
+
+    pub fn is_fully_archived(&self) -> bool {
+        self.is_fully_archived
+    }
+
+    pub fn set_fully_archived(&mut self, full: bool) {
+        self.is_fully_archived = full;
+        if full {
+            self.is_permanently_archived = true;
+            self.full_media_archive_requested = true;
+        }
+    }
+
+    pub fn full_media_archive_requested(&self) -> bool {
+        self.full_media_archive_requested
+    }
+
+    pub fn set_full_media_archive_requested(&mut self, requested: bool) {
+        self.full_media_archive_requested = requested;
+    }
+
+    pub fn full_media_downloading(&self) -> bool {
+        self.full_media_downloading
+    }
+
+    pub fn set_full_media_downloading(&mut self, downloading: bool) {
+        self.full_media_downloading = downloading;
+    }
+
+    pub fn explicitly_unarchived(&self) -> bool {
+        self.explicitly_unarchived
+    }
+
+    pub fn set_explicitly_unarchived(&mut self, opt_out: bool) {
+        self.explicitly_unarchived = opt_out;
+    }
+
+    pub fn reset_archive_flags(&mut self) {
+        self.is_permanently_archived = false;
+        self.is_fully_archived = false;
+        self.full_media_archive_requested = false;
+        self.full_media_downloading = false;
+        self.explicitly_unarchived = false;
     }
 
     /// Returns the monotonic [`SessionRevisions`] counters for pull-based view cache reconciliation.

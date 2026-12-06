@@ -66,6 +66,16 @@ impl IngestionPhase {
 pub struct PreparedThreadData {
     pub thread: Thread,
     pub board_you_posts: Option<HashMap<u64, String>>,
+    pub is_permanently_archived: bool,
+    pub is_fully_archived: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FullMediaArchiveOutcome {
+    pub downloaded_count: usize,
+    pub already_present_count: usize,
+    pub failed_count: usize,
+    pub is_fully_archived: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -398,7 +408,8 @@ impl ChanRepository {
             &settings.storage_directory,
             sid,
             settings.archive_naming_config.clone(),
-        );
+        )
+        .with_rolling_cache_dir(settings.rolling_cache_dir.clone());
         Self::new_with_registry(client, archive, settings.site_registry.clone())
     }
 
@@ -487,11 +498,7 @@ impl ChanRepository {
             return self.client.for_tab(true).peek_ephemeral_media_ref(media);
         }
         let disk_hit = self.archive.peek_media_ref(media).map(MediaKey::Disk);
-        disk_hit.or_else(|| {
-            (!self.auto_archive())
-                .then(|| self.client.for_tab(false).peek_ephemeral_media_ref(media))
-                .flatten()
-        })
+        disk_hit.or_else(|| self.client.for_tab(false).peek_ephemeral_media_ref(media))
     }
 
     pub fn site(&self) -> &ChanSite {
@@ -581,6 +588,18 @@ impl ChanRepository {
         self.client.set_auto_archive(enabled);
     }
 
+    pub fn archive_settings(&self) -> scry_core::ArchiveSettings {
+        self.client.archive_settings()
+    }
+
+    pub fn set_archive_settings(&self, settings: scry_core::ArchiveSettings) {
+        self.client.set_archive_settings(settings);
+    }
+
+    pub fn archive_store(&self) -> &ArchiveStore {
+        &self.archive
+    }
+
     pub fn external_archives(&self) -> Vec<ExternalArchiveProvider> {
         self.client.external_archives()
     }
@@ -627,11 +646,24 @@ impl ChanRepository {
     }
 
     pub fn rebind_storage_directory(&mut self, storage_dir: impl Into<PathBuf>) {
+        self.rebind_storage_and_rolling_cache(storage_dir, None);
+    }
+
+    pub fn rebind_storage_and_rolling_cache(
+        &mut self,
+        storage_dir: impl Into<PathBuf>,
+        rolling_cache_dir: Option<PathBuf>,
+    ) {
         let dir = storage_dir.into();
-        if self.archive.storage_dir() != dir {
+        let norm_rolling = rolling_cache_dir.filter(|p| !p.as_os_str().is_empty());
+        let expected_rolling = norm_rolling
+            .clone()
+            .unwrap_or_else(|| dir.join("rolling_cache"));
+        if self.archive.storage_dir() != dir || self.archive.rolling_cache_root() != expected_rolling {
             let naming = self.archive.naming_config();
             self.archive =
-                ArchiveStore::with_site_and_naming(dir, self.client.site.id.clone(), naming);
+                ArchiveStore::with_site_and_naming(dir, self.client.site.id.clone(), naming)
+                    .with_rolling_cache_dir(norm_rolling);
         }
     }
 
@@ -1311,9 +1343,18 @@ impl ScopedChanRepo {
                 let (_, board_you_posts) =
                     self.storage
                         .ingest_loaded_thread(&clean_b, thread_no, &thread, true);
+                let (is_permanently_archived, is_fully_archived) = match &self.storage {
+                    RepoStorageScope::Public { archive, .. } => (
+                        archive.is_thread_permanently_archived(&clean_b, thread_no),
+                        archive.is_thread_fully_archived(&clean_b, thread_no),
+                    ),
+                    RepoStorageScope::Private => (false, false),
+                };
                 Ok(PreparedThreadData {
                     thread,
                     board_you_posts,
+                    is_permanently_archived,
+                    is_fully_archived,
                 })
             }
             Err(error) => {
@@ -1333,9 +1374,15 @@ impl ScopedChanRepo {
                             let (_, board_you_posts) = self
                                 .storage
                                 .ingest_loaded_thread(&clean_b, thread_no, &cached, true);
+                            let is_permanently_archived =
+                                archive.is_thread_permanently_archived(&clean_b, thread_no);
+                            let is_fully_archived =
+                                archive.is_thread_fully_archived(&clean_b, thread_no);
                             Box::new(PreparedThreadData {
                                 thread: cached,
                                 board_you_posts,
+                                is_permanently_archived,
+                                is_fully_archived,
                             })
                         })
                     }
@@ -1539,11 +1586,17 @@ impl ScopedChanRepo {
                     scope_cloned.ingest_loaded_thread(&b_for_disk, thread_no, &cached, true);
                 let needs_remote_catchup = !client_cloned.is_fixture()
                     && !(cached.is_dead() && cached.external_archive_synced);
+                let is_permanently_archived =
+                    archive_cloned.is_thread_permanently_archived(&b_for_disk, thread_no);
+                let is_fully_archived =
+                    archive_cloned.is_thread_fully_archived(&b_for_disk, thread_no);
                 Some((
                     needs_remote_catchup,
                     PreparedThreadData {
                         thread: cached,
                         board_you_posts,
+                        is_permanently_archived,
+                        is_fully_archived,
                     },
                 ))
             })
@@ -1609,11 +1662,17 @@ impl ScopedChanRepo {
                 let needs_remote_catchup = allow_remote_poll
                     && !client_cloned.is_fixture()
                     && !(cached.is_dead() && cached.external_archive_synced);
+                let is_permanently_archived =
+                    archive_cloned.is_thread_permanently_archived(&b_for_disk, thread_no);
+                let is_fully_archived =
+                    archive_cloned.is_thread_fully_archived(&b_for_disk, thread_no);
                 Some((
                     needs_remote_catchup,
                     PreparedThreadData {
                         thread: cached,
                         board_you_posts,
+                        is_permanently_archived,
+                        is_fully_archived,
                     },
                 ))
             })
@@ -1650,15 +1709,36 @@ impl ScopedChanRepo {
         existing_in_ram: Option<Thread>,
         priority: RequestPriority,
     ) -> Result<PreparedThreadData, PreparedThreadError> {
+        self.fetch_thread_prepared_with_opt_out(
+            board_code,
+            thread_no,
+            existing_in_ram,
+            priority,
+            false,
+        )
+        .await
+    }
+
+    /// Variant of [`Self::fetch_thread_prepared`] honoring `explicitly_unarchived` so tabs
+    /// manually unarchived under `RetentionPolicy::ArchiveEverything` do not immediately re-archive.
+    pub async fn fetch_thread_prepared_with_opt_out(
+        &self,
+        board_code: &str,
+        thread_no: u64,
+        existing_in_ram: Option<Thread>,
+        priority: RequestPriority,
+        explicitly_unarchived: bool,
+    ) -> Result<PreparedThreadData, PreparedThreadError> {
         let clean_b = ArchiveStore::clean_board(board_code);
         let res = self
             .client
-            .fetch_thread_with_existing_and_priority(
+            .fetch_thread_with_existing_priority_and_opt_out(
                 &clean_b,
                 thread_no,
                 self.archive_ref(),
                 existing_in_ram,
                 priority,
+                explicitly_unarchived,
             )
             .await
             .map_err(ChanTaskError::from);
@@ -1674,6 +1754,160 @@ impl ScopedChanRepo {
                 fallback_cached: None,
             }),
         }
+    }
+
+    /// Promotes a thread from `rolling_cache/` or RAM into permanent `ThreadArchive` and indexes
+    /// it in `archive.db`. Strictly a no-op error in `PrivateTab`s.
+    pub async fn archive_thread(
+        &self,
+        board_code: &str,
+        thread_no: u64,
+        thread: Option<Thread>,
+    ) -> Result<bool, String> {
+        let RepoStorageScope::Public { archive, .. } = &self.storage else {
+            return Err("Private tabs cannot archive threads to disk.".to_string());
+        };
+        let archive_cloned = archive.clone();
+        let clean_b = ArchiveStore::clean_board(board_code);
+        tokio::task::spawn_blocking(move || {
+            archive_cloned.archive_thread(&clean_b, thread_no, thread.as_ref())?;
+            Ok(archive_cloned.is_thread_fully_archived(&clean_b, thread_no))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// Demotes or removes a permanently archived thread according to `policy`.
+    /// Strictly a no-op error in `PrivateTab`s.
+    pub async fn unarchive_thread(
+        &self,
+        board_code: &str,
+        thread_no: u64,
+        policy: scry_core::RetentionPolicy,
+    ) -> Result<(), String> {
+        let RepoStorageScope::Public { archive, .. } = &self.storage else {
+            return Err("Private tabs cannot modify disk archives.".to_string());
+        };
+        let archive_cloned = archive.clone();
+        let clean_b = ArchiveStore::clean_board(board_code);
+        tokio::task::spawn_blocking(move || {
+            archive_cloned.unarchive_thread(&clean_b, thread_no, policy)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// Ensures `(board_code, thread_no)` is permanently archived and downloads all missing original
+    /// attachments (paced through `EndpointRateLimiter`), updating `archive.db` `is_fully_archived`.
+    /// Strictly rejected in `PrivateTab`s.
+    pub async fn archive_thread_full_media(
+        &self,
+        board_code: &str,
+        thread_no: u64,
+        thread: Thread,
+    ) -> Result<FullMediaArchiveOutcome, String> {
+        let RepoStorageScope::Public { archive, .. } = &self.storage else {
+            return Err("Private tabs cannot archive full media to disk.".to_string());
+        };
+        let clean_b = ArchiveStore::clean_board(board_code);
+        let archive_for_promote = archive.clone();
+        let thread_for_promote = thread.clone();
+        let b_for_promote = clean_b.clone();
+        let thread_dir = tokio::task::spawn_blocking(move || {
+            archive_for_promote.archive_thread(&b_for_promote, thread_no, Some(&thread_for_promote))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+        let op_time = thread.op().map(|op| op.time).unwrap_or(0);
+        let from_ext_archive = thread.external_archive_source.is_some();
+        let mut downloaded_count = 0usize;
+        let mut already_present_count = 0usize;
+        let mut failed_count = 0usize;
+
+        for post in &thread.posts {
+            if !post.has_file() {
+                continue;
+            }
+            let eff_b = ArchiveStore::clean_board(post.effective_board(&clean_b));
+            for att in post.effective_attachments().iter() {
+                if archive
+                    .get_existing_attachment_media_for_post(
+                        &eff_b, thread_no, post.time, post.no, att,
+                    )
+                    .is_some()
+                {
+                    already_present_count = already_present_count.saturating_add(1);
+                    continue;
+                }
+                let canonical_fname = att.original_filename();
+                let filename = archive.format_attachment_filename(post.no, att);
+                let res = if att.index == 0 {
+                    self.client
+                        .download_thread_post_original_with_fallback(
+                            &eff_b,
+                            thread_no,
+                            op_time,
+                            post,
+                            from_ext_archive,
+                            Some(archive),
+                        )
+                        .await
+                } else {
+                    let orig_url = att.resolved_original_url(&self.client.site, &eff_b);
+                    let expected_dig =
+                        ChanClient::expected_original_digest_for_attachment(att);
+                    let dl_res = self
+                        .client
+                        .download_and_save_original_with_digest(
+                            &eff_b,
+                            thread_no,
+                            op_time,
+                            &orig_url,
+                            &filename,
+                            Some(archive),
+                            expected_dig.as_ref(),
+                        )
+                        .await;
+                    if let Ok(MediaKey::Disk(ref written)) = dl_res
+                        && filename != canonical_fname
+                    {
+                        archive.record_media_alias(&thread_dir, &canonical_fname, written);
+                    }
+                    dl_res
+                };
+                match res {
+                    Ok(_) => downloaded_count = downloaded_count.saturating_add(1),
+                    Err(e) => {
+                        tracing::warn!(
+                            board = %eff_b,
+                            thread_no,
+                            post_no = post.no,
+                            error = %e,
+                            "background full-media archive attachment download failed"
+                        );
+                        failed_count = failed_count.saturating_add(1);
+                    }
+                }
+            }
+        }
+
+        let archive_for_sync = archive.clone();
+        let b_for_sync = clean_b.clone();
+        let is_fully_archived = tokio::task::spawn_blocking(move || {
+            archive_for_sync.warm_thread_media_cache(&b_for_sync, thread_no, &thread);
+            archive_for_sync.sync_thread_in_db(&b_for_sync, thread_no);
+            archive_for_sync.is_thread_fully_archived(&b_for_sync, thread_no)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        Ok(FullMediaArchiveOutcome {
+            downloaded_count,
+            already_present_count,
+            failed_count,
+            is_fully_archived,
+        })
     }
 
     /// Resolves `(board_code, post_no)` to its parent thread and fetches + prepares that thread.

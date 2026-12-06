@@ -1934,6 +1934,93 @@ impl SettingsController {
                 ),
         );
 
+        // 7. Global Archiving & Rolling Cache Defaults Card
+        let archive_default = scry_core::ArchiveSettings::default();
+        let archive_modified = self.settings.archive != archive_default;
+        let archive_controls = vec![
+            SettingsControlSpec::SegmentedChoices {
+                label: Some("Default Retention Policy".to_string()),
+                description: Some(
+                    "Inherited by Chan, X, and Reddit plugins unless overridden in each plugin's Storage settings."
+                        .to_string(),
+                ),
+                options: scry_core::RetentionPolicy::ALL
+                    .into_iter()
+                    .map(|p| {
+                        SettingsChoiceOption::new(
+                            format!("global_retention_{p:?}"),
+                            p.label(),
+                            self.settings.archive.retention_policy == p,
+                            ShellSettingsMessage::SetGlobalArchiveRetentionPolicy(p),
+                        )
+                    })
+                    .collect(),
+                trailing_badges: Vec::new(),
+                reset: (self.settings.archive.retention_policy != archive_default.retention_policy)
+                    .then(|| {
+                        SettingsButtonSpec::chip(
+                            "Reset",
+                            ShellSettingsMessage::SetGlobalArchiveRetentionPolicy(
+                                archive_default.retention_policy,
+                            ),
+                        )
+                    }),
+            },
+            SettingsControlSpec::TextInput {
+                label: "Rolling Cache Max Age (days)".to_string(),
+                description: Some(
+                    "Evict unarchived rolling-cache threads older than this many days (0 = unlimited)."
+                        .to_string(),
+                ),
+                value: self.archive_rolling_max_age_draft.clone(),
+                placeholder: scry_core::DEFAULT_ROLLING_MAX_AGE_DAYS.to_string(),
+                is_password: false,
+                input_width: Some(110.0),
+                on_input: Arc::new(ShellSettingsMessage::SetGlobalRollingMaxAgeDaysInput),
+                on_submit: None,
+                trailing_button: None,
+                reset: None,
+            },
+            SettingsControlSpec::TextInput {
+                label: "Rolling Cache Max Size (MiB)".to_string(),
+                description: Some(
+                    "Evict oldest unarchived rolling-cache entries once disk usage exceeds this budget (0 = unlimited)."
+                        .to_string(),
+                ),
+                value: self.archive_rolling_max_size_draft.clone(),
+                placeholder: scry_core::DEFAULT_ROLLING_MAX_SIZE_MIB.to_string(),
+                is_password: false,
+                input_width: Some(110.0),
+                on_input: Arc::new(ShellSettingsMessage::SetGlobalRollingMaxSizeMibInput),
+                on_submit: None,
+                trailing_button: None,
+                reset: None,
+            },
+            SettingsControlSpec::Toggle {
+                id: Some("global_archive_full_media".to_string()),
+                label: "Download Full Media on Archive".to_string(),
+                description: Some(
+                    "When enabled, 1-click Archive also downloads all original full-resolution media into a FullMediaArchive. You can always trigger full media on demand from the thread toolbar or keybinding."
+                        .to_string(),
+                ),
+                value: self.settings.archive.archive_full_media_by_default,
+                enabled: true,
+                on_toggle: Arc::new(ShellSettingsMessage::ToggleGlobalArchiveFullMedia),
+            },
+        ];
+        let mut archive_card = SettingsCardSpec::new("Archiving & Rolling Cache", archive_controls)
+            .with_id("scry_settings_archiving_cache_card")
+            .with_subtitle(
+                "Global defaults for two-tier RollingCache and permanent ThreadArchive storage across Chan, X, and Reddit (Private tabs never write to disk).",
+            );
+        if archive_modified {
+            archive_card = archive_card.with_reset(
+                "Reset Defaults",
+                ShellSettingsMessage::ResetGlobalArchiveSettings,
+            );
+        }
+        cards.push(archive_card);
+
         SettingsSectionSpec::new(cards)
     }
 

@@ -744,6 +744,7 @@ impl XEguiView {
         tab.loading_more.hash(&mut h);
         tab.location_picker_open.hash(&mut h);
         tab.is_pinned.hash(&mut h);
+        tab.full_media_archived.hash(&mut h);
         tab.pinned_post_ids.len().hash(&mut h);
         let mut pin_xor = 0u64;
         for &pid in &tab.pinned_post_ids {
@@ -2572,6 +2573,24 @@ impl PluginView<XCore> for XEguiView {
                             record_w(&r);
                             if r.clicked() {
                                 emit(XMessage::TogglePinThread(tab_id));
+                            }
+                            let is_full_complete =
+                                tab_opt.is_some_and(|t| t.is_full_media_complete());
+                            let is_full_archiving = tab_opt.is_some_and(|t| {
+                                t.full_media_archived && t.has_missing_full_media()
+                            });
+                            let full_lbl = if is_full_complete {
+                                "✓ Full Media"
+                            } else if is_full_archiving {
+                                "⬇ Archiving…"
+                            } else {
+                                "⬇ Archive Full"
+                            };
+                            let r_full = ui
+                                .selectable_label(is_full_complete || is_full_archiving, full_lbl);
+                            record_w(&r_full);
+                            if r_full.clicked() {
+                                emit(XMessage::ArchiveThreadFullMedia(tab_id));
                             }
                         }
                         let threaded_active = mode == ConversationDisplayMode::ThreadedTree;

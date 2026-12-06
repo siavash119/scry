@@ -71,7 +71,7 @@ A registered remote imageboard identity in `ChanPlugin`'s site registry defining
 _Avoid_: EndpointConfig, BoardHost, SiteUrls
 
 **ArchiveStore**:
-The local storage authority owning the site-and-board-namespaced thread archive hierarchy, verified multi-attachment media downloads, and local thread indexing.
+The local storage authority owning the site-and-board-namespaced **ThreadArchive** hierarchy, separate **RollingCache** tier, verified multi-attachment media downloads, and local thread indexing.
 _Avoid_: StorageManager, FileCache, DiskHelper
 
 **ExternalArchive**:

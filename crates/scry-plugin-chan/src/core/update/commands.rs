@@ -1369,6 +1369,16 @@ impl ChanCore {
             ChanCommand::ScreenshotSaveAs => {
                 return self.trigger_active_screenshot_save_as(tabs, topo, out);
             }
+            ChanCommand::ToggleArchiveThread => {
+                if let Some(id) = active_id {
+                    return self.toggle_archive_thread_on_tab(tabs, topo, out, id);
+                }
+            }
+            ChanCommand::ArchiveThreadFullMedia => {
+                if let Some(id) = active_id {
+                    return self.archive_thread_full_media_on_tab(tabs, topo, out, id);
+                }
+            }
             ChanCommand::OpenInBrowser => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);

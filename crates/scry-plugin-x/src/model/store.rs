@@ -5,7 +5,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use scry_core::MediaKey;
 use scry_runtime::RequestPriority;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 
 use crate::client::conversation::{fetch_conversation_thread, fetch_expand_reply_cursor};
 use crate::client::{XClient, XClientError};
@@ -14,38 +13,10 @@ use super::post::{ConversationThreadData, XMediaAttachment, XMediaKind, XPost};
 use super::settings::{XArchiveNamingConfig, XSettings};
 use super::timeline::{TimelineData, TimelinePage, XUserProfile};
 
+pub use scry_core::RetentionPolicy;
+
 pub const DEFAULT_ROLLING_MAX_AGE_DAYS: u32 = 30;
 pub const DEFAULT_ROLLING_MAX_SIZE_MIB: u32 = 2048;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RetentionPolicy {
-    #[default]
-    #[serde(alias = "rolling_with_archived", alias = "RollingWithArchived")]
-    RollingWithPinned,
-    #[serde(alias = "ArchiveEverything")]
-    ArchiveEverything,
-    #[serde(alias = "archived_only", alias = "ArchivedOnly")]
-    PinnedOnly,
-}
-
-impl RetentionPolicy {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::RollingWithPinned => "Rolling + Archived",
-            Self::ArchiveEverything => "Archive Everything",
-            Self::PinnedOnly => "Archived Only",
-        }
-    }
-
-    pub const fn persists_unpinned(self) -> bool {
-        matches!(self, Self::RollingWithPinned | Self::ArchiveEverything)
-    }
-
-    pub const fn pins_all_ingested(self) -> bool {
-        matches!(self, Self::ArchiveEverything)
-    }
-}
 
 type MediaKeyMaps = (HashMap<String, MediaKey>, HashMap<String, MediaKey>);
 pub type PostMediaAndPins = (
@@ -707,7 +678,8 @@ impl XStore {
                 pinned INTEGER NOT NULL DEFAULT 0,
                 deleted INTEGER NOT NULL DEFAULT 0,
                 thread_json TEXT NOT NULL,
-                archive_rel_dir TEXT
+                archive_rel_dir TEXT,
+                full_media_archived INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_threads_pinned_ingested
                 ON threads(pinned, ingested_at_unix ASC);
@@ -747,6 +719,10 @@ impl XStore {
         )
         .map_err(|e| format!("Failed to initialize x_store.db schema: {e}"))?;
         let _ = conn.execute("ALTER TABLE threads ADD COLUMN archive_rel_dir TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE threads ADD COLUMN full_media_archived INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         Ok(())
     }
 
@@ -760,6 +736,42 @@ impl XStore {
         };
         conn.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
             .map_err(|e| format!("Failed to query journal_mode: {e}"))
+    }
+
+    pub fn is_thread_full_media_archived(&self, focal_status_id: u64) -> Result<bool, String> {
+        for tier in self.read_tiers() {
+            let Some(conn) = tier.open_if_exists()? else {
+                continue;
+            };
+            let flag: Option<i64> = conn
+                .query_row(
+                    "SELECT full_media_archived FROM threads WHERE focal_status_id = ?1 AND pinned != 0",
+                    params![focal_status_id as i64],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("Failed to query thread full_media_archived state: {e}"))?;
+            if flag.unwrap_or(0) != 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn set_thread_full_media_archived(
+        &self,
+        focal_status_id: u64,
+        full_media: bool,
+    ) -> Result<(), String> {
+        let Some(conn) = self.pinned.open_if_exists()? else {
+            return Ok(());
+        };
+        conn.execute(
+            "UPDATE threads SET full_media_archived = ?2 WHERE focal_status_id = ?1",
+            params![focal_status_id as i64, if full_media { 1i64 } else { 0i64 }],
+        )
+        .map_err(|e| format!("Failed to update thread full_media_archived flag: {e}"))?;
+        Ok(())
     }
 
     pub fn is_thread_pinned(&self, focal_status_id: u64) -> Result<bool, String> {
@@ -1525,6 +1537,149 @@ impl XStore {
         Ok(false)
     }
 
+    /// Unarchives a thread according to the active [`RetentionPolicy`]:
+    /// - `RollingWithArchived`: demotes from permanent `ThreadArchive` back to `RollingCache`.
+    /// - `ArchivedOnly` / `ArchiveEverything`: removes from disk while caller keeps tab in RAM.
+    pub fn unarchive_thread(
+        &self,
+        focal_status_id: u64,
+        policy: RetentionPolicy,
+        thread_fallback: Option<&ConversationThreadData>,
+        now_unix: i64,
+    ) -> Result<(), String> {
+        let snapshot = thread_fallback.cloned().or_else(|| {
+            self.load_thread(focal_status_id)
+                .ok()
+                .flatten()
+                .map(|r| r.thread)
+        });
+        match policy {
+            RetentionPolicy::RollingWithArchived => {
+                if self.pinned.db_path == self.rolling.db_path {
+                    let _ = self.set_thread_pinned(focal_status_id, false, None, now_unix)?;
+                } else {
+                    self.delete_thread_from_tier(&self.pinned, focal_status_id)?;
+                    if let Some(ref leg) = self.legacy_root
+                        && leg.db_path != self.rolling.db_path
+                        && leg.db_path != self.pinned.db_path
+                    {
+                        self.delete_thread_from_tier(leg, focal_status_id)?;
+                    }
+                    if let Some(ref th) = snapshot {
+                        let _ = self.ingest_thread(
+                            th,
+                            RetentionPolicy::RollingWithArchived,
+                            false,
+                            now_unix,
+                        )?;
+                    }
+                }
+            }
+            RetentionPolicy::ArchivedOnly | RetentionPolicy::ArchiveEverything => {
+                self.delete_thread_from_tier(&self.pinned, focal_status_id)?;
+                if self.rolling.db_path != self.pinned.db_path {
+                    self.delete_thread_from_tier(&self.rolling, focal_status_id)?;
+                }
+                if let Some(ref leg) = self.legacy_root
+                    && leg.db_path != self.pinned.db_path
+                    && leg.db_path != self.rolling.db_path
+                {
+                    self.delete_thread_from_tier(leg, focal_status_id)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn delete_thread_from_tier(
+        &self,
+        tier: &TierPaths,
+        focal_status_id: u64,
+    ) -> Result<(), String> {
+        let Some(mut conn) = tier.open_if_exists()? else {
+            return Ok(());
+        };
+        let fid = focal_status_id as i64;
+        let archive_rel_dir: Option<String> = conn
+            .query_row(
+                "SELECT archive_rel_dir FROM threads WHERE focal_status_id = ?1",
+                params![fid],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .flatten()
+            .filter(|s| !s.trim().is_empty());
+
+        let mut files_to_remove: Vec<PathBuf> = Vec::new();
+        {
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("Failed to begin unarchive transaction: {e}"))?;
+            {
+                let mut stmt = tx
+                    .prepare(
+                        r#"
+                        SELECT media_id, thumb_rel_path, orig_rel_path
+                        FROM media_assets
+                        WHERE status_id IN (
+                            SELECT status_id FROM thread_posts WHERE focal_status_id = ?1
+                        )
+                          AND status_id NOT IN (
+                            SELECT status_id FROM thread_posts WHERE focal_status_id != ?1
+                        )
+                        "#,
+                    )
+                    .map_err(|e| format!("Failed to prepare unarchive media query: {e}"))?;
+                let rows: Vec<(String, Option<String>, Option<String>)> = stmt
+                    .query_map(params![fid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .map_err(|e| format!("Failed to iterate unarchive media: {e}"))?
+                    .filter_map(Result::ok)
+                    .collect();
+                for (mid, trel, orel) in rows {
+                    if let Some(r) = trel {
+                        files_to_remove.extend(tier.candidate_removal_paths(&r));
+                    }
+                    if let Some(r) = orel {
+                        files_to_remove.extend(tier.candidate_removal_paths(&r));
+                    }
+                    tx.execute("DELETE FROM media_assets WHERE media_id = ?1", params![mid])
+                        .map_err(|e| format!("Failed to delete unarchived media_asset: {e}"))?;
+                }
+            }
+            tx.execute(
+                r#"
+                DELETE FROM posts
+                WHERE status_id IN (SELECT status_id FROM thread_posts WHERE focal_status_id = ?1)
+                  AND status_id NOT IN (SELECT status_id FROM thread_posts WHERE focal_status_id != ?1)
+                "#,
+                params![fid],
+            )
+            .map_err(|e| format!("Failed to delete unarchived thread posts: {e}"))?;
+            tx.execute(
+                "DELETE FROM thread_posts WHERE focal_status_id = ?1",
+                params![fid],
+            )
+            .map_err(|e| format!("Failed to delete unarchived thread_posts: {e}"))?;
+            tx.execute(
+                "DELETE FROM threads WHERE focal_status_id = ?1",
+                params![fid],
+            )
+            .map_err(|e| format!("Failed to delete unarchived thread: {e}"))?;
+            tx.commit()
+                .map_err(|e| format!("Failed to commit unarchive delete: {e}"))?;
+        }
+
+        if let Some(rel_dir) = archive_rel_dir {
+            let _ = std::fs::remove_file(tier.root_dir.join(rel_dir).join("thread.json"));
+        }
+        for path in files_to_remove {
+            let _ = std::fs::remove_file(path);
+        }
+        Ok(())
+    }
+
     pub fn mark_pinned_thread_remotely_deleted(
         &self,
         focal_status_id: u64,
@@ -2024,7 +2179,11 @@ impl XStore {
         max_age_days: u32,
         max_size_mib: u32,
     ) -> Result<(), String> {
-        let budget_bytes = u64::from(max_size_mib).saturating_mul(1024 * 1024);
+        let budget_bytes = if max_size_mib == 0 {
+            u64::MAX
+        } else {
+            u64::from(max_size_mib).saturating_mul(1024 * 1024)
+        };
         self.prune_rolling_cache_with_budget_bytes(now_unix, max_age_days, budget_bytes)
     }
 
@@ -2057,7 +2216,11 @@ impl XStore {
         let Some(mut conn) = tier.open_if_exists()? else {
             return Ok(());
         };
-        let cutoff_unix = now_unix.saturating_sub(i64::from(max_age_days).saturating_mul(86_400));
+        let cutoff_unix = if max_age_days == 0 {
+            i64::MIN
+        } else {
+            now_unix.saturating_sub(i64::from(max_age_days).saturating_mul(86_400))
+        };
 
         let mut files_to_remove: Vec<PathBuf> = Vec::new();
         {
