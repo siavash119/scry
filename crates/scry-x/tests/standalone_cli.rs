@@ -1,7 +1,9 @@
 use std::process::Command;
 
 use scry_core::TestSandbox;
-use scry_plugin_x::{X_PLUGIN_ID, XPlugin};
+#[cfg(target_os = "linux")]
+use scry_plugin_x::X_PLUGIN_ID;
+use scry_plugin_x::XPlugin;
 use scry_runtime::{RuntimeRouter, ShellProfile, ordered_settings_sections};
 
 fn sandboxed_cmd(bin: &str, sandbox: &TestSandbox) -> Command {
@@ -90,15 +92,18 @@ fn test_scry_x_standalone_profile_isolation_settings_chrome_and_cli_binary() {
         "scry-x import-cookies failed: stderr={}",
         String::from_utf8_lossy(&import_out.stderr)
     );
-    let isolated_cookies = sandbox
-        .join("xdg-data")
-        .join("scry-x")
-        .join("plugins")
-        .join(X_PLUGIN_ID)
-        .join("cookies.json");
-    assert!(
-        isolated_cookies.is_file(),
-        "scry-x import-cookies must write isolated cookies.json inside XDG_DATA_HOME/scry-x/plugins/x/cookies.json (missing {:?})",
-        isolated_cookies
-    );
+    #[cfg(target_os = "linux")]
+    {
+        let isolated_cookies = sandbox
+            .join("xdg-data")
+            .join("scry-x")
+            .join("plugins")
+            .join(X_PLUGIN_ID)
+            .join("cookies.json");
+        assert!(
+            isolated_cookies.is_file(),
+            "scry-x import-cookies must write isolated cookies.json inside XDG_DATA_HOME/scry-x/plugins/x/cookies.json (missing {:?})",
+            isolated_cookies
+        );
+    }
 }
