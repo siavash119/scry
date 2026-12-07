@@ -335,6 +335,7 @@ fn press_iced_char(shell: &mut scry_iced::BrowserShell, ch: char, shift: bool) {
     });
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inline_nested_replies_mpv_player_and_web_keybinds_round_trip() {
     let origin = spawn_nested_and_timeline_mock_server().await;
