@@ -9,6 +9,7 @@ pub mod fonts;
 pub mod input;
 pub mod media;
 pub mod media_grid;
+pub mod media_lightbox;
 pub mod plugin;
 pub mod quick_switcher;
 pub mod rich_text;
@@ -42,7 +43,9 @@ pub use scry_runtime::{
     BrowserKind, DEFAULT_BACKGROUND_QUOTA_FLOOR, DEFAULT_KEYBIND_RECORD_TIMEOUT,
     EndpointBucketConfig, EndpointInflightHandle, EndpointMediaPermit, EndpointRateLimitConfig,
     EndpointRateLimiter, ExternalLaunchRecord, HostCapabilities, HostEffects, LogicalPanelId,
-    LogicalPanelState, LogicalPanelUiAction, PanelFrame, PluginContext, PluginCore, PluginEvent,
+    LogicalPanelState, LogicalPanelUiAction, MediaLightboxAction, MediaLightboxItem,
+    MediaLightboxRequest, MediaLightboxState, MediaLightboxZoom, PanelFrame, PluginContext,
+    PluginCore, PluginEvent,
     PluginOutcome, PluginRoute, PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginTask,
     PluginUpdateContext, QuickSwitcherAction, QuickSwitcherState, RateLimitWindowState,
     RecordingTarget, RenderedScreenshot,
@@ -76,6 +79,7 @@ pub use media::{
 pub use media_grid::{
     CardMediaGrid, CardMediaGridResponse, CardMediaGridTile, CardMediaTileResponse,
 };
+pub use media_lightbox::show_media_lightbox;
 pub use plugin::{
     EguiPanelMeta, EguiViewContext, OffscreenScreenshotRenderer, PlaceholderPluginView, PluginView,
     ViewPlugin, unimplemented_route_placeholder,

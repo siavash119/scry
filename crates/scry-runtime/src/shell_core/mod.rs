@@ -41,6 +41,7 @@ use crate::workspace::{RuntimeWindowId, ShellWorkspace};
 mod archive_explorer;
 mod commands;
 mod dockable_panels;
+mod media_lightbox;
 mod outcomes;
 mod quick_switcher;
 mod screenshots;
@@ -52,6 +53,10 @@ pub use archive_explorer::{
     format_archive_entry_metadata, format_archive_entry_scope,
 };
 pub use quick_switcher::{QuickSwitcherAction, QuickSwitcherState};
+pub use media_lightbox::{
+    MediaLightboxAction, MediaLightboxItem, MediaLightboxRequest, MediaLightboxState,
+    MediaLightboxZoom,
+};
 
 #[cfg(test)]
 mod tests;
@@ -494,6 +499,17 @@ pub enum ShellAction {
         window_id: Option<RuntimeWindowId>,
         action: QuickSwitcherAction,
     },
+    OpenMediaLightbox {
+        window_id: Option<RuntimeWindowId>,
+        request: MediaLightboxRequest,
+    },
+    MediaLightbox {
+        window_id: Option<RuntimeWindowId>,
+        action: MediaLightboxAction,
+    },
+    MediaLightboxSaveAsPicked {
+        path: Option<PathBuf>,
+    },
     CloseSettingsWindow,
     SettingsWindowResized {
         width: f32,
@@ -671,6 +687,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     bookmarks: scry_core::BookmarkStore,
     visit_history: scry_core::VisitHistoryStore,
     quick_switcher: QuickSwitcherState,
+    media_lightbox: MediaLightboxState,
     plugin_merged_containers: HashMap<TabId, (String, Vec<(TabId, PluginRoute)>)>,
     syncing_container_inputs: bool,
     next_screenshot_seq: u64,
@@ -801,6 +818,7 @@ where
             bookmarks,
             visit_history,
             quick_switcher: QuickSwitcherState::default(),
+            media_lightbox: MediaLightboxState::default(),
             settle_capture: false,
             queued_effects: HostEffects::none(),
         };
@@ -1413,6 +1431,15 @@ where
             ShellAction::QuickSwitcher { window_id, action } => {
                 self.handle_quick_switcher_action(window_id, action)
             }
+            ShellAction::OpenMediaLightbox { window_id, request } => {
+                self.open_media_lightbox_internal(window_id, request)
+            }
+            ShellAction::MediaLightbox { window_id, action } => {
+                self.handle_media_lightbox_action(window_id, action)
+            }
+            ShellAction::MediaLightboxSaveAsPicked { path } => {
+                self.handle_media_lightbox_save_as_picked(path)
+            }
             ShellAction::CloseSettingsWindow => {
                 self.settings.mark_window_closed();
                 let mut fx = HostEffects::none();
@@ -1475,6 +1502,9 @@ where
             ShellAction::SelectTab { window_id, tab_id } => {
                 self.key_seq_state.clear();
                 self.settings.clear_key_sequence();
+                if self.media_lightbox.is_open {
+                    let _ = self.close_media_lightbox_internal();
+                }
                 let wid = window_id
                     .filter(|w| self.workspace.contains_window(*w))
                     .or_else(|| self.workspace.window_containing_tab(tab_id))

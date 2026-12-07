@@ -9,8 +9,8 @@ use scry_core::{
 };
 use scry_runtime::{
     ArchiveExplorerAction, ClipboardPayload, HostCapabilities, HostEffects, LogicalPanelUiAction,
-    QuickSwitcherAction, RuntimeCliOutcome, ShellAction, ShellBoot, ShellCore, ShellFocusRequest,
-    resolve_and_dispatch_cli,
+    MediaLightboxAction, QuickSwitcherAction, RuntimeCliOutcome, ShellAction, ShellBoot, ShellCore,
+    ShellFocusRequest, resolve_and_dispatch_cli,
 };
 use iced::{Subscription, Task};
 
@@ -60,6 +60,7 @@ pub enum ShellMessage {
     DefaultView(DefaultViewMessage),
     ArchiveExplorer(Option<iced::window::Id>, ArchiveExplorerAction),
     QuickSwitcher(Option<iced::window::Id>, QuickSwitcherAction),
+    MediaLightbox(MediaLightboxAction),
     Settings(SettingsEvent),
     ShellSettingsDeclarative {
         event: crate::settings_form::DeclarativeSettingsEvent<ShellSettingsMessage>,
@@ -2130,6 +2131,14 @@ impl BrowserShell {
                     window_id: self.to_runtime_wid_opt(wid),
                     action,
                 })
+            }
+            ShellMessage::MediaLightbox(action) => {
+                let window_id = self
+                    .core
+                    .media_lightbox()
+                    .window_id
+                    .or_else(|| self.to_runtime_wid_opt(self.focused_window_id()));
+                self.dispatch_core(ShellAction::MediaLightbox { window_id, action })
             }
             ShellMessage::SearchBar(smsg) => self.handle_search_bar_message(smsg),
             ShellMessage::Sidebar(smsg) => self.handle_sidebar_message(smsg),

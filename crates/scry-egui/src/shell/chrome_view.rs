@@ -440,6 +440,20 @@ impl BrowserShell {
                 });
             }
         }
+        if self.core.media_lightbox().is_open
+            && self.core.media_lightbox().window_id == Some(wid)
+            && let Some(action) = crate::media_lightbox::show_media_lightbox(
+                &ctx,
+                self.core.media_lightbox(),
+                self.core.media_store(),
+                &content_p,
+            )
+        {
+            let _ = self.dispatch_shell(ShellAction::MediaLightbox {
+                window_id: Some(wid),
+                action,
+            });
+        }
         self.core.media_store().finish_surface_pass(wid.as_u64());
         let evicted = self.core.media_store().drain_evicted_keys();
         if !evicted.is_empty() {

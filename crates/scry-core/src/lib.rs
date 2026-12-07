@@ -96,7 +96,8 @@ pub use keybind::{
     STREAM_ACTION_JUMP_TO_NESTED_POST, STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT,
     STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED,
     STREAM_ACTION_OPEN_BACKGROUND, STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
-    STREAM_ACTION_OPEN_FILE_EXPLORER, STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_PRIVATE,
+    STREAM_ACTION_OPEN_FILE_EXPLORER, STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_LIGHTBOX,
+    STREAM_ACTION_OPEN_PRIVATE,
     STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
     STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT,
     STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH, STREAM_ACTION_REPLY_POST,
@@ -2322,9 +2323,9 @@ mod tests {
 
     #[test]
     fn test_shared_stream_keybind_registry_scoped_compilation_dedup_categories_and_legacy_migration() {
-        // 1. All 53 canonical SharedKeybind actions with exact scopes, g/Home top, t/b align, T nested jump, h/l comment-level nav, zero conflicts
+        // 1. All 54 canonical SharedKeybind actions with exact scopes, g/Home top, t/b align, T nested jump, h/l comment-level nav, Z lightbox, zero conflicts
         let specs = default_stream_keybind_specs();
-        assert_eq!(specs.len(), 53);
+        assert_eq!(specs.len(), 54);
 
         let expected_actions = [
             (STREAM_ACTION_NEXT, "stream_next", KeybindScope::Tab, &["j"][..], false),
@@ -2355,6 +2356,7 @@ mod tests {
             (STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, "toggle_post_attachments_expand", KeybindScope::Tab, &["Alt+e"][..], false),
             (STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND, "toggle_all_inline_expand", KeybindScope::Tab, &["E"][..], false),
             (STREAM_ACTION_ZOOM_MEDIA, "stream_zoom_media", KeybindScope::Tab, &["z"][..], false),
+            (STREAM_ACTION_OPEN_LIGHTBOX, "stream_open_lightbox", KeybindScope::Tab, &["Z"][..], false),
             (STREAM_ACTION_PREV_ATTACHMENT, "navigate_prev_attachment", KeybindScope::Tab, &["{", "Shift+ArrowLeft"][..], false),
             (STREAM_ACTION_NEXT_ATTACHMENT, "navigate_next_attachment", KeybindScope::Tab, &["}", "Shift+ArrowRight"][..], false),
             (STREAM_ACTION_OPEN_EXTERNAL_MEDIA, "open_external_media", KeybindScope::Tab, &["O"][..], false),

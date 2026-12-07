@@ -287,6 +287,9 @@ where
                 Some(&sec)
             }));
         }
+        if let Some(req) = outcome.open_lightbox {
+            fx.merge(self.open_media_lightbox_internal(self.workspace.focused_id(), req));
+        }
         for cmd in outcome.shell_commands {
             fx.merge(self.execute_shell_command_internal(self.workspace.focused_id(), cmd));
         }

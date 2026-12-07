@@ -873,6 +873,78 @@ where
             return fx;
         }
 
+        if action_id == scry_core::STREAM_ACTION_OPEN_LIGHTBOX {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            let focused_idx = uf.focused_idx;
+            let focused_tile = uf.sub_focus.map(usize::from).unwrap_or(0);
+            let mut lb_items = Vec::new();
+            let mut initial_index = 0usize;
+            for (item_i, item) in feed_items.iter().enumerate() {
+                let media_list = item.effective_media();
+                for (att_i, att) in media_list.iter().enumerate() {
+                    let Some(primary_key) = att
+                        .full_media
+                        .clone()
+                        .or_else(|| att.thumbnail.clone())
+                    else {
+                        continue;
+                    };
+                    if item_i == focused_idx && att_i == focused_tile.min(media_list.len().saturating_sub(1)) {
+                        initial_index = lb_items.len();
+                    }
+                    let suggested = att
+                        .file_info
+                        .as_deref()
+                        .and_then(|s| s.split(" • ").next())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            let ext = match att.kind {
+                                scry_core::CardMediaTileKind::Video => "mp4",
+                                scry_core::CardMediaTileKind::Gif => "gif",
+                                scry_core::CardMediaTileKind::Image => "png",
+                            };
+                            format!("feed_{}_{}.{}", item.stable_u64_key(), att_i + 1, ext)
+                        });
+                    lb_items.push(crate::shell_core::MediaLightboxItem {
+                        media_key: primary_key,
+                        fallback_thumbnail: att.thumbnail.clone(),
+                        kind: att.kind,
+                        title: item
+                            .title
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                item.author
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                            })
+                            .unwrap_or(&item.source_label)
+                            .to_string(),
+                        subtitle: att.file_info.clone().unwrap_or_else(|| item.source_label.clone()),
+                        suggested_filename: suggested,
+                        external_url: att.external_url.clone().or_else(|| {
+                            (!item.target_url.trim().is_empty()).then(|| item.target_url.clone())
+                        }),
+                        natural_dims: att.natural_dims.or(att.thumb_dims),
+                    });
+                }
+            }
+            if !lb_items.is_empty() {
+                let req = crate::shell_core::MediaLightboxRequest {
+                    items: lb_items,
+                    initial_index,
+                    is_private: is_priv,
+                };
+                fx.merge(self.open_media_lightbox_internal(Some(wid), req));
+            }
+            return fx;
+        }
+
         if action_id == STREAM_ACTION_ZOOM_MEDIA {
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);

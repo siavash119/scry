@@ -1693,6 +1693,7 @@ pub struct PluginOutcome<R, M> {
     pub route_updates: Vec<RouteInPlaceUpdate<R>>,
     pub shell_commands: Vec<ShellCommand>,
     pub open_settings_section: Option<String>,
+    pub open_lightbox: Option<crate::shell_core::MediaLightboxRequest>,
     pub settings_status: Option<SettingsStatus>,
     pub shell_settings_messages: Vec<crate::settings_controller::ShellSettingsMessage>,
     pub panel_actions: Vec<PluginPanelAction>,
@@ -1726,6 +1727,7 @@ impl<R, M> PluginOutcome<R, M> {
             route_updates: Vec::new(),
             shell_commands: Vec::new(),
             open_settings_section: None,
+            open_lightbox: None,
             settings_status: None,
             shell_settings_messages: Vec::new(),
             panel_actions: Vec::new(),
@@ -1777,6 +1779,9 @@ impl<R, M> PluginOutcome<R, M> {
         self.shell_commands.extend(other.shell_commands);
         if other.open_settings_section.is_some() {
             self.open_settings_section = other.open_settings_section;
+        }
+        if other.open_lightbox.is_some() {
+            self.open_lightbox = other.open_lightbox;
         }
         if other.settings_status.is_some() {
             self.settings_status = other.settings_status;
@@ -1889,6 +1894,11 @@ impl<R, M> PluginOutcome<R, M> {
 
     pub fn with_open_settings(mut self, section: impl Into<String>) -> Self {
         self.open_settings_section = Some(section.into());
+        self
+    }
+
+    pub fn with_open_lightbox(mut self, req: crate::shell_core::MediaLightboxRequest) -> Self {
+        self.open_lightbox = Some(req);
         self
     }
 

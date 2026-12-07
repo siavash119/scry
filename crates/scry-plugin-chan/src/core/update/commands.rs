@@ -1,7 +1,7 @@
-use scry_core::PluginTabStore;
+use scry_core::{CardMediaTileKind, PluginTabStore};
 use scry_runtime::{
-    ClipboardPayload, CrossUrlMode, CrossUrlRequest, FocusTarget, MediaStore, PluginPanelAction,
-    PluginTask, open_local_folder,
+    ClipboardPayload, CrossUrlMode, CrossUrlRequest, FocusTarget, MediaLightboxItem,
+    MediaLightboxRequest, MediaStore, PluginPanelAction, PluginTask, open_local_folder,
 };
 
 use crate::core::message::{
@@ -598,6 +598,15 @@ impl ChanCore {
                         return self.toggle_media_zoom_at_path(
                             tabs, topo, id, &tab_kind, path, true,
                         );
+                    }
+                }
+            }
+            ChanCommand::OpenLightbox => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let state = tabs.entry_or_default(id, is_priv);
+                    if let Some(req) = self.build_lightbox_request(state, &tab_kind, is_priv) {
+                        out.open_lightbox = Some(req);
                     }
                 }
             }
@@ -1554,5 +1563,273 @@ impl ChanCore {
             }
         }
         PluginTask::batch(tasks)
+    }
+
+    pub(crate) fn build_lightbox_request(
+        &self,
+        state: &TabSession,
+        tab_kind: &TabKind,
+        is_priv: bool,
+    ) -> Option<MediaLightboxRequest> {
+        let default_site_id = match tab_kind {
+            TabKind::View(route) => self.route_site_id(route),
+            TabKind::Container | TabKind::Blank => self.repo.site().id.clone(),
+        };
+        let resolve_site = |site_opt: Option<&crate::model::api::SiteId>| {
+            let sid = site_opt.unwrap_or(&default_site_id);
+            self.settings
+                .site_registry
+                .get(sid.as_str())
+                .cloned()
+                .unwrap_or_else(crate::model::api::ChanSite::four_chan)
+        };
+        let tile_kind_for = |att: &crate::model::api::PostAttachment| -> CardMediaTileKind {
+            if att.is_video() {
+                CardMediaTileKind::Video
+            } else if att.ext.eq_ignore_ascii_case(".gif") {
+                CardMediaTileKind::Gif
+            } else {
+                CardMediaTileKind::Image
+            }
+        };
+        let format_subtitle = |att: &crate::model::api::PostAttachment,
+                               eff_b: &str,
+                               thread_no: u64|
+         -> String {
+            let kb = att.fsize.saturating_add(512) / 1024;
+            match att.w.zip(att.h).filter(|&(w, h)| w > 0 && h > 0) {
+                Some((w, h)) if !att.filename.is_empty() => {
+                    format!("{}{} ({kb} KB, {w}×{h})", att.filename, att.ext)
+                }
+                Some((w, h)) => format!("{kb} KB, {w}×{h} · /{eff_b}/ #{thread_no}"),
+                None if !att.filename.is_empty() => {
+                    format!("{}{} ({kb} KB)", att.filename, att.ext)
+                }
+                None => format!("/{eff_b}/ #{thread_no}"),
+            }
+        };
+        let suggested_name_for =
+            |att: &crate::model::api::PostAttachment, post_no: u64, ai: usize| -> String {
+                if !att.filename.is_empty() {
+                    format!("{}{}", att.filename, att.ext)
+                } else if !att.file_id.is_empty() {
+                    format!("{}{}", att.file_id, att.ext)
+                } else {
+                    format!("chan_{}_{}{}", post_no, ai + 1, att.ext)
+                }
+            };
+
+        let focused_ctx = state.focused_post_with_context(tab_kind, &self.compiled_filters);
+        let focused_att_idx = state
+            .focused_active_attachment_post(tab_kind, &self.compiled_filters)
+            .map(|(_, att_idx, _, _)| att_idx)
+            .unwrap_or(0);
+
+        let mut items: Vec<MediaLightboxItem> = Vec::new();
+        let mut initial_index = 0usize;
+
+        let mut push_post_attachments = |post: &crate::model::api::Post,
+                                         thread_no: u64,
+                                         board_code: &str,
+                                         is_board_index: bool,
+                                         is_focused_post: bool|
+         -> bool {
+            let mut matched = false;
+            let eff_b = post.effective_board(board_code);
+            let chan_site = resolve_site(post.site_id.as_ref());
+            let eff_atts = post.effective_attachments();
+            let clamped_focus_att = focused_att_idx.min(eff_atts.len().saturating_sub(1));
+            for (ai, att) in eff_atts.iter().enumerate() {
+                let (tk, fk) = if is_board_index {
+                    let tk = self.repo.peek_media(
+                        is_priv,
+                        &att.board_thumb_ref(post.site_id.clone(), eff_b, post.time),
+                    );
+                    let fk = self.repo.peek_media(
+                        is_priv,
+                        &att.board_original_ref(post.site_id.clone(), eff_b, post.time),
+                    );
+                    (tk, fk)
+                } else {
+                    let tk = self
+                        .repo
+                        .peek_media(is_priv, &post.thread_thumb_ref_at(eff_b, thread_no, ai));
+                    let fk = self.repo.peek_media(
+                        is_priv,
+                        &post.thread_original_ref_at(eff_b, thread_no, ai),
+                    );
+                    (tk, fk)
+                };
+                let Some(media_key) = fk.or_else(|| tk.clone()) else {
+                    continue;
+                };
+                if is_focused_post && ai == clamped_focus_att {
+                    initial_index = items.len();
+                    matched = true;
+                }
+                let title = post
+                    .clean_sub()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("/{eff_b}/ No.{}", post.no));
+                items.push(MediaLightboxItem {
+                    media_key,
+                    fallback_thumbnail: tk,
+                    kind: tile_kind_for(att),
+                    title,
+                    subtitle: format_subtitle(att, eff_b, thread_no),
+                    suggested_filename: suggested_name_for(att, post.no, ai),
+                    external_url: Some(att.resolved_original_url(&chan_site, eff_b)),
+                    natural_dims: att
+                        .w
+                        .zip(att.h)
+                        .filter(|&(w, h)| w > 0 && h > 0)
+                        .or_else(|| att.tn_w.zip(att.tn_h).filter(|&(w, h)| w > 0 && h > 0)),
+                });
+            }
+            matched
+        };
+
+        if let Some(stream) = state.post_stream(tab_kind) {
+            let focused_key = focused_ctx.as_ref().map(|(p, _, _)| p.stream_key());
+            let mut matched_focus = false;
+            for item in stream
+                .iter()
+                .filter(|i| state.is_post_visible_in_tab(i.post, i.board_code, &self.compiled_filters))
+            {
+                let is_focused = focused_key.is_some_and(|fk| fk == item.post.stream_key());
+                if push_post_attachments(
+                    item.post,
+                    item.thread_no,
+                    item.board_code,
+                    false,
+                    is_focused,
+                ) {
+                    matched_focus = true;
+                }
+            }
+            if !matched_focus
+                && let Some((ref fp, f_tno, ref f_board)) = focused_ctx
+            {
+                let _ = push_post_attachments(fp, f_tno, f_board, false, true);
+            }
+        } else {
+            match tab_kind {
+                TabKind::View(ChanRoute::Board { board_code, .. }) => {
+                    if let Some(index) = state.board_data() {
+                        let focused_no = focused_ctx.as_ref().map(|(p, _, _)| p.no);
+                        let mut matched_focus = false;
+                        for thread in index.threads.iter().filter(|t| {
+                            crate::model::session::is_thread_visible(
+                                t,
+                                board_code,
+                                state.search_filter(),
+                                &self.compiled_filters,
+                            )
+                        }) {
+                            let Some(op) = thread.op() else {
+                                continue;
+                            };
+                            let is_focused = focused_no == Some(op.no);
+                            if push_post_attachments(op, op.no, board_code, true, is_focused) {
+                                matched_focus = true;
+                            }
+                        }
+                        if !matched_focus
+                            && let Some((ref fp, f_tno, ref f_board)) = focused_ctx
+                        {
+                            let _ = push_post_attachments(fp, f_tno, f_board, true, true);
+                        }
+                    }
+                }
+                TabKind::View(ChanRoute::Archive { .. }) => {
+                    if let Some(records) = state.archive_threads() {
+                        let focused_key = focused_ctx
+                            .as_ref()
+                            .map(|(_, tno, board)| (*tno, board.as_str()));
+                        for rec in records
+                            .iter()
+                            .filter(|r| state.is_archive_record_visible_in_view(r))
+                        {
+                            let op = rec.to_op_post();
+                            let is_focused = focused_key
+                                .is_some_and(|(tno, b)| tno == rec.thread_no && b == rec.board);
+                            let _ = push_post_attachments(
+                                &op,
+                                rec.thread_no,
+                                &rec.board,
+                                false,
+                                is_focused,
+                            );
+                        }
+                    }
+                }
+                TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
+                    let focused_no = focused_ctx.as_ref().map(|(p, _, _)| p.no);
+                    for ct in state.visible_catalog_threads(board_code, &self.compiled_filters) {
+                        let eff_b = ct.effective_board(board_code);
+                        let Some(tk) = self.repo.peek_media(is_priv, &ct.thumb_ref(eff_b)) else {
+                            continue;
+                        };
+                        if focused_no == Some(ct.no) {
+                            initial_index = items.len();
+                        }
+                        let ext = ct.ext.as_deref().unwrap_or(".jpg");
+                        let kind = if ext.eq_ignore_ascii_case(".webm")
+                            || ext.eq_ignore_ascii_case(".mp4")
+                        {
+                            CardMediaTileKind::Video
+                        } else if ext.eq_ignore_ascii_case(".gif") {
+                            CardMediaTileKind::Gif
+                        } else {
+                            CardMediaTileKind::Image
+                        };
+                        let title = ct
+                            .sub
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("/{eff_b}/ #{}", ct.no));
+                        let suggested_filename = ct
+                            .filename
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .map(|f| format!("{f}{ext}"))
+                            .or_else(|| ct.tim.map(|tim| format!("{tim}{ext}")))
+                            .unwrap_or_else(|| format!("catalog_{}{ext}", ct.no));
+                        let chan_site = resolve_site(ct.site_id.as_ref());
+                        let external_url = ct
+                            .tim
+                            .map(|tim| chan_site.image_url(eff_b, tim, ext));
+                        let natural_dims = ct
+                            .w
+                            .zip(ct.h)
+                            .filter(|&(w, h)| w > 0 && h > 0)
+                            .or_else(|| ct.tn_w.zip(ct.tn_h).filter(|&(w, h)| w > 0 && h > 0));
+                        items.push(MediaLightboxItem {
+                            media_key: tk.clone(),
+                            fallback_thumbnail: Some(tk),
+                            kind,
+                            title,
+                            subtitle: format!("/{eff_b}/ #{}", ct.no),
+                            suggested_filename,
+                            external_url,
+                            natural_dims,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if items.is_empty() {
+            return None;
+        }
+        Some(MediaLightboxRequest {
+            items,
+            initial_index,
+            is_private: is_priv,
+        })
     }
 }

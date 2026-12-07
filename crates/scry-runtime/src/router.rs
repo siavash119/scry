@@ -839,6 +839,7 @@ impl<C: PluginCore> CoreSlotWrapper<C> {
             route_updates,
             shell_commands: outcome.shell_commands,
             open_settings_section: outcome.open_settings_section,
+            open_lightbox: outcome.open_lightbox,
             settings_status: outcome.settings_status,
             shell_settings_messages: outcome.shell_settings_messages,
             panel_actions: outcome.panel_actions,

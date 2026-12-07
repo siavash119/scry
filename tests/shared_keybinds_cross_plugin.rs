@@ -211,12 +211,12 @@ fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_a
     let shell_seqs = assert_no_internal_sequence_conflicts("Browser Shell", &shell_items);
     let shell_compiled = CompiledKeybinds::<ShellCommand>::default();
 
-    // 2. SharedKeybind (`default_stream_keybind_specs()` - 53 actions: 50 Tab + 3 AnyOpenPanel)
+    // 2. SharedKeybind (`default_stream_keybind_specs()` - 54 actions: 51 Tab + 3 AnyOpenPanel)
     let shared_specs = default_stream_keybind_specs();
     assert_eq!(
         shared_specs.len(),
-        53,
-        "SharedKeybind registry must contain all 53 universal stream, composer, archiving & saved-media actions"
+        54,
+        "SharedKeybind registry must contain all 54 universal stream, composer, archiving, saved-media & lightbox actions"
     );
 
     let shared_tab_items: Vec<(String, Vec<String>)> = shared_specs
@@ -229,7 +229,7 @@ fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_a
         .filter(|s| matches!(s.scope, KeybindScope::AnyOpenPanel))
         .map(|s| (s.action_id.clone(), s.default_sequences.clone()))
         .collect();
-    assert_eq!(shared_tab_items.len(), 50);
+    assert_eq!(shared_tab_items.len(), 51);
     assert_eq!(shared_any_panel_items.len(), 3);
 
     let shared_tab_seqs =

@@ -146,7 +146,9 @@ pub use settings_spec::{
 };
 pub use shell_core::{
     ActiveSurface, ArchiveExplorerAction, ArchiveExplorerState, DesktopNotificationRecord,
-    HostCapabilities, HostEffects, LogicalPanelId, LogicalPanelState, LogicalPanelUiAction, PanelFrame, PendingArchiveDelete,
+    HostCapabilities, HostEffects, LogicalPanelId, LogicalPanelState, LogicalPanelUiAction,
+    MediaLightboxAction, MediaLightboxItem, MediaLightboxRequest, MediaLightboxState,
+    MediaLightboxZoom, PanelFrame, PendingArchiveDelete,
     QuickSwitcherAction, QuickSwitcherState, RuntimeWindowChrome, SettingsWindowFrame, ShellAction, ShellBoot, ShellCore, ShellFocusRequest,
     ShellFrame, ViewLifecycleStep, WindowFrame, apply_plugin_outcome_core_mutations,
     apply_settings_tab_section_update, format_archive_entry_metadata, format_archive_entry_scope,
