@@ -593,6 +593,20 @@ impl BrowserShell {
             }
         }
 
+        if self.core.quick_switcher().is_open
+            && self.core.quick_switcher().window_id == runtime_wid
+        {
+            layers.push(
+                crate::quick_switcher::view_quick_switcher(
+                    window_id,
+                    self.core.quick_switcher(),
+                    content_palette,
+                )
+                .map(move |a| ShellMessage::QuickSwitcher(window_id, a))
+                .boxed(),
+            );
+        }
+
         self.media_cache.store().finish_surface_pass(surf_id);
         self.media_cache.sync_evictions();
         crate::media::wrap_iced_autoscroll_root(

@@ -9,7 +9,7 @@ use scry_core::{
 };
 use scry_runtime::{
     ArchiveExplorerAction, ClipboardPayload, HostCapabilities, HostEffects, LogicalPanelUiAction,
-    RuntimeCliOutcome, ShellAction, ShellBoot, ShellCore, ShellFocusRequest,
+    QuickSwitcherAction, RuntimeCliOutcome, ShellAction, ShellBoot, ShellCore, ShellFocusRequest,
     resolve_and_dispatch_cli,
 };
 use iced::{Subscription, Task};
@@ -28,6 +28,7 @@ use crate::plugin::{
     clipboard_payload_to_iced, modifiers_to_core,
 };
 use crate::profile::{ShellProfile, os_file_dialog_task};
+use crate::quick_switcher::quick_switcher_input_id;
 use crate::router::{
     IcedPreprocessedMessage, IcedViewTable, RouterHeaderAction, RouterMessage, ViewRouter,
     ViewRouterMut, ViewRouterRef, plugin_task_to_iced,
@@ -58,6 +59,7 @@ pub enum ShellMessage {
     SearchBar(SearchBarMessage),
     DefaultView(DefaultViewMessage),
     ArchiveExplorer(Option<iced::window::Id>, ArchiveExplorerAction),
+    QuickSwitcher(Option<iced::window::Id>, QuickSwitcherAction),
     Settings(SettingsEvent),
     ShellSettingsDeclarative {
         event: crate::settings_form::DeclarativeSettingsEvent<ShellSettingsMessage>,
@@ -1319,6 +1321,10 @@ impl BrowserShell {
                     let iid = self.to_iced_wid(rid).or_else(|| self.focused_window_id());
                     tasks.push(focus_and_select_all(bottom_search_input_id(iid)));
                 }
+                ShellFocusRequest::QuickSwitcherInput(rwid) => {
+                    let iid = self.to_iced_wid(rwid).or_else(|| self.focused_window_id());
+                    tasks.push(focus_and_select_all(quick_switcher_input_id(iid)));
+                }
                 ShellFocusRequest::SettingsSearchInput { is_window } => {
                     tasks.push(focus_and_select_all(
                         crate::settings_view::settings_search_input_id(is_window),
@@ -2115,6 +2121,12 @@ impl BrowserShell {
             ShellMessage::DefaultView(dmsg) => self.handle_default_view_message(dmsg),
             ShellMessage::ArchiveExplorer(wid, action) => {
                 self.dispatch_core(ShellAction::ArchiveExplorer {
+                    window_id: self.to_runtime_wid_opt(wid),
+                    action,
+                })
+            }
+            ShellMessage::QuickSwitcher(wid, action) => {
+                self.dispatch_core(ShellAction::QuickSwitcher {
                     window_id: self.to_runtime_wid_opt(wid),
                     action,
                 })

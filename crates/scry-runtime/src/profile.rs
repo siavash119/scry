@@ -233,6 +233,14 @@ impl ShellProfile {
         self.data_dir.join("tab_tree_session.json")
     }
 
+    pub fn bookmarks_file_path(&self) -> PathBuf {
+        self.data_dir.join("bookmarks.json")
+    }
+
+    pub fn visit_history_file_path(&self) -> PathBuf {
+        self.data_dir.join("visit_history.json")
+    }
+
     pub fn session_file_path(&self) -> PathBuf {
         self.custom_session_file
             .clone()
@@ -446,6 +454,31 @@ fn write_file_sync(path: &Path, content: &str) {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = std::fs::write(path, content);
+}
+
+/// Persists `content` atomically with `0600` permissions (via `verified_io::write_atomic_0600`),
+/// synchronously when `is_sandboxed` is `true` and on a FIFO background writer thread in production.
+pub fn persist_file_atomic_nonblocking(path: PathBuf, content: String, is_sandboxed: bool) {
+    if is_sandboxed {
+        let _ = crate::verified_io::write_atomic_0600(&path, content.as_bytes());
+        return;
+    }
+    static ATOMIC_BG_WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<(PathBuf, String)>> =
+        std::sync::OnceLock::new();
+    let tx = ATOMIC_BG_WRITER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, String)>();
+        let _ = std::thread::Builder::new()
+            .name("scry-atomic-writer".to_string())
+            .spawn(move || {
+                while let Ok((p, c)) = rx.recv() {
+                    let _ = crate::verified_io::write_atomic_0600(&p, c.as_bytes());
+                }
+            });
+        tx
+    });
+    if let Err(std::sync::mpsc::SendError((p, c))) = tx.send((path, content)) {
+        let _ = crate::verified_io::write_atomic_0600(&p, c.as_bytes());
+    }
 }
 
 /// Persists `content` to `path` off the GUI thread via a FIFO background writer thread in

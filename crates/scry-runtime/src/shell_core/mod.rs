@@ -42,6 +42,7 @@ mod archive_explorer;
 mod commands;
 mod dockable_panels;
 mod outcomes;
+mod quick_switcher;
 mod screenshots;
 mod unified_feed;
 mod workspace;
@@ -50,6 +51,7 @@ pub use archive_explorer::{
     ArchiveExplorerAction, ArchiveExplorerState, PendingArchiveDelete,
     format_archive_entry_metadata, format_archive_entry_scope,
 };
+pub use quick_switcher::{QuickSwitcherAction, QuickSwitcherState};
 
 #[cfg(test)]
 mod tests;
@@ -165,6 +167,7 @@ impl RuntimeWindowChrome {
 pub enum ShellFocusRequest {
     SidebarUrlInput(RuntimeWindowId),
     BottomSearchInput(RuntimeWindowId),
+    QuickSwitcherInput(RuntimeWindowId),
     SettingsSearchInput {
         is_window: bool,
     },
@@ -487,6 +490,10 @@ pub enum ShellAction {
         window_id: Option<RuntimeWindowId>,
         action: ArchiveExplorerAction,
     },
+    QuickSwitcher {
+        window_id: Option<RuntimeWindowId>,
+        action: QuickSwitcherAction,
+    },
     CloseSettingsWindow,
     SettingsWindowResized {
         width: f32,
@@ -653,6 +660,9 @@ pub struct ShellCore<R = RuntimeRouter> {
     unified_feed_filters: PluginTabStore<(String, crate::text_matcher::CompiledTextMatcher)>,
     folder_overview_scrolls: PluginTabStore<f32>,
     archive_explorer: ArchiveExplorerState,
+    bookmarks: scry_core::BookmarkStore,
+    visit_history: scry_core::VisitHistoryStore,
+    quick_switcher: QuickSwitcherState,
     plugin_merged_containers: HashMap<TabId, (String, Vec<(TabId, PluginRoute)>)>,
     syncing_container_inputs: bool,
     next_screenshot_seq: u64,
@@ -742,6 +752,11 @@ where
         let init_tasks = router.as_mut().init_all(settings.profile(), &settings);
         let media = MediaStore::new();
         media.set_residency_config(settings.media_residency_config());
+        let bookmarks =
+            quick_switcher::load_bookmarks_from_disk(&settings.profile().bookmarks_file_path());
+        let visit_history = quick_switcher::load_visit_history_from_disk(
+            &settings.profile().visit_history_file_path(),
+        );
         let mut core = Self {
             capabilities: boot.capabilities,
             custom_container_plugins: boot.custom_container_plugins,
@@ -773,6 +788,9 @@ where
             recorded_external_media: Vec::new(),
             empty_chrome: RuntimeWindowChrome::default(),
             archive_explorer: ArchiveExplorerState::default(),
+            bookmarks,
+            visit_history,
+            quick_switcher: QuickSwitcherState::default(),
             settle_capture: false,
             queued_effects: HostEffects::none(),
         };
@@ -1377,6 +1395,9 @@ where
             } => self.open_archive_tab_internal(window_id, plugin_filter),
             ShellAction::ArchiveExplorer { window_id, action } => {
                 self.handle_archive_explorer_action(window_id, action)
+            }
+            ShellAction::QuickSwitcher { window_id, action } => {
+                self.handle_quick_switcher_action(window_id, action)
             }
             ShellAction::CloseSettingsWindow => {
                 self.settings.mark_window_closed();

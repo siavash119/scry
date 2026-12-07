@@ -31,6 +31,12 @@ where
             ShellCommand::CloseOverlay => return self.execute_close_overlay_internal(eff_wid, false),
             ShellCommand::OpenSettings => return self.open_settings_internal(None),
             ShellCommand::OpenArchive => return self.open_archive_tab_internal(current_window, None),
+            ShellCommand::OpenQuickSwitcher => {
+                return self.open_quick_switcher_internal(current_window);
+            }
+            ShellCommand::ToggleBookmark => {
+                return self.toggle_bookmark_active_tab_internal(current_window);
+            }
             ShellCommand::IncreaseUiScale => {
                 self.settings.step_ui_scale(UI_SCALE_STEP);
             }
@@ -462,6 +468,9 @@ where
             self.key_seq_state.clear();
             return HostEffects::none();
         }
+        if self.quick_switcher.is_open {
+            return self.close_quick_switcher_internal();
+        }
         if let Some(wid) = target_wid
             && let Some(ch) = self.chrome.get_mut(&wid)
         {
@@ -666,6 +675,63 @@ where
                 &self.media,
             )
         });
+
+        // QuickSwitcher modal key interception runs BEFORE Stage 1 so `Ctrl+n`/`Ctrl+p` step
+        // selection instead of triggering `ShellCommand::NewWindow`, while `Escape` still closes.
+        if self.quick_switcher.is_open {
+            use scry_core::{DomainKey, DomainNamedKey};
+            let handled = match &input.key {
+                DomainKey::Named(DomainNamedKey::Escape) => {
+                    fx.merge(self.close_quick_switcher_internal());
+                    true
+                }
+                DomainKey::Named(DomainNamedKey::ArrowDown) => {
+                    fx.merge(self.handle_quick_switcher_action(
+                        eff_wid,
+                        crate::shell_core::QuickSwitcherAction::StepNext,
+                    ));
+                    true
+                }
+                DomainKey::Named(DomainNamedKey::ArrowUp) => {
+                    fx.merge(self.handle_quick_switcher_action(
+                        eff_wid,
+                        crate::shell_core::QuickSwitcherAction::StepPrev,
+                    ));
+                    true
+                }
+                DomainKey::Named(DomainNamedKey::Enter) => {
+                    fx.merge(self.handle_quick_switcher_action(
+                        eff_wid,
+                        crate::shell_core::QuickSwitcherAction::Activate(None),
+                    ));
+                    true
+                }
+                DomainKey::Character(c) if input.modifiers().ctrl && !input.modifiers().alt => {
+                    if c.eq_ignore_ascii_case("n") {
+                        fx.merge(self.handle_quick_switcher_action(
+                            eff_wid,
+                            crate::shell_core::QuickSwitcherAction::StepNext,
+                        ));
+                        true
+                    } else if c.eq_ignore_ascii_case("p") {
+                        fx.merge(self.handle_quick_switcher_action(
+                            eff_wid,
+                            crate::shell_core::QuickSwitcherAction::StepPrev,
+                        ));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+            if handled {
+                fx.key_consumed = true;
+                return fx;
+            }
+            // Let typed text reach the focused QuickSwitcher TextEdit without leaking to plugins.
+            return fx;
+        }
 
         // Stage 1: Global ShellCommand evaluation (evaluated BEFORE plugin RawKeyPress)
         let (had_shell_prefix, shell_match) = self

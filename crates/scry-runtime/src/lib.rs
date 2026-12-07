@@ -102,8 +102,8 @@ pub use plugin::{
 };
 pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, copy_png_to_system_clipboard,
-    launch_external_url, open_local_folder, persist_file_nonblocking,
-    resolve_browser_binary_in_dirs, resolve_browser_binary_on_path, take_sandboxed_clipboard_png,
+    launch_external_url, open_local_folder, persist_file_atomic_nonblocking,
+    persist_file_nonblocking, resolve_browser_binary_in_dirs, resolve_browser_binary_on_path, take_sandboxed_clipboard_png,
     user_home_dir,
 };
 pub use rolling_cache::{
@@ -147,7 +147,7 @@ pub use settings_spec::{
 pub use shell_core::{
     ActiveSurface, ArchiveExplorerAction, ArchiveExplorerState, HostCapabilities, HostEffects,
     LogicalPanelId, LogicalPanelState, LogicalPanelUiAction, PanelFrame, PendingArchiveDelete,
-    RuntimeWindowChrome, SettingsWindowFrame, ShellAction, ShellBoot, ShellCore, ShellFocusRequest,
+    QuickSwitcherAction, QuickSwitcherState, RuntimeWindowChrome, SettingsWindowFrame, ShellAction, ShellBoot, ShellCore, ShellFocusRequest,
     ShellFrame, ViewLifecycleStep, WindowFrame, apply_plugin_outcome_core_mutations,
     apply_settings_tab_section_update, format_archive_entry_metadata, format_archive_entry_scope,
     resolve_container_view_mode, resolve_target_window,

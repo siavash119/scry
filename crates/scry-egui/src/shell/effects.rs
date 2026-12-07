@@ -111,6 +111,9 @@ impl BrowserShell {
             self.last_scrolled_sidebar_tabs.remove(wid);
             self.last_sidebar_scroll_y.remove(wid);
             self.pending_reveal_sidebar_tabs.remove(wid);
+            if self.pending_focus_quick_switcher == Some(*wid) {
+                self.pending_focus_quick_switcher = None;
+            }
         }
 
         if let Some(matched_tid) = fx.matched_existing_tab
@@ -207,6 +210,9 @@ impl BrowserShell {
                 }
                 ShellFocusRequest::SettingsSearchInput { is_window } => {
                     self.pending_focus_settings_search = Some(is_window);
+                }
+                ShellFocusRequest::QuickSwitcherInput(wid) => {
+                    self.pending_focus_quick_switcher = Some(wid);
                 }
                 ShellFocusRequest::SidebarUrlInput(_)
                 | ShellFocusRequest::BottomSearchInput(_)
