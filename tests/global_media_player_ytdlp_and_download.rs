@@ -443,7 +443,7 @@ case "$URL" in
         printf '<!DOCTYPE html><html><body>Challenge</body></html>' > "$DEST"
         ;;
     *)
-        printf '\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom' > "$DEST"
+        printf '\000\000\000\030ftypmp42\000\000\000\000mp42isom' > "$DEST"
         ;;
 esac
 "#,
@@ -684,7 +684,7 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 DEST=$(printf "%s" "$OUT" | sed 's/%(ext)s/mp4/g')
-printf '\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom' > "$DEST"
+printf '\000\000\000\030ftypmp42\000\000\000\000mp42isom' > "$DEST"
 "#,
     )
     .expect("write mock_ytdlp");
