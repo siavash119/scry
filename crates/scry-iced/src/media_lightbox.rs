@@ -499,6 +499,7 @@ mod tests {
             suggested_filename: "sample.png".to_string(),
             external_url: None,
             natural_dims: Some((1920, 1080)),
+            original_fetcher: None,
         };
         let gif_item = MediaLightboxItem {
             media_key: MediaKey::Disk(PathBuf::from("/nonexistent/anim.gif")),
@@ -509,6 +510,7 @@ mod tests {
             suggested_filename: "anim.gif".to_string(),
             external_url: None,
             natural_dims: Some((480, 360)),
+            original_fetcher: None,
         };
 
         for zoom in [
@@ -524,6 +526,7 @@ mod tests {
                 zoom,
                 is_private: false,
                 status_message: Some("Saved to /tmp/sample.png".to_string()),
+                ..Default::default()
             };
             let _ =
                 view_media_lightbox(&populated, &media, DARK_PALETTE, ShellMessage::MediaLightbox);
@@ -542,11 +545,13 @@ mod tests {
                 suggested_filename: "clip.webm".to_string(),
                 external_url: Some("https://example.com/clip.webm".to_string()),
                 natural_dims: Some((1280, 720)),
+                original_fetcher: None,
             }],
             index: 0,
             zoom: MediaLightboxZoom::Fit,
             is_private: false,
             status_message: None,
+            ..Default::default()
         };
         let _ =
             view_media_lightbox(&video_state, &media, DARK_PALETTE, ShellMessage::MediaLightbox);

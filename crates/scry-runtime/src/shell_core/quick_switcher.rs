@@ -40,6 +40,7 @@ pub struct QuickSwitcherState {
     pub selected_idx: usize,
     pub items: Vec<QuickSwitcherItem>,
     pub cached_archives: Vec<AgentArchiveEntry>,
+    pub archive_gen: u64,
 }
 
 pub(super) fn load_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
@@ -172,31 +173,59 @@ where
         let Some(wid) = wid else {
             return HostEffects::none();
         };
-        // Snapshot local archives once on open so typing in QuickSwitcher never hits SQLite per keystroke.
+        // Close any active exclusive modal (e.g., MediaLightbox) so modals never stack.
+        let mut fx = self.close_active_modal_internal();
+
+        // Snapshot local archives off the GUI thread via HostEffects::shell_tasks so Ctrl+Shift+k
+        // opens instantaneously with tabs, bookmarks, visit history, and commands.
         let profile = self.settings.profile().clone();
         let shell_settings = (*self.settings).clone();
         let opts = AgentArchiveListOptions {
             limit: 150,
             ..Default::default()
         };
-        self.quick_switcher.cached_archives = self
+        self.quick_switcher.archive_gen = self.quick_switcher.archive_gen.wrapping_add(1);
+        let request_gen = self.quick_switcher.archive_gen;
+        let fut = self
             .router
             .as_ref()
-            .agent_list_archives(&profile, &shell_settings, &opts)
-            .unwrap_or_default();
+            .spawn_list_archives_task(&profile, &shell_settings, opts);
+
+        self.active_modal = crate::shell_core::ActiveModal::QuickSwitcher(wid);
         self.quick_switcher.is_open = true;
         self.quick_switcher.window_id = Some(wid);
         self.quick_switcher.query.clear();
         self.quick_switcher.selected_idx = 0;
         self.rebuild_quick_switcher_items();
 
-        let mut fx = HostEffects::none();
         fx.focus_requests
             .push(ShellFocusRequest::QuickSwitcherInput(wid));
+        fx.shell_tasks.push(Box::pin(async move {
+            crate::shell_core::ShellAction::QuickSwitcherArchivesLoaded {
+                request_gen,
+                entries: fut.await.unwrap_or_default(),
+            }
+        }));
         fx
     }
 
+    pub(super) fn handle_quick_switcher_archives_loaded(
+        &mut self,
+        request_gen: u64,
+        entries: Vec<AgentArchiveEntry>,
+    ) -> HostEffects {
+        if request_gen != self.quick_switcher.archive_gen || !self.quick_switcher.is_open {
+            return HostEffects::none();
+        }
+        self.quick_switcher.cached_archives = entries;
+        self.rebuild_quick_switcher_items();
+        HostEffects::none()
+    }
+
     pub(super) fn close_quick_switcher_internal(&mut self) -> HostEffects {
+        if matches!(self.active_modal, crate::shell_core::ActiveModal::QuickSwitcher(_)) {
+            self.active_modal = crate::shell_core::ActiveModal::None;
+        }
         self.quick_switcher.is_open = false;
         self.quick_switcher.window_id = None;
         self.quick_switcher.query.clear();

@@ -291,6 +291,7 @@ mod tests {
                 },
             ],
             cached_archives: Vec::new(),
+            ..Default::default()
         };
         let _ = view_quick_switcher(wid, &populated, DARK_PALETTE);
     }

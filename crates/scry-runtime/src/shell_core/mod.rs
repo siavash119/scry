@@ -32,7 +32,7 @@ use crate::profile::ShellProfile;
 use crate::route::{PluginHeaderAction, PluginRoute, SYSTEM_PLUGIN_ID, SettingsStatus};
 use crate::router::{RouterHeaderAction, RouterMessage, RuntimeRouter};
 use crate::settings_controller::{
-    ExternalLaunchRecord, PendingSettingsReset, SettingsAsyncFuture, SettingsController,
+    ExternalLaunchRecord, PendingSettingsReset, SettingsController,
     SettingsEvent, SettingsPickerKind, SettingsPluginHost,
 };
 use crate::settings_spec::FileDialogRequest;
@@ -54,8 +54,8 @@ pub use archive_explorer::{
 };
 pub use quick_switcher::{QuickSwitcherAction, QuickSwitcherState};
 pub use media_lightbox::{
-    MediaLightboxAction, MediaLightboxItem, MediaLightboxRequest, MediaLightboxState,
-    MediaLightboxZoom,
+    LightboxOriginalFetcher, MediaLightboxAction, MediaLightboxItem, MediaLightboxRequest,
+    MediaLightboxState, MediaLightboxZoom,
 };
 
 #[cfg(test)]
@@ -224,12 +224,16 @@ pub enum ViewLifecycleStep {
     },
 }
 
+/// Boxed `'static` async future producing a follow-up [`ShellAction`] for [`HostEffects::shell_tasks`].
+pub type ShellAsyncFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = ShellAction> + Send + 'static>>;
+
 /// Declarative host side-effect bundle returned by [`ShellCore::boot`], [`ShellCore::dispatch`],
 /// and [`ShellCore::settle`].
 #[derive(Default)]
 pub struct HostEffects {
     pub plugin_tasks: PluginTask<RouterMessage>,
-    pub settings_async_tasks: Vec<SettingsAsyncFuture>,
+    pub shell_tasks: Vec<ShellAsyncFuture>,
     pub clipboard_writes: Vec<ClipboardPayload>,
     pub clipboard_reads: Vec<ClipboardReadRequest<RouterMessage>>,
     pub settings_clipboard_reads: Vec<ClipboardReadRequest<SettingsEvent>>,
@@ -262,7 +266,7 @@ impl HostEffects {
 
     pub fn merge(&mut self, other: Self) {
         self.plugin_tasks.extend(other.plugin_tasks);
-        self.settings_async_tasks.extend(other.settings_async_tasks);
+        self.shell_tasks.extend(other.shell_tasks);
         self.clipboard_writes.extend(other.clipboard_writes);
         self.clipboard_reads.extend(other.clipboard_reads);
         self.settings_clipboard_reads
@@ -306,6 +310,30 @@ impl HostEffects {
         if other.key_consumed {
             self.key_consumed = true;
         }
+    }
+}
+
+/// Exclusive full-window modal overlay state machine owned by [`ShellCore`].
+/// Enforces single-active-modal exclusivity across `QuickSwitcher` and `MediaLightbox`
+/// so opening one always dismisses the other and non-modal windows are never hijacked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActiveModal {
+    #[default]
+    None,
+    QuickSwitcher(RuntimeWindowId),
+    MediaLightbox(RuntimeWindowId),
+}
+
+impl ActiveModal {
+    pub fn window_id(self) -> Option<RuntimeWindowId> {
+        match self {
+            Self::None => None,
+            Self::QuickSwitcher(wid) | Self::MediaLightbox(wid) => Some(wid),
+        }
+    }
+
+    pub fn is_open(self) -> bool {
+        !matches!(self, Self::None)
     }
 }
 
@@ -495,9 +523,23 @@ pub enum ShellAction {
         window_id: Option<RuntimeWindowId>,
         action: ArchiveExplorerAction,
     },
+    ArchiveExplorerLoaded {
+        request_gen: u64,
+        result: Result<Vec<crate::agent_bridge::AgentArchiveEntry>, String>,
+    },
+    ArchiveExplorerDeleted {
+        result: Result<(), String>,
+    },
+    ArchiveExplorerRescanned {
+        result: Result<String, String>,
+    },
     QuickSwitcher {
         window_id: Option<RuntimeWindowId>,
         action: QuickSwitcherAction,
+    },
+    QuickSwitcherArchivesLoaded {
+        request_gen: u64,
+        entries: Vec<crate::agent_bridge::AgentArchiveEntry>,
     },
     OpenMediaLightbox {
         window_id: Option<RuntimeWindowId>,
@@ -509,6 +551,15 @@ pub enum ShellAction {
     },
     MediaLightboxSaveAsPicked {
         path: Option<PathBuf>,
+    },
+    MediaLightboxSaveFinished {
+        request_gen: u64,
+        result: Result<PathBuf, String>,
+    },
+    MediaLightboxOriginalLoaded {
+        request_gen: u64,
+        slide_index: usize,
+        result: Result<(MediaKey, Option<Vec<u8>>), String>,
     },
     CloseSettingsWindow,
     SettingsWindowResized {
@@ -688,6 +739,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     visit_history: scry_core::VisitHistoryStore,
     quick_switcher: QuickSwitcherState,
     media_lightbox: MediaLightboxState,
+    active_modal: ActiveModal,
     plugin_merged_containers: HashMap<TabId, (String, Vec<(TabId, PluginRoute)>)>,
     syncing_container_inputs: bool,
     next_screenshot_seq: u64,
@@ -819,6 +871,7 @@ where
             visit_history,
             quick_switcher: QuickSwitcherState::default(),
             media_lightbox: MediaLightboxState::default(),
+            active_modal: ActiveModal::None,
             settle_capture: false,
             queued_effects: HostEffects::none(),
         };
@@ -932,6 +985,29 @@ where
 
     pub fn workspace_mut(&mut self) -> &mut ShellWorkspace {
         &mut self.workspace
+    }
+
+    /// Currently active exclusive full-window modal overlay, if any.
+    pub fn active_modal(&self) -> ActiveModal {
+        self.active_modal
+    }
+
+    /// Closes whichever exclusive full-window modal (`QuickSwitcher` or `MediaLightbox`) is active.
+    pub(super) fn close_active_modal_internal(&mut self) -> HostEffects {
+        match self.active_modal {
+            ActiveModal::None => HostEffects::none(),
+            ActiveModal::QuickSwitcher(_) => self.close_quick_switcher_internal(),
+            ActiveModal::MediaLightbox(_) => self.close_media_lightbox_internal(),
+        }
+    }
+
+    /// Closes the active full-window modal if it belongs to `wid`.
+    pub(super) fn close_active_modal_for_window(&mut self, wid: RuntimeWindowId) -> HostEffects {
+        if self.active_modal.window_id() == Some(wid) {
+            self.close_active_modal_internal()
+        } else {
+            HostEffects::none()
+        }
     }
 
     pub fn media_store(&self) -> &MediaStore {
@@ -1077,8 +1153,8 @@ where
             .plugin_tasks
             .extend(std::mem::take(&mut out.plugin_tasks));
         self.queued_effects
-            .settings_async_tasks
-            .extend(std::mem::take(&mut out.settings_async_tasks));
+            .shell_tasks
+            .extend(std::mem::take(&mut out.shell_tasks));
         self.queued_effects
             .clipboard_reads
             .extend(std::mem::take(&mut out.clipboard_reads));
@@ -1104,7 +1180,7 @@ where
         loop {
             let pending = std::mem::take(&mut self.queued_effects);
             let (ready_msgs, plugin_futs) = pending.plugin_tasks.into_parts();
-            let settings_futs = pending.settings_async_tasks;
+            let shell_futs = pending.shell_tasks;
             let clip_reads = pending.clipboard_reads;
             let settings_clip_reads = pending.settings_clipboard_reads;
             let file_dialogs = pending.file_dialogs;
@@ -1156,7 +1232,7 @@ where
 
             let has_work = !ready_msgs.is_empty()
                 || !plugin_futs.is_empty()
-                || !settings_futs.is_empty()
+                || !shell_futs.is_empty()
                 || !clip_reads.is_empty()
                 || !settings_clip_reads.is_empty()
                 || !file_dialogs.is_empty()
@@ -1241,9 +1317,9 @@ where
                 let step_fx = self.dispatch_inner(ShellAction::PluginMessage(msg));
                 self.queued_effects.merge(step_fx);
             }
-            for fut in settings_futs {
-                let sev = fut.await;
-                let step_fx = self.dispatch_inner(ShellAction::Settings(sev));
+            for fut in shell_futs {
+                let act = fut.await;
+                let step_fx = self.dispatch_inner(act);
                 self.queued_effects.merge(step_fx);
             }
         }
@@ -1428,9 +1504,23 @@ where
             ShellAction::ArchiveExplorer { window_id, action } => {
                 self.handle_archive_explorer_action(window_id, action)
             }
+            ShellAction::ArchiveExplorerLoaded {
+                request_gen,
+                result,
+            } => self.handle_archive_explorer_loaded(request_gen, result),
+            ShellAction::ArchiveExplorerDeleted { result } => {
+                self.handle_archive_explorer_deleted(result)
+            }
+            ShellAction::ArchiveExplorerRescanned { result } => {
+                self.handle_archive_explorer_rescanned(result)
+            }
             ShellAction::QuickSwitcher { window_id, action } => {
                 self.handle_quick_switcher_action(window_id, action)
             }
+            ShellAction::QuickSwitcherArchivesLoaded {
+                request_gen,
+                entries,
+            } => self.handle_quick_switcher_archives_loaded(request_gen, entries),
             ShellAction::OpenMediaLightbox { window_id, request } => {
                 self.open_media_lightbox_internal(window_id, request)
             }
@@ -1440,6 +1530,15 @@ where
             ShellAction::MediaLightboxSaveAsPicked { path } => {
                 self.handle_media_lightbox_save_as_picked(path)
             }
+            ShellAction::MediaLightboxSaveFinished {
+                request_gen,
+                result,
+            } => self.handle_media_lightbox_save_finished(request_gen, result),
+            ShellAction::MediaLightboxOriginalLoaded {
+                request_gen,
+                slide_index,
+                result,
+            } => self.handle_media_lightbox_original_loaded(request_gen, slide_index, result),
             ShellAction::CloseSettingsWindow => {
                 self.settings.mark_window_closed();
                 let mut fx = HostEffects::none();
@@ -1502,9 +1601,6 @@ where
             ShellAction::SelectTab { window_id, tab_id } => {
                 self.key_seq_state.clear();
                 self.settings.clear_key_sequence();
-                if self.media_lightbox.is_open {
-                    let _ = self.close_media_lightbox_internal();
-                }
                 let wid = window_id
                     .filter(|w| self.workspace.contains_window(*w))
                     .or_else(|| self.workspace.window_containing_tab(tab_id))
@@ -1512,8 +1608,10 @@ where
                 let Some(wid) = wid else {
                     return HostEffects::none();
                 };
+                let mut fx = self.close_active_modal_for_window(wid);
                 let ws_fx = self.workspace.modify_tab(wid, TabModifyOp::Select(tab_id));
-                self.commit_workspace_effects(ws_fx)
+                fx.merge(self.commit_workspace_effects(ws_fx));
+                fx
             }
             ShellAction::ModifyTab { window_id, op } => {
                 let ws_fx = self.workspace.modify_tab(window_id, op);

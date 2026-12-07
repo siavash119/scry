@@ -9,8 +9,8 @@ use scry_runtime::{
     ShellProfile,
 };
 
-#[test]
-fn test_unified_archive_explorer_shortcut_url_routing_filtering_and_two_step_delete() {
+#[tokio::test]
+async fn test_unified_archive_explorer_shortcut_url_routing_filtering_and_two_step_delete() {
     let sandbox = TestSandbox::new("unified_archive_explorer");
     let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
     let shell_settings = ShellSettings::default();
@@ -58,6 +58,7 @@ fn test_unified_archive_explorer_shortcut_url_routing_filtering_and_two_step_del
     }
 
     let (mut core, _) = ShellCore::boot(ShellBoot::new(profile, router));
+    core.set_settle_capture(true);
 
     // 1. Pressing `Ctrl+Shift+a` fires `ShellCommand::OpenArchive` and opens `scry://archive`.
     let _ = core.dispatch(ShellAction::KeyPressed {
@@ -67,6 +68,7 @@ fn test_unified_archive_explorer_shortcut_url_routing_filtering_and_two_step_del
             .with_shift(),
         is_input_focused: false,
     });
+    let _ = core.settle().await;
     let frame = core.frame();
     assert!(
         matches!(
@@ -88,13 +90,25 @@ fn test_unified_archive_explorer_shortcut_url_routing_filtering_and_two_step_del
             .any(|e| e.thread_id == "beta-bench")
     );
 
-    // 2. Query filtering narrows live entries immediately.
+    // 2. Query filtering narrows live entries off-thread and drops stale request_gen completions.
+    let stale_gen = core.archive_explorer().request_gen;
     let _ = core.dispatch(ShellAction::ArchiveExplorer {
         window_id: None,
         action: ArchiveExplorerAction::SetQuery("Wayland".to_string()),
     });
+    let _ = core.settle().await;
     assert_eq!(core.archive_explorer().entries.len(), 1);
     assert_eq!(core.archive_explorer().entries[0].thread_id, "alpha-guide");
+    // Delivering a stale completion from an older request_gen must be ignored!
+    let _ = core.dispatch(ShellAction::ArchiveExplorerLoaded {
+        request_gen: stale_gen,
+        result: Ok(Vec::new()),
+    });
+    assert_eq!(
+        core.archive_explorer().entries.len(),
+        1,
+        "stale request_gen completion must not overwrite newer ArchiveExplorer entries"
+    );
 
     // 3. Clearing query and navigating directly via URL `scry://archive/notes` reuses the tab and sets plugin filter,
     //    then navigating back to `scry://archive` clears the plugin filter back to `None`.
@@ -102,10 +116,12 @@ fn test_unified_archive_explorer_shortcut_url_routing_filtering_and_two_step_del
         window_id: None,
         action: ArchiveExplorerAction::SetQuery(String::new()),
     });
+    let _ = core.settle().await;
     let _ = core.dispatch(ShellAction::SubmitUrl {
         window_id: None,
         url: Some("scry://archive/notes".to_string()),
     });
+    let _ = core.settle().await;
     assert_eq!(
         core.archive_explorer().plugin_filter.as_deref(),
         Some("notes")
@@ -114,6 +130,7 @@ fn test_unified_archive_explorer_shortcut_url_routing_filtering_and_two_step_del
         window_id: None,
         url: Some("scry://archive".to_string()),
     });
+    let _ = core.settle().await;
     assert_eq!(core.archive_explorer().plugin_filter, None);
 
     // 3b. Mouseless keyboard navigation (`j` / `k` / `D`) inside `scry://archive`.
@@ -183,6 +200,7 @@ fn test_unified_archive_explorer_shortcut_url_routing_filtering_and_two_step_del
         window_id: None,
         action: ArchiveExplorerAction::ConfirmDelete,
     });
+    let _ = core.settle().await;
     assert!(!notes_ctx.plugin_data_dir.join("beta-bench.json").is_file());
     assert!(
         !core

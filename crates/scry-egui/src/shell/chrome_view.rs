@@ -523,8 +523,13 @@ impl BrowserShell {
                     crate::settings_view::ui_settings_surface(self, ui, &sec, false, palette);
                     return;
                 } else if route.is_archive() {
-                    if !self.core.archive_explorer().loaded_once {
-                        self.core.refresh_archive_explorer_entries();
+                    if !self.core.archive_explorer().loaded_once
+                        && !self.core.archive_explorer().is_loading
+                    {
+                        let _ = self.dispatch_shell(ShellAction::ArchiveExplorer {
+                            window_id: Some(wid),
+                            action: scry_runtime::ArchiveExplorerAction::Refresh,
+                        });
                     }
                     if let Some(action) = crate::archive_explorer::show_archive_explorer(
                         ui,

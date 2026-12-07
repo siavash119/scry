@@ -408,16 +408,23 @@ fn show_video_stage(
     open_clicked
 }
 
+fn is_lightbox_key_ready(key: &MediaKey, media: &MediaStore) -> bool {
+    match key {
+        MediaKey::Disk(p) => p.is_file(),
+        MediaKey::Ephemeral(_) => media.has_private_bytes(key),
+    }
+}
+
 fn resolve_display_key<'a>(
     item: &'a scry_runtime::MediaLightboxItem,
     media: &MediaStore,
 ) -> Option<&'a MediaKey> {
-    if media.is_media_available(item.media_key.clone()) {
+    if is_lightbox_key_ready(&item.media_key, media) {
         Some(&item.media_key)
     } else {
         item.fallback_thumbnail
             .as_ref()
-            .filter(|k| media.is_media_available((*k).clone()))
+            .filter(|k| is_lightbox_key_ready(k, media))
     }
 }
 
@@ -443,6 +450,76 @@ fn show_image_stage(
         );
         return;
     };
+
+    let is_streamed_gif =
+        item.kind == CardMediaTileKind::Gif && is_lightbox_key_ready(&item.media_key, media);
+    let fallback_uri = item
+        .fallback_thumbnail
+        .as_ref()
+        .filter(|k| is_lightbox_key_ready(k, media))
+        .map(media_key_to_uri);
+
+    if is_streamed_gif {
+        let (nat_w, nat_h) = media
+            .resolve_full_dimensions(item.media_key.clone())
+            .or(item.natural_dims)
+            .unwrap_or((
+                stage_size.x.round().max(1.0) as u32,
+                stage_size.y.round().max(1.0) as u32,
+            ));
+        let nat_w_f = (nat_w.max(1)) as f32;
+        let nat_h_f = (nat_h.max(1)) as f32;
+        let target_size = match state.zoom {
+            MediaLightboxZoom::Fit => {
+                let scale = (stage_size.x / nat_w_f)
+                    .min(stage_size.y / nat_h_f)
+                    .clamp(0.05, 1.0);
+                vec2((nat_w_f * scale).max(1.0), (nat_h_f * scale).max(1.0))
+            }
+            MediaLightboxZoom::Actual | MediaLightboxZoom::Custom(_) => {
+                let scale = state.zoom.scale_factor().unwrap_or(1.0);
+                vec2((nat_w_f * scale).max(1.0), (nat_h_f * scale).max(1.0))
+            }
+        };
+        let render_gif = |target_ui: &mut egui::Ui| {
+            let _ = crate::media::render_streamed_gif_media(
+                target_ui,
+                Id::unique(("scry_media_lightbox_gif", state.index)),
+                media,
+                None,
+                &item.media_key,
+                fallback_uri.as_deref(),
+                target_size,
+                CornerRadius::ZERO,
+                trilinear_mipmap_texture_options(),
+                palette,
+                false,
+            );
+        };
+        match state.zoom {
+            MediaLightboxZoom::Fit => {
+                ui.allocate_ui_with_layout(
+                    stage_size,
+                    Layout::centered_and_justified(Direction::LeftToRight),
+                    render_gif,
+                );
+            }
+            MediaLightboxZoom::Actual | MediaLightboxZoom::Custom(_) => {
+                ScrollArea::both()
+                    .id_salt(("scry_media_lightbox_scroll", state.index))
+                    .auto_shrink([false, false])
+                    .max_width(stage_size.x)
+                    .max_height(stage_size.y)
+                    .show(ui, |scroll_ui| {
+                        if target_size.y < stage_size.y {
+                            scroll_ui.add_space((stage_size.y - target_size.y) * 0.5);
+                        }
+                        scroll_ui.vertical_centered(render_gif);
+                    });
+            }
+        }
+        return;
+    }
 
     let uri = media_key_to_uri(display_key);
     let image = Image::new(uri).texture_options(trilinear_mipmap_texture_options());
@@ -537,6 +614,7 @@ mod tests {
                 suggested_filename: "sample.png".to_string(),
                 external_url: None,
                 natural_dims: Some((64, 48)),
+                original_fetcher: None,
             },
             MediaLightboxItem {
                 media_key: MediaKey::ephemeral("lightbox_test/missing_full.png"),
@@ -547,6 +625,7 @@ mod tests {
                 suggested_filename: "fallback.gif".to_string(),
                 external_url: None,
                 natural_dims: Some((320, 240)),
+                original_fetcher: None,
             },
             MediaLightboxItem {
                 media_key: MediaKey::ephemeral("lightbox_test/clip.webm"),
@@ -557,6 +636,7 @@ mod tests {
                 suggested_filename: "clip.webm".to_string(),
                 external_url: Some("https://example.com/clip.webm".to_string()),
                 natural_dims: Some((1280, 720)),
+                original_fetcher: None,
             },
         ];
 
@@ -569,6 +649,7 @@ mod tests {
             zoom: MediaLightboxZoom::Fit,
             is_private: true,
             status_message: Some("Saved to Downloads".to_string()),
+            ..Default::default()
         };
         let mut fit_action = None;
         let mut out_fit = ctx.run_ui(
@@ -594,6 +675,7 @@ mod tests {
                 zoom,
                 is_private: false,
                 status_message: None,
+                ..Default::default()
             };
             let mut zoom_action = None;
             let mut out_zoom = ctx.run_ui(
@@ -620,6 +702,7 @@ mod tests {
             zoom: MediaLightboxZoom::Fit,
             is_private: false,
             status_message: None,
+            ..Default::default()
         };
         let mut video_action = None;
         let mut out_video = ctx.run_ui(

@@ -2273,6 +2273,12 @@ pub trait PluginCore: Any + Send + 'static {
         false
     }
 
+    /// Optional `'static + Send + Sync` archive I/O runner enabling off-thread `ArchiveExplorer`
+    /// and `QuickSwitcher` SQLite/disk queries, deletions, and rescans without blocking the GUI thread.
+    fn archive_runner(&self) -> Option<Arc<dyn PluginArchiveRunner>> {
+        None
+    }
+
     /// Rescans this plugin's local archive directory (or performs a clean DB rebuild when
     /// `clean_rebuild` is `true`), returning a concise human-readable status summary.
     fn rescan_archive(
@@ -2284,6 +2290,35 @@ pub trait PluginCore: Any + Send + 'static {
             "Plugin '{}' does not support archive rescan",
             self.id()
         ))
+    }
+}
+
+/// Stateless `'static + Send + Sync` archive I/O runner supplied by a [`PluginCore`] so
+/// [`crate::ShellCore`] can execute `ArchiveExplorer` and `QuickSwitcher` SQLite/disk queries,
+/// deletions, and rescans off the GUI thread via `tokio::task::spawn_blocking`.
+pub trait PluginArchiveRunner: Send + Sync + 'static {
+    fn list_archives(
+        &self,
+        ctx: &PluginContext,
+        opts: &crate::agent_bridge::AgentArchiveListOptions,
+    ) -> Result<Vec<crate::agent_bridge::AgentArchiveEntry>, String>;
+
+    fn delete_archive_entry(
+        &self,
+        _ctx: &PluginContext,
+        _site: &str,
+        _container: &str,
+        _thread_id: &str,
+    ) -> Result<(), String> {
+        Err("Plugin does not support archive deletion".to_string())
+    }
+
+    fn rescan_archive(
+        &self,
+        _ctx: &PluginContext,
+        _clean_rebuild: bool,
+    ) -> Result<String, String> {
+        Err("Plugin does not support archive rescan".to_string())
     }
 }
 

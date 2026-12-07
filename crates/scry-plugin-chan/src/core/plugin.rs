@@ -1977,4 +1977,34 @@ impl PluginCore for ChanCore {
     fn rescan_archive(&self, ctx: &PluginContext, clean_rebuild: bool) -> Result<String, String> {
         crate::core::agent_bridge::rescan_archive(ctx, clean_rebuild)
     }
+
+    fn archive_runner(&self) -> Option<std::sync::Arc<dyn scry_runtime::PluginArchiveRunner>> {
+        Some(std::sync::Arc::new(ChanArchiveRunner))
+    }
+}
+
+struct ChanArchiveRunner;
+
+impl scry_runtime::PluginArchiveRunner for ChanArchiveRunner {
+    fn list_archives(
+        &self,
+        ctx: &PluginContext,
+        opts: &scry_runtime::AgentArchiveListOptions,
+    ) -> Result<Vec<scry_runtime::AgentArchiveEntry>, String> {
+        crate::core::agent_bridge::agent_list_archives(ctx, opts)
+    }
+
+    fn delete_archive_entry(
+        &self,
+        ctx: &PluginContext,
+        site: &str,
+        container: &str,
+        thread_id: &str,
+    ) -> Result<(), String> {
+        crate::core::agent_bridge::delete_archive_entry(ctx, site, container, thread_id)
+    }
+
+    fn rescan_archive(&self, ctx: &PluginContext, clean_rebuild: bool) -> Result<String, String> {
+        crate::core::agent_bridge::rescan_archive(ctx, clean_rebuild)
+    }
 }

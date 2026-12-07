@@ -12,8 +12,8 @@ use scry_runtime::{
     ShellProfile,
 };
 
-#[test]
-fn test_bookmarks_visit_history_private_exclusion_and_quick_switcher_workflow() {
+#[tokio::test]
+async fn test_bookmarks_visit_history_private_exclusion_and_quick_switcher_workflow() {
     let sandbox = TestSandbox::new("bookmarks_history_quick_switcher");
     let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
     let shell_settings = ShellSettings::default();
@@ -36,6 +36,7 @@ fn test_bookmarks_visit_history_private_exclusion_and_quick_switcher_workflow() 
 
     let router = RuntimeRouter::new().with_plugin(NotesPlugin::new());
     let (mut core, _) = ShellCore::boot(ShellBoot::new(profile.clone(), router));
+    core.set_settle_capture(true);
     let win1 = core.workspace().focused_id().expect("initial window");
 
     // 1. Navigating to a non-private route records VisitHistory and persists atomically.
@@ -97,6 +98,7 @@ fn test_bookmarks_visit_history_private_exclusion_and_quick_switcher_workflow() 
         is_input_focused: false,
     });
     assert!(core.quick_switcher().is_open);
+    let _ = core.settle().await;
     assert!(
         !core
             .quick_switcher()

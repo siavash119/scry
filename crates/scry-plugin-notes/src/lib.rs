@@ -1148,6 +1148,32 @@ impl PluginCore for NotesCore {
         }
         Ok(())
     }
+
+    fn archive_runner(&self) -> Option<std::sync::Arc<dyn scry_runtime::PluginArchiveRunner>> {
+        Some(std::sync::Arc::new(NotesArchiveRunner))
+    }
+}
+
+struct NotesArchiveRunner;
+
+impl scry_runtime::PluginArchiveRunner for NotesArchiveRunner {
+    fn list_archives(
+        &self,
+        ctx: &PluginContext,
+        opts: &scry_runtime::AgentArchiveListOptions,
+    ) -> Result<Vec<scry_runtime::AgentArchiveEntry>, String> {
+        NotesCore::new().agent_list_archives(ctx, opts)
+    }
+
+    fn delete_archive_entry(
+        &self,
+        ctx: &PluginContext,
+        site: &str,
+        container: &str,
+        thread_id: &str,
+    ) -> Result<(), String> {
+        NotesCore::new().delete_archive_entry(ctx, site, container, thread_id)
+    }
 }
 
 fn current_unix_seconds() -> i64 {

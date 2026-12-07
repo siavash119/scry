@@ -432,6 +432,7 @@ mod tests {
             }),
             status_message: Some("Rescanned 1 thread".to_string()),
             loaded_once: true,
+            ..Default::default()
         };
         let mut out = ctx.run_ui(
             egui::RawInput {

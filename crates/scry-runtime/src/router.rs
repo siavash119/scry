@@ -3,6 +3,7 @@
 //! `SettingsSectionSpec` inspection, `SettingsPluginHost` bundle persistence, and headless dispatch.
 
 use std::any::Any;
+use std::sync::Arc;
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::Path;
@@ -676,6 +677,7 @@ trait ErasedPluginCore: Send + 'static {
         ctx: &PluginContext,
         clean_rebuild: bool,
     ) -> Result<String, String>;
+    fn archive_runner(&self) -> Option<Arc<dyn crate::plugin::PluginArchiveRunner>>;
 
     fn cookie_store(&self) -> Option<crate::cookies::SharedCookieStore>;
     fn cookie_domains(&self) -> Vec<scry_core::CookieDomainSpec>;
@@ -1368,6 +1370,10 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.core.rescan_archive(ctx, clean_rebuild)
     }
 
+    fn archive_runner(&self) -> Option<Arc<dyn crate::plugin::PluginArchiveRunner>> {
+        self.core.archive_runner()
+    }
+
     fn cookie_store(&self) -> Option<crate::cookies::SharedCookieStore> {
         self.core.cookie_store()
     }
@@ -1970,6 +1976,155 @@ impl RuntimeRouter {
             .skip(opts.offset)
             .take(opts.limit)
             .collect())
+    }
+
+    /// Off-thread version of [`Self::agent_list_archives`] returning a `'static` future that
+    /// executes `PluginArchiveRunner` SQLite/disk queries inside `tokio::task::spawn_blocking`.
+    pub fn spawn_list_archives_task(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        opts: crate::agent_bridge::AgentArchiveListOptions,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<Vec<crate::agent_bridge::AgentArchiveEntry>, String>,
+                > + Send
+                + 'static,
+        >,
+    > {
+        let reg_ids = self.registered_ids();
+        let ordered = shell_settings.effective_plugin_order(&reg_ids);
+        let is_standalone = profile.is_standalone;
+        let mut async_jobs: Vec<(
+            Arc<dyn crate::plugin::PluginArchiveRunner>,
+            PluginContext,
+            crate::agent_bridge::AgentArchiveListOptions,
+        )> = Vec::new();
+        let mut fallback_entries = Vec::new();
+        for pid in ordered {
+            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
+                continue;
+            }
+            if let Some(ref wanted) = opts.plugin
+                && wanted != &pid
+            {
+                continue;
+            }
+            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
+                continue;
+            };
+            let ctx = profile.plugin_context_for(&pid, shell_settings);
+            let per_plugin_opts = crate::agent_bridge::AgentArchiveListOptions {
+                plugin: Some(pid.clone()),
+                query: opts.query.clone(),
+                full_media_only: opts.full_media_only,
+                limit: opts.offset.saturating_add(opts.limit),
+                offset: 0,
+            };
+            if let Some(runner) = slot.plugin.archive_runner() {
+                async_jobs.push((runner, ctx, per_plugin_opts));
+            } else if let Ok(entries) = slot.plugin.agent_list_archives(&ctx, &per_plugin_opts) {
+                fallback_entries.extend(entries);
+            }
+        }
+        let offset = opts.offset;
+        let limit = opts.limit;
+        Box::pin(async move {
+            let mut all_entries = fallback_entries;
+            if !async_jobs.is_empty() {
+                let job = move || {
+                    let mut out = Vec::new();
+                    for (runner, ctx, per_opts) in async_jobs {
+                        if let Ok(entries) = runner.list_archives(&ctx, &per_opts) {
+                            out.extend(entries);
+                        }
+                    }
+                    out
+                };
+                let fetched = match tokio::runtime::Handle::try_current() {
+                    Ok(handle) => handle
+                        .spawn_blocking(job)
+                        .await
+                        .map_err(|e| format!("Archive query task failed: {e}"))?,
+                    Err(_) => job(),
+                };
+                all_entries.extend(fetched);
+            }
+            all_entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp_unix));
+            Ok(all_entries
+                .into_iter()
+                .skip(offset)
+                .take(limit)
+                .collect())
+        })
+    }
+
+    /// Off-thread archive entry deletion returning a `'static` future via `spawn_blocking`.
+    pub fn spawn_delete_archive_task(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        plugin_id: &str,
+        site: String,
+        container: String,
+        thread_id: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'static>>
+    {
+        let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) else {
+            let err = format!("Unknown plugin '{plugin_id}'");
+            return Box::pin(async move { Err(err) });
+        };
+        let ctx = profile.plugin_context_for(plugin_id, shell_settings);
+        if let Some(runner) = slot.plugin.archive_runner() {
+            Box::pin(async move {
+                let job = move || runner.delete_archive_entry(&ctx, &site, &container, &thread_id);
+                match tokio::runtime::Handle::try_current() {
+                    Ok(handle) => handle
+                        .spawn_blocking(job)
+                        .await
+                        .map_err(|e| format!("Archive delete task failed: {e}"))?,
+                    Err(_) => job(),
+                }
+            })
+        } else {
+            let res = slot
+                .plugin
+                .delete_archive_entry(&ctx, &site, &container, &thread_id);
+            Box::pin(async move { res })
+        }
+    }
+
+    /// Off-thread archive rescan / DB rebuild returning a `'static` future via `spawn_blocking`.
+    pub fn spawn_rescan_archive_task(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        plugin_id: &str,
+        clean_rebuild: bool,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'static>,
+    > {
+        let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) else {
+            let err = format!("Unknown plugin '{plugin_id}'");
+            return Box::pin(async move { Err(err) });
+        };
+        let ctx = profile.plugin_context_for(plugin_id, shell_settings);
+        if let Some(runner) = slot.plugin.archive_runner() {
+            Box::pin(async move {
+                let job = move || runner.rescan_archive(&ctx, clean_rebuild);
+                match tokio::runtime::Handle::try_current() {
+                    Ok(handle) => handle
+                        .spawn_blocking(job)
+                        .await
+                        .map_err(|e| format!("Archive rescan task failed: {e}"))?,
+                    Err(_) => job(),
+                }
+            })
+        } else {
+            let res = slot.plugin.rescan_archive(&ctx, clean_rebuild);
+            Box::pin(async move { res })
+        }
     }
 
     /// Headless `AgentBridge` verified single-media export dispatching `url` to the claiming plugin.

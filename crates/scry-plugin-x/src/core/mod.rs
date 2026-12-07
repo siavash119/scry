@@ -38,7 +38,8 @@ use scry_core::{
 use scry_runtime::{
     AuthRecoveryRequest, ClipboardPayload, ClipboardReadData, CrossUrlMode,
     EndpointRateLimitConfig, EndpointRateLimiter, ExternalMediaPlayer, FileDialogRequest,
-    MediaLightboxItem, MediaLightboxRequest, PluginContext, PluginCore, PluginEvent, PluginHeaderAction, PluginHeaderContext,
+    LightboxOriginalFetcher, MediaLightboxItem, MediaLightboxRequest, PluginContext, PluginCore,
+    PluginEvent, PluginHeaderAction, PluginHeaderContext,
     PluginInputEvent, PluginOutcome, PluginPanelAction, PluginRouteMeta, PluginSettingsSection,
     PluginSnapshot, PluginStateRef, PluginSubscriptions, PluginTask, PluginTimerSpec,
     PluginUpdateContext, PreparedStreamScreenshot, RequestPriority, ScrollAlignMode, ScrollIntent,
@@ -2316,14 +2317,42 @@ impl XCore {
                                     .is_none_or(|ms| ms.has_private_bytes(k))
                         })
                         .cloned();
-                    let Some(media_key) = fk.or_else(|| tk.clone()) else {
+                    let kind = card_spec::to_core_tile_kind(att.kind);
+                    let (media_key, original_fetcher) = if let Some(full_key) = fk {
+                        (full_key, None)
+                    } else if kind != scry_core::CardMediaTileKind::Video
+                        && let Some(orig_url) =
+                            att.full_urls.first().filter(|u| !u.trim().is_empty())
+                    {
+                        let client = self.client.clone();
+                        let urls = att.full_urls.clone();
+                        let fetcher = LightboxOriginalFetcher::new(move || {
+                            let client = client.clone();
+                            let urls = urls.clone();
+                            async move {
+                                crate::model::store::fetch_verified_image_bytes(
+                                    &client,
+                                    &urls,
+                                    RequestPriority::Interactive,
+                                )
+                                .await
+                                .map(|(bytes, _)| bytes)
+                                .ok_or_else(|| "Failed to fetch original media".to_string())
+                            }
+                        });
+                        (
+                            MediaKey::Ephemeral(format!("lightbox:x:{orig_url}")),
+                            Some(fetcher),
+                        )
+                    } else if let Some(thumb_key) = tk.clone() {
+                        (thumb_key, None)
+                    } else {
                         continue;
                     };
                     if is_focused_post && att_i == clamped_tile {
                         initial_index = lb_items.len();
                         matched = true;
                     }
-                    let kind = card_spec::to_core_tile_kind(att.kind);
                     let ext = match kind {
                         scry_core::CardMediaTileKind::Video => "mp4",
                         scry_core::CardMediaTileKind::Gif => "gif",
@@ -2361,6 +2390,7 @@ impl XCore {
                         suggested_filename,
                         external_url,
                         natural_dims: dims,
+                        original_fetcher,
                     });
                 }
                 matched
@@ -8427,6 +8457,32 @@ impl PluginCore for XCore {
         url: &str,
     ) -> Result<scry_runtime::AgentArchiveEntry, String> {
         agent_bridge::agent_archive_thread(ctx, &self.endpoints, url)
+    }
+
+    fn delete_archive_entry(
+        &self,
+        ctx: &PluginContext,
+        _site: &str,
+        _container: &str,
+        thread_id: &str,
+    ) -> Result<(), String> {
+        agent_bridge::delete_archive_entry(ctx, thread_id)
+    }
+
+    fn archive_runner(&self) -> Option<Arc<dyn scry_runtime::PluginArchiveRunner>> {
+        Some(Arc::new(XArchiveRunner))
+    }
+}
+
+struct XArchiveRunner;
+
+impl scry_runtime::PluginArchiveRunner for XArchiveRunner {
+    fn list_archives(
+        &self,
+        ctx: &PluginContext,
+        opts: &scry_runtime::AgentArchiveListOptions,
+    ) -> Result<Vec<scry_runtime::AgentArchiveEntry>, String> {
+        agent_bridge::agent_list_archives(ctx, opts)
     }
 
     fn delete_archive_entry(

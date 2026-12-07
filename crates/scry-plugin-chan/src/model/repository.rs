@@ -450,6 +450,39 @@ impl ChanRepository {
         }
     }
 
+    /// Builds a privacy-scoped [`scry_runtime::LightboxOriginalFetcher`] for on-demand full
+    /// original image/GIF fetching inside `MediaLightbox`, keeping `.for_tab(is_private)` scoping
+    /// encapsulated inside [`ChanRepository`].
+    pub fn lightbox_original_fetcher(
+        &self,
+        site_id: &SiteId,
+        is_private: bool,
+        url: String,
+        ext: Option<String>,
+        archive_domain: Option<String>,
+        expected_digest: Option<scry_runtime::ExpectedMediaDigest>,
+    ) -> scry_runtime::LightboxOriginalFetcher {
+        let client = self.for_site(site_id).client().for_tab(is_private);
+        scry_runtime::LightboxOriginalFetcher::new(move || {
+            let client = client.clone();
+            let url = url.clone();
+            let ext = ext.clone();
+            let domain = archive_domain.clone();
+            let digest = expected_digest.clone();
+            async move {
+                client
+                    .fetch_verified_original_bytes(
+                        &url,
+                        ext.as_deref(),
+                        domain.as_deref(),
+                        digest.as_ref(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+        })
+    }
+
     /// Returns a privacy-scoped [`ScopedChanRepo`] handle (clonable for async tasks).
     /// When `is_private == true`, `ArchiveStore` disk reads/writes, SQLite `(You)` queries, and
     /// shared public caches are structurally unavailable.

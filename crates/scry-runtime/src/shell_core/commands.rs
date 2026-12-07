@@ -567,11 +567,10 @@ where
             self.key_seq_state.clear();
             return HostEffects::none();
         }
-        if self.media_lightbox.is_open {
-            return self.close_media_lightbox_internal();
-        }
-        if self.quick_switcher.is_open {
-            return self.close_quick_switcher_internal();
+        if target_wid.map_or(self.active_modal.is_open(), |wid| {
+            self.active_modal.window_id() == Some(wid)
+        }) {
+            return self.close_active_modal_internal();
         }
         if let Some(wid) = target_wid
             && let Some(ch) = self.chrome.get_mut(&wid)
@@ -714,6 +713,150 @@ where
         fx
     }
 
+    /// Handles Pre-Stage-1 keyboard input for the currently active exclusive modal overlay
+    /// (`ActiveModal::MediaLightbox` or `ActiveModal::QuickSwitcher`), strictly scoped to
+    /// the modal's owning window. Resolves user-configured `SavedMedia` chords from
+    /// `SettingsController::compiled_stream_keybinds()` instead of hardcoding them.
+    fn handle_active_modal_key_pressed(
+        &mut self,
+        eff_wid: Option<RuntimeWindowId>,
+        input: &KeyPressInput,
+    ) -> Option<HostEffects> {
+        use crate::shell_core::{ActiveModal, MediaLightboxAction, QuickSwitcherAction};
+        use scry_core::{
+            CardMediaTileKind, DomainKey, DomainNamedKey, KeySequenceScope, KeySequenceState,
+            STREAM_ACTION_SAVE_FOCUSED_MEDIA, STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS,
+            SequenceMatchOutcome,
+        };
+
+        match self.active_modal {
+            ActiveModal::None => None,
+            ActiveModal::MediaLightbox(mwid) if eff_wid == Some(mwid) => {
+                let mut fx = HostEffects::none();
+                let mods = input.modifiers();
+                let is_video = self
+                    .media_lightbox
+                    .current_item()
+                    .is_some_and(|it| it.kind == CardMediaTileKind::Video);
+
+                // First check user-configured SavedMedia keybinds from SharedKeybind registry.
+                let mut scratch_seq = KeySequenceState::default();
+                let stream_match = self
+                    .settings
+                    .compiled_stream_keybinds()
+                    .match_input_scoped(&KeySequenceScope::SharedStream, input, false, &mut scratch_seq);
+                let action = match stream_match {
+                    SequenceMatchOutcome::Matched(ref id)
+                        if id == STREAM_ACTION_SAVE_FOCUSED_MEDIA =>
+                    {
+                        Some(MediaLightboxAction::SaveQuick)
+                    }
+                    SequenceMatchOutcome::Matched(ref id)
+                        if id == STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS =>
+                    {
+                        Some(MediaLightboxAction::SaveAs)
+                    }
+                    _ => match &input.key {
+                        DomainKey::Named(DomainNamedKey::Escape) => {
+                            Some(MediaLightboxAction::Close)
+                        }
+                        DomainKey::Named(DomainNamedKey::ArrowRight) => {
+                            Some(MediaLightboxAction::Next)
+                        }
+                        DomainKey::Named(DomainNamedKey::ArrowLeft) => {
+                            Some(MediaLightboxAction::Prev)
+                        }
+                        DomainKey::Named(DomainNamedKey::Enter) if is_video => {
+                            Some(MediaLightboxAction::OpenExternalVideo)
+                        }
+                        DomainKey::Character(c)
+                            if !mods.ctrl && !mods.alt && !mods.command() =>
+                        {
+                            match (c.as_str(), mods.shift) {
+                                ("l" | "j", false) | ("}", _) | ("]", true) => {
+                                    Some(MediaLightboxAction::Next)
+                                }
+                                ("h" | "k", false) | ("{", _) | ("[", true) => {
+                                    Some(MediaLightboxAction::Prev)
+                                }
+                                ("z", false) => Some(MediaLightboxAction::ToggleZoom),
+                                ("+" | "=", _) => Some(MediaLightboxAction::ZoomIn),
+                                ("-", false) => Some(MediaLightboxAction::ZoomOut),
+                                ("0", false) => Some(MediaLightboxAction::ResetZoom),
+                                ("O", _) | ("o", true) if is_video => {
+                                    Some(MediaLightboxAction::OpenExternalVideo)
+                                }
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    },
+                };
+                if let Some(act) = action {
+                    fx.merge(self.handle_media_lightbox_action(eff_wid, act));
+                }
+                fx.key_consumed = true;
+                Some(fx)
+            }
+            ActiveModal::QuickSwitcher(qwid) if eff_wid == Some(qwid) => {
+                let mut fx = HostEffects::none();
+                let handled = match &input.key {
+                    DomainKey::Named(DomainNamedKey::Escape) => {
+                        fx.merge(self.close_quick_switcher_internal());
+                        true
+                    }
+                    DomainKey::Named(DomainNamedKey::ArrowDown) => {
+                        fx.merge(self.handle_quick_switcher_action(
+                            eff_wid,
+                            QuickSwitcherAction::StepNext,
+                        ));
+                        true
+                    }
+                    DomainKey::Named(DomainNamedKey::ArrowUp) => {
+                        fx.merge(self.handle_quick_switcher_action(
+                            eff_wid,
+                            QuickSwitcherAction::StepPrev,
+                        ));
+                        true
+                    }
+                    DomainKey::Named(DomainNamedKey::Enter) => {
+                        fx.merge(self.handle_quick_switcher_action(
+                            eff_wid,
+                            QuickSwitcherAction::Activate(None),
+                        ));
+                        true
+                    }
+                    DomainKey::Character(c) if input.modifiers().ctrl && !input.modifiers().alt => {
+                        if c.eq_ignore_ascii_case("n") {
+                            fx.merge(self.handle_quick_switcher_action(
+                                eff_wid,
+                                QuickSwitcherAction::StepNext,
+                            ));
+                            true
+                        } else if c.eq_ignore_ascii_case("p") {
+                            fx.merge(self.handle_quick_switcher_action(
+                                eff_wid,
+                                QuickSwitcherAction::StepPrev,
+                            ));
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                if handled {
+                    fx.key_consumed = true;
+                }
+                // Always return Some(fx) for the modal's owning window so typed text reaches the
+                // focused QuickSwitcher TextEdit without leaking to plugins.
+                Some(fx)
+            }
+            // Key pressed in a different window: do not hijack non-modal windows.
+            _ => None,
+        }
+    }
+
     pub(super) fn handle_key_pressed_internal(
         &mut self,
         window_id: Option<RuntimeWindowId>,
@@ -778,120 +921,10 @@ where
             )
         });
 
-        // MediaLightbox modal key interception runs BEFORE Stage 1 so Escape, navigation,
-        // Fit <-> 1:1 zoom, stepped zoom, and SavedMedia shortcuts never leak to plugins.
-        // Scoped to the lightbox's owning window so other windows are never hijacked.
-        if self.media_lightbox.is_open
-            && (self.media_lightbox.window_id.is_none() || self.media_lightbox.window_id == eff_wid)
-        {
-            use scry_core::{CardMediaTileKind, DomainKey, DomainNamedKey};
-            let mods = input.modifiers();
-            let is_video = self
-                .media_lightbox
-                .current_item()
-                .is_some_and(|it| it.kind == CardMediaTileKind::Video);
-            let action = match &input.key {
-                DomainKey::Named(DomainNamedKey::Escape) => {
-                    Some(crate::shell_core::MediaLightboxAction::Close)
-                }
-                DomainKey::Named(DomainNamedKey::ArrowRight) => {
-                    Some(crate::shell_core::MediaLightboxAction::Next)
-                }
-                DomainKey::Named(DomainNamedKey::ArrowLeft) => {
-                    Some(crate::shell_core::MediaLightboxAction::Prev)
-                }
-                DomainKey::Named(DomainNamedKey::Enter) if is_video => {
-                    Some(crate::shell_core::MediaLightboxAction::OpenExternalVideo)
-                }
-                DomainKey::Character(c) => {
-                    if mods.alt && mods.shift && !mods.ctrl && c.eq_ignore_ascii_case("m") {
-                        Some(crate::shell_core::MediaLightboxAction::SaveQuick)
-                    } else if mods.ctrl && mods.alt && !mods.shift && c.eq_ignore_ascii_case("m") {
-                        Some(crate::shell_core::MediaLightboxAction::SaveAs)
-                    } else if !mods.ctrl && !mods.alt && !mods.command() {
-                        match (c.as_str(), mods.shift) {
-                            ("l" | "j", false) | ("}", _) | ("]", true) => {
-                                Some(crate::shell_core::MediaLightboxAction::Next)
-                            }
-                            ("h" | "k", false) | ("{", _) | ("[", true) => {
-                                Some(crate::shell_core::MediaLightboxAction::Prev)
-                            }
-                            ("z", false) => Some(crate::shell_core::MediaLightboxAction::ToggleZoom),
-                            ("+" | "=", _) => Some(crate::shell_core::MediaLightboxAction::ZoomIn),
-                            ("-", false) => Some(crate::shell_core::MediaLightboxAction::ZoomOut),
-                            ("0", false) => Some(crate::shell_core::MediaLightboxAction::ResetZoom),
-                            ("O", _) | ("o", true) if is_video => {
-                                Some(crate::shell_core::MediaLightboxAction::OpenExternalVideo)
-                            }
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            };
-            if let Some(act) = action {
-                fx.merge(self.handle_media_lightbox_action(eff_wid, act));
-            }
-            fx.key_consumed = true;
-            return fx;
-        }
-
-        // QuickSwitcher modal key interception runs BEFORE Stage 1 so `Ctrl+n`/`Ctrl+p` step
-        // selection instead of triggering `ShellCommand::NewWindow`, while `Escape` still closes.
-        if self.quick_switcher.is_open {
-            use scry_core::{DomainKey, DomainNamedKey};
-            let handled = match &input.key {
-                DomainKey::Named(DomainNamedKey::Escape) => {
-                    fx.merge(self.close_quick_switcher_internal());
-                    true
-                }
-                DomainKey::Named(DomainNamedKey::ArrowDown) => {
-                    fx.merge(self.handle_quick_switcher_action(
-                        eff_wid,
-                        crate::shell_core::QuickSwitcherAction::StepNext,
-                    ));
-                    true
-                }
-                DomainKey::Named(DomainNamedKey::ArrowUp) => {
-                    fx.merge(self.handle_quick_switcher_action(
-                        eff_wid,
-                        crate::shell_core::QuickSwitcherAction::StepPrev,
-                    ));
-                    true
-                }
-                DomainKey::Named(DomainNamedKey::Enter) => {
-                    fx.merge(self.handle_quick_switcher_action(
-                        eff_wid,
-                        crate::shell_core::QuickSwitcherAction::Activate(None),
-                    ));
-                    true
-                }
-                DomainKey::Character(c) if input.modifiers().ctrl && !input.modifiers().alt => {
-                    if c.eq_ignore_ascii_case("n") {
-                        fx.merge(self.handle_quick_switcher_action(
-                            eff_wid,
-                            crate::shell_core::QuickSwitcherAction::StepNext,
-                        ));
-                        true
-                    } else if c.eq_ignore_ascii_case("p") {
-                        fx.merge(self.handle_quick_switcher_action(
-                            eff_wid,
-                            crate::shell_core::QuickSwitcherAction::StepPrev,
-                        ));
-                        true
-                    } else {
-                        false
-                    }
-                }
-                _ => false,
-            };
-            if handled {
-                fx.key_consumed = true;
-                return fx;
-            }
-            // Let typed text reach the focused QuickSwitcher TextEdit without leaking to plugins.
+        // Pre-Stage-1 exclusive modal overlay key interception (MediaLightbox / QuickSwitcher),
+        // strictly scoped to the modal's owning window so other windows are never hijacked.
+        if let Some(modal_fx) = self.handle_active_modal_key_pressed(eff_wid, &input) {
+            fx.merge(modal_fx);
             return fx;
         }
 

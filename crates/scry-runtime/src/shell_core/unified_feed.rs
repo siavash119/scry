@@ -931,6 +931,7 @@ where
                             (!item.target_url.trim().is_empty()).then(|| item.target_url.clone())
                         }),
                         natural_dims: att.natural_dims.or(att.thumb_dims),
+                        original_fetcher: None,
                     });
                 }
             }

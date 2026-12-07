@@ -1,4 +1,4 @@
-use scry_core::{CardMediaTileKind, PluginTabStore};
+use scry_core::{CardMediaTileKind, MediaKey, PluginTabStore};
 use scry_runtime::{
     ClipboardPayload, CrossUrlMode, CrossUrlRequest, FocusTarget, MediaLightboxItem,
     MediaLightboxRequest, MediaStore, PluginPanelAction, PluginTask, open_local_folder,
@@ -1660,7 +1660,28 @@ impl ChanCore {
                     );
                     (tk, fk)
                 };
-                let Some(media_key) = fk.or_else(|| tk.clone()) else {
+                let orig_url = att.resolved_original_url(&chan_site, eff_b);
+                let (media_key, original_fetcher) = if let Some(full_key) = fk {
+                    (full_key, None)
+                } else if !att.is_video() && !orig_url.trim().is_empty() {
+                    let ext_owned = (!att.ext.trim().is_empty()).then(|| att.ext.clone());
+                    let expected_digest =
+                        crate::model::api::ChanClient::expected_original_digest_for_attachment(att);
+                    let fetcher = self.repo.lightbox_original_fetcher(
+                        &chan_site.id,
+                        is_priv,
+                        orig_url.clone(),
+                        ext_owned,
+                        post.archive_source_domain.clone(),
+                        expected_digest,
+                    );
+                    (
+                        MediaKey::Ephemeral(format!("lightbox:chan:{orig_url}")),
+                        Some(fetcher),
+                    )
+                } else if let Some(thumb_key) = tk.clone() {
+                    (thumb_key, None)
+                } else {
                     continue;
                 };
                 if is_focused_post && ai == clamped_focus_att {
@@ -1679,12 +1700,13 @@ impl ChanCore {
                     title,
                     subtitle: format_subtitle(att, eff_b, thread_no),
                     suggested_filename: suggested_name_for(att, post.no, ai),
-                    external_url: Some(att.resolved_original_url(&chan_site, eff_b)),
+                    external_url: (!orig_url.trim().is_empty()).then_some(orig_url),
                     natural_dims: att
                         .w
                         .zip(att.h)
                         .filter(|&(w, h)| w > 0 && h > 0)
                         .or_else(|| att.tn_w.zip(att.tn_h).filter(|&(w, h)| w > 0 && h > 0)),
+                    original_fetcher,
                 });
             }
             matched
@@ -1807,8 +1829,28 @@ impl ChanCore {
                             .zip(ct.h)
                             .filter(|&(w, h)| w > 0 && h > 0)
                             .or_else(|| ct.tn_w.zip(ct.tn_h).filter(|&(w, h)| w > 0 && h > 0));
+                        let (media_key, original_fetcher) = if kind != CardMediaTileKind::Video
+                            && let Some(ref orig_url) = external_url
+                            && !orig_url.trim().is_empty()
+                        {
+                            let ext_owned = (!ext.trim().is_empty()).then(|| ext.to_string());
+                            let fetcher = self.repo.lightbox_original_fetcher(
+                                &chan_site.id,
+                                is_priv,
+                                orig_url.clone(),
+                                ext_owned,
+                                None,
+                                None,
+                            );
+                            (
+                                MediaKey::Ephemeral(format!("lightbox:chan:{orig_url}")),
+                                Some(fetcher),
+                            )
+                        } else {
+                            (tk.clone(), None)
+                        };
                         items.push(MediaLightboxItem {
-                            media_key: tk.clone(),
+                            media_key,
                             fallback_thumbnail: Some(tk),
                             kind,
                             title,
@@ -1816,6 +1858,7 @@ impl ChanCore {
                             suggested_filename,
                             external_url,
                             natural_dims,
+                            original_fetcher,
                         });
                     }
                 }

@@ -399,7 +399,9 @@ where
             }
         }
         if let Some(fut) = out.async_task {
-            fx.settings_async_tasks.push(fut);
+            fx.shell_tasks.push(Box::pin(async move {
+                ShellAction::Settings(fut.await)
+            }));
         }
         if let Some(picker) = out.picker_request {
             if self.capabilities.native_file_dialogs {
