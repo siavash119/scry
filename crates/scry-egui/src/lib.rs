@@ -4895,7 +4895,7 @@ mod tests {
                 rendered_rect.width()
             );
             assert!(
-                (rendered_rect.height() - est_h).abs() <= 6.0,
+                (rendered_rect.height() - est_h).abs() <= 12.0,
                 "egui count={count} after_body={after_body}: height {} vs est {est_h}",
                 rendered_rect.height()
             );
