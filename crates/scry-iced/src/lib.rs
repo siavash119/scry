@@ -2721,7 +2721,7 @@ mod tests {
                 modified_key: iced::keyboard::Key::Character("c".into()),
                 physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyC),
                 location: iced::keyboard::Location::Standard,
-                modifiers: iced::keyboard::Modifiers::CTRL,
+                modifiers: iced::keyboard::Modifiers::COMMAND,
                 text: None,
                 repeat: false,
             });
