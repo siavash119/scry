@@ -10,6 +10,7 @@ pub mod input;
 pub mod media;
 pub mod media_grid;
 pub mod plugin;
+pub mod quick_switcher;
 pub mod rich_text;
 pub mod router;
 pub mod screenshot;
@@ -30,7 +31,8 @@ pub use scry_core::{
     CookieImportSource, CookieImportSourceOption, CookieStore, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT,
     DomainKey, DomainKeyCode, DomainNamedKey, FeedMediaAttachment, FeedMediaLayout, FeedQuotedCard,
     KeyModifiers, KeyPressInput, MAX_CARD_MEDIA_GRID_TILES, MAX_STREAM_JUMP_ENTRIES,
-    OriginCookieJar, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, ShellCommand,
+    OriginCookieJar, QuickSwitcherItem, QuickSwitcherKind, STREAM_ACTION_JUMP_BACK,
+    STREAM_ACTION_JUMP_FORWARD, ShellCommand,
     SidebarTabStyle, StoredCookie, StreamJumpEntry, StreamJumpList, TabId, TestSandbox,
     UNIFIED_FEED_THUMB_MAX_BOX, compute_card_media_grid_layout, compute_cover_uv_bounds,
 };
@@ -42,7 +44,8 @@ pub use scry_runtime::{
     EndpointRateLimiter, ExternalLaunchRecord, HostCapabilities, HostEffects, LogicalPanelId,
     LogicalPanelState, LogicalPanelUiAction, PanelFrame, PluginContext, PluginCore, PluginEvent,
     PluginOutcome, PluginRoute, PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginTask,
-    PluginUpdateContext, RateLimitWindowState, RecordingTarget, RenderedScreenshot,
+    PluginUpdateContext, QuickSwitcherAction, QuickSwitcherState, RateLimitWindowState,
+    RecordingTarget, RenderedScreenshot,
     RequestPriority, RouterHeaderAction, RouterMessage, RuntimeWindowChrome, RuntimeWindowId,
     ScrollIntent, SettingsWindowFrame, SharedCookieStore, ShellAction, ShellBoot, ShellCore,
     ShellFocusRequest, ShellFrame, ShellProfile, ShellWorkspace, TabSearchState, WindowFrame,
@@ -77,6 +80,7 @@ pub use plugin::{
     EguiPanelMeta, EguiViewContext, OffscreenScreenshotRenderer, PlaceholderPluginView, PluginView,
     ViewPlugin, unimplemented_route_placeholder,
 };
+pub use quick_switcher::show_quick_switcher;
 pub use rich_text::{
     CachedRichText, RenderedRichTextInspection, RichTextCache, RichTextCacheKey,
     RichTextInteraction, build_rich_text_layout_job, find_span_screen_rect, hit_test_galley_span,

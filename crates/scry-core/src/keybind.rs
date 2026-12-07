@@ -1588,6 +1588,8 @@ pub enum ShellCommand {
     ResetUiScale,
     OpenSettings,
     OpenArchive,
+    OpenQuickSwitcher,
+    ToggleBookmark,
     CloseOverlay,
 }
 
@@ -1631,6 +1633,8 @@ impl ShellCommand {
         Self::ResetUiScale,
         Self::OpenSettings,
         Self::OpenArchive,
+        Self::OpenQuickSwitcher,
+        Self::ToggleBookmark,
         Self::CloseOverlay,
     ];
 
@@ -1674,6 +1678,8 @@ impl ShellCommand {
             Self::ResetUiScale => "reset_ui_scale",
             Self::OpenSettings => "open_settings",
             Self::OpenArchive => "open_archive",
+            Self::OpenQuickSwitcher => "open_quick_switcher",
+            Self::ToggleBookmark => "toggle_bookmark",
             Self::CloseOverlay => "close_overlay",
         }
     }
@@ -1718,6 +1724,8 @@ impl ShellCommand {
             Self::ResetUiScale => "Reset UI & Font Scale",
             Self::OpenSettings => "Open Settings",
             Self::OpenArchive => "Open Archive Explorer",
+            Self::OpenQuickSwitcher => "Open Quick Switcher",
+            Self::ToggleBookmark => "Bookmark / Unbookmark Active Tab",
             Self::CloseOverlay => "Close Overlay / Cancel",
         }
     }
@@ -1764,6 +1772,8 @@ pub fn shell_command_category(cmd: ShellCommand) -> &'static str {
         | ShellCommand::ResetUiScale
         | ShellCommand::OpenSettings
         | ShellCommand::OpenArchive
+        | ShellCommand::OpenQuickSwitcher
+        | ShellCommand::ToggleBookmark
         | ShellCommand::CloseOverlay => "Search & Appearance",
     }
 }
@@ -1906,6 +1916,14 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "open_archive".to_string(),
         vec!["Ctrl+Shift+a".to_string()],
+    );
+    m.insert(
+        "open_quick_switcher".to_string(),
+        vec!["Ctrl+Shift+k".to_string()],
+    );
+    m.insert(
+        "toggle_bookmark".to_string(),
+        vec!["Ctrl+Shift+d".to_string()],
     );
     m.insert("close_overlay".to_string(), vec!["Escape".to_string()]);
     for seqs in m.values_mut() {
@@ -2401,6 +2419,8 @@ impl KeybindAction for ShellCommand {
             "reset_ui_scale" => Some(Self::ResetUiScale),
             "open_settings" => Some(Self::OpenSettings),
             "open_archive" => Some(Self::OpenArchive),
+            "open_quick_switcher" => Some(Self::OpenQuickSwitcher),
+            "toggle_bookmark" => Some(Self::ToggleBookmark),
             "close_overlay" => Some(Self::CloseOverlay),
             _ => None,
         }

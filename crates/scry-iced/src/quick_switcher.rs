@@ -1,0 +1,297 @@
+//! Native Iced centered `QuickSwitcher` modal overlay for searching open tabs,
+//! bookmarks, visit history, local archives, and shell commands.
+
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::text::Wrapping;
+use iced::widget::{
+    Id, Space, Stack, button, column, container, mouse_area, opaque, row, scrollable, text,
+    text_input,
+};
+use iced::{Alignment, Border, Color, Element, Length, Padding, Shadow, Vector, Widget};
+use scry_core::QuickSwitcherItem;
+use scry_runtime::{QuickSwitcherAction, QuickSwitcherState};
+
+use crate::input_capture::capture_focused_keyboard;
+use crate::theme::{AppPalette, text_input_style};
+use crate::toolbar::toolbar_pill;
+
+const QUICK_SWITCHER_INPUT_ID_PREFIX: &str = "quick_switcher_input";
+const MODAL_MAX_WIDTH: f32 = 640.0;
+const MODAL_MAX_HEIGHT: f32 = 460.0;
+
+/// Returns the deterministic widget [`Id`] for the `QuickSwitcher` search input
+/// associated with `window_id`.
+pub fn quick_switcher_input_id(window_id: impl Into<Option<iced::window::Id>>) -> Id {
+    match window_id.into() {
+        Some(wid) => Id::from(format!("{QUICK_SWITCHER_INPUT_ID_PREFIX}_{wid}")),
+        None => Id::new(QUICK_SWITCHER_INPUT_ID_PREFIX),
+    }
+}
+
+/// Renders the centered `QuickSwitcher` modal overlay over a full-window dimmed backdrop.
+pub fn view_quick_switcher<'a>(
+    window_id: impl Into<Option<iced::window::Id>>,
+    state: &'a QuickSwitcherState,
+    palette: AppPalette,
+) -> Element<'a, QuickSwitcherAction> {
+    let p = palette;
+    let input = text_input(
+        "Search tabs, bookmarks, history, archives, commands...",
+        &state.query,
+    )
+    .id(quick_switcher_input_id(window_id))
+    .on_input(QuickSwitcherAction::SetQuery)
+    .on_submit(QuickSwitcherAction::Activate(None))
+    .padding([10, 12])
+    .width(Length::Fill)
+    .style(move |_theme, status| text_input_style(&p, status));
+
+    let body: Element<'a, QuickSwitcherAction> = if state.items.is_empty() {
+        build_empty_state(state, &p)
+    } else {
+        build_results_list(&state.items, state.selected_idx, &p)
+    };
+
+    let modal_card = container(
+        column![input, body]
+            .spacing(10)
+            .width(Length::Fill)
+            .height(Length::Shrink),
+    )
+    .width(Length::Fill.max(MODAL_MAX_WIDTH))
+    .height(Length::Shrink.max(MODAL_MAX_HEIGHT))
+    .padding(14)
+    .style(move |_theme| container::Style {
+        background: Some(p.bg_card.into()),
+        border: Border {
+            color: p.accent,
+            width: 1.5,
+            radius: 10.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+            offset: Vector::new(0.0, 10.0),
+            blur_radius: 28.0,
+        },
+        ..Default::default()
+    });
+
+    let backdrop = mouse_area(
+        container(Space::new())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_theme| container::Style {
+                background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.55).into()),
+                ..Default::default()
+            }),
+    )
+    .on_press(QuickSwitcherAction::Close)
+    .boxed();
+
+    let centered_modal = container(opaque(capture_focused_keyboard(modal_card.boxed())))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Top)
+        .padding(Padding {
+            top: 64.0,
+            right: 16.0,
+            bottom: 16.0,
+            left: 16.0,
+        })
+        .boxed();
+
+    Stack::with_children(vec![backdrop, centered_modal])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .boxed()
+}
+
+fn build_empty_state<'a>(
+    state: &'a QuickSwitcherState,
+    palette: &AppPalette,
+) -> Element<'a, QuickSwitcherAction> {
+    let p = *palette;
+    let message = if state.query.trim().is_empty() {
+        "No items available."
+    } else {
+        "No matching tabs, bookmarks, history, archives, or commands."
+    };
+
+    container(
+        text(message)
+            .size(13)
+            .wrapping(Wrapping::WordOrGlyph)
+            .color(p.text_secondary),
+    )
+    .width(Length::Fill)
+    .padding([20, 12])
+    .center_x(Length::Fill)
+    .boxed()
+}
+
+fn build_results_list<'a>(
+    items: &'a [QuickSwitcherItem],
+    selected_idx: usize,
+    palette: &AppPalette,
+) -> Element<'a, QuickSwitcherAction> {
+    let mut list = column![].spacing(4).width(Length::Fill);
+    for (idx, item) in items.iter().enumerate() {
+        list = list.push(build_result_row(idx, item, idx == selected_idx, palette));
+    }
+
+    scrollable(list)
+        .auto_scroll(true)
+        .width(Length::Fill)
+        .height(Length::Shrink)
+        .boxed()
+}
+
+fn build_result_row<'a>(
+    idx: usize,
+    item: &'a QuickSwitcherItem,
+    is_selected: bool,
+    palette: &AppPalette,
+) -> Element<'a, QuickSwitcherAction> {
+    let p = *palette;
+    let badge = toolbar_pill(item.kind.badge_label(), &p);
+
+    let mut text_col = column![
+        text(item.title.as_str())
+            .size(13)
+            .wrapping(Wrapping::WordOrGlyph)
+            .color(p.text_primary)
+    ]
+    .spacing(2)
+    .width(Length::Fill);
+
+    if !item.subtitle.trim().is_empty() {
+        text_col = text_col.push(
+            text(item.subtitle.as_str())
+                .size(11)
+                .wrapping(Wrapping::WordOrGlyph)
+                .color(p.text_secondary)
+                .boxed(),
+        );
+    }
+
+    let content = row![badge, text_col]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+    button(content)
+        .on_press(QuickSwitcherAction::Activate(Some(idx)))
+        .width(Length::Fill)
+        .padding([8, 10])
+        .style(move |_theme, status| {
+            let is_hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let bg = if is_selected || is_hovered {
+                p.bg_card_hover
+            } else {
+                p.bg_card
+            };
+            let border_color = if is_selected {
+                p.accent
+            } else if is_hovered {
+                p.border_color
+            } else {
+                Color::TRANSPARENT
+            };
+            button::Style {
+                background: Some(bg.into()),
+                text_color: p.text_primary,
+                border: Border {
+                    color: border_color,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .boxed()
+}
+
+#[cfg(test)]
+mod tests {
+    use scry_core::QuickSwitcherKind;
+
+    use super::*;
+    use crate::theme::DARK_PALETTE;
+
+    #[test]
+    fn quick_switcher_input_id_is_deterministic_per_window() {
+        let wid = iced::window::Id::unique();
+        assert_eq!(quick_switcher_input_id(wid), quick_switcher_input_id(Some(wid)));
+        assert_ne!(quick_switcher_input_id(wid), quick_switcher_input_id(None));
+    }
+
+    #[test]
+    fn view_quick_switcher_builds_for_empty_and_populated_states() {
+        let wid = iced::window::Id::unique();
+
+        let empty = QuickSwitcherState {
+            is_open: true,
+            ..Default::default()
+        };
+        let _ = view_quick_switcher(wid, &empty, DARK_PALETTE);
+
+        let empty_with_query = QuickSwitcherState {
+            is_open: true,
+            query: "nonexistent".to_string(),
+            ..Default::default()
+        };
+        let _ = view_quick_switcher(wid, &empty_with_query, DARK_PALETTE);
+
+        let populated = QuickSwitcherState {
+            is_open: true,
+            window_id: None,
+            query: "rust".to_string(),
+            selected_idx: 1,
+            items: vec![
+                QuickSwitcherItem {
+                    kind: QuickSwitcherKind::OpenTab {
+                        window_id: 1,
+                        tab_id: 2,
+                    },
+                    title: "/g/ — Rust Desktop GUI".to_string(),
+                    subtitle: "https://boards.4chan.org/g/thread/12345".to_string(),
+                    url: Some("https://boards.4chan.org/g/thread/12345".to_string()),
+                    score: 140,
+                },
+                QuickSwitcherItem {
+                    kind: QuickSwitcherKind::Bookmark,
+                    title: "Rust Bookmarks".to_string(),
+                    subtitle: "https://www.rust-lang.org".to_string(),
+                    url: Some("https://www.rust-lang.org".to_string()),
+                    score: 120,
+                },
+                QuickSwitcherItem {
+                    kind: QuickSwitcherKind::History,
+                    title: "Recent History Entry".to_string(),
+                    subtitle: String::new(),
+                    url: Some("https://example.com".to_string()),
+                    score: 90,
+                },
+                QuickSwitcherItem {
+                    kind: QuickSwitcherKind::Archive,
+                    title: "Archived Thread".to_string(),
+                    subtitle: "4chan / g".to_string(),
+                    url: Some("https://boards.4chan.org/g/thread/99999".to_string()),
+                    score: 80,
+                },
+                QuickSwitcherItem {
+                    kind: QuickSwitcherKind::Command {
+                        command: scry_core::ShellCommand::OpenSettings,
+                    },
+                    title: "Open Settings".to_string(),
+                    subtitle: "Shell command".to_string(),
+                    url: None,
+                    score: 70,
+                },
+            ],
+            cached_archives: Vec::new(),
+        };
+        let _ = view_quick_switcher(wid, &populated, DARK_PALETTE);
+    }
+}

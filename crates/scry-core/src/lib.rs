@@ -7,6 +7,7 @@ pub mod archive_state;
 pub mod auth_recovery;
 pub mod cookie;
 pub mod feed;
+pub mod bookmarks;
 pub mod keybind;
 pub mod palette;
 pub mod profile;
@@ -76,6 +77,10 @@ pub use virtual_stream::{
     VirtualStream, VirtualStreamPlan, clamp_stream_item_key, compute_uniform_grid_columns,
     compute_virtual_stream_plan, compute_virtual_stream_plan_with_spacing,
     is_within_geometry_lookahead, stream_page_scroll_delta,
+};
+pub use bookmarks::{
+    BookmarkEntry, BookmarkStore, MAX_VISIT_HISTORY_ENTRIES, QuickSwitcherItem, QuickSwitcherKind,
+    VisitHistoryEntry, VisitHistoryStore, score_fuzzy_match,
 };
 pub use keybind::{
     CompiledKeybinds, CompiledPluginKeybinds, CompiledScopedKeybinds, CompiledSequenceMap,

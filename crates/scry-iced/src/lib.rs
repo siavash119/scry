@@ -11,6 +11,7 @@ pub mod media_grid;
 pub mod page_layout;
 pub mod plugin;
 pub mod profile;
+pub mod quick_switcher;
 pub mod rich_text;
 pub mod router;
 pub mod screenshot;
@@ -37,7 +38,7 @@ pub use scry_runtime::{
     EndpointBucketConfig, EndpointInflightHandle, EndpointMediaPermit, EndpointRateLimitConfig,
     EndpointRateLimiter, ExternalLaunchRecord, HostCapabilities, HostEffects, LogicalPanelId,
     LogicalPanelState, LogicalPanelUiAction, PanelFrame, PendingArchiveDelete,
-    RateLimitWindowState, RecordingTarget,
+    QuickSwitcherAction, QuickSwitcherState, RateLimitWindowState, RecordingTarget,
     RequestPriority, RuntimeWindowChrome, SettingsWindowFrame, SharedCookieStore, ShellAction,
     ShellBoot, ShellCore, ShellFocusRequest, ShellFrame, WindowFrame,
     import_cookies_from_browser_dirs, import_cookies_from_browser_dirs_with_secret_provider,
@@ -117,6 +118,7 @@ pub use profile::{
     open_local_folder, persist_file_nonblocking, pick_directory, pick_open_cookie_import_file,
     pick_open_file, pick_open_settings_file, pick_save_file, pick_save_settings_file,
 };
+pub use quick_switcher::{quick_switcher_input_id, view_quick_switcher};
 pub use rich_text::{
     build_iced_rich_text_spans, link_yielding_click_area, render_rich_text_spans,
     rich_code_text_color, rich_pinktext_color,

@@ -421,6 +421,25 @@ impl BrowserShell {
         });
 
         self.ui_docked_panels_for_window(&ctx, wid, central_resp.response.rect, &content_p);
+        if self.core.quick_switcher().is_open && self.core.quick_switcher().window_id == Some(wid) {
+            let should_focus = if self.pending_focus_quick_switcher == Some(wid) {
+                self.pending_focus_quick_switcher = None;
+                true
+            } else {
+                false
+            };
+            if let Some(action) = crate::quick_switcher::show_quick_switcher(
+                &ctx,
+                self.core.quick_switcher(),
+                &content_p,
+                should_focus,
+            ) {
+                let _ = self.dispatch_shell(ShellAction::QuickSwitcher {
+                    window_id: Some(wid),
+                    action,
+                });
+            }
+        }
         self.core.media_store().finish_surface_pass(wid.as_u64());
         let evicted = self.core.media_store().drain_evicted_keys();
         if !evicted.is_empty() {

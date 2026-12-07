@@ -1502,12 +1502,27 @@ where
             fx.view_events.push(ViewLifecycleStep::PurgeAllPrivate);
         }
         let mut activated_archive_filter: Option<Option<String>> = None;
-        for (wid, _, kind, _) in &ws_fx.activated_tabs {
-            if let ShellTabKind::View(r) = kind
-                && r.is_archive()
-            {
-                activated_archive_filter =
-                    Some(r.archive_plugin_filter().map(str::to_string));
+        let mut visits_to_record: Vec<(PluginRoute, String, bool)> = Vec::new();
+        for (wid, tid, kind, _) in &ws_fx.activated_tabs {
+            if let ShellTabKind::View(r) = kind {
+                if r.is_archive() {
+                    activated_archive_filter =
+                        Some(r.archive_plugin_filter().map(str::to_string));
+                } else if let Some(win) = self.workspace.window(*wid) {
+                    let is_priv = win.is_private_window()
+                        || win
+                            .tab_tree()
+                            .nodes
+                            .get(tid)
+                            .is_some_and(|n| n.is_private);
+                    let title = win
+                        .tab_tree()
+                        .nodes
+                        .get(tid)
+                        .map(|n| n.title.clone())
+                        .unwrap_or_else(|| r.title.clone());
+                    visits_to_record.push((r.clone(), title, is_priv));
+                }
             }
             if let Some(win) = self.workspace.window(*wid) {
                 self.chrome
@@ -1515,6 +1530,9 @@ where
                     .or_default()
                     .sync_url_from_tree(win.tab_tree());
             }
+        }
+        for (route, title, is_priv) in visits_to_record {
+            self.record_visit_history_for_route(&route, &title, is_priv);
         }
         if let Some(filter_opt) = activated_archive_filter {
             self.archive_explorer.plugin_filter = filter_opt;
