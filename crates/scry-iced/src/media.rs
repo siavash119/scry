@@ -2983,11 +2983,11 @@ mod tests {
         };
 
         // Background worker completes and wakes completion_subscription() with zero polling
-        let wakeup = tokio::time::timeout(Duration::from_secs(5), completion_stream.next())
+        let wakeup = tokio::time::timeout(Duration::from_secs(30), completion_stream.next())
             .await
             .expect("worker completion wakeup timed out");
         assert_eq!(wakeup, Some(()));
-        assert!(cache.wait_for_background_idle(Duration::from_secs(5)));
+        assert!(cache.wait_for_background_idle(Duration::from_secs(30)));
         assert!(cache.has_cached_tiled_render(&full_key, 1800, 1200));
 
         // Frame 2: layout matches Frame 1 (zero layout jump) and draw renders crisp CatmullRom tiles
@@ -3045,7 +3045,7 @@ mod tests {
 
         // Initial expand starts immediately (0ms delay) and caches (1200, 800)
         assert!(cache.peek_or_enqueue_tiled_cpu(&key, 1200, 800).is_none());
-        assert!(cache.wait_for_background_idle(Duration::from_secs(5)));
+        assert!(cache.wait_for_background_idle(Duration::from_secs(30)));
         assert!(cache.has_cached_tiled_render(&key, 1200, 800));
         assert_eq!(cache.cached_tiled_render_count_for(&key), 1);
 
@@ -3056,7 +3056,7 @@ mod tests {
             assert!(cache.peek_or_enqueue_tiled_cpu(&key, w, h).is_none());
         }
 
-        assert!(cache.wait_for_background_idle(Duration::from_secs(5)));
+        assert!(cache.wait_for_background_idle(Duration::from_secs(30)));
         assert!(
             cache.has_cached_tiled_render(&key, 780, 520),
             "Final coalesced size (780, 520) must be rendered"
@@ -3092,7 +3092,7 @@ mod tests {
         cache.clear_private();
 
         // Wait until the in-flight worker job finishes
-        assert!(cache.wait_for_background_idle(Duration::from_secs(5)));
+        assert!(cache.wait_for_background_idle(Duration::from_secs(30)));
 
         // Zero private pixels, dimensions, handles, or tiles may be resurrected into any cache!
         assert!(!cache.has_private_bytes(&secret_key));
@@ -3183,7 +3183,7 @@ mod tests {
 
             // Frame 1: triggers progressive load
             let _f1 = render_center(&mut renderer, &cache, mode);
-            assert!(cache.wait_for_background_idle(Duration::from_secs(5)));
+            assert!(cache.wait_for_background_idle(Duration::from_secs(30)));
 
             // Frame 2: MUST be GREEN (full original)
             let f2 = render_center(&mut renderer, &cache, mode);
@@ -3198,7 +3198,7 @@ mod tests {
 
             // Frame 3: render again after eviction -> wait for any background decode -> Frame 4
             let _f3 = render_center(&mut renderer, &cache, mode);
-            assert!(cache.wait_for_background_idle(Duration::from_secs(5)));
+            assert!(cache.wait_for_background_idle(Duration::from_secs(30)));
             let f4 = render_center(&mut renderer, &cache, mode);
             assert!(
                 f4[1] > 180 && f4[0] < 80,

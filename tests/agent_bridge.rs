@@ -7,11 +7,14 @@
 
 use scry_core::{ShellSettings, ShellTabKind, TabModifyOp, TestSandbox, WindowGeometry};
 use scry_plugin_notes::NotesPlugin;
+#[cfg(unix)]
 use scry_runtime::{
-    AgentArchiveEntry, AgentDocument, AgentIpcTabsResponse, AgentSearchHit, IpcIncoming,
-    IpcRpcRequest, IpcRpcResponse, RuntimeRouter, RuntimeWindowId, ShellBoot, ShellCore,
-    ShellProfile, bind_ipc_listener, query_live_gui_tabs, run_mcp_stdio_server,
+    AgentIpcTabsResponse, IpcIncoming, bind_ipc_listener, query_live_gui_tabs,
     send_ipc_rpc_discover,
+};
+use scry_runtime::{
+    AgentArchiveEntry, AgentDocument, AgentSearchHit, IpcRpcRequest, IpcRpcResponse, RuntimeRouter,
+    RuntimeWindowId, ShellBoot, ShellCore, ShellProfile, run_mcp_stdio_server,
 };
 use serde_json::Value;
 
