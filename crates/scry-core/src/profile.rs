@@ -1912,7 +1912,14 @@ pub fn is_test_env() -> bool {
 
 /// Returns the unified root directory under `std::env::temp_dir()` for test artifacts (`/tmp/scry-tests`).
 pub fn test_temp_root() -> PathBuf {
-    let root = std::env::temp_dir().join("scry-tests");
+    // On macOS, `std::env::temp_dir()` is `/var/folders/.../T/` (~50 chars), which can push
+    // sandboxed Unix domain socket paths past macOS's 104-byte `SUN_LEN` limit. Use `/tmp` so
+    // every test sandbox stays well under `SUN_LEN`.
+    #[cfg(target_os = "macos")]
+    let base = PathBuf::from("/tmp");
+    #[cfg(not(target_os = "macos"))]
+    let base = std::env::temp_dir();
+    let root = base.join("scry-tests");
     let _ = std::fs::create_dir_all(&root);
     root
 }
