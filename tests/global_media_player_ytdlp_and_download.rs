@@ -365,6 +365,7 @@ async fn test_chan_and_x_stores_reject_html_challenge_and_hash_mismatched_media_
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn test_runtime_yt_dlp_staging_0700_dir_0600_cookie_injection_private_tmpfs_and_sandbox_guard() {
     use scry_runtime::{
@@ -427,11 +428,11 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 STAGE_DIR=$(dirname "$OUT")
-DIR_MODE=$(stat -c '%a' "$STAGE_DIR")
+DIR_MODE=$(stat -c '%a' "$STAGE_DIR" 2>/dev/null || stat -f '%Lp' "$STAGE_DIR")
 COOKIE_MODE="none"
 COOKIE_BODY="none"
 if [ -n "$COOKIES" ] && [ -f "$COOKIES" ]; then
-    COOKIE_MODE=$(stat -c '%a' "$COOKIES")
+    COOKIE_MODE=$(stat -c '%a' "$COOKIES" 2>/dev/null || stat -f '%Lp' "$COOKIES")
     COOKIE_BODY=$(grep -v '^#' "$COOKIES" | tr '\n' '|')
 fi
 printf "dir=%s|dir_mode=%s|cookie_mode=%s|item=%s|ua=%s|cookies=%s\n" \
@@ -567,7 +568,7 @@ esac
     }
 }
 
-#[cfg(all(feature = "chan", feature = "x"))]
+#[cfg(all(unix, feature = "chan", feature = "x"))]
 #[tokio::test]
 async fn test_global_player_and_ytdlp_migration_from_x_json_and_custom_player_invocation_across_chan_x_and_unified_feed()
  {
