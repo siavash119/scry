@@ -213,16 +213,17 @@ where
             || !outcome.private_nav_actions.is_empty();
         if has_ws_mutations {
             let mut ws_fx = WorkspaceEffects::default();
-            for (tid, badge) in outcome.badge_updates {
-                ws_fx.merge(
-                    self.workspace
-                        .modify_tab_by_id(tid, TabModifyOp::SetBadge { tab_id: tid, badge }),
-                );
-            }
             for (tid, title) in outcome.title_updates {
                 ws_fx.merge(
                     self.workspace
                         .modify_tab_by_id(tid, TabModifyOp::Rename { tab_id: tid, title }),
+                );
+            }
+            for (tid, badge) in outcome.badge_updates {
+                self.maybe_emit_badge_notification(tid, &badge);
+                ws_fx.merge(
+                    self.workspace
+                        .modify_tab_by_id(tid, TabModifyOp::SetBadge { tab_id: tid, badge }),
                 );
             }
             for upd in outcome.route_updates {
@@ -487,5 +488,72 @@ where
         }
         fx.merge(self.close_inactive_tab_scoped_panels());
         fx
+    }
+
+    /// Evaluates opt-in `DesktopNotificationMode` when a non-private tab's `TabBadge` increments.
+    /// Strictly suppressed for all `PrivateTab`s and `PrivateWindow`s.
+    fn maybe_emit_badge_notification(&mut self, tid: TabId, new_badge: &scry_core::TabBadge) {
+        let mode = self.settings.desktop_notifications;
+        if mode == scry_core::DesktopNotificationMode::Off {
+            return;
+        }
+        let Some((_wid, node, is_priv)) = self.workspace.get_tab_with_window(tid) else {
+            return;
+        };
+        if is_priv {
+            return;
+        }
+        let highlight_delta = new_badge
+            .highlight_count
+            .saturating_sub(node.badge.highlight_count);
+        let unread_delta = new_badge
+            .primary_count
+            .saturating_sub(node.badge.primary_count);
+
+        let body = if highlight_delta > 0 {
+            let label = new_badge
+                .highlight_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("highlight");
+            if highlight_delta == 1 {
+                format!("+1 new {label} activity")
+            } else {
+                format!("+{highlight_delta} new {label} activities")
+            }
+        } else if mode == scry_core::DesktopNotificationMode::AllUnread && unread_delta > 0 {
+            if unread_delta == 1 {
+                "+1 unread item".to_string()
+            } else {
+                format!("+{unread_delta} unread items")
+            }
+        } else {
+            return;
+        };
+
+        let title = if node.title.trim().is_empty() {
+            self.settings.profile().app_name.clone()
+        } else {
+            node.title.clone()
+        };
+        const MAX_RECORDED_NOTIFICATIONS: usize = 64;
+        if self.recorded_notifications.len() >= MAX_RECORDED_NOTIFICATIONS {
+            let overflow = self.recorded_notifications.len() + 1 - MAX_RECORDED_NOTIFICATIONS;
+            self.recorded_notifications.drain(0..overflow);
+        }
+        self.recorded_notifications
+            .push(crate::shell_core::DesktopNotificationRecord {
+                tab_id: tid,
+                title: title.clone(),
+                body: body.clone(),
+            });
+        if !self.settings.profile().is_sandboxed {
+            crate::profile::send_desktop_notification(
+                &self.settings.profile().app_name,
+                &title,
+                &body,
+            );
+        }
     }
 }

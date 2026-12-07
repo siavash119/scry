@@ -233,6 +233,7 @@ pub enum ShellSettingsMessage {
     ResetExternalPlaybackCommands,
     ClearClosedHistory,
     ToggleUseAccountCookiesInPrivateTabs(bool),
+    SetDesktopNotifications(scry_core::DesktopNotificationMode),
     SetDefaultUserAgent(String),
     ResetDefaultUserAgent,
     SelectCookieImportScope(String),
@@ -2105,6 +2106,7 @@ impl SettingsController {
                 self.handle_keybind_message(m, from_window, host)
             }
             m @ (ShellSettingsMessage::ToggleUseAccountCookiesInPrivateTabs(_)
+            | ShellSettingsMessage::SetDesktopNotifications(_)
             | ShellSettingsMessage::SetDefaultUserAgent(_)
             | ShellSettingsMessage::ResetDefaultUserAgent
             | ShellSettingsMessage::SelectCookieImportScope(_)
@@ -2463,11 +2465,12 @@ mod tests {
         });
         assert!(has_collision_badge, "Expected collision badge on overlapping plugin KeybindCaptureRow");
 
-        // 3. Session & Privacy spec: verifies unmatched-UA warning callout, short protocols, archiving & cookie class row
+        // 3. Session & Privacy spec: verifies unmatched-UA warning callout, short protocols, archiving, desktop notifications & cookie class row
         let priv_spec = ctrl.global_section_spec("privacy", &router);
-        assert_eq!(priv_spec.cards.len(), 7);
+        assert_eq!(priv_spec.cards.len(), 8);
         assert!(priv_spec.cards.iter().any(|c| c.title == "Short Protocols"));
         assert!(priv_spec.cards.iter().any(|c| c.title == "Archiving & Rolling Cache"));
+        assert!(priv_spec.cards.iter().any(|c| c.title == "Desktop Notifications"));
         assert!(priv_spec.iter_controls().any(|c| {
             matches!(
                 c,

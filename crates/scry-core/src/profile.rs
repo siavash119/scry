@@ -744,6 +744,29 @@ impl PluginArchiveOverride {
     }
 }
 
+/// Opt-in desktop notification policy for background tab activity (`TabBadge` increments).
+/// Notifications never fire from `PrivateTab`s or `PrivateWindow`s regardless of this setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopNotificationMode {
+    #[default]
+    Off,
+    HighlightsOnly,
+    AllUnread,
+}
+
+impl DesktopNotificationMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::HighlightsOnly, Self::AllUnread];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::HighlightsOnly => "Highlights Only",
+            Self::AllUnread => "All Unread",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShellSettings {
     #[serde(default = "default_ui_scale")]
@@ -870,6 +893,9 @@ pub struct ShellSettings {
     /// (defaults to `<data_dir>/saved_media/`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_media_dir_override: Option<PathBuf>,
+    /// Opt-in OS desktop notification mode for non-private background tab activity.
+    #[serde(default)]
+    pub desktop_notifications: DesktopNotificationMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_config_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -929,6 +955,7 @@ impl Default for ShellSettings {
             archive: ArchiveSettings::default(),
             rolling_cache_dir_override: None,
             saved_media_dir_override: None,
+            desktop_notifications: DesktopNotificationMode::Off,
             custom_config_dir: None,
             custom_data_dir: None,
             custom_session_file: None,

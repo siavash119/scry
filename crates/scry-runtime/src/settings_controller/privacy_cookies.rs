@@ -1172,6 +1172,15 @@ impl SettingsController {
         host: &mut impl SettingsPluginHost,
     ) -> SettingsOutcome {
         match msg {
+            ShellSettingsMessage::SetDesktopNotifications(mode) => {
+                self.settings.desktop_notifications = mode;
+                self.persist_shell_settings();
+                self.set_status(Some(SettingsStatus::Success(format!(
+                    "Desktop notifications set to {}.",
+                    mode.label()
+                ))));
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::ToggleUseAccountCookiesInPrivateTabs(enabled) => {
                 self.set_use_account_cookies_in_private_tabs(enabled);
                 host.sync_shell_settings(&self.settings);
@@ -1449,6 +1458,43 @@ impl SettingsController {
             .with_subtitle(
                 "Control how AccountCookies behave in Private Tabs and configure the global fallback HTTP User-Agent.",
             ),
+        );
+
+        // 1b. Desktop Notifications Card
+        let notif_mode = self.settings.desktop_notifications;
+        let notif_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> =
+            scry_core::DesktopNotificationMode::ALL
+                .into_iter()
+                .map(|m| {
+                    SettingsChoiceOption::new(
+                        format!("notif_{:?}", m).to_ascii_lowercase(),
+                        m.label(),
+                        notif_mode == m,
+                        ShellSettingsMessage::SetDesktopNotifications(m),
+                    )
+                })
+                .collect();
+        cards.push(
+            SettingsCardSpec::new(
+                "Desktop Notifications",
+                vec![SettingsControlSpec::SegmentedChoices {
+                    label: Some("Background Tab Alerts".to_string()),
+                    description: Some(
+                        "Emit OS desktop notifications when non-private background tabs receive new highlights or unread activity. Private Tabs and Private Windows never emit notifications."
+                            .to_string(),
+                    ),
+                    options: notif_opts,
+                    trailing_badges: Vec::new(),
+                    reset: Some(SettingsButtonSpec::reset_chip_if(
+                        notif_mode != scry_core::DesktopNotificationMode::Off,
+                        ShellSettingsMessage::SetDesktopNotifications(
+                            scry_core::DesktopNotificationMode::Off,
+                        ),
+                    )),
+                }],
+            )
+            .with_id("scry_settings_desktop_notifications_card")
+            .with_subtitle("Stay notified on background tab activity across workspaces."),
         );
 
         // 2. Import Cookies & Browser Clearance Card

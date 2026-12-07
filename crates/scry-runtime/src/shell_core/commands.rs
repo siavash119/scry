@@ -37,6 +37,9 @@ where
             ShellCommand::ToggleBookmark => {
                 return self.toggle_bookmark_active_tab_internal(current_window);
             }
+            ShellCommand::NextUnreadTab => {
+                return self.jump_to_next_unread_tab_internal(current_window);
+            }
             ShellCommand::IncreaseUiScale => {
                 self.settings.step_ui_scale(UI_SCALE_STEP);
             }
@@ -456,6 +459,102 @@ where
             }
         }
         fx
+    }
+
+    /// Jumps to the next tab with unread activity, prioritizing `highlight_count > 0` before
+    /// `primary_count > 0` and wrapping cleanly after the currently active tab.
+    /// Strictly respects the normal vs. `PrivateWindow` privacy boundary.
+    pub(super) fn jump_to_next_unread_tab_internal(
+        &mut self,
+        current_window: Option<RuntimeWindowId>,
+    ) -> HostEffects {
+        let cur_wid = current_window
+            .or_else(|| self.workspace.focused_id())
+            .or_else(|| self.workspace.window_ids().first().copied());
+        let Some(cur_wid) = cur_wid else {
+            return HostEffects::none();
+        };
+        let cur_win_is_private = self
+            .workspace
+            .window(cur_wid)
+            .is_some_and(|w| w.is_private_window());
+        let cur_active_tid = self
+            .workspace
+            .window(cur_wid)
+            .and_then(|w| w.tab_tree().active_tab_id);
+
+        let mut all_tabs: Vec<(RuntimeWindowId, TabId, bool, bool)> = Vec::new();
+        for &wid in self.workspace.window_ids() {
+            let Some(win) = self.workspace.window(wid) else {
+                continue;
+            };
+            if win.is_private_window() != cur_win_is_private {
+                continue;
+            }
+            let tree = win.tab_tree();
+            let mut stack: Vec<TabId> = tree.root_tabs.iter().rev().copied().collect();
+            while let Some(tid) = stack.pop() {
+                let Some(node) = tree.nodes.get(&tid) else {
+                    continue;
+                };
+                for &cid in node.children.iter().rev() {
+                    stack.push(cid);
+                }
+                if !matches!(node.kind, ShellTabKind::View(_)) {
+                    continue;
+                }
+                if !cur_win_is_private && node.is_private && wid != cur_wid {
+                    continue;
+                }
+                let has_highlight = node.badge.highlight_count > 0;
+                let has_unread = node.badge.primary_count > 0;
+                all_tabs.push((wid, tid, has_highlight, has_unread));
+            }
+        }
+
+        let pick_from = |want_highlight_only: bool| -> Option<(RuntimeWindowId, TabId)> {
+            let matching: Vec<(RuntimeWindowId, TabId)> = all_tabs
+                .iter()
+                .filter(|&&(_, _, hl, un)| if want_highlight_only { hl } else { hl || un })
+                .map(|&(w, t, _, _)| (w, t))
+                .collect();
+            if matching.is_empty() {
+                return None;
+            }
+            if let Some(active_tid) = cur_active_tid
+                && let Some(cur_pos) = all_tabs
+                    .iter()
+                    .position(|&(w, t, _, _)| w == cur_wid && t == active_tid)
+            {
+                // First matching tab strictly after current position in window/tree order.
+                for &(w, t, hl, un) in all_tabs.iter().skip(cur_pos + 1) {
+                    if (want_highlight_only && hl) || (!want_highlight_only && (hl || un)) {
+                        return Some((w, t));
+                    }
+                }
+                // Wrap around to the earliest matching tab (skipping current if another exists).
+                for &(w, t) in &matching {
+                    if w != cur_wid || t != active_tid {
+                        return Some((w, t));
+                    }
+                }
+                // Only matching tab is the already-active tab: return None so the highlight pass
+                // falls through to general unread tabs instead of stalling on the current tab.
+                return None;
+            }
+            matching.first().copied()
+        };
+
+        let Some((target_wid, target_tid)) = pick_from(true).or_else(|| pick_from(false)) else {
+            return HostEffects::none();
+        };
+        let mut ws_fx = scry_core::WorkspaceEffects::default();
+        ws_fx.merge(self.workspace.focus_window(target_wid));
+        ws_fx.merge(
+            self.workspace
+                .modify_tab(target_wid, TabModifyOp::Select(target_tid)),
+        );
+        self.commit_workspace_effects(ws_fx)
     }
 
     pub(super) fn execute_close_overlay_internal(

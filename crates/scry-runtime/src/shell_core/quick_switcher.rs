@@ -64,6 +64,7 @@ const QUICK_SWITCHER_COMMANDS: &[ShellCommand] = &[
     ShellCommand::NewPrivateTab,
     ShellCommand::NewContainer,
     ShellCommand::ToggleBookmark,
+    ShellCommand::NextUnreadTab,
     ShellCommand::ToggleSidebar,
     ShellCommand::OpenSearch,
     ShellCommand::ReopenClosedTab,
