@@ -1,0 +1,147 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.os_target }} (${{ matrix.frontend }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os_target: linux-x86_64
+            runner: ubuntu-latest
+            archive_ext: tar.gz
+            bin_ext: ""
+            frontend: iced
+          - os_target: linux-x86_64
+            runner: ubuntu-latest
+            archive_ext: tar.gz
+            bin_ext: ""
+            frontend: egui
+          - os_target: linux-aarch64
+            runner: ubuntu-24.04-arm
+            archive_ext: tar.gz
+            bin_ext: ""
+            frontend: iced
+          - os_target: linux-aarch64
+            runner: ubuntu-24.04-arm
+            archive_ext: tar.gz
+            bin_ext: ""
+            frontend: egui
+          - os_target: windows-x86_64
+            runner: windows-latest
+            archive_ext: zip
+            bin_ext: ".exe"
+            frontend: iced
+          - os_target: windows-x86_64
+            runner: windows-latest
+            archive_ext: zip
+            bin_ext: ".exe"
+            frontend: egui
+          - os_target: macos-aarch64
+            runner: macos-14
+            archive_ext: tar.gz
+            bin_ext: ""
+            frontend: iced
+          - os_target: macos-aarch64
+            runner: macos-14
+            archive_ext: tar.gz
+            bin_ext: ""
+            frontend: egui
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libfontconfig1-dev
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.os_target }}-${{ matrix.frontend }}
+
+      - name: Build scry release binary
+        shell: bash
+        run: |
+          cargo build --release -p scry --no-default-features --features "${{ matrix.frontend }},chan,x,reddit"
+
+      - name: Package release archive
+        shell: bash
+        run: |
+          mkdir -p dist
+          ARCHIVE_NAME="scry-${{ matrix.frontend }}-${{ matrix.os_target }}.${{ matrix.archive_ext }}"
+          BIN_NAME="scry${{ matrix.bin_ext }}"
+          if [[ "${{ matrix.archive_ext }}" == "zip" ]]; then
+            7z a -tzip "dist/${ARCHIVE_NAME}" "./target/release/${BIN_NAME}" >/dev/null
+          else
+            tar -C target/release -czf "dist/${ARCHIVE_NAME}" "${BIN_NAME}"
+          fi
+          ls -lh "dist/${ARCHIVE_NAME}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: scry-${{ matrix.frontend }}-${{ matrix.os_target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          LC_ALL=C sha256sum ./*.tar.gz ./*.zip | sed 's| \./| |' | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: scry-release-bundle
+          path: dist/*
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS.txt

@@ -649,6 +649,7 @@ fn ten_package_workspace_architecture_and_zero_panic_invariants() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn build_script_cli_help_and_unknown_target_behavior() {
     use std::process::Command;
@@ -669,10 +670,20 @@ fn build_script_cli_help_and_unknown_target_behavior() {
         String::from_utf8_lossy(&help_out.stderr)
     );
     let help_stdout = String::from_utf8_lossy(&help_out.stdout);
-    for expected_target in ["scry", "scry-chan", "scry-x", "all"] {
+    for expected_token in [
+        "scry",
+        "scry-chan",
+        "scry-x",
+        "all",
+        "host",
+        "linux-x86_64",
+        "linux-aarch64",
+        "windows-x86_64",
+        "macos-aarch64",
+    ] {
         assert!(
-            help_stdout.contains(expected_target),
-            "`scripts/build.sh --help` must advertise `{expected_target}`, got:\n{help_stdout}"
+            help_stdout.contains(expected_token),
+            "`scripts/build.sh --help` must advertise `{expected_token}`, got:\n{help_stdout}"
         );
     }
 
@@ -701,6 +712,22 @@ fn build_script_cli_help_and_unknown_target_behavior() {
     assert!(
         unknown_stderr.to_ascii_lowercase().contains("usage"),
         "`bash scripts/build.sh unknown-target` must print usage to stderr, got:\n{unknown_stderr}"
+    );
+
+    let unknown_os_out = Command::new("bash")
+        .arg(&script)
+        .args(["scry", "iced", "plan9-mips"])
+        .current_dir(ws_root)
+        .output()
+        .expect("execute bash scripts/build.sh scry iced plan9-mips");
+    assert!(
+        !unknown_os_out.status.success(),
+        "`bash scripts/build.sh scry iced plan9-mips` must exit non-zero"
+    );
+    let unknown_os_stderr = String::from_utf8_lossy(&unknown_os_out.stderr);
+    assert!(
+        unknown_os_stderr.to_ascii_lowercase().contains("usage"),
+        "`scripts/build.sh` with unknown OS target must print usage to stderr, got:\n{unknown_os_stderr}"
     );
 }
 

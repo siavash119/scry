@@ -812,6 +812,7 @@ async fn test_plugin_disable_dormant_tabs_reenable_and_priority_reordering() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn test_single_instance_unix_ipc_window_privacy_targeting_and_unclaimed_loop_guard() {
     let sandbox = TestSandbox::new("ipc_and_loop_guard");
@@ -1355,27 +1356,30 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
         custom_dir.join("run").join("scry").join("scry-iced.sock")
     );
 
-    std::fs::create_dir_all(custom_prof.runtime_socket_path.parent().expect("sock parent"))
-        .expect("create sock parent");
-    let listener = std::os::unix::net::UnixListener::bind(&custom_prof.runtime_socket_path)
-        .expect("bind custom profile ipc.sock");
-    let sock_for_client = custom_prof.runtime_socket_path.clone();
-    let client_jh = std::thread::spawn(move || {
-        // Empty default request (no-arg launch) forwards to running instance!
-        send_external_open_if_running(&sock_for_client, &ExternalOpenRequest::default())
-    });
-    let (mut stream, _) = listener.accept().expect("accept no-arg ipc client");
+    #[cfg(unix)]
     {
-        use std::io::{BufRead, Write};
-        let mut line = String::new();
-        let mut reader = std::io::BufReader::new(&mut stream);
-        reader.read_line(&mut line).expect("read no-arg ipc line");
-        let req: ExternalOpenRequest = serde_json::from_str(line.trim()).expect("parse req");
-        assert!(req.is_empty_default());
-        stream.write_all(b"OK\n").expect("write ack");
-        stream.flush().expect("flush ack");
+        std::fs::create_dir_all(custom_prof.runtime_socket_path.parent().expect("sock parent"))
+            .expect("create sock parent");
+        let listener = std::os::unix::net::UnixListener::bind(&custom_prof.runtime_socket_path)
+            .expect("bind custom profile ipc.sock");
+        let sock_for_client = custom_prof.runtime_socket_path.clone();
+        let client_jh = std::thread::spawn(move || {
+            // Empty default request (no-arg launch) forwards to running instance!
+            send_external_open_if_running(&sock_for_client, &ExternalOpenRequest::default())
+        });
+        let (mut stream, _) = listener.accept().expect("accept no-arg ipc client");
+        {
+            use std::io::{BufRead, Write};
+            let mut line = String::new();
+            let mut reader = std::io::BufReader::new(&mut stream);
+            reader.read_line(&mut line).expect("read no-arg ipc line");
+            let req: ExternalOpenRequest = serde_json::from_str(line.trim()).expect("parse req");
+            assert!(req.is_empty_default());
+            stream.write_all(b"OK\n").expect("write ack");
+            stream.flush().expect("flush ack");
+        }
+        assert!(client_jh.join().expect("join ipc client"));
     }
-    assert!(client_jh.join().expect("join ipc client"));
 
     // 2. CLI `execute_plugin_cli` and GUI `ChanPlugin` share `plugins/chan/storage/archive.db`
     let mut shell = create_multi_plugin_shell(&sandbox);
