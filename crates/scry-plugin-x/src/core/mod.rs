@@ -3220,8 +3220,8 @@ impl XCore {
             let mut need_orig_att: Option<(u64, XMediaAttachment)> = None;
             let mut now_expanded = false;
             if any_was_expanded {
-                for i in 0..count {
-                    let m = if i == next_tile && matches!(post.media[i].kind, XMediaKind::Image) {
+                for (i, att) in post.media.iter().enumerate().take(count) {
+                    let m = if i == next_tile && matches!(att.kind, XMediaKind::Image) {
                         now_expanded = true;
                         scry_core::MediaExpansionMode::Fit
                     } else {
@@ -3295,8 +3295,8 @@ impl XCore {
         let mut need_orig_att: Option<(u64, XMediaAttachment)> = None;
         let mut now_expanded = false;
         if any_was_expanded {
-            for i in 0..count {
-                let m = if i == next_tile && matches!(post.media[i].kind, XMediaKind::Image) {
+            for (i, att) in post.media.iter().enumerate().take(count) {
+                let m = if i == next_tile && matches!(att.kind, XMediaKind::Image) {
                     now_expanded = true;
                     scry_core::MediaExpansionMode::Fit
                 } else {
