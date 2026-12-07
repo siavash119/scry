@@ -974,6 +974,163 @@ impl PluginCore for NotesCore {
 
         SettingsSectionSpec::new(vec![card])
     }
+
+    fn claims_cli_url(&self, _ctx: &PluginContext, url: &str) -> bool {
+        let trimmed = url.trim();
+        trimmed
+            .strip_prefix("note:")
+            .or_else(|| trimmed.strip_prefix("notes://"))
+            .is_some_and(|rest| !rest.trim_matches('/').is_empty())
+    }
+
+    fn agent_fetch(
+        &self,
+        ctx: &PluginContext,
+        url: &str,
+        opts: &scry_runtime::AgentFetchOptions,
+    ) -> Result<scry_runtime::AgentDocument, String> {
+        let trimmed = url.trim();
+        let slug = trimmed
+            .strip_prefix("note:")
+            .or_else(|| trimmed.strip_prefix("notes://"))
+            .map(|s| s.trim_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("Not a valid notes URL: '{url}'"))?;
+
+        let mut scratch = Self::new();
+        scratch.load_notes_from_disk(&ctx.plugin_data_dir);
+        let doc = scratch
+            .notes
+            .get(&slug)
+            .cloned()
+            .or_else(|| self.notes.get(&slug).cloned())
+            .ok_or_else(|| format!("Note '{slug}' not found"))?;
+
+        let posts: Vec<scry_runtime::AgentPost> = doc
+            .paragraphs
+            .iter()
+            .enumerate()
+            .map(|(idx, para)| scry_runtime::AgentPost {
+                id: format!("{slug}#{idx}"),
+                parent_id: None,
+                reply_to_ids: Vec::new(),
+                author: doc.author.clone(),
+                subject: if idx == 0 {
+                    Some(doc.title.clone())
+                } else {
+                    None
+                },
+                text: para.clone(),
+                raw_html: None,
+                timestamp_unix: doc.updated_unix,
+                url: Some(format!("note:{slug}")),
+                media: Vec::new(),
+                is_op: idx == 0,
+                score: None,
+            })
+            .collect();
+        let (total_items, items) = opts.apply_to_posts(posts);
+        Ok(scry_runtime::AgentDocument {
+            plugin_id: NOTES_PLUGIN_ID.to_string(),
+            route_kind: "note".to_string(),
+            url: format!("note:{slug}"),
+            title: doc.title,
+            total_items,
+            offset: opts.offset,
+            limit: opts.limit,
+            items,
+            is_archived: true,
+            is_full_media_archived: true,
+        })
+    }
+
+    fn agent_search(
+        &self,
+        ctx: &PluginContext,
+        opts: &scry_runtime::AgentSearchOptions,
+    ) -> Result<Vec<scry_runtime::AgentSearchHit>, String> {
+        if !opts.scope.includes_archive() {
+            return Ok(Vec::new());
+        }
+        let mut scratch = Self::new();
+        scratch.load_notes_from_disk(&ctx.plugin_data_dir);
+        let matcher = scry_runtime::CompiledTextMatcher::compile_search(&opts.query);
+        let mut hits = Vec::new();
+        for doc in scratch.notes.values() {
+            let matching_para = doc
+                .paragraphs
+                .iter()
+                .find(|p| matcher.is_match(p));
+            if matcher.is_match(&doc.title)
+                || matcher.is_match(&doc.slug)
+                || matching_para.is_some()
+            {
+                let snippet = matching_para
+                    .cloned()
+                    .or_else(|| doc.paragraphs.first().cloned())
+                    .unwrap_or_default();
+                hits.push(scry_runtime::AgentSearchHit {
+                    plugin_id: NOTES_PLUGIN_ID.to_string(),
+                    source: "archive".to_string(),
+                    url: format!("note:{}", doc.slug),
+                    title: doc.title.clone(),
+                    snippet,
+                    author: Some(doc.author.clone()),
+                    timestamp_unix: doc.updated_unix,
+                    replies_count: Some(doc.paragraphs.len() as u64),
+                    is_archived: true,
+                    is_full_media_archived: true,
+                });
+            }
+        }
+        hits.sort_by_key(|h| std::cmp::Reverse(h.timestamp_unix));
+        hits.truncate(opts.limit);
+        Ok(hits)
+    }
+
+    fn agent_list_archives(
+        &self,
+        ctx: &PluginContext,
+        opts: &scry_runtime::AgentArchiveListOptions,
+    ) -> Result<Vec<scry_runtime::AgentArchiveEntry>, String> {
+        let mut scratch = Self::new();
+        scratch.load_notes_from_disk(&ctx.plugin_data_dir);
+        let matcher = opts
+            .query
+            .as_deref()
+            .filter(|q| !q.trim().is_empty())
+            .map(scry_runtime::CompiledTextMatcher::compile_search);
+        let mut entries: Vec<scry_runtime::AgentArchiveEntry> = scratch
+            .notes
+            .values()
+            .filter(|doc| {
+                matcher.as_ref().is_none_or(|m| {
+                    m.is_match(&doc.title)
+                        || m.is_match(&doc.slug)
+                        || doc.paragraphs.iter().any(|p| m.is_match(p))
+                })
+            })
+            .map(|doc| scry_runtime::AgentArchiveEntry {
+                plugin_id: NOTES_PLUGIN_ID.to_string(),
+                site: "notes".to_string(),
+                container: "workspace".to_string(),
+                thread_id: doc.slug.clone(),
+                url: format!("note:{}", doc.slug),
+                title: doc.title.clone(),
+                author: Some(doc.author.clone()),
+                timestamp_unix: doc.updated_unix,
+                replies_count: doc.paragraphs.len() as u64,
+                is_full_media_archived: true,
+                folder_path: Some(ctx.plugin_data_dir.clone()),
+            })
+            .collect();
+        entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp_unix));
+        Ok(entries
+            .into_iter()
+            .skip(opts.offset)
+            .take(opts.limit)
+            .collect())
+    }
 }
 
 fn current_unix_seconds() -> i64 {

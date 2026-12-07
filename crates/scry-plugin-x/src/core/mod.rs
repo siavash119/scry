@@ -1,3 +1,4 @@
+mod agent_bridge;
 pub mod card_spec;
 pub mod composer;
 mod containers;
@@ -8234,6 +8235,50 @@ impl PluginCore for XCore {
             subcommand,
             args,
         )
+    }
+
+    fn agent_fetch(
+        &self,
+        ctx: &PluginContext,
+        url: &str,
+        opts: &scry_runtime::AgentFetchOptions,
+    ) -> Result<scry_runtime::AgentDocument, String> {
+        agent_bridge::agent_fetch(ctx, &self.endpoints, url, opts)
+    }
+
+    fn agent_search(
+        &self,
+        ctx: &PluginContext,
+        opts: &scry_runtime::AgentSearchOptions,
+    ) -> Result<Vec<scry_runtime::AgentSearchHit>, String> {
+        agent_bridge::agent_search(ctx, &self.endpoints, opts)
+    }
+
+    fn agent_list_archives(
+        &self,
+        ctx: &PluginContext,
+        opts: &scry_runtime::AgentArchiveListOptions,
+    ) -> Result<Vec<scry_runtime::AgentArchiveEntry>, String> {
+        agent_bridge::agent_list_archives(ctx, opts)
+    }
+
+    fn agent_save_media(
+        &self,
+        ctx: &PluginContext,
+        url: &str,
+        post_id: Option<&str>,
+        attachment_idx: usize,
+        output: Option<&std::path::Path>,
+    ) -> Result<scry_runtime::AgentSaveMediaResult, String> {
+        agent_bridge::agent_save_media(ctx, &self.endpoints, url, post_id, attachment_idx, output)
+    }
+
+    fn agent_archive_thread(
+        &self,
+        ctx: &PluginContext,
+        url: &str,
+    ) -> Result<scry_runtime::AgentArchiveEntry, String> {
+        agent_bridge::agent_archive_thread(ctx, &self.endpoints, url)
     }
 }
 

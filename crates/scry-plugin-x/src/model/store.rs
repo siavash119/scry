@@ -4,14 +4,15 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use scry_core::MediaKey;
-use scry_runtime::RequestPriority;
 use scry_runtime::rolling_cache::{RollingPruneItem, RollingPruneThrottle, plan_rolling_evictions};
+use scry_runtime::{AgentArchiveEntry, AgentSearchHit, RequestPriority};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::client::conversation::{fetch_conversation_thread, fetch_expand_reply_cursor};
 use crate::client::{XClient, XClientError};
 
 use super::post::{ConversationThreadData, XMediaAttachment, XMediaKind, XPost};
+use super::route::XRoute;
 use super::settings::{XArchiveNamingConfig, XSettings};
 use super::timeline::{TimelineData, TimelinePage, XUserProfile};
 
@@ -582,6 +583,11 @@ impl XStore {
 
     pub fn pinned_archive_dir(&self) -> &Path {
         &self.pinned.root_dir
+    }
+
+    /// Returns `true` when `x_store.db` already exists inside `dir`.
+    pub fn has_existing_db_in(dir: &Path) -> bool {
+        dir.join("x_store.db").is_file()
     }
 
     pub fn rolling_cache_dir(&self) -> &Path {
@@ -2558,4 +2564,391 @@ impl XStore {
         }
         Ok(())
     }
+
+    /// Queries permanently archived (`pinned != 0`) X threads from SQLite, ordered newest-first.
+    pub fn list_archived_threads(
+        &self,
+        query: Option<&str>,
+        full_media_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> Vec<AgentArchiveEntry> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let needle = query
+            .map(|q| q.trim().to_ascii_lowercase())
+            .filter(|q| !q.is_empty());
+
+        let mut seen_ids: HashSet<u64> = HashSet::new();
+        let mut entries: Vec<(i64, u64, AgentArchiveEntry)> = Vec::new();
+
+        for tier in [&self.pinned].into_iter().chain(self.legacy_root.iter()) {
+            let Ok(Some(conn)) = tier.open_if_exists() else {
+                continue;
+            };
+            let Ok(mut stmt) = conn.prepare(
+                r#"
+                SELECT focal_status_id, ingested_at_unix, full_media_archived, archive_rel_dir, thread_json
+                FROM threads
+                WHERE pinned != 0
+                ORDER BY ingested_at_unix DESC, focal_status_id DESC
+                "#,
+            ) else {
+                continue;
+            };
+            let rows: Vec<(i64, i64, i64, Option<String>, String)> = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                    ))
+                })
+                .ok()
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .collect();
+
+            for (fid_i64, ingested_at, full_media_int, archive_rel_dir, thread_json) in rows {
+                let Ok(focal_id) = u64::try_from(fid_i64) else {
+                    continue;
+                };
+                if !seen_ids.insert(focal_id) {
+                    continue;
+                }
+                let is_full_media = full_media_int != 0;
+                if full_media_only && !is_full_media {
+                    continue;
+                }
+                let Ok(thread) = serde_json::from_str::<ConversationThreadData>(&thread_json)
+                else {
+                    continue;
+                };
+                let rep_post = thread
+                    .focal_post
+                    .as_ref()
+                    .or_else(|| thread.ancestors.first());
+                let handle = rep_post
+                    .map(|p| p.author.handle.trim())
+                    .filter(|h| !h.is_empty());
+                let author_hint = handle.map(str::to_string);
+                let route = XRoute::ConversationThread {
+                    status_id: focal_id,
+                    author_hint: author_hint.clone(),
+                };
+                let url = route.canonical_url();
+                let title = rep_post
+                    .map(|p| summarize_first_line(&p.text, 120))
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| route.default_title());
+                let timestamp_unix = rep_post
+                    .map(|p| p.created_at_unix)
+                    .filter(|&ts| ts > 0)
+                    .unwrap_or(ingested_at);
+
+                if let Some(ref q) = needle {
+                    let id_str = focal_id.to_string();
+                    let matches_meta = id_str.contains(q.as_str())
+                        || title.to_ascii_lowercase().contains(q.as_str())
+                        || url.to_ascii_lowercase().contains(q.as_str())
+                        || handle.is_some_and(|h| h.to_ascii_lowercase().contains(q.as_str()));
+                    let matches_post = thread
+                        .focal_post
+                        .as_ref()
+                        .is_some_and(|p| post_matches_needle(p, q))
+                        || thread.ancestors.iter().any(|p| post_matches_needle(p, q))
+                        || thread
+                            .replies
+                            .iter()
+                            .any(|(p, _)| post_matches_needle(p, q));
+                    if !matches_meta && !matches_post {
+                        continue;
+                    }
+                }
+
+                let folder_path = archive_rel_dir
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|rel| tier.root_dir.join(rel))
+                    .filter(|p| p.is_dir())
+                    .or_else(|| self.pinned_thread_archive_dir(focal_id));
+
+                let entry = AgentArchiveEntry {
+                    plugin_id: crate::core::X_PLUGIN_ID.to_string(),
+                    site: "x.com".to_string(),
+                    container: handle
+                        .map(|h| format!("@{h}"))
+                        .unwrap_or_else(|| "x".to_string()),
+                    thread_id: focal_id.to_string(),
+                    url,
+                    title,
+                    author: handle.map(|h| format!("@{h}")),
+                    timestamp_unix,
+                    replies_count: thread.replies.len() as u64,
+                    is_full_media_archived: is_full_media,
+                    folder_path,
+                };
+                entries.push((timestamp_unix, focal_id, entry));
+            }
+        }
+
+        entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        entries
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(_, _, entry)| entry)
+            .collect()
+    }
+
+    /// Searches permanently archived (`pinned != 0`) X threads and posts in SQLite.
+    pub fn search_archived_threads(&self, query: &str, limit: usize) -> Vec<AgentSearchHit> {
+        let needle = query.trim().to_ascii_lowercase();
+        if needle.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+
+        let mut seen_thread_ids: HashSet<u64> = HashSet::new();
+        let mut seen_status_ids: HashSet<u64> = HashSet::new();
+        let mut hits: Vec<(i64, u64, AgentSearchHit)> = Vec::new();
+
+        for tier in [&self.pinned].into_iter().chain(self.legacy_root.iter()) {
+            let Ok(Some(conn)) = tier.open_if_exists() else {
+                continue;
+            };
+            if let Ok(mut stmt) = conn.prepare(
+                r#"
+                SELECT focal_status_id, ingested_at_unix, full_media_archived, thread_json
+                FROM threads
+                WHERE pinned != 0
+                ORDER BY ingested_at_unix DESC, focal_status_id DESC
+                "#,
+            ) {
+                let rows: Vec<(i64, i64, i64, String)> = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok)
+                    .collect();
+
+                for (fid_i64, ingested_at, full_media_int, thread_json) in rows {
+                    let Ok(focal_id) = u64::try_from(fid_i64) else {
+                        continue;
+                    };
+                    if !seen_thread_ids.insert(focal_id) {
+                        continue;
+                    }
+                    let Ok(thread) = serde_json::from_str::<ConversationThreadData>(&thread_json)
+                    else {
+                        continue;
+                    };
+
+                    if let Some(ref fp) = thread.focal_post {
+                        seen_status_ids.insert(fp.status_id);
+                    }
+                    for anc in &thread.ancestors {
+                        seen_status_ids.insert(anc.status_id);
+                    }
+                    for (rep, _) in &thread.replies {
+                        seen_status_ids.insert(rep.status_id);
+                    }
+
+                    let matched_post = thread
+                        .focal_post
+                        .as_ref()
+                        .filter(|p| post_matches_needle(p, &needle))
+                        .or_else(|| {
+                            thread
+                                .replies
+                                .iter()
+                                .map(|(p, _)| p)
+                                .find(|p| post_matches_needle(p, &needle))
+                        })
+                        .or_else(|| {
+                            thread
+                                .ancestors
+                                .iter()
+                                .find(|p| post_matches_needle(p, &needle))
+                        });
+
+                    let id_matches = focal_id.to_string().contains(needle.as_str());
+                    let Some(snippet_post) = matched_post.or_else(|| {
+                        if id_matches {
+                            thread
+                                .focal_post
+                                .as_ref()
+                                .or_else(|| thread.ancestors.first())
+                        } else {
+                            None
+                        }
+                    }) else {
+                        continue;
+                    };
+
+                    let rep_post = thread
+                        .focal_post
+                        .as_ref()
+                        .or_else(|| thread.ancestors.first());
+                    let handle = rep_post
+                        .map(|p| p.author.handle.trim())
+                        .filter(|h| !h.is_empty());
+                    let route = XRoute::ConversationThread {
+                        status_id: focal_id,
+                        author_hint: handle.map(str::to_string),
+                    };
+                    let title = rep_post
+                        .map(|p| summarize_first_line(&p.text, 120))
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| route.default_title());
+                    let timestamp_unix = if snippet_post.created_at_unix > 0 {
+                        snippet_post.created_at_unix
+                    } else {
+                        ingested_at
+                    };
+                    let author = {
+                        let h = snippet_post.author.handle.trim();
+                        if !h.is_empty() {
+                            Some(format!("@{h}"))
+                        } else {
+                            handle.map(|fh| format!("@{fh}"))
+                        }
+                    };
+
+                    hits.push((
+                        timestamp_unix,
+                        focal_id,
+                        AgentSearchHit {
+                            plugin_id: crate::core::X_PLUGIN_ID.to_string(),
+                            source: "archive".to_string(),
+                            url: route.canonical_url(),
+                            title,
+                            snippet: summarize_snippet(&snippet_post.text, 240),
+                            author,
+                            timestamp_unix,
+                            replies_count: Some(thread.replies.len() as u64),
+                            is_archived: true,
+                            is_full_media_archived: full_media_int != 0,
+                        },
+                    ));
+                }
+            }
+
+            if let Ok(mut stmt) = conn.prepare(
+                r#"
+                SELECT status_id, ingested_at_unix, post_json
+                FROM posts
+                WHERE pinned != 0
+                ORDER BY created_at_unix DESC, status_id DESC
+                "#,
+            ) {
+                let rows: Vec<(i64, i64, String)> = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok)
+                    .collect();
+
+                for (sid_i64, ingested_at, post_json) in rows {
+                    let Ok(status_id) = u64::try_from(sid_i64) else {
+                        continue;
+                    };
+                    if !seen_status_ids.insert(status_id) {
+                        continue;
+                    }
+                    let Ok(post) = serde_json::from_str::<XPost>(&post_json) else {
+                        continue;
+                    };
+                    if !post_matches_needle(&post, &needle)
+                        && !status_id.to_string().contains(needle.as_str())
+                    {
+                        continue;
+                    }
+                    let handle = (!post.author.handle.trim().is_empty())
+                        .then(|| post.author.handle.trim().to_string());
+                    let route = XRoute::ConversationThread {
+                        status_id,
+                        author_hint: handle.clone(),
+                    };
+                    let title = {
+                        let first = summarize_first_line(&post.text, 120);
+                        if first.is_empty() {
+                            route.default_title()
+                        } else {
+                            first
+                        }
+                    };
+                    let timestamp_unix = if post.created_at_unix > 0 {
+                        post.created_at_unix
+                    } else {
+                        ingested_at
+                    };
+                    hits.push((
+                        timestamp_unix,
+                        status_id,
+                        AgentSearchHit {
+                            plugin_id: crate::core::X_PLUGIN_ID.to_string(),
+                            source: "archive".to_string(),
+                            url: route.canonical_url(),
+                            title,
+                            snippet: summarize_snippet(&post.text, 240),
+                            author: handle.map(|h| format!("@{h}")),
+                            timestamp_unix,
+                            replies_count: Some(post.reply_count),
+                            is_archived: true,
+                            is_full_media_archived: false,
+                        },
+                    ));
+                }
+            }
+        }
+
+        hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        hits.into_iter()
+            .take(limit)
+            .map(|(_, _, hit)| hit)
+            .collect()
+    }
+}
+
+fn post_matches_needle(post: &XPost, needle_lower: &str) -> bool {
+    post.text.to_ascii_lowercase().contains(needle_lower)
+        || post.author.handle.to_ascii_lowercase().contains(needle_lower)
+        || post.author.name.to_ascii_lowercase().contains(needle_lower)
+        || post
+            .quoted_post
+            .as_deref()
+            .is_some_and(|qp| post_matches_needle(qp, needle_lower))
+}
+
+fn summarize_first_line(text: &str, max_chars: usize) -> String {
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    truncate_chars(first, max_chars)
+}
+
+fn summarize_snippet(text: &str, max_chars: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_chars(&collapsed, max_chars)
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (idx, ch) in text.chars().enumerate() {
+        if idx >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
 }

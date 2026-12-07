@@ -3775,3 +3775,353 @@ fn test_open_file_explorer_target_resolution() {
         PluginEvent::KeybindAction(STREAM_ACTION_OPEN_FILE_EXPLORER.to_string()),
     );
 }
+
+#[test]
+fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
+    use scry_core::{ArchiveSettings, ShellSettings, TestSandbox};
+    use scry_plugin_reddit::model::comment::{
+        RedditComment, RedditCommentNode, RedditInlineMedia,
+    };
+    use scry_runtime::{
+        AgentArchiveListOptions, AgentFetchOptions, AgentSearchOptions, AgentSearchScope,
+        ShellProfile, sha256_hex,
+    };
+
+    // Valid minimal 1x1 PNG bytes so `verify_media_payload` succeeds.
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    let sandbox = TestSandbox::new("reddit_agent_bridge");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
+    let shell_settings = ShellSettings::default();
+    let ctx = profile.plugin_context_for("reddit", &shell_settings);
+    let core = RedditCore::new();
+
+    // 1. claims_cli_url
+    assert!(core.claims_cli_url(&ctx, "https://www.reddit.com/r/rust/comments/abc123/title/"));
+    assert!(core.claims_cli_url(&ctx, "https://old.reddit.com/r/rust/hot"));
+    assert!(core.claims_cli_url(&ctx, "https://redd.it/abc123"));
+    assert!(core.claims_cli_url(&ctx, "r/rust"));
+    assert!(!core.claims_cli_url(&ctx, "https://boards.4chan.org/g/"));
+    assert!(!core.claims_cli_url(&ctx, "https://x.com/rustlang"));
+
+    // Seed RedditStore with:
+    // - rolling (unarchived) thread `roll1`
+    // - archived thread `arch_old` (full_media_archived = false)
+    // - archived thread `arch_new` (full_media_archived = true) with image + nested comments + cached media
+    let store = RedditStore::new_with_rolling_dir(
+        ctx.plugin_data_dir.clone(),
+        ctx.rolling_cache_dir.clone(),
+    );
+    let img_url = "https://i.redd.it/ferris_arch.png";
+    let comment_img_url = "https://i.redd.it/comment_pic.png";
+
+    let rolling_tree = RedditCommentTree {
+        submission: RedditSubmission {
+            id: "roll1".to_string(),
+            fullname: "t3_roll1".to_string(),
+            subreddit: "rust".to_string(),
+            author: "temp_op".to_string(),
+            title: "Rolling unarchived thread".to_string(),
+            selftext: "Should not appear in permanent archive list".to_string(),
+            permalink: "/r/rust/comments/roll1/rolling_unarchived/".to_string(),
+            url: "https://www.reddit.com/r/rust/comments/roll1/rolling_unarchived/".to_string(),
+            domain: "self.rust".to_string(),
+            score: 5,
+            num_comments: 0,
+            created_utc: 1_700_000_050,
+            flair_text: None,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            media: RedditMediaKind::SelfText,
+            crosspost: None,
+        },
+        roots: Vec::new(),
+    };
+    let old_archived_tree = RedditCommentTree {
+        submission: RedditSubmission {
+            id: "arch_old".to_string(),
+            fullname: "t3_arch_old".to_string(),
+            subreddit: "programming".to_string(),
+            author: "old_op".to_string(),
+            title: "Older archived design notes".to_string(),
+            selftext: "Memory safety discussion".to_string(),
+            permalink: "/r/programming/comments/arch_old/older_archived/".to_string(),
+            url: "https://www.reddit.com/r/programming/comments/arch_old/older_archived/"
+                .to_string(),
+            domain: "self.programming".to_string(),
+            score: 77,
+            num_comments: 1,
+            created_utc: 1_700_000_100,
+            flair_text: None,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            media: RedditMediaKind::SelfText,
+            crosspost: None,
+        },
+        roots: Vec::new(),
+    };
+    let new_archived_tree = RedditCommentTree {
+        submission: RedditSubmission {
+            id: "arch_new".to_string(),
+            fullname: "t3_arch_new".to_string(),
+            subreddit: "rust".to_string(),
+            author: "ferris_op".to_string(),
+            title: "Async Rust Architecture Guide".to_string(),
+            selftext: "Deep dive into async runtime internals.".to_string(),
+            permalink: "/r/rust/comments/arch_new/async_rust_architecture/".to_string(),
+            url: img_url.to_string(),
+            domain: "i.redd.it".to_string(),
+            score: 350,
+            num_comments: 2,
+            created_utc: 1_700_000_200,
+            flair_text: None,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            media: RedditMediaKind::Image {
+                url: img_url.to_string(),
+                thumb_url: None,
+                width: Some(640),
+                height: Some(480),
+            },
+            crosspost: None,
+        },
+        roots: vec![RedditCommentNode::Comment {
+            comment: RedditComment {
+                id: "c10".to_string(),
+                fullname: "t1_c10".to_string(),
+                parent_id: "t3_arch_new".to_string(),
+                author: "alice".to_string(),
+                body: "Great writeup on tokio work stealing!".to_string(),
+                score: 42,
+                created_utc: 1_700_000_210,
+                depth: 0,
+                is_submitter: false,
+                stickied: false,
+                distinguished: None,
+                author_flair: None,
+                permalink: "/r/rust/comments/arch_new/async_rust_architecture/c10/".to_string(),
+                inline_media: Vec::new(),
+            },
+            replies: vec![RedditCommentNode::Comment {
+                comment: RedditComment {
+                    id: "c11".to_string(),
+                    fullname: "t1_c11".to_string(),
+                    parent_id: "t1_c10".to_string(),
+                    author: "bob".to_string(),
+                    body: "Here is a diagram of the scheduler queue.".to_string(),
+                    score: 19,
+                    created_utc: 1_700_000_220,
+                    depth: 1,
+                    is_submitter: false,
+                    stickied: false,
+                    distinguished: None,
+                    author_flair: None,
+                    permalink: "/r/rust/comments/arch_new/async_rust_architecture/c11/".to_string(),
+                    inline_media: vec![RedditInlineMedia {
+                        id: "m_inline".to_string(),
+                        url: comment_img_url.to_string(),
+                        thumb_url: None,
+                        is_gif: false,
+                        width: Some(320),
+                        height: Some(240),
+                    }],
+                },
+                replies: Vec::new(),
+            }],
+        }],
+    };
+
+    let archive_cfg = ArchiveSettings::default();
+    store
+        .save_thread(&rolling_tree, archive_cfg, false, false, 1_700_000_050)
+        .expect("save rolling");
+    store
+        .save_thread(&old_archived_tree, archive_cfg, true, false, 1_700_000_100)
+        .expect("save old archived");
+    store
+        .save_thread(&new_archived_tree, archive_cfg, true, true, 1_700_000_200)
+        .expect("save new archived");
+    let cached_op_img = store
+        .persist_verified_image_for_submission(Some("arch_new"), img_url, TINY_PNG, 1_700_000_201)
+        .expect("persist OP media");
+    let cached_comment_img = store
+        .persist_verified_image_for_submission(
+            Some("arch_new"),
+            comment_img_url,
+            TINY_PNG,
+            1_700_000_202,
+        )
+        .expect("persist comment media");
+
+    // 2. agent_list_archives: newest-first, excludes rolling, honors query / full_media_only / pagination
+    let all_arch = core
+        .agent_list_archives(&ctx, &AgentArchiveListOptions::default())
+        .expect("list archives");
+    assert_eq!(all_arch.len(), 2);
+    assert_eq!(all_arch[0].thread_id, "arch_new");
+    assert_eq!(all_arch[0].plugin_id, "reddit");
+    assert_eq!(all_arch[0].container, "r/rust");
+    assert!(all_arch[0].is_full_media_archived);
+    assert_eq!(all_arch[1].thread_id, "arch_old");
+    assert!(!all_arch[1].is_full_media_archived);
+
+    let full_only = core
+        .agent_list_archives(
+            &ctx,
+            &AgentArchiveListOptions {
+                full_media_only: true,
+                ..Default::default()
+            },
+        )
+        .expect("list full media only");
+    assert_eq!(full_only.len(), 1);
+    assert_eq!(full_only[0].thread_id, "arch_new");
+
+    let queried = core
+        .agent_list_archives(
+            &ctx,
+            &AgentArchiveListOptions {
+                query: Some("memory safety".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("list queried");
+    assert_eq!(queried.len(), 1);
+    assert_eq!(queried[0].thread_id, "arch_old");
+
+    let paged = core
+        .agent_list_archives(
+            &ctx,
+            &AgentArchiveListOptions {
+                limit: 1,
+                offset: 1,
+                ..Default::default()
+            },
+        )
+        .expect("list paged");
+    assert_eq!(paged.len(), 1);
+    assert_eq!(paged[0].thread_id, "arch_old");
+
+    // 3. agent_search(Archive)
+    let search_hits = core
+        .agent_search(
+            &ctx,
+            &AgentSearchOptions {
+                query: "work stealing".to_string(),
+                scope: AgentSearchScope::Archive,
+                plugin: Some("reddit".to_string()),
+                target: None,
+                limit: 10,
+            },
+        )
+        .expect("archive search");
+    assert_eq!(search_hits.len(), 1);
+    assert_eq!(search_hits[0].plugin_id, "reddit");
+    assert_eq!(search_hits[0].source, "archive");
+    assert!(search_hits[0].is_archived);
+    assert!(search_hits[0].is_full_media_archived);
+    assert!(search_hits[0].snippet.contains("work stealing"));
+
+    // 4. agent_fetch on archived thread (full, paginated, post_ids, media_only)
+    let thread_url = "https://www.reddit.com/r/rust/comments/arch_new/async_rust_architecture/";
+    let doc = core
+        .agent_fetch(&ctx, thread_url, &AgentFetchOptions::default())
+        .expect("fetch archived thread");
+    assert_eq!(doc.plugin_id, "reddit");
+    assert_eq!(doc.route_kind, "thread");
+    assert!(doc.is_archived);
+    assert!(doc.is_full_media_archived);
+    assert_eq!(doc.total_items, 3);
+    assert_eq!(doc.items.len(), 3);
+    assert!(doc.items[0].is_op);
+    assert_eq!(doc.items[0].id, "arch_new");
+    assert_eq!(doc.items[0].parent_id, None);
+    assert_eq!(doc.items[0].score, Some(350));
+    assert_eq!(doc.items[0].media.len(), 1);
+    assert_eq!(doc.items[0].media[0].local_path, Some(cached_op_img.clone()));
+    assert_eq!(doc.items[1].id, "c10");
+    assert_eq!(doc.items[1].parent_id.as_deref(), Some("arch_new"));
+    assert_eq!(doc.items[2].id, "c11");
+    assert_eq!(doc.items[2].parent_id.as_deref(), Some("c10"));
+    assert_eq!(
+        doc.items[2].media[0].local_path,
+        Some(cached_comment_img.clone())
+    );
+
+    let paged_doc = core
+        .agent_fetch(
+            &ctx,
+            thread_url,
+            &AgentFetchOptions {
+                offset: 1,
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+        .expect("fetch paged");
+    assert_eq!(paged_doc.total_items, 3);
+    assert_eq!(paged_doc.items.len(), 1);
+    assert_eq!(paged_doc.items[0].id, "c10");
+
+    let media_only_doc = core
+        .agent_fetch(
+            &ctx,
+            thread_url,
+            &AgentFetchOptions {
+                media_only: true,
+                ..Default::default()
+            },
+        )
+        .expect("fetch media only");
+    assert_eq!(media_only_doc.total_items, 2);
+    assert_eq!(media_only_doc.items[0].id, "arch_new");
+    assert_eq!(media_only_doc.items[1].id, "c11");
+
+    let by_id_doc = core
+        .agent_fetch(
+            &ctx,
+            thread_url,
+            &AgentFetchOptions {
+                post_ids: vec!["c11".to_string()],
+                ..Default::default()
+            },
+        )
+        .expect("fetch by post_id");
+    assert_eq!(by_id_doc.total_items, 1);
+    assert_eq!(by_id_doc.items[0].id, "c11");
+
+    // 5. agent_save_media from local RedditStore into SavedMedia (OP & comment media)
+    let saved_op = core
+        .agent_save_media(&ctx, thread_url, None, 0, None)
+        .expect("save OP media into SavedMedia");
+    assert_eq!(saved_op.plugin_id, "reddit");
+    assert_eq!(saved_op.source_url, img_url);
+    assert_eq!(saved_op.bytes, TINY_PNG.len());
+    assert_eq!(saved_op.sha256, sha256_hex(TINY_PNG));
+    assert!(saved_op.saved_path.starts_with(&ctx.saved_media_dir));
+    assert_eq!(std::fs::read(&saved_op.saved_path).expect("read saved"), TINY_PNG);
+
+    let explicit_out = sandbox.path().join("exports").join("diagram.png");
+    let saved_comment = core
+        .agent_save_media(&ctx, thread_url, Some("c11"), 0, Some(&explicit_out))
+        .expect("save comment media to explicit path");
+    assert_eq!(saved_comment.saved_path, explicit_out);
+    assert_eq!(saved_comment.source_url, comment_img_url);
+    assert_eq!(saved_comment.sha256, sha256_hex(TINY_PNG));
+    assert_eq!(std::fs::read(&explicit_out).expect("read explicit"), TINY_PNG);
+}

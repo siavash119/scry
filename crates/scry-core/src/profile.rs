@@ -1570,6 +1570,15 @@ pub struct ExternalOpenRequest {
     pub profile_dir: Option<std::path::PathBuf>,
 }
 
+/// Returns `true` when `subcommand` is one of the top-level `AgentBridge` CLI subcommands
+/// shared across multi-plugin `scry` and standalone binaries.
+pub fn is_agent_bridge_cli_subcommand(subcommand: &str) -> bool {
+    matches!(
+        subcommand,
+        "fetch" | "search" | "archive" | "save-media" | "tabs" | "open" | "mcp"
+    )
+}
+
 impl ExternalOpenRequest {
     pub fn is_empty_default(&self) -> bool {
         self.urls.is_empty() && !self.new_window && !self.private_tab && !self.private_window
@@ -1670,6 +1679,12 @@ where
                 args: raw[1..].to_vec(),
             });
         }
+        if is_agent_bridge_cli_subcommand(first) {
+            return Ok(ParsedShellCli::ShellSubcommand {
+                subcommand: first.to_string(),
+                args: raw[1..].to_vec(),
+            });
+        }
         if let Some(pos) = raw.iter().position(|a| subcommands.contains(&a.as_str()))
             && !raw[..pos].iter().any(|a| a == "--")
         {
@@ -1683,7 +1698,9 @@ where
             });
         }
     } else {
-        if matches!(first, "import-cookies" | "download" | "screenshot") {
+        if matches!(first, "import-cookies" | "download" | "screenshot")
+            || is_agent_bridge_cli_subcommand(first)
+        {
             return Ok(ParsedShellCli::ShellSubcommand {
                 subcommand: first.to_string(),
                 args: raw[1..].to_vec(),
