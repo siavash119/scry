@@ -39,9 +39,14 @@ cargo build --release -p scry-x
 cargo build --release -p scry-chan --no-default-features --features egui
 cargo build --release -p scry-x --no-default-features --features egui-glow
 
-# Build & package Linux + Windows `.7z` release archives (`scry` default, or `scry-chan`, `scry-x`, `all`)
-./scripts/build.sh
-./scripts/build.sh all
+# Build & package multi-OS release archives into ./release/ (`.tar.gz` for Linux/macOS, `.zip` for Windows + SHA256SUMS.txt)
+# `scry` packages `chan,x,reddit` (without `notes`); omit 3rd arg to build all OS targets supported on this host
+./scripts/build.sh                                # scry (iced), all host-supported OS targets
+./scripts/build.sh scry all host                  # scry (iced + egui), current host OS/arch only
+./scripts/build.sh scry all linux-x86_64          # scry (iced + egui), Linux x86_64
+./scripts/build.sh scry all windows-x86_64        # scry (iced + egui), Windows x86_64 via cargo-xwin
+./scripts/build.sh all all all                    # scry + scry-chan + scry-x, iced + egui, all host-supported OS targets
+# Native 4-pack releases (linux-x86_64, linux-aarch64, windows-x86_64, macos-aarch64) also run automatically via .github/workflows/release.yml on `v*` tags.
 ```
 
 ## Running & CLI Usage

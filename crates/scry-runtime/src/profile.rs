@@ -628,6 +628,7 @@ pub fn send_desktop_notification(app_name: &str, title: &str, body: &str) {
     }
     #[cfg(target_os = "macos")]
     {
+        let _ = app_name;
         let escaped_title = title.replace('\\', "\\\\").replace('"', "\\\"");
         let escaped_body = body.replace('\\', "\\\\").replace('"', "\\\"");
         let script =

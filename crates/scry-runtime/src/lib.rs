@@ -413,6 +413,7 @@ mod tests {
         assert!(open_native_media_player("/tmp/video.mp4", true).is_ok());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_toolkit_namespaced_ipc_isolation_stale_cleanup_and_no_ipc_bypass() {
         use scry_core::ExternalOpenRequest;

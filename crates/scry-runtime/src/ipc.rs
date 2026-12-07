@@ -1,6 +1,8 @@
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::time::Duration;
 
 use scry_core::ExternalOpenRequest;
@@ -173,7 +175,7 @@ pub fn send_external_open_if_running(socket_path: &Path, request: &ExternalOpenR
     }
     #[cfg(not(unix))]
     {
-        let _ = socket_path;
+        let _ = (socket_path, request);
         false
     }
 }
