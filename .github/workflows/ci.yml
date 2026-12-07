@@ -27,7 +27,7 @@ jobs:
           - name: Windows x86_64
             os: windows-latest
           - name: macOS aarch64
-            os: macos-14
+            os: macos-latest
 
     steps:
       - name: Checkout

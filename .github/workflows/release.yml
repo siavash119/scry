@@ -51,12 +51,12 @@ jobs:
             bin_ext: ".exe"
             frontend: egui
           - os_target: macos-aarch64
-            runner: macos-14
+            runner: macos-latest
             archive_ext: tar.gz
             bin_ext: ""
             frontend: iced
           - os_target: macos-aarch64
-            runner: macos-14
+            runner: macos-latest
             archive_ext: tar.gz
             bin_ext: ""
             frontend: egui
