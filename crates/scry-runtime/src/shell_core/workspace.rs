@@ -1289,9 +1289,7 @@ where
             self.chrome.remove(wid);
             self.sidebar_widths.remove(wid);
             self.media.remove_surface_pass(wid.as_u64());
-            if self.media_lightbox.is_open && self.media_lightbox.window_id == Some(*wid) {
-                let _ = self.close_media_lightbox_internal();
-            }
+            let _ = self.close_active_modal_for_window(*wid);
             fx.closed_windows.push(*wid);
         }
         for (wid, geom) in &ws_fx.opened_windows {
@@ -1489,8 +1487,10 @@ where
         let no_private_left =
             ws_fx.all_private_closed || (closed_any_private_tab && !self.workspace.has_any_private_context());
         if no_private_left {
-            if self.media_lightbox.is_open && self.media_lightbox.is_private {
-                let _ = self.close_media_lightbox_internal();
+            if matches!(self.active_modal, crate::shell_core::ActiveModal::MediaLightbox(_))
+                && self.media_lightbox.is_private
+            {
+                let _ = self.close_active_modal_internal();
             }
             self.private_screenshot_epoch.fetch_add(1, Ordering::AcqRel);
             if self.clipboard_holds_private_screenshot {
@@ -1543,7 +1543,7 @@ where
         if let Some(filter_opt) = activated_archive_filter {
             self.archive_explorer.plugin_filter = filter_opt;
             self.archive_explorer.pending_delete = None;
-            self.refresh_archive_explorer_entries();
+            fx.merge(self.spawn_archive_explorer_refresh());
         }
         self.sync_media_active_tabs();
         if let Some(affected) = ws_fx.affected_tab

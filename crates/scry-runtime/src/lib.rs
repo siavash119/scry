@@ -90,7 +90,8 @@ pub use player::{
 pub use plugin::{
     AuthRecoveryRequest, AuthRecoveryResolution, ClipboardPayload, ClipboardReadData,
     ClipboardReadKind, ClipboardReadRequest, CrossUrlMode, CrossUrlRequest, FocusCycleIntent,
-    FocusTarget, InFlightTaskGuard, InFlightTracker, LivePluginTab, OpenPanelInfo, PluginBoxFuture, PluginCore, PluginEvent, PluginHeaderContext,
+    FocusTarget, InFlightTaskGuard, InFlightTracker, LivePluginTab, OpenPanelInfo,
+    PluginArchiveRunner, PluginBoxFuture, PluginCore, PluginEvent, PluginHeaderContext,
     PluginInputEvent, PluginInputRole, PluginOutcome, PluginPanelAction, PluginScreenshotRequest,
     PluginSnapshot, PluginStateRef, PluginSubscriptions, PluginTask, PluginTimerSpec,
     PluginTopology, PluginUpdateContext, PluginWakeupSpec, PreparedStreamScreenshot,
@@ -145,11 +146,12 @@ pub use settings_spec::{
     should_stack_choice_or_button_row,
 };
 pub use shell_core::{
-    ActiveSurface, ArchiveExplorerAction, ArchiveExplorerState, DesktopNotificationRecord,
-    HostCapabilities, HostEffects, LogicalPanelId, LogicalPanelState, LogicalPanelUiAction,
-    MediaLightboxAction, MediaLightboxItem, MediaLightboxRequest, MediaLightboxState,
-    MediaLightboxZoom, PanelFrame, PendingArchiveDelete,
-    QuickSwitcherAction, QuickSwitcherState, RuntimeWindowChrome, SettingsWindowFrame, ShellAction, ShellBoot, ShellCore, ShellFocusRequest,
+    ActiveModal, ActiveSurface, ArchiveExplorerAction, ArchiveExplorerState, DesktopNotificationRecord,
+    HostCapabilities, HostEffects, LightboxOriginalFetcher, LogicalPanelId, LogicalPanelState,
+    LogicalPanelUiAction, MediaLightboxAction, MediaLightboxItem, MediaLightboxRequest,
+    MediaLightboxState, MediaLightboxZoom, PanelFrame, PendingArchiveDelete,
+    QuickSwitcherAction, QuickSwitcherState, RuntimeWindowChrome, SettingsWindowFrame, ShellAction,
+    ShellAsyncFuture, ShellBoot, ShellCore, ShellFocusRequest,
     ShellFrame, ViewLifecycleStep, WindowFrame, apply_plugin_outcome_core_mutations,
     apply_settings_tab_section_update, format_archive_entry_metadata, format_archive_entry_scope,
     resolve_container_view_mode, resolve_target_window,

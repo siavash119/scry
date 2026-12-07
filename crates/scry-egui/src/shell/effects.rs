@@ -259,12 +259,12 @@ impl BrowserShell {
         self.spawn_plugin_task(fx.plugin_tasks);
 
         if let Some(rt) = shared_tokio_runtime() {
-            for fut in fx.settings_async_tasks {
+            for fut in fx.shell_tasks {
                 let tx = self.async_tx.clone();
                 let repaint = Arc::clone(&self.repaint_ctx);
                 let handle = rt.spawn(async move {
-                    let sev = fut.await;
-                    let _ = tx.send(AsyncShellEvent::Settings(sev));
+                    let action = fut.await;
+                    let _ = tx.send(AsyncShellEvent::ShellAction(Box::new(action)));
                     if let Ok(guard) = repaint.lock() {
                         guard.request_all();
                     }
@@ -318,6 +318,9 @@ impl BrowserShell {
                 }
                 AsyncShellEvent::Settings(sev) => {
                     let _ = self.dispatch_shell(ShellAction::Settings(sev));
+                }
+                AsyncShellEvent::ShellAction(action) => {
+                    let _ = self.dispatch_shell(*action);
                 }
                 AsyncShellEvent::ExternalOpen(req) => {
                     let _ = self.dispatch_shell(ShellAction::ExternalOpen(req));
@@ -616,7 +619,7 @@ impl BrowserShell {
                 ShellAction::SaveScreenshotAsPicked { tab_id, path } => {
                     Some(AsyncShellEvent::SaveScreenshotAsPicked { tab_id, path })
                 }
-                _ => None,
+                other => Some(AsyncShellEvent::ShellAction(Box::new(other))),
             }
         }
 

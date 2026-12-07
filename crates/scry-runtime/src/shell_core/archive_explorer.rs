@@ -60,6 +60,8 @@ pub struct ArchiveExplorerState {
     pub pending_delete: Option<PendingArchiveDelete>,
     pub status_message: Option<String>,
     pub loaded_once: bool,
+    pub is_loading: bool,
+    pub request_gen: u64,
 }
 
 /// Canonical scope pill label shared by `scry-iced` and `scry-egui` `scry://archive` cards.
@@ -150,8 +152,110 @@ where
                 focus: true,
             },
         );
-        self.refresh_archive_explorer_entries();
-        self.commit_workspace_effects(ws_fx)
+        let mut fx = self.commit_workspace_effects(ws_fx);
+        fx.merge(self.spawn_archive_explorer_refresh());
+        fx
+    }
+
+    /// Spawns a non-blocking off-thread refresh of `ArchiveExplorerState` via `HostEffects::shell_tasks`,
+    /// guarded by a monotonic `request_gen` counter so stale results from rapid typing are dropped
+    /// while keeping previous rows visible to prevent flicker.
+    pub(super) fn spawn_archive_explorer_refresh(&mut self) -> HostEffects {
+        let profile = self.settings.profile().clone();
+        let shell_settings = (*self.settings).clone();
+        self.archive_explorer.available_plugins = self
+            .router
+            .as_ref()
+            .archive_explorer_plugins(&profile, &shell_settings);
+        let query = self.archive_explorer.query.trim();
+        let opts = AgentArchiveListOptions {
+            plugin: self.archive_explorer.plugin_filter.clone(),
+            query: (!query.is_empty()).then(|| query.to_string()),
+            full_media_only: self.archive_explorer.full_media_only,
+            limit: 500,
+            offset: 0,
+        };
+        self.archive_explorer.request_gen = self.archive_explorer.request_gen.wrapping_add(1);
+        let request_gen = self.archive_explorer.request_gen;
+        self.archive_explorer.is_loading = true;
+
+        let fut = self
+            .router
+            .as_ref()
+            .spawn_list_archives_task(&profile, &shell_settings, opts);
+        let mut fx = HostEffects::none();
+        fx.shell_tasks.push(Box::pin(async move {
+            crate::shell_core::ShellAction::ArchiveExplorerLoaded {
+                request_gen,
+                result: fut.await,
+            }
+        }));
+        fx
+    }
+
+    /// Applies an off-thread `ArchiveExplorerLoaded` completion if its generation is still current.
+    pub(super) fn handle_archive_explorer_loaded(
+        &mut self,
+        request_gen: u64,
+        result: Result<Vec<AgentArchiveEntry>, String>,
+    ) -> HostEffects {
+        if request_gen != self.archive_explorer.request_gen {
+            return HostEffects::none();
+        }
+        self.archive_explorer.is_loading = false;
+        match result {
+            Ok(entries) => {
+                self.archive_explorer.entries = entries;
+                if self.archive_explorer.entries.is_empty() {
+                    self.archive_explorer.focused_idx = 0;
+                } else {
+                    self.archive_explorer.focused_idx = self
+                        .archive_explorer
+                        .focused_idx
+                        .min(self.archive_explorer.entries.len() - 1);
+                }
+                self.archive_explorer.loaded_once = true;
+            }
+            Err(err) => {
+                self.archive_explorer.status_message = Some(err);
+                self.archive_explorer.loaded_once = true;
+            }
+        }
+        HostEffects::none()
+    }
+
+    pub(super) fn handle_archive_explorer_deleted(
+        &mut self,
+        result: Result<(), String>,
+    ) -> HostEffects {
+        match result {
+            Ok(()) => {
+                self.archive_explorer.status_message =
+                    Some("Deleted archived entry".to_string());
+                self.spawn_archive_explorer_refresh()
+            }
+            Err(err) => {
+                self.archive_explorer.status_message = Some(format!("Delete failed: {err}"));
+                HostEffects::none()
+            }
+        }
+    }
+
+    pub(super) fn handle_archive_explorer_rescanned(
+        &mut self,
+        result: Result<String, String>,
+    ) -> HostEffects {
+        match result {
+            Ok(summary) => {
+                self.archive_explorer.status_message = Some(summary);
+                self.spawn_archive_explorer_refresh()
+            }
+            Err(err) => {
+                self.archive_explorer.status_message =
+                    Some(format!("Archive rescan failed: {err}"));
+                HostEffects::none()
+            }
+        }
     }
 
     /// Synchronously refreshes the `ArchiveExplorerState` entries from all enabled plugins'
@@ -287,8 +391,7 @@ where
             ArchiveExplorerAction::Refresh => {
                 self.archive_explorer.pending_delete = None;
                 self.archive_explorer.status_message = None;
-                self.refresh_archive_explorer_entries();
-                HostEffects::none()
+                self.spawn_archive_explorer_refresh()
             }
             ArchiveExplorerAction::SetPluginFilter(filter) => {
                 self.archive_explorer.plugin_filter = filter
@@ -296,20 +399,17 @@ where
                     .filter(|s| !s.is_empty() && s != "all");
                 self.archive_explorer.pending_delete = None;
                 self.archive_explorer.status_message = None;
-                self.refresh_archive_explorer_entries();
-                HostEffects::none()
+                self.spawn_archive_explorer_refresh()
             }
             ArchiveExplorerAction::SetQuery(q) => {
                 self.archive_explorer.query = q;
                 self.archive_explorer.pending_delete = None;
-                self.refresh_archive_explorer_entries();
-                HostEffects::none()
+                self.spawn_archive_explorer_refresh()
             }
             ArchiveExplorerAction::ToggleFullMediaOnly => {
                 self.archive_explorer.full_media_only = !self.archive_explorer.full_media_only;
                 self.archive_explorer.pending_delete = None;
-                self.refresh_archive_explorer_entries();
-                HostEffects::none()
+                self.spawn_archive_explorer_refresh()
             }
             ArchiveExplorerAction::OpenEntry { url, background } => {
                 let mut fx = HostEffects::none();
@@ -371,25 +471,21 @@ where
                 };
                 let profile = self.settings.profile().clone();
                 let shell_settings = (*self.settings).clone();
-                match self.router.as_ref().delete_archive_entry(
+                self.archive_explorer.status_message =
+                    Some(format!("Deleting '{}'…", target.title));
+                let fut = self.router.as_ref().spawn_delete_archive_task(
                     &profile,
                     &shell_settings,
                     &target.plugin_id,
-                    &target.site,
-                    &target.container,
-                    &target.thread_id,
-                ) {
-                    Ok(()) => {
-                        self.archive_explorer.status_message =
-                            Some(format!("Deleted archived entry '{}'", target.title));
-                        self.refresh_archive_explorer_entries();
-                    }
-                    Err(err) => {
-                        self.archive_explorer.status_message =
-                            Some(format!("Delete failed: {err}"));
-                    }
-                }
-                HostEffects::none()
+                    target.site,
+                    target.container,
+                    target.thread_id,
+                );
+                let mut fx = HostEffects::none();
+                fx.shell_tasks.push(Box::pin(async move {
+                    crate::shell_core::ShellAction::ArchiveExplorerDeleted { result: fut.await }
+                }));
+                fx
             }
             ArchiveExplorerAction::RescanPlugin {
                 plugin_id,
@@ -397,22 +493,22 @@ where
             } => {
                 let profile = self.settings.profile().clone();
                 let shell_settings = (*self.settings).clone();
-                match self.router.as_ref().rescan_plugin_archive(
+                self.archive_explorer.status_message = Some(if clean_rebuild {
+                    "Rebuilding archive DB…".to_string()
+                } else {
+                    "Rescanning archive…".to_string()
+                });
+                let fut = self.router.as_ref().spawn_rescan_archive_task(
                     &profile,
                     &shell_settings,
                     &plugin_id,
                     clean_rebuild,
-                ) {
-                    Ok(summary) => {
-                        self.archive_explorer.status_message = Some(summary);
-                        self.refresh_archive_explorer_entries();
-                    }
-                    Err(err) => {
-                        self.archive_explorer.status_message =
-                            Some(format!("Archive rescan failed: {err}"));
-                    }
-                }
-                HostEffects::none()
+                );
+                let mut fx = HostEffects::none();
+                fx.shell_tasks.push(Box::pin(async move {
+                    crate::shell_core::ShellAction::ArchiveExplorerRescanned { result: fut.await }
+                }));
+                fx
             }
         }
     }

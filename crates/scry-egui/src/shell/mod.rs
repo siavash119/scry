@@ -76,6 +76,7 @@ enum AsyncShellEvent {
         tab_id: TabId,
         path: Option<PathBuf>,
     },
+    ShellAction(Box<ShellAction>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

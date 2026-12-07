@@ -5,12 +5,12 @@
 #![cfg(feature = "notes")]
 
 use scry_core::{
-    CardMediaTileKind, DomainKeyCode, DomainNamedKey, KeyPressInput, MediaKey, TabModifyOp,
-    TestSandbox, WindowGeometry,
+    CardMediaTileKind, DomainKeyCode, DomainNamedKey, KeyPressInput, MediaKey,
+    STREAM_ACTION_SAVE_FOCUSED_MEDIA, TabModifyOp, TestSandbox, WindowGeometry,
 };
 use scry_plugin_notes::NotesPlugin;
 use scry_runtime::{
-    MediaLightboxAction, MediaLightboxItem, MediaLightboxRequest, MediaLightboxZoom,
+    ActiveModal, MediaLightboxAction, MediaLightboxItem, MediaLightboxRequest, MediaLightboxZoom,
     RuntimeRouter, RuntimeWindowId, ShellAction, ShellBoot, ShellCore, ShellProfile,
 };
 
@@ -22,12 +22,13 @@ const TINY_PNG: &[u8] = &[
     0x42, 0x60, 0x82,
 ];
 
-#[test]
-fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cleanup() {
+#[tokio::test]
+async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cleanup() {
     let sandbox = TestSandbox::new("media_lightbox_e2e");
     let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
     let router = RuntimeRouter::new().with_plugin(NotesPlugin::new());
     let (mut core, _) = ShellCore::boot(ShellBoot::new(profile, router));
+    core.set_settle_capture(true);
     let win1 = core.workspace().focused_id().expect("initial window");
 
     // Stage a real disk image and an ephemeral (private) image in MediaStore.
@@ -50,6 +51,7 @@ fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cleanup(
                 suggested_filename: "clip.mp4".to_string(),
                 external_url: Some("https://example.test/clip.mp4".to_string()),
                 natural_dims: Some((1280, 720)),
+                original_fetcher: None,
             }],
             initial_index: 0,
             is_private: false,
@@ -80,6 +82,7 @@ fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cleanup(
                     suggested_filename: "disk_pic.png".to_string(),
                     external_url: None,
                     natural_dims: Some((1, 1)),
+                    original_fetcher: None,
                 },
                 MediaLightboxItem {
                     media_key: ephem_key.clone(),
@@ -90,6 +93,7 @@ fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cleanup(
                     suggested_filename: "private_pic.png".to_string(),
                     external_url: None,
                     natural_dims: Some((1, 1)),
+                    original_fetcher: None,
                 },
                 MediaLightboxItem {
                     media_key: MediaKey::Ephemeral("missing_video_2".to_string()),
@@ -100,6 +104,7 @@ fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cleanup(
                     suggested_filename: "stream.webm".to_string(),
                     external_url: Some("https://example.test/stream.webm".to_string()),
                     natural_dims: Some((1920, 1080)),
+                    original_fetcher: None,
                 },
             ],
             initial_index: 0,
@@ -140,7 +145,7 @@ fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cleanup(
     });
     assert_eq!(core.media_lightbox().zoom, MediaLightboxZoom::Fit);
 
-    // 4. Quick-Save disk image via `Alt+Shift+m` into saved_media_dir.
+    // 4. Quick-Save disk image via `Alt+Shift+m` into saved_media_dir (off-thread via shell_tasks).
     let _ = core.dispatch(ShellAction::KeyPressed {
         window_id: Some(win1),
         input: KeyPressInput::char("m", DomainKeyCode::KeyM)
@@ -148,6 +153,7 @@ fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cleanup(
             .with_shift(),
         is_input_focused: false,
     });
+    let _ = core.settle().await;
     let saved_dir = core
         .settings()
         .profile()
@@ -170,6 +176,7 @@ fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cleanup(
     let _ = core.dispatch(ShellAction::MediaLightboxSaveAsPicked {
         path: Some(explicit_dest.clone()),
     });
+    let _ = core.settle().await;
     assert!(
         explicit_dest.is_file(),
         "Save As must export ephemeral private image bytes to explicit destination"
@@ -203,7 +210,7 @@ fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cleanup(
         is_input_focused: false,
     });
     assert_eq!(core.media_lightbox().index, 0);
-    // Ctrl+Alt+m Save As in sandbox mode writes directly to default saved_media_dir path.
+    // Ctrl+Alt+m Save As in sandbox mode writes directly to default saved_media_dir path off-thread.
     let _ = core.dispatch(ShellAction::KeyPressed {
         window_id: Some(win1),
         input: KeyPressInput::char("m", DomainKeyCode::KeyM)
@@ -211,6 +218,7 @@ fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cleanup(
             .with_alt(),
         is_input_focused: false,
     });
+    let _ = core.settle().await;
     assert!(
         core.media_lightbox()
             .status_message
@@ -259,6 +267,7 @@ fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cleanup(
                 suggested_filename: "disk_pic.png".to_string(),
                 external_url: None,
                 natural_dims: Some((1, 1)),
+                original_fetcher: None,
             }],
             initial_index: 0,
             is_private: false,
@@ -310,6 +319,7 @@ fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cleanup(
                 suggested_filename: "secret.png".to_string(),
                 external_url: None,
                 natural_dims: Some((1, 1)),
+                original_fetcher: None,
             }],
             initial_index: 0,
             is_private: true,
@@ -341,7 +351,87 @@ fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cleanup(
         "closing the private window must clear private MediaLightbox metadata"
     );
 
-    // Unused variant sanity check: Close when already closed is a safe no-op.
+    // 11. ActiveModal exclusivity: opening QuickSwitcher while MediaLightbox is open closes
+    //     MediaLightbox, and rebound SavedMedia keybinds are honored inside MediaLightbox.
+    core.settings_mut()
+        .set_stream_keybind(STREAM_ACTION_SAVE_FOCUSED_MEDIA, "Ctrl+Shift+y");
+    let _ = core.dispatch(ShellAction::OpenMediaLightbox {
+        window_id: Some(win1),
+        request: MediaLightboxRequest {
+            items: vec![MediaLightboxItem {
+                media_key: MediaKey::Disk(sandbox.path().join("sample_disk.png")),
+                fallback_thumbnail: None,
+                kind: CardMediaTileKind::Image,
+                title: "Rebound Test".to_string(),
+                subtitle: "1x1 PNG".to_string(),
+                suggested_filename: "rebound_pic.png".to_string(),
+                external_url: None,
+                natural_dims: Some((1, 1)),
+                original_fetcher: None,
+            }],
+            initial_index: 0,
+            is_private: false,
+        },
+    });
+    assert_eq!(core.active_modal(), ActiveModal::MediaLightbox(win1));
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char("Y", DomainKeyCode::KeyY)
+            .with_ctrl()
+            .with_shift(),
+        is_input_focused: false,
+    });
+    let _ = core.settle().await;
+    assert!(
+        saved_dir.join("rebound_pic.png").is_file(),
+        "MediaLightbox must honor user-rebound STREAM_ACTION_SAVE_FOCUSED_MEDIA keybind"
+    );
+
+    // Opening QuickSwitcher via QuickSwitcherAction::Open must automatically close MediaLightbox!
+    let _ = core.dispatch(ShellAction::QuickSwitcher {
+        window_id: Some(win1),
+        action: scry_runtime::QuickSwitcherAction::Open,
+    });
+    assert_eq!(core.active_modal(), ActiveModal::QuickSwitcher(win1));
+    assert!(!core.media_lightbox().is_open);
+    assert!(core.quick_switcher().is_open);
+
+    // 12. Opening MediaLightbox with an uncached original + LightboxOriginalFetcher automatically
+    //     closes QuickSwitcher, fetches the full original off-thread via shell_tasks, and stores it!
+    let fetched_key = MediaKey::Ephemeral("lightbox:fetched_orig".to_string());
+    assert!(!core.media_store().is_media_available(fetched_key.clone()));
+    let _ = core.dispatch(ShellAction::OpenMediaLightbox {
+        window_id: Some(win1),
+        request: MediaLightboxRequest {
+            items: vec![MediaLightboxItem {
+                media_key: fetched_key.clone(),
+                fallback_thumbnail: None,
+                kind: CardMediaTileKind::Image,
+                title: "Remote Original".to_string(),
+                subtitle: "1x1 PNG".to_string(),
+                suggested_filename: "remote_orig.png".to_string(),
+                external_url: Some("https://example.test/remote_orig.png".to_string()),
+                natural_dims: Some((1, 1)),
+                original_fetcher: Some(scry_runtime::LightboxOriginalFetcher::new(|| async {
+                    Ok(TINY_PNG.to_vec())
+                })),
+            }],
+            initial_index: 0,
+            is_private: false,
+        },
+    });
+    assert_eq!(core.active_modal(), ActiveModal::MediaLightbox(win1));
+    assert!(!core.quick_switcher().is_open);
+    assert!(core.media_lightbox().is_loading_original);
+    let _ = core.settle().await;
+    assert!(!core.media_lightbox().is_loading_original);
+    assert_eq!(
+        core.media_store().get_private_bytes(&fetched_key).as_deref(),
+        Some(TINY_PNG),
+        "MediaLightbox must auto-download full original bytes into MediaStore via shell_tasks"
+    );
+
+    // Close lightbox cleanly.
     let _ = core.dispatch(ShellAction::MediaLightbox {
         window_id: Some(win1),
         action: MediaLightboxAction::Close,

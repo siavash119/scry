@@ -27,8 +27,8 @@ use scry_runtime::plugin::{
 use scry_runtime::{
     AgentArchiveEntry, AgentArchiveListOptions, AgentDocument, AgentFetchOptions, AgentMediaItem,
     AgentPost, AgentSaveMediaResult, AgentSearchHit, AgentSearchOptions, AgentSearchScope,
-    ArchiveSettingsDrafts, FileDialogRequest, MediaLightboxItem, MediaLightboxRequest,
-    PluginContext, PluginHeaderAction, PluginRouteMeta,
+    ArchiveSettingsDrafts, FileDialogRequest, LightboxOriginalFetcher, MediaLightboxItem,
+    MediaLightboxRequest, PluginContext, PluginHeaderAction, PluginRouteMeta,
     PluginSettingsSection, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
     SettingsSectionSpec, StreamScrollerKind, clamp_rolling_age_days, clamp_rolling_size_mib,
     format_last_refreshed_pill, is_cache_stale, open_local_folder, sanitize_saved_media_filename,
@@ -3306,6 +3306,7 @@ impl PluginCore for RedditCore {
                     }
                 } else if action_id == STREAM_ACTION_OPEN_LIGHTBOX {
                     let is_private = state.is_tab_private(tab_id);
+                    let ua = self.effective_user_agent();
                     let req_opt = state.tab(tab_id).and_then(|sess| {
                         let cards =
                             sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
@@ -3329,12 +3330,6 @@ impl PluginCore for RedditCore {
                                     .full_key
                                     .as_deref()
                                     .and_then(|u| sess.media_key_for_url(u));
-                                let Some(media_key) = fk.or_else(|| tk.clone()) else {
-                                    continue;
-                                };
-                                if card_i == focused_idx && tile_i == clamped_tile {
-                                    initial_index = lb_items.len();
-                                }
                                 let kind = if tile.is_video {
                                     CardMediaTileKind::Video
                                 } else if tile.is_gif {
@@ -3342,6 +3337,40 @@ impl PluginCore for RedditCore {
                                 } else {
                                     CardMediaTileKind::Image
                                 };
+                                let orig_url_opt = tile
+                                    .full_key
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|u| {
+                                        u.starts_with("http://") || u.starts_with("https://")
+                                    })
+                                    .map(str::to_string);
+                                let (media_key, original_fetcher) = if let Some(full_key) = fk {
+                                    (full_key, None)
+                                } else if kind != CardMediaTileKind::Video
+                                    && let Some(ref orig_url) = orig_url_opt
+                                {
+                                    let client = self.client.clone();
+                                    let url_for_task = orig_url.clone();
+                                    let ua_for_task = ua.clone();
+                                    let fetcher = LightboxOriginalFetcher::new(move || {
+                                        let client = client.clone();
+                                        let url = url_for_task.clone();
+                                        let ua = ua_for_task.clone();
+                                        async move { client.fetch_media_bytes(&url, &ua).await }
+                                    });
+                                    (
+                                        MediaKey::Ephemeral(format!("lightbox:reddit:{orig_url}")),
+                                        Some(fetcher),
+                                    )
+                                } else if let Some(thumb_key) = tk.clone() {
+                                    (thumb_key, None)
+                                } else {
+                                    continue;
+                                };
+                                if card_i == focused_idx && tile_i == clamped_tile {
+                                    initial_index = lb_items.len();
+                                }
                                 let url = tile
                                     .full_key
                                     .clone()
@@ -3372,6 +3401,7 @@ impl PluginCore for RedditCore {
                                     suggested_filename,
                                     external_url: (!url.trim().is_empty()).then_some(url),
                                     natural_dims: dims,
+                                    original_fetcher,
                                 });
                             }
                         }
@@ -4078,6 +4108,34 @@ impl PluginCore for RedditCore {
         let settings = self.load_agent_settings(ctx);
         let store = self.open_agent_store(ctx, &settings);
         store.delete_thread(thread_id)
+    }
+
+    fn archive_runner(&self) -> Option<std::sync::Arc<dyn scry_runtime::PluginArchiveRunner>> {
+        Some(std::sync::Arc::new(RedditArchiveRunner))
+    }
+}
+
+struct RedditArchiveRunner;
+
+impl scry_runtime::PluginArchiveRunner for RedditArchiveRunner {
+    fn list_archives(
+        &self,
+        ctx: &PluginContext,
+        opts: &AgentArchiveListOptions,
+    ) -> Result<Vec<AgentArchiveEntry>, String> {
+        let core = RedditCore::new();
+        core.agent_list_archives(ctx, opts)
+    }
+
+    fn delete_archive_entry(
+        &self,
+        ctx: &PluginContext,
+        site: &str,
+        container: &str,
+        thread_id: &str,
+    ) -> Result<(), String> {
+        let core = RedditCore::new();
+        core.delete_archive_entry(ctx, site, container, thread_id)
     }
 }
 

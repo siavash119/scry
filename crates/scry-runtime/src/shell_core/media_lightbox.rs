@@ -1,6 +1,44 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use scry_core::{CardMediaTileKind, MediaKey};
+
+type LightboxFetchFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send + 'static>>;
+type LightboxFetchFn = dyn Fn() -> LightboxFetchFuture + Send + Sync;
+
+/// Boxed async fetcher supplied by a plugin to download and verify the full-resolution original
+/// media bytes for a [`MediaLightboxItem`] on demand when not yet cached locally.
+#[derive(Clone)]
+pub struct LightboxOriginalFetcher(Arc<LightboxFetchFn>);
+
+impl LightboxOriginalFetcher {
+    pub fn new<F, Fut>(f: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<Vec<u8>, String>> + Send + 'static,
+    {
+        Self(Arc::new(move || Box::pin(f())))
+    }
+
+    pub fn fetch(&self) -> LightboxFetchFuture {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for LightboxOriginalFetcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LightboxOriginalFetcher(..)")
+    }
+}
+
+impl PartialEq for LightboxOriginalFetcher {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for LightboxOriginalFetcher {}
 
 use crate::rolling_cache::{
     sanitize_saved_media_filename, write_saved_media_to_path, write_saved_media_unique,
@@ -22,6 +60,7 @@ pub struct MediaLightboxItem {
     pub suggested_filename: String,
     pub external_url: Option<String>,
     pub natural_dims: Option<(u32, u32)>,
+    pub original_fetcher: Option<LightboxOriginalFetcher>,
 }
 
 /// Request emitted by any plugin (`PluginOutcome::with_open_lightbox`) or `UnifiedFeed` to open
@@ -126,6 +165,9 @@ pub struct MediaLightboxState {
     pub zoom: MediaLightboxZoom,
     pub is_private: bool,
     pub status_message: Option<String>,
+    pub is_loading_original: bool,
+    pub load_gen: u64,
+    pub save_gen: u64,
 }
 
 impl MediaLightboxState {
@@ -140,6 +182,11 @@ impl MediaLightboxState {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
+}
+
+enum LightboxSaveDest {
+    UniqueInDir { save_dir: PathBuf, filename: String },
+    ExplicitPath(PathBuf),
 }
 
 fn infer_media_extension(item: &MediaLightboxItem) -> &str {
@@ -182,7 +229,9 @@ where
         if req.items.is_empty() {
             return HostEffects::none();
         }
-        let eff_wid = resolve_target_window(&self.workspace, window_id);
+        let Some(wid) = resolve_target_window(&self.workspace, window_id) else {
+            return HostEffects::none();
+        };
         let initial_index = req.initial_index.min(req.items.len().saturating_sub(1));
 
         // Single-video request: delegate directly to external media player.
@@ -192,23 +241,27 @@ where
             return HostEffects::none();
         }
 
-        // Close QuickSwitcher if open so modal overlays never stack ambiguously.
-        if self.quick_switcher.is_open {
-            let _ = self.close_quick_switcher_internal();
-        }
+        // Close any currently active exclusive modal (e.g., QuickSwitcher) so modals never stack.
+        let mut fx = self.close_active_modal_internal();
 
+        self.active_modal = crate::shell_core::ActiveModal::MediaLightbox(wid);
         self.media_lightbox.is_open = true;
-        self.media_lightbox.window_id = eff_wid;
+        self.media_lightbox.window_id = Some(wid);
         self.media_lightbox.items = req.items;
         self.media_lightbox.index = initial_index;
         self.media_lightbox.zoom = MediaLightboxZoom::Fit;
         self.media_lightbox.is_private = req.is_private;
         self.media_lightbox.status_message = None;
-        HostEffects::none()
+        self.media_lightbox.is_loading_original = false;
+        fx.merge(self.ensure_current_lightbox_original_loaded());
+        fx
     }
 
     /// Closes the `MediaLightbox` overlay and releases its lightweight metadata list immediately.
     pub(super) fn close_media_lightbox_internal(&mut self) -> HostEffects {
+        if matches!(self.active_modal, crate::shell_core::ActiveModal::MediaLightbox(_)) {
+            self.active_modal = crate::shell_core::ActiveModal::None;
+        }
         self.media_lightbox.is_open = false;
         self.media_lightbox.window_id = None;
         self.media_lightbox.items.clear();
@@ -216,6 +269,9 @@ where
         self.media_lightbox.zoom = MediaLightboxZoom::Fit;
         self.media_lightbox.is_private = false;
         self.media_lightbox.status_message = None;
+        self.media_lightbox.is_loading_original = false;
+        self.media_lightbox.load_gen = self.media_lightbox.load_gen.wrapping_add(1);
+        self.media_lightbox.save_gen = self.media_lightbox.save_gen.wrapping_add(1);
         HostEffects::none()
     }
 
@@ -236,6 +292,7 @@ where
                     self.media_lightbox.index = (self.media_lightbox.index + 1) % len;
                     self.media_lightbox.zoom = MediaLightboxZoom::Fit;
                     self.media_lightbox.status_message = None;
+                    return self.ensure_current_lightbox_original_loaded();
                 }
                 HostEffects::none()
             }
@@ -245,6 +302,7 @@ where
                     self.media_lightbox.index = (self.media_lightbox.index + len - 1) % len;
                     self.media_lightbox.zoom = MediaLightboxZoom::Fit;
                     self.media_lightbox.status_message = None;
+                    return self.ensure_current_lightbox_original_loaded();
                 }
                 HostEffects::none()
             }
@@ -253,6 +311,7 @@ where
                     self.media_lightbox.index = idx;
                     self.media_lightbox.zoom = MediaLightboxZoom::Fit;
                     self.media_lightbox.status_message = None;
+                    return self.ensure_current_lightbox_original_loaded();
                 }
                 HostEffects::none()
             }
@@ -294,34 +353,17 @@ where
                 let Some(item) = self.media_lightbox.current_item().cloned() else {
                     return HostEffects::none();
                 };
-                match self.read_lightbox_item_bytes(&item) {
-                    Ok(bytes) => {
-                        let save_dir = self
-                            .settings
-                            .profile()
-                            .effective_saved_media_dir(&self.settings);
-                        let raw_name = if item.suggested_filename.trim().is_empty() {
-                            format!("media.{}", infer_media_extension(&item))
-                        } else {
-                            item.suggested_filename.clone()
-                        };
-                        let filename = sanitize_saved_media_filename(&raw_name);
-                        match write_saved_media_unique(&save_dir, &filename, &bytes) {
-                            Ok(dest) => {
-                                self.media_lightbox.status_message =
-                                    Some(format!("Saved to {}", dest.display()));
-                            }
-                            Err(err) => {
-                                self.media_lightbox.status_message =
-                                    Some(format!("Save failed: {err}"));
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        self.media_lightbox.status_message = Some(err);
-                    }
-                }
-                HostEffects::none()
+                let save_dir = self
+                    .settings
+                    .profile()
+                    .effective_saved_media_dir(&self.settings);
+                let raw_name = if item.suggested_filename.trim().is_empty() {
+                    format!("media.{}", infer_media_extension(&item))
+                } else {
+                    item.suggested_filename.clone()
+                };
+                let filename = sanitize_saved_media_filename(&raw_name);
+                self.spawn_lightbox_save_task(&item, LightboxSaveDest::UniqueInDir { save_dir, filename })
             }
             MediaLightboxAction::SaveAs => {
                 let Some(item) = self.media_lightbox.current_item().cloned() else {
@@ -372,39 +414,199 @@ where
         let Some(item) = self.media_lightbox.current_item().cloned() else {
             return HostEffects::none();
         };
-        match self.read_lightbox_item_bytes(&item) {
-            Ok(bytes) => match write_saved_media_to_path(&dest, &bytes) {
-                Ok(saved) => {
-                    self.media_lightbox.status_message =
-                        Some(format!("Saved to {}", saved.display()));
+        self.spawn_lightbox_save_task(&item, LightboxSaveDest::ExplicitPath(dest))
+    }
+
+    /// If the currently focused lightbox slide is an `Image` or `Gif` whose full-resolution
+    /// original `media_key` is not yet cached locally and carries a plugin `original_fetcher`,
+    /// spawns an off-thread download via `HostEffects::shell_tasks` so the lightbox upgrades
+    /// seamlessly from `fallback_thumbnail` to the crisp full-resolution original.
+    pub(super) fn ensure_current_lightbox_original_loaded(&mut self) -> HostEffects {
+        self.media_lightbox.is_loading_original = false;
+        let slide_index = self.media_lightbox.index;
+        let Some(item) = self.media_lightbox.items.get(slide_index).cloned() else {
+            return HostEffects::none();
+        };
+        if item.kind == CardMediaTileKind::Video {
+            return HostEffects::none();
+        }
+        let already_available = match &item.media_key {
+            MediaKey::Disk(p) => p.is_file(),
+            MediaKey::Ephemeral(_) => self.media.has_private_bytes(&item.media_key),
+        };
+        if already_available {
+            return HostEffects::none();
+        }
+        let Some(fetcher) = item.original_fetcher.clone() else {
+            return HostEffects::none();
+        };
+        self.media_lightbox.load_gen = self.media_lightbox.load_gen.wrapping_add(1);
+        let request_gen = self.media_lightbox.load_gen;
+        self.media_lightbox.is_loading_original = true;
+        self.media_lightbox.status_message = Some("Loading original…".to_string());
+        let target_key = item.media_key.clone();
+        let is_private = self.media_lightbox.is_private;
+
+        let mut fx = HostEffects::none();
+        fx.shell_tasks.push(Box::pin(async move {
+            let result = match fetcher.fetch().await {
+                Ok(bytes) => {
+                    if let MediaKey::Disk(ref dest) = target_key
+                        && !is_private
+                    {
+                        let dest_clone = dest.clone();
+                        let bytes_clone = bytes.clone();
+                        let write_res = match tokio::runtime::Handle::try_current() {
+                            Ok(h) => match h
+                                .spawn_blocking(move || {
+                                    crate::verified_io::write_atomic_0600(&dest_clone, &bytes_clone)
+                                })
+                                .await
+                            {
+                                Ok(r) => r,
+                                Err(e) => Err(format!("Write task failed: {e}")),
+                            },
+                            Err(_) => crate::verified_io::write_atomic_0600(&dest_clone, &bytes_clone),
+                        };
+                        match write_res {
+                            Ok(()) => Ok((target_key, None)),
+                            Err(err) => Err(err),
+                        }
+                    } else {
+                        Ok((target_key, Some(bytes)))
+                    }
                 }
-                Err(err) => {
-                    self.media_lightbox.status_message = Some(format!("Save failed: {err}"));
+                Err(err) => Err(err),
+            };
+            crate::shell_core::ShellAction::MediaLightboxOriginalLoaded {
+                request_gen,
+                slide_index,
+                result,
+            }
+        }));
+        fx
+    }
+
+    pub(super) fn handle_media_lightbox_original_loaded(
+        &mut self,
+        request_gen: u64,
+        slide_index: usize,
+        result: Result<(MediaKey, Option<Vec<u8>>), String>,
+    ) -> HostEffects {
+        if let Ok((ref key, ref opt_bytes)) = result {
+            self.media.invalidate_key(key.clone());
+            if let Some(bytes) = opt_bytes {
+                self.media.store_private_bytes(key, bytes.clone());
+            }
+        }
+        if request_gen != self.media_lightbox.load_gen || !self.media_lightbox.is_open {
+            return HostEffects::none();
+        }
+        self.media_lightbox.is_loading_original = false;
+        match result {
+            Ok((key, _)) => {
+                if let Some(item) = self.media_lightbox.items.get_mut(slide_index) {
+                    item.media_key = key;
+                    item.original_fetcher = None;
                 }
-            },
+                if self.media_lightbox.status_message.as_deref() == Some("Loading original…") {
+                    self.media_lightbox.status_message = None;
+                }
+            }
             Err(err) => {
-                self.media_lightbox.status_message = Some(err);
+                self.media_lightbox.status_message = Some(format!("Original load failed: {err}"));
             }
         }
         HostEffects::none()
     }
 
-    fn read_lightbox_item_bytes(&self, item: &MediaLightboxItem) -> Result<Vec<u8>, String> {
-        let try_key = |key: &MediaKey| -> Option<Vec<u8>> {
-            match key {
-                MediaKey::Disk(path) => std::fs::read(path).ok(),
-                MediaKey::Ephemeral(_) => self.media.get_private_bytes(key).map(|b| b.to_vec()),
+    pub(super) fn handle_media_lightbox_save_finished(
+        &mut self,
+        request_gen: u64,
+        result: Result<PathBuf, String>,
+    ) -> HostEffects {
+        if request_gen != self.media_lightbox.save_gen || !self.media_lightbox.is_open {
+            return HostEffects::none();
+        }
+        match result {
+            Ok(saved) => {
+                self.media_lightbox.status_message =
+                    Some(format!("Saved to {}", saved.display()));
+            }
+            Err(err) => {
+                self.media_lightbox.status_message = Some(format!("Save failed: {err}"));
+            }
+        }
+        HostEffects::none()
+    }
+
+    fn spawn_lightbox_save_task(
+        &mut self,
+        item: &MediaLightboxItem,
+        dest: LightboxSaveDest,
+    ) -> HostEffects {
+        // Resolve any in-memory ephemeral bytes cheaply on the GUI thread (Arc clone),
+        // then offload all disk reads and atomic writes to `spawn_blocking` via `shell_tasks`.
+        let primary_ephem = match &item.media_key {
+            MediaKey::Ephemeral(_) => self.media.get_private_bytes(&item.media_key),
+            MediaKey::Disk(_) => None,
+        };
+        let fallback_ephem = item.fallback_thumbnail.as_ref().and_then(|k| match k {
+            MediaKey::Ephemeral(_) => self.media.get_private_bytes(k),
+            MediaKey::Disk(_) => None,
+        });
+        let primary_disk = match &item.media_key {
+            MediaKey::Disk(p) => Some(p.clone()),
+            MediaKey::Ephemeral(_) => None,
+        };
+        let fallback_disk = item.fallback_thumbnail.as_ref().and_then(|k| match k {
+            MediaKey::Disk(p) => Some(p.clone()),
+            MediaKey::Ephemeral(_) => None,
+        });
+
+        self.media_lightbox.save_gen = self.media_lightbox.save_gen.wrapping_add(1);
+        let request_gen = self.media_lightbox.save_gen;
+        self.media_lightbox.status_message = Some("Saving…".to_string());
+
+        let job = move || -> Result<PathBuf, String> {
+            let bytes: Vec<u8> = if let Some(buf) = primary_ephem {
+                buf.to_vec()
+            } else if let Some(ref p) = primary_disk
+                && let Ok(b) = std::fs::read(p)
+            {
+                b
+            } else if let Some(buf) = fallback_ephem {
+                buf.to_vec()
+            } else if let Some(ref p) = fallback_disk
+                && let Ok(b) = std::fs::read(p)
+            {
+                b
+            } else {
+                return Err("Media bytes are not loaded yet".to_string());
+            };
+            match dest {
+                LightboxSaveDest::UniqueInDir { save_dir, filename } => {
+                    write_saved_media_unique(&save_dir, &filename, &bytes)
+                }
+                LightboxSaveDest::ExplicitPath(path) => write_saved_media_to_path(&path, &bytes),
             }
         };
-        if let Some(bytes) = try_key(&item.media_key) {
-            return Ok(bytes);
-        }
-        if let Some(ref thumb) = item.fallback_thumbnail
-            && let Some(bytes) = try_key(thumb)
-        {
-            return Ok(bytes);
-        }
-        Err("Media bytes are not loaded yet".to_string())
+
+        let mut fx = HostEffects::none();
+        fx.shell_tasks.push(Box::pin(async move {
+            let result = match tokio::runtime::Handle::try_current() {
+                Ok(handle) => match handle.spawn_blocking(job).await {
+                    Ok(res) => res,
+                    Err(e) => Err(format!("Media save task failed: {e}")),
+                },
+                Err(_) => job(),
+            };
+            crate::shell_core::ShellAction::MediaLightboxSaveFinished {
+                request_gen,
+                result,
+            }
+        }));
+        fx
     }
 
     fn open_lightbox_video_external(&mut self, item: &MediaLightboxItem) -> bool {

@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use scry_core::{
     CompiledKeybinds, CompiledPluginKeybinds, DomainKey, DomainNamedKey, ExternalOpenRequest,
@@ -53,6 +54,25 @@ mod unified_feed;
 const MIN_SIDEBAR_WIDTH: f32 = 140.0;
 const MAX_SIDEBAR_WIDTH: f32 = 700.0;
 
+#[derive(Clone)]
+pub struct DeferredShellAction(Arc<std::sync::Mutex<Option<ShellAction>>>);
+
+impl DeferredShellAction {
+    fn new(action: ShellAction) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Some(action))))
+    }
+
+    fn take(&self) -> Option<ShellAction> {
+        self.0.lock().ok().and_then(|mut g| g.take())
+    }
+}
+
+impl std::fmt::Debug for DeferredShellAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DeferredShellAction(..)")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ShellMessage {
     Sidebar(SidebarMessage<RouterHeaderAction>),
@@ -61,6 +81,7 @@ pub enum ShellMessage {
     ArchiveExplorer(Option<iced::window::Id>, ArchiveExplorerAction),
     QuickSwitcher(Option<iced::window::Id>, QuickSwitcherAction),
     MediaLightbox(MediaLightboxAction),
+    ShellAction(DeferredShellAction),
     Settings(SettingsEvent),
     ShellSettingsDeclarative {
         event: crate::settings_form::DeclarativeSettingsEvent<ShellSettingsMessage>,
@@ -1411,8 +1432,10 @@ impl BrowserShell {
                 tasks.push(plugin_task_to_iced(fx.plugin_tasks).map(ShellMessage::Plugin));
             }
         }
-        for fut in fx.settings_async_tasks {
-            tasks.push(Task::future(fut).map(ShellMessage::Settings));
+        for fut in fx.shell_tasks {
+            tasks.push(Task::future(fut).map(|action| {
+                ShellMessage::ShellAction(DeferredShellAction::new(action))
+            }));
         }
 
         self.views
@@ -2211,6 +2234,13 @@ impl BrowserShell {
             }
             ShellMessage::SaveScreenshotAsPicked { tab_id, path } => {
                 self.dispatch_core(ShellAction::SaveScreenshotAsPicked { tab_id, path })
+            }
+            ShellMessage::ShellAction(slot) => {
+                if let Some(act) = slot.take() {
+                    self.dispatch_core(act)
+                } else {
+                    Task::none()
+                }
             }
             ShellMessage::DismissTabScreenshotStatus(tid) => {
                 self.dispatch_core(ShellAction::DismissTabScreenshotStatus(tid))
@@ -3026,6 +3056,19 @@ impl BrowserShell {
             );
         }
 
+        if self.core.media_lightbox().is_open
+            && self
+                .core
+                .media_lightbox()
+                .current_item()
+                .is_some_and(|it| it.kind == scry_core::CardMediaTileKind::Gif)
+        {
+            subs.push(
+                iced::time::every(std::time::Duration::from_millis(33))
+                    .map(|_| ShellMessage::AsyncMediaReady),
+            );
+        }
+
         if self.media_cache.is_progressive_async() {
             subs.push(
                 self.media_cache
@@ -3045,7 +3088,7 @@ fn shell_action_to_iced_msg(action: ShellAction) -> Option<ShellMessage> {
         ShellAction::SaveScreenshotAsPicked { tab_id, path } => {
             Some(ShellMessage::SaveScreenshotAsPicked { tab_id, path })
         }
-        _ => None,
+        other => Some(ShellMessage::ShellAction(DeferredShellAction::new(other))),
     }
 }
 

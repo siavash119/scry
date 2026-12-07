@@ -444,6 +444,7 @@ mod tests {
             }),
             status_message: Some("Rescanned 2 archived threads.".to_string()),
             loaded_once: true,
+            ..Default::default()
         };
         let _ = view_archive_explorer(&populated, DARK_PALETTE);
     }
