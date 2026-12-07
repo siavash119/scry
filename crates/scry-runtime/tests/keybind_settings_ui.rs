@@ -182,7 +182,7 @@ fn test_search_modified_only_scope_pills_and_title_case_section_headers() {
         .iter()
         .filter(|c| matches!(c, SettingsControlSpec::KeybindCaptureRow { .. }))
         .count();
-    assert_eq!(shell_row_count, 38);
+    assert_eq!(shell_row_count, scry_core::ShellCommand::ALL.len());
 
     // 2. ALL-CAPS plugin categories normalize to Title Case SectionHeaders (never InfoCallouts!)
     let chan_card = full_spec

@@ -1590,6 +1590,7 @@ pub enum ShellCommand {
     OpenArchive,
     OpenQuickSwitcher,
     ToggleBookmark,
+    NextUnreadTab,
     CloseOverlay,
 }
 
@@ -1635,6 +1636,7 @@ impl ShellCommand {
         Self::OpenArchive,
         Self::OpenQuickSwitcher,
         Self::ToggleBookmark,
+        Self::NextUnreadTab,
         Self::CloseOverlay,
     ];
 
@@ -1680,6 +1682,7 @@ impl ShellCommand {
             Self::OpenArchive => "open_archive",
             Self::OpenQuickSwitcher => "open_quick_switcher",
             Self::ToggleBookmark => "toggle_bookmark",
+            Self::NextUnreadTab => "next_unread_tab",
             Self::CloseOverlay => "close_overlay",
         }
     }
@@ -1726,6 +1729,7 @@ impl ShellCommand {
             Self::OpenArchive => "Open Archive Explorer",
             Self::OpenQuickSwitcher => "Open Quick Switcher",
             Self::ToggleBookmark => "Bookmark / Unbookmark Active Tab",
+            Self::NextUnreadTab => "Jump to Next Unread / Highlighted Tab",
             Self::CloseOverlay => "Close Overlay / Cancel",
         }
     }
@@ -1774,6 +1778,7 @@ pub fn shell_command_category(cmd: ShellCommand) -> &'static str {
         | ShellCommand::OpenArchive
         | ShellCommand::OpenQuickSwitcher
         | ShellCommand::ToggleBookmark
+        | ShellCommand::NextUnreadTab
         | ShellCommand::CloseOverlay => "Search & Appearance",
     }
 }
@@ -1925,6 +1930,7 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
         "toggle_bookmark".to_string(),
         vec!["Ctrl+Shift+d".to_string()],
     );
+    m.insert("next_unread_tab".to_string(), vec!["Ctrl+Alt+u".to_string()]);
     m.insert("close_overlay".to_string(), vec!["Escape".to_string()]);
     for seqs in m.values_mut() {
         *seqs = deduplicate_keybind_sequences(seqs);
@@ -2421,6 +2427,7 @@ impl KeybindAction for ShellCommand {
             "open_archive" => Some(Self::OpenArchive),
             "open_quick_switcher" => Some(Self::OpenQuickSwitcher),
             "toggle_bookmark" => Some(Self::ToggleBookmark),
+            "next_unread_tab" => Some(Self::NextUnreadTab),
             "close_overlay" => Some(Self::CloseOverlay),
             _ => None,
         }

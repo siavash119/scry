@@ -3607,7 +3607,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         shell.install_loaders(&ctx);
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1400.0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1800.0));
         let base_input = || egui::RawInput {
             screen_rect: Some(screen),
             ..Default::default()
@@ -3673,6 +3673,7 @@ mod tests {
             "Import Cookies & Browser Clearance",
             "Stored Cookies & Per-Domain User-Agent",
             "Fallback External Browser Command",
+            "Desktop Notifications",
             "Closed Tabs & Windows History",
         ] {
             assert!(

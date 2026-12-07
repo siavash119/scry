@@ -641,6 +641,14 @@ pub enum ShellAction {
 }
 
 
+/// Recorded desktop notification emitted for a non-private tab's `TabBadge` activity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopNotificationRecord {
+    pub tab_id: TabId,
+    pub title: String,
+    pub body: String,
+}
+
 /// Toolkit-independent browser shell state machine owning `ShellWorkspace`, `SettingsController`,
 /// `RuntimeRouter` (or a frontend `ViewRouter`), `MediaStore`, `ScreenshotWorkerPool`, per-window
 /// chrome, logical `DockablePanel`s, per-tab `TabSearchState`, and `UnifiedFeed` virtual streams.
@@ -677,6 +685,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     sandbox_clipboard: Option<ClipboardPayload>,
     recorded_external_urls: Vec<String>,
     recorded_external_media: Vec<String>,
+    recorded_notifications: Vec<DesktopNotificationRecord>,
     empty_chrome: RuntimeWindowChrome,
     settle_capture: bool,
     queued_effects: HostEffects,
@@ -786,6 +795,7 @@ where
             sandbox_clipboard: None,
             recorded_external_urls: Vec::new(),
             recorded_external_media: Vec::new(),
+            recorded_notifications: Vec::new(),
             empty_chrome: RuntimeWindowChrome::default(),
             archive_explorer: ArchiveExplorerState::default(),
             bookmarks,
@@ -837,6 +847,10 @@ where
         if !enabled {
             self.queued_effects = HostEffects::none();
         }
+    }
+
+    pub fn recorded_notifications(&self) -> &[DesktopNotificationRecord] {
+        &self.recorded_notifications
     }
 
     pub fn archive_explorer(&self) -> &ArchiveExplorerState {

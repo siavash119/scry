@@ -613,6 +613,38 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+/// Sends a non-blocking OS desktop notification (`notify-send` on Linux, `osascript` on macOS).
+/// Silently ignores failures if the platform notification helper is unavailable.
+/// Callers MUST skip this when `ShellProfile::is_sandboxed` is `true` or for `PrivateTab`s.
+pub fn send_desktop_notification(app_name: &str, title: &str, body: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("notify-send")
+            .args(["-a", app_name, "--", title, body])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let escaped_title = title.replace('\\', "\\\\").replace('"', "\\\"");
+        let escaped_body = body.replace('\\', "\\\\").replace('"', "\\\"");
+        let script =
+            format!("display notification \"{escaped_body}\" with title \"{escaped_title}\"");
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (app_name, title, body);
+    }
+}
+
 /// Ensures `path` exists on disk and opens it in the host OS file manager.
 pub fn open_local_folder(path: &Path) -> bool {
     if path.as_os_str().is_empty() {
