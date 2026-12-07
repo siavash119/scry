@@ -14,9 +14,11 @@ use scry_plugin_x::client::XEndpoints;
 use scry_plugin_x::core::card_spec::build_stream_item_card_spec_with_index;
 use scry_plugin_x::core::nested_replies::build_tab_reply_index;
 use scry_plugin_x::model::post::{XNestedPath, XSubKey};
+#[cfg(unix)]
+use scry_plugin_x::{XDraftTarget, XExternalPlaybackMode};
 use scry_plugin_x::{
-    XAuthor, XDraftTarget, XExternalPlaybackMode, XMediaAttachment, XMediaKind, XMessage, XPlugin,
-    XPost, XSettings, XStreamItem, XTabSession, X_PLUGIN_ID,
+    XAuthor, XMediaAttachment, XMediaKind, XMessage, XPlugin, XPost, XSettings, XStreamItem,
+    XTabSession, X_PLUGIN_ID,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -313,6 +315,7 @@ async fn spawn_nested_and_timeline_mock_server() -> String {
     format!("http://{addr}")
 }
 
+#[cfg(unix)]
 fn press_iced_char(shell: &mut scry_iced::BrowserShell, ch: char, shift: bool) {
     let code = match ch.to_ascii_lowercase() {
         'c' => DomainKeyCode::KeyC,
