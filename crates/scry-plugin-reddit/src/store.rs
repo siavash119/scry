@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use rusqlite::params;
 use scry_core::{ArchiveSettings, RetentionPolicy};
-use scry_runtime::open_sqlite_rw;
 use scry_runtime::rolling_cache::{
     RollingPruneItem, RollingPruneThrottle, plan_rolling_evictions,
 };
 use scry_runtime::verified_io::{verify_media_payload, write_atomic_0600};
+use scry_runtime::{AgentArchiveEntry, AgentSearchHit, open_sqlite_rw};
 use sha2::{Digest, Sha256};
 
 use crate::model::comment::RedditCommentTree;
@@ -721,6 +721,286 @@ impl RedditStore {
             bytes,
             chrono::Utc::now().timestamp(),
         )
+    }
+
+    /// Lists permanently archived (`archived = 1`) Reddit threads ordered newest-first.
+    pub fn list_archived_threads(
+        &self,
+        query: Option<&str>,
+        full_media_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> Vec<AgentArchiveEntry> {
+        if !self.db_path.is_file() || limit == 0 {
+            return Vec::new();
+        }
+        let Ok(conn) = self.open_rw() else {
+            return Vec::new();
+        };
+
+        let trimmed_q = query.map(str::trim).filter(|s| !s.is_empty());
+        let mut sql = String::from(
+            "SELECT submission_id, subreddit, title, payload_json, full_media_archived, cached_at_unix
+             FROM reddit_threads
+             WHERE archived = 1",
+        );
+        if full_media_only {
+            sql.push_str(" AND full_media_archived = 1");
+        }
+        if trimmed_q.is_some() {
+            sql.push_str(
+                " AND (LOWER(title) LIKE ?1 ESCAPE '\\'
+                   OR LOWER(subreddit) LIKE ?1 ESCAPE '\\'
+                   OR LOWER(submission_id) LIKE ?1 ESCAPE '\\'
+                   OR LOWER(payload_json) LIKE ?1 ESCAPE '\\')",
+            );
+        }
+        sql.push_str(" ORDER BY cached_at_unix DESC LIMIT ?2 OFFSET ?3");
+
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return Vec::new();
+        };
+        let lim_i = i64::try_from(limit).unwrap_or(i64::MAX);
+        let off_i = i64::try_from(offset).unwrap_or(i64::MAX);
+
+        let mapped_rows = if let Some(q) = trimmed_q {
+            let pat = escape_like_pattern(q);
+            stmt.query_map(params![pat, lim_i, off_i], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            })
+        } else {
+            // Re-prepare with ?1/?2 when no query parameter is bound.
+            let mut no_q_sql = String::from(
+                "SELECT submission_id, subreddit, title, payload_json, full_media_archived, cached_at_unix
+                 FROM reddit_threads
+                 WHERE archived = 1",
+            );
+            if full_media_only {
+                no_q_sql.push_str(" AND full_media_archived = 1");
+            }
+            no_q_sql.push_str(" ORDER BY cached_at_unix DESC LIMIT ?1 OFFSET ?2");
+            let Ok(mut no_q_stmt) = conn.prepare(&no_q_sql) else {
+                return Vec::new();
+            };
+            let Ok(rows) = no_q_stmt.query_map(params![lim_i, off_i], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            }) else {
+                return Vec::new();
+            };
+            return rows
+                .flatten()
+                .map(|(submission_id, subreddit, title, payload_json, full_media_i, cached_at)| {
+                    self.row_to_archive_entry(
+                        submission_id,
+                        subreddit,
+                        title,
+                        &payload_json,
+                        full_media_i != 0,
+                        cached_at,
+                    )
+                })
+                .collect();
+        };
+
+        let Ok(rows) = mapped_rows else {
+            return Vec::new();
+        };
+        rows.flatten()
+            .map(|(submission_id, subreddit, title, payload_json, full_media_i, cached_at)| {
+                self.row_to_archive_entry(
+                    submission_id,
+                    subreddit,
+                    title,
+                    &payload_json,
+                    full_media_i != 0,
+                    cached_at,
+                )
+            })
+            .collect()
+    }
+
+    /// Searches permanently archived (`archived = 1`) Reddit threads in SQLite.
+    pub fn search_archived_threads(&self, query: &str, limit: usize) -> Vec<AgentSearchHit> {
+        let q = query.trim();
+        if !self.db_path.is_file() || limit == 0 || q.is_empty() {
+            return Vec::new();
+        }
+        let Ok(conn) = self.open_rw() else {
+            return Vec::new();
+        };
+        let pat = escape_like_pattern(q);
+        let lim_i = i64::try_from(limit).unwrap_or(i64::MAX);
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT submission_id, subreddit, title, payload_json, full_media_archived, cached_at_unix
+             FROM reddit_threads
+             WHERE archived = 1
+               AND (LOWER(title) LIKE ?1 ESCAPE '\\'
+                 OR LOWER(subreddit) LIKE ?1 ESCAPE '\\'
+                 OR LOWER(submission_id) LIKE ?1 ESCAPE '\\'
+                 OR LOWER(payload_json) LIKE ?1 ESCAPE '\\')
+             ORDER BY cached_at_unix DESC
+             LIMIT ?2",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![pat, lim_i], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        }) else {
+            return Vec::new();
+        };
+
+        let q_lower = q.to_ascii_lowercase();
+        rows.flatten()
+            .map(|(submission_id, subreddit, title, payload_json, full_media_i, cached_at)| {
+                let tree_opt = serde_json::from_str::<RedditCommentTree>(&payload_json).ok();
+                let url = tree_opt
+                    .as_ref()
+                    .map(|t| t.submission.full_permalink_url())
+                    .unwrap_or_else(|| {
+                        format!("https://www.reddit.com/r/{subreddit}/comments/{submission_id}/")
+                    });
+                let author = tree_opt.as_ref().map(|t| t.submission.author.clone());
+                let timestamp_unix = tree_opt
+                    .as_ref()
+                    .map(|t| t.submission.created_utc)
+                    .filter(|&ts| ts > 0)
+                    .unwrap_or(cached_at);
+                let replies_count = tree_opt
+                    .as_ref()
+                    .map(|t| {
+                        t.submission
+                            .num_comments
+                            .max(t.flatten_chronological().len() as u64)
+                    })
+                    .unwrap_or(0);
+                let snippet = tree_opt
+                    .as_ref()
+                    .map(|t| extract_search_snippet(t, &q_lower))
+                    .unwrap_or_else(|| make_snippet(&title, 240));
+                AgentSearchHit {
+                    plugin_id: crate::core::REDDIT_PLUGIN_ID.to_string(),
+                    source: "archive".to_string(),
+                    url,
+                    title,
+                    snippet,
+                    author,
+                    timestamp_unix,
+                    replies_count: Some(replies_count),
+                    is_archived: true,
+                    is_full_media_archived: full_media_i != 0,
+                }
+            })
+            .collect()
+    }
+
+    fn row_to_archive_entry(
+        &self,
+        submission_id: String,
+        subreddit: String,
+        title: String,
+        payload_json: &str,
+        is_full_media_archived: bool,
+        cached_at_unix: i64,
+    ) -> AgentArchiveEntry {
+        let tree_opt = serde_json::from_str::<RedditCommentTree>(payload_json).ok();
+        let url = tree_opt
+            .as_ref()
+            .map(|t| t.submission.full_permalink_url())
+            .unwrap_or_else(|| {
+                format!("https://www.reddit.com/r/{subreddit}/comments/{submission_id}/")
+            });
+        let author = tree_opt.as_ref().map(|t| t.submission.author.clone());
+        let timestamp_unix = tree_opt
+            .as_ref()
+            .map(|t| t.submission.created_utc)
+            .filter(|&ts| ts > 0)
+            .unwrap_or(cached_at_unix);
+        let replies_count = tree_opt
+            .as_ref()
+            .map(|t| {
+                t.submission
+                    .num_comments
+                    .max(t.flatten_chronological().len() as u64)
+            })
+            .unwrap_or(0);
+        AgentArchiveEntry {
+            plugin_id: crate::core::REDDIT_PLUGIN_ID.to_string(),
+            site: "reddit.com".to_string(),
+            container: format!("r/{subreddit}"),
+            thread_id: submission_id,
+            url,
+            title,
+            author,
+            timestamp_unix,
+            replies_count,
+            is_full_media_archived,
+            folder_path: Some(self.root_dir.clone()),
+        }
+    }
+}
+
+fn escape_like_pattern(q: &str) -> String {
+    let mut out = String::with_capacity(q.len() + 2);
+    out.push('%');
+    for ch in q.to_ascii_lowercase().chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            other => out.push(other),
+        }
+    }
+    out.push('%');
+    out
+}
+
+pub(crate) fn make_snippet(text: &str, max_chars: usize) -> String {
+    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        collapsed
+    } else {
+        let truncated: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{truncated}…")
+    }
+}
+
+fn extract_search_snippet(tree: &RedditCommentTree, q_lower: &str) -> String {
+    if !tree.submission.selftext.trim().is_empty()
+        && tree.submission.selftext.to_ascii_lowercase().contains(q_lower)
+    {
+        return make_snippet(&tree.submission.selftext, 240);
+    }
+    for comment in tree.flatten_chronological() {
+        if comment.body.to_ascii_lowercase().contains(q_lower) {
+            return make_snippet(&comment.body, 240);
+        }
+    }
+    if !tree.submission.selftext.trim().is_empty() {
+        make_snippet(&tree.submission.selftext, 240)
+    } else {
+        make_snippet(&tree.submission.title, 240)
     }
 }
 

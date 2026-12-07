@@ -3,6 +3,7 @@
 //! `PostDraft` / CAPTCHA / deletion workflows, declarative `ChanSettingsSection`s, `ScrollIntent`s,
 //! `ClipboardPayload`/`ClipboardRead`, `FileDialog`s, `ChanScreenshotJob` resolution, and CLI dispatch.
 
+pub(crate) mod agent_bridge;
 pub mod geometry;
 pub mod message;
 pub mod plugin;

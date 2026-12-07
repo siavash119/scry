@@ -1094,6 +1094,186 @@ where
         fx
     }
 
+    /// Handles a request/response [`crate::agent_bridge::IpcRpcRequest`] from `AgentBridge`
+    /// over `scry`'s local `0600` Unix domain socket.
+    ///
+    /// **Privacy invariant:** Every `PrivateWindow` and `PrivateTab` is strictly invisible to
+    /// `ListTabs` and `GetActiveTab`, and `OpenUrls` always targets a non-private window.
+    pub fn handle_ipc_rpc(
+        &mut self,
+        req: crate::agent_bridge::IpcRpcRequest,
+    ) -> (crate::agent_bridge::IpcRpcResponse, HostEffects) {
+        use crate::agent_bridge::{AgentTabInfo, IpcRpcRequest, IpcRpcResponse};
+
+        let snapshot_tab = |wid: RuntimeWindowId,
+                            tab: &scry_core::TabNode<PluginRoute>,
+                            active_id: Option<TabId>|
+         -> Option<AgentTabInfo> {
+            if tab.is_private {
+                return None;
+            }
+            let (plugin_id, url, is_container) = match &tab.kind {
+                ShellTabKind::View(route) => (
+                    Some(route.plugin_id.clone()),
+                    route.uri.clone(),
+                    false,
+                ),
+                ShellTabKind::Container => (None, String::new(), true),
+                ShellTabKind::Blank => (None, String::new(), false),
+            };
+            Some(AgentTabInfo {
+                window_id: wid.as_u64(),
+                tab_id: tab.id,
+                parent_tab_id: tab.parent_id,
+                plugin_id,
+                url,
+                title: tab.title.clone(),
+                is_active: active_id == Some(tab.id),
+                is_container,
+            })
+        };
+
+        match req {
+            IpcRpcRequest::ListTabs => {
+                let mut tabs = Vec::new();
+                for &wid in self.workspace.window_ids() {
+                    let Some(win) = self.workspace.window(wid) else {
+                        continue;
+                    };
+                    if win.is_private_window() {
+                        continue;
+                    }
+                    let tree = win.tab_tree();
+                    let active_id = tree.active_tab_id;
+                    // Walk all root nodes and their recursive children in tree order,
+                    // strictly skipping any private tab or private subtree.
+                    let mut stack: Vec<TabId> = tree.root_tabs.iter().rev().copied().collect();
+                    while let Some(tid) = stack.pop() {
+                        let Some(node) = tree.nodes.get(&tid) else {
+                            continue;
+                        };
+                        if node.is_private {
+                            continue;
+                        }
+                        if let Some(info) = snapshot_tab(wid, node, active_id) {
+                            tabs.push(info);
+                        }
+                        for &cid in node.children.iter().rev() {
+                            stack.push(cid);
+                        }
+                    }
+                }
+                (IpcRpcResponse::Tabs { tabs }, HostEffects::none())
+            }
+            IpcRpcRequest::GetActiveTab => {
+                let active = self.workspace.focused_id().and_then(|wid| {
+                    let win = self.workspace.window(wid)?;
+                    if win.is_private_window() {
+                        return None;
+                    }
+                    let tree = win.tab_tree();
+                    let tid = tree.active_tab_id?;
+                    let node = tree.nodes.get(&tid)?;
+                    snapshot_tab(wid, node, Some(tid))
+                });
+                (
+                    IpcRpcResponse::ActiveTab { tab: active },
+                    HostEffects::none(),
+                )
+            }
+            IpcRpcRequest::OpenUrls {
+                urls,
+                container_title,
+                background,
+            } => {
+                let mut fx = HostEffects::none();
+                let mut ws_fx = WorkspaceEffects::default();
+                let focus = !background;
+                let target_wid = self
+                    .workspace
+                    .focused_id()
+                    .filter(|&w| {
+                        self.workspace
+                            .window(w)
+                            .is_some_and(|win| !win.is_private_window())
+                    })
+                    .or_else(|| {
+                        self.workspace
+                            .window_ids()
+                            .iter()
+                            .rev()
+                            .copied()
+                            .find(|&w| {
+                                self.workspace
+                                    .window(w)
+                                    .is_some_and(|win| !win.is_private_window())
+                            })
+                    })
+                    .unwrap_or_else(|| {
+                        let mut tree = TabTree::new();
+                        tree.bump_next_id(self.workspace.next_tab_id());
+                        let new_wid = RuntimeWindowId::unique();
+                        let geom = self.default_window_geometry();
+                        ws_fx.merge(self.workspace.open_window(new_wid, tree, geom, focus));
+                        new_wid
+                    });
+
+                let parent_container = if let Some(ref title) = container_title {
+                    let before_roots: Vec<TabId> = self
+                        .workspace
+                        .window(target_wid)
+                        .map(|w| w.tab_tree().root_tabs.clone())
+                        .unwrap_or_default();
+                    let c_fx = self.workspace.modify_tab(
+                        target_wid,
+                        TabModifyOp::AddContainer {
+                            parent_id: None,
+                            title: title.clone(),
+                            select: focus,
+                        },
+                    );
+                    ws_fx.merge(c_fx);
+                    self.workspace.window(target_wid).and_then(|w| {
+                        w.tab_tree()
+                            .root_tabs
+                            .iter()
+                            .rev()
+                            .copied()
+                            .find(|tid| !before_roots.contains(tid))
+                    })
+                } else {
+                    None
+                };
+
+                let mut opened = Vec::new();
+                for raw_url in &urls {
+                    if let Some(parsed_nav) = self.resolve_url_to_nav(
+                        raw_url,
+                        None,
+                        false,
+                        false,
+                        &mut fx,
+                    ) {
+                        let nav = Self::with_nav_focus(
+                            parsed_nav,
+                            focus && parent_container.is_none(),
+                        );
+                        ws_fx.merge(self.exec_nav_in_window(target_wid, parent_container, nav));
+                        opened.push(raw_url.clone());
+                    }
+                }
+                fx.merge(self.commit_workspace_effects(ws_fx));
+                (
+                    IpcRpcResponse::Opened {
+                        urls: opened,
+                        container_title,
+                    },
+                    fx,
+                )
+            }
+        }
+    }
+
     pub(super) fn commit_workspace_effects(
         &mut self,
         ws_fx: WorkspaceEffects<RuntimeWindowId, PluginRoute>,

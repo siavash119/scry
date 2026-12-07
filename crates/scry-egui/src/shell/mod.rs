@@ -68,6 +68,10 @@ enum AsyncShellEvent {
     Plugin(RouterMessage),
     Settings(SettingsEvent),
     ExternalOpen(ExternalOpenRequest),
+    IpcRpc {
+        request: scry_runtime::IpcRpcRequest,
+        reply: scry_runtime::IpcRpcReplySender,
+    },
     SaveScreenshotAsPicked {
         tab_id: TabId,
         path: Option<PathBuf>,
@@ -608,8 +612,16 @@ impl BrowserShell {
         let repaint = Arc::clone(&self.repaint_ctx);
         let handle = rt.spawn(async move {
             if let Ok(Some(listener)) = bind_ipc_listener_for_profile(&prof).await {
-                while let Some(req) = listener.next_request().await {
-                    if tx.send(AsyncShellEvent::ExternalOpen(req)).is_err() {
+                while let Some(inc) = listener.next_incoming().await {
+                    let ev = match inc {
+                        scry_runtime::IpcIncoming::ExternalOpen(req) => {
+                            AsyncShellEvent::ExternalOpen(req)
+                        }
+                        scry_runtime::IpcIncoming::Rpc { request, reply } => {
+                            AsyncShellEvent::IpcRpc { request, reply }
+                        }
+                    };
+                    if tx.send(ev).is_err() {
                         break;
                     }
                     if let Ok(guard) = repaint.lock() {

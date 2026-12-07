@@ -3607,6 +3607,46 @@ impl ChanClient {
         .await
     }
 
+    pub(crate) async fn fetch_verified_original_bytes(
+        &self,
+        url: &str,
+        declared_ext: Option<&str>,
+        archive_source_domain: Option<&str>,
+        expected_digest: Option<&scry_runtime::ExpectedMediaDigest>,
+    ) -> Result<Vec<u8>, ApiError> {
+        let ext_suffix = declared_ext
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(|e| {
+                if e.starts_with('.') {
+                    e.to_ascii_lowercase()
+                } else {
+                    format!(".{}", e.to_ascii_lowercase())
+                }
+            })
+            .unwrap_or_default();
+        let eph_key = MediaKey::ephemeral(format!(
+            "agent_save_media_{}{}",
+            scry_runtime::sha256_hex(url.as_bytes()),
+            ext_suffix
+        ));
+        let key = self
+            .download_bytes_with_priority_source_and_digest(
+                url,
+                &eph_key,
+                None,
+                2,
+                RequestPriority::Interactive,
+                archive_source_domain,
+                expected_digest,
+            )
+            .await?;
+        let bytes = self.get_private_media(&key).ok_or_else(|| {
+            ApiError::InvalidFormat("Downloaded media bytes missing from buffer".to_string())
+        })?;
+        Ok(bytes.to_vec())
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn download_and_save_original_with_source_and_digest(
         &self,

@@ -2805,4 +2805,221 @@ async fn saved_media_quicksave_save_as_private_export_and_open_file_explorer() {
     );
 }
 
+#[test]
+fn agent_bridge_lists_archives_searches_fetches_and_saves_media_from_local_x_store() {
+    use scry_plugin_x::{XCore, X_PLUGIN_ID};
+    use scry_runtime::{
+        AgentArchiveListOptions, AgentFetchOptions, AgentSearchOptions, AgentSearchScope,
+        PluginCore, ShellProfile, sha256_hex,
+    };
+
+    let sandbox = TestSandbox::new("x_agent_bridge_local_store");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
+    let ctx = profile.plugin_context(X_PLUGIN_ID);
+
+    let store = XStore::from_settings_with_rolling_dir(
+        &ctx.plugin_data_dir,
+        &ctx.rolling_cache_dir,
+        &scry_plugin_x::XSettings::default(),
+    );
+
+    let ts_old: i64 = 1_800_000_100;
+    let ts_new: i64 = 1_800_000_500;
+
+    // 1. Archive two pinned threads (one with full media, one metadata-only) and one unpinned rolling thread
+    let old_thread = sample_thread(8100, 8101, "Older Rust async systems note", ts_old);
+    store
+        .ingest_thread(&old_thread, RetentionPolicy::ArchiveEverything, true, ts_old)
+        .expect("ingest old pinned thread");
+
+    let mut new_thread = sample_thread(
+        8200,
+        8201,
+        "Newest AgentBridge architecture thread\nSecond line details",
+        ts_new,
+    );
+    if let Some(ref mut fp) = new_thread.focal_post {
+        fp.author.handle = "rust_dev".to_string();
+    }
+    if let Some((rep, _)) = new_thread.replies.first_mut() {
+        rep.text = "Reply mentioning headless MCP bridge".to_string();
+        rep.author.handle = "mcp_reviewer".to_string();
+    }
+    store
+        .ingest_thread(&new_thread, RetentionPolicy::ArchiveEverything, true, ts_new)
+        .expect("ingest new pinned thread");
+    store
+        .set_thread_full_media_archived(8200, true)
+        .expect("mark full media archived");
+
+    let png_bytes = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 1, 2, 3, 4,
+    ];
+    let orig_path = store
+        .write_orig_bytes(8200, "m_8200", "orig.png", &png_bytes, true, ts_new)
+        .expect("write orig media");
+    assert!(orig_path.is_file());
+
+    let rolling_thread = sample_thread(8300, 8301, "Ephemeral rolling thread", ts_new + 50);
+    store
+        .ingest_thread(
+            &rolling_thread,
+            RetentionPolicy::RollingWithArchived,
+            false,
+            ts_new + 50,
+        )
+        .expect("ingest rolling thread");
+
+    let core = XCore::new();
+
+    // 2. agent_list_archives: newest-first, excludes unpinned rolling thread, supports filters & pagination
+    let all_archives = core
+        .agent_list_archives(&ctx, &AgentArchiveListOptions::default())
+        .expect("agent_list_archives");
+    assert_eq!(all_archives.len(), 2);
+    assert_eq!(all_archives[0].thread_id, "8200");
+    assert_eq!(all_archives[0].plugin_id, X_PLUGIN_ID);
+    assert_eq!(all_archives[0].site, "x.com");
+    assert_eq!(all_archives[0].author.as_deref(), Some("@rust_dev"));
+    assert_eq!(all_archives[0].title, "Newest AgentBridge architecture thread");
+    assert!(all_archives[0].is_full_media_archived);
+    assert_eq!(all_archives[0].replies_count, 1);
+    assert_eq!(all_archives[1].thread_id, "8100");
+    assert!(!all_archives[1].is_full_media_archived);
+
+    let full_media_only = core
+        .agent_list_archives(
+            &ctx,
+            &AgentArchiveListOptions {
+                full_media_only: true,
+                ..Default::default()
+            },
+        )
+        .expect("agent_list_archives full_media_only");
+    assert_eq!(full_media_only.len(), 1);
+    assert_eq!(full_media_only[0].thread_id, "8200");
+
+    let filtered = core
+        .agent_list_archives(
+            &ctx,
+            &AgentArchiveListOptions {
+                query: Some("async".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("agent_list_archives query");
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].thread_id, "8100");
+
+    // 3. agent_search(Archive): matches both focal post and reply text, respects handle target
+    let reply_hits = core
+        .agent_search(
+            &ctx,
+            &AgentSearchOptions {
+                query: "headless MCP".to_string(),
+                scope: AgentSearchScope::Archive,
+                plugin: Some(X_PLUGIN_ID.to_string()),
+                target: None,
+                limit: 10,
+            },
+        )
+        .expect("agent_search archive");
+    assert_eq!(reply_hits.len(), 1);
+    assert_eq!(reply_hits[0].source, "archive");
+    assert_eq!(reply_hits[0].plugin_id, X_PLUGIN_ID);
+    assert!(reply_hits[0].url.ends_with("/rust_dev/status/8200"));
+    assert!(reply_hits[0].snippet.contains("headless MCP"));
+    assert!(reply_hits[0].is_archived);
+    assert!(reply_hits[0].is_full_media_archived);
+
+    let target_miss = core
+        .agent_search(
+            &ctx,
+            &AgentSearchOptions {
+                query: "AgentBridge".to_string(),
+                scope: AgentSearchScope::Archive,
+                plugin: Some(X_PLUGIN_ID.to_string()),
+                target: Some("@other_handle".to_string()),
+                limit: 10,
+            },
+        )
+        .expect("agent_search target miss");
+    assert!(target_miss.is_empty());
+
+    // 4. agent_fetch on archived thread returns normalized AgentDocument with local_path on media
+    let doc = core
+        .agent_fetch(
+            &ctx,
+            "https://x.com/rust_dev/status/8200",
+            &AgentFetchOptions::default(),
+        )
+        .expect("agent_fetch archived thread");
+    assert_eq!(doc.plugin_id, X_PLUGIN_ID);
+    assert_eq!(doc.route_kind, "thread");
+    assert!(doc.is_archived);
+    assert!(doc.is_full_media_archived);
+    assert_eq!(doc.total_items, 2);
+    assert_eq!(doc.items.len(), 2);
+    assert_eq!(doc.items[0].id, "8200");
+    assert_eq!(doc.items[0].author, "@rust_dev");
+    assert!(doc.items[0].is_op);
+    assert_eq!(doc.items[0].media.len(), 1);
+    assert_eq!(doc.items[0].media[0].kind, "image");
+    assert_eq!(doc.items[0].media[0].local_path.as_deref(), Some(orig_path.as_path()));
+    assert_eq!(doc.items[1].id, "8201");
+    assert_eq!(doc.items[1].parent_id.as_deref(), Some("8200"));
+
+    let filtered_doc = core
+        .agent_fetch(
+            &ctx,
+            "https://x.com/rust_dev/status/8200",
+            &AgentFetchOptions {
+                post_ids: vec!["8201".to_string()],
+                ..Default::default()
+            },
+        )
+        .expect("agent_fetch post_ids filter");
+    assert_eq!(filtered_doc.total_items, 1);
+    assert_eq!(filtered_doc.items.len(), 1);
+    assert_eq!(filtered_doc.items[0].id, "8201");
+
+    // 5. agent_save_media exports local XStore orig media into ctx.saved_media_dir and custom path
+    let saved = core
+        .agent_save_media(
+            &ctx,
+            "https://x.com/rust_dev/status/8200",
+            None,
+            0,
+            None,
+        )
+        .expect("agent_save_media to SavedMedia");
+    assert_eq!(saved.plugin_id, X_PLUGIN_ID);
+    assert_eq!(saved.bytes, png_bytes.len());
+    assert_eq!(saved.sha256, sha256_hex(&png_bytes));
+    assert!(saved.saved_path.starts_with(&ctx.saved_media_dir));
+    assert_eq!(
+        std::fs::read(&saved.saved_path).expect("read saved media"),
+        png_bytes
+    );
+
+    let explicit_out = sandbox.join("exported").join("custom_x_media.png");
+    let saved_explicit = core
+        .agent_save_media(
+            &ctx,
+            "https://x.com/rust_dev/status/8200",
+            Some("8200"),
+            0,
+            Some(&explicit_out),
+        )
+        .expect("agent_save_media explicit path");
+    assert_eq!(saved_explicit.saved_path, explicit_out);
+    assert_eq!(saved_explicit.sha256, sha256_hex(&png_bytes));
+    assert_eq!(
+        std::fs::read(&explicit_out).expect("read explicit saved media"),
+        png_bytes
+    );
+}
+
+
 

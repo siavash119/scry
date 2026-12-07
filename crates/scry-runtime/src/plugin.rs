@@ -2185,6 +2185,63 @@ pub trait PluginCore: Any + Send + 'static {
     ) -> Result<(), i32> {
         Err(1)
     }
+
+    /// Headless `AgentBridge` read/fetch hook returning a normalized [`crate::agent_bridge::AgentDocument`]
+    /// for a URL or route claimed by this plugin.
+    fn agent_fetch(
+        &self,
+        _ctx: &PluginContext,
+        _url: &str,
+        _opts: &crate::agent_bridge::AgentFetchOptions,
+    ) -> Result<crate::agent_bridge::AgentDocument, String> {
+        Err(format!("Plugin '{}' does not support agent fetch", self.id()))
+    }
+
+    /// Headless `AgentBridge` search hook across local archives and/or live remote endpoints.
+    fn agent_search(
+        &self,
+        _ctx: &PluginContext,
+        _opts: &crate::agent_bridge::AgentSearchOptions,
+    ) -> Result<Vec<crate::agent_bridge::AgentSearchHit>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Headless `AgentBridge` archive-listing hook (also reused by the unified `scry://archive` Explorer).
+    fn agent_list_archives(
+        &self,
+        _ctx: &PluginContext,
+        _opts: &crate::agent_bridge::AgentArchiveListOptions,
+    ) -> Result<Vec<crate::agent_bridge::AgentArchiveEntry>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Headless `AgentBridge` media-export hook saving a single verified original media file into
+    /// `SavedMedia` (or an explicit `output` path).
+    fn agent_save_media(
+        &self,
+        _ctx: &PluginContext,
+        _url: &str,
+        _post_id: Option<&str>,
+        _attachment_idx: usize,
+        _output: Option<&std::path::Path>,
+    ) -> Result<crate::agent_bridge::AgentSaveMediaResult, String> {
+        Err(format!(
+            "Plugin '{}' does not support agent media export",
+            self.id()
+        ))
+    }
+
+    /// Headless `AgentBridge` silent archiving hook (never writes to stdout, safe for MCP stdio).
+    fn agent_archive_thread(
+        &self,
+        _ctx: &PluginContext,
+        _url: &str,
+    ) -> Result<crate::agent_bridge::AgentArchiveEntry, String> {
+        Err(format!(
+            "Plugin '{}' does not support agent thread archiving",
+            self.id()
+        ))
+    }
 }
 
 /// Associated route, message, and tab-state descriptor enabling typed router and shell accessors

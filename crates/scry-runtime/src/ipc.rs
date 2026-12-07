@@ -1,9 +1,11 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use scry_core::ExternalOpenRequest;
 
+use crate::agent_bridge::{IpcRpcRequest, IpcRpcResponse};
 use crate::profile::ShellProfile;
 
 fn parse_normalized_toolkit(raw: &str) -> Result<String, String> {
@@ -190,7 +192,122 @@ pub fn try_forward_for_profile(profile: &ShellProfile, request: &ExternalOpenReq
     send_external_open_if_running(&profile.runtime_socket_path, request)
 }
 
-/// Bound single-instance Unix domain socket listener receiving [`ExternalOpenRequest`] payloads.
+/// Cloneable one-shot reply handle for responding to an [`IpcRpcRequest`] over a live Unix socket.
+#[derive(Clone)]
+pub struct IpcRpcReplySender {
+    tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<IpcRpcResponse>>>>,
+}
+
+impl std::fmt::Debug for IpcRpcReplySender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IpcRpcReplySender").finish()
+    }
+}
+
+impl IpcRpcReplySender {
+    pub fn new(tx: tokio::sync::oneshot::Sender<IpcRpcResponse>) -> Self {
+        Self {
+            tx: Arc::new(Mutex::new(Some(tx))),
+        }
+    }
+
+    pub fn send(&self, response: IpcRpcResponse) {
+        if let Ok(mut guard) = self.tx.lock()
+            && let Some(tx) = guard.take()
+        {
+            let _ = tx.send(response);
+        }
+    }
+}
+
+/// Incoming local Unix IPC message: either a legacy fire-and-forget [`ExternalOpenRequest`]
+/// or a request/response [`IpcRpcRequest`] carrying a reply channel.
+#[derive(Debug, Clone)]
+pub enum IpcIncoming {
+    ExternalOpen(ExternalOpenRequest),
+    Rpc {
+        request: IpcRpcRequest,
+        reply: IpcRpcReplySender,
+    },
+}
+
+/// Sends a synchronous request/response [`IpcRpcRequest`] to a specific Unix domain socket.
+/// Returns `None` if no live instance is listening (without deleting sockets owned by other toolkits).
+pub fn send_ipc_rpc_on_socket(
+    socket_path: &Path,
+    request: &IpcRpcRequest,
+) -> Option<IpcRpcResponse> {
+    #[cfg(unix)]
+    {
+        if !socket_path.exists() {
+            return None;
+        }
+        let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket_path) else {
+            return None;
+        };
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+
+        let Ok(mut line) = serde_json::to_string(request) else {
+            return None;
+        };
+        line.push('\n');
+        if stream.write_all(line.as_bytes()).is_err() || stream.flush().is_err() {
+            return None;
+        }
+
+        let mut reply_line = String::new();
+        let mut reader = BufReader::new(stream);
+        if reader.read_line(&mut reply_line).is_err() {
+            return None;
+        }
+        serde_json::from_str::<IpcRpcResponse>(reply_line.trim()).ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (socket_path, request);
+        None
+    }
+}
+
+/// Discovers a live `<app_id>-<toolkit>.sock` for `profile` (preferring `profile.runtime_socket_path`,
+/// then scanning sibling `<app_id>-*.sock` files in the same directory) and sends `request`.
+pub fn send_ipc_rpc_discover(
+    profile: &ShellProfile,
+    request: &IpcRpcRequest,
+) -> Option<(String, IpcRpcResponse)> {
+    if !profile.ipc_enabled {
+        return None;
+    }
+    if let Some(resp) = send_ipc_rpc_on_socket(&profile.runtime_socket_path, request) {
+        return Some((profile.toolkit_id.clone(), resp));
+    }
+    let dir = profile.runtime_socket_path.parent()?;
+    let prefix = format!("{}-", profile.app_id);
+    let mut candidates: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path == profile.runtime_socket_path {
+                return None;
+            }
+            let name = path.file_name()?.to_str()?;
+            let rest = name.strip_prefix(&prefix)?;
+            let toolkit = rest.strip_suffix(".sock")?.to_string();
+            Some((toolkit, path))
+        })
+        .collect();
+    candidates.sort_by(|a, b| a.0.cmp(&b.0));
+    for (toolkit, path) in candidates {
+        if let Some(resp) = send_ipc_rpc_on_socket(&path, request) {
+            return Some((toolkit, resp));
+        }
+    }
+    None
+}
+
+/// Bound single-instance Unix domain socket listener receiving [`ExternalOpenRequest`] and [`IpcRpcRequest`] payloads.
 #[derive(Debug)]
 pub struct IpcListener {
     socket_path: PathBuf,
@@ -205,42 +322,82 @@ impl IpcListener {
 
     /// Awaits the next valid [`ExternalOpenRequest`] over the Unix socket and acknowledges with `"OK\n"`.
     pub async fn next_request(&self) -> Option<ExternalOpenRequest> {
+        loop {
+            match self.next_incoming().await? {
+                IpcIncoming::ExternalOpen(req) => return Some(req),
+                IpcIncoming::Rpc { reply, .. } => {
+                    reply.send(IpcRpcResponse::Error {
+                        message: "RPC handler unavailable on legacy listener".to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Awaits the next incoming IPC message — either a legacy [`ExternalOpenRequest`] (immediately
+    /// acked with `"OK\n"`) or a request/response [`IpcRpcRequest`] whose reply is written back
+    /// over the open Unix stream once the shell responds.
+    pub async fn next_incoming(&self) -> Option<IpcIncoming> {
         #[cfg(unix)]
         {
             use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
             loop {
-                let Ok((mut stream, _)) = self.listener.accept().await else {
+                let Ok((stream, _)) = self.listener.accept().await else {
                     continue;
                 };
-                let (read_half, mut write_half) = stream.split();
+                let (read_half, mut write_half) = stream.into_split();
                 let mut lines = tokio::io::BufReader::new(read_half).lines();
-                if let Ok(Some(line)) = lines.next_line().await
-                    && let Ok(req) = serde_json::from_str::<ExternalOpenRequest>(&line)
-                {
+                let Ok(Some(line)) = lines.next_line().await else {
+                    continue;
+                };
+                if let Ok(rpc_req) = serde_json::from_str::<IpcRpcRequest>(&line) {
+                    let (tx, rx) = tokio::sync::oneshot::channel::<IpcRpcResponse>();
+                    tokio::spawn(async move {
+                        let resp =
+                            match tokio::time::timeout(Duration::from_secs(3), rx).await {
+                                Ok(Ok(r)) => r,
+                                _ => IpcRpcResponse::Error {
+                                    message: "Timed out waiting for shell IPC response".to_string(),
+                                },
+                            };
+                        if let Ok(mut encoded) = serde_json::to_string(&resp) {
+                            encoded.push('\n');
+                            let _ = write_half.write_all(encoded.as_bytes()).await;
+                            let _ = write_half.flush().await;
+                        }
+                    });
+                    return Some(IpcIncoming::Rpc {
+                        request: rpc_req,
+                        reply: IpcRpcReplySender::new(tx),
+                    });
+                }
+                if let Ok(req) = serde_json::from_str::<ExternalOpenRequest>(&line) {
                     let _ = write_half.write_all(b"OK\n").await;
                     let _ = write_half.flush().await;
-                    return Some(req);
+                    return Some(IpcIncoming::ExternalOpen(req));
                 }
             }
         }
         #[cfg(not(unix))]
         {
-            std::future::pending::<Option<ExternalOpenRequest>>().await
+            std::future::pending::<Option<IpcIncoming>>().await
         }
     }
 }
 
 /// Creates the parent directory (if needed), removes any stale socket file at `socket_path`, and
-/// binds a new [`IpcListener`].
+/// binds a new [`IpcListener`] with owner-only `0600` permissions on Unix.
 pub async fn bind_ipc_listener(socket_path: &Path) -> std::io::Result<IpcListener> {
     let owned = socket_path.to_path_buf();
     #[cfg(unix)]
     {
+        use std::os::unix::fs::PermissionsExt;
         if let Some(parent) = owned.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
         let _ = tokio::fs::remove_file(&owned).await;
         let listener = tokio::net::UnixListener::bind(&owned)?;
+        let _ = std::fs::set_permissions(&owned, std::fs::Permissions::from_mode(0o600));
         Ok(IpcListener {
             socket_path: owned,
             listener,

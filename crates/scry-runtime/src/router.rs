@@ -634,6 +634,35 @@ trait ErasedPluginCore: Send + 'static {
         subcommand: &str,
         args: &[String],
     ) -> Result<(), i32>;
+    fn agent_fetch(
+        &self,
+        ctx: &PluginContext,
+        url: &str,
+        opts: &crate::agent_bridge::AgentFetchOptions,
+    ) -> Result<crate::agent_bridge::AgentDocument, String>;
+    fn agent_search(
+        &self,
+        ctx: &PluginContext,
+        opts: &crate::agent_bridge::AgentSearchOptions,
+    ) -> Result<Vec<crate::agent_bridge::AgentSearchHit>, String>;
+    fn agent_list_archives(
+        &self,
+        ctx: &PluginContext,
+        opts: &crate::agent_bridge::AgentArchiveListOptions,
+    ) -> Result<Vec<crate::agent_bridge::AgentArchiveEntry>, String>;
+    fn agent_save_media(
+        &self,
+        ctx: &PluginContext,
+        url: &str,
+        post_id: Option<&str>,
+        attachment_idx: usize,
+        output: Option<&std::path::Path>,
+    ) -> Result<crate::agent_bridge::AgentSaveMediaResult, String>;
+    fn agent_archive_thread(
+        &self,
+        ctx: &PluginContext,
+        url: &str,
+    ) -> Result<crate::agent_bridge::AgentArchiveEntry, String>;
 
     fn cookie_store(&self) -> Option<crate::cookies::SharedCookieStore>;
     fn cookie_domains(&self) -> Vec<scry_core::CookieDomainSpec>;
@@ -1257,6 +1286,51 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.core.execute_cli(ctx, subcommand, args)
     }
 
+    fn agent_fetch(
+        &self,
+        ctx: &PluginContext,
+        url: &str,
+        opts: &crate::agent_bridge::AgentFetchOptions,
+    ) -> Result<crate::agent_bridge::AgentDocument, String> {
+        self.core.agent_fetch(ctx, url, opts)
+    }
+
+    fn agent_search(
+        &self,
+        ctx: &PluginContext,
+        opts: &crate::agent_bridge::AgentSearchOptions,
+    ) -> Result<Vec<crate::agent_bridge::AgentSearchHit>, String> {
+        self.core.agent_search(ctx, opts)
+    }
+
+    fn agent_list_archives(
+        &self,
+        ctx: &PluginContext,
+        opts: &crate::agent_bridge::AgentArchiveListOptions,
+    ) -> Result<Vec<crate::agent_bridge::AgentArchiveEntry>, String> {
+        self.core.agent_list_archives(ctx, opts)
+    }
+
+    fn agent_save_media(
+        &self,
+        ctx: &PluginContext,
+        url: &str,
+        post_id: Option<&str>,
+        attachment_idx: usize,
+        output: Option<&std::path::Path>,
+    ) -> Result<crate::agent_bridge::AgentSaveMediaResult, String> {
+        self.core
+            .agent_save_media(ctx, url, post_id, attachment_idx, output)
+    }
+
+    fn agent_archive_thread(
+        &self,
+        ctx: &PluginContext,
+        url: &str,
+    ) -> Result<crate::agent_bridge::AgentArchiveEntry, String> {
+        self.core.agent_archive_thread(ctx, url)
+    }
+
     fn cookie_store(&self) -> Option<crate::cookies::SharedCookieStore> {
         self.core.cookie_store()
     }
@@ -1742,6 +1816,190 @@ impl RuntimeRouter {
         format_runtime_shell_help(self, profile)
     }
 
+    /// Headless `AgentBridge` fetch dispatching `url` to the first claiming enabled plugin.
+    pub fn agent_fetch(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        url: &str,
+        opts: &crate::agent_bridge::AgentFetchOptions,
+    ) -> Result<crate::agent_bridge::AgentDocument, String> {
+        let expanded = shell_settings
+            .expand_short_protocol(url)
+            .unwrap_or_else(|| url.to_string());
+        let reg_ids = self.registered_ids();
+        let ordered = shell_settings.effective_plugin_order(&reg_ids);
+        let is_standalone = profile.is_standalone;
+        for pid in ordered {
+            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
+                continue;
+            }
+            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
+                continue;
+            };
+            let ctx = profile.plugin_context_for(&pid, shell_settings);
+            if slot.plugin.claims_cli_url(&ctx, &expanded) {
+                return slot.plugin.agent_fetch(&ctx, &expanded, opts);
+            }
+        }
+        Err(format!("No enabled plugin claims URL '{url}' for fetch"))
+    }
+
+    /// Headless `AgentBridge` search fanning out across enabled plugins (or a single `--plugin`).
+    pub fn agent_search(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        opts: &crate::agent_bridge::AgentSearchOptions,
+    ) -> Result<Vec<crate::agent_bridge::AgentSearchHit>, String> {
+        let reg_ids = self.registered_ids();
+        let ordered = shell_settings.effective_plugin_order(&reg_ids);
+        let is_standalone = profile.is_standalone;
+        let mut all_hits = Vec::new();
+        let mut first_err: Option<String> = None;
+        for pid in ordered {
+            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
+                continue;
+            }
+            if let Some(ref wanted) = opts.plugin
+                && wanted != &pid
+            {
+                continue;
+            }
+            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
+                continue;
+            };
+            let ctx = profile.plugin_context_for(&pid, shell_settings);
+            match slot.plugin.agent_search(&ctx, opts) {
+                Ok(hits) => all_hits.extend(hits),
+                Err(e) => {
+                    if opts.plugin.is_some() {
+                        return Err(e);
+                    }
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        all_hits.sort_by_key(|h| std::cmp::Reverse(h.timestamp_unix));
+        all_hits.truncate(opts.limit);
+        if all_hits.is_empty()
+            && let Some(err) = first_err
+        {
+            return Err(err);
+        }
+        Ok(all_hits)
+    }
+
+    /// Headless `AgentBridge` cross-plugin archive listing (also reused by `scry://archive`).
+    pub fn agent_list_archives(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        opts: &crate::agent_bridge::AgentArchiveListOptions,
+    ) -> Result<Vec<crate::agent_bridge::AgentArchiveEntry>, String> {
+        let reg_ids = self.registered_ids();
+        let ordered = shell_settings.effective_plugin_order(&reg_ids);
+        let is_standalone = profile.is_standalone;
+        let mut all_entries = Vec::new();
+        for pid in ordered {
+            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
+                continue;
+            }
+            if let Some(ref wanted) = opts.plugin
+                && wanted != &pid
+            {
+                continue;
+            }
+            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
+                continue;
+            };
+            let ctx = profile.plugin_context_for(&pid, shell_settings);
+            let per_plugin_opts = crate::agent_bridge::AgentArchiveListOptions {
+                plugin: Some(pid.clone()),
+                query: opts.query.clone(),
+                full_media_only: opts.full_media_only,
+                limit: opts.offset.saturating_add(opts.limit),
+                offset: 0,
+            };
+            if let Ok(entries) = slot.plugin.agent_list_archives(&ctx, &per_plugin_opts) {
+                all_entries.extend(entries);
+            }
+        }
+        all_entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp_unix));
+        Ok(all_entries
+            .into_iter()
+            .skip(opts.offset)
+            .take(opts.limit)
+            .collect())
+    }
+
+    /// Headless `AgentBridge` verified single-media export dispatching `url` to the claiming plugin.
+    pub fn agent_save_media(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        url: &str,
+        post_id: Option<&str>,
+        attachment_idx: usize,
+        output: Option<&std::path::Path>,
+    ) -> Result<crate::agent_bridge::AgentSaveMediaResult, String> {
+        let expanded = shell_settings
+            .expand_short_protocol(url)
+            .unwrap_or_else(|| url.to_string());
+        let reg_ids = self.registered_ids();
+        let ordered = shell_settings.effective_plugin_order(&reg_ids);
+        let is_standalone = profile.is_standalone;
+        for pid in ordered {
+            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
+                continue;
+            }
+            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
+                continue;
+            };
+            let ctx = profile.plugin_context_for(&pid, shell_settings);
+            if slot.plugin.claims_cli_url(&ctx, &expanded) {
+                return slot
+                    .plugin
+                    .agent_save_media(&ctx, &expanded, post_id, attachment_idx, output);
+            }
+        }
+        Err(format!(
+            "No enabled plugin claims URL '{url}' for save-media"
+        ))
+    }
+
+    /// Headless `AgentBridge` silent thread archiving dispatching `url` to the claiming plugin.
+    pub fn agent_archive_thread(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        url: &str,
+    ) -> Result<crate::agent_bridge::AgentArchiveEntry, String> {
+        let expanded = shell_settings
+            .expand_short_protocol(url)
+            .unwrap_or_else(|| url.to_string());
+        let reg_ids = self.registered_ids();
+        let ordered = shell_settings.effective_plugin_order(&reg_ids);
+        let is_standalone = profile.is_standalone;
+        for pid in ordered {
+            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
+                continue;
+            }
+            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
+                continue;
+            };
+            let ctx = profile.plugin_context_for(&pid, shell_settings);
+            if slot.plugin.claims_cli_url(&ctx, &expanded) {
+                return slot.plugin.agent_archive_thread(&ctx, &expanded);
+            }
+        }
+        Err(format!(
+            "No enabled plugin claims URL '{url}' for archive"
+        ))
+    }
+
     pub fn execute_shell_cli(
         &self,
         profile: &ShellProfile,
@@ -1751,6 +2009,15 @@ impl RuntimeRouter {
     ) -> Result<(), i32> {
         if subcommand == "download" {
             return self.execute_shell_download_cli(profile, shell_settings, args);
+        }
+        if scry_core::is_agent_bridge_cli_subcommand(subcommand) {
+            return crate::agent_bridge::execute_agent_cli_subcommand(
+                self,
+                profile,
+                shell_settings,
+                subcommand,
+                args,
+            );
         }
         if subcommand != "import-cookies" {
             eprintln!("Unknown shell subcommand: {subcommand}");

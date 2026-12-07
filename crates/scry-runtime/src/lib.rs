@@ -1,5 +1,6 @@
 //! Toolkit-independent runtime services for scry browser shells.
 
+pub mod agent_bridge;
 pub mod archive_settings_ui;
 pub mod chrome_models;
 pub mod cookies;
@@ -60,9 +61,17 @@ pub use host_effects::{
     ScreenshotRenderJob, evict_closed_tab_private_media, settings_picker_dialog_spec,
     settings_picker_followup_action,
 };
+pub use agent_bridge::{
+    AgentArchiveEntry, AgentArchiveListOptions, AgentDocument, AgentFetchOptions,
+    AgentIpcOpenResponse, AgentIpcTabsResponse, AgentMediaItem, AgentPost, AgentSaveMediaResult,
+    AgentSearchHit, AgentSearchOptions, AgentSearchScope, AgentTabInfo, IpcRpcRequest,
+    IpcRpcResponse, execute_agent_cli_subcommand, mcp_tool_definitions, open_urls_in_live_gui,
+    query_live_gui_tabs, run_agent_async_blocking, run_mcp_stdio_server, truncate_agent_snippet,
+};
 pub use ipc::{
-    IpcListener, bind_ipc_listener, bind_ipc_listener_for_profile, peek_cli_toolkit,
-    resolve_launch_toolkit, resolve_process_launch_toolkit, send_external_open_if_running,
+    IpcIncoming, IpcListener, IpcRpcReplySender, bind_ipc_listener, bind_ipc_listener_for_profile,
+    peek_cli_toolkit, resolve_launch_toolkit, resolve_process_launch_toolkit,
+    send_external_open_if_running, send_ipc_rpc_discover, send_ipc_rpc_on_socket,
     strip_no_ipc_args, strip_toolkit_args, try_forward_for_profile,
     try_send_urls_to_running_instance,
 };

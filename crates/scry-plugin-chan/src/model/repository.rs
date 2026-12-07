@@ -592,6 +592,10 @@ impl ChanRepository {
         &self.archive
     }
 
+    pub(crate) fn client(&self) -> &ChanClient {
+        &self.client
+    }
+
     pub fn external_archives(&self) -> Vec<ExternalArchiveProvider> {
         self.client.external_archives()
     }

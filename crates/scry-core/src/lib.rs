@@ -136,7 +136,8 @@ pub use profile::{
     expand_short_protocol, format_shell_help, format_short_protocols_text, is_test_env,
     normalize_media_warm_budget_mib, normalize_post_font_size, normalize_short_protocol_prefix,
     normalize_short_protocols, normalize_tab_font_size, normalize_ui_font_size, normalize_ui_scale,
-    parse_shell_cli_args, parse_short_protocols_text, post_font_scale, strip_profile_dir_args,
+    is_agent_bridge_cli_subcommand, parse_shell_cli_args, parse_short_protocols_text,
+    post_font_scale, strip_profile_dir_args,
     test_process_temp_dir, test_temp_root,
 };
 pub use tab::{

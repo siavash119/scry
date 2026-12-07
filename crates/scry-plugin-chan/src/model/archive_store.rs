@@ -2569,6 +2569,11 @@ impl ArchiveStore {
         self.delete_thread_for_site(self.site_id.as_str(), board, thread_no);
     }
 
+    /// Returns `true` when this store's SQLite `archive.db` already exists on disk.
+    pub fn has_archive_db(&self) -> bool {
+        self.storage_dir.join("archive.db").is_file()
+    }
+
     /// Opens or creates the SQLite `archive.db` inside this `ArchiveStore`.
     pub fn open_db(&self) -> rusqlite::Result<ArchiveDatabase> {
         ArchiveDatabase::open_or_create(&self.storage_dir)

@@ -134,6 +134,10 @@ impl RedditClient {
         }
     }
 
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
     pub fn rate_limiter(&self) -> &Arc<EndpointRateLimiter> {
         &self.limiter
     }

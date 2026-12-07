@@ -19,7 +19,7 @@ use crate::default_views::{
 };
 use crate::dockable_panel::{DockablePanelAction, DockablePanelId, DockablePanelState};
 use crate::input_capture::{focus_and_select_all, key_press_input_from_iced};
-use crate::ipc::{ipc_listener_subscription, try_forward_for_profile};
+use crate::ipc::{ipc_incoming_subscription, try_forward_for_profile};
 use crate::media::{MediaCache, MediaCacheEpoch, stream_media_id};
 use crate::plugin::{
     ClipboardReadData, ClipboardReadKind, CrossUrlMode, CrossUrlRequest, PluginEvent,
@@ -69,6 +69,10 @@ pub enum ShellMessage {
     Plugin(RouterMessage),
     ShellCmd(ShellCommand),
     ExternalOpen(ExternalOpenRequest),
+    IpcRpc {
+        request: scry_runtime::IpcRpcRequest,
+        reply: scry_runtime::IpcRpcReplySender,
+    },
     KeyPressed {
         window_id: Option<iced::window::Id>,
         input: KeyPressInput,
@@ -1694,6 +1698,11 @@ impl BrowserShell {
     pub fn update(&mut self, message: ShellMessage) -> Task<ShellMessage> {
         match message {
             ShellMessage::ExternalOpen(req) => self.handle_external_open(req),
+            ShellMessage::IpcRpc { request, reply } => {
+                let (resp, fx) = self.core.handle_ipc_rpc(request);
+                reply.send(resp);
+                self.apply_host_effects(fx)
+            }
             ShellMessage::SettingsWindowOpened(_) => Task::none(),
             ShellMessage::MainWindowOpened(id) => {
                 if let Some(primary_rid) = self.core.workspace().primary_id()
@@ -2953,8 +2962,17 @@ impl BrowserShell {
 
         if self.core.settings().profile().ipc_enabled {
             subs.push(
-                ipc_listener_subscription(self.core.settings().profile().runtime_socket_path.clone())
-                    .map(ShellMessage::ExternalOpen),
+                ipc_incoming_subscription(
+                    self.core.settings().profile().runtime_socket_path.clone(),
+                )
+                .map(|inc| match inc {
+                    scry_runtime::IpcIncoming::ExternalOpen(req) => {
+                        ShellMessage::ExternalOpen(req)
+                    }
+                    scry_runtime::IpcIncoming::Rpc { request, reply } => {
+                        ShellMessage::IpcRpc { request, reply }
+                    }
+                }),
             );
         }
 

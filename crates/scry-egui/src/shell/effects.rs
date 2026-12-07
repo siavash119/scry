@@ -316,6 +316,11 @@ impl BrowserShell {
                 AsyncShellEvent::ExternalOpen(req) => {
                     let _ = self.dispatch_shell(ShellAction::ExternalOpen(req));
                 }
+                AsyncShellEvent::IpcRpc { request, reply } => {
+                    let (resp, fx) = self.core.handle_ipc_rpc(request);
+                    reply.send(resp);
+                    self.apply_host_effects(fx);
+                }
                 AsyncShellEvent::SaveScreenshotAsPicked { tab_id, path } => {
                     let _ = self.dispatch_shell(ShellAction::SaveScreenshotAsPicked {
                         tab_id,

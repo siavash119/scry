@@ -1911,4 +1911,48 @@ impl PluginCore for ChanCore {
     ) -> Result<(), i32> {
         crate::execute_cli_with_context(ctx, subcommand, args)
     }
+
+    fn agent_fetch(
+        &self,
+        ctx: &PluginContext,
+        url: &str,
+        opts: &scry_runtime::AgentFetchOptions,
+    ) -> Result<scry_runtime::AgentDocument, String> {
+        crate::core::agent_bridge::agent_fetch(ctx, url, opts)
+    }
+
+    fn agent_search(
+        &self,
+        ctx: &PluginContext,
+        opts: &scry_runtime::AgentSearchOptions,
+    ) -> Result<Vec<scry_runtime::AgentSearchHit>, String> {
+        crate::core::agent_bridge::agent_search(ctx, opts)
+    }
+
+    fn agent_list_archives(
+        &self,
+        ctx: &PluginContext,
+        opts: &scry_runtime::AgentArchiveListOptions,
+    ) -> Result<Vec<scry_runtime::AgentArchiveEntry>, String> {
+        crate::core::agent_bridge::agent_list_archives(ctx, opts)
+    }
+
+    fn agent_save_media(
+        &self,
+        ctx: &PluginContext,
+        url: &str,
+        post_id: Option<&str>,
+        attachment_idx: usize,
+        output: Option<&std::path::Path>,
+    ) -> Result<scry_runtime::AgentSaveMediaResult, String> {
+        crate::core::agent_bridge::agent_save_media(ctx, url, post_id, attachment_idx, output)
+    }
+
+    fn agent_archive_thread(
+        &self,
+        ctx: &PluginContext,
+        url: &str,
+    ) -> Result<scry_runtime::AgentArchiveEntry, String> {
+        crate::core::agent_bridge::agent_archive_thread(ctx, url)
+    }
 }
