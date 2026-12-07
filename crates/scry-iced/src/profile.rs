@@ -104,11 +104,21 @@ pub async fn pick_open_cookie_import_file(start_dir: PathBuf) -> Option<PathBuf>
     .await
 }
 
-/// Executes a toolkit-free [`scry_runtime::FileDialogSpec`] via `rfd::AsyncFileDialog`.
-pub async fn execute_file_dialog_spec(spec: scry_runtime::FileDialogSpec) -> Option<PathBuf> {
+/// Builds an [`rfd::AsyncFileDialog`] from a toolkit-free [`scry_runtime::FileDialogSpec`],
+/// applying an ASCII `app_name`-prefixed title (for Sway / tiling WM rules) and an optional
+/// parent window handle (for Wayland `xdg_foreign` / X11 / Windows / macOS modal transience).
+pub fn build_async_file_dialog(
+    spec: &scry_runtime::FileDialogSpec,
+    app_name: &str,
+    parent: Option<&dyn iced::window::Window>,
+) -> rfd::AsyncFileDialog {
     use scry_runtime::FileDialogKind;
-    let mut dialog = rfd::AsyncFileDialog::new().set_title(spec.title);
-    match spec.kind {
+    let title = spec.formatted_window_title(app_name);
+    let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
+    if let Some(win) = parent {
+        dialog = dialog.set_parent(win);
+    }
+    match &spec.kind {
         FileDialogKind::PickDirectory => {
             if let Some(ref sp) = spec.initial_path
                 && let Some(dir) = existing_ancestor_dir(sp)
@@ -117,7 +127,6 @@ pub async fn execute_file_dialog_spec(spec: scry_runtime::FileDialogSpec) -> Opt
             } else if let Some(home) = user_home_dir() {
                 dialog = dialog.set_directory(home);
             }
-            dialog.pick_folder().await.map(|h| h.path().to_path_buf())
         }
         FileDialogKind::PickFile {
             filter_name,
@@ -139,7 +148,6 @@ pub async fn execute_file_dialog_spec(spec: scry_runtime::FileDialogSpec) -> Opt
             } else if let Some(home) = user_home_dir() {
                 dialog = dialog.set_directory(home);
             }
-            dialog.pick_file().await.map(|h| h.path().to_path_buf())
         }
         FileDialogKind::PickSaveFile {
             filter_name,
@@ -161,7 +169,66 @@ pub async fn execute_file_dialog_spec(spec: scry_runtime::FileDialogSpec) -> Opt
             } else if let Some(home) = user_home_dir() {
                 dialog = dialog.set_directory(home);
             }
+        }
+    }
+    dialog
+}
+
+/// Runs a pre-built [`rfd::AsyncFileDialog`] according to [`scry_runtime::FileDialogKind`].
+pub async fn run_async_file_dialog(
+    dialog: rfd::AsyncFileDialog,
+    kind: scry_runtime::FileDialogKind,
+) -> Option<PathBuf> {
+    use scry_runtime::FileDialogKind;
+    match kind {
+        FileDialogKind::PickDirectory => dialog.pick_folder().await.map(|h| h.path().to_path_buf()),
+        FileDialogKind::PickFile { .. } => dialog.pick_file().await.map(|h| h.path().to_path_buf()),
+        FileDialogKind::PickSaveFile { .. } => {
             dialog.save_file().await.map(|h| h.path().to_path_buf())
         }
     }
+}
+
+/// Builds an [`iced::Task`] that opens a native file dialog with `app_name`-prefixed title and,
+/// when `parent_window` is `Some`, attaches it as a transient child via `iced::window::run`.
+pub fn os_file_dialog_task<M: Send + 'static>(
+    spec: scry_runtime::FileDialogSpec,
+    app_name: String,
+    parent_window: Option<iced::window::Id>,
+    map_result: impl FnOnce(Option<PathBuf>) -> M + Send + 'static,
+) -> iced::Task<M> {
+    let kind = spec.kind.clone();
+    let map_result = std::sync::Arc::new(std::sync::Mutex::new(Some(map_result)));
+    let finish = move |picked: Option<PathBuf>| -> Option<M> {
+        map_result
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+            .map(|cb| cb(picked))
+    };
+    if let Some(wid) = parent_window {
+        iced::window::run(wid, move |window| {
+            build_async_file_dialog(&spec, &app_name, Some(window))
+        })
+        .then(move |dialog| {
+            let kind = kind.clone();
+            let finish = finish.clone();
+            iced::Task::perform(run_async_file_dialog(dialog, kind), move |picked| {
+                finish(picked)
+            })
+            .then(|opt| opt.map(iced::Task::done).unwrap_or_else(iced::Task::none))
+        })
+    } else {
+        let dialog = build_async_file_dialog(&spec, &app_name, None);
+        iced::Task::perform(run_async_file_dialog(dialog, kind), move |picked| {
+            finish(picked)
+        })
+        .then(|opt| opt.map(iced::Task::done).unwrap_or_else(iced::Task::none))
+    }
+}
+
+/// Executes a toolkit-free [`scry_runtime::FileDialogSpec`] via `rfd::AsyncFileDialog`.
+pub async fn execute_file_dialog_spec(spec: scry_runtime::FileDialogSpec) -> Option<PathBuf> {
+    let dialog = build_async_file_dialog(&spec, "", None);
+    run_async_file_dialog(dialog, spec.kind).await
 }

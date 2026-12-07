@@ -2050,6 +2050,7 @@ async fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_sem
         plugin_data_dir: data_dir.clone(),
         plugin_cache_dir: sandbox.join("cache"),
         rolling_cache_dir: shared_rolling_dir.clone(),
+        saved_media_dir: sandbox.join("saved_media"),
         effective_theme: Default::default(),
         default_user_agent: "scry-test/1.0".to_string(),
         use_account_cookies_in_private_tabs: false,
@@ -2400,6 +2401,407 @@ async fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_sem
     assert!(
         store.load_thread(6302).expect("q").is_none(),
         "explicit manual prune must bypass 30s throttle"
+    );
+}
+
+#[tokio::test]
+async fn saved_media_quicksave_save_as_private_export_and_open_file_explorer() {
+    use scry_core::{
+        PluginTabStore, STREAM_ACTION_OPEN_FILE_EXPLORER, STREAM_ACTION_SAVE_FOCUSED_MEDIA,
+        STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS, ShellSettings, TabId,
+    };
+    use scry_plugin_x::{XMessage, XPlugin, XRoute, XSettings, X_PLUGIN_ID};
+    use scry_runtime::{
+        FileDialogKind, MediaStore, PluginContext, PluginCore, PluginEvent, PluginStateRef,
+        PluginTask, PluginTopology, PluginUpdateContext, ShellProfile, ShellWorkspace,
+    };
+
+    let sandbox = TestSandbox::new("x_saved_media_and_file_explorer");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
+    let pctx: PluginContext = profile.plugin_context(X_PLUGIN_ID);
+    let default_saved_dir = pctx.saved_media_dir.clone();
+
+    let mut core = XPlugin::new();
+    let mut tabs: PluginTabStore<scry_plugin_x::XTabSession> = PluginTabStore::new();
+    let mut media = MediaStore::new();
+    let _init_task = core.init(&pctx, XSettings::default(), &mut tabs);
+    assert_eq!(core.effective_saved_media_dir(), default_saved_dir);
+
+    let store = core.store.clone().expect("store");
+    let valid_png: Vec<u8> = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE,
+    ];
+    let private_png: Vec<u8> = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x02, 0x00, 0x00, 0x00, 0xFD,
+        0xD4, 0x9A, 0x73,
+    ];
+
+    // Setup 4 tabs:
+    // 1: Normal ConversationThread (7100, archived/pinned)
+    // 2: Normal ConversationThread (7200, rolling cache only)
+    // 3: Normal HomeTimeline (no thread)
+    // 4: Private ConversationThread (7300, private MediaStore bytes only)
+    let tab_archived: TabId = 1;
+    let tab_rolling: TabId = 2;
+    let tab_timeline: TabId = 3;
+    let tab_private: TabId = 4;
+
+    let r_arch = XRoute::ConversationThread {
+        status_id: 7100,
+        author_hint: Some("focal_dev".to_string()),
+    };
+    let r_roll = XRoute::ConversationThread {
+        status_id: 7200,
+        author_hint: Some("focal_dev".to_string()),
+    };
+    let r_tl = XRoute::HomeTimeline {
+        mode: Default::default(),
+    };
+    let r_priv = XRoute::ConversationThread {
+        status_id: 7300,
+        author_hint: Some("priv_dev".to_string()),
+    };
+
+    let mut tree = scry_core::TabTree::new();
+    for (tid, title, route, is_priv) in [
+        (tab_archived, "Archived 7100", &r_arch, false),
+        (tab_rolling, "Rolling 7200", &r_roll, false),
+        (tab_timeline, "Home", &r_tl, false),
+        (tab_private, "Private 7300", &r_priv, true),
+    ] {
+        let pr = scry_runtime::PluginRoute::from_typed(
+            X_PLUGIN_ID,
+            core.route_meta(route),
+            route,
+        )
+        .expect("plugin route");
+        let mut node = scry_core::TabNode::new(
+            tid,
+            None,
+            title.to_string(),
+            scry_core::ShellTabKind::View(pr),
+        );
+        node.is_private = is_priv;
+        tree.nodes.insert(tid, node);
+        tree.root_tabs.push(tid);
+    }
+    tree.active_tab_id = Some(tab_archived);
+
+    let mut workspace = ShellWorkspace::new();
+    let _ = workspace.open_window(
+        scry_runtime::RuntimeWindowId::unique(),
+        tree,
+        scry_core::WindowGeometry::default(),
+        true,
+    );
+
+    let now = 1_800_000_000i64;
+    let th7100 = sample_thread(7100, 7101, "Archived thread 7100", now);
+    store
+        .ingest_thread(&th7100, RetentionPolicy::RollingWithArchived, true, now)
+        .expect("ingest pinned 7100");
+    let orig_7100 = store
+        .write_orig_bytes(7100, "m_7100", "orig.png", &valid_png, true, now)
+        .expect("write orig 7100");
+    let t1 = tabs.entry_or_default(tab_archived, false);
+    t1.set_thread(Some(th7100));
+    t1.archive_state.is_archived = true;
+    t1.media_origs
+        .insert("m_7100".to_string(), scry_core::MediaKey::disk(orig_7100.clone()));
+
+    let th7200 = sample_thread(7200, 7201, "Rolling thread 7200", now);
+    store
+        .ingest_thread(&th7200, RetentionPolicy::RollingWithArchived, false, now)
+        .expect("ingest rolling 7200");
+    tabs.entry_or_default(tab_rolling, false)
+        .set_thread(Some(th7200));
+
+    tabs.entry_or_default(tab_timeline, false);
+
+    let th7300 = sample_thread(7300, 7301, "Private thread 7300", now);
+    let priv_key = scry_core::MediaKey::ephemeral("m_7300_orig");
+    media.store_private_bytes(&priv_key, private_png.clone());
+    let t4 = tabs.entry_or_default(tab_private, true);
+    t4.set_thread(Some(th7300));
+    t4.media_origs.insert("m_7300".to_string(), priv_key);
+
+    async fn pump_x_task(
+        core: &mut XPlugin,
+        tabs: &mut PluginTabStore<scry_plugin_x::XTabSession>,
+        workspace: &ShellWorkspace,
+        media: &mut MediaStore,
+        active_tab: TabId,
+        is_private: bool,
+        task: PluginTask<XMessage>,
+    ) {
+        let (ready, futs) = task.into_parts();
+        let mut msgs = ready;
+        for f in futs {
+            msgs.push(f.await);
+        }
+        for msg in msgs {
+            let out = core.update(
+                PluginUpdateContext {
+                    active_tab: Some(active_tab),
+                    is_private,
+                    ..Default::default()
+                },
+                PluginStateRef {
+                    tabs,
+                    topology: PluginTopology::new(workspace, X_PLUGIN_ID, Some(active_tab), &[]),
+                    media,
+                },
+                msg,
+            );
+            let (r2, f2) = out.tasks.into_parts();
+            assert!(r2.is_empty() && f2.is_empty());
+        }
+    }
+
+    // 1. Alt+Shift+m Quick-Save on archived tab -> writes focal_dev_7100_0.png, then collision-safe (1)
+    let out1 = core.on_event(
+        PluginUpdateContext {
+            active_tab: Some(tab_archived),
+            ..Default::default()
+        },
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_archived), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_SAVE_FOCUSED_MEDIA.to_string()),
+    );
+    pump_x_task(&mut core, &mut tabs, &workspace, &mut media, tab_archived, false, out1.tasks)
+        .await;
+    let first_saved = default_saved_dir.join("focal_dev_7100_0.png");
+    assert_eq!(std::fs::read(&first_saved).expect("read first saved"), valid_png);
+
+    let out2 = core.on_event(
+        PluginUpdateContext {
+            active_tab: Some(tab_archived),
+            ..Default::default()
+        },
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_archived), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_SAVE_FOCUSED_MEDIA.to_string()),
+    );
+    pump_x_task(&mut core, &mut tabs, &workspace, &mut media, tab_archived, false, out2.tasks)
+        .await;
+    let second_saved = default_saved_dir.join("focal_dev_7100_0 (1).png");
+    assert_eq!(
+        std::fs::read(&second_saved).expect("read collision-safe saved"),
+        valid_png
+    );
+
+    // 2. Alt+Shift+m Quick-Save inside PrivateTab -> exports from MediaStore private bytes without touching XStore!
+    let out_priv = core.on_event(
+        PluginUpdateContext {
+            active_tab: Some(tab_private),
+            is_private: true,
+            ..Default::default()
+        },
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_private), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_SAVE_FOCUSED_MEDIA.to_string()),
+    );
+    pump_x_task(&mut core, &mut tabs, &workspace, &mut media, tab_private, true, out_priv.tasks)
+        .await;
+    let priv_saved = default_saved_dir.join("focal_dev_7300_0.png");
+    assert_eq!(
+        std::fs::read(&priv_saved).expect("read private saved media"),
+        private_png
+    );
+    assert!(
+        store.load_thread(7300).expect("query 7300").is_none(),
+        "PrivateTab Quick-Save must never write to XStore RollingCache or ThreadArchive"
+    );
+    assert!(
+        store.find_orig_media_path("m_7300").is_none(),
+        "PrivateTab Quick-Save must never persist media to XStore"
+    );
+
+    // 3. Ctrl+Alt+m Save Media As… -> emits FileDialogRequest::save_file; picking path writes file
+    let out_save_as = core.on_event(
+        PluginUpdateContext {
+            active_tab: Some(tab_archived),
+            ..Default::default()
+        },
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_archived), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS.to_string()),
+    );
+    assert_eq!(out_save_as.file_dialogs.len(), 1);
+    let dlg = &out_save_as.file_dialogs[0];
+    assert!(matches!(dlg.spec.kind, FileDialogKind::PickSaveFile { .. }));
+    assert_eq!(dlg.spec.title, "Save Media As…");
+    assert_eq!(
+        dlg.spec.initial_path.as_deref(),
+        Some(default_saved_dir.join("focal_dev_7100_0.png").as_path())
+    );
+    let custom_dest = sandbox.join("custom_exports").join("picked_media.png");
+    let picked_msg = (dlg.on_picked)(Some(custom_dest.clone()));
+    let out_picked = core.update(
+        PluginUpdateContext {
+            active_tab: Some(tab_archived),
+            ..Default::default()
+        },
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_archived), &[]),
+            media: &mut media,
+        },
+        picked_msg,
+    );
+    pump_x_task(
+        &mut core,
+        &mut tabs,
+        &workspace,
+        &mut media,
+        tab_archived,
+        false,
+        out_picked.tasks,
+    )
+    .await;
+    assert_eq!(std::fs::read(&custom_dest).expect("read save-as dest"), valid_png);
+
+    // Also verify 💾 button message (`SavePostMedia { save_as: true }`) emits FileDialogRequest
+    let out_btn = core.update(
+        PluginUpdateContext {
+            active_tab: Some(tab_archived),
+            ..Default::default()
+        },
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_archived), &[]),
+            media: &mut media,
+        },
+        XMessage::SavePostMedia {
+            tab_id: tab_archived,
+            status_id: 7100,
+            attachment_idx: 0,
+            save_as: true,
+        },
+    );
+    assert_eq!(out_btn.file_dialogs.len(), 1);
+    assert!(matches!(
+        out_btn.file_dialogs[0].spec.kind,
+        FileDialogKind::PickSaveFile { .. }
+    ));
+
+    // 4. Ctrl+e Open in File Manager target resolution
+    // 4a. PrivateTab -> strict no-op
+    core.opened_folders.clear();
+    let _ = core.on_event(
+        PluginUpdateContext {
+            active_tab: Some(tab_private),
+            is_private: true,
+            ..Default::default()
+        },
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_private), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_OPEN_FILE_EXPLORER.to_string()),
+    );
+    assert!(
+        core.opened_folders.is_empty(),
+        "Ctrl+e must be a strict no-op in PrivateTabs"
+    );
+
+    // 4b. Permanently archived thread -> opens its existing thread archive dir
+    let _ = core.on_event(
+        PluginUpdateContext {
+            active_tab: Some(tab_archived),
+            ..Default::default()
+        },
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_archived), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_OPEN_FILE_EXPLORER.to_string()),
+    );
+    assert_eq!(
+        core.opened_folders.last().map(std::path::PathBuf::as_path),
+        orig_7100.parent(),
+        "Ctrl+e on permanently archived thread with on-disk folder must open thread archive dir"
+    );
+
+    // 4c. RollingCache thread -> opens rolling_cache_dir
+    let _ = core.on_event(
+        PluginUpdateContext {
+            active_tab: Some(tab_rolling),
+            ..Default::default()
+        },
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_rolling), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_OPEN_FILE_EXPLORER.to_string()),
+    );
+    assert_eq!(
+        core.opened_folders.last().map(std::path::PathBuf::as_path),
+        Some(store.rolling_cache_dir()),
+        "Ctrl+e on RollingCache thread must open rolling_cache_dir"
+    );
+
+    // 4d. Timeline tab -> opens saved_media_dir, and honors saved_media_dir_override changes
+    let _ = core.on_event(
+        PluginUpdateContext {
+            active_tab: Some(tab_timeline),
+            ..Default::default()
+        },
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_timeline), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_OPEN_FILE_EXPLORER.to_string()),
+    );
+    assert_eq!(
+        core.opened_folders.last().map(std::path::PathBuf::as_path),
+        Some(default_saved_dir.as_path()),
+        "Ctrl+e on timeline tab must fall back to saved_media_dir"
+    );
+
+    let custom_saved_dir = sandbox.join("custom_saved_media");
+    let updated_shell = ShellSettings {
+        saved_media_dir_override: Some(custom_saved_dir.clone()),
+        ..Default::default()
+    };
+    core.on_shell_settings_changed(&updated_shell);
+    assert_eq!(core.effective_saved_media_dir(), custom_saved_dir);
+
+    let _ = core.on_event(
+        PluginUpdateContext {
+            active_tab: Some(tab_timeline),
+            ..Default::default()
+        },
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_timeline), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_OPEN_FILE_EXPLORER.to_string()),
+    );
+    assert_eq!(
+        core.opened_folders.last().map(std::path::PathBuf::as_path),
+        Some(custom_saved_dir.as_path()),
+        "Ctrl+e must honor updated saved_media_dir_override"
     );
 }
 

@@ -1234,9 +1234,11 @@ fn render_iced_post_card<'a>(
     let is_own = rcx.is_own_post(post);
     let is_post_pinned = tab.is_archived() || tab.pinned_post_ids.contains(&post.status_id);
     let is_dl_play = !rcx.for_screenshot && tab.downloading_player_posts.contains(&post.status_id);
+    let active_media_tile = usize::from(tab.active_tile_for_root_post(post.status_id, post.media.len()));
     card = card.footer(render_iced_post_footer(
         tab_id,
         post,
+        active_media_tile,
         is_own,
         rcx.view_ctx.is_private,
         is_post_pinned,
@@ -1647,9 +1649,19 @@ fn render_iced_nested_nodes_with_widths<'a>(
         let is_own = rcx.is_own_post(post);
         let is_pinned = tab.is_archived() || tab.pinned_post_ids.contains(&post.status_id);
         let is_dl_play = !for_screenshot && tab.downloading_player_posts.contains(&post.status_id);
+        let nested_media_tile = match tab.stream.sub_focus {
+            Some(XSubKey::NestedPost { path, media_tile }) if path == node.path => media_tile,
+            _ => None,
+        };
+        let active_media_tile = usize::from(tab.active_tile_for_nested_path(
+            node.path,
+            nested_media_tile,
+            post.media.len(),
+        ));
         card = card.footer(render_iced_post_footer(
             tab_id,
             post,
+            active_media_tile,
             is_own,
             rcx.view_ctx.is_private,
             is_pinned,

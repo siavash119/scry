@@ -12,6 +12,8 @@ use scry_core::{
     CookieDomainSpec, EphemeralMediaRole, FeedItem, FlatNestedTree, FlatTreeNeighbors,
     MediaExpansionMode, MediaKey, NavAction, NestedStreamCommand, NestedStreamOutcome,
     PluginKeybindSpec, PluginTabStore, RetentionPolicy, STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA,
+    STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_OPEN_FILE_EXPLORER, STREAM_ACTION_PREV_ATTACHMENT,
+    STREAM_ACTION_SAVE_FOCUSED_MEDIA, STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS,
     STREAM_ACTION_TOGGLE_ARCHIVE_THREAD, StreamCommand, StreamScrollTarget, TabId,
     ThreadArchiveState, TimestampDisplayMode, VirtualStream,
 };
@@ -22,10 +24,12 @@ use scry_runtime::plugin::{
     PluginUpdateContext, SearchStatus,
 };
 use scry_runtime::{
-    ArchiveSettingsDrafts, PluginContext, PluginHeaderAction, PluginRouteMeta,
+    ArchiveSettingsDrafts, FileDialogRequest, PluginContext, PluginHeaderAction, PluginRouteMeta,
     PluginSettingsSection, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
     SettingsSectionSpec, StreamScrollerKind, clamp_rolling_age_days, clamp_rolling_size_mib,
-    format_last_refreshed_pill, is_cache_stale, step_rolling_age_days, step_rolling_size_mib,
+    format_last_refreshed_pill, is_cache_stale, open_local_folder, sanitize_saved_media_filename,
+    step_rolling_age_days, step_rolling_size_mib, write_saved_media_to_path,
+    write_saved_media_unique,
 };
 
 use crate::client::{RedditClient, RedditClientError, reddit_cookie_domain_specs};
@@ -57,6 +61,38 @@ pub fn reddit_media_key(tab_id: TabId, is_orig: bool, url: &str) -> MediaKey {
     MediaKey::ephemeral(format!("reddit_{tab_id}_{kind}_{digest:016x}"))
 }
 
+/// Builds a sanitized suggested `SavedMedia` filename `{subreddit}_{submission_id}_{idx}.{ext}`.
+pub fn suggested_media_filename(
+    subreddit: &str,
+    submission_id: &str,
+    idx: usize,
+    url: &str,
+) -> String {
+    let sub_part = subreddit.trim();
+    let sub_clean = if sub_part.is_empty() {
+        "reddit"
+    } else {
+        sub_part
+    };
+    let id_part = submission_id.trim();
+    let id_clean = if id_part.is_empty() { "media" } else { id_part };
+    let path_only = url
+        .split('?')
+        .next()
+        .unwrap_or(url)
+        .split('#')
+        .next()
+        .unwrap_or(url);
+    let ext = path_only
+        .rsplit('/')
+        .next()
+        .and_then(|seg| seg.rsplit_once('.').map(|(_, e)| e))
+        .filter(|e| !e.is_empty() && e.len() <= 5 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_else(|| "jpg".to_string());
+    sanitize_saved_media_filename(&format!("{sub_clean}_{id_clean}_{idx}.{ext}"))
+}
+
 /// Per-tab state owned by [`RedditCore`] for an open [`RedditRoute`].
 #[derive(Debug, Clone)]
 pub struct RedditTabSession {
@@ -81,6 +117,7 @@ pub struct RedditTabSession {
     pub thread_view_mode: Option<RedditThreadViewMode>,
     pub downloaded_media: HashMap<String, MediaKey>,
     pub inflight_media: HashSet<String>,
+    pub saved_media_status: Option<String>,
     pub stream: VirtualStream<String>,
 }
 
@@ -118,6 +155,7 @@ impl RedditTabSession {
             thread_view_mode: None,
             downloaded_media: HashMap::new(),
             inflight_media: HashSet::new(),
+            saved_media_status: None,
             stream: VirtualStream::new(),
         }
     }
@@ -293,6 +331,7 @@ impl RedditTabSession {
                             });
                         }
                         if let Some(grid) = spec.media_grid.as_mut() {
+                            grid.subreddit = tree.submission.subreddit.clone();
                             grid.expansion_mode =
                                 self.stream.media_expansion_mode(idx as u64, None);
                         }
@@ -350,6 +389,7 @@ impl RedditTabSession {
                                     self.stream.is_card_selected(idx as u64),
                                 );
                                 if let Some(grid) = spec.media_grid.as_mut() {
+                                    grid.subreddit = tree.submission.subreddit.clone();
                                     grid.expansion_mode =
                                         self.stream.media_expansion_mode(idx as u64, None);
                                 }
@@ -448,6 +488,7 @@ impl RedditTabSession {
         let mut next_idx = 1usize;
         let roots = self.project_comment_nodes_recursive(
             &tree.roots,
+            &tree.submission.subreddit,
             settings,
             timestamp_mode,
             &q,
@@ -456,9 +497,11 @@ impl RedditTabSession {
         Some((op_card, roots))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn project_comment_nodes_recursive(
         &self,
         nodes: &[RedditCommentNode],
+        subreddit: &str,
         settings: &RedditSettings,
         timestamp_mode: TimestampDisplayMode,
         q: &str,
@@ -485,6 +528,7 @@ impl RedditTabSession {
                         if !collapsed {
                             out.extend(self.project_comment_nodes_recursive(
                                 replies,
+                                subreddit,
                                 settings,
                                 timestamp_mode,
                                 q,
@@ -520,6 +564,7 @@ impl RedditTabSession {
                             self.stream.is_card_selected(idx as u64),
                         );
                         if let Some(grid) = s.media_grid.as_mut() {
+                            grid.subreddit = subreddit.to_string();
                             grid.expansion_mode =
                                 self.stream.media_expansion_mode(idx as u64, None);
                         }
@@ -530,6 +575,7 @@ impl RedditTabSession {
                     } else {
                         self.project_comment_nodes_recursive(
                             replies,
+                            subreddit,
                             settings,
                             timestamp_mode,
                             q,
@@ -866,6 +912,26 @@ pub enum RedditMessage {
     },
     ToggleThreadViewMode(TabId),
     SetDefaultThreadViewMode(RedditThreadViewMode),
+    SaveMedia {
+        tab_id: TabId,
+        url: String,
+        suggested_name: String,
+        save_as: bool,
+    },
+    SaveMediaDialogPicked {
+        tab_id: TabId,
+        url: String,
+        dest: Option<PathBuf>,
+    },
+    SavedMediaComplete {
+        tab_id: TabId,
+        result: Result<PathBuf, String>,
+    },
+}
+
+enum SaveMediaDestination {
+    UniqueInDir { dir: PathBuf, suggested_name: String },
+    ExplicitPath(PathBuf),
 }
 
 fn scroll_intent_from_target(
@@ -972,6 +1038,8 @@ pub struct RedditCore {
     pub archive_drafts: ArchiveSettingsDrafts,
     pub default_data_dir: PathBuf,
     pub rolling_cache_dir: PathBuf,
+    pub saved_media_dir: PathBuf,
+    pub default_saved_media_dir: PathBuf,
     pub shell_user_agent: Option<String>,
     pub allow_account_cookies_in_private: bool,
     pub is_sandboxed: bool,
@@ -988,6 +1056,7 @@ impl RedditCore {
     pub fn new() -> Self {
         let default_dir = std::env::temp_dir().join("scry-reddit-default");
         let rolling_cache_dir = default_dir.join("rolling_media");
+        let saved_media_dir = default_dir.join("saved_media");
         let cookies = SharedCookieStore::in_memory_with_specs(
             "reddit.com",
             &reddit_cookie_domain_specs(),
@@ -1015,6 +1084,8 @@ impl RedditCore {
                 .to_string(),
             default_data_dir: default_dir,
             rolling_cache_dir,
+            default_saved_media_dir: saved_media_dir.clone(),
+            saved_media_dir,
             shell_user_agent: None,
             allow_account_cookies_in_private: false,
             is_sandboxed: false,
@@ -1027,6 +1098,8 @@ impl RedditCore {
         let mut core = Self::new();
         core.default_data_dir = data_dir.clone();
         core.rolling_cache_dir = data_dir.join("rolling_media");
+        core.saved_media_dir = data_dir.join("saved_media");
+        core.default_saved_media_dir = core.saved_media_dir.clone();
         core.store =
             RedditStore::new_with_rolling_dir(data_dir, core.rolling_cache_dir.clone());
         core.client = RedditClient::with_base_url(
@@ -1177,6 +1250,117 @@ impl RedditCore {
                 sess.archived_media_urls.insert(url);
             }
         }
+    }
+
+    /// Resolves the target directory for shared `Open in File Manager` (`Ctrl+e`) without
+    /// creating empty permanent folders. Strict no-op (`None`) in `PrivateTab`s.
+    pub fn resolve_file_explorer_target(
+        &self,
+        sess: Option<&RedditTabSession>,
+        is_private: bool,
+    ) -> Option<PathBuf> {
+        if is_private {
+            return None;
+        }
+        if let Some(sess) = sess
+            && let Some(tree) = &sess.thread
+        {
+            if sess.archive_state.is_archived {
+                return Some(if self.store.media_dir().is_dir() {
+                    self.store.media_dir().to_path_buf()
+                } else {
+                    self.store.root_dir().to_path_buf()
+                });
+            }
+            if self
+                .store
+                .load_thread_archive_flags(&tree.submission.id)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                return Some(if self.store.rolling_media_dir().is_dir() {
+                    self.store.rolling_media_dir().to_path_buf()
+                } else {
+                    self.store.root_dir().to_path_buf()
+                });
+            }
+        }
+        Some(self.saved_media_dir.clone())
+    }
+
+    fn spawn_save_media_task(
+        &self,
+        tab_id: TabId,
+        url: String,
+        cached_ram_bytes: Option<std::sync::Arc<[u8]>>,
+        is_private: bool,
+        target: SaveMediaDestination,
+    ) -> PluginTask<RedditMessage> {
+        let client = self.client.clone();
+        let store = self.store.clone();
+        let ua = self.effective_user_agent();
+        PluginTask::future(async move {
+            let bytes_res: Result<Vec<u8>, String> = if let Some(ram) = cached_ram_bytes
+                && !ram.is_empty()
+            {
+                Ok(ram.to_vec())
+            } else {
+                let disk_bytes = if !is_private {
+                    let store_bg = store.clone();
+                    let url_bg = url.clone();
+                    tokio::task::spawn_blocking(move || {
+                        for path in [
+                            store_bg.media_path_for_url(&url_bg),
+                            store_bg.rolling_media_path_for_url(&url_bg),
+                        ] {
+                            if path.is_file()
+                                && let Ok(b) = std::fs::read(&path)
+                                && !b.is_empty()
+                            {
+                                return Some(b);
+                            }
+                        }
+                        None
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                } else {
+                    None
+                };
+                if let Some(b) = disk_bytes {
+                    Ok(b)
+                } else {
+                    client
+                        .fetch_media_bytes(&url, &ua)
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+            };
+
+            let result = match bytes_res {
+                Ok(bytes) => {
+                    match scry_runtime::verified_io::verify_media_payload(&bytes, None) {
+                        Ok(_) => tokio::task::spawn_blocking(move || match target {
+                            SaveMediaDestination::UniqueInDir {
+                                dir,
+                                suggested_name,
+                            } => write_saved_media_unique(&dir, &suggested_name, &bytes),
+                            SaveMediaDestination::ExplicitPath(dest) => {
+                                write_saved_media_to_path(&dest, &bytes)
+                            }
+                        })
+                        .await
+                        .map_err(|e| format!("Save media task join error: {e}"))
+                        .and_then(|r| r),
+                        Err(e) => Err(e),
+                    }
+                }
+                Err(e) => Err(e),
+            };
+            RedditMessage::SavedMediaComplete { tab_id, result }
+        })
     }
 
     fn effective_user_agent(&self) -> String {
@@ -1551,6 +1735,8 @@ impl PluginCore for RedditCore {
     ) -> PluginTask<Self::Message> {
         self.default_data_dir = ctx.plugin_data_dir.clone();
         self.rolling_cache_dir = ctx.rolling_cache_dir.clone();
+        self.saved_media_dir = ctx.saved_media_dir.clone();
+        self.default_saved_media_dir = ctx.saved_media_dir.clone();
         self.is_sandboxed = ctx.is_sandboxed;
         self.shell_user_agent = Some(ctx.default_user_agent.clone());
         self.allow_account_cookies_in_private = ctx.use_account_cookies_in_private_tabs;
@@ -1592,6 +1778,10 @@ impl PluginCore for RedditCore {
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
         self.global_archive = settings.archive;
+        self.saved_media_dir = settings
+            .saved_media_dir_override
+            .clone()
+            .unwrap_or_else(|| self.default_saved_media_dir.clone());
     }
 
     fn cookie_store(&self) -> Option<SharedCookieStore> {
@@ -2225,6 +2415,86 @@ impl PluginCore for RedditCore {
                 self.settings.thread_view_mode = mode;
                 out.save_settings = true;
             }
+            RedditMessage::SaveMedia {
+                tab_id,
+                url,
+                suggested_name,
+                save_as,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let safe_name = sanitize_saved_media_filename(&suggested_name);
+                if save_as {
+                    let initial = self.saved_media_dir.join(&safe_name);
+                    let url_clone = url.clone();
+                    out.file_dialogs.push(FileDialogRequest::save_file(
+                        "Save Media As…",
+                        Some(initial),
+                        "Media",
+                        std::iter::empty::<&str>(),
+                        move |dest| RedditMessage::SaveMediaDialogPicked {
+                            tab_id,
+                            url: url_clone.clone(),
+                            dest,
+                        },
+                    ));
+                } else {
+                    let cached_ram_bytes = state
+                        .tab(tab_id)
+                        .and_then(|sess| sess.media_key_for_url(&url))
+                        .and_then(|k| state.media.get_private_bytes(&k));
+                    out.tasks = self.spawn_save_media_task(
+                        tab_id,
+                        url,
+                        cached_ram_bytes,
+                        is_priv,
+                        SaveMediaDestination::UniqueInDir {
+                            dir: self.saved_media_dir.clone(),
+                            suggested_name: safe_name,
+                        },
+                    );
+                }
+            }
+            RedditMessage::SaveMediaDialogPicked { tab_id, url, dest } => {
+                if let Some(dest_path) = dest {
+                    let is_priv = state.is_tab_private(tab_id);
+                    let cached_ram_bytes = state
+                        .tab(tab_id)
+                        .and_then(|sess| sess.media_key_for_url(&url))
+                        .and_then(|k| state.media.get_private_bytes(&k));
+                    out.tasks = self.spawn_save_media_task(
+                        tab_id,
+                        url,
+                        cached_ram_bytes,
+                        is_priv,
+                        SaveMediaDestination::ExplicitPath(dest_path),
+                    );
+                }
+            }
+            RedditMessage::SavedMediaComplete { tab_id, result } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    match result {
+                        Ok(path) => {
+                            let label = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("media");
+                            tracing::info!(
+                                target: "scry::reddit",
+                                "Saved Reddit media to {}",
+                                path.display()
+                            );
+                            sess.saved_media_status = Some(format!("Saved {label}"));
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                target: "scry::reddit",
+                                "Failed to save Reddit media: {err}"
+                            );
+                            sess.saved_media_status = Some(format!("Save failed: {err}"));
+                        }
+                    }
+                }
+            }
             RedditMessage::AuthRecoveryAction { tab_id, action } => {
                 let is_priv = state.is_tab_private(tab_id);
                 let browser_url = state
@@ -2694,6 +2964,8 @@ impl PluginCore for RedditCore {
             PluginEvent::ProfilePathsChanged(ctx) => {
                 self.default_data_dir = ctx.plugin_data_dir.clone();
                 self.rolling_cache_dir = ctx.rolling_cache_dir.clone();
+                self.saved_media_dir = ctx.saved_media_dir.clone();
+                self.default_saved_media_dir = ctx.saved_media_dir.clone();
                 self.is_sandboxed = ctx.is_sandboxed;
                 self.shell_user_agent = Some(ctx.default_user_agent.clone());
                 self.allow_account_cookies_in_private = ctx.use_account_cookies_in_private_tabs;
@@ -2756,6 +3028,75 @@ impl PluginCore for RedditCore {
                     return self.update(ctx, state, RedditMessage::ToggleArchiveThread(tab_id));
                 } else if action_id == STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA {
                     return self.update(ctx, state, RedditMessage::ArchiveThreadFullMedia(tab_id));
+                } else if action_id == STREAM_ACTION_OPEN_FILE_EXPLORER {
+                    let is_priv = state.is_tab_private(tab_id);
+                    if let Some(target) =
+                        self.resolve_file_explorer_target(state.tab(tab_id), is_priv)
+                        && !self.is_sandboxed
+                    {
+                        let _ = open_local_folder(&target);
+                    }
+                } else if action_id == STREAM_ACTION_SAVE_FOCUSED_MEDIA
+                    || action_id == STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS
+                {
+                    let save_as = action_id == STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS;
+                    let target = state.tab(tab_id).and_then(|sess| {
+                        let cards =
+                            sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                        let focused_idx = sess.stream.focused_idx;
+                        let (_, spec) = cards.get(focused_idx)?;
+                        let grid = spec.media_grid.as_ref()?;
+                        if grid.tiles.is_empty() {
+                            return None;
+                        }
+                        let active_idx = sess
+                            .stream
+                            .active_root_attachment(focused_idx as u64, grid.tiles.len());
+                        let tile = grid.tiles.get(active_idx).or_else(|| grid.tiles.first())?;
+                        let url = tile
+                            .full_key
+                            .clone()
+                            .unwrap_or_else(|| tile.thumb_key.clone());
+                        let suggested_name = suggested_media_filename(
+                            &grid.subreddit,
+                            &grid.submission_id,
+                            active_idx,
+                            &url,
+                        );
+                        Some((url, suggested_name))
+                    });
+                    if let Some((url, suggested_name)) = target {
+                        return self.update(
+                            ctx,
+                            state,
+                            RedditMessage::SaveMedia {
+                                tab_id,
+                                url,
+                                suggested_name,
+                                save_as,
+                            },
+                        );
+                    }
+                } else if action_id == STREAM_ACTION_NEXT_ATTACHMENT
+                    || action_id == STREAM_ACTION_PREV_ATTACHMENT
+                {
+                    let forward = action_id == STREAM_ACTION_NEXT_ATTACHMENT;
+                    if let Some(sess) = state.tab_mut(tab_id) {
+                        let cards =
+                            sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                        let focused_idx = sess.stream.focused_idx;
+                        if let Some(count) = cards
+                            .get(focused_idx)
+                            .and_then(|(_, spec)| spec.media_grid.as_ref().map(|g| g.tiles.len()))
+                            && count > 1
+                        {
+                            let _ = sess.stream.cycle_attachment_at_path(
+                                vec![focused_idx as u64],
+                                count,
+                                forward,
+                            );
+                        }
+                    }
                 } else if let Some(nested_cmd) = NestedStreamCommand::from_action_name(&action_id)
                     && nested_cmd != NestedStreamCommand::JumpToNestedPost
                 {

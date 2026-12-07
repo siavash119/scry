@@ -267,20 +267,29 @@ impl BoardView {
                             is_root_focused,
                             false,
                             |att_idx| {
-                                (
-                                    Some(board_event(BoardMessage::ToggleExpandAttachment {
-                                        post_no: op.no,
-                                        attachment_idx: att_idx,
-                                    })),
-                                    None,
-                                    None,
-                                    (op.attachment_count() >= 2).then(|| {
+                                crate::gui::components::post_card::PostAttachmentCallbacks {
+                                    on_toggle_media: Some(board_event(
+                                        BoardMessage::ToggleExpandAttachment {
+                                            post_no: op.no,
+                                            attachment_idx: att_idx,
+                                        },
+                                    )),
+                                    on_toggle_zoom: None,
+                                    on_open_external: None,
+                                    on_select: (op.attachment_count() >= 2).then(|| {
                                         board_event(BoardMessage::SelectAttachment {
                                             post_no: op.no,
                                             attachment_idx: att_idx,
                                         })
                                     }),
-                                )
+                                    on_save_as: Some(crate::gui::iced_view::post_stream_event(
+                                        crate::core::PostStreamMessage::SaveAttachmentMedia {
+                                            path: op_path.clone(),
+                                            attachment_idx: att_idx,
+                                            save_as: true,
+                                        },
+                                    )),
+                                }
                             },
                         );
 
@@ -572,20 +581,27 @@ impl BoardView {
                 is_reply_focused,
                 false,
                 |att_idx| {
-                    (
-                        Some(board_event(BoardMessage::ToggleExpandAttachment {
+                    crate::gui::components::post_card::PostAttachmentCallbacks {
+                        on_toggle_media: Some(board_event(BoardMessage::ToggleExpandAttachment {
                             post_no: reply.no,
                             attachment_idx: att_idx,
                         })),
-                        None,
-                        None,
-                        (reply.attachment_count() >= 2).then(|| {
+                        on_toggle_zoom: None,
+                        on_open_external: None,
+                        on_select: (reply.attachment_count() >= 2).then(|| {
                             board_event(BoardMessage::SelectAttachment {
                                 post_no: reply.no,
                                 attachment_idx: att_idx,
                             })
                         }),
-                    )
+                        on_save_as: Some(crate::gui::iced_view::post_stream_event(
+                            crate::core::PostStreamMessage::SaveAttachmentMedia {
+                                path: reply_path.clone(),
+                                attachment_idx: att_idx,
+                                save_as: true,
+                            },
+                        )),
+                    }
                 },
             );
 

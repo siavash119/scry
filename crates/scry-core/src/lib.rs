@@ -91,10 +91,11 @@ pub use keybind::{
     STREAM_ACTION_JUMP_TO_NESTED_POST, STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT,
     STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED,
     STREAM_ACTION_OPEN_BACKGROUND, STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
-    STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_PRIVATE,
+    STREAM_ACTION_OPEN_FILE_EXPLORER, STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_PRIVATE,
     STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
     STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT,
     STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH, STREAM_ACTION_REPLY_POST,
+    STREAM_ACTION_SAVE_FOCUSED_MEDIA, STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS,
     STREAM_ACTION_SCREENSHOT_SAVE_AS, STREAM_ACTION_SCREENSHOT_SELECTED,
     STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP,
     STREAM_ACTION_SUBMIT_COMPOSER, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
@@ -2315,9 +2316,9 @@ mod tests {
 
     #[test]
     fn test_shared_stream_keybind_registry_scoped_compilation_dedup_categories_and_legacy_migration() {
-        // 1. All 50 canonical SharedKeybind actions with exact scopes, g/Home top, t/b align, T nested jump, h/l comment-level nav, zero conflicts
+        // 1. All 53 canonical SharedKeybind actions with exact scopes, g/Home top, t/b align, T nested jump, h/l comment-level nav, zero conflicts
         let specs = default_stream_keybind_specs();
-        assert_eq!(specs.len(), 50);
+        assert_eq!(specs.len(), 53);
 
         let expected_actions = [
             (STREAM_ACTION_NEXT, "stream_next", KeybindScope::Tab, &["j"][..], false),
@@ -2370,6 +2371,9 @@ mod tests {
             (STREAM_ACTION_ATTACH_COMPOSER, "attach_composer_file", KeybindScope::AnyOpenPanel, &["Alt+a"][..], true),
             (STREAM_ACTION_TOGGLE_ARCHIVE_THREAD, "toggle_archive_thread", KeybindScope::Tab, &["Ctrl+Alt+a"][..], false),
             (STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA, "archive_thread_full_media", KeybindScope::Tab, &["Alt+Shift+a"][..], false),
+            (STREAM_ACTION_SAVE_FOCUSED_MEDIA, "save_focused_media", KeybindScope::Tab, &["Alt+Shift+m"][..], false),
+            (STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS, "save_focused_media_as", KeybindScope::Tab, &["Ctrl+Alt+m"][..], false),
+            (STREAM_ACTION_OPEN_FILE_EXPLORER, "open_file_explorer", KeybindScope::Tab, &["Ctrl+e"][..], false),
         ];
         for (const_val, expected_id, expected_scope, expected_seqs, expected_allow_input) in expected_actions {
             assert_eq!(const_val, expected_id);

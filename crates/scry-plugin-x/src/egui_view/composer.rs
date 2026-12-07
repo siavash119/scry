@@ -296,6 +296,7 @@ pub fn render_egui_post_footer(
     ui: &mut egui::Ui,
     tab_id: TabId,
     post: &XPost,
+    active_media_tile: usize,
     is_own: bool,
     is_private: bool,
     is_post_pinned: bool,
@@ -391,6 +392,25 @@ pub fn render_egui_post_footer(
                 out_msgs.push(XMessage::OpenPostInPlayer {
                     tab_id,
                     status_id: post.status_id,
+                });
+            }
+        }
+
+        if !post.media.is_empty() {
+            let save_btn = ui
+                .small_button(
+                    RichText::new("💾")
+                        .size((11.5 * scale).round())
+                        .color(p.text_secondary),
+                )
+                .on_hover_text("Save Media As…");
+            note_inner_response_consumption(ui.ctx(), &save_btn);
+            if save_btn.clicked() {
+                out_msgs.push(XMessage::SavePostMedia {
+                    tab_id,
+                    status_id: post.status_id,
+                    attachment_idx: active_media_tile,
+                    save_as: true,
                 });
             }
         }

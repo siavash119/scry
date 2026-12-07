@@ -3262,3 +3262,516 @@ fn test_t5_private_tab_zero_disk_write_and_archive_controls_noop() {
         "PrivateTab must never create media directory"
     );
 }
+
+fn minimal_valid_png_bytes() -> Vec<u8> {
+    // 1x1 transparent PNG
+    vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ]
+}
+
+#[test]
+fn test_saved_media_quick_save_collision_gallery_and_private_tab() {
+    use scry_core::{
+        EphemeralMediaRole, PluginTabStore, STREAM_ACTION_NEXT_ATTACHMENT,
+        STREAM_ACTION_SAVE_FOCUSED_MEDIA, ShellSettings, TabId,
+    };
+    use scry_plugin_reddit::core::reddit_media_key;
+    use scry_plugin_reddit::{RedditGalleryItem, RedditMessage};
+    use scry_runtime::plugin::{PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext};
+    use scry_runtime::{MediaStore, ShellProfile, ShellWorkspace};
+
+    let sandbox = scry_core::TestSandbox::new("reddit_saved_media_quick_save");
+    let profile = ShellProfile::sandboxed("scry-test", "scry-test", false, sandbox.path());
+    let mut shell_settings = ShellSettings::default();
+    let pctx = profile.plugin_context("reddit");
+
+    let mut core = RedditCore::new();
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let _ = core.init(&pctx, RedditSettings::default(), &mut tabs);
+    assert_eq!(core.saved_media_dir, pctx.saved_media_dir);
+
+    // Override via on_shell_settings_changed and revert cleanly when cleared
+    let override_dir = sandbox.path().join("custom_exports");
+    shell_settings.saved_media_dir_override = Some(override_dir.clone());
+    core.on_shell_settings_changed(&shell_settings);
+    assert_eq!(core.saved_media_dir, override_dir);
+
+    shell_settings.saved_media_dir_override = None;
+    core.on_shell_settings_changed(&shell_settings);
+    assert_eq!(core.saved_media_dir, pctx.saved_media_dir);
+
+    // Set up a gallery submission on a public tab
+    let url0 = "https://i.redd.it/gal_0.png".to_string();
+    let url1 = "https://i.redd.it/gal_1.png".to_string();
+    let sub = RedditSubmission {
+        id: "gal42".to_string(),
+        fullname: "t3_gal42".to_string(),
+        subreddit: "rust".to_string(),
+        author: "ferris".to_string(),
+        title: "Gallery post".to_string(),
+        selftext: String::new(),
+        permalink: "/r/rust/comments/gal42/gallery_post/".to_string(),
+        url: "https://www.reddit.com/gallery/gal42".to_string(),
+        domain: "reddit.com".to_string(),
+        score: 42,
+        num_comments: 0,
+        created_utc: 1_700_000_000,
+        flair_text: None,
+        over_18: false,
+        spoiler: false,
+        stickied: false,
+        locked: false,
+        archived: false,
+        media: RedditMediaKind::Gallery {
+            items: vec![
+                RedditGalleryItem {
+                    media_id: "m0".to_string(),
+                    url: url0.clone(),
+                    thumb_url: None,
+                    width: Some(1),
+                    height: Some(1),
+                    caption: Some("First".to_string()),
+                },
+                RedditGalleryItem {
+                    media_id: "m1".to_string(),
+                    url: url1.clone(),
+                    thumb_url: None,
+                    width: Some(1),
+                    height: Some(1),
+                    caption: Some("Second".to_string()),
+                },
+            ],
+        },
+        crosspost: None,
+    };
+
+    let pub_tab: TabId = 10;
+    let mut media = MediaStore::new();
+    let png_bytes = minimal_valid_png_bytes();
+
+    {
+        let sess = tabs.entry_or_default(pub_tab, false);
+        sess.thread = Some(RedditCommentTree {
+            submission: sub.clone(),
+            roots: Vec::new(),
+        });
+        let k0 = reddit_media_key(pub_tab, true, &url0);
+        let k1 = reddit_media_key(pub_tab, true, &url1);
+        media.store_ephemeral_bytes(pub_tab, EphemeralMediaRole::FullOriginal, false, &k0, png_bytes.clone());
+        media.store_ephemeral_bytes(pub_tab, EphemeralMediaRole::FullOriginal, false, &k1, png_bytes.clone());
+        sess.downloaded_media.insert(url0.clone(), k0);
+        sess.downloaded_media.insert(url1.clone(), k1);
+    }
+
+    let ws = ShellWorkspace::new();
+    let rt = tokio::runtime::Runtime::new().expect("tokio rt");
+    let drive = |core: &mut RedditCore,
+                 tabs: &mut PluginTabStore<RedditTabSession>,
+                 media: &mut MediaStore,
+                 tab_id: TabId,
+                 task: scry_runtime::plugin::PluginTask<RedditMessage>| {
+        let (immediate, futures) = task.into_parts();
+        let msgs = rt.block_on(async move {
+            let mut out = immediate;
+            for fut in futures {
+                out.push(fut.await);
+            }
+            out
+        });
+        let ctx = PluginUpdateContext {
+            active_tab: Some(tab_id),
+            ..Default::default()
+        };
+        for msg in msgs {
+            let state = PluginStateRef {
+                tabs,
+                topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+                media,
+            };
+            core.update(ctx, state, msg);
+        }
+    };
+
+    let pub_ctx = PluginUpdateContext {
+        active_tab: Some(pub_tab),
+        ..Default::default()
+    };
+
+    // 1. First Quick-Save (`Alt+Shift+m`) saves attachment 0 -> `rust_gal42_0.png`
+    let out1 = core.on_event(
+        pub_ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&ws, "reddit", Some(pub_tab), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_SAVE_FOCUSED_MEDIA.to_string()),
+    );
+    drive(&mut core, &mut tabs, &mut media, pub_tab, out1.tasks);
+    let expected0 = core.saved_media_dir.join("rust_gal42_0.png");
+    assert!(expected0.is_file(), "Quick-Save must write {}", expected0.display());
+    assert_eq!(std::fs::read(&expected0).expect("read0"), png_bytes);
+
+    // 2. Second Quick-Save on same attachment collides safely -> `rust_gal42_0 (1).png`
+    let out2 = core.on_event(
+        pub_ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&ws, "reddit", Some(pub_tab), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_SAVE_FOCUSED_MEDIA.to_string()),
+    );
+    drive(&mut core, &mut tabs, &mut media, pub_tab, out2.tasks);
+    let expected0_dup = core.saved_media_dir.join("rust_gal42_0 (1).png");
+    assert!(
+        expected0_dup.is_file(),
+        "Repeated Quick-Save must write collision-safe {}",
+        expected0_dup.display()
+    );
+
+    // 3. Cycle gallery attachment (`}`) -> Quick-Save exports index 1 (`rust_gal42_1.png`)
+    let _ = core.on_event(
+        pub_ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&ws, "reddit", Some(pub_tab), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_NEXT_ATTACHMENT.to_string()),
+    );
+    let out3 = core.on_event(
+        pub_ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&ws, "reddit", Some(pub_tab), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_SAVE_FOCUSED_MEDIA.to_string()),
+    );
+    drive(&mut core, &mut tabs, &mut media, pub_tab, out3.tasks);
+    let expected1 = core.saved_media_dir.join("rust_gal42_1.png");
+    assert!(
+        expected1.is_file(),
+        "Quick-Save after gallery cycle must write {}",
+        expected1.display()
+    );
+
+    // 4. PrivateTab Quick-Save works without creating/touching RedditStore files
+    let priv_sandbox = scry_core::TestSandbox::new("reddit_saved_media_private");
+    let priv_data_dir = priv_sandbox.path().join("reddit_priv_store");
+    let mut priv_core = RedditCore::with_base_url("http://127.0.0.1:9", priv_data_dir.clone());
+    priv_core.is_sandboxed = true;
+    let priv_tab: TabId = 77;
+    let mut priv_tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let mut priv_media = MediaStore::new();
+    {
+        let sess = priv_tabs.entry_or_default(priv_tab, true);
+        sess.thread = Some(RedditCommentTree {
+            submission: sub,
+            roots: Vec::new(),
+        });
+        let k0 = reddit_media_key(priv_tab, true, &url0);
+        priv_media.store_ephemeral_bytes(
+            priv_tab,
+            EphemeralMediaRole::FullOriginal,
+            true,
+            &k0,
+            png_bytes.clone(),
+        );
+        sess.downloaded_media.insert(url0, k0);
+    }
+    let priv_ctx = PluginUpdateContext {
+        active_tab: Some(priv_tab),
+        ..Default::default()
+    };
+    let priv_out = priv_core.on_event(
+        priv_ctx,
+        PluginStateRef {
+            tabs: &mut priv_tabs,
+            topology: PluginTopology::new(&ws, "reddit", Some(priv_tab), &[]),
+            media: &mut priv_media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_SAVE_FOCUSED_MEDIA.to_string()),
+    );
+    drive(&mut priv_core, &mut priv_tabs, &mut priv_media, priv_tab, priv_out.tasks);
+    let priv_exported = priv_core.saved_media_dir.join("rust_gal42_0.png");
+    assert!(
+        priv_exported.is_file(),
+        "PrivateTab Quick-Save must export to saved_media_dir"
+    );
+    assert!(
+        !priv_data_dir.join("reddit_store.sqlite").exists(),
+        "PrivateTab Quick-Save must never create reddit_store.sqlite"
+    );
+    assert!(
+        !priv_data_dir.join("media").exists(),
+        "PrivateTab Quick-Save must never create permanent media dir"
+    );
+    assert!(
+        !priv_data_dir.join("rolling_media").exists(),
+        "PrivateTab Quick-Save must never create rolling_media dir"
+    );
+}
+
+#[test]
+fn test_save_media_as_dialog_emission_and_write() {
+    use scry_core::{
+        EphemeralMediaRole, PluginTabStore, STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS, TabId,
+    };
+    use scry_plugin_reddit::core::reddit_media_key;
+    use scry_plugin_reddit::RedditMessage;
+    use scry_runtime::plugin::{PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext};
+    use scry_runtime::{FileDialogKind, MediaStore, ShellWorkspace};
+
+    let sandbox = scry_core::TestSandbox::new("reddit_save_media_as");
+    let data_dir = sandbox.path().join("reddit_data");
+    let mut core = RedditCore::with_base_url("http://127.0.0.1:9", data_dir);
+    core.is_sandboxed = true;
+
+    let url = "https://i.redd.it/sample_img.png".to_string();
+    let sub = RedditSubmission {
+        id: "img1".to_string(),
+        fullname: "t3_img1".to_string(),
+        subreddit: "rust".to_string(),
+        author: "ferris".to_string(),
+        title: "Single image".to_string(),
+        selftext: String::new(),
+        permalink: "/r/rust/comments/img1/single_image/".to_string(),
+        url: url.clone(),
+        domain: "i.redd.it".to_string(),
+        score: 10,
+        num_comments: 0,
+        created_utc: 1_700_000_000,
+        flair_text: None,
+        over_18: false,
+        spoiler: false,
+        stickied: false,
+        locked: false,
+        archived: false,
+        media: RedditMediaKind::Image {
+            url: url.clone(),
+            thumb_url: None,
+            width: Some(1),
+            height: Some(1),
+        },
+        crosspost: None,
+    };
+
+    let tab_id: TabId = 21;
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let mut media = MediaStore::new();
+    let png_bytes = minimal_valid_png_bytes();
+    {
+        let sess = tabs.entry_or_default(tab_id, false);
+        sess.thread = Some(RedditCommentTree {
+            submission: sub,
+            roots: Vec::new(),
+        });
+        let key = reddit_media_key(tab_id, true, &url);
+        media.store_ephemeral_bytes(tab_id, EphemeralMediaRole::FullOriginal, false, &key, png_bytes.clone());
+        sess.downloaded_media.insert(url.clone(), key);
+    }
+
+    let ws = ShellWorkspace::new();
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..Default::default()
+    };
+
+    // Ctrl+Alt+m emits FileDialogRequest::save_file
+    let out = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS.to_string()),
+    );
+    assert_eq!(out.file_dialogs.len(), 1);
+    let dlg = &out.file_dialogs[0];
+    assert!(matches!(dlg.spec.kind, FileDialogKind::PickSaveFile { .. }));
+    assert_eq!(dlg.spec.title, "Save Media As…");
+    assert_eq!(
+        dlg.spec.initial_path,
+        Some(core.saved_media_dir.join("rust_img1_0.png"))
+    );
+
+    // Cancel dialog -> no-op
+    let cancel_msg = (dlg.on_picked)(None);
+    let cancel_out = core.update(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        cancel_msg,
+    );
+    assert!(cancel_out.tasks.is_empty());
+
+    // Pick explicit destination -> writes verified bytes via write_saved_media_to_path
+    let custom_dest = sandbox.path().join("picked_dir").join("my_custom_export.png");
+    let picked_msg = (dlg.on_picked)(Some(custom_dest.clone()));
+    let picked_out = core.update(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        picked_msg,
+    );
+    let rt = tokio::runtime::Runtime::new().expect("tokio rt");
+    let (immediate, futures) = picked_out.tasks.into_parts();
+    let msgs = rt.block_on(async move {
+        let mut all = immediate;
+        for f in futures {
+            all.push(f.await);
+        }
+        all
+    });
+    for msg in msgs {
+        core.update(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+                media: &mut media,
+            },
+            msg,
+        );
+    }
+    assert!(custom_dest.is_file(), "Save Media As… must write to picked path");
+    assert_eq!(std::fs::read(&custom_dest).expect("read picked"), png_bytes);
+    assert!(
+        tabs.get(tab_id)
+            .and_then(|s| s.saved_media_status.as_deref())
+            .is_some_and(|s| s.contains("my_custom_export.png"))
+    );
+
+    // Direct SaveMedia { save_as: true } (emitted by 💾 button) also emits FileDialogRequest
+    let btn_out = core.update(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        RedditMessage::SaveMedia {
+            tab_id,
+            url,
+            suggested_name: "rust_img1_0.png".to_string(),
+            save_as: true,
+        },
+    );
+    assert_eq!(btn_out.file_dialogs.len(), 1);
+    assert!(matches!(
+        btn_out.file_dialogs[0].spec.kind,
+        FileDialogKind::PickSaveFile { .. }
+    ));
+}
+
+#[test]
+fn test_open_file_explorer_target_resolution() {
+    use scry_core::{ArchiveSettings, PluginTabStore, STREAM_ACTION_OPEN_FILE_EXPLORER, TabId};
+    use scry_runtime::plugin::{PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext};
+    use scry_runtime::{MediaStore, ShellWorkspace};
+
+    let sandbox = scry_core::TestSandbox::new("reddit_ctrl_e_target");
+    let data_dir = sandbox.path().join("reddit_data");
+    let mut core = RedditCore::with_base_url("http://127.0.0.1:9", data_dir.clone());
+    core.is_sandboxed = true;
+
+    let tree = RedditCommentTree {
+        submission: RedditSubmission {
+            id: "thr1".to_string(),
+            fullname: "t3_thr1".to_string(),
+            subreddit: "rust".to_string(),
+            author: "alice".to_string(),
+            title: "Thread".to_string(),
+            selftext: "Body".to_string(),
+            permalink: "/r/rust/comments/thr1/".to_string(),
+            url: "https://www.reddit.com/r/rust/comments/thr1/".to_string(),
+            domain: "self.rust".to_string(),
+            score: 5,
+            num_comments: 0,
+            created_utc: 1_700_000_000,
+            flair_text: None,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            media: RedditMediaKind::SelfText,
+            crosspost: None,
+        },
+        roots: Vec::new(),
+    };
+
+    let mut sess = RedditTabSession {
+        thread: Some(tree.clone()),
+        ..Default::default()
+    };
+
+    // 1. Strict no-op in PrivateTab
+    assert_eq!(core.resolve_file_explorer_target(Some(&sess), true), None);
+
+    // 2. Uncached thread -> falls back to saved_media_dir without creating permanent folders
+    assert_eq!(
+        core.resolve_file_explorer_target(Some(&sess), false),
+        Some(core.saved_media_dir.clone())
+    );
+    assert!(!data_dir.exists(), "Resolving target must not create empty folders");
+
+    // 3. Thread in RollingCache -> root_dir if rolling_media_dir doesn't exist, else rolling_media_dir
+    core.store
+        .save_thread(&tree, ArchiveSettings::default(), false, false, 1_700_000_000)
+        .expect("save rolling");
+    assert_eq!(
+        core.resolve_file_explorer_target(Some(&sess), false),
+        Some(core.store.root_dir().to_path_buf())
+    );
+    std::fs::create_dir_all(core.store.rolling_media_dir()).expect("mkdir rolling_media");
+    assert_eq!(
+        core.resolve_file_explorer_target(Some(&sess), false),
+        Some(core.store.rolling_media_dir().to_path_buf())
+    );
+
+    // 4. Permanently archived thread -> root_dir if media_dir doesn't exist, else media_dir
+    sess.archive_state.is_archived = true;
+    assert_eq!(
+        core.resolve_file_explorer_target(Some(&sess), false),
+        Some(core.store.root_dir().to_path_buf())
+    );
+    std::fs::create_dir_all(core.store.media_dir()).expect("mkdir media");
+    assert_eq!(
+        core.resolve_file_explorer_target(Some(&sess), false),
+        Some(core.store.media_dir().to_path_buf())
+    );
+
+    // 5. KeybindAction dispatch in sandboxed mode never panics or spawns OS explorer
+    let tab_id: TabId = 55;
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    *tabs.entry_or_default(tab_id, false) = sess;
+    let ws = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let _ = core.on_event(
+        PluginUpdateContext {
+            active_tab: Some(tab_id),
+            ..Default::default()
+        },
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&ws, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_OPEN_FILE_EXPLORER.to_string()),
+    );
+}

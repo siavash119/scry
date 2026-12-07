@@ -344,6 +344,13 @@ async fn test_chan_repository_unified_thread_and_cross_quote_pipeline_with_404_a
             enabled: true,
             min_interval_ms_override: Some(0),
         }],
+        archive_override: scry_core::PluginArchiveOverride {
+            inherit_global: false,
+            settings: scry_core::ArchiveSettings {
+                retention_policy: scry_core::RetentionPolicy::ArchiveEverything,
+                ..Default::default()
+            },
+        },
         ..Default::default()
     };
 

@@ -546,22 +546,43 @@ impl BrowserShell {
         spec: FileDialogSpec,
         wrap: impl FnOnce(Option<PathBuf>) -> AsyncShellEvent + Send + 'static,
     ) {
+        self.pending_os_file_dialogs.push(PendingOsFileDialog {
+            spec,
+            on_picked: Box::new(move |picked| Some(wrap(picked))),
+        });
+    }
+
+    pub(super) fn flush_pending_os_file_dialogs(&mut self, frame: Option<&eframe::Frame>) {
+        if self.pending_os_file_dialogs.is_empty() {
+            return;
+        }
         let Some(rt) = shared_tokio_runtime() else {
+            self.pending_os_file_dialogs.clear();
             return;
         };
-        let tx = self.async_tx.clone();
-        let repaint = Arc::clone(&self.repaint_ctx);
-        let handle = rt.spawn(async move {
-            let picked = tokio::task::spawn_blocking(move || run_os_file_dialog_blocking(spec))
-                .await
-                .ok()
-                .flatten();
-            let _ = tx.send(wrap(picked));
-            if let Ok(guard) = repaint.lock() {
-                guard.request_all();
-            }
-        });
-        self.task_aborts.push(handle.abort_handle());
+        let app_name = self.core.settings().profile().app_name.clone();
+        let pending = std::mem::take(&mut self.pending_os_file_dialogs);
+        for item in pending {
+            let dlg = build_os_file_dialog(&item.spec, &app_name, frame);
+            let kind = item.spec.kind;
+            let on_picked = item.on_picked;
+            let tx = self.async_tx.clone();
+            let repaint = Arc::clone(&self.repaint_ctx);
+            let handle = rt.spawn(async move {
+                let picked =
+                    tokio::task::spawn_blocking(move || run_built_os_file_dialog_blocking(dlg, kind))
+                        .await
+                        .ok()
+                        .flatten();
+                if let Some(ev) = on_picked(picked) {
+                    let _ = tx.send(ev);
+                }
+                if let Ok(guard) = repaint.lock() {
+                    guard.request_all();
+                }
+            });
+            self.task_aborts.push(handle.abort_handle());
+        }
     }
 
     pub(super) fn execute_runtime_effect_batch(
@@ -573,6 +594,7 @@ impl BrowserShell {
             async_tx: &'a tokio::sync::mpsc::UnboundedSender<AsyncShellEvent>,
             repaint_ctx: &'a Arc<Mutex<RepaintBroadcast>>,
             task_aborts: &'a mut Vec<tokio::task::AbortHandle>,
+            pending_os_file_dialogs: &'a mut Vec<PendingOsFileDialog>,
             immediate_actions: Vec<ShellAction>,
         }
 
@@ -625,25 +647,10 @@ impl BrowserShell {
                 spec: FileDialogSpec,
                 on_picked: Box<dyn FnOnce(Option<PathBuf>) -> ShellAction + Send>,
             ) {
-                let Some(rt) = shared_tokio_runtime() else {
-                    return;
-                };
-                let tx = self.async_tx.clone();
-                let repaint = Arc::clone(self.repaint_ctx);
-                let handle = rt.spawn(async move {
-                    let picked =
-                        tokio::task::spawn_blocking(move || run_os_file_dialog_blocking(spec))
-                            .await
-                            .ok()
-                            .flatten();
-                    if let Some(ev) = action_to_async_event(on_picked(picked)) {
-                        let _ = tx.send(ev);
-                    }
-                    if let Ok(guard) = repaint.lock() {
-                        guard.request_all();
-                    }
+                self.pending_os_file_dialogs.push(PendingOsFileDialog {
+                    spec,
+                    on_picked: Box::new(move |picked| action_to_async_event(on_picked(picked))),
                 });
-                self.task_aborts.push(handle.abort_handle());
             }
 
             fn resolve_screenshot_renderer(
@@ -687,6 +694,7 @@ impl BrowserShell {
             async_tx: &self.async_tx,
             repaint_ctx: &self.repaint_ctx,
             task_aborts: &mut self.task_aborts,
+            pending_os_file_dialogs: &mut self.pending_os_file_dialogs,
             immediate_actions: Vec::new(),
         };
         scry_runtime::HostEffectExecutor::execute_runtime_batch(&policy, batch, &mut adapter);
@@ -803,42 +811,60 @@ impl BrowserShell {
     }
 }
 
-fn run_os_file_dialog_blocking(spec: FileDialogSpec) -> Option<PathBuf> {
-    let mut dlg = rfd::FileDialog::new().set_title(&spec.title);
+pub(super) struct PendingOsFileDialog {
+    pub(super) spec: FileDialogSpec,
+    pub(super) on_picked: Box<dyn FnOnce(Option<PathBuf>) -> Option<AsyncShellEvent> + Send>,
+}
+
+fn build_os_file_dialog(
+    spec: &FileDialogSpec,
+    app_name: &str,
+    parent: Option<&eframe::Frame>,
+) -> rfd::FileDialog {
+    let title = spec.formatted_window_title(app_name);
+    let mut dlg = rfd::FileDialog::new().set_title(title);
+    if let Some(frame) = parent {
+        dlg = dlg.set_parent(frame);
+    }
     if let Some(ref init) = spec.initial_path {
         if init.is_dir() {
             dlg = dlg.set_directory(init);
         } else {
-            if let Some(parent) = init.parent() {
-                dlg = dlg.set_directory(parent);
+            if let Some(parent_dir) = init.parent() {
+                dlg = dlg.set_directory(parent_dir);
             }
             if let Some(fname) = init.file_name().and_then(|n| n.to_str()) {
                 dlg = dlg.set_file_name(fname);
             }
         }
     }
-    match spec.kind {
-        FileDialogKind::PickDirectory => dlg.pick_folder(),
+    match &spec.kind {
+        FileDialogKind::PickDirectory => {}
         FileDialogKind::PickFile {
             filter_name,
             extensions,
-        } => {
-            let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
-            if !ext_refs.is_empty() {
-                dlg = dlg.add_filter(&filter_name, &ext_refs);
-            }
-            dlg.pick_file()
         }
-        FileDialogKind::PickSaveFile {
+        | FileDialogKind::PickSaveFile {
             filter_name,
             extensions,
         } => {
             let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
             if !ext_refs.is_empty() {
-                dlg = dlg.add_filter(&filter_name, &ext_refs);
+                dlg = dlg.add_filter(filter_name, &ext_refs);
             }
-            dlg.save_file()
         }
+    }
+    dlg
+}
+
+fn run_built_os_file_dialog_blocking(
+    dlg: rfd::FileDialog,
+    kind: FileDialogKind,
+) -> Option<PathBuf> {
+    match kind {
+        FileDialogKind::PickDirectory => dlg.pick_folder(),
+        FileDialogKind::PickFile { .. } => dlg.pick_file(),
+        FileDialogKind::PickSaveFile { .. } => dlg.save_file(),
     }
 }
 

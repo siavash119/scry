@@ -90,6 +90,7 @@ impl ChanCore {
         let prev = self.settings.clone();
         let prev_data_dir = self.plugin_ctx.as_ref().map(|c| c.plugin_data_dir.clone());
         self.plugin_ctx = Some(ctx.clone());
+        self.saved_media_dir = ctx.saved_media_dir.clone();
         self.screenshot_prefs = crate::core::ChanScreenshotPrefs::from_context(ctx);
         self.media_player = scry_runtime::ExternalMediaPlayer::with_command(&ctx.external_player_command);
         self.repo.set_media_player(self.media_player.clone());
@@ -388,6 +389,7 @@ impl PluginCore for ChanCore {
         tabs: &mut PluginTabStore<Self::TabState>,
     ) -> PluginTask<Self::Message> {
         self.plugin_ctx = Some(ctx.clone());
+        self.saved_media_dir = ctx.saved_media_dir.clone();
         self.screenshot_prefs = crate::core::ChanScreenshotPrefs::from_context(ctx);
         self.media_player = scry_runtime::ExternalMediaPlayer::with_command(&ctx.external_player_command);
         self.repo.set_media_player(self.media_player.clone());
@@ -1398,6 +1400,15 @@ impl PluginCore for ChanCore {
         }
         self.media_player = scry_runtime::ExternalMediaPlayer::from_settings(settings);
         self.repo.set_media_player(self.media_player.clone());
+        if let Some(override_dir) = settings
+            .saved_media_dir_override
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            self.saved_media_dir = override_dir.clone();
+        } else if let Some(ref ctx) = self.plugin_ctx {
+            self.saved_media_dir = ctx.saved_media_dir.clone();
+        }
         self.cookie_store
             .shared()
             .sync_shell_privacy_policy(settings);

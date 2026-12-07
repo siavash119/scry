@@ -11,10 +11,11 @@ use scry_core::{
     STREAM_ACTION_JUMP_TO_NESTED_POST, STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT,
     STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED,
     STREAM_ACTION_OPEN_BACKGROUND, STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
-    STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_PRIVATE,
+    STREAM_ACTION_OPEN_FILE_EXPLORER, STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_PRIVATE,
     STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
     STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT,
     STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH, STREAM_ACTION_REPLY_POST,
+    STREAM_ACTION_SAVE_FOCUSED_MEDIA, STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS,
     STREAM_ACTION_SCREENSHOT_SAVE_AS, STREAM_ACTION_SCREENSHOT_SELECTED,
     STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP,
     STREAM_ACTION_SUBMIT_COMPOSER, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
@@ -117,6 +118,8 @@ pub enum ChanCommand {
     ScreenshotSaveAs,
     ToggleArchiveThread,
     ArchiveThreadFullMedia,
+    SaveFocusedMedia,
+    SaveFocusedMediaAs,
 }
 
 impl ChanCommand {
@@ -168,7 +171,6 @@ impl ChanCommand {
                 ChanCommand::ArchiveCycleBoard,
                 ChanCommand::ArchiveRescan,
                 ChanCommand::ArchiveToggleFullMedia,
-                ChanCommand::OpenFileExplorer,
             ],
         },
     ];
@@ -253,6 +255,8 @@ impl ChanCommand {
             ChanCommand::ScreenshotSaveAs,
             ChanCommand::ToggleArchiveThread,
             ChanCommand::ArchiveThreadFullMedia,
+            ChanCommand::SaveFocusedMedia,
+            ChanCommand::SaveFocusedMediaAs,
         ]
     }
 
@@ -293,6 +297,7 @@ impl ChanCommand {
                 | ChanCommand::NavigateNextAttachment
                 | ChanCommand::OpenImageExternal
                 | ChanCommand::OpenInBrowser
+                | ChanCommand::OpenFileExplorer
                 | ChanCommand::RefreshView
                 | ChanCommand::ToggleAutoUpdate
                 | ChanCommand::ToggleImagesOnly
@@ -306,6 +311,8 @@ impl ChanCommand {
                 | ChanCommand::ScreenshotSaveAs
                 | ChanCommand::ToggleArchiveThread
                 | ChanCommand::ArchiveThreadFullMedia
+                | ChanCommand::SaveFocusedMedia
+                | ChanCommand::SaveFocusedMediaAs
                 | ChanCommand::OpenQuickReply
                 | ChanCommand::QuoteSelectedPost
                 | ChanCommand::SubmitPost
@@ -367,7 +374,7 @@ impl ChanCommand {
             ChanCommand::OpenThreadPrivateBackground => STREAM_ACTION_OPEN_PRIVATE_BACKGROUND,
             ChanCommand::OpenImageExternal => STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
             ChanCommand::OpenInBrowser => STREAM_ACTION_OPEN_IN_BROWSER,
-            ChanCommand::OpenFileExplorer => "open_file_explorer",
+            ChanCommand::OpenFileExplorer => STREAM_ACTION_OPEN_FILE_EXPLORER,
             ChanCommand::ToggleImagesOnly => STREAM_ACTION_TOGGLE_MEDIA_ONLY,
             ChanCommand::ToggleGallery => "toggle_gallery",
             ChanCommand::ToggleSelectedOnly => STREAM_ACTION_TOGGLE_SELECTED_ONLY,
@@ -433,6 +440,8 @@ impl ChanCommand {
             ChanCommand::ScreenshotSaveAs => STREAM_ACTION_SCREENSHOT_SAVE_AS,
             ChanCommand::ToggleArchiveThread => STREAM_ACTION_TOGGLE_ARCHIVE_THREAD,
             ChanCommand::ArchiveThreadFullMedia => STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA,
+            ChanCommand::SaveFocusedMedia => STREAM_ACTION_SAVE_FOCUSED_MEDIA,
+            ChanCommand::SaveFocusedMediaAs => STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS,
         }
     }
 
@@ -518,6 +527,8 @@ impl ChanCommand {
             ChanCommand::ScreenshotSaveAs => "Save Screenshot As…",
             ChanCommand::ToggleArchiveThread => "Archive / Unarchive Current Thread",
             ChanCommand::ArchiveThreadFullMedia => "Archive Full Media for Current Thread",
+            ChanCommand::SaveFocusedMedia => "Quick-Save Focused Media",
+            ChanCommand::SaveFocusedMediaAs => "Save Focused Media As…",
         }
     }
 
@@ -547,7 +558,7 @@ impl ChanCommand {
                 Some(ChanCommand::OpenImageExternal)
             }
             STREAM_ACTION_OPEN_IN_BROWSER => Some(ChanCommand::OpenInBrowser),
-            "open_file_explorer" => Some(ChanCommand::OpenFileExplorer),
+            STREAM_ACTION_OPEN_FILE_EXPLORER => Some(ChanCommand::OpenFileExplorer),
             STREAM_ACTION_TOGGLE_MEDIA_ONLY | "toggle_images_only" => {
                 Some(ChanCommand::ToggleImagesOnly)
             }
@@ -635,6 +646,8 @@ impl ChanCommand {
             }
             STREAM_ACTION_TOGGLE_ARCHIVE_THREAD => Some(ChanCommand::ToggleArchiveThread),
             STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA => Some(ChanCommand::ArchiveThreadFullMedia),
+            STREAM_ACTION_SAVE_FOCUSED_MEDIA => Some(ChanCommand::SaveFocusedMedia),
+            STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS => Some(ChanCommand::SaveFocusedMediaAs),
             _ => None,
         }
     }
@@ -691,7 +704,6 @@ impl CommandEvent {
 /// Returns the factory default `ChanPlugin`-unique keybindings map (with deduplicated chord strings).
 pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     let mut m = HashMap::new();
-    m.insert("open_file_explorer".to_string(), vec!["Ctrl+e".to_string()]);
     m.insert("toggle_gallery".to_string(), vec!["v".to_string()]);
     m.insert("toggle_catalog".to_string(), vec!["V".to_string()]);
     m.insert("refresh_all_threads".to_string(), vec!["R".to_string()]);
@@ -921,7 +933,7 @@ mod tests {
     #[test]
     fn test_all_48_shared_stream_actions_map_cleanly_in_app_command() {
         let shared = default_stream_keybind_specs();
-        assert_eq!(shared.len(), 50);
+        assert_eq!(shared.len(), 53);
         for spec in &shared {
             let cmd = ChanCommand::from_action_name(&spec.action_id).unwrap_or_else(|| {
                 panic!(

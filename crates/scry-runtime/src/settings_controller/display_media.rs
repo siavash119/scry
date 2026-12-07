@@ -919,6 +919,32 @@ impl SettingsController {
                 host.sync_shell_settings(&self.settings);
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::SetGlobalSavedMediaDirInput(val) => {
+                self.saved_media_dir_draft = val;
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SaveGlobalSavedMediaDir => {
+                let trimmed = self.saved_media_dir_draft.trim();
+                let default_dir = self.profile.default_saved_media_dir();
+                if trimmed.is_empty() || std::path::Path::new(trimmed) == default_dir.as_path() {
+                    self.settings.saved_media_dir_override = None;
+                } else {
+                    self.settings.saved_media_dir_override = Some(PathBuf::from(trimmed));
+                }
+                let eff = self.profile.effective_saved_media_dir(&self.settings);
+                self.saved_media_dir_draft = eff.to_string_lossy().into_owned();
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetGlobalSavedMediaDir => {
+                self.settings.saved_media_dir_override = None;
+                let eff = self.profile.effective_saved_media_dir(&self.settings);
+                self.saved_media_dir_draft = eff.to_string_lossy().into_owned();
+                self.persist_shell_settings();
+                host.sync_shell_settings(&self.settings);
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::ClearAppRollingCache => {
                 let root = self.profile.effective_rolling_cache_root(&self.settings);
                 match crate::rolling_cache::clear_app_rolling_cache(&root) {
@@ -939,12 +965,18 @@ impl SettingsController {
             ShellSettingsMessage::ResetGlobalArchiveSettings => {
                 self.settings.archive = scry_core::ArchiveSettings::default();
                 self.settings.rolling_cache_dir_override = None;
+                self.settings.saved_media_dir_override = None;
                 self.archive_rolling_max_age_draft =
                     self.settings.archive.rolling_max_age_days.to_string();
                 self.archive_rolling_max_size_draft =
                     self.settings.archive.rolling_max_size_mib.to_string();
                 let eff = self.profile.effective_rolling_cache_root(&self.settings);
                 self.rolling_cache_dir_draft = eff.to_string_lossy().into_owned();
+                self.saved_media_dir_draft = self
+                    .profile
+                    .effective_saved_media_dir(&self.settings)
+                    .to_string_lossy()
+                    .into_owned();
                 self.cached_rolling_cache_stats =
                     crate::rolling_cache::inspect_app_rolling_cache(&eff);
                 self.persist_shell_settings();

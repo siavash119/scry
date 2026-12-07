@@ -130,12 +130,81 @@ pub fn default_chan_screenshots_dir() -> PathBuf {
     }
 }
 
+pub fn default_chan_saved_media_dir() -> PathBuf {
+    if let Some(data) = dirs::data_dir() {
+        data.join("scry").join("saved_media")
+    } else if let Some(home) = dirs::home_dir() {
+        home.join(".local")
+            .join("share")
+            .join("scry")
+            .join("saved_media")
+    } else {
+        PathBuf::from("scry").join("saved_media")
+    }
+}
+
+pub(crate) fn suggested_saved_media_filename(
+    site_id: &str,
+    board_code: &str,
+    post: &crate::model::api::Post,
+) -> String {
+    let clean_board = ChanRepository::clean_board(board_code);
+    let orig_filename = if let Some(att) = post.attachments.first() {
+        let dot_ext = if att.ext.trim().is_empty() {
+            ".jpg".to_string()
+        } else if att.ext.trim().starts_with('.') {
+            att.ext.trim().to_ascii_lowercase()
+        } else {
+            format!(".{}", att.ext.trim().to_ascii_lowercase())
+        };
+        let raw_name = att.filename.trim();
+        if raw_name.is_empty() {
+            att.original_filename()
+        } else if raw_name
+            .to_ascii_lowercase()
+            .ends_with(&dot_ext.to_ascii_lowercase())
+        {
+            raw_name.to_string()
+        } else {
+            format!("{raw_name}{dot_ext}")
+        }
+    } else {
+        let dot_ext = post
+            .ext
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(|e| {
+                if e.starts_with('.') {
+                    e.to_ascii_lowercase()
+                } else {
+                    format!(".{}", e.to_ascii_lowercase())
+                }
+            })
+            .unwrap_or_else(|| ".jpg".to_string());
+        let raw_name = post.filename.as_deref().map(str::trim).unwrap_or("");
+        if raw_name.is_empty() {
+            crate::model::archive_store::ArchiveStore::post_original_filename(post)
+        } else if raw_name
+            .to_ascii_lowercase()
+            .ends_with(&dot_ext.to_ascii_lowercase())
+        {
+            raw_name.to_string()
+        } else {
+            format!("{raw_name}{dot_ext}")
+        }
+    };
+    let raw = format!("{site_id}_{clean_board}_{}_{orig_filename}", post.no);
+    scry_runtime::sanitize_saved_media_filename(&raw)
+}
+
 /// Toolkit-independent imageboard and local SQLite archiver core plugin (`PluginCore`).
 pub struct ChanCore {
     pub default_state: TabSession,
     pub settings: AppSettings,
     pub settings_state: ChanSettingsState,
     pub global_archive: scry_core::ArchiveSettings,
+    pub saved_media_dir: PathBuf,
     pub screenshot_prefs: ChanScreenshotPrefs,
     pub repo: ChanRepository,
     pub is_refreshing: bool,
@@ -199,6 +268,7 @@ impl ChanCore {
             settings,
             settings_state,
             global_archive: scry_core::ArchiveSettings::default(),
+            saved_media_dir: default_chan_saved_media_dir(),
             screenshot_prefs: ChanScreenshotPrefs::default(),
             repo,
             is_refreshing: false,
@@ -236,6 +306,17 @@ impl ChanCore {
     /// `self.settings.archive_override`.
     pub fn effective_archive_settings(&self) -> scry_core::ArchiveSettings {
         self.settings.effective_archive_settings(self.global_archive)
+    }
+
+    /// Resolves the effective directory for user-exported `SavedMedia`.
+    pub fn effective_saved_media_dir(&self) -> PathBuf {
+        if !self.saved_media_dir.as_os_str().is_empty() {
+            self.saved_media_dir.clone()
+        } else if let Some(ref ctx) = self.plugin_ctx {
+            ctx.saved_media_dir.clone()
+        } else {
+            default_chan_saved_media_dir()
+        }
     }
 
     pub fn is_sandboxed(&self) -> bool {
@@ -1380,6 +1461,108 @@ impl ChanCore {
                 }
                 _ => storage_dir,
             }
+        } else {
+            storage_dir
+        }
+    }
+
+    /// Smart, non-creating target directory resolver for `OpenFileExplorer` (`Ctrl+e`):
+    /// 1. Permanent archive folder if the active thread is permanently archived,
+    /// 2. Else `rolling_cache/` folder if the active thread exists in `RollingCache`,
+    /// 3. Else `effective_saved_media_dir()` (or `storage_directory` if that doesn't exist).
+    ///
+    /// Never creates empty permanent thread directories on disk.
+    pub fn active_file_explorer_target_dir(
+        &self,
+        tabs: &PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+    ) -> PathBuf {
+        let storage_dir = self.settings.storage_directory.clone();
+        let rolling_root = self.effective_rolling_cache_dir();
+        let resolve_existing_thread =
+            |site_id: &crate::model::api::SiteId, board: &str, thread_no: u64| -> Option<PathBuf> {
+                let store = if self.repo.maintenance().storage_dir() == storage_dir
+                    && self.repo.archive_store().rolling_cache_root() == rolling_root
+                {
+                    self.repo.for_site(site_id).archive_store().clone()
+                } else {
+                    crate::model::archive_store::ArchiveStore::with_site_and_naming(
+                        &storage_dir,
+                        site_id.clone(),
+                        self.settings.archive_naming_config.clone(),
+                    )
+                    .with_rolling_cache_dir(Some(rolling_root.clone()))
+                };
+                store
+                    .find_permanent_thread_dir(board, thread_no)
+                    .or_else(|| store.find_rolling_thread_dir(board, thread_no))
+            };
+
+        if let Some((active_id, kind)) = Self::active_tab_kind(topo) {
+            match kind {
+                TabKind::View(
+                    ref route @ ChanRoute::Thread {
+                        ref board_code,
+                        thread_no,
+                        ..
+                    },
+                ) => {
+                    let site_id = self.route_site_id(route);
+                    if let Some(dir) = resolve_existing_thread(&site_id, board_code, thread_no) {
+                        return dir;
+                    }
+                }
+                TabKind::Container => {
+                    if let Some(state) = tabs.get(active_id)
+                        && let Some(item) = state.merged_posts().get(state.focused_idx())
+                    {
+                        let site_id = item
+                            .post
+                            .site_id
+                            .clone()
+                            .unwrap_or_else(|| self.settings.site_registry.default_site.clone());
+                        if let Some(dir) =
+                            resolve_existing_thread(&site_id, &item.board_code, item.thread_no)
+                        {
+                            return dir;
+                        }
+                    }
+                }
+                TabKind::View(ref route @ ChanRoute::Board { ref board_code, .. }) => {
+                    let site_id = self.route_site_id(route);
+                    let candidate = storage_dir
+                        .join(site_id.as_str())
+                        .join(ChanRepository::clean_board(board_code));
+                    if candidate.exists() {
+                        return candidate;
+                    }
+                }
+                TabKind::View(ChanRoute::Archive { board_code, site }) => {
+                    let eff_site = site
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .and_then(|s| self.settings.site_registry.resolve_site_alias(s))
+                        .unwrap_or_else(|| self.settings.site_registry.default_site.clone());
+                    let candidate = if let Some(b) = board_code {
+                        storage_dir
+                            .join(eff_site.as_str())
+                            .join(ChanRepository::clean_board(&b))
+                    } else if site.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                        storage_dir.join(eff_site.as_str())
+                    } else {
+                        storage_dir.clone()
+                    };
+                    if candidate.exists() {
+                        return candidate;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let saved_media = self.effective_saved_media_dir();
+        if saved_media.exists() || !storage_dir.exists() {
+            saved_media
         } else {
             storage_dir
         }

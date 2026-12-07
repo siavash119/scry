@@ -2287,9 +2287,12 @@ impl ArchiveStore {
 
     /// Synchronizes an archived thread folder's `thread.json` and media status (`FullMediaArchive`)
     /// into SQLite `archive.db` for `self.site_id`.
+    ///
+    /// Strictly checks permanent `storage_dir` via [`Self::find_permanent_thread_dir`] so
+    /// `rolling_cache/` threads are never indexed into permanent `archive.db`.
     pub fn sync_thread_in_db(&self, board: &str, thread_no: u64) {
         let clean_board = Self::clean_board(board);
-        let Some(thread_dir) = self.find_thread_dir(&clean_board, thread_no) else {
+        let Some(thread_dir) = self.find_permanent_thread_dir(&clean_board, thread_no) else {
             return;
         };
         let Ok(raw_json) = std::fs::read_to_string(thread_dir.join("thread.json")) else {

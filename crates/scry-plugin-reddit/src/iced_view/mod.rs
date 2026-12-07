@@ -368,6 +368,26 @@ fn build_reddit_universal_card<'a>(
         card = card.body(rich);
     }
 
+    let save_media_action = if !for_screenshot {
+        spec.media_grid.as_ref().and_then(|grid| {
+            let active_idx = sess.stream.active_root_attachment(item_key, grid.tiles.len());
+            let tile = grid.tiles.get(active_idx).or_else(|| grid.tiles.first())?;
+            let url = tile
+                .full_key
+                .clone()
+                .unwrap_or_else(|| tile.thumb_key.clone());
+            let suggested_name = crate::core::suggested_media_filename(
+                &grid.subreddit,
+                &grid.submission_id,
+                active_idx,
+                &url,
+            );
+            Some((url, suggested_name))
+        })
+    } else {
+        None
+    };
+
     if let Some(grid) = spec.media_grid {
         let media_w = (outer_w - padding.left - padding.right - 4.0).max(200.0);
         card = card.media_after_body(render_iced_reddit_media_grid(
@@ -423,7 +443,7 @@ fn build_reddit_universal_card<'a>(
             .boxed()
     });
 
-    let footer_pills_el = if !spec.footer_pills.is_empty() {
+    let footer_pills_el = if !spec.footer_pills.is_empty() || save_media_action.is_some() {
         let mut ftr = row![].spacing(6).align_y(Alignment::Center);
         for pill in spec.footer_pills {
             if let Some(target) = pill.action {
@@ -436,6 +456,19 @@ fn build_reddit_universal_card<'a>(
             } else {
                 ftr = ftr.push(scaled_card_pill(pill.label, badge_pt, &pal));
             }
+        }
+        if let Some((url, suggested_name)) = save_media_action {
+            ftr = ftr.push(scaled_card_button(
+                "💾",
+                badge_pt,
+                &pal,
+                ViewEvent::Core(RedditMessage::SaveMedia {
+                    tab_id,
+                    url,
+                    suggested_name,
+                    save_as: true,
+                }),
+            ));
         }
         Some(ftr.wrap().boxed())
     } else {

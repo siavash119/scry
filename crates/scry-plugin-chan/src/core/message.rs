@@ -218,6 +218,11 @@ pub enum PostStreamMessage {
         post_no: u64,
         attachment_idx: usize,
     },
+    SaveAttachmentMedia {
+        path: Vec<u64>,
+        attachment_idx: usize,
+        save_as: bool,
+    },
     SelectPostAndSwitchView {
         post_no: u64,
         mode: ThreadViewMode,
@@ -563,6 +568,16 @@ pub enum Message {
         post_no: u64,
         result: Result<MediaKey, String>,
         clipboard_payload: Option<ClipboardPayload>,
+    },
+    SaveMediaDialogPicked {
+        tab_id: TabId,
+        path: Vec<u64>,
+        attachment_idx: usize,
+        dest: Option<PathBuf>,
+    },
+    SavedMediaComplete {
+        tab_id: TabId,
+        result: Result<PathBuf, String>,
     },
     CfClipboardRead {
         tab_id: TabId,

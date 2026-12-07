@@ -321,14 +321,37 @@ fn render_egui_reddit_body_spans(
 fn render_egui_reddit_footer(
     ui: &mut egui::Ui,
     tab_id: TabId,
+    item_key: u64,
     spec: &RedditCardSpec,
+    sess: &RedditTabSession,
     badge_pt: f32,
     quote_meta_pt: f32,
     quote_body_pt: f32,
     compact_buttons: bool,
+    for_screenshot: bool,
     p: &AppPalette,
     pending_msgs: &RefCell<Vec<RedditMessage>>,
 ) {
+    let save_media_action = if !for_screenshot {
+        spec.media_grid.as_ref().and_then(|grid| {
+            let active_idx = sess.stream.active_root_attachment(item_key, grid.tiles.len());
+            let tile = grid.tiles.get(active_idx).or_else(|| grid.tiles.first())?;
+            let url = tile
+                .full_key
+                .clone()
+                .unwrap_or_else(|| tile.thumb_key.clone());
+            let suggested_name = crate::core::suggested_media_filename(
+                &grid.subreddit,
+                &grid.submission_id,
+                active_idx,
+                &url,
+            );
+            Some((url, suggested_name))
+        })
+    } else {
+        None
+    };
+
     if let Some(quote) = &spec.embedded_quote {
         Frame::NONE
             .fill(p.bg_surface)
@@ -366,12 +389,12 @@ fn render_egui_reddit_footer(
                     }
                 }
             });
-        if !spec.footer_pills.is_empty() {
+        if !spec.footer_pills.is_empty() || save_media_action.is_some() {
             ui.add_space(4.0);
         }
     }
 
-    if !spec.footer_pills.is_empty() {
+    if !spec.footer_pills.is_empty() || save_media_action.is_some() {
         ui.horizontal_wrapped(|ui| {
             for pill in &spec.footer_pills {
                 if let Some(target) = &pill.action {
@@ -395,6 +418,21 @@ fn render_egui_reddit_footer(
                         p.text_secondary
                     };
                     ui.label(RichText::new(&pill.label).size(badge_pt).color(color));
+                }
+            }
+            if let Some((url, suggested_name)) = save_media_action {
+                let clicked = if compact_buttons {
+                    ui.small_button(RichText::new("💾").size(badge_pt)).clicked()
+                } else {
+                    ui.button(RichText::new("💾").size(badge_pt)).clicked()
+                };
+                if clicked && let Ok(mut q) = pending_msgs.try_borrow_mut() {
+                    q.push(RedditMessage::SaveMedia {
+                        tab_id,
+                        url,
+                        suggested_name,
+                        save_as: true,
+                    });
                 }
             }
         });
@@ -476,16 +514,21 @@ fn render_egui_reddit_card(
         });
     }
 
-    if spec.embedded_quote.is_some() || !spec.footer_pills.is_empty() {
+    let has_save_media =
+        !for_screenshot && spec.media_grid.as_ref().is_some_and(|g| !g.tiles.is_empty());
+    if spec.embedded_quote.is_some() || !spec.footer_pills.is_empty() || has_save_media {
         card = card.footer(move |ui| {
             render_egui_reddit_footer(
                 ui,
                 tab_id,
+                item_key,
                 spec,
+                sess,
                 badge_pt,
                 quote_meta_pt,
                 quote_body_pt,
                 false,
+                for_screenshot,
                 p,
                 pending_ref,
             );
@@ -633,17 +676,27 @@ fn render_egui_nested_node(
         });
     }
 
-    if node.spec.embedded_quote.is_some() || !node.spec.footer_pills.is_empty() {
+    let has_save_media = !for_screenshot
+        && node
+            .spec
+            .media_grid
+            .as_ref()
+            .is_some_and(|g| !g.tiles.is_empty());
+    if node.spec.embedded_quote.is_some() || !node.spec.footer_pills.is_empty() || has_save_media {
         let spec_ref = &node.spec;
+        let item_key = node.item_key;
         card = card.footer(move |ui| {
             render_egui_reddit_footer(
                 ui,
                 tab_id,
+                item_key,
                 spec_ref,
+                sess,
                 badge_pt,
                 quote_meta_pt,
                 quote_body_pt,
                 true,
+                for_screenshot,
                 p,
                 pending_ref,
             );

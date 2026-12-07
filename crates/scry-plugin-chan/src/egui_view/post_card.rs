@@ -530,13 +530,41 @@ pub fn render_stream_post_card(
             });
         }
 
-        for finfo in file_info_lines {
+        for (att_idx, finfo) in file_info_lines.into_iter().enumerate() {
+            let path_for_save = current_path.clone();
             card = card.push_sub_header(move |ui| {
-                ui.label(
-                    RichText::new(finfo)
-                        .size((11.0 * scale).round())
-                        .color(p.text_muted),
-                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(finfo)
+                            .size((11.0 * scale).round())
+                            .color(p.text_muted),
+                    );
+                    if !for_screenshot {
+                        let save_btn = ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("💾")
+                                        .size((11.0 * scale).round())
+                                        .color(p.text_muted),
+                                )
+                                .small()
+                                .frame(false),
+                            )
+                            .on_hover_text("Save Media As…");
+                        note_inner_response_consumption(ui.ctx(), &save_btn);
+                        if save_btn.clicked()
+                            && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
+                        {
+                            g.push(Message::PostStream(
+                                PostStreamMessage::SaveAttachmentMedia {
+                                    path: path_for_save,
+                                    attachment_idx: att_idx,
+                                    save_as: true,
+                                },
+                            ));
+                        }
+                    }
+                });
             });
         }
 

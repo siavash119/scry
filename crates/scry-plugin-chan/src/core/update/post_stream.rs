@@ -848,6 +848,97 @@ impl ChanCore {
                 }
                 PluginTask::none()
             }
+            PostStreamMessage::SaveAttachmentMedia {
+                path,
+                attachment_idx,
+                save_as,
+            } => {
+                if let (Some(id), Some(kind)) = (active_id, active_kind)
+                    && let Some(&post_no) = path.last()
+                {
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    let post_ctx = tabs
+                        .entry_or_default(id, is_private)
+                        .post_with_context_by_no(&kind, post_no)
+                        .and_then(|(p, t_no, b_code)| {
+                            p.single_attachment_post(attachment_idx)
+                                .map(|ap| (ap, t_no, b_code))
+                        });
+                    if let Some((post, thread_no, board_code)) = post_ctx {
+                        let site_id = post
+                            .site_id
+                            .as_ref()
+                            .map(|s| s.as_str().to_string())
+                            .unwrap_or_else(|| match &kind {
+                                TabKind::View(route) => {
+                                    self.route_site_id(route).as_str().to_string()
+                                }
+                                _ => self.settings.site_registry.default_site.as_str().to_string(),
+                            });
+                        let suggested_name =
+                            crate::core::suggested_saved_media_filename(&site_id, &board_code, &post);
+                        let saved_media_dir = self.effective_saved_media_dir();
+                        if save_as {
+                            let path_for_cb = path.clone();
+                            out.file_dialogs.push(
+                                scry_runtime::FileDialogRequest::save_file(
+                                    "Save Media As…",
+                                    Some(saved_media_dir.join(suggested_name)),
+                                    "Media",
+                                    std::iter::empty::<&str>(),
+                                    move |dest| Message::SaveMediaDialogPicked {
+                                        tab_id: id,
+                                        path: path_for_cb.clone(),
+                                        attachment_idx,
+                                        dest,
+                                    },
+                                ),
+                            );
+                            return PluginTask::none();
+                        }
+                        let scoped_repo = self.scoped_repo_for_post(
+                            tabs,
+                            topo,
+                            id,
+                            &board_code,
+                            thread_no,
+                            Some(&post),
+                        );
+                        let op_time = self.op_time_for_post(
+                            tabs,
+                            topo,
+                            id,
+                            &board_code,
+                            thread_no,
+                            Some(&post),
+                            post.time,
+                        );
+                        return PluginTask::perform(
+                            async move {
+                                let bytes = scoped_repo
+                                    .fetch_or_read_post_original_bytes(
+                                        board_code,
+                                        thread_no,
+                                        op_time,
+                                        post,
+                                    )
+                                    .await?;
+                                tokio::task::spawn_blocking(move || {
+                                    scry_runtime::write_saved_media_unique(
+                                        &saved_media_dir,
+                                        &suggested_name,
+                                        &bytes,
+                                    )
+                                })
+                                .await
+                                .map_err(|e| format!("Save media task failed: {e}"))?
+                            },
+                            move |result| Message::SavedMediaComplete { tab_id: id, result },
+                        );
+                    }
+                }
+                PluginTask::none()
+            }
             PostStreamMessage::SelectPostAndSwitchView { post_no, mode } => {
                 if let Some(id) = active_id {
                     let is_private = self.is_tab_private(tabs, topo, id);

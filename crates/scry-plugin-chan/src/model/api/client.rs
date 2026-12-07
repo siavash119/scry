@@ -3619,11 +3619,33 @@ impl ChanClient {
         archive_source_domain: Option<&str>,
         expected_digest: Option<&scry_runtime::ExpectedMediaDigest>,
     ) -> Result<MediaKey, ApiError> {
+        let mut is_permanent_dest = false;
         let dest = match store {
-            Some(s) => MediaKey::Disk(
-                s.resolve_thread_dir(board, op_time, thread_no)
-                    .join(filename),
-            ),
+            Some(s) => {
+                let policy = self.archive_settings().retention_policy;
+                if s.is_thread_permanently_archived(board, thread_no)
+                    || policy.archives_all_visited()
+                {
+                    is_permanent_dest = true;
+                    let dir = s
+                        .ensure_thread_dir(board, op_time, thread_no, None)
+                        .unwrap_or_else(|_| s.resolve_thread_dir(board, op_time, thread_no));
+                    MediaKey::Disk(dir.join(filename))
+                } else if policy.persists_rolling() {
+                    let dir = s
+                        .find_rolling_thread_dir(board, thread_no)
+                        .or_else(|| {
+                            s.ensure_rolling_thread_dir(board, op_time, thread_no, None)
+                                .ok()
+                        })
+                        .unwrap_or_else(|| {
+                            s.rolling_thread_dir_with_title(board, op_time, thread_no, None)
+                        });
+                    MediaKey::Disk(dir.join(filename))
+                } else {
+                    self.scoped_thread_original_filename_key(board, thread_no, filename)
+                }
+            }
             None => self.scoped_thread_original_filename_key(board, thread_no, filename),
         };
 
@@ -3678,6 +3700,7 @@ impl ChanClient {
             )
             .await;
         if res.is_ok()
+            && is_permanent_dest
             && let Some(s) = store
         {
             s.sync_thread_in_db(board, thread_no);
@@ -4718,5 +4741,134 @@ mod tests {
         handle
             .join()
             .expect("background download methods must never panic without Tokio reactor");
+    }
+
+    #[tokio::test]
+    async fn test_download_original_under_rolling_with_archived_never_creates_permanent_archive_or_db_row() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        // Valid 1x1 PNG bytes so magic-byte payload verification succeeds.
+        const PNG_1X1: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let server_task = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    PNG_1X1.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.write_all(PNG_1X1).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let sandbox = scry_core::TestSandbox::new("chan_rolling_orig");
+        let storage_dir = sandbox.root().join("storage");
+        let rolling_dir = sandbox.root().join("rolling_cache");
+        let store = ArchiveStore::with_site_and_naming(
+            &storage_dir,
+            SiteId::four_chan(),
+            crate::model::archive_store::ArchiveNamingConfig::default(),
+        )
+        .with_rolling_cache_dir(Some(rolling_dir.clone()));
+
+        let client = ChanClient::new(ChanSite::four_chan());
+        client.set_archive_settings(scry_core::ArchiveSettings {
+            retention_policy: scry_core::RetentionPolicy::RollingWithArchived,
+            ..scry_core::ArchiveSettings::default()
+        });
+
+        let media_url = format!("http://{addr}/g/1725000001234.png");
+        let key = client
+            .download_and_save_original_with_digest(
+                "g",
+                1001,
+                1_725_000_000,
+                &media_url,
+                "1725000001234.png",
+                Some(&store),
+                None,
+            )
+            .await
+            .expect("download original under RollingWithArchived");
+
+        let disk_path = match key {
+            MediaKey::Disk(p) => p,
+            other => panic!("expected MediaKey::Disk in rolling_cache, got {other:?}"),
+        };
+        assert!(
+            disk_path.starts_with(&rolling_dir),
+            "downloaded original must live inside rolling_cache ({}), got {}",
+            rolling_dir.display(),
+            disk_path.display()
+        );
+        assert!(disk_path.exists());
+        assert!(
+            !store.is_thread_permanently_archived("g", 1001),
+            "downloading original under RollingWithArchived must NOT permanently archive thread"
+        );
+        assert!(
+            store.find_permanent_thread_dir("g", 1001).is_none(),
+            "permanent storage_dir must NOT contain a thread folder"
+        );
+
+        // Even if thread.json exists in rolling_cache and sync_thread_in_db is called, archive.db stays empty.
+        let rolling_thread_dir = store
+            .find_rolling_thread_dir("g", 1001)
+            .expect("rolling thread dir exists");
+        std::fs::write(
+            rolling_thread_dir.join("thread.json"),
+            r#"{"posts":[{"no":1001,"time":1725000000,"com":"rolling only"}]}"#,
+        )
+        .expect("write rolling thread.json");
+        store.sync_thread_in_db("g", 1001);
+        let db = store.open_db().expect("open archive.db");
+        let rows = db.list_threads(None, None, None).expect("list threads");
+        assert!(
+            rows.is_empty(),
+            "sync_thread_in_db must NEVER index rolling_cache threads into permanent archive.db"
+        );
+
+        // Under ArchivedOnly, downloading an original for an unarchived thread stays in RAM ephemeral storage.
+        client.set_archive_settings(scry_core::ArchiveSettings {
+            retention_policy: scry_core::RetentionPolicy::ArchivedOnly,
+            ..scry_core::ArchiveSettings::default()
+        });
+        let ephem_key = client
+            .download_and_save_original_with_digest(
+                "g",
+                2002,
+                1_725_000_000,
+                &media_url,
+                "1725000009999.png",
+                Some(&store),
+                None,
+            )
+            .await
+            .expect("download original under ArchivedOnly");
+        assert!(
+            matches!(ephem_key, MediaKey::Ephemeral(_)),
+            "ArchivedOnly unarchived thread must store original in RAM ephemeral cache, got {ephem_key:?}"
+        );
+        assert!(store.find_permanent_thread_dir("g", 2002).is_none());
+        assert!(store.find_rolling_thread_dir("g", 2002).is_none());
+
+        server_task.abort();
     }
 }

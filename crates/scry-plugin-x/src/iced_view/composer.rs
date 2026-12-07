@@ -406,6 +406,7 @@ fn compact_action_chip<'a>(
 pub fn render_iced_post_footer<'a>(
     tab_id: TabId,
     post: &XPost,
+    active_media_tile: usize,
     is_own: bool,
     is_private: bool,
     is_post_pinned: bool,
@@ -465,6 +466,19 @@ pub fn render_iced_post_footer<'a>(
             XMessage::OpenPostInPlayer {
                 tab_id,
                 status_id: post.status_id,
+            },
+        ));
+    }
+    if !post.media.is_empty() {
+        items.push(compact_action_chip(
+            "💾".to_string(),
+            None,
+            p,
+            XMessage::SavePostMedia {
+                tab_id,
+                status_id: post.status_id,
+                attachment_idx: active_media_tile,
+                save_as: true,
             },
         ));
     }

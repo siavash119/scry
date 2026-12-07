@@ -84,6 +84,18 @@ _Avoid_: WindowBackup, SavedWindowState
 The per-tab back and forward stack of prior routes visited when a tab navigates in-place rather than opening a child tab.
 _Avoid_: JumpList, BrowserBackStack
 
+**Bookmark**:
+A user-saved destination (board, subreddit, user profile, thread, or search) with an optional title and tags stored locally for quick reopening, distinct from open tabs in `TabTree` and offline `ThreadArchive` snapshots.
+_Avoid_: Favorite, SavedPin, StarredTab
+
+**VisitHistory**:
+A bounded local log of recently visited non-private routes maintained for quick recall and navigation, strictly excluding `PrivateTab` and `PrivateWindow` visits.
+_Avoid_: BrowsingLog, UrlCache
+
+**QuickSwitcher**:
+A keyboard-driven fuzzy search overlay for jumping across open tabs in all windows, `Bookmark`s, `VisitHistory`, `ThreadArchive`s, and shell commands without altering the direct address bar.
+_Avoid_: CommandModal, OmniDropdown, FuzzyBar
+
 ### Routing & Plugins
 
 **ViewRouter**:
@@ -161,6 +173,18 @@ _Avoid_: PinnedArchive, SavedThreads, BookmarkCache
 **FullMediaArchive**:
 A **ThreadArchive** entry whose post and reply attachments have all been downloaded and verified locally as original full-resolution media files rather than thumbnails alone.
 _Avoid_: CompleteThread, OfflineThread
+
+**SavedMedia**:
+Individual images, animated GIFs, or videos explicitly exported by the user (via Quick-Save to a configurable saved-media folder or via Save Media As…) independently of **RollingCache** and **ThreadArchive**.
+_Avoid_: ExportedFile, MediaDump, LocalCopy
+
+**MediaLightbox**:
+A lightweight in-window full-viewport image overlay over a `VirtualStream` supporting prev/next stepping across stream media, `Fit ↔ 1:1` zoom, and direct `SavedMedia` export while delegating video playback to an external media player.
+_Avoid_: FullscreenModal, MediaViewerPopup
+
+**AgentBridge**:
+The headless structured query, local-export, and local-IPC control interface (exposed via structured command-line output and an MCP server) allowing external scripts and AI agents to search, read, archive, screenshot, save media, and organize non-private tabs while keeping `PrivateTab`s strictly invisible and remote write actions opt-in.
+_Avoid_: BotApi, RemoteControlServer, AutomationHook
 
 **DockablePanel**:
 A floating, draggable, resizable secondary panel hosted by `BrowserShell` on behalf of a `ViewPlugin` — either workspace-scoped (a single panel across tabs, optionally pinned to one tab) or tab-scoped (at most one panel per tab, visible inline only on its owning tab when docked and remaining bound to its owning tab when detached) — that switches seamlessly between an in-window viewport-clamped overlay and a detached operating-system `AuxiliaryWindow`.

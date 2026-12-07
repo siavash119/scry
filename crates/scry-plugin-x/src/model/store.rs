@@ -674,6 +674,63 @@ impl XStore {
             .map(|_| self.thread_screenshots_dir(focal_status_id))
     }
 
+    /// Resolves the existing on-disk archive directory for a permanently archived (pinned) thread
+    /// without creating any empty folders, falling back to `pinned_archive_dir`.
+    pub fn pinned_thread_archive_dir(&self, focal_status_id: u64) -> Option<PathBuf> {
+        if !self.is_thread_pinned(focal_status_id).ok().unwrap_or(false) {
+            return None;
+        }
+        if let Some((base_root, rel)) = self.resolve_stored_thread_folder(focal_status_id) {
+            let candidate = base_root.join(rel);
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+        Some(self.pinned.root_dir.clone())
+    }
+
+    /// Returns `true` if `focal_status_id` has a row in the `RollingCache` SQLite database.
+    pub fn has_rolling_thread(&self, focal_status_id: u64) -> bool {
+        let Ok(Some(conn)) = self.rolling.open_if_exists() else {
+            return false;
+        };
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM threads WHERE focal_status_id = ?1 LIMIT 1",
+                params![focal_status_id as i64],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        found.is_some()
+    }
+
+    /// Looks up an existing on-disk full-resolution (`orig`) media file path across read tiers.
+    pub fn find_orig_media_path(&self, media_id: &str) -> Option<PathBuf> {
+        for tier in self.read_tiers() {
+            let Ok(Some(conn)) = tier.open_if_exists() else {
+                continue;
+            };
+            let orig_rel: Option<String> = conn
+                .query_row(
+                    "SELECT orig_rel_path FROM media_assets WHERE media_id = ?1",
+                    params![media_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            if let Some(rel) = orig_rel
+                && let Some(full_p) = tier.resolve_media_path(&rel)
+                && full_p.is_file()
+            {
+                return Some(full_p);
+            }
+        }
+        None
+    }
+
     fn init_schema(conn: &Connection) -> Result<(), String> {
         conn.execute_batch(
             r#"

@@ -221,6 +221,9 @@ pub enum ShellSettingsMessage {
     SetGlobalRollingCacheDirInput(String),
     SaveGlobalRollingCacheDir,
     ResetGlobalRollingCacheDir,
+    SetGlobalSavedMediaDirInput(String),
+    SaveGlobalSavedMediaDir,
+    ResetGlobalSavedMediaDir,
     ClearAppRollingCache,
     ResetGlobalArchiveSettings,
     SetExternalPlayerCommand(String),
@@ -1047,6 +1050,7 @@ pub struct SettingsController {
     archive_rolling_max_age_draft: String,
     archive_rolling_max_size_draft: String,
     rolling_cache_dir_draft: String,
+    saved_media_dir_draft: String,
     cached_rolling_cache_stats: crate::rolling_cache::AppRollingCacheStats,
     external_player_draft: String,
     yt_dlp_draft: String,
@@ -1212,6 +1216,10 @@ impl SettingsController {
             .effective_rolling_cache_root(&settings)
             .to_string_lossy()
             .into_owned();
+        let saved_media_dir_draft = profile
+            .effective_saved_media_dir(&settings)
+            .to_string_lossy()
+            .into_owned();
         let cached_rolling_cache_stats = crate::rolling_cache::inspect_app_rolling_cache(
             &profile.effective_rolling_cache_root(&settings),
         );
@@ -1271,6 +1279,7 @@ impl SettingsController {
             archive_rolling_max_age_draft,
             archive_rolling_max_size_draft,
             rolling_cache_dir_draft,
+            saved_media_dir_draft,
             cached_rolling_cache_stats,
             external_player_draft,
             yt_dlp_draft,
@@ -1384,6 +1393,11 @@ impl SettingsController {
         self.rolling_cache_dir_draft = self
             .profile
             .effective_rolling_cache_root(&self.settings)
+            .to_string_lossy()
+            .into_owned();
+        self.saved_media_dir_draft = self
+            .profile
+            .effective_saved_media_dir(&self.settings)
             .to_string_lossy()
             .into_owned();
         self.cached_rolling_cache_stats = crate::rolling_cache::inspect_app_rolling_cache(
@@ -1750,6 +1764,11 @@ impl SettingsController {
             .effective_rolling_cache_root(&self.settings)
             .to_string_lossy()
             .into_owned();
+        self.saved_media_dir_draft = self
+            .profile
+            .effective_saved_media_dir(&self.settings)
+            .to_string_lossy()
+            .into_owned();
         if self.settings.external_player_command != prev_ext_player {
             self.external_player_draft = self.settings.external_player_command.clone();
         }
@@ -2033,6 +2052,9 @@ impl SettingsController {
             | ShellSettingsMessage::SetGlobalRollingCacheDirInput(_)
             | ShellSettingsMessage::SaveGlobalRollingCacheDir
             | ShellSettingsMessage::ResetGlobalRollingCacheDir
+            | ShellSettingsMessage::SetGlobalSavedMediaDirInput(_)
+            | ShellSettingsMessage::SaveGlobalSavedMediaDir
+            | ShellSettingsMessage::ResetGlobalSavedMediaDir
             | ShellSettingsMessage::ClearAppRollingCache
             | ShellSettingsMessage::ResetGlobalArchiveSettings
             | ShellSettingsMessage::SetExternalPlayerCommand(_)

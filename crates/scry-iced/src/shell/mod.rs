@@ -26,7 +26,7 @@ use crate::plugin::{
     PluginHeaderContext, PluginRoute, PluginUpdateContext, RegisteredPluginTypes, SettingsStatus,
     clipboard_payload_to_iced, modifiers_to_core,
 };
-use crate::profile::{ShellProfile, execute_file_dialog_spec};
+use crate::profile::{ShellProfile, os_file_dialog_task};
 use crate::router::{
     IcedPreprocessedMessage, IcedViewTable, RouterHeaderAction, RouterMessage, ViewRouter,
     ViewRouterMut, ViewRouterRef, plugin_task_to_iced,
@@ -1414,6 +1414,7 @@ impl BrowserShell {
             settings: &'a SettingsController,
             settings_chrome: &'a IcedSettingsChrome,
             media_cache: &'a MediaCache,
+            parent_window: Option<iced::window::Id>,
             cached_text_clip: Option<ClipboardReadData>,
             cached_image_clip: Option<ClipboardReadData>,
             tasks: Vec<Task<ShellMessage>>,
@@ -1451,14 +1452,10 @@ impl BrowserShell {
                 spec: scry_runtime::FileDialogSpec,
                 on_picked: Box<dyn FnOnce(Option<PathBuf>) -> ShellAction + Send>,
             ) {
-                let on_picked = std::sync::Arc::new(std::sync::Mutex::new(Some(on_picked)));
+                let app_name = self.settings.profile().app_name.clone();
                 self.tasks.push(
-                    Task::perform(execute_file_dialog_spec(spec), move |picked| {
-                        on_picked
-                            .lock()
-                            .ok()
-                            .and_then(|mut g| g.take())
-                            .and_then(|cb| shell_action_to_iced_msg(cb(picked)))
+                    os_file_dialog_task(spec, app_name, self.parent_window, move |picked| {
+                        shell_action_to_iced_msg(on_picked(picked))
                     })
                     .then(|opt| opt.map(Task::done).unwrap_or_else(Task::none)),
                 );
@@ -1512,6 +1509,7 @@ impl BrowserShell {
 
         let cached_text_clip = self.resolve_cached_clipboard_read(ClipboardReadKind::Text);
         let cached_image_clip = self.resolve_cached_clipboard_read(ClipboardReadKind::Image);
+        let parent_window = self.focused_window_id();
         let (mut tasks, immediate_actions) = {
             let policy = self.core.host_effect_policy();
             let mut adapter = IcedHostEffectAdapter {
@@ -1520,6 +1518,7 @@ impl BrowserShell {
                 settings: self.core.settings(),
                 settings_chrome: &self.settings_chrome,
                 media_cache: &self.media_cache,
+                parent_window,
                 cached_text_clip,
                 cached_image_clip,
                 tasks: Vec::new(),
@@ -2079,7 +2078,13 @@ impl BrowserShell {
                         )))
                     } else {
                         let on_picked = dlg.on_picked;
-                        Task::perform(execute_file_dialog_spec(dlg.spec), move |picked| {
+                        let app_name = self.core.settings().profile().app_name.clone();
+                        let parent_window = if is_standalone_window {
+                            self.settings_window_id().or_else(|| self.focused_window_id())
+                        } else {
+                            self.focused_window_id()
+                        };
+                        os_file_dialog_task(dlg.spec, app_name, parent_window, move |picked| {
                             ShellMessage::Settings(SettingsEvent::ui(
                                 on_picked(picked),
                                 is_standalone_window,
@@ -2289,7 +2294,13 @@ impl BrowserShell {
                     self.dispatch_settings_search_action(act, is_standalone_window)
                 } else {
                     let on_picked = dlg.on_picked;
-                    Task::perform(execute_file_dialog_spec(dlg.spec), move |picked| {
+                    let app_name = self.core.settings().profile().app_name.clone();
+                    let parent_window = if is_standalone_window {
+                        self.settings_window_id().or_else(|| self.focused_window_id())
+                    } else {
+                        self.focused_window_id()
+                    };
+                    os_file_dialog_task(dlg.spec, app_name, parent_window, move |picked| {
                         ShellMessage::SettingsSearchDeclarative {
                             event: crate::settings_form::DeclarativeSettingsEvent::Plugin(
                                 on_picked(picked),
