@@ -30,6 +30,7 @@ where
         match cmd {
             ShellCommand::CloseOverlay => return self.execute_close_overlay_internal(eff_wid, false),
             ShellCommand::OpenSettings => return self.open_settings_internal(None),
+            ShellCommand::OpenArchive => return self.open_archive_tab_internal(current_window, None),
             ShellCommand::IncreaseUiScale => {
                 self.settings.step_ui_scale(UI_SCALE_STEP);
             }
@@ -759,6 +760,7 @@ where
             PanelSpecific { plugin_id: String, panel_key: String },
             SharedAnyPanel { plugin_id: String },
             UnifiedFeed { container_id: TabId },
+            ArchiveTab,
             PluginTab { plugin_id: String },
             SharedStreamTab { plugin_id: String },
         }
@@ -775,7 +777,7 @@ where
                         detached: false,
                     },
                     Self::SharedAnyPanel { .. } => KeySequenceScope::SharedPanel,
-                    Self::UnifiedFeed { .. } => KeySequenceScope::UnifiedFeed,
+                    Self::UnifiedFeed { .. } | Self::ArchiveTab => KeySequenceScope::UnifiedFeed,
                     Self::PluginTab { plugin_id } => KeySequenceScope::PluginTab(plugin_id.clone()),
                     Self::SharedStreamTab { .. } => KeySequenceScope::SharedStream,
                 }
@@ -800,8 +802,14 @@ where
                 plugin_id: shared_panel_pid.clone(),
             });
         }
-        // Stage 4: Active Tab Surface (`UnifiedFeed` OR active plugin `Tab` -> `SharedKeybind` `Tab`)
-        if active_pid.is_none()
+        // Stage 4: Active Tab Surface (`UnifiedFeed`, `ArchiveTab`, OR active plugin `Tab` -> `SharedKeybind` `Tab`)
+        let active_is_archive = eff_wid
+            .and_then(|w| self.workspace.window(w))
+            .and_then(|w| w.active_tab())
+            .is_some_and(|n| matches!(&n.kind, ShellTabKind::View(r) if r.is_archive()));
+        if active_is_archive && !has_modal {
+            stages.push(DispatchStage::ArchiveTab);
+        } else if active_pid.is_none()
             && !has_modal
             && let Some(cid) = self.active_unified_feed_container(eff_wid)
         {
@@ -841,7 +849,9 @@ where
                     .settings
                     .compiled_shared_panel_keybinds()
                     .match_input_scoped(&scope, &input, is_input_focused, seq_state),
-                DispatchStage::UnifiedFeed { .. } | DispatchStage::SharedStreamTab { .. } => this
+                DispatchStage::UnifiedFeed { .. }
+                | DispatchStage::ArchiveTab
+                | DispatchStage::SharedStreamTab { .. } => this
                     .settings
                     .compiled_stream_keybinds()
                     .match_input_scoped(&scope, &input, is_input_focused, seq_state),
@@ -859,6 +869,9 @@ where
             match stage {
                 DispatchStage::UnifiedFeed { container_id } => {
                     this.handle_unified_feed_stream_action_internal(*container_id, &action_id)
+                }
+                DispatchStage::ArchiveTab => {
+                    this.handle_archive_explorer_stream_action(eff_wid, &action_id)
                 }
                 DispatchStage::SharedAnyPanel { plugin_id }
                 | DispatchStage::SharedStreamTab { plugin_id }

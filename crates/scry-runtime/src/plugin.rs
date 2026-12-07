@@ -2242,6 +2242,39 @@ pub trait PluginCore: Any + Send + 'static {
             self.id()
         ))
     }
+
+    /// Deletes a permanently archived entry (used by the unified `scry://archive` Explorer).
+    fn delete_archive_entry(
+        &self,
+        _ctx: &PluginContext,
+        _site: &str,
+        _container: &str,
+        _thread_id: &str,
+    ) -> Result<(), String> {
+        Err(format!(
+            "Plugin '{}' does not support archive deletion",
+            self.id()
+        ))
+    }
+
+    /// Returns `true` when this plugin exposes on-disk archive rescan / database rebuild actions
+    /// in the unified `scry://archive` Explorer (e.g., `ChanPlugin`).
+    fn supports_archive_rescan(&self) -> bool {
+        false
+    }
+
+    /// Rescans this plugin's local archive directory (or performs a clean DB rebuild when
+    /// `clean_rebuild` is `true`), returning a concise human-readable status summary.
+    fn rescan_archive(
+        &self,
+        _ctx: &PluginContext,
+        _clean_rebuild: bool,
+    ) -> Result<String, String> {
+        Err(format!(
+            "Plugin '{}' does not support archive rescan",
+            self.id()
+        ))
+    }
 }
 
 /// Associated route, message, and tab-state descriptor enabling typed router and shell accessors

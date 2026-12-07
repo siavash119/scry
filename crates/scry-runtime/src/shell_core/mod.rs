@@ -38,12 +38,18 @@ use crate::settings_controller::{
 use crate::settings_spec::FileDialogRequest;
 use crate::workspace::{RuntimeWindowId, ShellWorkspace};
 
+mod archive_explorer;
 mod commands;
 mod dockable_panels;
 mod outcomes;
 mod screenshots;
 mod unified_feed;
 mod workspace;
+
+pub use archive_explorer::{
+    ArchiveExplorerAction, ArchiveExplorerState, PendingArchiveDelete,
+    format_archive_entry_metadata, format_archive_entry_scope,
+};
 
 #[cfg(test)]
 mod tests;
@@ -303,6 +309,10 @@ pub enum ActiveSurface<'a> {
         tab_id: TabId,
         section: &'a str,
     },
+    ArchiveTab {
+        tab_id: TabId,
+        plugin_filter: Option<&'a str>,
+    },
     UnclaimedUrl {
         tab_id: TabId,
         url: &'a str,
@@ -469,6 +479,14 @@ pub enum ShellAction {
         window_id: Option<RuntimeWindowId>,
         section: Option<String>,
     },
+    OpenArchiveTab {
+        window_id: Option<RuntimeWindowId>,
+        plugin_filter: Option<String>,
+    },
+    ArchiveExplorer {
+        window_id: Option<RuntimeWindowId>,
+        action: ArchiveExplorerAction,
+    },
     CloseSettingsWindow,
     SettingsWindowResized {
         width: f32,
@@ -634,6 +652,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     unified_feeds: PluginTabStore<VirtualStream<u8>>,
     unified_feed_filters: PluginTabStore<(String, crate::text_matcher::CompiledTextMatcher)>,
     folder_overview_scrolls: PluginTabStore<f32>,
+    archive_explorer: ArchiveExplorerState,
     plugin_merged_containers: HashMap<TabId, (String, Vec<(TabId, PluginRoute)>)>,
     syncing_container_inputs: bool,
     next_screenshot_seq: u64,
@@ -753,6 +772,7 @@ where
             recorded_external_urls: Vec::new(),
             recorded_external_media: Vec::new(),
             empty_chrome: RuntimeWindowChrome::default(),
+            archive_explorer: ArchiveExplorerState::default(),
             settle_capture: false,
             queued_effects: HostEffects::none(),
         };
@@ -799,6 +819,10 @@ where
         if !enabled {
             self.queued_effects = HostEffects::none();
         }
+    }
+
+    pub fn archive_explorer(&self) -> &ArchiveExplorerState {
+        &self.archive_explorer
     }
 
     pub fn capabilities(&self) -> HostCapabilities {
@@ -1346,6 +1370,13 @@ where
             }
             ShellAction::OpenSettingsTab { window_id, section } => {
                 self.open_settings_tab_internal(window_id, section.as_deref())
+            }
+            ShellAction::OpenArchiveTab {
+                window_id,
+                plugin_filter,
+            } => self.open_archive_tab_internal(window_id, plugin_filter),
+            ShellAction::ArchiveExplorer { window_id, action } => {
+                self.handle_archive_explorer_action(window_id, action)
             }
             ShellAction::CloseSettingsWindow => {
                 self.settings.mark_window_closed();

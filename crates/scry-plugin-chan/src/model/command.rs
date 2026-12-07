@@ -719,7 +719,9 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
         "focus_filter_input".to_string(),
         vec!["f".to_string(), "Ctrl+f".to_string()],
     );
-    m.insert("open_archive".to_string(), vec!["Ctrl+Shift+a".to_string()]);
+    // `Ctrl+Shift+a` is now owned globally by `ShellCommand::OpenArchive` (`scry://archive`);
+    // keep `open_archive` unbound by default so Chan's legacy archive view stays rebindable without colliding.
+    m.insert("open_archive".to_string(), Vec::new());
     m.insert("archive_cycle_board".to_string(), vec!["B".to_string()]);
     m.insert("archive_rescan".to_string(), vec!["Alt+r".to_string()]);
     m.insert(

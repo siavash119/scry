@@ -3981,6 +3981,18 @@ impl PluginCore for RedditCore {
             folder_path: Some(store.root_dir().to_path_buf()),
         })
     }
+
+    fn delete_archive_entry(
+        &self,
+        ctx: &PluginContext,
+        _site: &str,
+        _container: &str,
+        thread_id: &str,
+    ) -> Result<(), String> {
+        let settings = self.load_agent_settings(ctx);
+        let store = self.open_agent_store(ctx, &settings);
+        store.delete_thread(thread_id)
+    }
 }
 
 impl RedditCore {

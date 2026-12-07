@@ -8280,6 +8280,16 @@ impl PluginCore for XCore {
     ) -> Result<scry_runtime::AgentArchiveEntry, String> {
         agent_bridge::agent_archive_thread(ctx, &self.endpoints, url)
     }
+
+    fn delete_archive_entry(
+        &self,
+        ctx: &PluginContext,
+        _site: &str,
+        _container: &str,
+        thread_id: &str,
+    ) -> Result<(), String> {
+        agent_bridge::delete_archive_entry(ctx, thread_id)
+    }
 }
 
 const fn is_private_flag(is_priv: bool) -> bool {

@@ -663,6 +663,19 @@ trait ErasedPluginCore: Send + 'static {
         ctx: &PluginContext,
         url: &str,
     ) -> Result<crate::agent_bridge::AgentArchiveEntry, String>;
+    fn delete_archive_entry(
+        &self,
+        ctx: &PluginContext,
+        site: &str,
+        container: &str,
+        thread_id: &str,
+    ) -> Result<(), String>;
+    fn supports_archive_rescan(&self) -> bool;
+    fn rescan_archive(
+        &self,
+        ctx: &PluginContext,
+        clean_rebuild: bool,
+    ) -> Result<String, String>;
 
     fn cookie_store(&self) -> Option<crate::cookies::SharedCookieStore>;
     fn cookie_domains(&self) -> Vec<scry_core::CookieDomainSpec>;
@@ -1329,6 +1342,29 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         url: &str,
     ) -> Result<crate::agent_bridge::AgentArchiveEntry, String> {
         self.core.agent_archive_thread(ctx, url)
+    }
+
+    fn delete_archive_entry(
+        &self,
+        ctx: &PluginContext,
+        site: &str,
+        container: &str,
+        thread_id: &str,
+    ) -> Result<(), String> {
+        self.core
+            .delete_archive_entry(ctx, site, container, thread_id)
+    }
+
+    fn supports_archive_rescan(&self) -> bool {
+        self.core.supports_archive_rescan()
+    }
+
+    fn rescan_archive(
+        &self,
+        ctx: &PluginContext,
+        clean_rebuild: bool,
+    ) -> Result<String, String> {
+        self.core.rescan_archive(ctx, clean_rebuild)
     }
 
     fn cookie_store(&self) -> Option<crate::cookies::SharedCookieStore> {
@@ -2000,6 +2036,63 @@ impl RuntimeRouter {
         ))
     }
 
+    /// Deletes a single archived entry owned by `plugin_id` (used by `scry://archive`).
+    pub fn delete_archive_entry(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        plugin_id: &str,
+        site: &str,
+        container: &str,
+        thread_id: &str,
+    ) -> Result<(), String> {
+        let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) else {
+            return Err(format!("Unknown plugin '{plugin_id}'"));
+        };
+        let ctx = profile.plugin_context_for(plugin_id, shell_settings);
+        slot.plugin
+            .delete_archive_entry(&ctx, site, container, thread_id)
+    }
+
+    /// Returns enabled plugin `(id, display_name, supports_rescan)` tuples for `scry://archive` filter pills.
+    pub fn archive_explorer_plugins(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+    ) -> Vec<(String, String, bool)> {
+        let reg_ids = self.registered_ids();
+        let ordered = shell_settings.effective_plugin_order(&reg_ids);
+        let mut out = Vec::new();
+        for pid in ordered {
+            if !self.is_plugin_enabled(&pid, shell_settings, profile.is_standalone) {
+                continue;
+            }
+            if let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) {
+                out.push((
+                    pid,
+                    slot.plugin.short_display_name().to_string(),
+                    slot.plugin.supports_archive_rescan(),
+                ));
+            }
+        }
+        out
+    }
+
+    /// Triggers an on-disk archive rescan / clean DB rebuild on `plugin_id` (used by `scry://archive`).
+    pub fn rescan_plugin_archive(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        plugin_id: &str,
+        clean_rebuild: bool,
+    ) -> Result<String, String> {
+        let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) else {
+            return Err(format!("Unknown plugin '{plugin_id}'"));
+        };
+        let ctx = profile.plugin_context_for(plugin_id, shell_settings);
+        slot.plugin.rescan_archive(&ctx, clean_rebuild)
+    }
+
     pub fn execute_shell_cli(
         &self,
         profile: &ShellProfile,
@@ -2615,6 +2708,33 @@ impl RuntimeRouter {
         None
     }
 
+    pub fn parse_system_archive_url(input: &str) -> Option<PluginRoute> {
+        let trimmed = input.trim();
+        if trimmed.eq_ignore_ascii_case("scry://archive")
+            || trimmed.eq_ignore_ascii_case("scry://archive/")
+            || trimmed.eq_ignore_ascii_case("scry://archives")
+            || trimmed.eq_ignore_ascii_case("scry://archives/")
+            || trimmed.eq_ignore_ascii_case("about:archive")
+            || trimmed.eq_ignore_ascii_case("about:archives")
+        {
+            return Some(PluginRoute::archive(None));
+        }
+        for prefix in ["scry://archive/", "scry://archives/"] {
+            if let Some(head) = trimmed.get(..prefix.len())
+                && head.eq_ignore_ascii_case(prefix)
+                && let Some(rest) = trimmed.get(prefix.len()..)
+            {
+                let plug = rest.trim_matches('/');
+                return Some(PluginRoute::archive(if plug.is_empty() {
+                    None
+                } else {
+                    Some(plug)
+                }));
+            }
+        }
+        None
+    }
+
     pub fn parse_url(
         &mut self,
         input: &str,
@@ -2635,6 +2755,17 @@ impl RuntimeRouter {
                 NavAction::FocusOrOpen {
                     route: settings_route,
                     title: "Settings".to_string(),
+                    focus: true,
+                },
+                PluginTask::none(),
+            ));
+        }
+
+        if let Some(archive_route) = Self::parse_system_archive_url(effective) {
+            return Some((
+                NavAction::FocusOrOpen {
+                    route: archive_route,
+                    title: "Archives".to_string(),
                     focus: true,
                 },
                 PluginTask::none(),
@@ -2662,7 +2793,7 @@ impl RuntimeRouter {
     }
 
     pub fn routes_match(&self, a: &PluginRoute, b: &PluginRoute) -> bool {
-        if a.is_settings() && b.is_settings() {
+        if (a.is_settings() && b.is_settings()) || (a.is_archive() && b.is_archive()) {
             return true;
         }
         if a.plugin_id != b.plugin_id {

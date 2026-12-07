@@ -1955,4 +1955,22 @@ impl PluginCore for ChanCore {
     ) -> Result<scry_runtime::AgentArchiveEntry, String> {
         crate::core::agent_bridge::agent_archive_thread(ctx, url)
     }
+
+    fn delete_archive_entry(
+        &self,
+        ctx: &PluginContext,
+        site: &str,
+        container: &str,
+        thread_id: &str,
+    ) -> Result<(), String> {
+        crate::core::agent_bridge::delete_archive_entry(ctx, site, container, thread_id)
+    }
+
+    fn supports_archive_rescan(&self) -> bool {
+        true
+    }
+
+    fn rescan_archive(&self, ctx: &PluginContext, clean_rebuild: bool) -> Result<String, String> {
+        crate::core::agent_bridge::rescan_archive(ctx, clean_rebuild)
+    }
 }

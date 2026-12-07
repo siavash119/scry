@@ -495,6 +495,11 @@ where
                                 tab_id: node.id,
                                 section: route.settings_section().unwrap_or("appearance"),
                             }
+                        } else if route.is_archive() {
+                            ActiveSurface::ArchiveTab {
+                                tab_id: node.id,
+                                plugin_filter: route.archive_plugin_filter(),
+                            }
                         } else if let Some(url) = route.unclaimed_url() {
                             ActiveSurface::UnclaimedUrl {
                                 tab_id: node.id,
@@ -755,11 +760,12 @@ where
         matches!(
             nav,
             NavAction::FocusOrOpen { route, .. }
-                if route.is_settings() && route.settings_section().is_some()
+                if (route.is_settings() && route.settings_section().is_some())
+                    || route.is_archive()
         )
     }
 
-    fn with_nav_focus(nav: NavAction<PluginRoute>, focus: bool) -> NavAction<PluginRoute> {
+    pub(super) fn with_nav_focus(nav: NavAction<PluginRoute>, focus: bool) -> NavAction<PluginRoute> {
         match nav {
             NavAction::FocusOrOpen { route, title, .. } => {
                 NavAction::FocusOrOpen { route, title, focus }
@@ -1495,13 +1501,25 @@ where
             fx.purged_private_media_keys.extend(purged);
             fx.view_events.push(ViewLifecycleStep::PurgeAllPrivate);
         }
-        for (wid, _, _, _) in &ws_fx.activated_tabs {
+        let mut activated_archive_filter: Option<Option<String>> = None;
+        for (wid, _, kind, _) in &ws_fx.activated_tabs {
+            if let ShellTabKind::View(r) = kind
+                && r.is_archive()
+            {
+                activated_archive_filter =
+                    Some(r.archive_plugin_filter().map(str::to_string));
+            }
             if let Some(win) = self.workspace.window(*wid) {
                 self.chrome
                     .entry(*wid)
                     .or_default()
                     .sync_url_from_tree(win.tab_tree());
             }
+        }
+        if let Some(filter_opt) = activated_archive_filter {
+            self.archive_explorer.plugin_filter = filter_opt;
+            self.archive_explorer.pending_delete = None;
+            self.refresh_archive_explorer_entries();
         }
         self.sync_media_active_tabs();
         if let Some(affected) = ws_fx.affected_tab
