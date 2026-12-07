@@ -512,6 +512,35 @@ impl FileDialogSpec {
             },
         }
     }
+
+    /// Formats a clean, ASCII-friendly OS window title prefixed with `app_name`
+    /// (for example `"scry - Save Media As"`), stripping trailing Unicode/ASCII ellipses
+    /// so tiling window managers like Sway can match all `scry` dialogs with a single rule
+    /// such as `for_window [title="^scry - "] floating enable`.
+    pub fn formatted_window_title(&self, app_name: &str) -> String {
+        let app = app_name.trim();
+        let cleaned = self
+            .title
+            .trim()
+            .trim_end_matches('…')
+            .trim_end_matches("...")
+            .trim();
+        if app.is_empty() {
+            return cleaned.to_string();
+        }
+        if cleaned.is_empty() {
+            return app.to_string();
+        }
+        let prefix = format!("{app} - ");
+        if cleaned
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
+        {
+            cleaned.to_string()
+        } else {
+            format!("{prefix}{cleaned}")
+        }
+    }
 }
 
 /// Sandbox-safe native file or directory picker request.
@@ -1352,5 +1381,34 @@ impl<M: 'static> SettingsSectionSpec<M> {
         SettingsSectionSpec {
             cards: self.cards.into_iter().map(|c| c.map(f.clone())).collect(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_file_dialog_spec_formatted_window_title_normalizes_ellipsis_and_prefixes_app_name() {
+        let spec = FileDialogSpec::save_file("Save Media As…", None, "Media", ["png"]);
+        assert_eq!(spec.formatted_window_title("scry"), "scry - Save Media As");
+        assert_eq!(
+            spec.formatted_window_title("scry-chan"),
+            "scry-chan - Save Media As"
+        );
+        assert_eq!(spec.formatted_window_title(""), "Save Media As");
+
+        let ascii_dots = FileDialogSpec::open_file("Attach File...", None, "All", ["*"]);
+        assert_eq!(
+            ascii_dots.formatted_window_title("scry"),
+            "scry - Attach File"
+        );
+
+        let already_prefixed =
+            FileDialogSpec::directory("scry - Select Storage Directory", None);
+        assert_eq!(
+            already_prefixed.formatted_window_title("scry"),
+            "scry - Select Storage Directory"
+        );
     }
 }

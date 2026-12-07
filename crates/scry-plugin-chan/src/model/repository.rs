@@ -2923,6 +2923,47 @@ impl ScopedChanRepo {
         (post_no, result, clipboard_payload)
     }
 
+    /// Reads raw bytes for an already-resolved [`MediaKey`] from disk or in-memory ephemeral storage.
+    pub fn read_media_bytes(&self, key: &MediaKey) -> Result<Vec<u8>, String> {
+        match key {
+            MediaKey::Disk(path) => std::fs::read(path)
+                .map_err(|e| format!("Failed to read media file {}: {e}", path.display())),
+            MediaKey::Ephemeral(_) => self
+                .client
+                .get_private_media(key)
+                .map(|bytes| bytes.as_ref().to_vec())
+                .ok_or_else(|| "Ephemeral media bytes missing".to_string()),
+        }
+    }
+
+    /// Reads original media bytes from local disk/ephemeral cache if already present, or fetches
+    /// the original via this scoped repo (honoring `PrivateTab` and `RetentionPolicy` boundaries).
+    pub async fn fetch_or_read_post_original_bytes(
+        &self,
+        board_code: String,
+        thread_no: u64,
+        op_time: u64,
+        post: Post,
+    ) -> Result<Vec<u8>, String> {
+        if let Some(existing_key) = self.resolve_thread_media(&board_code, thread_no, &post) {
+            let scoped = self.clone();
+            if let Ok(Ok(bytes)) =
+                tokio::task::spawn_blocking(move || scoped.read_media_bytes(&existing_key)).await
+                && !bytes.is_empty()
+            {
+                return Ok(bytes);
+            }
+        }
+        let (_, key_res) = self
+            .download_thread_post_original(board_code, thread_no, op_time, post)
+            .await;
+        let key = key_res?;
+        let scoped = self.clone();
+        tokio::task::spawn_blocking(move || scoped.read_media_bytes(&key))
+            .await
+            .map_err(|e| format!("Media read task failed: {e}"))?
+    }
+
     pub fn open_resolved_media_in_player(
         &self,
         key: &MediaKey,

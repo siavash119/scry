@@ -19,10 +19,12 @@ use scry_core::{
     STREAM_ACTION_BOTTOM, STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT,
     STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_JUMP_TO_NESTED_POST,
     STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED,
-    STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_PAGE_DOWN,
-    STREAM_ACTION_PAGE_UP, STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT,
-    STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH, STREAM_ACTION_SCREENSHOT_SAVE_AS,
-    STREAM_ACTION_SCREENSHOT_SELECTED, STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_SCROLL_DOWN,
+    STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_FILE_EXPLORER,
+    STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
+    STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_NESTED,
+    STREAM_ACTION_REFRESH, STREAM_ACTION_SAVE_FOCUSED_MEDIA, STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS,
+    STREAM_ACTION_SCREENSHOT_SAVE_AS, STREAM_ACTION_SCREENSHOT_SELECTED,
+    STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_SCROLL_DOWN,
     STREAM_ACTION_SCROLL_UP, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
     STREAM_ACTION_TOGGLE_AUTO_REFRESH, STREAM_ACTION_TOGGLE_INLINE_EXPAND,
     STREAM_ACTION_TOGGLE_MEDIA_ONLY, STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
@@ -1200,6 +1202,22 @@ pub enum XMessage {
     },
     ClearPostSelection(TabId),
     ToggleSelectedOnly(TabId),
+    SavePostMedia {
+        tab_id: TabId,
+        status_id: u64,
+        attachment_idx: usize,
+        save_as: bool,
+    },
+    SaveMediaDialogPicked {
+        tab_id: TabId,
+        status_id: u64,
+        attachment_idx: usize,
+        dest: Option<PathBuf>,
+    },
+    SavedMediaComplete {
+        tab_id: TabId,
+        result: Result<PathBuf, String>,
+    },
 }
 
 pub struct XCore {
@@ -1215,6 +1233,9 @@ pub struct XCore {
     pub media_store: Option<scry_runtime::MediaStore>,
     pub data_dir: Option<PathBuf>,
     pub default_rolling_cache_dir: Option<PathBuf>,
+    pub saved_media_dir: PathBuf,
+    pub default_saved_media_dir: Option<PathBuf>,
+    pub last_saved_media_path: Option<PathBuf>,
     pub is_sandboxed: bool,
     pub external_player_command: String,
     pub yt_dlp_command: String,
@@ -1396,6 +1417,9 @@ impl XCore {
             media_store: None,
             data_dir: None,
             default_rolling_cache_dir: None,
+            saved_media_dir: PathBuf::new(),
+            default_saved_media_dir: None,
+            last_saved_media_path: None,
             is_sandboxed: false,
             external_player_command: scry_core::DEFAULT_EXTERNAL_PLAYER_COMMAND.to_string(),
             yt_dlp_command: scry_core::DEFAULT_YT_DLP_COMMAND.to_string(),
@@ -1442,6 +1466,97 @@ impl XCore {
     pub fn effective_rolling_cache_dir(&self) -> PathBuf {
         self.settings
             .effective_rolling_cache_dir_with_default(&self.default_rolling_cache_dir())
+    }
+
+    pub fn effective_saved_media_dir(&self) -> PathBuf {
+        if !self.saved_media_dir.as_os_str().is_empty() {
+            self.saved_media_dir.clone()
+        } else if let Some(ref default_dir) = self.default_saved_media_dir
+            && !default_dir.as_os_str().is_empty()
+        {
+            default_dir.clone()
+        } else if let Some(ref d) = self.data_dir {
+            d.join("saved_media")
+        } else {
+            PathBuf::from("saved_media")
+        }
+    }
+
+    /// Resolves the target directory for `Open in File Manager` (`STREAM_ACTION_OPEN_FILE_EXPLORER`)
+    /// without creating any empty permanent folders:
+    /// 1. Permanently archived `ConversationThread` → thread archive dir (or `pinned_archive_dir`),
+    /// 2. `ConversationThread` present in `RollingCache` → `rolling_cache_dir`,
+    /// 3. Else → `saved_media_dir` (or `pinned_archive_dir`).
+    pub fn resolve_file_explorer_target_dir(
+        &self,
+        route: Option<&XRoute>,
+        tab_is_archived: bool,
+    ) -> PathBuf {
+        if let Some(XRoute::ConversationThread { status_id, .. }) = route {
+            let store_pinned = self
+                .store
+                .as_ref()
+                .is_some_and(|s| s.is_thread_pinned(*status_id).unwrap_or(false));
+            if tab_is_archived || store_pinned {
+                if let Some(ref store) = self.store
+                    && let Some(dir) = store.pinned_thread_archive_dir(*status_id)
+                {
+                    return dir;
+                }
+                return self.effective_pinned_archive_dir();
+            }
+            if let Some(ref store) = self.store
+                && store.has_rolling_thread(*status_id)
+            {
+                return store.rolling_cache_dir().to_path_buf();
+            }
+        }
+        if !self.saved_media_dir.as_os_str().is_empty() {
+            self.saved_media_dir.clone()
+        } else {
+            self.effective_pinned_archive_dir()
+        }
+    }
+
+    fn focused_post_media_target(
+        &self,
+        state: &PluginStateRef<'_, XRoute, XTabSession>,
+        tab_id: TabId,
+    ) -> Option<(u64, usize)> {
+        let tab = state.tab(tab_id)?;
+        match tab.stream.sub_focus {
+            Some(XSubKey::NestedPost { path, media_tile }) => {
+                let post = tab.find_post(path.leaf_id())?;
+                if post.media.is_empty() {
+                    return None;
+                }
+                let ti = tab.active_tile_for_nested_path(path, media_tile, post.media.len());
+                Some((post.status_id, usize::from(ti)))
+            }
+            Some(XSubKey::QuotedPost(quoted_sid)) => {
+                let items = self.projected_items_for_tab(tab);
+                let qp = if quoted_sid != 0 {
+                    tab.find_post(quoted_sid)
+                } else {
+                    match items.get(tab.stream.focused_idx)? {
+                        XStreamItem::Post { post, .. } => post.quoted_post.as_deref(),
+                        _ => None,
+                    }
+                }?;
+                (!qp.media.is_empty()).then_some((qp.status_id, 0))
+            }
+            _ => {
+                let items = self.projected_items_for_tab(tab);
+                let XStreamItem::Post { post, .. } = items.get(tab.stream.focused_idx)? else {
+                    return None;
+                };
+                if post.media.is_empty() {
+                    return None;
+                }
+                let ti = tab.active_tile_for_root_post(post.status_id, post.media.len());
+                Some((post.status_id, usize::from(ti)))
+            }
+        }
     }
 
     pub fn effective_archive_settings(&self) -> scry_core::ArchiveSettings {
@@ -3277,6 +3392,8 @@ impl PluginCore for XCore {
         self.sync_filter_rules_text();
         self.data_dir = Some(ctx.plugin_data_dir.clone());
         self.default_rolling_cache_dir = Some(ctx.rolling_cache_dir.clone());
+        self.saved_media_dir = ctx.saved_media_dir.clone();
+        self.default_saved_media_dir = Some(ctx.saved_media_dir.clone());
         self.sync_storage_and_stepper_drafts();
         self.rebuild_store();
         self.is_sandboxed = ctx.is_sandboxed;
@@ -6301,6 +6418,144 @@ impl PluginCore for XCore {
                 }
                 PluginOutcome::none()
             }
+            XMessage::SavePostMedia {
+                tab_id,
+                status_id,
+                attachment_idx,
+                save_as,
+            } => {
+                let is_private = ctx.is_private || state.is_tab_private(tab_id);
+                let Some(post) = state.tab(tab_id).and_then(|t| t.find_post(status_id).cloned())
+                else {
+                    return PluginOutcome::none();
+                };
+                let eff_idx = if attachment_idx < post.media.len() {
+                    attachment_idx
+                } else {
+                    0
+                };
+                let Some(att) = post.media.get(eff_idx).cloned() else {
+                    return PluginOutcome::none();
+                };
+
+                let orig_key_opt = state
+                    .tab(tab_id)
+                    .and_then(|t| t.media_origs.get(&att.media_id))
+                    .cloned();
+                let local_disk_path = (!is_private)
+                    .then(|| {
+                        orig_key_opt
+                            .as_ref()
+                            .and_then(|k| k.as_disk_path())
+                            .filter(|p| p.is_file())
+                            .map(std::path::Path::to_path_buf)
+                    })
+                    .flatten();
+
+                if save_as {
+                    let suggested = media_tasks::suggested_saved_media_filename(
+                        &post,
+                        eff_idx,
+                        &att,
+                        local_disk_path.as_deref(),
+                        None,
+                    );
+                    let initial_path = Some(self.effective_saved_media_dir().join(&suggested));
+                    let mut out = PluginOutcome::none();
+                    out.file_dialogs.push(FileDialogRequest::save_file(
+                        "Save Media As…",
+                        initial_path,
+                        "Media",
+                        Vec::<String>::new(),
+                        move |dest| XMessage::SaveMediaDialogPicked {
+                            tab_id,
+                            status_id,
+                            attachment_idx: eff_idx,
+                            dest,
+                        },
+                    ));
+                    return out;
+                }
+
+                let local_private_bytes = orig_key_opt
+                    .as_ref()
+                    .and_then(|k| state.media.get_private_bytes(k))
+                    .map(|b| b.to_vec());
+                let task = self.spawn_save_post_media_task(
+                    tab_id,
+                    post,
+                    eff_idx,
+                    att,
+                    is_private,
+                    local_private_bytes,
+                    local_disk_path,
+                    None,
+                );
+                PluginOutcome::from_task(task)
+            }
+            XMessage::SaveMediaDialogPicked {
+                tab_id,
+                status_id,
+                attachment_idx,
+                dest,
+            } => {
+                let Some(dest_path) = dest else {
+                    return PluginOutcome::none();
+                };
+                let is_private = ctx.is_private || state.is_tab_private(tab_id);
+                let Some(post) = state.tab(tab_id).and_then(|t| t.find_post(status_id).cloned())
+                else {
+                    return PluginOutcome::none();
+                };
+                let eff_idx = if attachment_idx < post.media.len() {
+                    attachment_idx
+                } else {
+                    0
+                };
+                let Some(att) = post.media.get(eff_idx).cloned() else {
+                    return PluginOutcome::none();
+                };
+                let orig_key_opt = state
+                    .tab(tab_id)
+                    .and_then(|t| t.media_origs.get(&att.media_id))
+                    .cloned();
+                let local_disk_path = (!is_private)
+                    .then(|| {
+                        orig_key_opt
+                            .as_ref()
+                            .and_then(|k| k.as_disk_path())
+                            .filter(|p| p.is_file())
+                            .map(std::path::Path::to_path_buf)
+                    })
+                    .flatten();
+                let local_private_bytes = orig_key_opt
+                    .as_ref()
+                    .and_then(|k| state.media.get_private_bytes(k))
+                    .map(|b| b.to_vec());
+                let task = self.spawn_save_post_media_task(
+                    tab_id,
+                    post,
+                    eff_idx,
+                    att,
+                    is_private,
+                    local_private_bytes,
+                    local_disk_path,
+                    Some(dest_path),
+                );
+                PluginOutcome::from_task(task)
+            }
+            XMessage::SavedMediaComplete { tab_id: _, result } => match result {
+                Ok(path) => {
+                    self.last_saved_media_path = Some(path.clone());
+                    PluginOutcome::none().with_settings_status(SettingsStatus::Success(format!(
+                        "Saved media to {}",
+                        path.display()
+                    )))
+                }
+                Err(err) => {
+                    PluginOutcome::none().with_settings_status(SettingsStatus::Error(err))
+                }
+            },
             other => self
                 .handle_composer_message(ctx.is_private, &mut state, other)
                 .unwrap_or_else(PluginOutcome::none),
@@ -6319,6 +6574,9 @@ impl PluginCore for XCore {
         match event {
             PluginEvent::ProfilePathsChanged(pctx) => {
                 self.data_dir = Some(pctx.plugin_data_dir.clone());
+                self.default_rolling_cache_dir = Some(pctx.rolling_cache_dir.clone());
+                self.saved_media_dir = pctx.saved_media_dir.clone();
+                self.default_saved_media_dir = Some(pctx.saved_media_dir.clone());
                 self.sync_storage_and_stepper_drafts();
                 self.rebuild_store();
                 self.is_sandboxed = pctx.is_sandboxed;
@@ -7314,6 +7572,58 @@ impl PluginCore for XCore {
                     }
                     STREAM_ACTION_SCREENSHOT_SAVE_AS => PluginOutcome::none()
                         .with_stream_screenshot(StreamScreenshotIntent::SaveAs { tab_id }),
+                    STREAM_ACTION_OPEN_FILE_EXPLORER => {
+                        if ctx.is_private || state.is_tab_private(tab_id) {
+                            return PluginOutcome::none();
+                        }
+                        let tab_is_archived = state.tab(tab_id).is_some_and(|t| t.is_archived());
+                        let target = self.resolve_file_explorer_target_dir(
+                            state.route(tab_id),
+                            tab_is_archived,
+                        );
+                        if target.as_os_str().is_empty() {
+                            return PluginOutcome::none();
+                        }
+                        self.opened_folders.push(target.clone());
+                        if !self.is_sandboxed {
+                            let _ = open_local_folder(&target);
+                        }
+                        PluginOutcome::none()
+                    }
+                    STREAM_ACTION_SAVE_FOCUSED_MEDIA => {
+                        if let Some((status_id, attachment_idx)) =
+                            self.focused_post_media_target(&state, tab_id)
+                        {
+                            return self.update(
+                                ctx,
+                                state,
+                                XMessage::SavePostMedia {
+                                    tab_id,
+                                    status_id,
+                                    attachment_idx,
+                                    save_as: false,
+                                },
+                            );
+                        }
+                        PluginOutcome::none()
+                    }
+                    STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS => {
+                        if let Some((status_id, attachment_idx)) =
+                            self.focused_post_media_target(&state, tab_id)
+                        {
+                            return self.update(
+                                ctx,
+                                state,
+                                XMessage::SavePostMedia {
+                                    tab_id,
+                                    status_id,
+                                    attachment_idx,
+                                    save_as: true,
+                                },
+                            );
+                        }
+                        PluginOutcome::none()
+                    }
                     _ => PluginOutcome::none(),
                 }
             }
@@ -7602,6 +7912,13 @@ impl PluginCore for XCore {
         self.external_player_command = settings.external_player_command.clone();
         self.yt_dlp_command = settings.yt_dlp_command.clone();
         self.global_archive = settings.archive;
+        if let Some(ref override_dir) = settings.saved_media_dir_override
+            && !override_dir.as_os_str().is_empty()
+        {
+            self.saved_media_dir = override_dir.clone();
+        } else if let Some(ref default_dir) = self.default_saved_media_dir {
+            self.saved_media_dir = default_dir.clone();
+        }
         if self.settings.archive_override.inherit_global {
             self.rolling_max_age_days_draft = self.global_archive.rolling_max_age_days.to_string();
             self.rolling_max_size_mib_draft = self.global_archive.rolling_max_size_mib.to_string();

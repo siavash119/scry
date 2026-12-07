@@ -411,10 +411,44 @@ impl ChanCore {
             }
             ChanCommand::OpenFileExplorer => {
                 if !self.is_active_context_private(tabs, topo) {
-                    let target_dir = self.active_target_archive_dir(tabs, topo);
-                    let _ = std::fs::create_dir_all(&target_dir);
-                    if !self.is_sandboxed() {
+                    let target_dir = self.active_file_explorer_target_dir(tabs, topo);
+                    if !self.is_sandboxed() && target_dir.exists() {
                         let _ = open_local_folder(&target_dir);
+                    }
+                }
+            }
+            ChanCommand::SaveFocusedMedia | ChanCommand::SaveFocusedMediaAs => {
+                let save_as = matches!(cmd, ChanCommand::SaveFocusedMediaAs);
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let target = {
+                        let state = tabs.entry_or_default(id, is_priv);
+                        state
+                            .focused_active_attachment_post(&tab_kind, &self.compiled_filters)
+                            .and_then(|(post, att_idx, _, _)| {
+                                let path = if let Some(nested) = state.focused_nested_path() {
+                                    nested.to_vec()
+                                } else if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. }))
+                                {
+                                    vec![post.no]
+                                } else {
+                                    vec![post.stream_key()]
+                                };
+                                (!path.is_empty()).then_some((path, att_idx))
+                            })
+                    };
+                    if let Some((path, attachment_idx)) = target {
+                        return self.handle_post_stream_message(
+                            tabs,
+                            media,
+                            topo,
+                            out,
+                            PostStreamMessage::SaveAttachmentMedia {
+                                path,
+                                attachment_idx,
+                                save_as,
+                            },
+                        );
                     }
                 }
             }

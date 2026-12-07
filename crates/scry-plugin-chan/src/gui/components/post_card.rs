@@ -292,6 +292,27 @@ pub fn configure_post_attachment_card_media<Message>(
 }
 
 /// Builds `0..N` file-info sub-header elements and [`IcedMediaItem`] slots across all attachments on `post`.
+/// Per-attachment interaction callbacks for [`build_thread_post_media_items_with_zoom`].
+pub struct PostAttachmentCallbacks<Message> {
+    pub on_toggle_media: Option<Message>,
+    pub on_toggle_zoom: Option<Message>,
+    pub on_open_external: Option<Message>,
+    pub on_select: Option<Message>,
+    pub on_save_as: Option<Message>,
+}
+
+impl<Message> Default for PostAttachmentCallbacks<Message> {
+    fn default() -> Self {
+        Self {
+            on_toggle_media: None,
+            on_toggle_zoom: None,
+            on_open_external: None,
+            on_select: None,
+            on_save_as: None,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
     ctx: ViewContext<'a, '_>,
@@ -302,33 +323,26 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
     layout: PostMediaLayoutConfig,
     is_card_focused: bool,
     for_screenshot: bool,
-    mut make_callbacks: impl FnMut(usize) -> (Option<Message>, Option<Message>, Option<Message>, Option<Message>),
+    mut make_callbacks: impl FnMut(usize) -> PostAttachmentCallbacks<Message>,
 ) -> (Vec<Element<'a, Message>>, Vec<IcedMediaItem<'a, Message>>) {
     let scale = ctx.font_scale.clamp(0.5, 3.0);
-    let file_infos: Vec<Element<'a, Message>> = format_post_all_file_infos(post)
-        .into_iter()
-        .map(|info_str| {
-            text(info_str)
-                .size((11.0 * scale).round())
-                .color(ctx.palette.text_muted)
-                .boxed()
-        })
-        .collect();
-
+    let info_strings = format_post_all_file_infos(post);
     let att_count = post.attachment_count();
-    if att_count == 0 {
-        return (file_infos, Vec::new());
-    }
-    let active_idx = ctx
-        .tab_state
-        .active_attachment_at_path(current_path, att_count);
+    let active_idx = if att_count > 0 {
+        ctx.tab_state
+            .active_attachment_at_path(current_path, att_count)
+    } else {
+        0
+    };
+
+    let mut save_callbacks: Vec<Option<Message>> = Vec::with_capacity(att_count);
     let mut media_items = Vec::with_capacity(att_count);
     for att_idx in 0..att_count {
         let mode = ctx
             .tab_state
             .attachment_expansion_mode_at_path(current_path, att_idx);
-        let (on_toggle_media, on_toggle_zoom, on_open_external, on_select) =
-            make_callbacks(att_idx);
+        let cbs = make_callbacks(att_idx);
+        save_callbacks.push(if for_screenshot { None } else { cbs.on_save_as });
         let card_media = configure_post_attachment_card_media(
             ctx,
             PostMediaRequest {
@@ -337,9 +351,9 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
                 post,
                 current_path,
                 expansion_mode: mode,
-                on_toggle_media,
-                on_toggle_zoom,
-                on_open_external,
+                on_toggle_media: cbs.on_toggle_media,
+                on_toggle_zoom: cbs.on_toggle_zoom,
+                on_open_external: cbs.on_open_external,
                 layout,
             },
             att_idx,
@@ -351,9 +365,56 @@ pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
             element: built.element,
             should_push_down: built.should_push_down,
             is_active,
-            on_select: if for_screenshot { None } else { on_select },
+            on_select: if for_screenshot { None } else { cbs.on_select },
         });
     }
+
+    let text_muted = ctx.palette.text_muted;
+    let text_primary = ctx.palette.text_primary;
+    let surface_hover = ctx.palette.bg_card_hover;
+    let file_infos: Vec<Element<'a, Message>> = info_strings
+        .into_iter()
+        .enumerate()
+        .map(|(idx, info_str)| {
+            let label = text(info_str)
+                .size((11.0 * scale).round())
+                .color(text_muted);
+            if let Some(save_msg) = save_callbacks.get_mut(idx).and_then(Option::take) {
+                let save_btn = button(
+                    text("💾")
+                        .size((11.0 * scale).round())
+                        .wrapping(Wrapping::None)
+                        .color(text_muted),
+                )
+                .padding([1, 4])
+                .style(move |_t, status| button::Style {
+                    background: if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                        Some(iced::Background::Color(surface_hover))
+                    } else {
+                        None
+                    },
+                    text_color: if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                        text_primary
+                    } else {
+                        text_muted
+                    },
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .on_press(save_msg);
+                iced::widget::row![label, save_btn]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center)
+                    .boxed()
+            } else {
+                label.boxed()
+            }
+        })
+        .collect();
+
     (file_infos, media_items)
 }
 

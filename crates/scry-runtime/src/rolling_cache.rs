@@ -232,6 +232,89 @@ pub fn format_bytes_human(bytes: u64) -> String {
     }
 }
 
+/// Sanitizes a user-exported `SavedMedia` filename, stripping path separators and control chars.
+pub fn sanitize_saved_media_filename(raw: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("media")
+        .trim();
+    let cleaned: String = base
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        "media.bin".to_string()
+    } else {
+        trimmed.chars().take(180).collect()
+    }
+}
+
+/// Resolves a non-colliding destination path inside `dir` for `filename`, appending `(1)`, `(2)`,
+/// etc. before the file extension so Quick-Save never overwrites an existing `SavedMedia` file.
+pub fn resolve_unique_saved_media_path(dir: &Path, filename: &str) -> std::path::PathBuf {
+    let safe = sanitize_saved_media_filename(filename);
+    let candidate = dir.join(&safe);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path_obj = Path::new(&safe);
+    let stem = path_obj
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("media");
+    let ext = path_obj.extension().and_then(|e| e.to_str());
+    for n in 1u32..=9999 {
+        let numbered = match ext {
+            Some(e) if !e.is_empty() => format!("{stem} ({n}).{e}"),
+            _ => format!("{stem} ({n})"),
+        };
+        let next = dir.join(numbered);
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(format!("{stem}_export"))
+}
+
+/// Atomically writes `bytes` into `dir` using a collision-safe filename (for Quick-Save `SavedMedia`).
+pub fn write_saved_media_unique(
+    dir: &Path,
+    suggested_filename: &str,
+    bytes: &[u8],
+) -> Result<std::path::PathBuf, String> {
+    if bytes.is_empty() {
+        return Err("Cannot save empty media payload".to_string());
+    }
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("Failed to create saved media directory {}: {e}", dir.display()))?;
+    let dest = resolve_unique_saved_media_path(dir, suggested_filename);
+    crate::verified_io::write_atomic_0600(&dest, bytes)?;
+    Ok(dest)
+}
+
+/// Atomically writes `bytes` to an explicit user-chosen `dest` path (for Save Media As…).
+pub fn write_saved_media_to_path(dest: &Path, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+    if bytes.is_empty() {
+        return Err("Cannot save empty media payload".to_string());
+    }
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!("Failed to create destination directory {}: {e}", parent.display())
+        })?;
+    }
+    crate::verified_io::write_atomic_0600(dest, bytes)?;
+    Ok(dest.to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

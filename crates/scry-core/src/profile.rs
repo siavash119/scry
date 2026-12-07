@@ -866,6 +866,10 @@ pub struct ShellSettings {
     /// (defaults to `<cache_dir>/rolling_cache/`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rolling_cache_dir_override: Option<PathBuf>,
+    /// Optional custom directory override for user-exported `SavedMedia`
+    /// (defaults to `<data_dir>/saved_media/`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_media_dir_override: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_config_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -924,6 +928,7 @@ impl Default for ShellSettings {
             short_protocols: default_short_protocols(),
             archive: ArchiveSettings::default(),
             rolling_cache_dir_override: None,
+            saved_media_dir_override: None,
             custom_config_dir: None,
             custom_data_dir: None,
             custom_session_file: None,

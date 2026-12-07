@@ -1962,8 +1962,11 @@ pub const STREAM_ACTION_ATTACH_COMPOSER: &str = "attach_composer_file";
 
 pub const STREAM_ACTION_TOGGLE_ARCHIVE_THREAD: &str = "toggle_archive_thread";
 pub const STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA: &str = "archive_thread_full_media";
+pub const STREAM_ACTION_SAVE_FOCUSED_MEDIA: &str = "save_focused_media";
+pub const STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS: &str = "save_focused_media_as";
+pub const STREAM_ACTION_OPEN_FILE_EXPLORER: &str = "open_file_explorer";
 
-/// Canonical 50-action `SharedKeybind` registry (`ShellSettings::stream_keybinds`) governing
+/// Canonical 53-action `SharedKeybind` registry (`ShellSettings::stream_keybinds`) governing
 /// `UnifiedFeed` and opted-in stream/composer plugins (`ChanPlugin`, `XPlugin`, `RedditPlugin`, `NotesPlugin`)
 /// with zero [`ShellCommand`] collisions.
 pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
@@ -2241,7 +2244,7 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
             true,
             COMP,
         ),
-        // 6. Shared Archiving Actions (2)
+        // 6. Shared Archiving & Saving Actions (5)
         PluginKeybindSpec::tab(
             STREAM_ACTION_TOGGLE_ARCHIVE_THREAD,
             "Archive / Unarchive Current Thread",
@@ -2252,6 +2255,24 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
             STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA,
             "Archive Full Media for Current Thread",
             ["Alt+Shift+a"],
+            ARCHIVE,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_SAVE_FOCUSED_MEDIA,
+            "Quick-Save Focused Media",
+            ["Alt+Shift+m"],
+            ARCHIVE,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS,
+            "Save Focused Media As…",
+            ["Ctrl+Alt+m"],
+            ARCHIVE,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_OPEN_FILE_EXPLORER,
+            "Open Archive / Cache Folder in File Manager",
+            ["Ctrl+e"],
             ARCHIVE,
         ),
     ]

@@ -24,7 +24,7 @@ This document specifies the four-stage scoped keyboard command engine (`Browser 
 
 ---
 
-## 2. Canonical 48-Action `SharedKeybind` Registry (`scry_core::default_stream_keybind_specs()`)
+## 2. Canonical 53-Action `SharedKeybind` Registry (`scry_core::default_stream_keybind_specs()`)
 
 Single-binding universal registry (`ShellSettings::stream_keybinds`) shared across `ContainerViewMode::UnifiedFeed`, `ChanPlugin`, `XPlugin`, `RedditPlugin`, and `NotesPlugin` (always visible in `Settings → Keybindings` under **Shared Stream & Composer**, including in standalone `scry-chan` and `scry-x`):
 
@@ -96,17 +96,20 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | `paste_composer_clipboard` | `AnyOpenPanel` | **Yes** | `["Alt+v"]` | Pastes clipboard image/file attachment or text into open `QuickReply` or `XComposer` |
 | `attach_composer_file` | `AnyOpenPanel` | **Yes** | `["Alt+a"]` | Opens file picker to attach media to open `QuickReply` or `XComposer` |
 
-### Archiving (`category: "Archiving"`, `KeybindScope::Tab` — 2 actions)
+### Archiving (`category: "Archiving"`, `KeybindScope::Tab` — 5 actions)
 | Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
 | :--- | :--- | :--- |
 | `toggle_archive_thread` | `["Ctrl+Alt+a"]` | 1-click archives/unarchives the current thread (`ThreadArchive` ↔ `RollingCache` / RAM; disabled in `PrivateTab`s) across `ChanPlugin`, `XPlugin`, and `RedditPlugin` |
 | `archive_thread_full_media` | `["Alt+Shift+a"]` | Upgrades the current thread to a `FullMediaArchive` by downloading all original attachments in the background (disabled in `PrivateTab`s) |
+| `save_focused_media` | `["Alt+Shift+m"]` | Quick-saves the focused original media attachment (image/GIF/video) directly into `SavedMedia` (`<data_dir>/saved_media/` or override) with a collision-safe filename; works in `PrivateTab`s |
+| `save_focused_media_as` | `["Ctrl+Alt+m"]` | Opens an OS Save As… dialog to export the focused original media attachment to any user-chosen path (same flow as clicking the card's `💾` button); works in `PrivateTab`s |
+| `open_file_explorer` | `["Ctrl+e"]` | Opens the most specific existing local folder (`ThreadArchive` → `RollingCache` → `SavedMedia` / archive root) in the OS file manager without creating empty folders (no-op in `PrivateTab`s) |
 
 ---
 
 ## 3. `ChanPlugin`-Unique Keybindings (`scry-plugin-chan::model::command`)
 
-`ChanPlugin` opts into all 50 `SharedKeybind`s above and declares **28 imageboard-specific actions** across 5 Title-Case sections:
+`ChanPlugin` opts into all 53 `SharedKeybind`s above and declares **27 imageboard-specific actions** across 5 Title-Case sections:
 
 | Section | Action ID | Scope | Default Sequences | Behavior |
 | :--- | :--- | :--- | :--- | :--- |
@@ -133,7 +136,6 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | | `open_archive` | `Tab` | `["Ctrl+Shift+a"]` | Opens Local Archive Explorer |
 | | `archive_cycle_board` | `Tab` | `["B"]` | Cycles board filter in Archive Explorer |
 | | `archive_rescan` / `archive_toggle_full_media` | `Tab` | `["Alt+r"]` / `["F"]` | Rescans local archive / toggles `Full Media` archive filter |
-| | `open_file_explorer` | `Tab` | `["Ctrl+e"]` | Opens local archive folder in OS file manager |
 
 ---
 

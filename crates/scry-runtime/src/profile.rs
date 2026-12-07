@@ -275,6 +275,20 @@ impl ShellProfile {
         self.effective_rolling_cache_root(settings).join(plugin_id)
     }
 
+    /// Default directory for user-exported `SavedMedia` (`<data_dir>/saved_media/`).
+    pub fn default_saved_media_dir(&self) -> PathBuf {
+        self.data_dir.join("saved_media")
+    }
+
+    /// Effective directory for user-exported `SavedMedia`, honoring `saved_media_dir_override`.
+    pub fn effective_saved_media_dir(&self, settings: &ShellSettings) -> PathBuf {
+        settings
+            .saved_media_dir_override
+            .clone()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| self.default_saved_media_dir())
+    }
+
     pub fn plugin_context(&self, plugin_id: &str) -> PluginContext {
         let default_settings = ShellSettings::default();
         self.build_plugin_context(
@@ -330,6 +344,7 @@ impl ShellProfile {
             plugin_data_dir: self.data_dir.join("plugins").join(plugin_id),
             plugin_cache_dir: self.cache_dir.join("plugins").join(plugin_id),
             rolling_cache_dir: self.plugin_rolling_cache_dir(shell_settings, plugin_id),
+            saved_media_dir: self.effective_saved_media_dir(shell_settings),
             effective_theme,
             default_user_agent,
             use_account_cookies_in_private_tabs,
@@ -361,6 +376,8 @@ pub struct PluginContext {
     /// Plugin-scoped subdirectory inside the shared app-wide `RollingCache` root
     /// (`<rolling_cache_root>/<plugin_id>`).
     pub rolling_cache_dir: PathBuf,
+    /// Shared app-wide directory for user-exported `SavedMedia` (`<data_dir>/saved_media/` by default).
+    pub saved_media_dir: PathBuf,
     pub effective_theme: scry_core::CustomColors,
     pub default_user_agent: String,
     pub use_account_cookies_in_private_tabs: bool,

@@ -315,28 +315,41 @@ fn render_projected_nested_nodes<'a>(
                     for_screenshot,
                     |att_idx| {
                         if for_screenshot {
-                            (None, None, None, None)
+                            crate::gui::components::post_card::PostAttachmentCallbacks::default()
                         } else {
-                            (
-                                Some(post_stream_event(
+                            crate::gui::components::post_card::PostAttachmentCallbacks {
+                                on_toggle_media: Some(post_stream_event(
                                     PostStreamMessage::ToggleExpandAttachment {
                                         path: child_path.clone(),
                                         attachment_idx: att_idx,
                                     },
                                 )),
-                                Some(post_stream_event(PostStreamMessage::ToggleZoomAttachment {
-                                    path: child_path.clone(),
-                                    attachment_idx: att_idx,
-                                })),
-                                Some(post_stream_event(PostStreamMessage::OpenAttachmentExternal {
-                                    post_no: info.external_media_no,
-                                    attachment_idx: att_idx,
-                                })),
-                                Some(post_stream_event(PostStreamMessage::SelectAttachment {
-                                    path: child_path.clone(),
-                                    attachment_idx: att_idx,
-                                })),
-                            )
+                                on_toggle_zoom: Some(post_stream_event(
+                                    PostStreamMessage::ToggleZoomAttachment {
+                                        path: child_path.clone(),
+                                        attachment_idx: att_idx,
+                                    },
+                                )),
+                                on_open_external: Some(post_stream_event(
+                                    PostStreamMessage::OpenAttachmentExternal {
+                                        post_no: info.external_media_no,
+                                        attachment_idx: att_idx,
+                                    },
+                                )),
+                                on_select: Some(post_stream_event(
+                                    PostStreamMessage::SelectAttachment {
+                                        path: child_path.clone(),
+                                        attachment_idx: att_idx,
+                                    },
+                                )),
+                                on_save_as: Some(post_stream_event(
+                                    PostStreamMessage::SaveAttachmentMedia {
+                                        path: child_path.clone(),
+                                        attachment_idx: att_idx,
+                                        save_as: true,
+                                    },
+                                )),
+                            }
                         }
                     },
                 );

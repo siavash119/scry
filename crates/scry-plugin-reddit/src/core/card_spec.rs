@@ -72,6 +72,7 @@ pub struct RedditMediaTile {
 
 #[derive(Debug, Clone)]
 pub struct RedditMediaGrid {
+    pub subreddit: String,
     pub submission_id: String,
     pub tiles: Vec<RedditMediaTile>,
     pub expansion_mode: MediaExpansionMode,
@@ -385,6 +386,7 @@ fn build_submission_media_grid(
         } => {
             let gif = is_gif_url(url);
             Some(RedditMediaGrid {
+                subreddit: sub.subreddit.clone(),
                 submission_id: sub.id.clone(),
                 tiles: vec![RedditMediaTile {
                     thumb_key: thumb_url.clone().unwrap_or_else(|| url.clone()),
@@ -427,6 +429,7 @@ fn build_submission_media_grid(
                 None
             } else {
                 Some(RedditMediaGrid {
+                    subreddit: sub.subreddit.clone(),
                     submission_id: sub.id.clone(),
                     tiles,
                     expansion_mode: expanded_mode,
@@ -445,6 +448,7 @@ fn build_submission_media_grid(
         } => {
             let dur_badge = duration_secs.map(|d| format!("▶ {}:{:02}", d / 60, d % 60));
             Some(RedditMediaGrid {
+                subreddit: sub.subreddit.clone(),
                 submission_id: sub.id.clone(),
                 tiles: vec![RedditMediaTile {
                     thumb_key: poster_url
@@ -470,6 +474,7 @@ fn build_submission_media_grid(
         } => {
             let thumb = thumb_url.as_ref()?;
             Some(RedditMediaGrid {
+                subreddit: sub.subreddit.clone(),
                 submission_id: sub.id.clone(),
                 tiles: vec![RedditMediaTile {
                     thumb_key: thumb.clone(),
@@ -748,6 +753,7 @@ pub fn project_comment_card(
         None
     } else {
         Some(RedditMediaGrid {
+            subreddit: String::new(),
             submission_id: format!("c:{}", comment.id),
             tiles: comment
                 .inline_media

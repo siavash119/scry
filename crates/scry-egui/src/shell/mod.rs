@@ -204,6 +204,7 @@ pub struct BrowserShell {
     pub(crate) pending_focus_cycle: Option<FocusCycleIntent>,
     pub(crate) pending_plugin_focus: Vec<(String, FocusTarget)>,
     pub(crate) pending_purged_private_keys: HashSet<MediaKey>,
+    pending_os_file_dialogs: Vec<effects::PendingOsFileDialog>,
     pub(crate) tab_private_media: SharedTabPrivateMedia,
     x11_wm_class: crate::x11_wm_class::X11WmClassApplier,
     async_tx: tokio::sync::mpsc::UnboundedSender<AsyncShellEvent>,
@@ -467,6 +468,7 @@ impl BrowserShell {
             pending_focus_cycle: None,
             pending_plugin_focus: Vec::new(),
             pending_purged_private_keys: HashSet::new(),
+            pending_os_file_dialogs: Vec::new(),
             tab_private_media: Arc::new(std::sync::RwLock::new(HashMap::new())),
             x11_wm_class: crate::x11_wm_class::X11WmClassApplier::new(),
             async_tx,
@@ -953,10 +955,11 @@ impl eframe::App for BrowserShell {
         self.sync_zoom_factor_before_pass(ctx);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let _rt_guard = enter_shared_tokio_runtime();
         let ctx = ui.ctx().clone();
         self.ui_root(ui);
+        self.flush_pending_os_file_dialogs(Some(frame));
         self.request_zoom_repaint_if_dirty(&ctx);
     }
 

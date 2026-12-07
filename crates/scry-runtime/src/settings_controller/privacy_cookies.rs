@@ -1937,9 +1937,12 @@ impl SettingsController {
         // 7. Global Archiving & Rolling Cache Defaults Card (shared deep builder)
         let archive_default = scry_core::ArchiveSettings::default();
         let archive_modified = self.settings.archive != archive_default
-            || self.settings.rolling_cache_dir_override.is_some();
+            || self.settings.rolling_cache_dir_override.is_some()
+            || self.settings.saved_media_dir_override.is_some();
         let default_rolling_root = self.profile.default_rolling_cache_root();
         let effective_rolling_root = self.profile.effective_rolling_cache_root(&self.settings);
+        let default_saved_media = self.profile.default_saved_media_dir();
+        let effective_saved_media = self.profile.effective_saved_media_dir(&self.settings);
         let rolling_path_row = SettingsPathRowData {
             label: "Shared Rolling Cache Directory".to_string(),
             description: Some(
@@ -1962,17 +1965,42 @@ impl SettingsController {
                 .is_some()
                 .then_some(ShellSettingsMessage::ResetGlobalRollingCacheDir),
         };
-        let extra_controls = vec![SettingsControlSpec::InfoCallout {
-            id: Some("scry_settings_rolling_cache_usage".to_string()),
-            text: self
-                .cached_rolling_cache_stats
-                .summary_line(self.settings.archive.rolling_max_size_mib),
-            tone: SettingsTone::Muted,
-            trailing_button: Some(SettingsButtonSpec::secondary(
-                "Clear Rolling Cache",
-                ShellSettingsMessage::ClearAppRollingCache,
-            )),
-        }];
+        let saved_media_path_row = SettingsPathRowData {
+            label: "Saved Media Directory".to_string(),
+            description: Some(
+                "Default destination for Quick-Save Media and initial folder for Save Media As… across Chan, X, and Reddit."
+                    .to_string(),
+            ),
+            draft_value: self.saved_media_dir_draft.clone(),
+            active_value: effective_saved_media.to_string_lossy().into_owned(),
+            placeholder: default_saved_media.to_string_lossy().into_owned(),
+            show_active_caption: true,
+            always_enable_save: false,
+            on_input: Arc::new(ShellSettingsMessage::SetGlobalSavedMediaDirInput),
+            on_save: Some(ShellSettingsMessage::SaveGlobalSavedMediaDir),
+            on_browse: None,
+            browse_dialog: None,
+            on_open_folder: None,
+            on_reset: self
+                .settings
+                .saved_media_dir_override
+                .is_some()
+                .then_some(ShellSettingsMessage::ResetGlobalSavedMediaDir),
+        };
+        let extra_controls = vec![
+            SettingsControlSpec::PathRow(saved_media_path_row),
+            SettingsControlSpec::InfoCallout {
+                id: Some("scry_settings_rolling_cache_usage".to_string()),
+                text: self
+                    .cached_rolling_cache_stats
+                    .summary_line(self.settings.archive.rolling_max_size_mib),
+                tone: SettingsTone::Muted,
+                trailing_button: Some(SettingsButtonSpec::secondary(
+                    "Clear Rolling Cache",
+                    ShellSettingsMessage::ClearAppRollingCache,
+                )),
+            },
+        ];
         cards.push(crate::archive_settings_ui::build_archive_settings_card(
             crate::archive_settings_ui::ArchiveSettingsCardConfig {
                 card_id: "scry_settings_archiving_cache_card".to_string(),

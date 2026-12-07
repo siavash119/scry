@@ -100,7 +100,8 @@ pub use profile::{
 pub use rolling_cache::{
     AppRollingCacheStats, DEFAULT_ROLLING_PRUNE_THROTTLE_SECS, RollingPruneItem,
     RollingPruneThrottle, clear_app_rolling_cache, dir_size_bytes, format_bytes_human,
-    inspect_app_rolling_cache, plan_rolling_evictions,
+    inspect_app_rolling_cache, plan_rolling_evictions, resolve_unique_saved_media_path,
+    sanitize_saved_media_filename, write_saved_media_to_path, write_saved_media_unique,
 };
 pub use scry_core::TestSandbox;
 pub use rate_limiter::{

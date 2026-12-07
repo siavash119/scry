@@ -1,15 +1,77 @@
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use scry_core::{MediaKey, TabId};
-use scry_runtime::{PluginTask, RequestPriority};
+use scry_runtime::{
+    PluginTask, RequestPriority, sanitize_saved_media_filename, write_saved_media_to_path,
+    write_saved_media_unique,
+};
 
 use crate::model::post::{ConversationThreadData, XMediaAttachment, XMediaKind, XPost};
 use crate::model::store::{
     collect_thread_attachments_with_status, fetch_verified_image_bytes, fetch_verified_mp4_bytes,
-    now_unix_secs,
+    now_unix_secs, verify_image_bytes, verify_mp4_bytes,
 };
 
 use super::{XCore, XMessage};
+
+pub(crate) fn infer_attachment_extension(
+    att: &XMediaAttachment,
+    local_disk_path: Option<&Path>,
+) -> &'static str {
+    if let Some(ext) = local_disk_path
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+    {
+        match ext.to_ascii_lowercase().as_str() {
+            "png" => return "png",
+            "webp" => return "webp",
+            "gif" => return "gif",
+            "mp4" => return "mp4",
+            "jpg" | "jpeg" => return "jpg",
+            _ => {}
+        }
+    }
+    if matches!(att.kind, XMediaKind::Video | XMediaKind::Gif) && att.video_mp4_url.is_some() {
+        return "mp4";
+    }
+    let url = att
+        .full_urls
+        .first()
+        .map(String::as_str)
+        .unwrap_or(att.thumb_url.as_str())
+        .to_ascii_lowercase();
+    if url.contains("format=png") || url.ends_with(".png") {
+        "png"
+    } else if url.contains("format=webp") || url.ends_with(".webp") {
+        "webp"
+    } else if url.contains("format=gif") || url.ends_with(".gif") {
+        "gif"
+    } else if matches!(att.kind, XMediaKind::Video | XMediaKind::Gif) {
+        "mp4"
+    } else {
+        "jpg"
+    }
+}
+
+pub(crate) fn suggested_saved_media_filename(
+    post: &XPost,
+    attachment_idx: usize,
+    att: &XMediaAttachment,
+    local_disk_path: Option<&Path>,
+    ext_override: Option<&str>,
+) -> String {
+    let raw_handle = post.author.handle.trim().trim_start_matches('@');
+    let handle = if raw_handle.is_empty() {
+        "x"
+    } else {
+        raw_handle
+    };
+    let ext = ext_override
+        .filter(|e| !e.trim().is_empty())
+        .unwrap_or_else(|| infer_attachment_extension(att, local_disk_path));
+    sanitize_saved_media_filename(&format!("{handle}_{}_{attachment_idx}.{ext}", post.status_id))
+}
 
 impl XCore {
     pub(crate) fn spawn_thumbnail_downloads_for_posts(
@@ -408,5 +470,104 @@ impl XCore {
             }
         }
         (orig_count, PluginTask::batch(tasks))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_save_post_media_task(
+        &self,
+        tab_id: TabId,
+        post: XPost,
+        attachment_idx: usize,
+        att: XMediaAttachment,
+        is_private: bool,
+        local_private_bytes: Option<Vec<u8>>,
+        local_disk_path: Option<PathBuf>,
+        explicit_dest: Option<PathBuf>,
+    ) -> PluginTask<XMessage> {
+        let client = self.client.clone();
+        let store_opt = (!is_private).then(|| self.store.clone()).flatten();
+        let saved_media_dir = self.effective_saved_media_dir();
+
+        PluginTask::future(async move {
+            let resolved: Option<(Vec<u8>, Option<&'static str>)> =
+                if let Some(priv_bytes) = local_private_bytes.filter(|b| !b.is_empty()) {
+                    let ext = verify_image_bytes(&priv_bytes).or_else(|| {
+                        verify_mp4_bytes(&priv_bytes).then_some("mp4")
+                    });
+                    Some((priv_bytes, ext))
+                } else {
+                    let disk_cand = local_disk_path
+                        .filter(|p| p.is_file())
+                        .or_else(|| store_opt.as_ref().and_then(|s| s.find_orig_media_path(&att.media_id)));
+                    if let Some(ref p) = disk_cand
+                        && let Ok(bytes) = std::fs::read(p)
+                        && !bytes.is_empty()
+                    {
+                        let ext = verify_image_bytes(&bytes).or_else(|| {
+                            verify_mp4_bytes(&bytes).then_some("mp4")
+                        });
+                        Some((bytes, ext))
+                    } else if matches!(att.kind, XMediaKind::Video | XMediaKind::Gif) {
+                        if let Some(ref mp4_url) = att.video_mp4_url {
+                            fetch_verified_mp4_bytes(&client, mp4_url, RequestPriority::Interactive)
+                                .await
+                                .map(|(b, _)| (b, Some("mp4")))
+                        } else if !att.full_urls.is_empty() {
+                            fetch_verified_image_bytes(
+                                &client,
+                                &att.full_urls,
+                                RequestPriority::Interactive,
+                            )
+                            .await
+                            .map(|(b, ext)| (b, Some(ext)))
+                        } else {
+                            None
+                        }
+                    } else if !att.full_urls.is_empty() {
+                        fetch_verified_image_bytes(
+                            &client,
+                            &att.full_urls,
+                            RequestPriority::Interactive,
+                        )
+                        .await
+                        .map(|(b, ext)| (b, Some(ext)))
+                    } else if !att.thumb_url.is_empty() {
+                        fetch_verified_image_bytes(
+                            &client,
+                            std::slice::from_ref(&att.thumb_url),
+                            RequestPriority::Interactive,
+                        )
+                        .await
+                        .map(|(b, ext)| (b, Some(ext)))
+                    } else {
+                        None
+                    }
+                };
+
+            let Some((bytes, detected_ext)) = resolved else {
+                return XMessage::SavedMediaComplete {
+                    tab_id,
+                    result: Err(format!(
+                        "Failed to load media attachment {} for post {}",
+                        attachment_idx, post.status_id
+                    )),
+                };
+            };
+
+            let result = if let Some(dest) = explicit_dest {
+                write_saved_media_to_path(&dest, &bytes)
+            } else {
+                let suggested = suggested_saved_media_filename(
+                    &post,
+                    attachment_idx,
+                    &att,
+                    None,
+                    detected_ext,
+                );
+                write_saved_media_unique(&saved_media_dir, &suggested, &bytes)
+            };
+
+            XMessage::SavedMediaComplete { tab_id, result }
+        })
     }
 }
