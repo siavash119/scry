@@ -14,12 +14,14 @@ use scry_core::{
     ShellSettings, ShellTabKind, TabTree, ThemePreset, parse_shell_cli_args,
     sort_feed_items_chronologically,
 };
+#[cfg(unix)]
+use scry_iced::send_external_open_if_running;
 use scry_iced::{
     BrowserShell, DARK_PALETTE, DOCKABLE_COLLAPSED_HEIGHT, DefaultViewMessage,
     DockablePanelAction, DockablePanelId, PendingSettingsReset, PluginCore, PluginRoute,
     ProfilePathKind, RouterHeaderAction, SETTINGS_DETAIL_PANE_ID, SETTINGS_STATUS_FOOTER_ID,
     SearchBarMessage, SettingsOutcome, ShellMessage, ShellProfile, SidebarMessage, ViewPlugin,
-    ViewRouter, send_external_open_if_running,
+    ViewRouter,
 };
 use scry_plugin_chan::QUICK_REPLY_PANEL_KEY;
 use scry_plugin_chan::model::settings::{SettingsMessage, SettingsNumericField};

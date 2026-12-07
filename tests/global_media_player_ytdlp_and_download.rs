@@ -264,6 +264,7 @@ async fn test_chan_and_x_stores_reject_html_challenge_and_hash_mismatched_media_
         .await;
     let good_key = res_good_md5.expect("valid PNG with matching MD5 must succeed");
     let good_disk = good_key.as_disk_path().expect("disk path");
+    assert!(good_disk.is_file(), "ArchiveStore media file must exist on disk");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -350,6 +351,7 @@ async fn test_chan_and_x_stores_reject_html_challenge_and_hash_mismatched_media_
     let x_disk = x_store
         .write_orig_bytes(200, "m1", "orig.png", &verified_x_img, true, 1_710_000_000)
         .expect("write XStore orig");
+    assert!(x_disk.is_file(), "XStore media file must exist on disk");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
