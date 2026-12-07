@@ -27,9 +27,10 @@ use scry_runtime::plugin::{
 use scry_runtime::{
     AgentArchiveEntry, AgentArchiveListOptions, AgentDocument, AgentFetchOptions, AgentMediaItem,
     AgentPost, AgentSaveMediaResult, AgentSearchHit, AgentSearchOptions, AgentSearchScope,
-    ArchiveSettingsDrafts, FileDialogRequest, LightboxOriginalFetcher, MediaLightboxItem,
+    ArchiveSettingsDrafts, LightboxOriginalFetcher, MediaBytesFetcher, MediaLightboxItem,
     MediaLightboxRequest, PluginContext, PluginHeaderAction, PluginRouteMeta,
-    PluginSettingsSection, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
+    PluginSettingsSection, SavedMediaExportRequest, ScrollAlignMode, ScrollIntent, ScrollOp,
+    ScrollSlot,
     SettingsSectionSpec, StreamScrollerKind, clamp_rolling_age_days, clamp_rolling_size_mib,
     format_last_refreshed_pill, is_cache_stale, open_local_folder, sanitize_saved_media_filename,
     sha256_hex, step_rolling_age_days, step_rolling_size_mib, write_saved_media_to_path,
@@ -123,7 +124,6 @@ pub struct RedditTabSession {
     pub thread_view_mode: Option<RedditThreadViewMode>,
     pub downloaded_media: HashMap<String, MediaKey>,
     pub inflight_media: HashSet<String>,
-    pub saved_media_status: Option<String>,
     pub stream: VirtualStream<String>,
 }
 
@@ -161,7 +161,6 @@ impl RedditTabSession {
             thread_view_mode: None,
             downloaded_media: HashMap::new(),
             inflight_media: HashSet::new(),
-            saved_media_status: None,
             stream: VirtualStream::new(),
         }
     }
@@ -924,20 +923,6 @@ pub enum RedditMessage {
         suggested_name: String,
         save_as: bool,
     },
-    SaveMediaDialogPicked {
-        tab_id: TabId,
-        url: String,
-        dest: Option<PathBuf>,
-    },
-    SavedMediaComplete {
-        tab_id: TabId,
-        result: Result<PathBuf, String>,
-    },
-}
-
-enum SaveMediaDestination {
-    UniqueInDir { dir: PathBuf, suggested_name: String },
-    ExplicitPath(PathBuf),
 }
 
 fn scroll_intent_from_target(
@@ -1293,80 +1278,6 @@ impl RedditCore {
             }
         }
         Some(self.saved_media_dir.clone())
-    }
-
-    fn spawn_save_media_task(
-        &self,
-        tab_id: TabId,
-        url: String,
-        cached_ram_bytes: Option<std::sync::Arc<[u8]>>,
-        is_private: bool,
-        target: SaveMediaDestination,
-    ) -> PluginTask<RedditMessage> {
-        let client = self.client.clone();
-        let store = self.store.clone();
-        let ua = self.effective_user_agent();
-        PluginTask::future(async move {
-            let bytes_res: Result<Vec<u8>, String> = if let Some(ram) = cached_ram_bytes
-                && !ram.is_empty()
-            {
-                Ok(ram.to_vec())
-            } else {
-                let disk_bytes = if !is_private {
-                    let store_bg = store.clone();
-                    let url_bg = url.clone();
-                    tokio::task::spawn_blocking(move || {
-                        for path in [
-                            store_bg.media_path_for_url(&url_bg),
-                            store_bg.rolling_media_path_for_url(&url_bg),
-                        ] {
-                            if path.is_file()
-                                && let Ok(b) = std::fs::read(&path)
-                                && !b.is_empty()
-                            {
-                                return Some(b);
-                            }
-                        }
-                        None
-                    })
-                    .await
-                    .ok()
-                    .flatten()
-                } else {
-                    None
-                };
-                if let Some(b) = disk_bytes {
-                    Ok(b)
-                } else {
-                    client
-                        .fetch_media_bytes(&url, &ua)
-                        .await
-                        .map_err(|e| e.to_string())
-                }
-            };
-
-            let result = match bytes_res {
-                Ok(bytes) => {
-                    match scry_runtime::verified_io::verify_media_payload(&bytes, None) {
-                        Ok(_) => tokio::task::spawn_blocking(move || match target {
-                            SaveMediaDestination::UniqueInDir {
-                                dir,
-                                suggested_name,
-                            } => write_saved_media_unique(&dir, &suggested_name, &bytes),
-                            SaveMediaDestination::ExplicitPath(dest) => {
-                                write_saved_media_to_path(&dest, &bytes)
-                            }
-                        })
-                        .await
-                        .map_err(|e| format!("Save media task join error: {e}"))
-                        .and_then(|r| r),
-                        Err(e) => Err(e),
-                    }
-                }
-                Err(e) => Err(e),
-            };
-            RedditMessage::SavedMediaComplete { tab_id, result }
-        })
     }
 
     fn effective_user_agent(&self) -> String {
@@ -2429,77 +2340,40 @@ impl PluginCore for RedditCore {
             } => {
                 let is_priv = state.is_tab_private(tab_id);
                 let safe_name = sanitize_saved_media_filename(&suggested_name);
-                if save_as {
-                    let initial = self.saved_media_dir.join(&safe_name);
-                    let url_clone = url.clone();
-                    out.file_dialogs.push(FileDialogRequest::save_file(
-                        "Save Media As…",
-                        Some(initial),
-                        "Media",
-                        std::iter::empty::<&str>(),
-                        move |dest| RedditMessage::SaveMediaDialogPicked {
-                            tab_id,
-                            url: url_clone.clone(),
-                            dest,
-                        },
-                    ));
+                let cached_key = state
+                    .tab(tab_id)
+                    .and_then(|sess| sess.media_key_for_url(&url));
+                let disk_candidates = if is_priv {
+                    Vec::new()
                 } else {
-                    let cached_ram_bytes = state
-                        .tab(tab_id)
-                        .and_then(|sess| sess.media_key_for_url(&url))
-                        .and_then(|k| state.media.get_private_bytes(&k));
-                    out.tasks = self.spawn_save_media_task(
-                        tab_id,
-                        url,
-                        cached_ram_bytes,
-                        is_priv,
-                        SaveMediaDestination::UniqueInDir {
-                            dir: self.saved_media_dir.clone(),
-                            suggested_name: safe_name,
-                        },
-                    );
-                }
-            }
-            RedditMessage::SaveMediaDialogPicked { tab_id, url, dest } => {
-                if let Some(dest_path) = dest {
-                    let is_priv = state.is_tab_private(tab_id);
-                    let cached_ram_bytes = state
-                        .tab(tab_id)
-                        .and_then(|sess| sess.media_key_for_url(&url))
-                        .and_then(|k| state.media.get_private_bytes(&k));
-                    out.tasks = self.spawn_save_media_task(
-                        tab_id,
-                        url,
-                        cached_ram_bytes,
-                        is_priv,
-                        SaveMediaDestination::ExplicitPath(dest_path),
-                    );
-                }
-            }
-            RedditMessage::SavedMediaComplete { tab_id, result } => {
-                if let Some(sess) = state.tab_mut(tab_id) {
-                    match result {
-                        Ok(path) => {
-                            let label = path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("media");
-                            tracing::info!(
-                                target: "scry::reddit",
-                                "Saved Reddit media to {}",
-                                path.display()
-                            );
-                            sess.saved_media_status = Some(format!("Saved {label}"));
-                        }
-                        Err(err) => {
-                            tracing::warn!(
-                                target: "scry::reddit",
-                                "Failed to save Reddit media: {err}"
-                            );
-                            sess.saved_media_status = Some(format!("Save failed: {err}"));
-                        }
+                    vec![
+                        self.store.media_path_for_url(&url),
+                        self.store.rolling_media_path_for_url(&url),
+                    ]
+                };
+                let client = self.client.clone();
+                let ua = self.effective_user_agent();
+                let remote_fetcher = Some(MediaBytesFetcher::new(move || {
+                    let client = client.clone();
+                    let url = url.clone();
+                    let ua = ua.clone();
+                    async move {
+                        client
+                            .fetch_media_bytes(&url, &ua)
+                            .await
+                            .map_err(|e| e.to_string())
                     }
-                }
+                }));
+                out.saved_media_exports.push(SavedMediaExportRequest {
+                    tab_id: Some(tab_id),
+                    cached_key,
+                    fallback_key: None,
+                    disk_candidates,
+                    remote_fetcher,
+                    suggested_filename: safe_name,
+                    save_as,
+                    from_lightbox: false,
+                });
             }
             RedditMessage::AuthRecoveryAction { tab_id, action } => {
                 let is_priv = state.is_tab_private(tab_id);

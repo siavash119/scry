@@ -865,76 +865,82 @@ impl ChanCore {
                                 .map(|ap| (ap, t_no, b_code))
                         });
                     if let Some((post, thread_no, board_code)) = post_ctx {
-                        let site_id = post
-                            .site_id
-                            .as_ref()
-                            .map(|s| s.as_str().to_string())
-                            .unwrap_or_else(|| match &kind {
-                                TabKind::View(route) => {
-                                    self.route_site_id(route).as_str().to_string()
-                                }
-                                _ => self.settings.site_registry.default_site.as_str().to_string(),
-                            });
-                        let suggested_name =
-                            crate::core::suggested_saved_media_filename(&site_id, &board_code, &post);
-                        let saved_media_dir = self.effective_saved_media_dir();
-                        if save_as {
-                            let path_for_cb = path.clone();
-                            out.file_dialogs.push(
-                                scry_runtime::FileDialogRequest::save_file(
-                                    "Save Media As…",
-                                    Some(saved_media_dir.join(suggested_name)),
-                                    "Media",
-                                    std::iter::empty::<&str>(),
-                                    move |dest| Message::SaveMediaDialogPicked {
-                                        tab_id: id,
-                                        path: path_for_cb.clone(),
-                                        attachment_idx,
-                                        dest,
-                                    },
-                                ),
+                        let site_id = post.site_id.clone().unwrap_or_else(|| match &kind {
+                            TabKind::View(route) => self.route_site_id(route),
+                            _ => self.settings.site_registry.default_site.clone(),
+                        });
+                        let suggested_filename = crate::core::suggested_saved_media_filename(
+                            site_id.as_str(),
+                            &board_code,
+                            &post,
+                        );
+                        let eff_b = post.effective_board(&board_code);
+                        let is_board_index =
+                            matches!(kind, TabKind::View(ChanRoute::Board { .. }));
+                        let site_repo = self.repo.for_site(&site_id);
+                        let cached_key = if is_board_index {
+                            let op_time = self.op_time_for_post(
+                                tabs,
+                                topo,
+                                id,
+                                &board_code,
+                                thread_no,
+                                Some(&post),
+                                post.time,
                             );
-                            return PluginTask::none();
-                        }
-                        let scoped_repo = self.scoped_repo_for_post(
-                            tabs,
-                            topo,
-                            id,
-                            &board_code,
-                            thread_no,
-                            Some(&post),
-                        );
-                        let op_time = self.op_time_for_post(
-                            tabs,
-                            topo,
-                            id,
-                            &board_code,
-                            thread_no,
-                            Some(&post),
-                            post.time,
-                        );
-                        return PluginTask::perform(
-                            async move {
-                                let bytes = scoped_repo
-                                    .fetch_or_read_post_original_bytes(
-                                        board_code,
-                                        thread_no,
-                                        op_time,
-                                        post,
-                                    )
-                                    .await?;
-                                tokio::task::spawn_blocking(move || {
-                                    scry_runtime::write_saved_media_unique(
-                                        &saved_media_dir,
-                                        &suggested_name,
-                                        &bytes,
+                            site_repo
+                                .peek_media(is_private, &post.board_original_ref(eff_b, op_time))
+                                .or_else(|| {
+                                    site_repo.peek_media(
+                                        is_private,
+                                        &post.thread_original_ref(eff_b, thread_no),
                                     )
                                 })
-                                .await
-                                .map_err(|e| format!("Save media task failed: {e}"))?
-                            },
-                            move |result| Message::SavedMediaComplete { tab_id: id, result },
-                        );
+                        } else {
+                            site_repo
+                                .peek_media(is_private, &post.thread_original_ref(eff_b, thread_no))
+                        };
+                        let chan_site = self
+                            .settings
+                            .site_registry
+                            .get(site_id.as_str())
+                            .cloned()
+                            .unwrap_or_else(crate::model::api::ChanSite::four_chan);
+                        let remote_fetcher = post.effective_attachments().first().and_then(|att| {
+                            let orig_url = post
+                                .archive_media_url
+                                .as_deref()
+                                .filter(|u| !u.trim().is_empty())
+                                .map(str::to_string)
+                                .unwrap_or_else(|| att.resolved_original_url(&chan_site, eff_b));
+                            (!orig_url.trim().is_empty()).then(|| {
+                                let ext_owned =
+                                    (!att.ext.trim().is_empty()).then(|| att.ext.clone());
+                                let expected_digest =
+                                    crate::model::api::ChanClient::expected_original_digest_for_attachment(
+                                        att,
+                                    );
+                                self.repo.lightbox_original_fetcher(
+                                    &chan_site.id,
+                                    is_private,
+                                    orig_url,
+                                    ext_owned,
+                                    post.archive_source_domain.clone(),
+                                    expected_digest,
+                                )
+                            })
+                        });
+                        out.saved_media_exports
+                            .push(scry_runtime::SavedMediaExportRequest {
+                                tab_id: Some(id),
+                                cached_key,
+                                fallback_key: None,
+                                disk_candidates: Vec::new(),
+                                remote_fetcher,
+                                suggested_filename,
+                                save_as,
+                                from_lightbox: false,
+                            });
                     }
                 }
                 PluginTask::none()

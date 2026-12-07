@@ -1492,6 +1492,10 @@ where
             {
                 let _ = self.close_active_modal_internal();
             }
+            let live_tabs = self.workspace.all_live_tab_ids();
+            self.pending_saved_media_exports.retain(|_, req| {
+                req.tab_id.is_none_or(|tid| live_tabs.contains(&tid))
+            });
             self.private_screenshot_epoch.fetch_add(1, Ordering::AcqRel);
             if self.clipboard_holds_private_screenshot {
                 self.clipboard_holds_private_screenshot = false;

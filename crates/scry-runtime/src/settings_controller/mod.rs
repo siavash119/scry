@@ -363,7 +363,8 @@ pub enum SettingsPickerKind {
         tab_id: scry_core::TabId,
         default_path: PathBuf,
     },
-    SaveLightboxMediaAs {
+    SaveMediaAs {
+        export_id: u64,
         default_path: PathBuf,
     },
 }

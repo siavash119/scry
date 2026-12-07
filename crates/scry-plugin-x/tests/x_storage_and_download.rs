@@ -2412,8 +2412,8 @@ async fn saved_media_quicksave_save_as_private_export_and_open_file_explorer() {
     };
     use scry_plugin_x::{XMessage, XPlugin, XRoute, XSettings, X_PLUGIN_ID};
     use scry_runtime::{
-        FileDialogKind, MediaStore, PluginContext, PluginCore, PluginEvent, PluginStateRef,
-        PluginTask, PluginTopology, PluginUpdateContext, ShellProfile, ShellWorkspace,
+        MediaStore, PluginContext, PluginCore, PluginEvent, PluginStateRef, PluginTopology,
+        PluginUpdateContext, ShellProfile, ShellWorkspace,
     };
 
     let sandbox = TestSandbox::new("x_saved_media_and_file_explorer");
@@ -2526,42 +2526,9 @@ async fn saved_media_quicksave_save_as_private_export_and_open_file_explorer() {
     media.store_private_bytes(&priv_key, private_png.clone());
     let t4 = tabs.entry_or_default(tab_private, true);
     t4.set_thread(Some(th7300));
-    t4.media_origs.insert("m_7300".to_string(), priv_key);
+    t4.media_origs.insert("m_7300".to_string(), priv_key.clone());
 
-    async fn pump_x_task(
-        core: &mut XPlugin,
-        tabs: &mut PluginTabStore<scry_plugin_x::XTabSession>,
-        workspace: &ShellWorkspace,
-        media: &mut MediaStore,
-        active_tab: TabId,
-        is_private: bool,
-        task: PluginTask<XMessage>,
-    ) {
-        let (ready, futs) = task.into_parts();
-        let mut msgs = ready;
-        for f in futs {
-            msgs.push(f.await);
-        }
-        for msg in msgs {
-            let out = core.update(
-                PluginUpdateContext {
-                    active_tab: Some(active_tab),
-                    is_private,
-                    ..Default::default()
-                },
-                PluginStateRef {
-                    tabs,
-                    topology: PluginTopology::new(workspace, X_PLUGIN_ID, Some(active_tab), &[]),
-                    media,
-                },
-                msg,
-            );
-            let (r2, f2) = out.tasks.into_parts();
-            assert!(r2.is_empty() && f2.is_empty());
-        }
-    }
-
-    // 1. Alt+Shift+m Quick-Save on archived tab -> writes focal_dev_7100_0.png, then collision-safe (1)
+    // 1. Alt+Shift+m Quick-Save on archived tab -> emits SavedMediaExportRequest with cached disk key
     let out1 = core.on_event(
         PluginUpdateContext {
             active_tab: Some(tab_archived),
@@ -2574,32 +2541,21 @@ async fn saved_media_quicksave_save_as_private_export_and_open_file_explorer() {
         },
         PluginEvent::KeybindAction(STREAM_ACTION_SAVE_FOCUSED_MEDIA.to_string()),
     );
-    pump_x_task(&mut core, &mut tabs, &workspace, &mut media, tab_archived, false, out1.tasks)
-        .await;
-    let first_saved = default_saved_dir.join("focal_dev_7100_0.png");
-    assert_eq!(std::fs::read(&first_saved).expect("read first saved"), valid_png);
-
-    let out2 = core.on_event(
-        PluginUpdateContext {
-            active_tab: Some(tab_archived),
-            ..Default::default()
-        },
-        PluginStateRef {
-            tabs: &mut tabs,
-            topology: PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_archived), &[]),
-            media: &mut media,
-        },
-        PluginEvent::KeybindAction(STREAM_ACTION_SAVE_FOCUSED_MEDIA.to_string()),
+    assert!(out1.file_dialogs.is_empty());
+    assert_eq!(out1.saved_media_exports.len(), 1);
+    let req1 = &out1.saved_media_exports[0];
+    assert_eq!(req1.tab_id, Some(tab_archived));
+    assert_eq!(req1.cached_key, Some(scry_core::MediaKey::disk(orig_7100.clone())));
+    assert!(
+        req1.disk_candidates.is_empty(),
+        "XStore SQLite lookup must run off the GUI thread inside remote_fetcher"
     );
-    pump_x_task(&mut core, &mut tabs, &workspace, &mut media, tab_archived, false, out2.tasks)
-        .await;
-    let second_saved = default_saved_dir.join("focal_dev_7100_0 (1).png");
-    assert_eq!(
-        std::fs::read(&second_saved).expect("read collision-safe saved"),
-        valid_png
-    );
+    assert!(!req1.save_as);
+    assert!(!req1.from_lightbox);
+    assert_eq!(req1.suggested_filename, "focal_dev_7100_0.png");
+    assert!(req1.remote_fetcher.is_some());
 
-    // 2. Alt+Shift+m Quick-Save inside PrivateTab -> exports from MediaStore private bytes without touching XStore!
+    // 2. Alt+Shift+m Quick-Save inside PrivateTab -> emits ephemeral MediaKey without disk candidates or XStore writes
     let out_priv = core.on_event(
         PluginUpdateContext {
             active_tab: Some(tab_private),
@@ -2613,13 +2569,18 @@ async fn saved_media_quicksave_save_as_private_export_and_open_file_explorer() {
         },
         PluginEvent::KeybindAction(STREAM_ACTION_SAVE_FOCUSED_MEDIA.to_string()),
     );
-    pump_x_task(&mut core, &mut tabs, &workspace, &mut media, tab_private, true, out_priv.tasks)
-        .await;
-    let priv_saved = default_saved_dir.join("focal_dev_7300_0.png");
-    assert_eq!(
-        std::fs::read(&priv_saved).expect("read private saved media"),
-        private_png
+    assert!(out_priv.file_dialogs.is_empty());
+    assert_eq!(out_priv.saved_media_exports.len(), 1);
+    let req_priv = &out_priv.saved_media_exports[0];
+    assert_eq!(req_priv.tab_id, Some(tab_private));
+    assert_eq!(req_priv.cached_key, Some(priv_key));
+    assert!(
+        req_priv.disk_candidates.is_empty(),
+        "PrivateTab Quick-Save must never include on-disk candidates"
     );
+    assert!(!req_priv.save_as);
+    assert!(!req_priv.from_lightbox);
+    assert_eq!(req_priv.suggested_filename, "focal_dev_7300_0.png");
     assert!(
         store.load_thread(7300).expect("query 7300").is_none(),
         "PrivateTab Quick-Save must never write to XStore RollingCache or ThreadArchive"
@@ -2629,7 +2590,7 @@ async fn saved_media_quicksave_save_as_private_export_and_open_file_explorer() {
         "PrivateTab Quick-Save must never persist media to XStore"
     );
 
-    // 3. Ctrl+Alt+m Save Media As… -> emits FileDialogRequest::save_file; picking path writes file
+    // 3. Ctrl+Alt+m Save Media As… -> emits SavedMediaExportRequest { save_as: true }
     let out_save_as = core.on_event(
         PluginUpdateContext {
             active_tab: Some(tab_archived),
@@ -2642,41 +2603,15 @@ async fn saved_media_quicksave_save_as_private_export_and_open_file_explorer() {
         },
         PluginEvent::KeybindAction(STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS.to_string()),
     );
-    assert_eq!(out_save_as.file_dialogs.len(), 1);
-    let dlg = &out_save_as.file_dialogs[0];
-    assert!(matches!(dlg.spec.kind, FileDialogKind::PickSaveFile { .. }));
-    assert_eq!(dlg.spec.title, "Save Media As…");
-    assert_eq!(
-        dlg.spec.initial_path.as_deref(),
-        Some(default_saved_dir.join("focal_dev_7100_0.png").as_path())
-    );
-    let custom_dest = sandbox.join("custom_exports").join("picked_media.png");
-    let picked_msg = (dlg.on_picked)(Some(custom_dest.clone()));
-    let out_picked = core.update(
-        PluginUpdateContext {
-            active_tab: Some(tab_archived),
-            ..Default::default()
-        },
-        PluginStateRef {
-            tabs: &mut tabs,
-            topology: PluginTopology::new(&workspace, X_PLUGIN_ID, Some(tab_archived), &[]),
-            media: &mut media,
-        },
-        picked_msg,
-    );
-    pump_x_task(
-        &mut core,
-        &mut tabs,
-        &workspace,
-        &mut media,
-        tab_archived,
-        false,
-        out_picked.tasks,
-    )
-    .await;
-    assert_eq!(std::fs::read(&custom_dest).expect("read save-as dest"), valid_png);
+    assert!(out_save_as.file_dialogs.is_empty());
+    assert_eq!(out_save_as.saved_media_exports.len(), 1);
+    let req_as = &out_save_as.saved_media_exports[0];
+    assert_eq!(req_as.tab_id, Some(tab_archived));
+    assert!(req_as.save_as);
+    assert!(!req_as.from_lightbox);
+    assert_eq!(req_as.suggested_filename, "focal_dev_7100_0.png");
 
-    // Also verify 💾 button message (`SavePostMedia { save_as: true }`) emits FileDialogRequest
+    // Also verify 💾 button message (`SavePostMedia { save_as: true }`) emits SavedMediaExportRequest
     let out_btn = core.update(
         PluginUpdateContext {
             active_tab: Some(tab_archived),
@@ -2694,11 +2629,14 @@ async fn saved_media_quicksave_save_as_private_export_and_open_file_explorer() {
             save_as: true,
         },
     );
-    assert_eq!(out_btn.file_dialogs.len(), 1);
-    assert!(matches!(
-        out_btn.file_dialogs[0].spec.kind,
-        FileDialogKind::PickSaveFile { .. }
-    ));
+    assert!(out_btn.file_dialogs.is_empty());
+    assert_eq!(out_btn.saved_media_exports.len(), 1);
+    assert!(out_btn.saved_media_exports[0].save_as);
+    assert_eq!(out_btn.saved_media_exports[0].tab_id, Some(tab_archived));
+    assert_eq!(
+        out_btn.saved_media_exports[0].suggested_filename,
+        "focal_dev_7100_0.png"
+    );
 
     // 4. Ctrl+e Open in File Manager target resolution
     // 4a. PrivateTab -> strict no-op

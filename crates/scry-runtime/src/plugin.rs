@@ -1694,6 +1694,7 @@ pub struct PluginOutcome<R, M> {
     pub shell_commands: Vec<ShellCommand>,
     pub open_settings_section: Option<String>,
     pub open_lightbox: Option<crate::shell_core::MediaLightboxRequest>,
+    pub saved_media_exports: Vec<crate::shell_core::SavedMediaExportRequest>,
     pub settings_status: Option<SettingsStatus>,
     pub shell_settings_messages: Vec<crate::settings_controller::ShellSettingsMessage>,
     pub panel_actions: Vec<PluginPanelAction>,
@@ -1728,6 +1729,7 @@ impl<R, M> PluginOutcome<R, M> {
             shell_commands: Vec::new(),
             open_settings_section: None,
             open_lightbox: None,
+            saved_media_exports: Vec::new(),
             settings_status: None,
             shell_settings_messages: Vec::new(),
             panel_actions: Vec::new(),
@@ -1783,6 +1785,7 @@ impl<R, M> PluginOutcome<R, M> {
         if other.open_lightbox.is_some() {
             self.open_lightbox = other.open_lightbox;
         }
+        self.saved_media_exports.extend(other.saved_media_exports);
         if other.settings_status.is_some() {
             self.settings_status = other.settings_status;
         }
@@ -1899,6 +1902,11 @@ impl<R, M> PluginOutcome<R, M> {
 
     pub fn with_open_lightbox(mut self, req: crate::shell_core::MediaLightboxRequest) -> Self {
         self.open_lightbox = Some(req);
+        self
+    }
+
+    pub fn with_saved_media_export(mut self, req: crate::shell_core::SavedMediaExportRequest) -> Self {
+        self.saved_media_exports.push(req);
         self
     }
 

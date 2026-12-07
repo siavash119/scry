@@ -44,6 +44,7 @@ mod dockable_panels;
 mod media_lightbox;
 mod outcomes;
 mod quick_switcher;
+mod saved_media;
 mod screenshots;
 mod unified_feed;
 mod workspace;
@@ -57,6 +58,7 @@ pub use media_lightbox::{
     LightboxOriginalFetcher, MediaLightboxAction, MediaLightboxItem, MediaLightboxRequest,
     MediaLightboxState, MediaLightboxZoom,
 };
+pub use saved_media::{MediaBytesFetcher, SavedMediaExportRequest};
 
 #[cfg(test)]
 mod tests;
@@ -549,11 +551,15 @@ pub enum ShellAction {
         window_id: Option<RuntimeWindowId>,
         action: MediaLightboxAction,
     },
-    MediaLightboxSaveAsPicked {
+    SaveMediaExport(SavedMediaExportRequest),
+    SavedMediaAsPicked {
+        export_id: u64,
         path: Option<PathBuf>,
     },
-    MediaLightboxSaveFinished {
-        request_gen: u64,
+    SavedMediaExportFinished {
+        tab_id: Option<TabId>,
+        from_lightbox: bool,
+        lightbox_save_gen: u64,
         result: Result<PathBuf, String>,
     },
     MediaLightboxOriginalLoaded {
@@ -740,6 +746,8 @@ pub struct ShellCore<R = RuntimeRouter> {
     quick_switcher: QuickSwitcherState,
     media_lightbox: MediaLightboxState,
     active_modal: ActiveModal,
+    next_saved_media_export_id: u64,
+    pending_saved_media_exports: HashMap<u64, SavedMediaExportRequest>,
     plugin_merged_containers: HashMap<TabId, (String, Vec<(TabId, PluginRoute)>)>,
     syncing_container_inputs: bool,
     next_screenshot_seq: u64,
@@ -872,6 +880,8 @@ where
             quick_switcher: QuickSwitcherState::default(),
             media_lightbox: MediaLightboxState::default(),
             active_modal: ActiveModal::None,
+            next_saved_media_export_id: 0,
+            pending_saved_media_exports: HashMap::new(),
             settle_capture: false,
             queued_effects: HostEffects::none(),
         };
@@ -1527,13 +1537,21 @@ where
             ShellAction::MediaLightbox { window_id, action } => {
                 self.handle_media_lightbox_action(window_id, action)
             }
-            ShellAction::MediaLightboxSaveAsPicked { path } => {
-                self.handle_media_lightbox_save_as_picked(path)
+            ShellAction::SaveMediaExport(req) => self.start_saved_media_export_internal(req),
+            ShellAction::SavedMediaAsPicked { export_id, path } => {
+                self.handle_saved_media_as_picked(export_id, path)
             }
-            ShellAction::MediaLightboxSaveFinished {
-                request_gen,
+            ShellAction::SavedMediaExportFinished {
+                tab_id,
+                from_lightbox,
+                lightbox_save_gen,
                 result,
-            } => self.handle_media_lightbox_save_finished(request_gen, result),
+            } => self.handle_saved_media_export_finished(
+                tab_id,
+                from_lightbox,
+                lightbox_save_gen,
+                result,
+            ),
             ShellAction::MediaLightboxOriginalLoaded {
                 request_gen,
                 slide_index,
