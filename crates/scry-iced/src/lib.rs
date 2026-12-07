@@ -8,6 +8,7 @@ pub mod input_capture;
 pub mod ipc;
 pub mod media;
 pub mod media_grid;
+pub mod media_lightbox;
 pub mod page_layout;
 pub mod plugin;
 pub mod profile;
@@ -37,7 +38,8 @@ pub use scry_runtime::{
     BrowserKind, DEFAULT_BACKGROUND_QUOTA_FLOOR, DEFAULT_KEYBIND_RECORD_TIMEOUT,
     EndpointBucketConfig, EndpointInflightHandle, EndpointMediaPermit, EndpointRateLimitConfig,
     EndpointRateLimiter, ExternalLaunchRecord, HostCapabilities, HostEffects, LogicalPanelId,
-    LogicalPanelState, LogicalPanelUiAction, PanelFrame, PendingArchiveDelete,
+    LogicalPanelState, LogicalPanelUiAction, MediaLightboxAction, MediaLightboxItem,
+    MediaLightboxRequest, MediaLightboxState, MediaLightboxZoom, PanelFrame, PendingArchiveDelete,
     QuickSwitcherAction, QuickSwitcherState, RateLimitWindowState, RecordingTarget,
     RequestPriority, RuntimeWindowChrome, SettingsWindowFrame, SharedCookieStore, ShellAction,
     ShellBoot, ShellCore, ShellFocusRequest, ShellFrame, WindowFrame,
@@ -96,6 +98,7 @@ pub use media_grid::{
     BuiltCardMediaGrid, CardMediaGrid, CardMediaGridTile, stream_media_tile_hscroll_id,
     stream_media_tile_id, stream_media_tile_zoom_id,
 };
+pub use media_lightbox::view_media_lightbox;
 pub use page_layout::PageLayout;
 pub use plugin::{
     ClipboardPayload, ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CorePluginOutcome,

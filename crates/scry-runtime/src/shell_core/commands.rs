@@ -567,6 +567,9 @@ where
             self.key_seq_state.clear();
             return HostEffects::none();
         }
+        if self.media_lightbox.is_open {
+            return self.close_media_lightbox_internal();
+        }
         if self.quick_switcher.is_open {
             return self.close_quick_switcher_internal();
         }
@@ -774,6 +777,66 @@ where
                 &self.media,
             )
         });
+
+        // MediaLightbox modal key interception runs BEFORE Stage 1 so Escape, navigation,
+        // Fit <-> 1:1 zoom, stepped zoom, and SavedMedia shortcuts never leak to plugins.
+        // Scoped to the lightbox's owning window so other windows are never hijacked.
+        if self.media_lightbox.is_open
+            && (self.media_lightbox.window_id.is_none() || self.media_lightbox.window_id == eff_wid)
+        {
+            use scry_core::{CardMediaTileKind, DomainKey, DomainNamedKey};
+            let mods = input.modifiers();
+            let is_video = self
+                .media_lightbox
+                .current_item()
+                .is_some_and(|it| it.kind == CardMediaTileKind::Video);
+            let action = match &input.key {
+                DomainKey::Named(DomainNamedKey::Escape) => {
+                    Some(crate::shell_core::MediaLightboxAction::Close)
+                }
+                DomainKey::Named(DomainNamedKey::ArrowRight) => {
+                    Some(crate::shell_core::MediaLightboxAction::Next)
+                }
+                DomainKey::Named(DomainNamedKey::ArrowLeft) => {
+                    Some(crate::shell_core::MediaLightboxAction::Prev)
+                }
+                DomainKey::Named(DomainNamedKey::Enter) if is_video => {
+                    Some(crate::shell_core::MediaLightboxAction::OpenExternalVideo)
+                }
+                DomainKey::Character(c) => {
+                    if mods.alt && mods.shift && !mods.ctrl && c.eq_ignore_ascii_case("m") {
+                        Some(crate::shell_core::MediaLightboxAction::SaveQuick)
+                    } else if mods.ctrl && mods.alt && !mods.shift && c.eq_ignore_ascii_case("m") {
+                        Some(crate::shell_core::MediaLightboxAction::SaveAs)
+                    } else if !mods.ctrl && !mods.alt && !mods.command() {
+                        match (c.as_str(), mods.shift) {
+                            ("l" | "j", false) | ("}", _) | ("]", true) => {
+                                Some(crate::shell_core::MediaLightboxAction::Next)
+                            }
+                            ("h" | "k", false) | ("{", _) | ("[", true) => {
+                                Some(crate::shell_core::MediaLightboxAction::Prev)
+                            }
+                            ("z", false) => Some(crate::shell_core::MediaLightboxAction::ToggleZoom),
+                            ("+" | "=", _) => Some(crate::shell_core::MediaLightboxAction::ZoomIn),
+                            ("-", false) => Some(crate::shell_core::MediaLightboxAction::ZoomOut),
+                            ("0", false) => Some(crate::shell_core::MediaLightboxAction::ResetZoom),
+                            ("O", _) | ("o", true) if is_video => {
+                                Some(crate::shell_core::MediaLightboxAction::OpenExternalVideo)
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some(act) = action {
+                fx.merge(self.handle_media_lightbox_action(eff_wid, act));
+            }
+            fx.key_consumed = true;
+            return fx;
+        }
 
         // QuickSwitcher modal key interception runs BEFORE Stage 1 so `Ctrl+n`/`Ctrl+p` step
         // selection instead of triggering `ShellCommand::NewWindow`, while `Escape` still closes.

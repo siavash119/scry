@@ -607,6 +607,18 @@ impl BrowserShell {
             );
         }
 
+        if let Some(wid) = runtime_wid
+            && self.core.media_lightbox().is_open
+            && self.core.media_lightbox().window_id == Some(wid)
+        {
+            layers.push(crate::media_lightbox::view_media_lightbox(
+                self.core.media_lightbox(),
+                &self.media_cache,
+                content_palette,
+                ShellMessage::MediaLightbox,
+            ));
+        }
+
         self.media_cache.store().finish_surface_pass(surf_id);
         self.media_cache.sync_evictions();
         crate::media::wrap_iced_autoscroll_root(

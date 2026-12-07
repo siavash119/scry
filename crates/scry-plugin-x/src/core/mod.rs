@@ -21,7 +21,8 @@ use scry_core::{
     STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_JUMP_TO_NESTED_POST,
     STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED,
     STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_FILE_EXPLORER,
-    STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
+    STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_LIGHTBOX, STREAM_ACTION_PAGE_DOWN,
+    STREAM_ACTION_PAGE_UP,
     STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_NESTED,
     STREAM_ACTION_REFRESH, STREAM_ACTION_SAVE_FOCUSED_MEDIA, STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS,
     STREAM_ACTION_SCREENSHOT_SAVE_AS, STREAM_ACTION_SCREENSHOT_SELECTED,
@@ -37,7 +38,7 @@ use scry_core::{
 use scry_runtime::{
     AuthRecoveryRequest, ClipboardPayload, ClipboardReadData, CrossUrlMode,
     EndpointRateLimitConfig, EndpointRateLimiter, ExternalMediaPlayer, FileDialogRequest,
-    PluginContext, PluginCore, PluginEvent, PluginHeaderAction, PluginHeaderContext,
+    MediaLightboxItem, MediaLightboxRequest, PluginContext, PluginCore, PluginEvent, PluginHeaderAction, PluginHeaderContext,
     PluginInputEvent, PluginOutcome, PluginPanelAction, PluginRouteMeta, PluginSettingsSection,
     PluginSnapshot, PluginStateRef, PluginSubscriptions, PluginTask, PluginTimerSpec,
     PluginUpdateContext, PreparedStreamScreenshot, RequestPriority, ScrollAlignMode, ScrollIntent,
@@ -2263,6 +2264,141 @@ impl XCore {
         }
     }
 
+    fn build_lightbox_request(
+        &self,
+        tab: &XTabSession,
+        is_private: bool,
+    ) -> Option<MediaLightboxRequest> {
+        let items_projected = self.projected_items_for_tab(tab);
+
+        // Determine focused post & active attachment tile (nested reply takes precedence over root).
+        let focused_nested = match tab.stream.sub_focus {
+            Some(XSubKey::NestedPost { path, media_tile }) => {
+                let count = tab.find_post(path.leaf_id()).map_or(1, |p| p.media.len());
+                let ti = usize::from(tab.active_tile_for_nested_path(path, media_tile, count));
+                Some((path.leaf_id(), ti))
+            }
+            _ => None,
+        };
+        let focused_root = if focused_nested.is_none() {
+            items_projected
+                .get(tab.stream.focused_idx)
+                .and_then(|item| match item {
+                    XStreamItem::Post { post, .. } => {
+                        let ti = usize::from(
+                            tab.active_tile_for_root_post(post.status_id, post.media.len()),
+                        );
+                        Some((tab.stream.focused_idx, ti))
+                    }
+                    _ => None,
+                })
+        } else {
+            None
+        };
+
+        let mut lb_items: Vec<MediaLightboxItem> = Vec::new();
+        let mut initial_index = 0usize;
+
+        let mut push_post_media =
+            |post: &XPost, is_focused_post: bool, focused_tile: usize| -> bool {
+                let mut matched = false;
+                let clamped_tile = focused_tile.min(post.media.len().saturating_sub(1));
+                for (att_i, att) in post.media.iter().enumerate() {
+                    let tk = tab.media_thumbs.get(&att.media_id).cloned();
+                    let fk = tab
+                        .media_origs
+                        .get(&att.media_id)
+                        .filter(|k| {
+                            !k.is_ephemeral()
+                                || self
+                                    .media_store
+                                    .as_ref()
+                                    .is_none_or(|ms| ms.has_private_bytes(k))
+                        })
+                        .cloned();
+                    let Some(media_key) = fk.or_else(|| tk.clone()) else {
+                        continue;
+                    };
+                    if is_focused_post && att_i == clamped_tile {
+                        initial_index = lb_items.len();
+                        matched = true;
+                    }
+                    let kind = card_spec::to_core_tile_kind(att.kind);
+                    let ext = match kind {
+                        scry_core::CardMediaTileKind::Video => "mp4",
+                        scry_core::CardMediaTileKind::Gif => "gif",
+                        scry_core::CardMediaTileKind::Image => "jpg",
+                    };
+                    let handle = post.author.handle.trim_start_matches('@');
+                    let suggested_filename = if handle.is_empty() {
+                        format!("x_{}_{}.{}", post.status_id, att_i + 1, ext)
+                    } else {
+                        format!("{}_{}_{}.{}", handle, post.status_id, att_i + 1, ext)
+                    };
+                    let title = if !post.author.name.trim().is_empty() {
+                        format!("{} (@{})", post.author.name.trim(), handle)
+                    } else if !handle.is_empty() {
+                        format!("@{handle}")
+                    } else {
+                        format!("Post {}", post.status_id)
+                    };
+                    let dims = att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
+                    let subtitle = match dims {
+                        Some((w, h)) => format!("@{handle} · {w}×{h}"),
+                        None => format!("@{handle} · {}", post.status_id),
+                    };
+                    let external_url = att
+                        .video_mp4_url
+                        .clone()
+                        .or_else(|| att.full_urls.first().cloned())
+                        .or_else(|| (!att.thumb_url.is_empty()).then(|| att.thumb_url.clone()));
+                    lb_items.push(MediaLightboxItem {
+                        media_key,
+                        fallback_thumbnail: tk,
+                        kind,
+                        title,
+                        subtitle,
+                        suggested_filename,
+                        external_url,
+                        natural_dims: dims,
+                    });
+                }
+                matched
+            };
+
+        let mut matched_focus = false;
+        for (item_i, item) in items_projected.iter().enumerate() {
+            if let XStreamItem::Post { post, .. } = item {
+                let (is_focused, focused_tile) = if let Some((sid, ti)) = focused_nested {
+                    (post.status_id == sid, ti)
+                } else if let Some((fi, ti)) = focused_root {
+                    (item_i == fi, ti)
+                } else {
+                    (false, 0)
+                };
+                if push_post_media(post, is_focused, focused_tile) {
+                    matched_focus = true;
+                }
+            }
+        }
+
+        if !matched_focus
+            && let Some((sid, ti)) = focused_nested
+            && let Some(nested_post) = tab.find_post(sid)
+        {
+            let _ = push_post_media(nested_post, true, ti);
+        }
+
+        if lb_items.is_empty() {
+            return None;
+        }
+        Some(MediaLightboxRequest {
+            items: lb_items,
+            initial_index,
+            is_private,
+        })
+    }
+
     fn handle_media_zoom_toggle(
         &mut self,
         tab_id: TabId,
@@ -3537,6 +3673,7 @@ impl PluginCore for XCore {
                 STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
             ),
             (STREAM_ACTION_ZOOM_MEDIA, STREAM_ACTION_ZOOM_MEDIA),
+            (STREAM_ACTION_OPEN_LIGHTBOX, STREAM_ACTION_OPEN_LIGHTBOX),
             (ACTION_MEDIA_TILE_PREV, STREAM_ACTION_PREV_ATTACHMENT),
             (STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_ATTACHMENT),
             (ACTION_MEDIA_TILE_NEXT, STREAM_ACTION_NEXT_ATTACHMENT),
@@ -7216,6 +7353,17 @@ impl PluginCore for XCore {
                             );
                         }
                         PluginOutcome::none()
+                    }
+                    STREAM_ACTION_OPEN_LIGHTBOX => {
+                        let is_private = state.is_tab_private(tab_id);
+                        let req_opt = state.tab(tab_id).and_then(|t| {
+                            self.build_lightbox_request(t, is_private)
+                        });
+                        if let Some(req) = req_opt {
+                            PluginOutcome::none().with_open_lightbox(req)
+                        } else {
+                            PluginOutcome::none()
+                        }
                     }
                     ACTION_MEDIA_TILE_1 | ACTION_MEDIA_TILE_2 | ACTION_MEDIA_TILE_3
                     | ACTION_MEDIA_TILE_4 => {

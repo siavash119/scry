@@ -8,11 +8,12 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use scry_core::{
-    ArchiveSettings, ArchiveToggleEffect, AuthRecoveryAction, AuthRecoveryState, CardWidthMode,
-    CookieDomainSpec, EphemeralMediaRole, FeedItem, FlatNestedTree, FlatTreeNeighbors,
-    MediaExpansionMode, MediaKey, NavAction, NestedStreamCommand, NestedStreamOutcome,
-    PluginKeybindSpec, PluginTabStore, RetentionPolicy, STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA,
-    STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_OPEN_FILE_EXPLORER, STREAM_ACTION_PREV_ATTACHMENT,
+    ArchiveSettings, ArchiveToggleEffect, AuthRecoveryAction, AuthRecoveryState, CardMediaTileKind,
+    CardWidthMode, CookieDomainSpec, EphemeralMediaRole, FeedItem, FlatNestedTree,
+    FlatTreeNeighbors, MediaExpansionMode, MediaKey, NavAction, NestedStreamCommand,
+    NestedStreamOutcome, PluginKeybindSpec, PluginTabStore, RetentionPolicy,
+    STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA, STREAM_ACTION_NEXT_ATTACHMENT,
+    STREAM_ACTION_OPEN_FILE_EXPLORER, STREAM_ACTION_OPEN_LIGHTBOX, STREAM_ACTION_PREV_ATTACHMENT,
     STREAM_ACTION_SAVE_FOCUSED_MEDIA, STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS,
     STREAM_ACTION_TOGGLE_ARCHIVE_THREAD, StreamCommand, StreamScrollTarget, TabId,
     ThreadArchiveState, TimestampDisplayMode, VirtualStream,
@@ -26,7 +27,8 @@ use scry_runtime::plugin::{
 use scry_runtime::{
     AgentArchiveEntry, AgentArchiveListOptions, AgentDocument, AgentFetchOptions, AgentMediaItem,
     AgentPost, AgentSaveMediaResult, AgentSearchHit, AgentSearchOptions, AgentSearchScope,
-    ArchiveSettingsDrafts, FileDialogRequest, PluginContext, PluginHeaderAction, PluginRouteMeta,
+    ArchiveSettingsDrafts, FileDialogRequest, MediaLightboxItem, MediaLightboxRequest,
+    PluginContext, PluginHeaderAction, PluginRouteMeta,
     PluginSettingsSection, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
     SettingsSectionSpec, StreamScrollerKind, clamp_rolling_age_days, clamp_rolling_size_mib,
     format_last_refreshed_pill, is_cache_stale, open_local_folder, sanitize_saved_media_filename,
@@ -3301,6 +3303,90 @@ impl PluginCore for RedditCore {
                                 full_url,
                             },
                         );
+                    }
+                } else if action_id == STREAM_ACTION_OPEN_LIGHTBOX {
+                    let is_private = state.is_tab_private(tab_id);
+                    let req_opt = state.tab(tab_id).and_then(|sess| {
+                        let cards =
+                            sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                        let focused_idx = sess.stream.focused_idx;
+                        let mut lb_items: Vec<MediaLightboxItem> = Vec::new();
+                        let mut initial_index = 0usize;
+                        for (card_i, (_, spec)) in cards.iter().enumerate() {
+                            let Some(grid) = spec.media_grid.as_ref() else {
+                                continue;
+                            };
+                            let active_tile = if card_i == focused_idx {
+                                sess.stream
+                                    .active_root_attachment(card_i as u64, grid.tiles.len())
+                            } else {
+                                0
+                            };
+                            let clamped_tile = active_tile.min(grid.tiles.len().saturating_sub(1));
+                            for (tile_i, tile) in grid.tiles.iter().enumerate() {
+                                let tk = sess.media_key_for_url(&tile.thumb_key);
+                                let fk = tile
+                                    .full_key
+                                    .as_deref()
+                                    .and_then(|u| sess.media_key_for_url(u));
+                                let Some(media_key) = fk.or_else(|| tk.clone()) else {
+                                    continue;
+                                };
+                                if card_i == focused_idx && tile_i == clamped_tile {
+                                    initial_index = lb_items.len();
+                                }
+                                let kind = if tile.is_video {
+                                    CardMediaTileKind::Video
+                                } else if tile.is_gif {
+                                    CardMediaTileKind::Gif
+                                } else {
+                                    CardMediaTileKind::Image
+                                };
+                                let url = tile
+                                    .full_key
+                                    .clone()
+                                    .unwrap_or_else(|| tile.thumb_key.clone());
+                                let suggested_filename = suggested_media_filename(
+                                    &grid.subreddit,
+                                    &grid.submission_id,
+                                    tile_i,
+                                    &url,
+                                );
+                                let dims = tile
+                                    .width
+                                    .zip(tile.height)
+                                    .filter(|&(w, h)| w > 0 && h > 0);
+                                let title = format!("r/{}", grid.subreddit);
+                                let subtitle = match dims {
+                                    Some((w, h)) => {
+                                        format!("r/{} · {} · {w}×{h}", grid.subreddit, grid.submission_id)
+                                    }
+                                    None => format!("r/{} · {}", grid.subreddit, grid.submission_id),
+                                };
+                                lb_items.push(MediaLightboxItem {
+                                    media_key,
+                                    fallback_thumbnail: tk,
+                                    kind,
+                                    title,
+                                    subtitle,
+                                    suggested_filename,
+                                    external_url: (!url.trim().is_empty()).then_some(url),
+                                    natural_dims: dims,
+                                });
+                            }
+                        }
+                        if lb_items.is_empty() {
+                            None
+                        } else {
+                            Some(MediaLightboxRequest {
+                                items: lb_items,
+                                initial_index,
+                                is_private,
+                            })
+                        }
+                    });
+                    if let Some(req) = req_opt {
+                        return PluginOutcome::none().with_open_lightbox(req);
                     }
                 } else if action_id == scry_core::STREAM_ACTION_ACTIVATE {
                     let target_opt = state.tab(tab_id).and_then(|sess| {

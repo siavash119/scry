@@ -800,6 +800,10 @@ impl PluginCore for ChanCore {
                 scry_core::STREAM_ACTION_ZOOM_MEDIA,
             ),
             (
+                scry_core::STREAM_ACTION_OPEN_LIGHTBOX,
+                scry_core::STREAM_ACTION_OPEN_LIGHTBOX,
+            ),
+            (
                 scry_core::STREAM_ACTION_PREV_ATTACHMENT,
                 scry_core::STREAM_ACTION_PREV_ATTACHMENT,
             ),

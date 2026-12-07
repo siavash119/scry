@@ -1970,6 +1970,7 @@ pub const STREAM_ACTION_TOGGLE_INLINE_EXPAND: &str = "toggle_inline_expand";
 pub const STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND: &str = "toggle_post_attachments_expand";
 pub const STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND: &str = "toggle_all_inline_expand";
 pub const STREAM_ACTION_ZOOM_MEDIA: &str = "stream_zoom_media";
+pub const STREAM_ACTION_OPEN_LIGHTBOX: &str = "stream_open_lightbox";
 pub const STREAM_ACTION_PREV_ATTACHMENT: &str = "navigate_prev_attachment";
 pub const STREAM_ACTION_NEXT_ATTACHMENT: &str = "navigate_next_attachment";
 pub const STREAM_ACTION_OPEN_EXTERNAL_MEDIA: &str = "open_external_media";
@@ -2150,6 +2151,12 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
             STREAM_ACTION_ZOOM_MEDIA,
             "Toggle 1:1 Media Zoom",
             ["z"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_OPEN_LIGHTBOX,
+            "Open Media Lightbox",
+            ["Z"],
             MEDIA,
         ),
         PluginKeybindSpec::tab(

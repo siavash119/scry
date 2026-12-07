@@ -1289,6 +1289,9 @@ where
             self.chrome.remove(wid);
             self.sidebar_widths.remove(wid);
             self.media.remove_surface_pass(wid.as_u64());
+            if self.media_lightbox.is_open && self.media_lightbox.window_id == Some(*wid) {
+                let _ = self.close_media_lightbox_internal();
+            }
             fx.closed_windows.push(*wid);
         }
         for (wid, geom) in &ws_fx.opened_windows {
@@ -1486,6 +1489,9 @@ where
         let no_private_left =
             ws_fx.all_private_closed || (closed_any_private_tab && !self.workspace.has_any_private_context());
         if no_private_left {
+            if self.media_lightbox.is_open && self.media_lightbox.is_private {
+                let _ = self.close_media_lightbox_internal();
+            }
             self.private_screenshot_epoch.fetch_add(1, Ordering::AcqRel);
             if self.clipboard_holds_private_screenshot {
                 self.clipboard_holds_private_screenshot = false;

@@ -165,6 +165,19 @@ pub fn settings_picker_dialog_spec(picker: &SettingsPickerKind) -> FileDialogSpe
             "PNG Images",
             ["png"],
         ),
+        SettingsPickerKind::SaveLightboxMediaAs { default_path } => {
+            let ext = default_path
+                .extension()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("png");
+            FileDialogSpec::save_file(
+                "Save Media As...",
+                Some(default_path.clone()),
+                "Media Files",
+                [ext],
+            )
+        }
     }
 }
 
@@ -201,6 +214,9 @@ pub fn settings_picker_followup_action(
                 tab_id,
                 path: picked,
             }
+        }
+        SettingsPickerKind::SaveLightboxMediaAs { .. } => {
+            ShellAction::MediaLightboxSaveAsPicked { path: picked }
         }
     }
 }

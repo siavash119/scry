@@ -11,7 +11,8 @@ use scry_core::{
     STREAM_ACTION_JUMP_TO_NESTED_POST, STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT,
     STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED,
     STREAM_ACTION_OPEN_BACKGROUND, STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
-    STREAM_ACTION_OPEN_FILE_EXPLORER, STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_PRIVATE,
+    STREAM_ACTION_OPEN_FILE_EXPLORER, STREAM_ACTION_OPEN_IN_BROWSER, STREAM_ACTION_OPEN_LIGHTBOX,
+    STREAM_ACTION_OPEN_PRIVATE,
     STREAM_ACTION_OPEN_PRIVATE_BACKGROUND, STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP,
     STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT,
     STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH, STREAM_ACTION_REPLY_POST,
@@ -63,6 +64,7 @@ pub enum ChanCommand {
     TogglePostAttachmentsExpand,
     ToggleAllInlineExpand,
     ToggleMediaZoom,
+    OpenLightbox,
     NavigateNextAttachment,
     NavigatePrevAttachment,
     ToggleVideoPlayback,
@@ -200,6 +202,7 @@ impl ChanCommand {
             ChanCommand::TogglePostAttachmentsExpand,
             ChanCommand::ToggleAllInlineExpand,
             ChanCommand::ToggleMediaZoom,
+            ChanCommand::OpenLightbox,
             ChanCommand::NavigateNextAttachment,
             ChanCommand::NavigatePrevAttachment,
             ChanCommand::ToggleVideoPlayback,
@@ -293,6 +296,7 @@ impl ChanCommand {
                 | ChanCommand::TogglePostAttachmentsExpand
                 | ChanCommand::ToggleAllInlineExpand
                 | ChanCommand::ToggleMediaZoom
+                | ChanCommand::OpenLightbox
                 | ChanCommand::NavigatePrevAttachment
                 | ChanCommand::NavigateNextAttachment
                 | ChanCommand::OpenImageExternal
@@ -385,6 +389,7 @@ impl ChanCommand {
             ChanCommand::TogglePostAttachmentsExpand => STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
             ChanCommand::ToggleAllInlineExpand => STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
             ChanCommand::ToggleMediaZoom => STREAM_ACTION_ZOOM_MEDIA,
+            ChanCommand::OpenLightbox => STREAM_ACTION_OPEN_LIGHTBOX,
             ChanCommand::NavigateNextAttachment => STREAM_ACTION_NEXT_ATTACHMENT,
             ChanCommand::NavigatePrevAttachment => STREAM_ACTION_PREV_ATTACHMENT,
             ChanCommand::ToggleVideoPlayback => "toggle_video_playback",
@@ -472,6 +477,7 @@ impl ChanCommand {
             ChanCommand::TogglePostAttachmentsExpand => "Expand All Post Media",
             ChanCommand::ToggleAllInlineExpand => "Expand All Stream Media",
             ChanCommand::ToggleMediaZoom => "Toggle 1:1 Media Zoom",
+            ChanCommand::OpenLightbox => "Open Media Lightbox",
             ChanCommand::NavigateNextAttachment => "Next Media Attachment",
             ChanCommand::NavigatePrevAttachment => "Previous Media Attachment",
             ChanCommand::ToggleVideoPlayback => "Play / Pause Video",
@@ -575,6 +581,7 @@ impl ChanCommand {
             }
             STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND => Some(ChanCommand::ToggleAllInlineExpand),
             STREAM_ACTION_ZOOM_MEDIA | "toggle_media_zoom" => Some(ChanCommand::ToggleMediaZoom),
+            STREAM_ACTION_OPEN_LIGHTBOX => Some(ChanCommand::OpenLightbox),
             STREAM_ACTION_NEXT_ATTACHMENT => Some(ChanCommand::NavigateNextAttachment),
             STREAM_ACTION_PREV_ATTACHMENT => Some(ChanCommand::NavigatePrevAttachment),
             "toggle_video_playback" => Some(ChanCommand::ToggleVideoPlayback),
@@ -935,7 +942,7 @@ mod tests {
     #[test]
     fn test_all_48_shared_stream_actions_map_cleanly_in_app_command() {
         let shared = default_stream_keybind_specs();
-        assert_eq!(shared.len(), 53);
+        assert_eq!(shared.len(), 54);
         for spec in &shared {
             let cmd = ChanCommand::from_action_name(&spec.action_id).unwrap_or_else(|| {
                 panic!(
