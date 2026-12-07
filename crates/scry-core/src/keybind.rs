@@ -1587,6 +1587,7 @@ pub enum ShellCommand {
     DecreaseUiScale,
     ResetUiScale,
     OpenSettings,
+    OpenArchive,
     CloseOverlay,
 }
 
@@ -1629,6 +1630,7 @@ impl ShellCommand {
         Self::DecreaseUiScale,
         Self::ResetUiScale,
         Self::OpenSettings,
+        Self::OpenArchive,
         Self::CloseOverlay,
     ];
 
@@ -1671,6 +1673,7 @@ impl ShellCommand {
             Self::DecreaseUiScale => "decrease_ui_scale",
             Self::ResetUiScale => "reset_ui_scale",
             Self::OpenSettings => "open_settings",
+            Self::OpenArchive => "open_archive",
             Self::CloseOverlay => "close_overlay",
         }
     }
@@ -1714,6 +1717,7 @@ impl ShellCommand {
             Self::DecreaseUiScale => "Decrease UI & Font Scale",
             Self::ResetUiScale => "Reset UI & Font Scale",
             Self::OpenSettings => "Open Settings",
+            Self::OpenArchive => "Open Archive Explorer",
             Self::CloseOverlay => "Close Overlay / Cancel",
         }
     }
@@ -1759,6 +1763,7 @@ pub fn shell_command_category(cmd: ShellCommand) -> &'static str {
         | ShellCommand::DecreaseUiScale
         | ShellCommand::ResetUiScale
         | ShellCommand::OpenSettings
+        | ShellCommand::OpenArchive
         | ShellCommand::CloseOverlay => "Search & Appearance",
     }
 }
@@ -1898,6 +1903,10 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     );
     m.insert("reset_ui_scale".to_string(), vec!["Ctrl+0".to_string()]);
     m.insert("open_settings".to_string(), vec!["Ctrl+,".to_string()]);
+    m.insert(
+        "open_archive".to_string(),
+        vec!["Ctrl+Shift+a".to_string()],
+    );
     m.insert("close_overlay".to_string(), vec!["Escape".to_string()]);
     for seqs in m.values_mut() {
         *seqs = deduplicate_keybind_sequences(seqs);
@@ -2391,6 +2400,7 @@ impl KeybindAction for ShellCommand {
             "decrease_ui_scale" => Some(Self::DecreaseUiScale),
             "reset_ui_scale" => Some(Self::ResetUiScale),
             "open_settings" => Some(Self::OpenSettings),
+            "open_archive" => Some(Self::OpenArchive),
             "close_overlay" => Some(Self::CloseOverlay),
             _ => None,
         }

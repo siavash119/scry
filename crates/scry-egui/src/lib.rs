@@ -1,5 +1,6 @@
 //! Idiomatic `egui` / `eframe` `0.37` `BrowserShell`, `ViewRouter`, and `PluginView` frontend for scry.
 
+pub mod archive_explorer;
 pub mod archive_toolbar;
 pub mod auth_recovery;
 pub mod default_views;
@@ -50,6 +51,7 @@ pub use scry_runtime::{
     seed_sandbox_gecko_profile,
 };
 
+pub use archive_explorer::show_archive_explorer;
 pub use archive_toolbar::{ArchiveToolbarAction, ui_archive_toolbar_controls};
 pub use auth_recovery::{AuthRecoveryBanner, AuthRecoveryBannerResponse};
 pub use dockable_panel::{DockablePanelId, DockablePanelState, DockablePanelUiAction};

@@ -1131,6 +1131,23 @@ impl PluginCore for NotesCore {
             .take(opts.limit)
             .collect())
     }
+
+    fn delete_archive_entry(
+        &self,
+        ctx: &PluginContext,
+        _site: &str,
+        _container: &str,
+        thread_id: &str,
+    ) -> Result<(), String> {
+        let path = ctx
+            .plugin_data_dir
+            .join(format!("{}.json", Self::sanitize_slug(thread_id)));
+        if path.is_file() {
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("Failed to delete note {}: {e}", path.display()))?;
+        }
+        Ok(())
+    }
 }
 
 fn current_unix_seconds() -> i64 {
@@ -1466,14 +1483,14 @@ mod core_tests {
             scry_runtime::SettingsEvent::ui(
                 scry_runtime::ShellSettingsMessage::SetStreamKeybind {
                     action_id: STREAM_ACTION_OPEN_COMPOSER.to_string(),
-                    raw_csv: "Ctrl+Shift+a".to_string(),
+                    raw_csv: "Ctrl+Shift+m".to_string(),
                 },
                 false,
             ),
         ));
         let _ = shell_core.dispatch(scry_runtime::ShellAction::KeyPressed {
             window_id: None,
-            input: scry_core::KeyPressInput::char("A", scry_core::DomainKeyCode::KeyA)
+            input: scry_core::KeyPressInput::char("M", scry_core::DomainKeyCode::KeyM)
                 .with_ctrl()
                 .with_shift(),
             is_input_focused: false,

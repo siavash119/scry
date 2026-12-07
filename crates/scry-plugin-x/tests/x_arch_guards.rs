@@ -544,7 +544,7 @@ fn shared_keybind_single_rebind_propagates_across_x_and_peer_plugins_and_open_x_
     let _ = shell.dispatch(ShellAction::Settings(SettingsEvent::ui(
         ShellSettingsMessage::SetStreamKeybind {
             action_id: STREAM_ACTION_OPEN_COMPOSER.to_string(),
-            raw_csv: "Ctrl+Shift+a".to_string(),
+            raw_csv: "Ctrl+Shift+m".to_string(),
         },
         false,
     )));
@@ -602,7 +602,7 @@ fn shared_keybind_single_rebind_propagates_across_x_and_peer_plugins_and_open_x_
     );
     let _ = shell.dispatch(ShellAction::KeyPressed {
         window_id: None,
-        input: KeyPressInput::char("A", DomainKeyCode::KeyA)
+        input: KeyPressInput::char("M", DomainKeyCode::KeyM)
             .with_ctrl()
             .with_shift(),
         is_input_focused: false,

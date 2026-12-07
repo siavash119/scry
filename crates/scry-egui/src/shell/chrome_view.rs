@@ -489,6 +489,22 @@ impl BrowserShell {
                     let sec = route.settings_section().unwrap_or("appearance").to_string();
                     crate::settings_view::ui_settings_surface(self, ui, &sec, false, palette);
                     return;
+                } else if route.is_archive() {
+                    if !self.core.archive_explorer().loaded_once {
+                        self.core.refresh_archive_explorer_entries();
+                    }
+                    if let Some(action) = crate::archive_explorer::show_archive_explorer(
+                        ui,
+                        self.core.archive_explorer(),
+                        palette,
+                    ) {
+                        let _ = self.dispatch_shell(ShellAction::ArchiveExplorer {
+                            window_id: Some(wid),
+                            action,
+                        });
+                        ui.ctx().request_repaint();
+                    }
+                    return;
                 }
                 if let Some(unclaimed_url) = route.unclaimed_url() {
                     let url_owned = unclaimed_url.to_string();

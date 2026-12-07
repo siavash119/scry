@@ -162,6 +162,47 @@ impl PluginRoute {
         }
     }
 
+    /// Built-in `scry://archive` system route (`plugin` e.g. `Some("chan")`, `Some("x")`,
+    /// `Some("reddit")`, `Some("notes")`, or `None` for all plugins).
+    pub fn archive(plugin: Option<&str>) -> Self {
+        let plug = plugin
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty() && s != "all");
+        let uri = match &plug {
+            Some(p) => format!("scry://archive/{p}"),
+            None => "scry://archive".to_string(),
+        };
+        Self {
+            plugin_id: SYSTEM_PLUGIN_ID.to_string(),
+            uri,
+            title: "Archives".to_string(),
+            icon: "📦".to_string(),
+            display_type: "Archive".to_string(),
+            payload: serde_json::json!({
+                "kind": "archive",
+                "plugin": plug,
+            }),
+            cached: empty_route_cache(),
+        }
+    }
+
+    pub fn is_archive(&self) -> bool {
+        self.plugin_id == SYSTEM_PLUGIN_ID
+            && self
+                .payload
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .is_some_and(|k| k == "archive")
+    }
+
+    pub fn archive_plugin_filter(&self) -> Option<&str> {
+        if self.is_archive() {
+            self.payload.get("plugin").and_then(|v| v.as_str())
+        } else {
+            None
+        }
+    }
+
     /// Built-in `scry://unclaimed` fallback route used when CLI/IPC opens an unclaimed URL
     /// and no explicit fallback browser binary is configured (preventing OS default-browser loops).
     pub fn unclaimed(url: &str) -> Self {

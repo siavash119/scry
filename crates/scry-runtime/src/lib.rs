@@ -145,10 +145,11 @@ pub use settings_spec::{
     should_stack_choice_or_button_row,
 };
 pub use shell_core::{
-    ActiveSurface, HostCapabilities, HostEffects, LogicalPanelId, LogicalPanelState,
-    LogicalPanelUiAction, PanelFrame, RuntimeWindowChrome, SettingsWindowFrame, ShellAction,
-    ShellBoot, ShellCore, ShellFocusRequest, ShellFrame, ViewLifecycleStep, WindowFrame,
-    apply_plugin_outcome_core_mutations, apply_settings_tab_section_update,
+    ActiveSurface, ArchiveExplorerAction, ArchiveExplorerState, HostCapabilities, HostEffects,
+    LogicalPanelId, LogicalPanelState, LogicalPanelUiAction, PanelFrame, PendingArchiveDelete,
+    RuntimeWindowChrome, SettingsWindowFrame, ShellAction, ShellBoot, ShellCore, ShellFocusRequest,
+    ShellFrame, ViewLifecycleStep, WindowFrame, apply_plugin_outcome_core_mutations,
+    apply_settings_tab_section_update, format_archive_entry_metadata, format_archive_entry_scope,
     resolve_container_view_mode, resolve_target_window,
 };
 pub use text_matcher::{

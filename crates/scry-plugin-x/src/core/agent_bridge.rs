@@ -861,3 +861,20 @@ pub(crate) fn agent_archive_thread(
         folder_path: Some(folder),
     })
 }
+
+/// Implements `PluginCore::delete_archive_entry` for `XCore`.
+pub(crate) fn delete_archive_entry(ctx: &PluginContext, thread_id: &str) -> Result<(), String> {
+    let status_id = thread_id
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| format!("Invalid X status ID '{thread_id}'"))?;
+    let settings = load_agent_settings(ctx);
+    let store = open_agent_store(ctx, &settings);
+    let now = scry_runtime::current_unix_timestamp() as i64;
+    store.unarchive_thread(
+        status_id,
+        scry_core::RetentionPolicy::ArchivedOnly,
+        None,
+        now,
+    )
+}

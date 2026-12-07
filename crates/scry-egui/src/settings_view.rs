@@ -2481,7 +2481,7 @@ mod tests {
 
         let base = measure(&ctrl, &router, Vec::new());
         let (base_cards, base_rows, base_galleys) = (base.cards, base.rows, base.galleys);
-        assert_eq!(base_rows.len(), 38);
+        assert_eq!(base_rows.len(), 39);
         let base_shell_card = base_cards
             .iter()
             .find(|(t, _)| t == "Shell")

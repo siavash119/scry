@@ -339,6 +339,13 @@ impl BrowserShell {
                                 },
                                 ShellMessage::Plugin,
                             )
+                        } else if route.is_archive() {
+                            crate::archive_explorer::view_archive_explorer(
+                                self.core.archive_explorer(),
+                                content_palette,
+                            )
+                            .map(move |a| ShellMessage::ArchiveExplorer(window_id, a))
+                            .boxed()
                         } else if let Some(unclaimed_url) = route.unclaimed_url() {
                             let model = self.core.unclaimed_url_view_model(unclaimed_url);
                             view_unclaimed_url_tab_from_model(&model, &p)

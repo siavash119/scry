@@ -845,6 +845,40 @@ pub(crate) fn agent_archive_thread(
     })
 }
 
+/// Implements `PluginCore::delete_archive_entry` for `ChanCore`.
+pub(crate) fn delete_archive_entry(
+    ctx: &PluginContext,
+    site: &str,
+    container: &str,
+    thread_id: &str,
+) -> Result<(), String> {
+    let thread_no = thread_id
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| format!("Invalid Chan thread ID '{thread_id}'"))?;
+    let settings = load_agent_settings(ctx);
+    let site_id = SiteId::parse(site).unwrap_or_else(SiteId::four_chan);
+    let store = build_archive_store(&settings, site_id);
+    store.delete_thread_for_site(site, container, thread_no);
+    Ok(())
+}
+
+/// Implements `PluginCore::rescan_archive` for `ChanCore`.
+pub(crate) fn rescan_archive(ctx: &PluginContext, clean_rebuild: bool) -> Result<String, String> {
+    let settings = load_agent_settings(ctx);
+    let store = build_archive_store(&settings, settings.site_registry.default_site.clone());
+    let report = store.rescan_archive(clean_rebuild)?;
+    let verb = if clean_rebuild {
+        "Rebuilt archive DB"
+    } else {
+        "Rescanned archive"
+    };
+    Ok(format!(
+        "{verb}: {} thread(s) indexed ({} inserted, {} updated)",
+        report.threads_found, report.threads_inserted, report.threads_updated
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use scry_core::TestSandbox;

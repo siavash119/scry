@@ -1,3 +1,4 @@
+pub mod archive_explorer;
 pub mod archive_toolbar;
 pub mod auth_recovery;
 pub mod collapsible;
@@ -29,18 +30,21 @@ pub mod workspace;
 
 pub use scry_core::*;
 pub use scry_runtime::{
-    self, ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, ActiveSurface, AuthRecoveryRequest,
+    self, ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, ActiveSurface, AgentArchiveEntry,
+    ArchiveExplorerAction, ArchiveExplorerState, AuthRecoveryRequest,
     AuthRecoveryResolution, BYPASS_MEDIA_CONCURRENCY_CEILING, BrowserCookieImportReport,
     BrowserKind, DEFAULT_BACKGROUND_QUOTA_FLOOR, DEFAULT_KEYBIND_RECORD_TIMEOUT,
     EndpointBucketConfig, EndpointInflightHandle, EndpointMediaPermit, EndpointRateLimitConfig,
     EndpointRateLimiter, ExternalLaunchRecord, HostCapabilities, HostEffects, LogicalPanelId,
-    LogicalPanelState, LogicalPanelUiAction, PanelFrame, RateLimitWindowState, RecordingTarget,
+    LogicalPanelState, LogicalPanelUiAction, PanelFrame, PendingArchiveDelete,
+    RateLimitWindowState, RecordingTarget,
     RequestPriority, RuntimeWindowChrome, SettingsWindowFrame, SharedCookieStore, ShellAction,
     ShellBoot, ShellCore, ShellFocusRequest, ShellFrame, WindowFrame,
     import_cookies_from_browser_dirs, import_cookies_from_browser_dirs_with_secret_provider,
     import_from_local_browsers, parse_rate_limit_headers, seed_sandbox_chromium_profile,
     seed_sandbox_gecko_profile,
 };
+pub use archive_explorer::view_archive_explorer;
 pub use archive_toolbar::view_archive_toolbar_controls;
 pub use auth_recovery::{
     AuthRecoveryBanner, auth_recovery_banner_id, auth_recovery_custom_dir_btn_id,

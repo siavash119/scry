@@ -8,8 +8,9 @@ use scry_core::{
     TabId, TabModifyOp, TabTree, WindowGeometry, WorkspaceEffects, WorkspaceWindow,
 };
 use scry_runtime::{
-    ClipboardPayload, HostCapabilities, HostEffects, LogicalPanelUiAction, RuntimeCliOutcome,
-    ShellAction, ShellBoot, ShellCore, ShellFocusRequest, resolve_and_dispatch_cli,
+    ArchiveExplorerAction, ClipboardPayload, HostCapabilities, HostEffects, LogicalPanelUiAction,
+    RuntimeCliOutcome, ShellAction, ShellBoot, ShellCore, ShellFocusRequest,
+    resolve_and_dispatch_cli,
 };
 use iced::{Subscription, Task};
 
@@ -56,6 +57,7 @@ pub enum ShellMessage {
     Sidebar(SidebarMessage<RouterHeaderAction>),
     SearchBar(SearchBarMessage),
     DefaultView(DefaultViewMessage),
+    ArchiveExplorer(Option<iced::window::Id>, ArchiveExplorerAction),
     Settings(SettingsEvent),
     ShellSettingsDeclarative {
         event: crate::settings_form::DeclarativeSettingsEvent<ShellSettingsMessage>,
@@ -411,6 +413,10 @@ impl BrowserShell {
 
     fn to_runtime_wid(&self, window_id: iced::window::Id) -> Option<RuntimeWindowId> {
         self.window_ids.to_runtime(window_id)
+    }
+
+    fn to_runtime_wid_opt(&self, window_id: Option<iced::window::Id>) -> Option<RuntimeWindowId> {
+        window_id.and_then(|wid| self.to_runtime_wid(wid))
     }
 
     fn to_iced_wid(&self, runtime_id: RuntimeWindowId) -> Option<iced::window::Id> {
@@ -2107,6 +2113,12 @@ impl BrowserShell {
                 is_standalone_window,
             } => self.handle_settings_search_declarative(event, is_standalone_window),
             ShellMessage::DefaultView(dmsg) => self.handle_default_view_message(dmsg),
+            ShellMessage::ArchiveExplorer(wid, action) => {
+                self.dispatch_core(ShellAction::ArchiveExplorer {
+                    window_id: self.to_runtime_wid_opt(wid),
+                    action,
+                })
+            }
             ShellMessage::SearchBar(smsg) => self.handle_search_bar_message(smsg),
             ShellMessage::Sidebar(smsg) => self.handle_sidebar_message(smsg),
             ShellMessage::ShellCmd(cmd) => {
