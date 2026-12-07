@@ -306,36 +306,35 @@ where
         window_id: Option<RuntimeWindowId>,
         action_id: &str,
     ) -> HostEffects {
-        use scry_core::{
-            STREAM_ACTION_ACTIVATE, STREAM_ACTION_BOTTOM, STREAM_ACTION_DELETE_POST,
-            STREAM_ACTION_NEXT, STREAM_ACTION_OPEN_BACKGROUND, STREAM_ACTION_PREV,
-            STREAM_ACTION_REFRESH, STREAM_ACTION_TOP,
+        use scry_core::SharedStreamAction;
+        let Some(action) = SharedStreamAction::from_action_id(action_id) else {
+            return HostEffects::none();
         };
         let len = self.archive_explorer.entries.len();
-        match action_id {
-            STREAM_ACTION_NEXT => {
+        match action {
+            SharedStreamAction::Next => {
                 if len > 0 {
                     self.archive_explorer.focused_idx =
                         (self.archive_explorer.focused_idx + 1).min(len - 1);
                 }
                 HostEffects::none()
             }
-            STREAM_ACTION_PREV => {
+            SharedStreamAction::Prev => {
                 self.archive_explorer.focused_idx =
                     self.archive_explorer.focused_idx.saturating_sub(1);
                 HostEffects::none()
             }
-            STREAM_ACTION_TOP => {
+            SharedStreamAction::Top => {
                 self.archive_explorer.focused_idx = 0;
                 HostEffects::none()
             }
-            STREAM_ACTION_BOTTOM => {
+            SharedStreamAction::Bottom => {
                 if len > 0 {
                     self.archive_explorer.focused_idx = len - 1;
                 }
                 HostEffects::none()
             }
-            STREAM_ACTION_ACTIVATE | STREAM_ACTION_OPEN_BACKGROUND => {
+            SharedStreamAction::Activate | SharedStreamAction::OpenBackground => {
                 if let Some(entry) = self
                     .archive_explorer
                     .entries
@@ -346,14 +345,14 @@ where
                         window_id,
                         ArchiveExplorerAction::OpenEntry {
                             url: entry.url,
-                            background: action_id == STREAM_ACTION_OPEN_BACKGROUND,
+                            background: action == SharedStreamAction::OpenBackground,
                         },
                     )
                 } else {
                     HostEffects::none()
                 }
             }
-            STREAM_ACTION_DELETE_POST => {
+            SharedStreamAction::DeletePost => {
                 if let Some(entry) = self
                     .archive_explorer
                     .entries
@@ -374,7 +373,7 @@ where
                     HostEffects::none()
                 }
             }
-            STREAM_ACTION_REFRESH => {
+            SharedStreamAction::Refresh => {
                 self.handle_archive_explorer_action(window_id, ArchiveExplorerAction::Refresh)
             }
             _ => HostEffects::none(),

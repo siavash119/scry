@@ -983,6 +983,14 @@ impl PluginCore for NotesCore {
             .is_some_and(|rest| !rest.trim_matches('/').is_empty())
     }
 
+    fn agent_ops(&self) -> Option<std::sync::Arc<dyn scry_runtime::PluginAgentOps>> {
+        Some(std::sync::Arc::new(NotesAgentOps))
+    }
+}
+
+struct NotesAgentOps;
+
+impl scry_runtime::PluginAgentOps for NotesAgentOps {
     fn agent_fetch(
         &self,
         ctx: &PluginContext,
@@ -997,13 +1005,12 @@ impl PluginCore for NotesCore {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("Not a valid notes URL: '{url}'"))?;
 
-        let mut scratch = Self::new();
+        let mut scratch = NotesCore::new();
         scratch.load_notes_from_disk(&ctx.plugin_data_dir);
         let doc = scratch
             .notes
             .get(&slug)
             .cloned()
-            .or_else(|| self.notes.get(&slug).cloned())
             .ok_or_else(|| format!("Note '{slug}' not found"))?;
 
         let posts: Vec<scry_runtime::AgentPost> = doc
@@ -1052,7 +1059,7 @@ impl PluginCore for NotesCore {
         if !opts.scope.includes_archive() {
             return Ok(Vec::new());
         }
-        let mut scratch = Self::new();
+        let mut scratch = NotesCore::new();
         scratch.load_notes_from_disk(&ctx.plugin_data_dir);
         let matcher = scry_runtime::CompiledTextMatcher::compile_search(&opts.query);
         let mut hits = Vec::new();
@@ -1093,7 +1100,7 @@ impl PluginCore for NotesCore {
         ctx: &PluginContext,
         opts: &scry_runtime::AgentArchiveListOptions,
     ) -> Result<Vec<scry_runtime::AgentArchiveEntry>, String> {
-        let mut scratch = Self::new();
+        let mut scratch = NotesCore::new();
         scratch.load_notes_from_disk(&ctx.plugin_data_dir);
         let matcher = opts
             .query
@@ -1141,38 +1148,12 @@ impl PluginCore for NotesCore {
     ) -> Result<(), String> {
         let path = ctx
             .plugin_data_dir
-            .join(format!("{}.json", Self::sanitize_slug(thread_id)));
+            .join(format!("{}.json", NotesCore::sanitize_slug(thread_id)));
         if path.is_file() {
             std::fs::remove_file(&path)
                 .map_err(|e| format!("Failed to delete note {}: {e}", path.display()))?;
         }
         Ok(())
-    }
-
-    fn archive_runner(&self) -> Option<std::sync::Arc<dyn scry_runtime::PluginArchiveRunner>> {
-        Some(std::sync::Arc::new(NotesArchiveRunner))
-    }
-}
-
-struct NotesArchiveRunner;
-
-impl scry_runtime::PluginArchiveRunner for NotesArchiveRunner {
-    fn list_archives(
-        &self,
-        ctx: &PluginContext,
-        opts: &scry_runtime::AgentArchiveListOptions,
-    ) -> Result<Vec<scry_runtime::AgentArchiveEntry>, String> {
-        NotesCore::new().agent_list_archives(ctx, opts)
-    }
-
-    fn delete_archive_entry(
-        &self,
-        ctx: &PluginContext,
-        site: &str,
-        container: &str,
-        thread_id: &str,
-    ) -> Result<(), String> {
-        NotesCore::new().delete_archive_entry(ctx, site, container, thread_id)
     }
 }
 

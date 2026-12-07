@@ -2000,7 +2000,300 @@ pub const STREAM_ACTION_SAVE_FOCUSED_MEDIA: &str = "save_focused_media";
 pub const STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS: &str = "save_focused_media_as";
 pub const STREAM_ACTION_OPEN_FILE_EXPLORER: &str = "open_file_explorer";
 
-/// Canonical 53-action `SharedKeybind` registry (`ShellSettings::stream_keybinds`) governing
+/// Typed enum covering all 54 canonical `SharedKeybind` (`ShellSettings::stream_keybinds`)
+/// `STREAM_ACTION_*` identifiers, enabling exhaustive `match` dispatch across `UnifiedFeed`,
+/// `ArchiveExplorer`, and stream-backed plugins (`ChanCore`, `XCore`, `RedditCore`, `NotesCore`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SharedStreamAction {
+    // 1. Stream Navigation & Scrolling (12)
+    Next,
+    Prev,
+    Top,
+    Bottom,
+    AlignTop,
+    AlignBottom,
+    ScrollUp,
+    ScrollDown,
+    PageUp,
+    PageDown,
+    JumpBack,
+    JumpForward,
+
+    // 2. Inline Reply Nesting (8)
+    TogglePostNesting,
+    ToggleSubNesting,
+    NextNested,
+    PrevNested,
+    CloseNested,
+    JumpToNestedPost,
+    NestParent,
+    NestChild,
+
+    // 3. Media & Stream Actions (18)
+    Activate,
+    OpenBackground,
+    OpenPrivate,
+    OpenPrivateBackground,
+    ToggleInlineExpand,
+    TogglePostMediaExpand,
+    ToggleAllMediaExpand,
+    ZoomMedia,
+    OpenLightbox,
+    PrevAttachment,
+    NextAttachment,
+    OpenExternalMedia,
+    OpenInBrowser,
+    Refresh,
+    ToggleAutoRefresh,
+    ToggleMediaOnly,
+    CopyText,
+    DeletePost,
+
+    // 4. Screenshots & Selection (6)
+    ToggleSelection,
+    ClearSelection,
+    ToggleSelectedOnly,
+    ScreenshotSelected,
+    ScreenshotStream,
+    ScreenshotSaveAs,
+
+    // 5. Composer & Replies (5)
+    OpenComposer,
+    ReplyPost,
+    SubmitComposer,
+    PasteComposer,
+    AttachComposer,
+
+    // 6. Archiving (5)
+    ToggleArchiveThread,
+    ArchiveThreadFullMedia,
+    SaveFocusedMedia,
+    SaveFocusedMediaAs,
+    OpenFileExplorer,
+}
+
+impl SharedStreamAction {
+    /// All 54 canonical `SharedKeybind` stream actions in registry order.
+    pub const ALL: [Self; 54] = [
+        Self::Next,
+        Self::Prev,
+        Self::Top,
+        Self::Bottom,
+        Self::AlignTop,
+        Self::AlignBottom,
+        Self::ScrollUp,
+        Self::ScrollDown,
+        Self::PageUp,
+        Self::PageDown,
+        Self::JumpBack,
+        Self::JumpForward,
+        Self::TogglePostNesting,
+        Self::ToggleSubNesting,
+        Self::NextNested,
+        Self::PrevNested,
+        Self::CloseNested,
+        Self::JumpToNestedPost,
+        Self::NestParent,
+        Self::NestChild,
+        Self::Activate,
+        Self::OpenBackground,
+        Self::OpenPrivate,
+        Self::OpenPrivateBackground,
+        Self::ToggleInlineExpand,
+        Self::TogglePostMediaExpand,
+        Self::ToggleAllMediaExpand,
+        Self::ZoomMedia,
+        Self::OpenLightbox,
+        Self::PrevAttachment,
+        Self::NextAttachment,
+        Self::OpenExternalMedia,
+        Self::OpenInBrowser,
+        Self::Refresh,
+        Self::ToggleAutoRefresh,
+        Self::ToggleMediaOnly,
+        Self::CopyText,
+        Self::DeletePost,
+        Self::ToggleSelection,
+        Self::ClearSelection,
+        Self::ToggleSelectedOnly,
+        Self::ScreenshotSelected,
+        Self::ScreenshotStream,
+        Self::ScreenshotSaveAs,
+        Self::OpenComposer,
+        Self::ReplyPost,
+        Self::SubmitComposer,
+        Self::PasteComposer,
+        Self::AttachComposer,
+        Self::ToggleArchiveThread,
+        Self::ArchiveThreadFullMedia,
+        Self::SaveFocusedMedia,
+        Self::SaveFocusedMediaAs,
+        Self::OpenFileExplorer,
+    ];
+
+    /// Parses a canonical `STREAM_ACTION_*` string identifier into a [`SharedStreamAction`].
+    pub fn from_action_id(action_id: &str) -> Option<Self> {
+        match action_id {
+            STREAM_ACTION_NEXT => Some(Self::Next),
+            STREAM_ACTION_PREV => Some(Self::Prev),
+            STREAM_ACTION_TOP => Some(Self::Top),
+            STREAM_ACTION_BOTTOM => Some(Self::Bottom),
+            STREAM_ACTION_ALIGN_TOP => Some(Self::AlignTop),
+            STREAM_ACTION_ALIGN_BOTTOM => Some(Self::AlignBottom),
+            STREAM_ACTION_SCROLL_UP => Some(Self::ScrollUp),
+            STREAM_ACTION_SCROLL_DOWN => Some(Self::ScrollDown),
+            STREAM_ACTION_PAGE_UP => Some(Self::PageUp),
+            STREAM_ACTION_PAGE_DOWN => Some(Self::PageDown),
+            STREAM_ACTION_JUMP_BACK => Some(Self::JumpBack),
+            STREAM_ACTION_JUMP_FORWARD => Some(Self::JumpForward),
+            STREAM_ACTION_TOGGLE_POST_NESTING => Some(Self::TogglePostNesting),
+            STREAM_ACTION_TOGGLE_SUB_NESTING => Some(Self::ToggleSubNesting),
+            STREAM_ACTION_NEXT_NESTED => Some(Self::NextNested),
+            STREAM_ACTION_PREV_NESTED => Some(Self::PrevNested),
+            STREAM_ACTION_CLOSE_NESTED => Some(Self::CloseNested),
+            STREAM_ACTION_JUMP_TO_NESTED_POST => Some(Self::JumpToNestedPost),
+            STREAM_ACTION_NEST_PARENT => Some(Self::NestParent),
+            STREAM_ACTION_NEST_CHILD => Some(Self::NestChild),
+            STREAM_ACTION_ACTIVATE => Some(Self::Activate),
+            STREAM_ACTION_OPEN_BACKGROUND => Some(Self::OpenBackground),
+            STREAM_ACTION_OPEN_PRIVATE => Some(Self::OpenPrivate),
+            STREAM_ACTION_OPEN_PRIVATE_BACKGROUND => Some(Self::OpenPrivateBackground),
+            STREAM_ACTION_TOGGLE_INLINE_EXPAND => Some(Self::ToggleInlineExpand),
+            STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND => Some(Self::TogglePostMediaExpand),
+            STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND => Some(Self::ToggleAllMediaExpand),
+            STREAM_ACTION_ZOOM_MEDIA => Some(Self::ZoomMedia),
+            STREAM_ACTION_OPEN_LIGHTBOX => Some(Self::OpenLightbox),
+            STREAM_ACTION_PREV_ATTACHMENT => Some(Self::PrevAttachment),
+            STREAM_ACTION_NEXT_ATTACHMENT => Some(Self::NextAttachment),
+            STREAM_ACTION_OPEN_EXTERNAL_MEDIA => Some(Self::OpenExternalMedia),
+            STREAM_ACTION_OPEN_IN_BROWSER => Some(Self::OpenInBrowser),
+            STREAM_ACTION_REFRESH => Some(Self::Refresh),
+            STREAM_ACTION_TOGGLE_AUTO_REFRESH => Some(Self::ToggleAutoRefresh),
+            STREAM_ACTION_TOGGLE_MEDIA_ONLY => Some(Self::ToggleMediaOnly),
+            STREAM_ACTION_COPY_TEXT => Some(Self::CopyText),
+            STREAM_ACTION_DELETE_POST => Some(Self::DeletePost),
+            STREAM_ACTION_TOGGLE_SELECTION => Some(Self::ToggleSelection),
+            STREAM_ACTION_CLEAR_SELECTION => Some(Self::ClearSelection),
+            STREAM_ACTION_TOGGLE_SELECTED_ONLY => Some(Self::ToggleSelectedOnly),
+            STREAM_ACTION_SCREENSHOT_SELECTED => Some(Self::ScreenshotSelected),
+            STREAM_ACTION_SCREENSHOT_STREAM => Some(Self::ScreenshotStream),
+            STREAM_ACTION_SCREENSHOT_SAVE_AS => Some(Self::ScreenshotSaveAs),
+            STREAM_ACTION_OPEN_COMPOSER => Some(Self::OpenComposer),
+            STREAM_ACTION_REPLY_POST => Some(Self::ReplyPost),
+            STREAM_ACTION_SUBMIT_COMPOSER => Some(Self::SubmitComposer),
+            STREAM_ACTION_PASTE_COMPOSER => Some(Self::PasteComposer),
+            STREAM_ACTION_ATTACH_COMPOSER => Some(Self::AttachComposer),
+            STREAM_ACTION_TOGGLE_ARCHIVE_THREAD => Some(Self::ToggleArchiveThread),
+            STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA => Some(Self::ArchiveThreadFullMedia),
+            STREAM_ACTION_SAVE_FOCUSED_MEDIA => Some(Self::SaveFocusedMedia),
+            STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS => Some(Self::SaveFocusedMediaAs),
+            STREAM_ACTION_OPEN_FILE_EXPLORER => Some(Self::OpenFileExplorer),
+            _ => None,
+        }
+    }
+
+    /// Returns the canonical `STREAM_ACTION_*` string identifier for this action.
+    pub const fn as_action_id(self) -> &'static str {
+        match self {
+            Self::Next => STREAM_ACTION_NEXT,
+            Self::Prev => STREAM_ACTION_PREV,
+            Self::Top => STREAM_ACTION_TOP,
+            Self::Bottom => STREAM_ACTION_BOTTOM,
+            Self::AlignTop => STREAM_ACTION_ALIGN_TOP,
+            Self::AlignBottom => STREAM_ACTION_ALIGN_BOTTOM,
+            Self::ScrollUp => STREAM_ACTION_SCROLL_UP,
+            Self::ScrollDown => STREAM_ACTION_SCROLL_DOWN,
+            Self::PageUp => STREAM_ACTION_PAGE_UP,
+            Self::PageDown => STREAM_ACTION_PAGE_DOWN,
+            Self::JumpBack => STREAM_ACTION_JUMP_BACK,
+            Self::JumpForward => STREAM_ACTION_JUMP_FORWARD,
+            Self::TogglePostNesting => STREAM_ACTION_TOGGLE_POST_NESTING,
+            Self::ToggleSubNesting => STREAM_ACTION_TOGGLE_SUB_NESTING,
+            Self::NextNested => STREAM_ACTION_NEXT_NESTED,
+            Self::PrevNested => STREAM_ACTION_PREV_NESTED,
+            Self::CloseNested => STREAM_ACTION_CLOSE_NESTED,
+            Self::JumpToNestedPost => STREAM_ACTION_JUMP_TO_NESTED_POST,
+            Self::NestParent => STREAM_ACTION_NEST_PARENT,
+            Self::NestChild => STREAM_ACTION_NEST_CHILD,
+            Self::Activate => STREAM_ACTION_ACTIVATE,
+            Self::OpenBackground => STREAM_ACTION_OPEN_BACKGROUND,
+            Self::OpenPrivate => STREAM_ACTION_OPEN_PRIVATE,
+            Self::OpenPrivateBackground => STREAM_ACTION_OPEN_PRIVATE_BACKGROUND,
+            Self::ToggleInlineExpand => STREAM_ACTION_TOGGLE_INLINE_EXPAND,
+            Self::TogglePostMediaExpand => STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
+            Self::ToggleAllMediaExpand => STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
+            Self::ZoomMedia => STREAM_ACTION_ZOOM_MEDIA,
+            Self::OpenLightbox => STREAM_ACTION_OPEN_LIGHTBOX,
+            Self::PrevAttachment => STREAM_ACTION_PREV_ATTACHMENT,
+            Self::NextAttachment => STREAM_ACTION_NEXT_ATTACHMENT,
+            Self::OpenExternalMedia => STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
+            Self::OpenInBrowser => STREAM_ACTION_OPEN_IN_BROWSER,
+            Self::Refresh => STREAM_ACTION_REFRESH,
+            Self::ToggleAutoRefresh => STREAM_ACTION_TOGGLE_AUTO_REFRESH,
+            Self::ToggleMediaOnly => STREAM_ACTION_TOGGLE_MEDIA_ONLY,
+            Self::CopyText => STREAM_ACTION_COPY_TEXT,
+            Self::DeletePost => STREAM_ACTION_DELETE_POST,
+            Self::ToggleSelection => STREAM_ACTION_TOGGLE_SELECTION,
+            Self::ClearSelection => STREAM_ACTION_CLEAR_SELECTION,
+            Self::ToggleSelectedOnly => STREAM_ACTION_TOGGLE_SELECTED_ONLY,
+            Self::ScreenshotSelected => STREAM_ACTION_SCREENSHOT_SELECTED,
+            Self::ScreenshotStream => STREAM_ACTION_SCREENSHOT_STREAM,
+            Self::ScreenshotSaveAs => STREAM_ACTION_SCREENSHOT_SAVE_AS,
+            Self::OpenComposer => STREAM_ACTION_OPEN_COMPOSER,
+            Self::ReplyPost => STREAM_ACTION_REPLY_POST,
+            Self::SubmitComposer => STREAM_ACTION_SUBMIT_COMPOSER,
+            Self::PasteComposer => STREAM_ACTION_PASTE_COMPOSER,
+            Self::AttachComposer => STREAM_ACTION_ATTACH_COMPOSER,
+            Self::ToggleArchiveThread => STREAM_ACTION_TOGGLE_ARCHIVE_THREAD,
+            Self::ArchiveThreadFullMedia => STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA,
+            Self::SaveFocusedMedia => STREAM_ACTION_SAVE_FOCUSED_MEDIA,
+            Self::SaveFocusedMediaAs => STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS,
+            Self::OpenFileExplorer => STREAM_ACTION_OPEN_FILE_EXPLORER,
+        }
+    }
+
+    /// Bridges the 15 domain-neutral navigation/scroll/selection variants directly into
+    /// [`crate::StreamCommand`].
+    pub const fn as_stream_command(self) -> Option<crate::StreamCommand> {
+        match self {
+            Self::Next => Some(crate::StreamCommand::Next),
+            Self::Prev => Some(crate::StreamCommand::Prev),
+            Self::Top => Some(crate::StreamCommand::Top),
+            Self::Bottom => Some(crate::StreamCommand::Bottom),
+            Self::AlignTop => Some(crate::StreamCommand::AlignTop),
+            Self::AlignBottom => Some(crate::StreamCommand::AlignBottom),
+            Self::ScrollUp => Some(crate::StreamCommand::ScrollUp),
+            Self::ScrollDown => Some(crate::StreamCommand::ScrollDown),
+            Self::PageUp => Some(crate::StreamCommand::PageUp),
+            Self::PageDown => Some(crate::StreamCommand::PageDown),
+            Self::JumpBack => Some(crate::StreamCommand::JumpBack),
+            Self::JumpForward => Some(crate::StreamCommand::JumpForward),
+            Self::ToggleSelection => Some(crate::StreamCommand::ToggleSelection),
+            Self::ClearSelection => Some(crate::StreamCommand::ClearSelection),
+            Self::ToggleSelectedOnly => Some(crate::StreamCommand::ToggleSelectedOnly),
+            _ => None,
+        }
+    }
+
+    /// Bridges the 20 stream + nested-tree navigation variants directly into
+    /// [`crate::NestedStreamCommand`].
+    pub const fn as_nested_stream_command(self) -> Option<crate::NestedStreamCommand> {
+        if let Some(cmd) = self.as_stream_command() {
+            return Some(crate::NestedStreamCommand::Stream(cmd));
+        }
+        match self {
+            Self::NestParent => Some(crate::NestedStreamCommand::NestParent),
+            Self::NestChild => Some(crate::NestedStreamCommand::NestChild),
+            Self::NextNested => Some(crate::NestedStreamCommand::NextNested),
+            Self::PrevNested => Some(crate::NestedStreamCommand::PrevNested),
+            Self::JumpToNestedPost => Some(crate::NestedStreamCommand::JumpToNestedPost),
+            _ => None,
+        }
+    }
+}
+
+/// Canonical 54-action `SharedKeybind` registry (`ShellSettings::stream_keybinds`) governing
 /// `UnifiedFeed` and opted-in stream/composer plugins (`ChanPlugin`, `XPlugin`, `RedditPlugin`, `NotesPlugin`)
 /// with zero [`ShellCommand`] collisions.
 pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
@@ -2707,5 +3000,35 @@ mod tests {
         assert!(parse_keybind_sequence_csv("Ctrl+,, ").is_err());
         assert!(parse_keybind_sequence_csv(", , ").is_err());
         assert!(parse_keybind_sequence_csv("Ctrl+").is_err());
+    }
+
+    #[test]
+    fn test_shared_stream_action_round_trip_covers_all_default_specs() {
+        let specs = default_stream_keybind_specs();
+        assert_eq!(
+            specs.len(),
+            SharedStreamAction::ALL.len(),
+            "SharedStreamAction::ALL must match default_stream_keybind_specs() count"
+        );
+        for (spec, expected) in specs.iter().zip(SharedStreamAction::ALL.iter().copied()) {
+            let parsed = SharedStreamAction::from_action_id(&spec.action_id);
+            assert_eq!(
+                parsed,
+                Some(expected),
+                "spec action_id '{}' must parse to {:?}",
+                spec.action_id,
+                expected
+            );
+            assert_eq!(expected.as_action_id(), spec.action_id);
+            assert_eq!(
+                expected.as_stream_command(),
+                crate::StreamCommand::from_action_name(&spec.action_id)
+            );
+            assert_eq!(
+                expected.as_nested_stream_command(),
+                crate::NestedStreamCommand::from_action_name(&spec.action_id)
+            );
+        }
+        assert_eq!(SharedStreamAction::from_action_id("nonexistent_action"), None);
     }
 }

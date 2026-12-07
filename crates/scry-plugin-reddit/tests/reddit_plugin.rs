@@ -3887,7 +3887,8 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
         .expect("persist comment media");
 
     // 2. agent_list_archives: newest-first, excludes rolling, honors query / full_media_only / pagination
-    let all_arch = core
+    let ops = core.agent_ops().expect("reddit agent_ops");
+    let all_arch = ops
         .agent_list_archives(&ctx, &AgentArchiveListOptions::default())
         .expect("list archives");
     assert_eq!(all_arch.len(), 2);
@@ -3898,7 +3899,7 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
     assert_eq!(all_arch[1].thread_id, "arch_old");
     assert!(!all_arch[1].is_full_media_archived);
 
-    let full_only = core
+    let full_only = ops
         .agent_list_archives(
             &ctx,
             &AgentArchiveListOptions {
@@ -3910,7 +3911,7 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
     assert_eq!(full_only.len(), 1);
     assert_eq!(full_only[0].thread_id, "arch_new");
 
-    let queried = core
+    let queried = ops
         .agent_list_archives(
             &ctx,
             &AgentArchiveListOptions {
@@ -3922,7 +3923,7 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
     assert_eq!(queried.len(), 1);
     assert_eq!(queried[0].thread_id, "arch_old");
 
-    let paged = core
+    let paged = ops
         .agent_list_archives(
             &ctx,
             &AgentArchiveListOptions {
@@ -3936,7 +3937,7 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
     assert_eq!(paged[0].thread_id, "arch_old");
 
     // 3. agent_search(Archive)
-    let search_hits = core
+    let search_hits = ops
         .agent_search(
             &ctx,
             &AgentSearchOptions {
@@ -3957,7 +3958,7 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
 
     // 4. agent_fetch on archived thread (full, paginated, post_ids, media_only)
     let thread_url = "https://www.reddit.com/r/rust/comments/arch_new/async_rust_architecture/";
-    let doc = core
+    let doc = ops
         .agent_fetch(&ctx, thread_url, &AgentFetchOptions::default())
         .expect("fetch archived thread");
     assert_eq!(doc.plugin_id, "reddit");
@@ -3981,7 +3982,7 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
         Some(cached_comment_img.clone())
     );
 
-    let paged_doc = core
+    let paged_doc = ops
         .agent_fetch(
             &ctx,
             thread_url,
@@ -3996,7 +3997,7 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
     assert_eq!(paged_doc.items.len(), 1);
     assert_eq!(paged_doc.items[0].id, "c10");
 
-    let media_only_doc = core
+    let media_only_doc = ops
         .agent_fetch(
             &ctx,
             thread_url,
@@ -4010,7 +4011,7 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
     assert_eq!(media_only_doc.items[0].id, "arch_new");
     assert_eq!(media_only_doc.items[1].id, "c11");
 
-    let by_id_doc = core
+    let by_id_doc = ops
         .agent_fetch(
             &ctx,
             thread_url,
@@ -4024,7 +4025,7 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
     assert_eq!(by_id_doc.items[0].id, "c11");
 
     // 5. agent_save_media from local RedditStore into SavedMedia (OP & comment media)
-    let saved_op = core
+    let saved_op = ops
         .agent_save_media(&ctx, thread_url, None, 0, None)
         .expect("save OP media into SavedMedia");
     assert_eq!(saved_op.plugin_id, "reddit");
@@ -4035,7 +4036,7 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
     assert_eq!(std::fs::read(&saved_op.saved_path).expect("read saved"), TINY_PNG);
 
     let explicit_out = sandbox.path().join("exports").join("diagram.png");
-    let saved_comment = core
+    let saved_comment = ops
         .agent_save_media(&ctx, thread_url, Some("c11"), 0, Some(&explicit_out))
         .expect("save comment media to explicit path");
     assert_eq!(saved_comment.saved_path, explicit_out);

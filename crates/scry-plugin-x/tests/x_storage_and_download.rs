@@ -2810,9 +2810,10 @@ fn agent_bridge_lists_archives_searches_fetches_and_saves_media_from_local_x_sto
         .expect("ingest rolling thread");
 
     let core = XCore::new();
+    let ops = core.agent_ops().expect("x agent_ops");
 
     // 2. agent_list_archives: newest-first, excludes unpinned rolling thread, supports filters & pagination
-    let all_archives = core
+    let all_archives = ops
         .agent_list_archives(&ctx, &AgentArchiveListOptions::default())
         .expect("agent_list_archives");
     assert_eq!(all_archives.len(), 2);
@@ -2826,7 +2827,7 @@ fn agent_bridge_lists_archives_searches_fetches_and_saves_media_from_local_x_sto
     assert_eq!(all_archives[1].thread_id, "8100");
     assert!(!all_archives[1].is_full_media_archived);
 
-    let full_media_only = core
+    let full_media_only = ops
         .agent_list_archives(
             &ctx,
             &AgentArchiveListOptions {
@@ -2838,7 +2839,7 @@ fn agent_bridge_lists_archives_searches_fetches_and_saves_media_from_local_x_sto
     assert_eq!(full_media_only.len(), 1);
     assert_eq!(full_media_only[0].thread_id, "8200");
 
-    let filtered = core
+    let filtered = ops
         .agent_list_archives(
             &ctx,
             &AgentArchiveListOptions {
@@ -2851,7 +2852,7 @@ fn agent_bridge_lists_archives_searches_fetches_and_saves_media_from_local_x_sto
     assert_eq!(filtered[0].thread_id, "8100");
 
     // 3. agent_search(Archive): matches both focal post and reply text, respects handle target
-    let reply_hits = core
+    let reply_hits = ops
         .agent_search(
             &ctx,
             &AgentSearchOptions {
@@ -2871,7 +2872,7 @@ fn agent_bridge_lists_archives_searches_fetches_and_saves_media_from_local_x_sto
     assert!(reply_hits[0].is_archived);
     assert!(reply_hits[0].is_full_media_archived);
 
-    let target_miss = core
+    let target_miss = ops
         .agent_search(
             &ctx,
             &AgentSearchOptions {
@@ -2886,7 +2887,7 @@ fn agent_bridge_lists_archives_searches_fetches_and_saves_media_from_local_x_sto
     assert!(target_miss.is_empty());
 
     // 4. agent_fetch on archived thread returns normalized AgentDocument with local_path on media
-    let doc = core
+    let doc = ops
         .agent_fetch(
             &ctx,
             "https://x.com/rust_dev/status/8200",
@@ -2908,7 +2909,7 @@ fn agent_bridge_lists_archives_searches_fetches_and_saves_media_from_local_x_sto
     assert_eq!(doc.items[1].id, "8201");
     assert_eq!(doc.items[1].parent_id.as_deref(), Some("8200"));
 
-    let filtered_doc = core
+    let filtered_doc = ops
         .agent_fetch(
             &ctx,
             "https://x.com/rust_dev/status/8200",
@@ -2923,7 +2924,7 @@ fn agent_bridge_lists_archives_searches_fetches_and_saves_media_from_local_x_sto
     assert_eq!(filtered_doc.items[0].id, "8201");
 
     // 5. agent_save_media exports local XStore orig media into ctx.saved_media_dir and custom path
-    let saved = core
+    let saved = ops
         .agent_save_media(
             &ctx,
             "https://x.com/rust_dev/status/8200",
@@ -2942,7 +2943,7 @@ fn agent_bridge_lists_archives_searches_fetches_and_saves_media_from_local_x_sto
     );
 
     let explicit_out = sandbox.join("exported").join("custom_x_media.png");
-    let saved_explicit = core
+    let saved_explicit = ops
         .agent_save_media(
             &ctx,
             "https://x.com/rust_dev/status/8200",

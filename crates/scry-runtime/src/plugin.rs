@@ -755,6 +755,95 @@ pub struct ScrollIntent {
     pub op: ScrollOp,
 }
 
+/// Translates a [`scry_core::StreamScrollTarget`] into a toolkit-free [`ScrollIntent`] using
+/// caller-provided `item_key_at` (`index -> Option<u64>`) and `sub_path_of`
+/// (`SubKey -> Option<Vec<u64>>`) projections.
+pub fn stream_scroll_target_to_intent<SubKey>(
+    tab_id: TabId,
+    scroller: StreamScrollerKind,
+    target: scry_core::StreamScrollTarget<SubKey>,
+    mut item_key_at: impl FnMut(usize) -> Option<u64>,
+    mut sub_path_of: impl FnMut(SubKey) -> Option<Vec<u64>>,
+) -> Option<ScrollIntent> {
+    let op = match target {
+        scry_core::StreamScrollTarget::SnapStart => ScrollOp::SnapTop,
+        scry_core::StreamScrollTarget::SnapEnd => ScrollOp::SnapBottom,
+        scry_core::StreamScrollTarget::FocusStep {
+            index,
+            sub_key,
+            is_down,
+        } => ScrollOp::AlignItem {
+            item_key: item_key_at(index)?,
+            sub_path: sub_key.and_then(&mut sub_path_of),
+            slot: ScrollSlot::Card,
+            mode: ScrollAlignMode::FocusStep { is_down },
+        },
+        scry_core::StreamScrollTarget::FocusBody {
+            index,
+            sub_key,
+            is_down,
+        } => ScrollOp::AlignItem {
+            item_key: item_key_at(index)?,
+            sub_path: sub_key.and_then(&mut sub_path_of),
+            slot: ScrollSlot::Body,
+            mode: ScrollAlignMode::FocusStep { is_down },
+        },
+        scry_core::StreamScrollTarget::AlignEdge {
+            index,
+            sub_key,
+            align_top,
+        } => ScrollOp::AlignItem {
+            item_key: item_key_at(index)?,
+            sub_path: sub_key.and_then(&mut sub_path_of),
+            slot: ScrollSlot::Card,
+            mode: ScrollAlignMode::AlignEdge { align_top },
+        },
+        scry_core::StreamScrollTarget::AlignBody {
+            index,
+            sub_key,
+            align_top,
+        } => ScrollOp::AlignItem {
+            item_key: item_key_at(index)?,
+            sub_path: sub_key.and_then(&mut sub_path_of),
+            slot: ScrollSlot::Body,
+            mode: ScrollAlignMode::AlignEdge { align_top },
+        },
+    };
+    Some(ScrollIntent {
+        tab_id,
+        scroller,
+        op,
+    })
+}
+
+/// Translates a [`scry_core::NestedStreamOutcome`] (`scroll_to_y` / `scroll_delta` /
+/// `scroll_target`) into a toolkit-free [`ScrollIntent`].
+pub fn nested_stream_outcome_to_scroll_intent<SubKey: Clone>(
+    tab_id: TabId,
+    scroller: StreamScrollerKind,
+    outcome: &scry_core::NestedStreamOutcome<SubKey>,
+    item_key_at: impl FnMut(usize) -> Option<u64>,
+    sub_path_of: impl FnMut(SubKey) -> Option<Vec<u64>>,
+) -> Option<ScrollIntent> {
+    if let Some(y) = outcome.scroll_to_y {
+        return Some(ScrollIntent {
+            tab_id,
+            scroller,
+            op: ScrollOp::ScrollToY(y),
+        });
+    }
+    if let Some(delta) = outcome.scroll_delta {
+        return Some(ScrollIntent {
+            tab_id,
+            scroller,
+            op: ScrollOp::ScrollBy(delta),
+        });
+    }
+    outcome.scroll_target.clone().and_then(|target| {
+        stream_scroll_target_to_intent(tab_id, scroller, target, item_key_at, sub_path_of)
+    })
+}
+
 /// Toolkit-free `Tab` / `Shift+Tab` focus traversal intent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FocusCycleIntent {
@@ -2204,6 +2293,19 @@ pub trait PluginCore: Any + Send + 'static {
         Err(1)
     }
 
+    /// Optional object-safe stateless headless capability facet covering `AgentBridge`
+    /// (`fetch`, `search`, `list_archives`, `save_media`, `archive_thread`) and `ArchiveExplorer`
+    /// (`delete_archive_entry`, `supports_archive_rescan`, `rescan_archive`), usable both
+    /// synchronously in CLI/MCP mode and off the GUI thread via `tokio::task::spawn_blocking`.
+    fn agent_ops(&self) -> Option<Arc<dyn PluginAgentOps>> {
+        None
+    }
+}
+
+/// Object-safe, stateless `'static + Send + Sync` capability facet exposed by a [`PluginCore`]
+/// via [`PluginCore::agent_ops`] for headless `AgentBridge` and off-thread `ArchiveExplorer` /
+/// `QuickSwitcher` operations.
+pub trait PluginAgentOps: Send + Sync + 'static {
     /// Headless `AgentBridge` read/fetch hook returning a normalized [`crate::agent_bridge::AgentDocument`]
     /// for a URL or route claimed by this plugin.
     fn agent_fetch(
@@ -2212,7 +2314,7 @@ pub trait PluginCore: Any + Send + 'static {
         _url: &str,
         _opts: &crate::agent_bridge::AgentFetchOptions,
     ) -> Result<crate::agent_bridge::AgentDocument, String> {
-        Err(format!("Plugin '{}' does not support agent fetch", self.id()))
+        Err("Plugin does not support agent fetch".to_string())
     }
 
     /// Headless `AgentBridge` search hook across local archives and/or live remote endpoints.
@@ -2224,7 +2326,7 @@ pub trait PluginCore: Any + Send + 'static {
         Ok(Vec::new())
     }
 
-    /// Headless `AgentBridge` archive-listing hook (also reused by the unified `scry://archive` Explorer).
+    /// Headless `AgentBridge` archive-listing hook (also reused off-thread by `scry://archive` and `QuickSwitcher`).
     fn agent_list_archives(
         &self,
         _ctx: &PluginContext,
@@ -2243,10 +2345,7 @@ pub trait PluginCore: Any + Send + 'static {
         _attachment_idx: usize,
         _output: Option<&std::path::Path>,
     ) -> Result<crate::agent_bridge::AgentSaveMediaResult, String> {
-        Err(format!(
-            "Plugin '{}' does not support agent media export",
-            self.id()
-        ))
+        Err("Plugin does not support agent media export".to_string())
     }
 
     /// Headless `AgentBridge` silent archiving hook (never writes to stdout, safe for MCP stdio).
@@ -2255,62 +2354,10 @@ pub trait PluginCore: Any + Send + 'static {
         _ctx: &PluginContext,
         _url: &str,
     ) -> Result<crate::agent_bridge::AgentArchiveEntry, String> {
-        Err(format!(
-            "Plugin '{}' does not support agent thread archiving",
-            self.id()
-        ))
+        Err("Plugin does not support agent thread archiving".to_string())
     }
 
-    /// Deletes a permanently archived entry (used by the unified `scry://archive` Explorer).
-    fn delete_archive_entry(
-        &self,
-        _ctx: &PluginContext,
-        _site: &str,
-        _container: &str,
-        _thread_id: &str,
-    ) -> Result<(), String> {
-        Err(format!(
-            "Plugin '{}' does not support archive deletion",
-            self.id()
-        ))
-    }
-
-    /// Returns `true` when this plugin exposes on-disk archive rescan / database rebuild actions
-    /// in the unified `scry://archive` Explorer (e.g., `ChanPlugin`).
-    fn supports_archive_rescan(&self) -> bool {
-        false
-    }
-
-    /// Optional `'static + Send + Sync` archive I/O runner enabling off-thread `ArchiveExplorer`
-    /// and `QuickSwitcher` SQLite/disk queries, deletions, and rescans without blocking the GUI thread.
-    fn archive_runner(&self) -> Option<Arc<dyn PluginArchiveRunner>> {
-        None
-    }
-
-    /// Rescans this plugin's local archive directory (or performs a clean DB rebuild when
-    /// `clean_rebuild` is `true`), returning a concise human-readable status summary.
-    fn rescan_archive(
-        &self,
-        _ctx: &PluginContext,
-        _clean_rebuild: bool,
-    ) -> Result<String, String> {
-        Err(format!(
-            "Plugin '{}' does not support archive rescan",
-            self.id()
-        ))
-    }
-}
-
-/// Stateless `'static + Send + Sync` archive I/O runner supplied by a [`PluginCore`] so
-/// [`crate::ShellCore`] can execute `ArchiveExplorer` and `QuickSwitcher` SQLite/disk queries,
-/// deletions, and rescans off the GUI thread via `tokio::task::spawn_blocking`.
-pub trait PluginArchiveRunner: Send + Sync + 'static {
-    fn list_archives(
-        &self,
-        ctx: &PluginContext,
-        opts: &crate::agent_bridge::AgentArchiveListOptions,
-    ) -> Result<Vec<crate::agent_bridge::AgentArchiveEntry>, String>;
-
+    /// Deletes a permanently archived entry (used off-thread by `scry://archive`).
     fn delete_archive_entry(
         &self,
         _ctx: &PluginContext,
@@ -2321,6 +2368,14 @@ pub trait PluginArchiveRunner: Send + Sync + 'static {
         Err("Plugin does not support archive deletion".to_string())
     }
 
+    /// Returns `true` when this plugin exposes on-disk archive rescan / database rebuild actions
+    /// in the unified `scry://archive` Explorer (e.g., `ChanPlugin`).
+    fn supports_archive_rescan(&self) -> bool {
+        false
+    }
+
+    /// Rescans this plugin's local archive directory (or performs a clean DB rebuild when
+    /// `clean_rebuild` is `true`), returning a concise human-readable status summary.
     fn rescan_archive(
         &self,
         _ctx: &PluginContext,

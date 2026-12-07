@@ -8,7 +8,7 @@ use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::Arc;
 
-use scry_core::{FeedItem, PluginCliSubcommand, ShellSettings, TabId, TabTree};
+use scry_core::{FeedItem, ShellSettings, TabId, TabTree};
 use iced::widget::{container, text};
 use iced::{Element, Length, Subscription, Task, Widget};
 
@@ -850,52 +850,6 @@ impl AsRef<RuntimeRouter> for ViewRouter {
 impl AsMut<RuntimeRouter> for ViewRouter {
     fn as_mut(&mut self) -> &mut RuntimeRouter {
         &mut self.runtime
-    }
-}
-
-impl CliDispatchHost for ViewRouter {
-    fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])> {
-        self.runtime.cli_subcommand_specs()
-    }
-
-    fn claim_plugin_for_cli_url(
-        &self,
-        profile: &ShellProfile,
-        url: &str,
-        shell_settings: &ShellSettings,
-        is_standalone: bool,
-        explicit_config: Option<&std::path::Path>,
-    ) -> Option<&'static str> {
-        self.runtime.claim_plugin_for_cli_url(
-            profile,
-            url,
-            shell_settings,
-            is_standalone,
-            explicit_config,
-        )
-    }
-
-    fn execute_shell_cli(
-        &self,
-        profile: &ShellProfile,
-        shell_settings: &ShellSettings,
-        subcommand: &str,
-        args: &[String],
-    ) -> Result<(), i32> {
-        self.runtime
-            .execute_shell_cli(profile, shell_settings, subcommand, args)
-    }
-
-    fn execute_plugin_cli(
-        &self,
-        profile: &ShellProfile,
-        shell_settings: &ShellSettings,
-        plugin_id: &str,
-        subcommand: &str,
-        args: &[String],
-    ) -> Result<(), i32> {
-        self.runtime
-            .execute_plugin_cli(profile, shell_settings, plugin_id, subcommand, args)
     }
 }
 

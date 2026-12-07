@@ -4,17 +4,15 @@ use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
-use std::path::Path;
 
 use scry_core::{
-    KeyModifiers, PluginCliSubcommand, PluginKeybindSpec, ShellSettings, ShellTabKind, TabId,
-    WorkspaceEffects,
+    KeyModifiers, ShellSettings, ShellTabKind, TabId, WorkspaceEffects,
 };
 use scry_runtime::{
-    CliDispatchHost, FocusTarget, MediaStore, PluginCore, PluginEvent, PluginOutcome, PluginRoute,
-    PluginRouteMeta, PluginSettingsSummary, PluginSnapshot, PluginTopology, PluginUpdateContext,
+    FocusTarget, MediaStore, PluginCore, PluginEvent, PluginOutcome, PluginRoute,
+    PluginRouteMeta, PluginSnapshot, PluginTopology, PluginUpdateContext,
     RouterMessage, RuntimeRouter, RuntimeWindowId, SYSTEM_PLUGIN_ID, ScrollIntent,
-    SettingsPluginHost, ShellProfile, ShellWorkspace, ViewLifecycleStep, collect_view_descendants,
+    ShellWorkspace, ViewLifecycleStep, collect_view_descendants,
 };
 
 use crate::plugin::{
@@ -621,49 +619,9 @@ impl ViewRouterRef<'_> {
     }
 }
 
-impl CliDispatchHost for ViewRouterRef<'_> {
-    fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])> {
-        self.runtime.cli_subcommand_specs()
-    }
-
-    fn claim_plugin_for_cli_url(
-        &self,
-        profile: &ShellProfile,
-        url: &str,
-        shell_settings: &ShellSettings,
-        is_standalone: bool,
-        explicit_config: Option<&std::path::Path>,
-    ) -> Option<&'static str> {
-        self.runtime.claim_plugin_for_cli_url(
-            profile,
-            url,
-            shell_settings,
-            is_standalone,
-            explicit_config,
-        )
-    }
-
-    fn execute_shell_cli(
-        &self,
-        profile: &ShellProfile,
-        shell_settings: &ShellSettings,
-        subcommand: &str,
-        args: &[String],
-    ) -> Result<(), i32> {
+impl AsRef<RuntimeRouter> for ViewRouterRef<'_> {
+    fn as_ref(&self) -> &RuntimeRouter {
         self.runtime
-            .execute_shell_cli(profile, shell_settings, subcommand, args)
-    }
-
-    fn execute_plugin_cli(
-        &self,
-        profile: &ShellProfile,
-        shell_settings: &ShellSettings,
-        plugin_id: &str,
-        subcommand: &str,
-        args: &[String],
-    ) -> Result<(), i32> {
-        self.runtime
-            .execute_plugin_cli(profile, shell_settings, plugin_id, subcommand, args)
     }
 }
 
@@ -711,107 +669,15 @@ impl ViewRouterMut<'_> {
     }
 }
 
-impl SettingsPluginHost for ViewRouterMut<'_> {
-    fn registered_ids(&self) -> Vec<&str> {
-        self.runtime.registered_ids()
-    }
-
-    fn settings_summaries(
-        &self,
-        settings: &ShellSettings,
-        is_standalone: bool,
-    ) -> Vec<PluginSettingsSummary> {
-        self.runtime.settings_summaries(settings, is_standalone)
-    }
-
-    fn plugin_keybind_specs(&self, plugin_id: &str) -> Vec<PluginKeybindSpec> {
-        self.runtime.plugin_keybind_specs(plugin_id)
-    }
-
-    fn legacy_shared_keybind_migrations(
-        &self,
-    ) -> Vec<(&str, &'static [(&'static str, &'static str)])> {
+impl AsRef<RuntimeRouter> for ViewRouterMut<'_> {
+    fn as_ref(&self) -> &RuntimeRouter {
         self.runtime
-            .legacy_shared_keybind_migrations()
-            .into_iter()
-            .map(|(pid, m)| (pid as &str, m))
-            .collect()
     }
+}
 
-    fn recompile_plugin_keybinds(&mut self, settings: &ShellSettings) {
-        self.runtime.recompile_plugin_keybinds(settings);
-    }
-
-    fn export_all_plugin_settings(&self) -> HashMap<String, serde_json::Value> {
-        self.runtime.export_all_plugin_settings()
-    }
-
-    fn import_all_plugin_settings_with_writer(
-        &mut self,
-        plugins: &HashMap<String, serde_json::Value>,
-        profile: &ShellProfile,
-        settings: &ShellSettings,
-        write_fn: &mut dyn FnMut(&Path, &str),
-    ) -> Result<usize, String> {
+impl AsMut<RuntimeRouter> for ViewRouterMut<'_> {
+    fn as_mut(&mut self) -> &mut RuntimeRouter {
         self.runtime
-            .import_all_plugin_settings_with_writer(plugins, profile, settings, write_fn)
-    }
-
-    fn save_plugin_settings_with_writer(
-        &self,
-        plugin_id: &str,
-        profile: &ShellProfile,
-        settings: &ShellSettings,
-        write_fn: &mut dyn FnMut(&Path, &str),
-    ) {
-        self.runtime
-            .save_plugin_settings_with_writer(plugin_id, profile, settings, write_fn);
-    }
-
-    fn reset_plugin_settings_with_writer(
-        &mut self,
-        plugin_id: &str,
-        profile: &ShellProfile,
-        settings: &ShellSettings,
-        write_fn: &mut dyn FnMut(&Path, &str),
-    ) -> bool {
-        self.runtime
-            .reset_plugin_settings_with_writer(plugin_id, profile, settings, write_fn)
-    }
-
-    fn reset_all_plugin_settings_with_writer(
-        &mut self,
-        profile: &ShellProfile,
-        settings: &ShellSettings,
-        write_fn: &mut dyn FnMut(&Path, &str),
-    ) {
-        self.runtime
-            .reset_all_plugin_settings_with_writer(profile, settings, write_fn);
-    }
-
-    fn plugin_cookie_store(&self, plugin_id: &str) -> Option<scry_runtime::SharedCookieStore> {
-        self.runtime.plugin_cookie_store(plugin_id)
-    }
-
-    fn plugin_cookie_domains(&self, plugin_id: &str) -> Vec<scry_core::CookieDomainSpec> {
-        self.runtime.plugin_cookie_domains(plugin_id)
-    }
-
-    fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
-        self.runtime.notify_plugin_cookies_updated(plugin_id);
-    }
-
-    fn sync_shell_settings(&mut self, settings: &ShellSettings) {
-        self.runtime.sync_shell_settings(settings);
-    }
-
-    fn enabled_plugin_cookie_targets(
-        &self,
-        settings: &ShellSettings,
-        is_standalone: bool,
-    ) -> Vec<scry_runtime::PluginCookieTarget> {
-        self.runtime
-            .enabled_plugin_cookie_targets(settings, is_standalone)
     }
 }
 
@@ -1265,152 +1131,14 @@ impl ViewRouter {
     }
 }
 
-impl CliDispatchHost for ViewRouter {
-    fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])> {
-        self.runtime.cli_subcommand_specs()
-    }
-
-    fn claim_plugin_for_cli_url(
-        &self,
-        profile: &ShellProfile,
-        url: &str,
-        shell_settings: &ShellSettings,
-        is_standalone: bool,
-        explicit_config: Option<&std::path::Path>,
-    ) -> Option<&'static str> {
-        self.runtime.claim_plugin_for_cli_url(
-            profile,
-            url,
-            shell_settings,
-            is_standalone,
-            explicit_config,
-        )
-    }
-
-    fn execute_shell_cli(
-        &self,
-        profile: &ShellProfile,
-        shell_settings: &ShellSettings,
-        subcommand: &str,
-        args: &[String],
-    ) -> Result<(), i32> {
-        self.runtime
-            .execute_shell_cli(profile, shell_settings, subcommand, args)
-    }
-
-    fn execute_plugin_cli(
-        &self,
-        profile: &ShellProfile,
-        shell_settings: &ShellSettings,
-        plugin_id: &str,
-        subcommand: &str,
-        args: &[String],
-    ) -> Result<(), i32> {
-        self.runtime
-            .execute_plugin_cli(profile, shell_settings, plugin_id, subcommand, args)
+impl AsRef<RuntimeRouter> for ViewRouter {
+    fn as_ref(&self) -> &RuntimeRouter {
+        &self.runtime
     }
 }
 
-impl SettingsPluginHost for ViewRouter {
-    fn registered_ids(&self) -> Vec<&str> {
-        self.runtime.registered_ids()
-    }
-
-    fn settings_summaries(
-        &self,
-        settings: &ShellSettings,
-        is_standalone: bool,
-    ) -> Vec<PluginSettingsSummary> {
-        self.runtime.settings_summaries(settings, is_standalone)
-    }
-
-    fn plugin_keybind_specs(&self, plugin_id: &str) -> Vec<PluginKeybindSpec> {
-        self.runtime.plugin_keybind_specs(plugin_id)
-    }
-
-    fn legacy_shared_keybind_migrations(
-        &self,
-    ) -> Vec<(&str, &'static [(&'static str, &'static str)])> {
-        self.runtime
-            .legacy_shared_keybind_migrations()
-            .into_iter()
-            .map(|(pid, m)| (pid as &str, m))
-            .collect()
-    }
-
-    fn recompile_plugin_keybinds(&mut self, settings: &ShellSettings) {
-        self.runtime.recompile_plugin_keybinds(settings);
-    }
-
-    fn export_all_plugin_settings(&self) -> HashMap<String, serde_json::Value> {
-        self.runtime.export_all_plugin_settings()
-    }
-
-    fn import_all_plugin_settings_with_writer(
-        &mut self,
-        plugins: &HashMap<String, serde_json::Value>,
-        profile: &ShellProfile,
-        settings: &ShellSettings,
-        write_fn: &mut dyn FnMut(&Path, &str),
-    ) -> Result<usize, String> {
-        self.runtime
-            .import_all_plugin_settings_with_writer(plugins, profile, settings, write_fn)
-    }
-
-    fn save_plugin_settings_with_writer(
-        &self,
-        plugin_id: &str,
-        profile: &ShellProfile,
-        settings: &ShellSettings,
-        write_fn: &mut dyn FnMut(&Path, &str),
-    ) {
-        self.runtime
-            .save_plugin_settings_with_writer(plugin_id, profile, settings, write_fn);
-    }
-
-    fn reset_plugin_settings_with_writer(
-        &mut self,
-        plugin_id: &str,
-        profile: &ShellProfile,
-        settings: &ShellSettings,
-        write_fn: &mut dyn FnMut(&Path, &str),
-    ) -> bool {
-        self.runtime
-            .reset_plugin_settings_with_writer(plugin_id, profile, settings, write_fn)
-    }
-
-    fn reset_all_plugin_settings_with_writer(
-        &mut self,
-        profile: &ShellProfile,
-        settings: &ShellSettings,
-        write_fn: &mut dyn FnMut(&Path, &str),
-    ) {
-        self.runtime
-            .reset_all_plugin_settings_with_writer(profile, settings, write_fn);
-    }
-
-    fn plugin_cookie_store(&self, plugin_id: &str) -> Option<scry_runtime::SharedCookieStore> {
-        self.runtime.plugin_cookie_store(plugin_id)
-    }
-
-    fn plugin_cookie_domains(&self, plugin_id: &str) -> Vec<scry_core::CookieDomainSpec> {
-        self.runtime.plugin_cookie_domains(plugin_id)
-    }
-
-    fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
-        self.runtime.notify_plugin_cookies_updated(plugin_id);
-    }
-
-    fn sync_shell_settings(&mut self, settings: &ShellSettings) {
-        self.runtime.sync_shell_settings(settings);
-    }
-
-    fn enabled_plugin_cookie_targets(
-        &self,
-        settings: &ShellSettings,
-        is_standalone: bool,
-    ) -> Vec<scry_runtime::PluginCookieTarget> {
-        self.runtime
-            .enabled_plugin_cookie_targets(settings, is_standalone)
+impl AsMut<RuntimeRouter> for ViewRouter {
+    fn as_mut(&mut self) -> &mut RuntimeRouter {
+        &mut self.runtime
     }
 }

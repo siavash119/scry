@@ -110,7 +110,7 @@ pub use keybind::{
     STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_POST_NESTING,
     STREAM_ACTION_TOGGLE_SELECTED_ONLY, STREAM_ACTION_TOGGLE_SELECTION,
     STREAM_ACTION_TOGGLE_SUB_NESTING, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
-    SequenceMatchOutcome, ShellCommand, assign_keybind_exclusive, assign_plugin_keybind_exclusive,
+    SequenceMatchOutcome, SharedStreamAction, ShellCommand, assign_keybind_exclusive, assign_plugin_keybind_exclusive,
     assign_shell_keybind_exclusive, compile_action_map, deduplicate_keybind_sequences,
     default_shell_keybinds, default_stream_keybind_specs, extract_candidate_chords,
     is_editing_chord_blocked_in_input, parse_action_with_compiled, parse_keybind_sequence_csv,

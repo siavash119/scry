@@ -993,9 +993,10 @@ mod tests {
     fn test_agent_list_archives_filters_paginates_and_builds_canonical_urls() {
         let (_sandbox, ctx) = seed_archived_chan_sandbox("chan_agent_list_archives");
         let core = ChanCore::new();
+        let ops = core.agent_ops().expect("chan agent_ops");
 
         // All archives
-        let all = core
+        let all = ops
             .agent_list_archives(&ctx, &AgentArchiveListOptions::default())
             .expect("list all archives");
         assert_eq!(all.len(), 2);
@@ -1010,7 +1011,7 @@ mod tests {
         }));
 
         // full_media_only filter
-        let full_only = core
+        let full_only = ops
             .agent_list_archives(
                 &ctx,
                 &AgentArchiveListOptions {
@@ -1023,7 +1024,7 @@ mod tests {
         assert_eq!(full_only[0].thread_id, "5005");
 
         // query filter
-        let queried = core
+        let queried = ops
             .agent_list_archives(
                 &ctx,
                 &AgentArchiveListOptions {
@@ -1037,7 +1038,7 @@ mod tests {
         assert_eq!(queried[0].thread_id, "7001");
 
         // offset + limit pagination
-        let paged = core
+        let paged = ops
             .agent_list_archives(
                 &ctx,
                 &AgentArchiveListOptions {
@@ -1054,8 +1055,9 @@ mod tests {
     fn test_agent_search_archive_scope_and_board_target_filter() {
         let (_sandbox, ctx) = seed_archived_chan_sandbox("chan_agent_search");
         let core = ChanCore::new();
+        let ops = core.agent_ops().expect("chan agent_ops");
 
-        let hits = core
+        let hits = ops
             .agent_search(
                 &ctx,
                 &AgentSearchOptions {
@@ -1076,7 +1078,7 @@ mod tests {
         assert!(hits[0].is_full_media_archived);
 
         // Wrong board target returns empty
-        let wrong_board = core
+        let wrong_board = ops
             .agent_search(
                 &ctx,
                 &AgentSearchOptions {
@@ -1095,9 +1097,10 @@ mod tests {
     fn test_agent_fetch_local_archived_thread_with_pagination_and_media_only() {
         let (_sandbox, ctx) = seed_archived_chan_sandbox("chan_agent_fetch");
         let core = ChanCore::new();
+        let ops = core.agent_ops().expect("chan agent_ops");
 
         // Full fetch
-        let doc = core
+        let doc = ops
             .agent_fetch(
                 &ctx,
                 "https://boards.4chan.org/g/thread/5005",
@@ -1138,7 +1141,7 @@ mod tests {
         assert_eq!(doc.items[2].reply_to_ids, vec!["5006".to_string()]);
 
         // Limit + offset pagination
-        let sliced = core
+        let sliced = ops
             .agent_fetch(
                 &ctx,
                 "/g/5005",
@@ -1156,7 +1159,7 @@ mod tests {
         assert_eq!(sliced.items[0].id, "5006");
 
         // media_only filter
-        let media_only = core
+        let media_only = ops
             .agent_fetch(
                 &ctx,
                 "/g/5005",
@@ -1175,8 +1178,9 @@ mod tests {
     fn test_agent_save_media_from_local_archive_into_saved_media() {
         let (_sandbox, ctx) = seed_archived_chan_sandbox("chan_agent_save_media");
         let core = ChanCore::new();
+        let ops = core.agent_ops().expect("chan agent_ops");
 
-        let res = core
+        let res = ops
             .agent_save_media(
                 &ctx,
                 "https://boards.4chan.org/g/thread/5005",
