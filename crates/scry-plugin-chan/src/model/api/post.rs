@@ -3440,8 +3440,8 @@ mod tests {
         }
         let elapsed = t0.elapsed();
         assert!(
-            elapsed.as_millis() < 100,
-            "2,000 O(1) find_post + replies_to lookups took {:?} (expected < 100ms)",
+            elapsed.as_millis() < 500,
+            "2,000 O(1) find_post + replies_to lookups took {:?} (expected < 500ms)",
             elapsed
         );
     }

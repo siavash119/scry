@@ -1903,7 +1903,11 @@ pub fn is_test_env() -> bool {
     }
     if let Ok(exe) = std::env::current_exe() {
         let path_str = exe.to_string_lossy();
-        if path_str.contains("/deps/") || path_str.contains("\\deps\\") {
+        if path_str.contains("/deps/")
+            || path_str.contains("\\deps\\")
+            || (path_str.contains("/build/") && path_str.contains("/out/"))
+            || (path_str.contains("\\build\\") && path_str.contains("\\out\\"))
+        {
             return true;
         }
     }

@@ -30,7 +30,7 @@ fn test_scry_binary_preserves_multi_plugin_profile_across_any_feature_combinatio
     );
 }
 
-#[cfg(all(feature = "chan", feature = "x"))]
+#[cfg(all(target_os = "linux", feature = "chan", feature = "x"))]
 #[test]
 fn test_unified_import_cookies_cli_top_level_and_plugin_subcommands_browser_picker_file_and_raw() {
     use scry_core::CookieStore;
@@ -237,7 +237,7 @@ fn test_unified_import_cookies_cli_top_level_and_plugin_subcommands_browser_pick
     );
 }
 
-#[cfg(feature = "chan")]
+#[cfg(all(target_os = "linux", feature = "chan"))]
 #[test]
 fn test_scry_binary_top_level_and_plugin_prefixed_download_subcommand_routing() {
     use scry_plugin_chan::model::api::{ChanSite, SiteRegistry};

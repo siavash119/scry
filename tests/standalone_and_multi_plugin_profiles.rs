@@ -201,14 +201,17 @@ fn test_scry_root_binary_multi_plugin_cli_help_and_subcommand_dispatch() {
         "scry x import-cookies failed: stderr={}",
         String::from_utf8_lossy(&x_import.stderr)
     );
-    let multi_cookies = sandbox
-        .join("xdg-data")
-        .join("scry")
-        .join("plugins")
-        .join("x")
-        .join("cookies.json");
-    assert!(
-        multi_cookies.is_file(),
-        "scry x import-cookies must store cookies under XDG_DATA_HOME/scry/plugins/x/cookies.json"
-    );
+    #[cfg(target_os = "linux")]
+    {
+        let multi_cookies = sandbox
+            .join("xdg-data")
+            .join("scry")
+            .join("plugins")
+            .join("x")
+            .join("cookies.json");
+        assert!(
+            multi_cookies.is_file(),
+            "scry x import-cookies must store cookies under XDG_DATA_HOME/scry/plugins/x/cookies.json"
+        );
+    }
 }

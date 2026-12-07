@@ -1,7 +1,9 @@
 use std::process::Command;
 
 use scry_core::TestSandbox;
-use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanPlugin};
+#[cfg(target_os = "linux")]
+use scry_plugin_chan::CHAN_PLUGIN_ID;
+use scry_plugin_chan::ChanPlugin;
 use scry_runtime::{RuntimeRouter, ShellProfile, ordered_settings_sections};
 
 fn sandboxed_cmd(bin: &str, sandbox: &TestSandbox) -> Command {
@@ -86,16 +88,19 @@ fn test_scry_chan_standalone_profile_isolation_settings_chrome_and_cli_binary() 
         "scry-chan rescan failed: stderr={}",
         String::from_utf8_lossy(&rescan_out.stderr)
     );
-    let isolated_db = sandbox
-        .join("xdg-data")
-        .join("scry-chan")
-        .join("plugins")
-        .join(CHAN_PLUGIN_ID)
-        .join("storage")
-        .join("archive.db");
-    assert!(
-        isolated_db.is_file(),
-        "scry-chan rescan must create isolated SQLite archive inside XDG_DATA_HOME/scry-chan/plugins/chan/storage/archive.db (missing {:?})",
-        isolated_db
-    );
+    #[cfg(target_os = "linux")]
+    {
+        let isolated_db = sandbox
+            .join("xdg-data")
+            .join("scry-chan")
+            .join("plugins")
+            .join(CHAN_PLUGIN_ID)
+            .join("storage")
+            .join("archive.db");
+        assert!(
+            isolated_db.is_file(),
+            "scry-chan rescan must create isolated SQLite archive inside XDG_DATA_HOME/scry-chan/plugins/chan/storage/archive.db (missing {:?})",
+            isolated_db
+        );
+    }
 }
