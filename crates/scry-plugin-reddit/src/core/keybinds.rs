@@ -1,0 +1,623 @@
+//! Keybind dispatch (`PluginEvent::KeybindAction`) for [`super::RedditCore`].
+
+use scry_core::{
+    CardMediaTileKind, FlatNestedTree, FlatTreeNeighbors, MediaKey, NavAction, NestedStreamCommand,
+    NestedStreamOutcome, SharedStreamAction, StreamCommand, TimestampDisplayMode,
+};
+use scry_runtime::plugin::{PluginCore, PluginOutcome, PluginStateRef, PluginUpdateContext};
+use scry_runtime::{
+    LightboxOriginalFetcher, MediaLightboxItem, MediaLightboxRequest, ScrollAlignMode,
+    ScrollIntent, ScrollOp, ScrollSlot, StreamScrollerKind, nested_stream_outcome_to_scroll_intent,
+    open_local_folder,
+};
+
+use crate::model::route::RedditRoute;
+use crate::model::settings::RedditThreadViewMode;
+
+use super::card_spec::RedditLinkTarget;
+use super::{
+    RedditCore, RedditMessage, RedditTabSession, find_comment_in_nodes, suggested_media_filename,
+};
+
+impl RedditCore {
+    pub(super) fn handle_keybind_action(
+        &mut self,
+        ctx: PluginUpdateContext,
+        mut state: PluginStateRef<'_, RedditRoute, RedditTabSession>,
+        action_id: &str,
+    ) -> PluginOutcome<RedditRoute, RedditMessage> {
+        let mut out = PluginOutcome::none();
+        let Some(tab_id) = ctx.active_tab else {
+            return out;
+        };
+
+        if action_id == "toggle_thread_mode" {
+            return self.update(ctx, state, RedditMessage::ToggleThreadViewMode(tab_id));
+        }
+
+        let Some(action) = SharedStreamAction::from_action_id(action_id) else {
+            return out;
+        };
+
+        match action {
+            SharedStreamAction::ToggleArchiveThread => {
+                return self.update(ctx, state, RedditMessage::ToggleArchiveThread(tab_id));
+            }
+            SharedStreamAction::ArchiveThreadFullMedia => {
+                return self.update(ctx, state, RedditMessage::ArchiveThreadFullMedia(tab_id));
+            }
+            SharedStreamAction::OpenFileExplorer => {
+                let is_priv = state.is_tab_private(tab_id);
+                if let Some(target) = self.resolve_file_explorer_target(state.tab(tab_id), is_priv)
+                    && !self.is_sandboxed
+                {
+                    let _ = open_local_folder(&target);
+                }
+            }
+            SharedStreamAction::SaveFocusedMedia | SharedStreamAction::SaveFocusedMediaAs => {
+                let save_as = action == SharedStreamAction::SaveFocusedMediaAs;
+                let target = state.tab(tab_id).and_then(|sess| {
+                    let cards =
+                        sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let focused_idx = sess.stream.focused_idx;
+                    let (_, spec) = cards.get(focused_idx)?;
+                    let grid = spec.media_grid.as_ref()?;
+                    if grid.tiles.is_empty() {
+                        return None;
+                    }
+                    let active_idx = sess
+                        .stream
+                        .active_root_attachment(focused_idx as u64, grid.tiles.len());
+                    let tile = grid.tiles.get(active_idx).or_else(|| grid.tiles.first())?;
+                    let url = tile
+                        .full_key
+                        .clone()
+                        .unwrap_or_else(|| tile.thumb_key.clone());
+                    let suggested_name = suggested_media_filename(
+                        &grid.subreddit,
+                        &grid.submission_id,
+                        active_idx,
+                        &url,
+                    );
+                    Some((url, suggested_name))
+                });
+                if let Some((url, suggested_name)) = target {
+                    return self.update(
+                        ctx,
+                        state,
+                        RedditMessage::SaveMedia {
+                            tab_id,
+                            url,
+                            suggested_name,
+                            save_as,
+                        },
+                    );
+                }
+            }
+            SharedStreamAction::NextAttachment | SharedStreamAction::PrevAttachment => {
+                let forward = action == SharedStreamAction::NextAttachment;
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    let cards =
+                        sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let focused_idx = sess.stream.focused_idx;
+                    if let Some(count) = cards
+                        .get(focused_idx)
+                        .and_then(|(_, spec)| spec.media_grid.as_ref().map(|g| g.tiles.len()))
+                        && count > 1
+                    {
+                        let _ = sess.stream.cycle_attachment_at_path(
+                            vec![focused_idx as u64],
+                            count,
+                            forward,
+                        );
+                    }
+                }
+            }
+            SharedStreamAction::ToggleInlineExpand | SharedStreamAction::TogglePostMediaExpand => {
+                let media_target = state.tab(tab_id).and_then(|sess| {
+                    let cards =
+                        sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let focused_idx = sess.stream.focused_idx;
+                    let (_, spec) = cards.get(focused_idx)?;
+                    let grid = spec.media_grid.as_ref()?;
+                    let tile = grid.tiles.first()?;
+                    let full_url = tile
+                        .full_key
+                        .clone()
+                        .unwrap_or_else(|| tile.thumb_key.clone());
+                    Some((focused_idx as u64, full_url, tile.is_video))
+                });
+                if let Some((item_key, full_url, is_video)) = media_target {
+                    return self.update(
+                        ctx,
+                        state,
+                        RedditMessage::ActivateMediaTile {
+                            tab_id,
+                            item_key,
+                            full_url,
+                            is_video,
+                        },
+                    );
+                }
+            }
+            SharedStreamAction::ZoomMedia => {
+                let zoom_target = state.tab(tab_id).and_then(|sess| {
+                    let cards =
+                        sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let focused_idx = sess.stream.focused_idx;
+                    let (_, spec) = cards.get(focused_idx)?;
+                    let grid = spec.media_grid.as_ref()?;
+                    let tile = grid.tiles.first()?;
+                    if tile.is_video {
+                        return None;
+                    }
+                    let full_url = tile
+                        .full_key
+                        .clone()
+                        .unwrap_or_else(|| tile.thumb_key.clone());
+                    Some((focused_idx as u64, full_url))
+                });
+                if let Some((item_key, full_url)) = zoom_target {
+                    return self.update(
+                        ctx,
+                        state,
+                        RedditMessage::ToggleMediaZoom {
+                            tab_id,
+                            item_key,
+                            full_url,
+                        },
+                    );
+                }
+            }
+            SharedStreamAction::OpenLightbox => {
+                let is_private = state.is_tab_private(tab_id);
+                let ua = self.effective_user_agent();
+                let req_opt = state.tab(tab_id).and_then(|sess| {
+                    let cards =
+                        sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let focused_idx = sess.stream.focused_idx;
+                    let mut lb_items: Vec<MediaLightboxItem> = Vec::new();
+                    let mut initial_index = 0usize;
+                    for (card_i, (_, spec)) in cards.iter().enumerate() {
+                        let Some(grid) = spec.media_grid.as_ref() else {
+                            continue;
+                        };
+                        let active_tile = if card_i == focused_idx {
+                            sess.stream
+                                .active_root_attachment(card_i as u64, grid.tiles.len())
+                        } else {
+                            0
+                        };
+                        let clamped_tile = active_tile.min(grid.tiles.len().saturating_sub(1));
+                        for (tile_i, tile) in grid.tiles.iter().enumerate() {
+                            let tk = sess.media_key_for_url(&tile.thumb_key);
+                            let fk = tile
+                                .full_key
+                                .as_deref()
+                                .and_then(|u| sess.media_key_for_url(u));
+                            let kind = if tile.is_video {
+                                CardMediaTileKind::Video
+                            } else if tile.is_gif {
+                                CardMediaTileKind::Gif
+                            } else {
+                                CardMediaTileKind::Image
+                            };
+                            let orig_url_opt = tile
+                                .full_key
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+                                .map(str::to_string);
+                            let (media_key, original_fetcher) = if let Some(full_key) = fk {
+                                (full_key, None)
+                            } else if kind != CardMediaTileKind::Video
+                                && let Some(ref orig_url) = orig_url_opt
+                            {
+                                let client = self.client.clone();
+                                let url_for_task = orig_url.clone();
+                                let ua_for_task = ua.clone();
+                                let fetcher = LightboxOriginalFetcher::new(move || {
+                                    let client = client.clone();
+                                    let url = url_for_task.clone();
+                                    let ua = ua_for_task.clone();
+                                    async move { client.fetch_media_bytes(&url, &ua).await }
+                                });
+                                (
+                                    MediaKey::Ephemeral(format!("lightbox:reddit:{orig_url}")),
+                                    Some(fetcher),
+                                )
+                            } else if let Some(thumb_key) = tk.clone() {
+                                (thumb_key, None)
+                            } else {
+                                continue;
+                            };
+                            if card_i == focused_idx && tile_i == clamped_tile {
+                                initial_index = lb_items.len();
+                            }
+                            let url = tile
+                                .full_key
+                                .clone()
+                                .unwrap_or_else(|| tile.thumb_key.clone());
+                            let suggested_filename = suggested_media_filename(
+                                &grid.subreddit,
+                                &grid.submission_id,
+                                tile_i,
+                                &url,
+                            );
+                            let dims = tile
+                                .width
+                                .zip(tile.height)
+                                .filter(|&(w, h)| w > 0 && h > 0);
+                            let title = format!("r/{}", grid.subreddit);
+                            let subtitle = match dims {
+                                Some((w, h)) => {
+                                    format!(
+                                        "r/{} · {} · {w}×{h}",
+                                        grid.subreddit, grid.submission_id
+                                    )
+                                }
+                                None => format!("r/{} · {}", grid.subreddit, grid.submission_id),
+                            };
+                            lb_items.push(MediaLightboxItem {
+                                media_key,
+                                fallback_thumbnail: tk,
+                                kind,
+                                title,
+                                subtitle,
+                                suggested_filename,
+                                external_url: (!url.trim().is_empty()).then_some(url),
+                                natural_dims: dims,
+                                original_fetcher,
+                            });
+                        }
+                    }
+                    if lb_items.is_empty() {
+                        None
+                    } else {
+                        Some(MediaLightboxRequest {
+                            items: lb_items,
+                            initial_index,
+                            is_private,
+                        })
+                    }
+                });
+                if let Some(req) = req_opt {
+                    return PluginOutcome::none().with_open_lightbox(req);
+                }
+            }
+            SharedStreamAction::Activate => {
+                let target_opt = state.tab(tab_id).and_then(|sess| {
+                    let cards =
+                        sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let (_, spec) = cards.get(sess.stream.focused_idx)?;
+                    spec.footer_pills.iter().find_map(|p| p.action.clone())
+                });
+                if let Some(target) = target_opt {
+                    return self.update(ctx, state, RedditMessage::OpenLink { tab_id, target });
+                }
+            }
+            SharedStreamAction::Refresh => {
+                return self.update(ctx, state, RedditMessage::RefreshTab(tab_id));
+            }
+            SharedStreamAction::TogglePostNesting => {
+                // `c`: on OP (0) toggle collapse of all top-level comments;
+                // on any comment (top-level or nested) toggle its top-level (`depth == 0`) ancestor.
+                let action_target = state.tab(tab_id).and_then(|sess| {
+                    sess.thread.as_ref()?;
+                    let idx = sess.stream.focused_idx;
+                    if idx == 0 {
+                        Some(None)
+                    } else {
+                        sess.find_top_level_ancestor_comment_id(&self.settings, idx as u64)
+                            .map(Some)
+                    }
+                });
+                match action_target {
+                    Some(None) => {
+                        if let Some(sess) = state.tab_mut(tab_id)
+                            && let Some(collapsed_all) = sess.toggle_all_top_level_comments()
+                        {
+                            sess.stream.focused_idx = 0;
+                            out.scroll_intents.push(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::AlignItem {
+                                    item_key: 0,
+                                    sub_path: None,
+                                    slot: ScrollSlot::Card,
+                                    mode: if collapsed_all {
+                                        ScrollAlignMode::CollapsedCard
+                                    } else {
+                                        ScrollAlignMode::ExpandedCard
+                                    },
+                                },
+                            });
+                        }
+                    }
+                    Some(Some(top_cid)) => {
+                        return self.update(
+                            ctx,
+                            state,
+                            RedditMessage::ToggleCollapseComment {
+                                tab_id,
+                                comment_id: top_cid,
+                            },
+                        );
+                    }
+                    None => {}
+                }
+            }
+            SharedStreamAction::ToggleSubNesting => {
+                // `C`: on OP (0) toggle all top-level comments; on a comment toggle that comment.
+                let action_target = state.tab(tab_id).and_then(|sess| {
+                    sess.thread.as_ref()?;
+                    let idx = sess.stream.focused_idx;
+                    if idx == 0 {
+                        Some(None)
+                    } else {
+                        let cards =
+                            sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                        let key = &cards.get(idx)?.0;
+                        key.strip_prefix("c:").map(|s| Some(s.to_string()))
+                    }
+                });
+                match action_target {
+                    Some(None) => {
+                        if let Some(sess) = state.tab_mut(tab_id)
+                            && let Some(collapsed_all) = sess.toggle_all_top_level_comments()
+                        {
+                            sess.stream.focused_idx = 0;
+                            out.scroll_intents.push(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::AlignItem {
+                                    item_key: 0,
+                                    sub_path: None,
+                                    slot: ScrollSlot::Card,
+                                    mode: if collapsed_all {
+                                        ScrollAlignMode::CollapsedCard
+                                    } else {
+                                        ScrollAlignMode::ExpandedCard
+                                    },
+                                },
+                            });
+                        }
+                    }
+                    Some(Some(cid)) => {
+                        return self.update(
+                            ctx,
+                            state,
+                            RedditMessage::ToggleCollapseComment {
+                                tab_id,
+                                comment_id: cid,
+                            },
+                        );
+                    }
+                    None => {}
+                }
+            }
+            SharedStreamAction::CloseNested => {
+                // `d`: collapse focused comment and advance focus:
+                // next sibling -> prev sibling -> parent comment -> OP (0).
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && sess.thread.is_some()
+                {
+                    let cur_idx = sess.stream.focused_idx as u64;
+                    if let Some((cid, target_opt)) =
+                        sess.find_close_nested_target(&self.settings, cur_idx)
+                    {
+                        sess.collapsed_comments.insert(cid);
+                        let (next_idx, is_down) = match target_opt {
+                            Some((target_card_key, is_down)) => {
+                                let cards = sess.project_cards(
+                                    &self.settings,
+                                    TimestampDisplayMode::SystemTime,
+                                );
+                                let idx = cards
+                                    .iter()
+                                    .position(|(k, _)| k == &target_card_key)
+                                    .unwrap_or(0);
+                                (idx, is_down)
+                            }
+                            None => (0, false),
+                        };
+                        sess.stream.focused_idx = next_idx;
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::AlignItem {
+                                item_key: next_idx as u64,
+                                sub_path: None,
+                                slot: ScrollSlot::Card,
+                                mode: ScrollAlignMode::FocusStep { is_down },
+                            },
+                        });
+                    }
+                }
+            }
+            SharedStreamAction::JumpToNestedPost => {
+                // `T`: open focused comment's canonical permalink in a child tab.
+                let nav_route = state.tab(tab_id).and_then(|sess| {
+                    let tree = sess.thread.as_ref()?;
+                    let idx = sess.stream.focused_idx;
+                    if idx == 0 {
+                        return None;
+                    }
+                    let cards =
+                        sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let cid = cards.get(idx)?.0.strip_prefix("c:")?;
+                    let comment = find_comment_in_nodes(&tree.roots, cid)?;
+                    let permalink = comment.permalink.trim();
+                    let url =
+                        if permalink.starts_with("http://") || permalink.starts_with("https://") {
+                            permalink.to_string()
+                        } else if !permalink.is_empty() {
+                            if permalink.starts_with('/') {
+                                format!("https://www.reddit.com{permalink}")
+                            } else {
+                                format!("https://www.reddit.com/{permalink}")
+                            }
+                        } else {
+                            format!(
+                                "https://www.reddit.com/r/{}/comments/{}/_/{}/",
+                                tree.submission.subreddit, tree.submission.id, comment.id
+                            )
+                        };
+                    Some(RedditRoute::parse(&url).unwrap_or_else(|| RedditRoute::Thread {
+                        subreddit: tree.submission.subreddit.clone(),
+                        submission_id: tree.submission.id.clone(),
+                        slug: None,
+                        comment_id: Some(comment.id.clone()),
+                        sort: None,
+                    }))
+                });
+                if let Some(route) = nav_route {
+                    let title = route.default_title();
+                    out.nav_actions
+                        .push((Some(tab_id), NavAction::OpenNew { title, route }));
+                }
+            }
+            other => {
+                if let Some(nested_cmd) = other.as_nested_stream_command() {
+                    struct RedditFlatTreeSnapshot {
+                        focused_idx: usize,
+                        neighbors: Option<FlatTreeNeighbors>,
+                        last_top_level: Option<usize>,
+                    }
+
+                    impl FlatNestedTree for RedditFlatTreeSnapshot {
+                        fn neighbors(&self, idx: usize) -> Option<FlatTreeNeighbors> {
+                            (idx == self.focused_idx).then_some(self.neighbors).flatten()
+                        }
+
+                        fn last_top_level_idx(&self) -> Option<usize> {
+                            self.last_top_level
+                        }
+                    }
+
+                    let mut load_more_target: Option<RedditLinkTarget> = None;
+                    if let Some(sess) = state.tab_mut(tab_id) {
+                        let is_threaded = sess.thread.is_some()
+                            && sess.effective_thread_view_mode(&self.settings)
+                                == RedditThreadViewMode::Threaded;
+                        let use_flat_tree = is_threaded
+                            || (sess.thread.is_some()
+                                && !matches!(nested_cmd, NestedStreamCommand::Stream(_)));
+                        let cards = sess
+                            .project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                        let keys: Vec<u64> = (0..cards.len() as u64).collect();
+                        let cur_idx = if keys.is_empty() {
+                            0
+                        } else {
+                            sess.stream.focused_idx.min(keys.len() - 1)
+                        };
+
+                        let mut nav_comment_id: Option<String> = None;
+                        let mut res: NestedStreamOutcome<String> = if use_flat_tree {
+                            let nav_opt = matches!(
+                                nested_cmd,
+                                NestedStreamCommand::Stream(
+                                    StreamCommand::Next | StreamCommand::Prev
+                                ) | NestedStreamCommand::NestParent
+                                    | NestedStreamCommand::NestChild
+                            )
+                            .then(|| {
+                                sess.find_comment_nav_neighbors(&self.settings, cur_idx as u64)
+                            })
+                            .flatten();
+                            nav_comment_id = nav_opt.as_ref().and_then(|n| n.comment_id.clone());
+                            let last_top_level =
+                                (nested_cmd == NestedStreamCommand::Stream(StreamCommand::Bottom))
+                                    .then(|| {
+                                        sess.project_thread_tree(
+                                            &self.settings,
+                                            TimestampDisplayMode::SystemTime,
+                                        )
+                                        .and_then(|(_, roots)| {
+                                            roots.last().map(|n| n.item_key as usize)
+                                        })
+                                    })
+                                    .flatten();
+                            let snap = RedditFlatTreeSnapshot {
+                                focused_idx: cur_idx,
+                                neighbors: nav_opt.map(|n| FlatTreeNeighbors {
+                                    parent_idx: n.parent_key.map(|k| k as usize),
+                                    first_child_idx: n.first_child_key.map(|k| k as usize),
+                                    prev_sibling_idx: n.prev_sibling_key.map(|k| k as usize),
+                                    next_sibling_idx: n.next_sibling_key.map(|k| k as usize),
+                                }),
+                                last_top_level,
+                            };
+                            sess.stream
+                                .execute_flat_nested_command(nested_cmd, &keys, &snap, 80.0)
+                        } else if let NestedStreamCommand::Stream(cmd) = nested_cmd {
+                            sess.stream.execute_command(cmd, &keys, 80.0).into()
+                        } else {
+                            NestedStreamOutcome::default()
+                        };
+
+                        // Reddit-specific `l` fallback: uncollapse a collapsed comment and enter
+                        // its first child, or expand a focused `more` stub.
+                        if nested_cmd == NestedStreamCommand::NestChild && !res.handled {
+                            if let Some(cid) = nav_comment_id
+                                && sess.collapsed_comments.remove(&cid)
+                            {
+                                let next_cards = sess.project_cards(
+                                    &self.settings,
+                                    TimestampDisplayMode::SystemTime,
+                                );
+                                let next_keys: Vec<u64> = (0..next_cards.len() as u64).collect();
+                                let next_nav = sess
+                                    .find_comment_nav_neighbors(&self.settings, cur_idx as u64)
+                                    .map(|n| FlatTreeNeighbors {
+                                        parent_idx: n.parent_key.map(|k| k as usize),
+                                        first_child_idx: n.first_child_key.map(|k| k as usize),
+                                        prev_sibling_idx: n.prev_sibling_key.map(|k| k as usize),
+                                        next_sibling_idx: n.next_sibling_key.map(|k| k as usize),
+                                    });
+                                let snap = RedditFlatTreeSnapshot {
+                                    focused_idx: cur_idx,
+                                    neighbors: next_nav,
+                                    last_top_level: None,
+                                };
+                                res = sess.stream.execute_flat_nested_command(
+                                    NestedStreamCommand::NestChild,
+                                    &next_keys,
+                                    &snap,
+                                    80.0,
+                                );
+                            } else {
+                                load_more_target = cards.get(cur_idx).and_then(|(_, spec)| {
+                                    spec.footer_pills.iter().find_map(|p| {
+                                        matches!(p.action, Some(RedditLinkTarget::LoadMore { .. }))
+                                            .then(|| p.action.clone())
+                                            .flatten()
+                                    })
+                                });
+                            }
+                        }
+
+                        if let Some(intent) = nested_stream_outcome_to_scroll_intent(
+                            tab_id,
+                            StreamScrollerKind::Primary,
+                            &res,
+                            |idx| Some(idx as u64),
+                            |_| None,
+                        ) {
+                            out.scroll_intents.push(intent);
+                        }
+                    }
+                    if let Some(target) = load_more_target {
+                        return self.update(
+                            ctx,
+                            state,
+                            RedditMessage::OpenLink { tab_id, target },
+                        );
+                    }
+                }
+            }
+        }
+
+        out
+    }
+}

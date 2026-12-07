@@ -1,13 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use scry_core::{
-    ContainerViewMode, FeedItem, MediaKey, PluginTabStore, STREAM_ACTION_ACTIVATE,
-    STREAM_ACTION_COPY_TEXT, STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
-    STREAM_ACTION_REFRESH, STREAM_ACTION_SCREENSHOT_SAVE_AS, STREAM_ACTION_SCREENSHOT_SELECTED,
-    STREAM_ACTION_SCREENSHOT_STREAM, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
-    STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
-    STREAM_ACTION_ZOOM_MEDIA, ScreenshotCaptureScope, StreamCommand, TabId, TabTree,
-    VirtualStream, sort_feed_items_chronologically,
+    ContainerViewMode, FeedItem, MediaKey, PluginTabStore, STREAM_ACTION_REFRESH,
+    ScreenshotCaptureScope, SharedStreamAction, StreamCommand, TabId, TabTree, VirtualStream,
+    sort_feed_items_chronologically,
 };
 
 use crate::plugin::{
@@ -342,7 +338,11 @@ where
             return fx;
         };
 
-        if action_id == scry_core::STREAM_ACTION_TOGGLE_MEDIA_ONLY {
+        let Some(action) = SharedStreamAction::from_action_id(action_id) else {
+            return fx;
+        };
+
+        if action == SharedStreamAction::ToggleMediaOnly {
             let _ = self.settings.toggle_feed_media_only();
             if let Some((feed_items, is_priv)) = self.workspace.window(wid).map(|win| {
                 let tree = win.tab_tree();
@@ -359,7 +359,7 @@ where
             return fx;
         }
 
-        if action_id == STREAM_ACTION_REFRESH {
+        if action == SharedStreamAction::Refresh {
             let is_standalone = self.settings.profile().is_standalone;
             let descendants: Vec<(TabId, PluginRoute, bool)> = self
                 .workspace
@@ -404,7 +404,7 @@ where
             return fx;
         }
 
-        if let Some(stream_cmd) = StreamCommand::from_action_name(action_id) {
+        if let Some(stream_cmd) = action.as_stream_command() {
             if matches!(
                 stream_cmd,
                 StreamCommand::ToggleSelection
@@ -512,24 +512,27 @@ where
             return fx;
         }
 
-        if action_id == STREAM_ACTION_SCREENSHOT_SELECTED {
-            return self.start_tab_screenshot_internal(
-                container_id,
-                ScreenshotCaptureScope::SelectedOrFocused,
-                None,
-                None,
-            );
-        }
-        if action_id == STREAM_ACTION_SCREENSHOT_STREAM {
-            return self.start_tab_screenshot_internal(
-                container_id,
-                ScreenshotCaptureScope::FullStream,
-                None,
-                None,
-            );
-        }
-        if action_id == STREAM_ACTION_SCREENSHOT_SAVE_AS {
-            return self.start_save_screenshot_as_internal(container_id, None);
+        match action {
+            SharedStreamAction::ScreenshotSelected => {
+                return self.start_tab_screenshot_internal(
+                    container_id,
+                    ScreenshotCaptureScope::SelectedOrFocused,
+                    None,
+                    None,
+                );
+            }
+            SharedStreamAction::ScreenshotStream => {
+                return self.start_tab_screenshot_internal(
+                    container_id,
+                    ScreenshotCaptureScope::FullStream,
+                    None,
+                    None,
+                );
+            }
+            SharedStreamAction::ScreenshotSaveAs => {
+                return self.start_save_screenshot_as_internal(container_id, None);
+            }
+            _ => {}
         }
 
         let Some((feed_items, is_priv)) = self.workspace.window(wid).map(|win| {
@@ -549,13 +552,13 @@ where
         }
 
         if matches!(
-            action_id,
-            STREAM_ACTION_ACTIVATE
-                | scry_core::STREAM_ACTION_OPEN_BACKGROUND
-                | scry_core::STREAM_ACTION_OPEN_PRIVATE
-                | scry_core::STREAM_ACTION_OPEN_PRIVATE_BACKGROUND
+            action,
+            SharedStreamAction::Activate
+                | SharedStreamAction::OpenBackground
+                | SharedStreamAction::OpenPrivate
+                | SharedStreamAction::OpenPrivateBackground
         ) {
-            if action_id == STREAM_ACTION_ACTIVATE {
+            if action == SharedStreamAction::Activate {
                 let candidate = {
                     let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
                     uf.clamp_focus_index(len);
@@ -574,10 +577,10 @@ where
                     return fx;
                 }
             }
-            let mode = match action_id {
-                scry_core::STREAM_ACTION_OPEN_BACKGROUND => CrossUrlMode::OpenChildBackground,
-                scry_core::STREAM_ACTION_OPEN_PRIVATE => CrossUrlMode::OpenPrivateChild,
-                scry_core::STREAM_ACTION_OPEN_PRIVATE_BACKGROUND => {
+            let mode = match action {
+                SharedStreamAction::OpenBackground => CrossUrlMode::OpenChildBackground,
+                SharedStreamAction::OpenPrivate => CrossUrlMode::OpenPrivateChild,
+                SharedStreamAction::OpenPrivateBackground => {
                     CrossUrlMode::OpenPrivateChildBackground
                 }
                 _ => CrossUrlMode::OpenChild,
@@ -594,7 +597,7 @@ where
             return fx;
         }
 
-        if action_id == STREAM_ACTION_OPEN_IN_BROWSER {
+        if action == SharedStreamAction::OpenInBrowser {
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
             if let Some(item) = feed_items
@@ -610,7 +613,7 @@ where
             return fx;
         }
 
-        if action_id == STREAM_ACTION_OPEN_EXTERNAL_MEDIA {
+        if action == SharedStreamAction::OpenExternalMedia {
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
             if let Some(item) = feed_items.get(uf.focused_idx) {
@@ -660,7 +663,7 @@ where
             return fx;
         }
 
-        if action_id == STREAM_ACTION_COPY_TEXT {
+        if action == SharedStreamAction::CopyText {
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
             if let Some(item) = feed_items.get(uf.focused_idx) {
@@ -678,15 +681,16 @@ where
             return fx;
         }
 
-        if action_id == scry_core::STREAM_ACTION_PREV_ATTACHMENT
-            || action_id == scry_core::STREAM_ACTION_NEXT_ATTACHMENT
-        {
+        if matches!(
+            action,
+            SharedStreamAction::PrevAttachment | SharedStreamAction::NextAttachment
+        ) {
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
             if let Some(item) = feed_items.get(uf.focused_idx) {
                 let count = item.media_count().min(u8::MAX as usize);
                 if count > 0 {
-                    let forward = action_id == scry_core::STREAM_ACTION_NEXT_ATTACHMENT;
+                    let forward = action == SharedStreamAction::NextAttachment;
                     let next_tile = match uf.sub_focus {
                         Some(cur) if usize::from(cur) < count => {
                             if forward {
@@ -711,7 +715,7 @@ where
             return fx;
         }
 
-        if action_id == STREAM_ACTION_TOGGLE_INLINE_EXPAND {
+        if action == SharedStreamAction::ToggleInlineExpand {
             let candidate = {
                 let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
                 uf.clamp_focus_index(len);
@@ -783,7 +787,7 @@ where
             return fx;
         }
 
-        if action_id == STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND {
+        if action == SharedStreamAction::TogglePostMediaExpand {
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
             if let Some(item) = feed_items.get(uf.focused_idx).filter(|it| it.has_media()) {
@@ -830,7 +834,7 @@ where
             return fx;
         }
 
-        if action_id == STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND {
+        if action == SharedStreamAction::ToggleAllMediaExpand {
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
             let mut expandable_pairs: Vec<(u64, u8)> = Vec::new();
@@ -873,7 +877,7 @@ where
             return fx;
         }
 
-        if action_id == scry_core::STREAM_ACTION_OPEN_LIGHTBOX {
+        if action == SharedStreamAction::OpenLightbox {
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
             let focused_idx = uf.focused_idx;
@@ -946,7 +950,7 @@ where
             return fx;
         }
 
-        if action_id == STREAM_ACTION_ZOOM_MEDIA {
+        if action == SharedStreamAction::ZoomMedia {
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
             if let Some(item) = feed_items.get(uf.focused_idx).filter(|it| it.has_media()) {

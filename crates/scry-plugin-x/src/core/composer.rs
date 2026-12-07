@@ -1,9 +1,7 @@
 use std::path::PathBuf;
 
 use scry_core::{
-    AuthRecoveryAction, AuthRecoveryState, PluginKeybindSpec, STREAM_ACTION_ATTACH_COMPOSER,
-    STREAM_ACTION_DELETE_POST, STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_PASTE_COMPOSER,
-    STREAM_ACTION_REPLY_POST, STREAM_ACTION_SUBMIT_COMPOSER, TabId,
+    AuthRecoveryAction, AuthRecoveryState, PluginKeybindSpec, SharedStreamAction, TabId,
 };
 use scry_runtime::{
     AuthRecoveryRequest, ClipboardReadData, ClipboardReadKind, ClipboardReadRequest,
@@ -262,27 +260,79 @@ impl XCore {
     ) -> Option<PluginOutcome<XRoute, XMessage>> {
         let is_priv =
             ctx_is_private || active_tab.is_some_and(|tid| state.is_tab_private(tid));
-        match action_id {
-            STREAM_ACTION_OPEN_COMPOSER => {
-                let lane = self.composer_lane_mut(is_priv);
-                if lane.draft.is_empty() {
-                    lane.draft.target = XDraftTarget::NewPost;
-                }
-                Some(open_composer_outcome())
-            }
-            STREAM_ACTION_REPLY_POST => {
-                if let Some(tid) = active_tab
-                    && let Some(post) = self.focused_post_in_tab(state, tid)
-                {
+        if let Some(shared) = SharedStreamAction::from_action_id(action_id) {
+            return match shared {
+                SharedStreamAction::OpenComposer => {
                     let lane = self.composer_lane_mut(is_priv);
-                    lane.draft.target = XDraftTarget::Reply {
-                        status_id: post.status_id,
-                        author_handle: post.author.handle,
-                    };
-                    self.persist_normal_draft_if_allowed(is_priv);
+                    if lane.draft.is_empty() {
+                        lane.draft.target = XDraftTarget::NewPost;
+                    }
+                    Some(open_composer_outcome())
                 }
-                Some(open_composer_outcome())
-            }
+                SharedStreamAction::ReplyPost => {
+                    if let Some(tid) = active_tab
+                        && let Some(post) = self.focused_post_in_tab(state, tid)
+                    {
+                        let lane = self.composer_lane_mut(is_priv);
+                        lane.draft.target = XDraftTarget::Reply {
+                            status_id: post.status_id,
+                            author_handle: post.author.handle,
+                        };
+                        self.persist_normal_draft_if_allowed(is_priv);
+                    }
+                    Some(open_composer_outcome())
+                }
+                SharedStreamAction::DeletePost => {
+                    let tid = active_tab?;
+                    let post = self.focused_post_in_tab(state, tid)?;
+                    if self.is_own_post(&post, is_priv)
+                        && let Some(tab) = state.tab_mut(tid)
+                    {
+                        tab.pending_delete_confirm = Some(post.status_id);
+                    }
+                    Some(PluginOutcome::none())
+                }
+                SharedStreamAction::SubmitComposer => {
+                    if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
+                        return None;
+                    }
+                    self.handle_composer_message(
+                        is_priv,
+                        state,
+                        XMessage::SubmitComposerDraft {
+                            is_private: is_priv,
+                            active_tab,
+                        },
+                    )
+                }
+                SharedStreamAction::PasteComposer => {
+                    if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
+                        return None;
+                    }
+                    self.handle_composer_message(
+                        is_priv,
+                        state,
+                        XMessage::PasteDraftFromClipboard {
+                            is_private: is_priv,
+                        },
+                    )
+                }
+                SharedStreamAction::AttachComposer => {
+                    if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
+                        return None;
+                    }
+                    self.handle_composer_message(
+                        is_priv,
+                        state,
+                        XMessage::RequestDraftFilePicker {
+                            is_private: is_priv,
+                        },
+                    )
+                }
+                _ => None,
+            };
+        }
+        match action_id {
             ACTION_QUOTE_FOCUSED => {
                 if let Some(tid) = active_tab
                     && let Some(post) = self.focused_post_in_tab(state, tid)
@@ -314,29 +364,6 @@ impl XCore {
                 }
                 Some(PluginOutcome::none())
             }
-            STREAM_ACTION_DELETE_POST => {
-                let tid = active_tab?;
-                let post = self.focused_post_in_tab(state, tid)?;
-                if self.is_own_post(&post, is_priv)
-                    && let Some(tab) = state.tab_mut(tid)
-                {
-                    tab.pending_delete_confirm = Some(post.status_id);
-                }
-                Some(PluginOutcome::none())
-            }
-            STREAM_ACTION_SUBMIT_COMPOSER => {
-                if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
-                    return None;
-                }
-                self.handle_composer_message(
-                    is_priv,
-                    state,
-                    XMessage::SubmitComposerDraft {
-                        is_private: is_priv,
-                        active_tab,
-                    },
-                )
-            }
             ACTION_TOGGLE_LONG_FORM => {
                 if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
                     return None;
@@ -348,30 +375,6 @@ impl XCore {
                     XMessage::ComposerToggleLongForm {
                         is_private: is_priv,
                         enabled: next_lf,
-                    },
-                )
-            }
-            STREAM_ACTION_PASTE_COMPOSER => {
-                if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
-                    return None;
-                }
-                self.handle_composer_message(
-                    is_priv,
-                    state,
-                    XMessage::PasteDraftFromClipboard {
-                        is_private: is_priv,
-                    },
-                )
-            }
-            STREAM_ACTION_ATTACH_COMPOSER => {
-                if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
-                    return None;
-                }
-                self.handle_composer_message(
-                    is_priv,
-                    state,
-                    XMessage::RequestDraftFilePicker {
-                        is_private: is_priv,
                     },
                 )
             }

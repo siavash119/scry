@@ -635,49 +635,7 @@ trait ErasedPluginCore: Send + 'static {
         subcommand: &str,
         args: &[String],
     ) -> Result<(), i32>;
-    fn agent_fetch(
-        &self,
-        ctx: &PluginContext,
-        url: &str,
-        opts: &crate::agent_bridge::AgentFetchOptions,
-    ) -> Result<crate::agent_bridge::AgentDocument, String>;
-    fn agent_search(
-        &self,
-        ctx: &PluginContext,
-        opts: &crate::agent_bridge::AgentSearchOptions,
-    ) -> Result<Vec<crate::agent_bridge::AgentSearchHit>, String>;
-    fn agent_list_archives(
-        &self,
-        ctx: &PluginContext,
-        opts: &crate::agent_bridge::AgentArchiveListOptions,
-    ) -> Result<Vec<crate::agent_bridge::AgentArchiveEntry>, String>;
-    fn agent_save_media(
-        &self,
-        ctx: &PluginContext,
-        url: &str,
-        post_id: Option<&str>,
-        attachment_idx: usize,
-        output: Option<&std::path::Path>,
-    ) -> Result<crate::agent_bridge::AgentSaveMediaResult, String>;
-    fn agent_archive_thread(
-        &self,
-        ctx: &PluginContext,
-        url: &str,
-    ) -> Result<crate::agent_bridge::AgentArchiveEntry, String>;
-    fn delete_archive_entry(
-        &self,
-        ctx: &PluginContext,
-        site: &str,
-        container: &str,
-        thread_id: &str,
-    ) -> Result<(), String>;
-    fn supports_archive_rescan(&self) -> bool;
-    fn rescan_archive(
-        &self,
-        ctx: &PluginContext,
-        clean_rebuild: bool,
-    ) -> Result<String, String>;
-    fn archive_runner(&self) -> Option<Arc<dyn crate::plugin::PluginArchiveRunner>>;
+    fn agent_ops(&self) -> Option<Arc<dyn crate::plugin::PluginAgentOps>>;
 
     fn cookie_store(&self) -> Option<crate::cookies::SharedCookieStore>;
     fn cookie_domains(&self) -> Vec<scry_core::CookieDomainSpec>;
@@ -1303,76 +1261,8 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.core.execute_cli(ctx, subcommand, args)
     }
 
-    fn agent_fetch(
-        &self,
-        ctx: &PluginContext,
-        url: &str,
-        opts: &crate::agent_bridge::AgentFetchOptions,
-    ) -> Result<crate::agent_bridge::AgentDocument, String> {
-        self.core.agent_fetch(ctx, url, opts)
-    }
-
-    fn agent_search(
-        &self,
-        ctx: &PluginContext,
-        opts: &crate::agent_bridge::AgentSearchOptions,
-    ) -> Result<Vec<crate::agent_bridge::AgentSearchHit>, String> {
-        self.core.agent_search(ctx, opts)
-    }
-
-    fn agent_list_archives(
-        &self,
-        ctx: &PluginContext,
-        opts: &crate::agent_bridge::AgentArchiveListOptions,
-    ) -> Result<Vec<crate::agent_bridge::AgentArchiveEntry>, String> {
-        self.core.agent_list_archives(ctx, opts)
-    }
-
-    fn agent_save_media(
-        &self,
-        ctx: &PluginContext,
-        url: &str,
-        post_id: Option<&str>,
-        attachment_idx: usize,
-        output: Option<&std::path::Path>,
-    ) -> Result<crate::agent_bridge::AgentSaveMediaResult, String> {
-        self.core
-            .agent_save_media(ctx, url, post_id, attachment_idx, output)
-    }
-
-    fn agent_archive_thread(
-        &self,
-        ctx: &PluginContext,
-        url: &str,
-    ) -> Result<crate::agent_bridge::AgentArchiveEntry, String> {
-        self.core.agent_archive_thread(ctx, url)
-    }
-
-    fn delete_archive_entry(
-        &self,
-        ctx: &PluginContext,
-        site: &str,
-        container: &str,
-        thread_id: &str,
-    ) -> Result<(), String> {
-        self.core
-            .delete_archive_entry(ctx, site, container, thread_id)
-    }
-
-    fn supports_archive_rescan(&self) -> bool {
-        self.core.supports_archive_rescan()
-    }
-
-    fn rescan_archive(
-        &self,
-        ctx: &PluginContext,
-        clean_rebuild: bool,
-    ) -> Result<String, String> {
-        self.core.rescan_archive(ctx, clean_rebuild)
-    }
-
-    fn archive_runner(&self) -> Option<Arc<dyn crate::plugin::PluginArchiveRunner>> {
-        self.core.archive_runner()
+    fn agent_ops(&self) -> Option<Arc<dyn crate::plugin::PluginAgentOps>> {
+        self.core.agent_ops()
     }
 
     fn cookie_store(&self) -> Option<crate::cookies::SharedCookieStore> {
@@ -1883,7 +1773,10 @@ impl RuntimeRouter {
             };
             let ctx = profile.plugin_context_for(&pid, shell_settings);
             if slot.plugin.claims_cli_url(&ctx, &expanded) {
-                return slot.plugin.agent_fetch(&ctx, &expanded, opts);
+                return match slot.plugin.agent_ops() {
+                    Some(ops) => ops.agent_fetch(&ctx, &expanded, opts),
+                    None => Err(format!("Plugin '{pid}' does not support agent fetch")),
+                };
             }
         }
         Err(format!("No enabled plugin claims URL '{url}' for fetch"))
@@ -1914,7 +1807,10 @@ impl RuntimeRouter {
                 continue;
             };
             let ctx = profile.plugin_context_for(&pid, shell_settings);
-            match slot.plugin.agent_search(&ctx, opts) {
+            let Some(ops) = slot.plugin.agent_ops() else {
+                continue;
+            };
+            match ops.agent_search(&ctx, opts) {
                 Ok(hits) => all_hits.extend(hits),
                 Err(e) => {
                     if opts.plugin.is_some() {
@@ -1967,7 +1863,9 @@ impl RuntimeRouter {
                 limit: opts.offset.saturating_add(opts.limit),
                 offset: 0,
             };
-            if let Ok(entries) = slot.plugin.agent_list_archives(&ctx, &per_plugin_opts) {
+            if let Some(ops) = slot.plugin.agent_ops()
+                && let Ok(entries) = ops.agent_list_archives(&ctx, &per_plugin_opts)
+            {
                 all_entries.extend(entries);
             }
         }
@@ -1980,7 +1878,7 @@ impl RuntimeRouter {
     }
 
     /// Off-thread version of [`Self::agent_list_archives`] returning a `'static` future that
-    /// executes `PluginArchiveRunner` SQLite/disk queries inside `tokio::task::spawn_blocking`.
+    /// executes `PluginAgentOps` SQLite/disk queries inside `tokio::task::spawn_blocking`.
     pub fn spawn_list_archives_task(
         &self,
         profile: &ShellProfile,
@@ -1998,11 +1896,10 @@ impl RuntimeRouter {
         let ordered = shell_settings.effective_plugin_order(&reg_ids);
         let is_standalone = profile.is_standalone;
         let mut async_jobs: Vec<(
-            Arc<dyn crate::plugin::PluginArchiveRunner>,
+            Arc<dyn crate::plugin::PluginAgentOps>,
             PluginContext,
             crate::agent_bridge::AgentArchiveListOptions,
         )> = Vec::new();
-        let mut fallback_entries = Vec::new();
         for pid in ordered {
             if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
                 continue;
@@ -2015,6 +1912,9 @@ impl RuntimeRouter {
             let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
                 continue;
             };
+            let Some(ops) = slot.plugin.agent_ops() else {
+                continue;
+            };
             let ctx = profile.plugin_context_for(&pid, shell_settings);
             let per_plugin_opts = crate::agent_bridge::AgentArchiveListOptions {
                 plugin: Some(pid.clone()),
@@ -2023,21 +1923,17 @@ impl RuntimeRouter {
                 limit: opts.offset.saturating_add(opts.limit),
                 offset: 0,
             };
-            if let Some(runner) = slot.plugin.archive_runner() {
-                async_jobs.push((runner, ctx, per_plugin_opts));
-            } else if let Ok(entries) = slot.plugin.agent_list_archives(&ctx, &per_plugin_opts) {
-                fallback_entries.extend(entries);
-            }
+            async_jobs.push((ops, ctx, per_plugin_opts));
         }
         let offset = opts.offset;
         let limit = opts.limit;
         Box::pin(async move {
-            let mut all_entries = fallback_entries;
+            let mut all_entries = Vec::new();
             if !async_jobs.is_empty() {
                 let job = move || {
                     let mut out = Vec::new();
-                    for (runner, ctx, per_opts) in async_jobs {
-                        if let Ok(entries) = runner.list_archives(&ctx, &per_opts) {
+                    for (ops, ctx, per_opts) in async_jobs {
+                        if let Ok(entries) = ops.agent_list_archives(&ctx, &per_opts) {
                             out.extend(entries);
                         }
                     }
@@ -2076,24 +1972,21 @@ impl RuntimeRouter {
             let err = format!("Unknown plugin '{plugin_id}'");
             return Box::pin(async move { Err(err) });
         };
+        let Some(ops) = slot.plugin.agent_ops() else {
+            let err = format!("Plugin '{plugin_id}' does not support archive deletion");
+            return Box::pin(async move { Err(err) });
+        };
         let ctx = profile.plugin_context_for(plugin_id, shell_settings);
-        if let Some(runner) = slot.plugin.archive_runner() {
-            Box::pin(async move {
-                let job = move || runner.delete_archive_entry(&ctx, &site, &container, &thread_id);
-                match tokio::runtime::Handle::try_current() {
-                    Ok(handle) => handle
-                        .spawn_blocking(job)
-                        .await
-                        .map_err(|e| format!("Archive delete task failed: {e}"))?,
-                    Err(_) => job(),
-                }
-            })
-        } else {
-            let res = slot
-                .plugin
-                .delete_archive_entry(&ctx, &site, &container, &thread_id);
-            Box::pin(async move { res })
-        }
+        Box::pin(async move {
+            let job = move || ops.delete_archive_entry(&ctx, &site, &container, &thread_id);
+            match tokio::runtime::Handle::try_current() {
+                Ok(handle) => handle
+                    .spawn_blocking(job)
+                    .await
+                    .map_err(|e| format!("Archive delete task failed: {e}"))?,
+                Err(_) => job(),
+            }
+        })
     }
 
     /// Off-thread archive rescan / DB rebuild returning a `'static` future via `spawn_blocking`.
@@ -2110,22 +2003,21 @@ impl RuntimeRouter {
             let err = format!("Unknown plugin '{plugin_id}'");
             return Box::pin(async move { Err(err) });
         };
+        let Some(ops) = slot.plugin.agent_ops() else {
+            let err = format!("Plugin '{plugin_id}' does not support archive rescan");
+            return Box::pin(async move { Err(err) });
+        };
         let ctx = profile.plugin_context_for(plugin_id, shell_settings);
-        if let Some(runner) = slot.plugin.archive_runner() {
-            Box::pin(async move {
-                let job = move || runner.rescan_archive(&ctx, clean_rebuild);
-                match tokio::runtime::Handle::try_current() {
-                    Ok(handle) => handle
-                        .spawn_blocking(job)
-                        .await
-                        .map_err(|e| format!("Archive rescan task failed: {e}"))?,
-                    Err(_) => job(),
-                }
-            })
-        } else {
-            let res = slot.plugin.rescan_archive(&ctx, clean_rebuild);
-            Box::pin(async move { res })
-        }
+        Box::pin(async move {
+            let job = move || ops.rescan_archive(&ctx, clean_rebuild);
+            match tokio::runtime::Handle::try_current() {
+                Ok(handle) => handle
+                    .spawn_blocking(job)
+                    .await
+                    .map_err(|e| format!("Archive rescan task failed: {e}"))?,
+                Err(_) => job(),
+            }
+        })
     }
 
     /// Headless `AgentBridge` verified single-media export dispatching `url` to the claiming plugin.
@@ -2153,9 +2045,14 @@ impl RuntimeRouter {
             };
             let ctx = profile.plugin_context_for(&pid, shell_settings);
             if slot.plugin.claims_cli_url(&ctx, &expanded) {
-                return slot
-                    .plugin
-                    .agent_save_media(&ctx, &expanded, post_id, attachment_idx, output);
+                return match slot.plugin.agent_ops() {
+                    Some(ops) => {
+                        ops.agent_save_media(&ctx, &expanded, post_id, attachment_idx, output)
+                    }
+                    None => Err(format!(
+                        "Plugin '{pid}' does not support agent media export"
+                    )),
+                };
             }
         }
         Err(format!(
@@ -2185,7 +2082,12 @@ impl RuntimeRouter {
             };
             let ctx = profile.plugin_context_for(&pid, shell_settings);
             if slot.plugin.claims_cli_url(&ctx, &expanded) {
-                return slot.plugin.agent_archive_thread(&ctx, &expanded);
+                return match slot.plugin.agent_ops() {
+                    Some(ops) => ops.agent_archive_thread(&ctx, &expanded),
+                    None => Err(format!(
+                        "Plugin '{pid}' does not support agent thread archiving"
+                    )),
+                };
             }
         }
         Err(format!(
@@ -2207,8 +2109,12 @@ impl RuntimeRouter {
             return Err(format!("Unknown plugin '{plugin_id}'"));
         };
         let ctx = profile.plugin_context_for(plugin_id, shell_settings);
-        slot.plugin
-            .delete_archive_entry(&ctx, site, container, thread_id)
+        match slot.plugin.agent_ops() {
+            Some(ops) => ops.delete_archive_entry(&ctx, site, container, thread_id),
+            None => Err(format!(
+                "Plugin '{plugin_id}' does not support archive deletion"
+            )),
+        }
     }
 
     /// Returns enabled plugin `(id, display_name, supports_rescan)` tuples for `scry://archive` filter pills.
@@ -2228,7 +2134,9 @@ impl RuntimeRouter {
                 out.push((
                     pid,
                     slot.plugin.short_display_name().to_string(),
-                    slot.plugin.supports_archive_rescan(),
+                    slot.plugin
+                        .agent_ops()
+                        .is_some_and(|ops| ops.supports_archive_rescan()),
                 ));
             }
         }
@@ -2247,7 +2155,12 @@ impl RuntimeRouter {
             return Err(format!("Unknown plugin '{plugin_id}'"));
         };
         let ctx = profile.plugin_context_for(plugin_id, shell_settings);
-        slot.plugin.rescan_archive(&ctx, clean_rebuild)
+        match slot.plugin.agent_ops() {
+            Some(ops) => ops.rescan_archive(&ctx, clean_rebuild),
+            None => Err(format!(
+                "Plugin '{plugin_id}' does not support archive rescan"
+            )),
+        }
     }
 
     pub fn execute_shell_cli(
@@ -3878,9 +3791,9 @@ impl RuntimeRouter {
     }
 }
 
-impl CliDispatchHost for RuntimeRouter {
+impl<T: AsRef<RuntimeRouter>> CliDispatchHost for T {
     fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])> {
-        self.cli_subcommand_specs()
+        self.as_ref().cli_subcommand_specs()
     }
 
     fn claim_plugin_for_cli_url(
@@ -3891,7 +3804,13 @@ impl CliDispatchHost for RuntimeRouter {
         is_standalone: bool,
         explicit_config: Option<&std::path::Path>,
     ) -> Option<&'static str> {
-        self.claim_plugin_for_cli_url(profile, url, shell_settings, is_standalone, explicit_config)
+        self.as_ref().claim_plugin_for_cli_url(
+            profile,
+            url,
+            shell_settings,
+            is_standalone,
+            explicit_config,
+        )
     }
 
     fn execute_shell_cli(
@@ -3901,7 +3820,8 @@ impl CliDispatchHost for RuntimeRouter {
         subcommand: &str,
         args: &[String],
     ) -> Result<(), i32> {
-        self.execute_shell_cli(profile, shell_settings, subcommand, args)
+        self.as_ref()
+            .execute_shell_cli(profile, shell_settings, subcommand, args)
     }
 
     fn execute_plugin_cli(
@@ -3912,13 +3832,14 @@ impl CliDispatchHost for RuntimeRouter {
         subcommand: &str,
         args: &[String],
     ) -> Result<(), i32> {
-        self.execute_plugin_cli(profile, shell_settings, plugin_id, subcommand, args)
+        self.as_ref()
+            .execute_plugin_cli(profile, shell_settings, plugin_id, subcommand, args)
     }
 }
 
-impl SettingsPluginHost for RuntimeRouter {
+impl<T: AsRef<RuntimeRouter> + AsMut<RuntimeRouter>> SettingsPluginHost for T {
     fn registered_ids(&self) -> Vec<&str> {
-        self.registered_ids()
+        self.as_ref().registered_ids()
     }
 
     fn settings_summaries(
@@ -3926,28 +3847,28 @@ impl SettingsPluginHost for RuntimeRouter {
         settings: &ShellSettings,
         is_standalone: bool,
     ) -> Vec<PluginSettingsSummary> {
-        self.settings_summaries(settings, is_standalone)
+        self.as_ref().settings_summaries(settings, is_standalone)
     }
 
     fn plugin_keybind_specs(&self, plugin_id: &str) -> Vec<PluginKeybindSpec> {
-        self.plugin_keybind_specs(plugin_id)
+        self.as_ref().plugin_keybind_specs(plugin_id)
     }
 
     fn legacy_shared_keybind_migrations(
         &self,
     ) -> Vec<(&str, &'static [(&'static str, &'static str)])> {
-        RuntimeRouter::legacy_shared_keybind_migrations(self)
+        RuntimeRouter::legacy_shared_keybind_migrations(self.as_ref())
             .into_iter()
             .map(|(pid, m)| (pid as &str, m))
             .collect()
     }
 
     fn recompile_plugin_keybinds(&mut self, settings: &ShellSettings) {
-        self.recompile_plugin_keybinds(settings);
+        self.as_mut().recompile_plugin_keybinds(settings);
     }
 
     fn export_all_plugin_settings(&self) -> HashMap<String, serde_json::Value> {
-        self.export_all_plugin_settings()
+        self.as_ref().export_all_plugin_settings()
     }
 
     fn import_all_plugin_settings_with_writer(
@@ -3957,9 +3878,10 @@ impl SettingsPluginHost for RuntimeRouter {
         settings: &ShellSettings,
         write_fn: &mut dyn FnMut(&Path, &str),
     ) -> Result<usize, String> {
-        self.import_all_plugin_settings_with_writer(plugins, profile, settings, |p, j| {
-            write_fn(p, j);
-        })
+        self.as_mut()
+            .import_all_plugin_settings_with_writer(plugins, profile, settings, |p, j| {
+                write_fn(p, j);
+            })
     }
 
     fn save_plugin_settings_with_writer(
@@ -3969,9 +3891,10 @@ impl SettingsPluginHost for RuntimeRouter {
         settings: &ShellSettings,
         write_fn: &mut dyn FnMut(&Path, &str),
     ) {
-        self.save_plugin_settings_with_writer(plugin_id, profile, settings, |p, j| {
-            write_fn(p, j);
-        });
+        self.as_ref()
+            .save_plugin_settings_with_writer(plugin_id, profile, settings, |p, j| {
+                write_fn(p, j);
+            });
     }
 
     fn reset_plugin_settings_with_writer(
@@ -3981,9 +3904,10 @@ impl SettingsPluginHost for RuntimeRouter {
         settings: &ShellSettings,
         write_fn: &mut dyn FnMut(&Path, &str),
     ) -> bool {
-        self.reset_plugin_settings_with_writer(plugin_id, profile, settings, |p, j| {
-            write_fn(p, j);
-        })
+        self.as_mut()
+            .reset_plugin_settings_with_writer(plugin_id, profile, settings, |p, j| {
+                write_fn(p, j);
+            })
     }
 
     fn reset_all_plugin_settings_with_writer(
@@ -3992,25 +3916,26 @@ impl SettingsPluginHost for RuntimeRouter {
         settings: &ShellSettings,
         write_fn: &mut dyn FnMut(&Path, &str),
     ) {
-        self.reset_all_plugin_settings_with_writer(profile, settings, |p, j| {
-            write_fn(p, j);
-        });
+        self.as_mut()
+            .reset_all_plugin_settings_with_writer(profile, settings, |p, j| {
+                write_fn(p, j);
+            });
     }
 
     fn plugin_cookie_store(&self, plugin_id: &str) -> Option<crate::cookies::SharedCookieStore> {
-        self.plugin_cookie_store(plugin_id)
+        self.as_ref().plugin_cookie_store(plugin_id)
     }
 
     fn plugin_cookie_domains(&self, plugin_id: &str) -> Vec<scry_core::CookieDomainSpec> {
-        self.plugin_cookie_domains(plugin_id)
+        self.as_ref().plugin_cookie_domains(plugin_id)
     }
 
     fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
-        self.notify_plugin_cookies_updated(plugin_id);
+        self.as_mut().notify_plugin_cookies_updated(plugin_id);
     }
 
     fn sync_shell_settings(&mut self, settings: &ShellSettings) {
-        self.sync_shell_settings(settings);
+        self.as_mut().sync_shell_settings(settings);
     }
 
     fn enabled_plugin_cookie_targets(
@@ -4018,7 +3943,8 @@ impl SettingsPluginHost for RuntimeRouter {
         settings: &ShellSettings,
         is_standalone: bool,
     ) -> Vec<crate::cookies::PluginCookieTarget> {
-        self.enabled_plugin_cookie_targets(settings, is_standalone)
+        self.as_ref()
+            .enabled_plugin_cookie_targets(settings, is_standalone)
     }
 }
 
