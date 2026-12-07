@@ -1,51 +1,11 @@
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 
 use scry_core::{CardMediaTileKind, MediaKey};
 
-type LightboxFetchFuture =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send + 'static>>;
-type LightboxFetchFn = dyn Fn() -> LightboxFetchFuture + Send + Sync;
-
-/// Boxed async fetcher supplied by a plugin to download and verify the full-resolution original
-/// media bytes for a [`MediaLightboxItem`] on demand when not yet cached locally.
-#[derive(Clone)]
-pub struct LightboxOriginalFetcher(Arc<LightboxFetchFn>);
-
-impl LightboxOriginalFetcher {
-    pub fn new<F, Fut>(f: F) -> Self
-    where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<Vec<u8>, String>> + Send + 'static,
-    {
-        Self(Arc::new(move || Box::pin(f())))
-    }
-
-    pub fn fetch(&self) -> LightboxFetchFuture {
-        (self.0)()
-    }
-}
-
-impl std::fmt::Debug for LightboxOriginalFetcher {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("LightboxOriginalFetcher(..)")
-    }
-}
-
-impl PartialEq for LightboxOriginalFetcher {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for LightboxOriginalFetcher {}
-
-use crate::rolling_cache::{
-    sanitize_saved_media_filename, write_saved_media_to_path, write_saved_media_unique,
-};
+pub use crate::shell_core::saved_media::MediaBytesFetcher as LightboxOriginalFetcher;
 use crate::router::RuntimeRouter;
-use crate::settings_controller::{SettingsPickerKind, SettingsPluginHost};
-use crate::shell_core::{HostEffects, RuntimeWindowId, ShellCore, resolve_target_window};
+use crate::settings_controller::SettingsPluginHost;
+use crate::shell_core::{HostEffects, RuntimeWindowId, SavedMediaExportRequest, ShellCore, resolve_target_window};
 
 /// Lightweight metadata for a single media slide in [`MediaLightboxState`].
 /// Holds only [`MediaKey`] references so `scry-iced` and `scry-egui` reuse decoded GPU textures
@@ -182,11 +142,6 @@ impl MediaLightboxState {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
-}
-
-enum LightboxSaveDest {
-    UniqueInDir { save_dir: PathBuf, filename: String },
-    ExplicitPath(PathBuf),
 }
 
 fn infer_media_extension(item: &MediaLightboxItem) -> &str {
@@ -349,44 +304,31 @@ where
                 self.media_lightbox.zoom = MediaLightboxZoom::Fit;
                 HostEffects::none()
             }
-            MediaLightboxAction::SaveQuick => {
+            MediaLightboxAction::SaveQuick | MediaLightboxAction::SaveAs => {
                 let Some(item) = self.media_lightbox.current_item().cloned() else {
                     return HostEffects::none();
                 };
-                let save_dir = self
-                    .settings
-                    .profile()
-                    .effective_saved_media_dir(&self.settings);
-                let raw_name = if item.suggested_filename.trim().is_empty() {
+                let save_as = matches!(action, MediaLightboxAction::SaveAs);
+                let suggested_filename = if item.suggested_filename.trim().is_empty() {
                     format!("media.{}", infer_media_extension(&item))
                 } else {
                     item.suggested_filename.clone()
                 };
-                let filename = sanitize_saved_media_filename(&raw_name);
-                self.spawn_lightbox_save_task(&item, LightboxSaveDest::UniqueInDir { save_dir, filename })
-            }
-            MediaLightboxAction::SaveAs => {
-                let Some(item) = self.media_lightbox.current_item().cloned() else {
-                    return HostEffects::none();
-                };
-                let save_dir = self
-                    .settings
-                    .profile()
-                    .effective_saved_media_dir(&self.settings);
-                let raw_name = if item.suggested_filename.trim().is_empty() {
-                    format!("media.{}", infer_media_extension(&item))
-                } else {
-                    item.suggested_filename.clone()
-                };
-                let filename = sanitize_saved_media_filename(&raw_name);
-                let default_path = save_dir.join(&filename);
-                if self.settings.profile().is_sandboxed || !self.capabilities.native_file_dialogs {
-                    return self.handle_media_lightbox_save_as_picked(Some(default_path));
-                }
-                let mut fx = HostEffects::none();
-                fx.settings_pickers
-                    .push(SettingsPickerKind::SaveLightboxMediaAs { default_path });
-                fx
+                let active_tab = self
+                    .media_lightbox
+                    .window_id
+                    .and_then(|wid| self.workspace.window(wid))
+                    .and_then(|w| w.tab_tree().active_tab_id);
+                self.start_saved_media_export_internal(SavedMediaExportRequest {
+                    tab_id: active_tab,
+                    cached_key: Some(item.media_key),
+                    fallback_key: item.fallback_thumbnail,
+                    disk_candidates: Vec::new(),
+                    remote_fetcher: item.original_fetcher,
+                    suggested_filename,
+                    save_as,
+                    from_lightbox: true,
+                })
             }
             MediaLightboxAction::OpenExternalVideo => {
                 if let Some(item) = self.media_lightbox.current_item().cloned() {
@@ -401,20 +343,6 @@ where
                 HostEffects::none()
             }
         }
-    }
-
-    /// Completes a native Save Media As… dialog triggered from the `MediaLightbox` overlay.
-    pub(super) fn handle_media_lightbox_save_as_picked(
-        &mut self,
-        path: Option<PathBuf>,
-    ) -> HostEffects {
-        let Some(dest) = path else {
-            return HostEffects::none();
-        };
-        let Some(item) = self.media_lightbox.current_item().cloned() else {
-            return HostEffects::none();
-        };
-        self.spawn_lightbox_save_task(&item, LightboxSaveDest::ExplicitPath(dest))
     }
 
     /// If the currently focused lightbox slide is an `Image` or `Gif` whose full-resolution
@@ -518,95 +446,6 @@ where
             }
         }
         HostEffects::none()
-    }
-
-    pub(super) fn handle_media_lightbox_save_finished(
-        &mut self,
-        request_gen: u64,
-        result: Result<PathBuf, String>,
-    ) -> HostEffects {
-        if request_gen != self.media_lightbox.save_gen || !self.media_lightbox.is_open {
-            return HostEffects::none();
-        }
-        match result {
-            Ok(saved) => {
-                self.media_lightbox.status_message =
-                    Some(format!("Saved to {}", saved.display()));
-            }
-            Err(err) => {
-                self.media_lightbox.status_message = Some(format!("Save failed: {err}"));
-            }
-        }
-        HostEffects::none()
-    }
-
-    fn spawn_lightbox_save_task(
-        &mut self,
-        item: &MediaLightboxItem,
-        dest: LightboxSaveDest,
-    ) -> HostEffects {
-        // Resolve any in-memory ephemeral bytes cheaply on the GUI thread (Arc clone),
-        // then offload all disk reads and atomic writes to `spawn_blocking` via `shell_tasks`.
-        let primary_ephem = match &item.media_key {
-            MediaKey::Ephemeral(_) => self.media.get_private_bytes(&item.media_key),
-            MediaKey::Disk(_) => None,
-        };
-        let fallback_ephem = item.fallback_thumbnail.as_ref().and_then(|k| match k {
-            MediaKey::Ephemeral(_) => self.media.get_private_bytes(k),
-            MediaKey::Disk(_) => None,
-        });
-        let primary_disk = match &item.media_key {
-            MediaKey::Disk(p) => Some(p.clone()),
-            MediaKey::Ephemeral(_) => None,
-        };
-        let fallback_disk = item.fallback_thumbnail.as_ref().and_then(|k| match k {
-            MediaKey::Disk(p) => Some(p.clone()),
-            MediaKey::Ephemeral(_) => None,
-        });
-
-        self.media_lightbox.save_gen = self.media_lightbox.save_gen.wrapping_add(1);
-        let request_gen = self.media_lightbox.save_gen;
-        self.media_lightbox.status_message = Some("Saving…".to_string());
-
-        let job = move || -> Result<PathBuf, String> {
-            let bytes: Vec<u8> = if let Some(buf) = primary_ephem {
-                buf.to_vec()
-            } else if let Some(ref p) = primary_disk
-                && let Ok(b) = std::fs::read(p)
-            {
-                b
-            } else if let Some(buf) = fallback_ephem {
-                buf.to_vec()
-            } else if let Some(ref p) = fallback_disk
-                && let Ok(b) = std::fs::read(p)
-            {
-                b
-            } else {
-                return Err("Media bytes are not loaded yet".to_string());
-            };
-            match dest {
-                LightboxSaveDest::UniqueInDir { save_dir, filename } => {
-                    write_saved_media_unique(&save_dir, &filename, &bytes)
-                }
-                LightboxSaveDest::ExplicitPath(path) => write_saved_media_to_path(&path, &bytes),
-            }
-        };
-
-        let mut fx = HostEffects::none();
-        fx.shell_tasks.push(Box::pin(async move {
-            let result = match tokio::runtime::Handle::try_current() {
-                Ok(handle) => match handle.spawn_blocking(job).await {
-                    Ok(res) => res,
-                    Err(e) => Err(format!("Media save task failed: {e}")),
-                },
-                Err(_) => job(),
-            };
-            crate::shell_core::ShellAction::MediaLightboxSaveFinished {
-                request_gen,
-                result,
-            }
-        }));
-        fx
     }
 
     fn open_lightbox_video_external(&mut self, item: &MediaLightboxItem) -> bool {

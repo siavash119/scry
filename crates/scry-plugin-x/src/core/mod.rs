@@ -38,11 +38,13 @@ use scry_core::{
 use scry_runtime::{
     AuthRecoveryRequest, ClipboardPayload, ClipboardReadData, CrossUrlMode,
     EndpointRateLimitConfig, EndpointRateLimiter, ExternalMediaPlayer, FileDialogRequest,
-    LightboxOriginalFetcher, MediaLightboxItem, MediaLightboxRequest, PluginContext, PluginCore,
+    LightboxOriginalFetcher, MediaBytesFetcher, MediaLightboxItem, MediaLightboxRequest,
+    PluginContext, PluginCore,
     PluginEvent, PluginHeaderAction, PluginHeaderContext,
     PluginInputEvent, PluginOutcome, PluginPanelAction, PluginRouteMeta, PluginSettingsSection,
     PluginSnapshot, PluginStateRef, PluginSubscriptions, PluginTask, PluginTimerSpec,
-    PluginUpdateContext, PreparedStreamScreenshot, RequestPriority, ScrollAlignMode, ScrollIntent,
+    PluginUpdateContext, PreparedStreamScreenshot, RequestPriority, SavedMediaExportRequest,
+    ScrollAlignMode, ScrollIntent,
     ScrollOp, ScrollSlot, SearchStatus, SettingsSectionSpec, SettingsStatus, SharedCookieStore,
     StreamScreenshotIntent, StreamScrollerKind, clamp_rolling_age_days, clamp_rolling_size_mib,
     open_ephemeral_media_player_with, open_local_folder, step_rolling_age_days,
@@ -1211,16 +1213,6 @@ pub enum XMessage {
         attachment_idx: usize,
         save_as: bool,
     },
-    SaveMediaDialogPicked {
-        tab_id: TabId,
-        status_id: u64,
-        attachment_idx: usize,
-        dest: Option<PathBuf>,
-    },
-    SavedMediaComplete {
-        tab_id: TabId,
-        result: Result<PathBuf, String>,
-    },
 }
 
 pub struct XCore {
@@ -1238,7 +1230,6 @@ pub struct XCore {
     pub default_rolling_cache_dir: Option<PathBuf>,
     pub saved_media_dir: PathBuf,
     pub default_saved_media_dir: Option<PathBuf>,
-    pub last_saved_media_path: Option<PathBuf>,
     pub is_sandboxed: bool,
     pub external_player_command: String,
     pub yt_dlp_command: String,
@@ -1422,7 +1413,6 @@ impl XCore {
             default_rolling_cache_dir: None,
             saved_media_dir: PathBuf::new(),
             default_saved_media_dir: None,
-            last_saved_media_path: None,
             is_sandboxed: false,
             external_player_command: scry_core::DEFAULT_EXTERNAL_PLAYER_COMMAND.to_string(),
             yt_dlp_command: scry_core::DEFAULT_YT_DLP_COMMAND.to_string(),
@@ -6610,120 +6600,128 @@ impl PluginCore for XCore {
                     .tab(tab_id)
                     .and_then(|t| t.media_origs.get(&att.media_id))
                     .cloned();
+                let disk_candidates: Vec<PathBuf> = Vec::new();
                 let local_disk_path = (!is_private)
                     .then(|| {
                         orig_key_opt
                             .as_ref()
                             .and_then(|k| k.as_disk_path())
-                            .filter(|p| p.is_file())
                             .map(std::path::Path::to_path_buf)
                     })
                     .flatten();
-
-                if save_as {
-                    let suggested = media_tasks::suggested_saved_media_filename(
-                        &post,
-                        eff_idx,
-                        &att,
-                        local_disk_path.as_deref(),
-                        None,
-                    );
-                    let initial_path = Some(self.effective_saved_media_dir().join(&suggested));
-                    let mut out = PluginOutcome::none();
-                    out.file_dialogs.push(FileDialogRequest::save_file(
-                        "Save Media As…",
-                        initial_path,
-                        "Media",
-                        Vec::<String>::new(),
-                        move |dest| XMessage::SaveMediaDialogPicked {
-                            tab_id,
-                            status_id,
-                            attachment_idx: eff_idx,
-                            dest,
-                        },
-                    ));
-                    return out;
-                }
-
-                let local_private_bytes = orig_key_opt
+                let ext_override = orig_key_opt
                     .as_ref()
                     .and_then(|k| state.media.get_private_bytes(k))
-                    .map(|b| b.to_vec());
-                let task = self.spawn_save_post_media_task(
-                    tab_id,
-                    post,
+                    .and_then(|b| {
+                        crate::model::store::verify_image_bytes(&b)
+                            .or_else(|| crate::model::store::verify_mp4_bytes(&b).then_some("mp4"))
+                    });
+                let suggested_filename = media_tasks::suggested_saved_media_filename(
+                    &post,
                     eff_idx,
-                    att,
-                    is_private,
-                    local_private_bytes,
-                    local_disk_path,
-                    None,
+                    &att,
+                    local_disk_path.as_deref(),
+                    ext_override,
                 );
-                PluginOutcome::from_task(task)
-            }
-            XMessage::SaveMediaDialogPicked {
-                tab_id,
-                status_id,
-                attachment_idx,
-                dest,
-            } => {
-                let Some(dest_path) = dest else {
-                    return PluginOutcome::none();
-                };
-                let is_private = ctx.is_private || state.is_tab_private(tab_id);
-                let Some(post) = state.tab(tab_id).and_then(|t| t.find_post(status_id).cloned())
-                else {
-                    return PluginOutcome::none();
-                };
-                let eff_idx = if attachment_idx < post.media.len() {
-                    attachment_idx
-                } else {
-                    0
-                };
-                let Some(att) = post.media.get(eff_idx).cloned() else {
-                    return PluginOutcome::none();
-                };
-                let orig_key_opt = state
-                    .tab(tab_id)
-                    .and_then(|t| t.media_origs.get(&att.media_id))
-                    .cloned();
-                let local_disk_path = (!is_private)
-                    .then(|| {
-                        orig_key_opt
-                            .as_ref()
-                            .and_then(|k| k.as_disk_path())
-                            .filter(|p| p.is_file())
-                            .map(std::path::Path::to_path_buf)
+
+                let store_opt = (!is_private).then(|| self.store.clone()).flatten();
+                let has_remote = store_opt.is_some()
+                    || (matches!(att.kind, XMediaKind::Video | XMediaKind::Gif)
+                        && (att.video_mp4_url.is_some() || !att.full_urls.is_empty()))
+                    || !att.full_urls.is_empty()
+                    || !att.thumb_url.is_empty();
+                let remote_fetcher = has_remote.then(|| {
+                    let client = self.client.clone();
+                    let att_for_fetch = att.clone();
+                    let post_status_id = post.status_id;
+                    MediaBytesFetcher::new(move || {
+                        let client = client.clone();
+                        let att = att_for_fetch.clone();
+                        let store_for_task = store_opt.clone();
+                        async move {
+                            // Check XStore SQLite/disk tiers off the GUI thread first.
+                            if let Some(store) = store_for_task {
+                                let mid = att.media_id.clone();
+                                let disk_hit = match tokio::runtime::Handle::try_current() {
+                                    Ok(h) => h
+                                        .spawn_blocking(move || {
+                                            store
+                                                .find_orig_media_path(&mid)
+                                                .and_then(|p| std::fs::read(p).ok())
+                                                .filter(|b| !b.is_empty())
+                                        })
+                                        .await
+                                        .ok()
+                                        .flatten(),
+                                    Err(_) => store
+                                        .find_orig_media_path(&mid)
+                                        .and_then(|p| std::fs::read(p).ok())
+                                        .filter(|b| !b.is_empty()),
+                                };
+                                if let Some(bytes) = disk_hit {
+                                    return Ok(bytes);
+                                }
+                            }
+                            let fetched = if matches!(att.kind, XMediaKind::Video | XMediaKind::Gif)
+                            {
+                                if let Some(ref mp4_url) = att.video_mp4_url {
+                                    fetch_verified_mp4_bytes(
+                                        &client,
+                                        mp4_url,
+                                        RequestPriority::Interactive,
+                                    )
+                                    .await
+                                    .map(|(b, _)| b)
+                                } else if !att.full_urls.is_empty() {
+                                    fetch_verified_image_bytes(
+                                        &client,
+                                        &att.full_urls,
+                                        RequestPriority::Interactive,
+                                    )
+                                    .await
+                                    .map(|(b, _)| b)
+                                } else {
+                                    None
+                                }
+                            } else if !att.full_urls.is_empty() {
+                                fetch_verified_image_bytes(
+                                    &client,
+                                    &att.full_urls,
+                                    RequestPriority::Interactive,
+                                )
+                                .await
+                                .map(|(b, _)| b)
+                            } else if !att.thumb_url.is_empty() {
+                                fetch_verified_image_bytes(
+                                    &client,
+                                    std::slice::from_ref(&att.thumb_url),
+                                    RequestPriority::Interactive,
+                                )
+                                .await
+                                .map(|(b, _)| b)
+                            } else {
+                                None
+                            };
+                            fetched.ok_or_else(|| {
+                                format!(
+                                    "Failed to load media attachment {eff_idx} for post {post_status_id}"
+                                )
+                            })
+                        }
                     })
-                    .flatten();
-                let local_private_bytes = orig_key_opt
-                    .as_ref()
-                    .and_then(|k| state.media.get_private_bytes(k))
-                    .map(|b| b.to_vec());
-                let task = self.spawn_save_post_media_task(
-                    tab_id,
-                    post,
-                    eff_idx,
-                    att,
-                    is_private,
-                    local_private_bytes,
-                    local_disk_path,
-                    Some(dest_path),
-                );
-                PluginOutcome::from_task(task)
+                });
+
+                PluginOutcome::none().with_saved_media_export(SavedMediaExportRequest {
+                    tab_id: Some(tab_id),
+                    cached_key: orig_key_opt,
+                    fallback_key: None,
+                    disk_candidates,
+                    remote_fetcher,
+                    suggested_filename,
+                    save_as,
+                    from_lightbox: false,
+                })
             }
-            XMessage::SavedMediaComplete { tab_id: _, result } => match result {
-                Ok(path) => {
-                    self.last_saved_media_path = Some(path.clone());
-                    PluginOutcome::none().with_settings_status(SettingsStatus::Success(format!(
-                        "Saved media to {}",
-                        path.display()
-                    )))
-                }
-                Err(err) => {
-                    PluginOutcome::none().with_settings_status(SettingsStatus::Error(err))
-                }
-            },
             other => self
                 .handle_composer_message(ctx.is_private, &mut state, other)
                 .unwrap_or_else(PluginOutcome::none),

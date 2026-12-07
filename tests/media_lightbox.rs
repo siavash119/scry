@@ -165,23 +165,27 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
     );
     assert_eq!(std::fs::read(&saved_disk).expect("read saved"), TINY_PNG);
 
-    // 5. Step Next (`ArrowRight`) to ephemeral private image and Save As… to explicit destination.
+    // 5. Step Next (`ArrowRight`) to ephemeral private image and Quick-Save via Alt+Shift+m.
     let _ = core.dispatch(ShellAction::KeyPressed {
         window_id: Some(win1),
         input: KeyPressInput::named(DomainNamedKey::ArrowRight, DomainKeyCode::ArrowRight),
         is_input_focused: false,
     });
     assert_eq!(core.media_lightbox().index, 1);
-    let explicit_dest = sandbox.path().join("custom_export.png");
-    let _ = core.dispatch(ShellAction::MediaLightboxSaveAsPicked {
-        path: Some(explicit_dest.clone()),
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win1),
+        input: KeyPressInput::char("m", DomainKeyCode::KeyM)
+            .with_alt()
+            .with_shift(),
+        is_input_focused: false,
     });
     let _ = core.settle().await;
+    let saved_priv = saved_dir.join("private_pic.png");
     assert!(
-        explicit_dest.is_file(),
-        "Save As must export ephemeral private image bytes to explicit destination"
+        saved_priv.is_file(),
+        "Alt+Shift+m must export ephemeral private image bytes to saved_media_dir"
     );
-    assert_eq!(std::fs::read(&explicit_dest).expect("read export"), TINY_PNG);
+    assert_eq!(std::fs::read(&saved_priv).expect("read export"), TINY_PNG);
 
     // 6. Step Next (`l`) to video slide -> Enter delegates playback to external media player.
     let _ = core.dispatch(ShellAction::KeyPressed {
@@ -437,4 +441,160 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
         action: MediaLightboxAction::Close,
     });
     assert!(!core.media_lightbox().is_open);
+}
+
+#[tokio::test]
+async fn test_unified_saved_media_export_remote_fallback_html_rejection_and_tab_toast() {
+    let sandbox = TestSandbox::new("unified_saved_media_export");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let router = RuntimeRouter::new().with_plugin(NotesPlugin::new());
+    let (mut core, _) = ShellCore::boot(ShellBoot::new(profile, router));
+    core.set_settle_capture(true);
+    let win1 = core.workspace().focused_id().expect("initial window");
+    let tab_id = core
+        .workspace()
+        .window(win1)
+        .and_then(|w| w.tab_tree().active_tab_id)
+        .expect("active tab");
+
+    // 1. Remote-fetcher fallback with valid PNG succeeds and sets uniform 3s tab toast.
+    let _ = core.dispatch(ShellAction::SaveMediaExport(
+        scry_runtime::SavedMediaExportRequest {
+            tab_id: Some(tab_id),
+            cached_key: None,
+            fallback_key: None,
+            disk_candidates: Vec::new(),
+            remote_fetcher: Some(scry_runtime::MediaBytesFetcher::new(|| async {
+                Ok(TINY_PNG.to_vec())
+            })),
+            suggested_filename: "remote_pic.png".to_string(),
+            save_as: false,
+            from_lightbox: false,
+        },
+    ));
+    let _ = core.settle().await;
+    let saved_dir = core
+        .settings()
+        .profile()
+        .effective_saved_media_dir(core.settings());
+    assert_eq!(
+        std::fs::read(saved_dir.join("remote_pic.png")).expect("read remote saved"),
+        TINY_PNG
+    );
+    assert!(
+        core.tab_screenshot_status(tab_id)
+            .is_some_and(|s| s.contains("Saved to")),
+        "ShellCore must publish uniform 3s status toast after SavedMedia export"
+    );
+
+    // 2. Remote-fetcher returning an HTML challenge page is rejected by magic-byte verification.
+    let _ = core.dispatch(ShellAction::SaveMediaExport(
+        scry_runtime::SavedMediaExportRequest {
+            tab_id: Some(tab_id),
+            cached_key: None,
+            fallback_key: None,
+            disk_candidates: Vec::new(),
+            remote_fetcher: Some(scry_runtime::MediaBytesFetcher::new(|| async {
+                Ok(b"<html><body>Just a moment...</body></html>".to_vec())
+            })),
+            suggested_filename: "challenge.png".to_string(),
+            save_as: false,
+            from_lightbox: false,
+        },
+    ));
+    let _ = core.settle().await;
+    assert!(
+        !saved_dir.join("challenge.png").exists(),
+        "HTML challenge bytes must never be written to SavedMedia"
+    );
+    assert!(
+        core.tab_screenshot_status(tab_id)
+            .is_some_and(|s| s.contains("Save failed")),
+        "Rejected payload must surface error in uniform tab toast"
+    );
+
+    // 3. `disk_candidates` hit succeeds off-thread without needing cached_key or remote_fetcher.
+    let cand_path = sandbox.path().join("disk_candidate_src.png");
+    std::fs::write(&cand_path, TINY_PNG).expect("write disk candidate");
+    let _ = core.dispatch(ShellAction::SaveMediaExport(
+        scry_runtime::SavedMediaExportRequest {
+            tab_id: Some(tab_id),
+            cached_key: None,
+            fallback_key: None,
+            disk_candidates: vec![cand_path],
+            remote_fetcher: None,
+            suggested_filename: "from_candidate.png".to_string(),
+            save_as: false,
+            from_lightbox: false,
+        },
+    ));
+    let _ = core.settle().await;
+    assert_eq!(
+        std::fs::read(saved_dir.join("from_candidate.png")).expect("read candidate saved"),
+        TINY_PNG
+    );
+
+    // 4. Native Save As picker flow: SaveMediaAs emits picker, cancel (`path: None`) writes nothing,
+    //    and confirming (`path: Some(dest)`) writes atomically to the chosen explicit path.
+    let mut non_sandbox_profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    non_sandbox_profile.is_sandboxed = false;
+    let router2 = RuntimeRouter::new().with_plugin(NotesPlugin::new());
+    let mut boot2 = ShellBoot::new(non_sandbox_profile, router2);
+    boot2.capabilities.native_file_dialogs = true;
+    let (mut core2, _) = ShellCore::boot(boot2);
+    // Cancel flow:
+    let fx_cancel = core2.dispatch(ShellAction::SaveMediaExport(
+        scry_runtime::SavedMediaExportRequest {
+            tab_id: None,
+            cached_key: None,
+            fallback_key: None,
+            disk_candidates: Vec::new(),
+            remote_fetcher: Some(scry_runtime::MediaBytesFetcher::new(|| async {
+                Ok(TINY_PNG.to_vec())
+            })),
+            suggested_filename: "cancel_me.png".to_string(),
+            save_as: true,
+            from_lightbox: false,
+        },
+    ));
+    let cancel_id = match fx_cancel.settings_pickers.first() {
+        Some(scry_runtime::SettingsPickerKind::SaveMediaAs { export_id, .. }) => *export_id,
+        other => panic!("expected SaveMediaAs picker, got {other:?}"),
+    };
+    let _ = core2.dispatch(ShellAction::SavedMediaAsPicked {
+        export_id: cancel_id,
+        path: None,
+    });
+    assert!(!saved_dir.join("cancel_me.png").exists());
+
+    // Confirm flow:
+    let explicit_dest = sandbox.path().join("explicit_save_as_dest.png");
+    let fx_ok = core2.dispatch(ShellAction::SaveMediaExport(
+        scry_runtime::SavedMediaExportRequest {
+            tab_id: None,
+            cached_key: None,
+            fallback_key: None,
+            disk_candidates: Vec::new(),
+            remote_fetcher: Some(scry_runtime::MediaBytesFetcher::new(|| async {
+                Ok(TINY_PNG.to_vec())
+            })),
+            suggested_filename: "confirm_me.png".to_string(),
+            save_as: true,
+            from_lightbox: false,
+        },
+    ));
+    let ok_id = match fx_ok.settings_pickers.first() {
+        Some(scry_runtime::SettingsPickerKind::SaveMediaAs { export_id, .. }) => *export_id,
+        other => panic!("expected SaveMediaAs picker, got {other:?}"),
+    };
+    core2.set_settle_capture(true);
+    let _ = core2.dispatch(ShellAction::SavedMediaAsPicked {
+        export_id: ok_id,
+        path: Some(explicit_dest.clone()),
+    });
+    let _ = core2.settle().await;
+    assert_eq!(
+        std::fs::read(&explicit_dest).expect("read explicit save_as"),
+        TINY_PNG
+    );
 }

@@ -569,16 +569,6 @@ pub enum Message {
         result: Result<MediaKey, String>,
         clipboard_payload: Option<ClipboardPayload>,
     },
-    SaveMediaDialogPicked {
-        tab_id: TabId,
-        path: Vec<u64>,
-        attachment_idx: usize,
-        dest: Option<PathBuf>,
-    },
-    SavedMediaComplete {
-        tab_id: TabId,
-        result: Result<PathBuf, String>,
-    },
     CfClipboardRead {
         tab_id: TabId,
         cross_child_key: Option<u64>,
