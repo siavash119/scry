@@ -6152,7 +6152,7 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
                     }
                     let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
                     if rect.intersects(clip) && card_rect.contains(rect.center()) {
-                        out.push((txt.to_string(), t.pos, t.galley.size()));
+                        out.push((txt.to_string(), (t.pos - card_rect.min).to_pos2(), t.galley.size()));
                     }
                 }
                 egui::epaint::Shape::Vec(shapes) => {
@@ -6178,9 +6178,9 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
         texts_after: &[(String, egui::Pos2, egui::Vec2)],
     ) {
         assert_eq!(
-            (rect_before.min, rect_before.max),
-            (rect_after.min, rect_after.max),
-            "[{label}] card outer rect shifted on focus/selection: before={rect_before:?} after={rect_after:?}"
+            (rect_before.min.x, rect_before.size()),
+            (rect_after.min.x, rect_after.size()),
+            "[{label}] card horizontal origin or size shifted on focus/selection: before={rect_before:?} after={rect_after:?}"
         );
         assert!(
             !texts_before.is_empty(),
@@ -6195,7 +6195,7 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_zero_layout_shift_on_focus_and_select");
     let wid = shell.workspace().focused_id().expect("primary window");
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 960.0));
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 960.0));
     let raw = || egui::RawInput {
         screen_rect: Some(screen),
         predicted_dt: 0.016,

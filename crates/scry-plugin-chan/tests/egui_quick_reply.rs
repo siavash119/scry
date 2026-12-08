@@ -800,13 +800,15 @@ fn test_interactive_two_layer_captcha_slider_mouse_drag_arrow_nudging_and_submis
         "Submitted post #811 must be tracked as (You) in TabSession"
     );
     let store = ArchiveStore::new(&storage_dir);
-    assert_eq!(
-        store
-            .get_user_posts_for_thread("g", 810)
-            .get(&811)
-            .map(String::as_str),
-        Some("del_secret_810")
-    );
+    let mut persisted_pwd: Option<String> = None;
+    for _ in 0..50 {
+        if let Some(pwd) = store.get_user_posts_for_thread("g", 810).get(&811).cloned() {
+            persisted_pwd = Some(pwd);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(persisted_pwd.as_deref(), Some("del_secret_810"));
 }
 
 #[test]

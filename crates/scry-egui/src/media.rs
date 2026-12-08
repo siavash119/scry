@@ -149,9 +149,35 @@ impl egui::load::BytesLoader for PrivateMediaBytesLoader {
 /// Converts a domain [`MediaKey`] into a local `file://` or RAM-only `private://` `egui` image URI.
 pub fn media_key_to_uri(key: &MediaKey) -> String {
     match key {
-        MediaKey::Disk(path) => format!("file://{}", path.to_string_lossy()),
+        MediaKey::Disk(path) => {
+            #[cfg(windows)]
+            {
+                let normalized = path.to_string_lossy().replace('\\', "/");
+                if normalized.starts_with('/') {
+                    format!("file://{normalized}")
+                } else {
+                    format!("file:///{normalized}")
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                format!("file://{}", path.to_string_lossy())
+            }
+        }
         MediaKey::Ephemeral(ephem) => format!("private://{ephem}"),
     }
+}
+
+/// Extracts the local filesystem path string from a `file://` URI produced by [`media_key_to_uri`].
+pub(crate) fn file_uri_to_path_str(uri: &str) -> Option<&str> {
+    let raw = uri.strip_prefix("file://")?;
+    #[cfg(windows)]
+    {
+        if let Some(stripped) = raw.strip_prefix('/') {
+            return Some(stripped);
+        }
+    }
+    Some(raw)
 }
 
 /// Hardware trilinear mipmapped [`egui::TextureOptions`] for sharp downscaled images.

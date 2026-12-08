@@ -48,7 +48,7 @@ impl egui::load::BytesLoader for OffscreenDiskBytesLoader {
     }
 
     fn load(&self, _ctx: &egui::Context, uri: &str) -> egui::load::BytesLoadResult {
-        let Some(path_str) = uri.strip_prefix("file://") else {
+        let Some(path_str) = crate::media::file_uri_to_path_str(uri) else {
             return Err(egui::load::LoadError::NotSupported);
         };
         if let Ok(guard) = self.cache.read()
@@ -74,7 +74,7 @@ impl egui::load::BytesLoader for OffscreenDiskBytesLoader {
     }
 
     fn forget(&self, uri: &str) {
-        if let Some(path_str) = uri.strip_prefix("file://")
+        if let Some(path_str) = crate::media::file_uri_to_path_str(uri)
             && let Ok(mut guard) = self.cache.write()
         {
             guard.remove(path_str);
