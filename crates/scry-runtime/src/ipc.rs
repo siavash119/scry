@@ -1,9 +1,12 @@
-#[cfg(any(unix, windows))]
-use std::io::{BufRead, BufReader, Write};
+#[cfg(any(unix, windows, test))]
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-#[cfg(any(unix, windows))]
+#[cfg(any(unix, windows, test))]
 use std::time::Duration;
+
+#[cfg(any(unix, windows, test))]
+const IPC_RPC_REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 
 use scry_core::ExternalOpenRequest;
 use sha2::{Digest, Sha256};
@@ -204,6 +207,92 @@ fn open_windows_named_pipe_with_retry(pipe_name: &str) -> std::io::Result<std::f
     }
 }
 
+/// Transport-agnostic client protocol for [`ExternalOpenRequest`]: writes a single JSON line
+/// and expects `"OK\n"` back over `stream`.
+#[cfg(any(unix, windows, test))]
+fn send_external_open_over_stream<S: Read + Write>(
+    mut stream: S,
+    request: &ExternalOpenRequest,
+) -> bool {
+    let Ok(mut line) = serde_json::to_string(request) else {
+        return false;
+    };
+    line.push('\n');
+    if stream.write_all(line.as_bytes()).is_err() || stream.flush().is_err() {
+        return false;
+    }
+    let mut ack = String::new();
+    let mut reader = BufReader::new(stream);
+    reader.read_line(&mut ack).is_ok() && ack.trim() == "OK"
+}
+
+/// Transport-agnostic client protocol for [`IpcRpcRequest`]: writes a single JSON line and reads
+/// one JSON-encoded [`IpcRpcResponse`] line back over `stream`.
+#[cfg(any(unix, windows, test))]
+fn send_ipc_rpc_over_stream<S: Read + Write>(
+    mut stream: S,
+    request: &IpcRpcRequest,
+) -> Option<IpcRpcResponse> {
+    let Ok(mut line) = serde_json::to_string(request) else {
+        return None;
+    };
+    line.push('\n');
+    if stream.write_all(line.as_bytes()).is_err() || stream.flush().is_err() {
+        return None;
+    }
+    let mut reply_line = String::new();
+    let mut reader = BufReader::new(stream);
+    if reader.read_line(&mut reply_line).is_err() {
+        return None;
+    }
+    serde_json::from_str::<IpcRpcResponse>(reply_line.trim()).ok()
+}
+
+/// Transport-agnostic server protocol for a single accepted IPC stream: reads one JSON line,
+/// immediately acknowledges [`ExternalOpenRequest`] with `"OK\n"`, or spawns a timed `oneshot`
+/// reply responder for [`IpcRpcRequest`]. Returns `None` on EOF or malformed payload.
+#[cfg(any(unix, windows, test))]
+async fn handle_incoming_stream<R, W>(
+    read_half: R,
+    mut write_half: W,
+    rpc_timeout: Duration,
+) -> Option<IpcIncoming>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let mut lines = tokio::io::BufReader::new(read_half).lines();
+    let line = lines.next_line().await.ok()??;
+    if let Ok(rpc_req) = serde_json::from_str::<IpcRpcRequest>(&line) {
+        let (tx, rx) = tokio::sync::oneshot::channel::<IpcRpcResponse>();
+        tokio::spawn(async move {
+            let resp = match tokio::time::timeout(rpc_timeout, rx).await {
+                Ok(Ok(r)) => r,
+                _ => IpcRpcResponse::Error {
+                    message: "Timed out waiting for shell IPC response".to_string(),
+                },
+            };
+            if let Ok(mut encoded) = serde_json::to_string(&resp) {
+                encoded.push('\n');
+                let _ = write_half.write_all(encoded.as_bytes()).await;
+                let _ = write_half.flush().await;
+            }
+        });
+        return Some(IpcIncoming::Rpc {
+            request: rpc_req,
+            reply: IpcRpcReplySender::new(tx),
+        });
+    }
+    if let Ok(req) = serde_json::from_str::<ExternalOpenRequest>(&line) {
+        let _ = write_half.write_all(b"OK\n").await;
+        let _ = write_half.flush().await;
+        return Some(IpcIncoming::ExternalOpen(req));
+    }
+    None
+}
+
 /// Attempts to forward `request` to an already-running shell instance listening on `socket_path`.
 /// Returns `true` if a live instance accepted the request (so the CLI caller can exit `0`), or `false`
 /// if no live instance is listening (cleaning up any stale socket/marker file left by an unclean exit).
@@ -213,29 +302,18 @@ pub fn send_external_open_if_running(socket_path: &Path, request: &ExternalOpenR
         if !socket_path.exists() {
             return false;
         }
-        let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket_path) else {
+        let Ok(stream) = std::os::unix::net::UnixStream::connect(socket_path) else {
             let _ = std::fs::remove_file(socket_path);
             return false;
         };
         let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
         let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-
-        let Ok(mut line) = serde_json::to_string(request) else {
-            return false;
-        };
-        line.push('\n');
-        if stream.write_all(line.as_bytes()).is_err() || stream.flush().is_err() {
-            return false;
-        }
-
-        let mut ack = String::new();
-        let mut reader = BufReader::new(stream);
-        reader.read_line(&mut ack).is_ok() && ack.trim() == "OK"
+        send_external_open_over_stream(stream, request)
     }
     #[cfg(windows)]
     {
         let pipe_name = windows_pipe_name_for_socket_path(socket_path);
-        let mut pipe = match open_windows_named_pipe_with_retry(&pipe_name) {
+        let pipe = match open_windows_named_pipe_with_retry(&pipe_name) {
             Ok(p) => p,
             Err(err) => {
                 if err.kind() == std::io::ErrorKind::NotFound {
@@ -244,16 +322,7 @@ pub fn send_external_open_if_running(socket_path: &Path, request: &ExternalOpenR
                 return false;
             }
         };
-        let Ok(mut line) = serde_json::to_string(request) else {
-            return false;
-        };
-        line.push('\n');
-        if pipe.write_all(line.as_bytes()).is_err() || pipe.flush().is_err() {
-            return false;
-        }
-        let mut ack = String::new();
-        let mut reader = BufReader::new(pipe);
-        reader.read_line(&mut ack).is_ok() && ack.trim() == "OK"
+        send_external_open_over_stream(pipe, request)
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -326,46 +395,20 @@ pub fn send_ipc_rpc_on_socket(
         if !socket_path.exists() {
             return None;
         }
-        let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket_path) else {
+        let Ok(stream) = std::os::unix::net::UnixStream::connect(socket_path) else {
             return None;
         };
         let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-
-        let Ok(mut line) = serde_json::to_string(request) else {
-            return None;
-        };
-        line.push('\n');
-        if stream.write_all(line.as_bytes()).is_err() || stream.flush().is_err() {
-            return None;
-        }
-
-        let mut reply_line = String::new();
-        let mut reader = BufReader::new(stream);
-        if reader.read_line(&mut reply_line).is_err() {
-            return None;
-        }
-        serde_json::from_str::<IpcRpcResponse>(reply_line.trim()).ok()
+        let _ = stream.set_read_timeout(Some(IPC_RPC_REPLY_TIMEOUT));
+        send_ipc_rpc_over_stream(stream, request)
     }
     #[cfg(windows)]
     {
         let pipe_name = windows_pipe_name_for_socket_path(socket_path);
-        let Ok(mut pipe) = open_windows_named_pipe_with_retry(&pipe_name) else {
+        let Ok(pipe) = open_windows_named_pipe_with_retry(&pipe_name) else {
             return None;
         };
-        let Ok(mut line) = serde_json::to_string(request) else {
-            return None;
-        };
-        line.push('\n');
-        if pipe.write_all(line.as_bytes()).is_err() || pipe.flush().is_err() {
-            return None;
-        }
-        let mut reply_line = String::new();
-        let mut reader = BufReader::new(pipe);
-        if reader.read_line(&mut reply_line).is_err() {
-            return None;
-        }
-        serde_json::from_str::<IpcRpcResponse>(reply_line.trim()).ok()
+        send_ipc_rpc_over_stream(pipe, request)
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -456,47 +499,20 @@ impl IpcListener {
     pub async fn next_incoming(&self) -> Option<IpcIncoming> {
         #[cfg(unix)]
         {
-            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
             loop {
                 let Ok((stream, _)) = self.listener.accept().await else {
                     continue;
                 };
-                let (read_half, mut write_half) = stream.into_split();
-                let mut lines = tokio::io::BufReader::new(read_half).lines();
-                let Ok(Some(line)) = lines.next_line().await else {
-                    continue;
-                };
-                if let Ok(rpc_req) = serde_json::from_str::<IpcRpcRequest>(&line) {
-                    let (tx, rx) = tokio::sync::oneshot::channel::<IpcRpcResponse>();
-                    tokio::spawn(async move {
-                        let resp =
-                            match tokio::time::timeout(Duration::from_secs(3), rx).await {
-                                Ok(Ok(r)) => r,
-                                _ => IpcRpcResponse::Error {
-                                    message: "Timed out waiting for shell IPC response".to_string(),
-                                },
-                            };
-                        if let Ok(mut encoded) = serde_json::to_string(&resp) {
-                            encoded.push('\n');
-                            let _ = write_half.write_all(encoded.as_bytes()).await;
-                            let _ = write_half.flush().await;
-                        }
-                    });
-                    return Some(IpcIncoming::Rpc {
-                        request: rpc_req,
-                        reply: IpcRpcReplySender::new(tx),
-                    });
-                }
-                if let Ok(req) = serde_json::from_str::<ExternalOpenRequest>(&line) {
-                    let _ = write_half.write_all(b"OK\n").await;
-                    let _ = write_half.flush().await;
-                    return Some(IpcIncoming::ExternalOpen(req));
+                let (read_half, write_half) = stream.into_split();
+                if let Some(msg) =
+                    handle_incoming_stream(read_half, write_half, IPC_RPC_REPLY_TIMEOUT).await
+                {
+                    return Some(msg);
                 }
             }
         }
         #[cfg(windows)]
         {
-            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
             use tokio::net::windows::named_pipe::ServerOptions;
             loop {
                 let connected = {
@@ -521,36 +537,11 @@ impl IpcListener {
                     };
                     std::mem::replace(&mut *guard, next_server)
                 };
-                let (read_half, mut write_half) = tokio::io::split(connected);
-                let mut lines = tokio::io::BufReader::new(read_half).lines();
-                let Ok(Some(line)) = lines.next_line().await else {
-                    continue;
-                };
-                if let Ok(rpc_req) = serde_json::from_str::<IpcRpcRequest>(&line) {
-                    let (tx, rx) = tokio::sync::oneshot::channel::<IpcRpcResponse>();
-                    tokio::spawn(async move {
-                        let resp =
-                            match tokio::time::timeout(Duration::from_secs(3), rx).await {
-                                Ok(Ok(r)) => r,
-                                _ => IpcRpcResponse::Error {
-                                    message: "Timed out waiting for shell IPC response".to_string(),
-                                },
-                            };
-                        if let Ok(mut encoded) = serde_json::to_string(&resp) {
-                            encoded.push('\n');
-                            let _ = write_half.write_all(encoded.as_bytes()).await;
-                            let _ = write_half.flush().await;
-                        }
-                    });
-                    return Some(IpcIncoming::Rpc {
-                        request: rpc_req,
-                        reply: IpcRpcReplySender::new(tx),
-                    });
-                }
-                if let Ok(req) = serde_json::from_str::<ExternalOpenRequest>(&line) {
-                    let _ = write_half.write_all(b"OK\n").await;
-                    let _ = write_half.flush().await;
-                    return Some(IpcIncoming::ExternalOpen(req));
+                let (read_half, write_half) = tokio::io::split(connected);
+                if let Some(msg) =
+                    handle_incoming_stream(read_half, write_half, IPC_RPC_REPLY_TIMEOUT).await
+                {
+                    return Some(msg);
                 }
             }
         }
@@ -659,5 +650,154 @@ mod tests {
             n_long.len() < 128 && long_path_str.len() > 256,
             "over-length paths and stems must stay well under Windows's 256-char pipe limit"
         );
+    }
+
+    struct InMemoryClientStream {
+        written: Vec<u8>,
+        reply: std::io::Cursor<Vec<u8>>,
+    }
+
+    impl InMemoryClientStream {
+        fn with_reply(reply: &[u8]) -> Self {
+            Self {
+                written: Vec::new(),
+                reply: std::io::Cursor::new(reply.to_vec()),
+            }
+        }
+    }
+
+    impl Read for InMemoryClientStream {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reply.read(buf)
+        }
+    }
+
+    impl Write for InMemoryClientStream {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn client_line_protocol_roundtrips_external_open_and_rpc_over_in_memory_stream() {
+        let req = ExternalOpenRequest {
+            urls: vec!["https://example.test/a".to_string()],
+            ..ExternalOpenRequest::default()
+        };
+        assert!(send_external_open_over_stream(
+            InMemoryClientStream::with_reply(b"OK\n"),
+            &req
+        ));
+        assert!(!send_external_open_over_stream(
+            InMemoryClientStream::with_reply(b"ERR\n"),
+            &req
+        ));
+
+        let expected = IpcRpcResponse::Tabs { tabs: Vec::new() };
+        let mut encoded = serde_json::to_string(&expected).expect("serialize reply");
+        encoded.push('\n');
+        let got = send_ipc_rpc_over_stream(
+            InMemoryClientStream::with_reply(encoded.as_bytes()),
+            &IpcRpcRequest::ListTabs,
+        );
+        assert_eq!(got, Some(expected));
+    }
+
+    #[test]
+    fn server_line_protocol_handles_external_open_rpc_reply_timeout_and_malformed_lines() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        rt.block_on(async {
+            // 1. ExternalOpenRequest -> immediate "OK\n"
+            let (mut client, server) = tokio::io::duplex(1024);
+            let req = ExternalOpenRequest {
+                urls: vec!["note:welcome".to_string()],
+                ..ExternalOpenRequest::default()
+            };
+            let mut line = serde_json::to_string(&req).expect("serialize");
+            line.push('\n');
+            client.write_all(line.as_bytes()).await.expect("write");
+            let (sr, sw) = tokio::io::split(server);
+            let incoming = handle_incoming_stream(sr, sw, Duration::from_secs(1))
+                .await
+                .expect("external open");
+            assert!(matches!(incoming, IpcIncoming::ExternalOpen(r) if r.urls == req.urls));
+            let mut ack = String::new();
+            tokio::io::BufReader::new(client)
+                .read_line(&mut ack)
+                .await
+                .expect("read ack");
+            assert_eq!(ack.trim(), "OK");
+
+            // 2. IpcRpcRequest -> reply delivered over stream
+            let (mut client, server) = tokio::io::duplex(1024);
+            let mut rpc_line = serde_json::to_string(&IpcRpcRequest::ListTabs).expect("serialize");
+            rpc_line.push('\n');
+            client.write_all(rpc_line.as_bytes()).await.expect("write");
+            let (sr, sw) = tokio::io::split(server);
+            let incoming = handle_incoming_stream(sr, sw, Duration::from_secs(1))
+                .await
+                .expect("rpc");
+            let expected = IpcRpcResponse::Tabs { tabs: Vec::new() };
+            match incoming {
+                IpcIncoming::Rpc { request, reply } => {
+                    assert_eq!(request, IpcRpcRequest::ListTabs);
+                    reply.send(expected.clone());
+                }
+                other => panic!("expected Rpc, got {other:?}"),
+            }
+            let mut resp_line = String::new();
+            tokio::io::BufReader::new(client)
+                .read_line(&mut resp_line)
+                .await
+                .expect("read resp");
+            let parsed: IpcRpcResponse =
+                serde_json::from_str(resp_line.trim()).expect("parse resp");
+            assert_eq!(parsed, expected);
+
+            // 3. IpcRpcRequest timeout -> Error reply written after timeout
+            let (mut client, server) = tokio::io::duplex(1024);
+            client.write_all(rpc_line.as_bytes()).await.expect("write");
+            let (sr, sw) = tokio::io::split(server);
+            let _incoming = handle_incoming_stream(sr, sw, Duration::from_millis(40))
+                .await
+                .expect("rpc timeout");
+            let mut timeout_line = String::new();
+            tokio::io::BufReader::new(client)
+                .read_line(&mut timeout_line)
+                .await
+                .expect("read timeout resp");
+            let timeout_resp: IpcRpcResponse =
+                serde_json::from_str(timeout_line.trim()).expect("parse timeout resp");
+            assert!(matches!(
+                timeout_resp,
+                IpcRpcResponse::Error { ref message } if message.contains("Timed out")
+            ));
+
+            // 4. Malformed JSON -> None cleanly and zero bytes written back
+            let (mut client, server) = tokio::io::duplex(1024);
+            client.write_all(b"not-json\n").await.expect("write");
+            let (sr, sw) = tokio::io::split(server);
+            assert!(
+                handle_incoming_stream(sr, sw, Duration::from_millis(50))
+                    .await
+                    .is_none()
+            );
+            let mut leftover = Vec::new();
+            tokio::io::AsyncReadExt::read_to_end(&mut client, &mut leftover)
+                .await
+                .expect("read eof");
+            assert!(leftover.is_empty(), "malformed payload must not write ACK/reply");
+        });
     }
 }

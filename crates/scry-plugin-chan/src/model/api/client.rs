@@ -146,7 +146,7 @@ pub(crate) struct ChanClient {
     external_archives: Arc<RwLock<Vec<ExternalArchiveProvider>>>,
     archive_settings: Arc<RwLock<scry_core::ArchiveSettings>>,
     cookie_store: scry_runtime::SharedCookieStore,
-    is_sandboxed: Arc<AtomicBool>,
+    sandbox_guard: scry_runtime::SandboxRedirectGuard,
     is_private_scope: bool,
 }
 
@@ -240,8 +240,18 @@ impl ChanClient {
     }
 
     pub fn new_with_rate_limits(site: ChanSite, rate_limits: RateLimitConfig) -> Self {
+        let sandbox_guard = scry_runtime::SandboxRedirectGuard::new(false, 10);
+        let redirect_guard = sandbox_guard.clone();
         let client = reqwest::Client::builder()
             .user_agent(scry_core::DEFAULT_SHELL_USER_AGENT)
+            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                match redirect_guard
+                    .check_redirect(attempt.previous().len(), attempt.url().as_str())
+                {
+                    scry_runtime::SandboxRedirectDecision::Follow => attempt.follow(),
+                    scry_runtime::SandboxRedirectDecision::Block(reason) => attempt.error(reason),
+                }
+            }))
             .build()
             .unwrap_or_default();
         let no_redirect = reqwest::Client::builder()
@@ -268,7 +278,7 @@ impl ChanClient {
                 &fallback_dom,
                 &specs,
             ),
-            is_sandboxed: Arc::new(AtomicBool::new(false)),
+            sandbox_guard,
             is_private_scope: false,
         }
     }
@@ -292,7 +302,7 @@ impl ChanClient {
                 &fallback_dom,
                 &specs,
             ),
-            is_sandboxed: Arc::new(AtomicBool::new(true)),
+            sandbox_guard: scry_runtime::SandboxRedirectGuard::new(true, 10),
             is_private_scope: false,
         }
     }
@@ -352,11 +362,11 @@ impl ChanClient {
     }
 
     pub fn is_sandboxed(&self) -> bool {
-        self.is_sandboxed.load(Ordering::Acquire)
+        self.sandbox_guard.is_sandboxed()
     }
 
     pub fn set_is_sandboxed(&self, sandboxed: bool) {
-        self.is_sandboxed.store(sandboxed, Ordering::Release);
+        self.sandbox_guard.set_sandboxed(sandboxed);
     }
 
     /// Resolves the outgoing `User-Agent` for `url`, preferring any per-domain bound `User-Agent`
@@ -715,7 +725,7 @@ impl ChanClient {
         self.external_archives = Arc::clone(&other.external_archives);
         self.archive_settings = Arc::clone(&other.archive_settings);
         self.cookie_store = other.cookie_store.clone();
-        self.is_sandboxed = Arc::clone(&other.is_sandboxed);
+        self.sandbox_guard = other.sandbox_guard.clone();
     }
 
     pub fn set_external_archives(&self, archives: Vec<ExternalArchiveProvider>) {

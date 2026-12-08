@@ -318,6 +318,7 @@ fn execute_post(ctx: &PluginContext, endpoints: &XEndpoints, args: &[String]) ->
         EndpointRateLimiter::default(),
     );
     let is_sandboxed = ctx.is_sandboxed;
+    client.set_sandboxed(is_sandboxed);
 
     let run_res = if let Ok(handle) = tokio::runtime::Handle::try_current() {
         tokio::task::block_in_place(|| {
@@ -418,6 +419,7 @@ fn execute_download(
         let ops = GraphQlOpsRegistry::load_or_default(Some(data_dir.join("graphql_ops_cache.json")));
         let limiter = EndpointRateLimiter::default();
         let client = XClient::new(endpoints_cloned, cookies, ops, limiter);
+        client.set_sandboxed(is_sandboxed);
         let store = XStore::from_settings(&data_dir, &settings_cloned);
         let db_path = store.db_path().to_path_buf();
 
@@ -740,6 +742,7 @@ pub fn prepare_x_cli_screenshot(
                 ops,
                 EndpointRateLimiter::default(),
             );
+            client.set_sandboxed(is_sandboxed);
             let store = XStore::from_settings(&data_dir, &settings_cloned);
             let private_bytes = SharedPrivateBytes::default();
             let private_media_store = MediaStore::with_shared_private_bytes(private_bytes.clone());

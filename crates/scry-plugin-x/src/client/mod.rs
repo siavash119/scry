@@ -11,6 +11,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use scry_core::{AuthRecoveryKind, AuthRecoveryState};
+use scry_runtime::http::{SandboxRedirectDecision, SandboxRedirectGuard};
 use scry_runtime::{EndpointRateLimiter, RequestPriority};
 
 use crate::model::cookie_store::XCookieStore;
@@ -132,6 +133,7 @@ pub struct XClient {
     guest_token: Arc<RwLock<Option<String>>>,
     trend_locations_cache: Arc<RwLock<CachedTrendLocations>>,
     explore_timeline_ids: Arc<RwLock<HashMap<ExploreCategory, String>>>,
+    sandbox_guard: SandboxRedirectGuard,
 }
 
 impl XClient {
@@ -141,9 +143,17 @@ impl XClient {
         ops: GraphQlOpsRegistry,
         limiter: EndpointRateLimiter,
     ) -> Self {
+        let sandbox_guard = SandboxRedirectGuard::new(scry_core::is_test_env(), 5);
+        let redirect_guard = sandbox_guard.clone();
+        let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+            match redirect_guard.check_redirect(attempt.previous().len(), attempt.url().as_str()) {
+                SandboxRedirectDecision::Follow => attempt.follow(),
+                SandboxRedirectDecision::Block(reason) => attempt.error(reason),
+            }
+        });
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::limited(5))
+            .redirect(redirect_policy)
             .build()
             .unwrap_or_default();
         Self {
@@ -157,7 +167,16 @@ impl XClient {
             guest_token: Arc::new(RwLock::new(None)),
             trend_locations_cache: Arc::new(RwLock::new(None)),
             explore_timeline_ids: Arc::new(RwLock::new(HashMap::new())),
+            sandbox_guard,
         }
+    }
+
+    pub fn set_sandboxed(&self, sandboxed: bool) {
+        self.sandbox_guard.set_sandboxed(sandboxed);
+    }
+
+    pub fn is_sandboxed(&self) -> bool {
+        self.sandbox_guard.is_sandboxed()
     }
 
     pub fn cached_trend_locations(&self) -> Option<(i64, Vec<TrendLocation>)> {

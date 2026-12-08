@@ -484,15 +484,11 @@ impl ChanSite {
 
     /// Returns `true` when `api_base` targets a local loopback HTTP endpoint (`127.*`, `[::1]`, or `localhost`).
     pub fn is_loopback(&self) -> bool {
-        let lower = self.api_base.trim().trim_end_matches('/').to_ascii_lowercase();
-        if lower.ends_with(":9") {
+        let trimmed = self.api_base.trim().trim_end_matches('/');
+        if trimmed.ends_with(":9") {
             return false;
         }
-        lower.starts_with("http://127.")
-            || lower.starts_with("http://[::1]:")
-            || lower == "http://[::1]"
-            || lower.starts_with("http://localhost:")
-            || lower == "http://localhost"
+        scry_runtime::http::is_loopback_url(trimmed)
     }
 
     /// Primary normalized cookie domain key for this [`ChanSite`].

@@ -21,7 +21,7 @@ use scry_plugin_rss::{
 use scry_runtime::{
     AgentArchiveListOptions, AgentFetchOptions, AgentSearchOptions, MediaStore, PluginAgentOps,
     PluginCore, PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext, RuntimeRouter,
-    ScrollAlignMode, ScrollOp, ShellProfile, ShellWorkspace,
+    ScrollAlignMode, ScrollOp, SettingsStatus, ShellProfile, ShellWorkspace,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -342,6 +342,148 @@ async fn test_cli_opml_import_export_subscriptions_and_download_in_sandbox() {
         .expect("feed persisted");
     assert!(loaded.0.is_archived);
     assert_eq!(loaded.1.len(), 2);
+}
+
+#[tokio::test]
+async fn test_gui_opml_import_and_export_offload_to_async_plugin_task() {
+    let sandbox = TestSandbox::new("rss-gui-opml-async");
+    let ctx = sandbox_plugin_context(&sandbox);
+
+    let mut core = RssCore::new();
+    let mut tabs: PluginTabStore<RssTabSession> = PluginTabStore::new();
+    let _ = core.init(&ctx, RssSettings::default(), &mut tabs);
+
+    let workspace = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+
+    let opml_in = sandbox.root().join("gui_in.opml");
+    let opml_out = sandbox.root().join("gui_out.opml");
+    let opml_content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <head><title>GUI OPML Test</title></head>
+  <body>
+    <outline text="News">
+      <outline type="rss" text="Rust Blog" xmlUrl="https://blog.rust-lang.org/feed.xml" htmlUrl="https://blog.rust-lang.org/"/>
+      <outline type="rss" text="LWN" xmlUrl="https://lwn.net/headlines/rss"/>
+    </outline>
+  </body>
+</opml>"#;
+    std::fs::write(&opml_in, opml_content).expect("write opml");
+
+    // 1. ImportOpmlFromPath must offload to an async PluginTask rather than blocking GUI update.
+    let import_out = core.update(
+        PluginUpdateContext::default(),
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, None, &[]),
+            media: &mut media,
+        },
+        RssMessage::ImportOpmlFromPath(Some(opml_in.clone())),
+    );
+    assert!(
+        import_out.settings_status.is_none(),
+        "GUI thread should not synchronously set completion status"
+    );
+    assert!(
+        !import_out.tasks.is_empty(),
+        "ImportOpmlFromPath must return a non-empty async PluginTask"
+    );
+    let (ready, mut futs) = import_out.tasks.into_parts();
+    assert!(ready.is_empty());
+    assert_eq!(futs.len(), 1);
+    let import_msg = futs.remove(0).await;
+    assert!(
+        matches!(import_msg, RssMessage::OpmlImportCompleted(Ok((2, 2)))),
+        "Expected OpmlImportCompleted(Ok((2, 2))), got {import_msg:?}"
+    );
+
+    let completed_import = core.update(
+        PluginUpdateContext::default(),
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, None, &[]),
+            media: &mut media,
+        },
+        import_msg,
+    );
+    assert!(matches!(
+        completed_import.settings_status,
+        Some(SettingsStatus::Success(ref msg)) if msg.contains("2 feed(s)")
+    ));
+    assert!(
+        !completed_import.tasks.is_empty(),
+        "Successful import must schedule store stats refresh task"
+    );
+
+    // 2. Missing OPML file completes with OpmlImportCompleted(Err(_)).
+    let missing_out = core.update(
+        PluginUpdateContext::default(),
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, None, &[]),
+            media: &mut media,
+        },
+        RssMessage::ImportOpmlFromPath(Some(sandbox.root().join("does_not_exist.opml"))),
+    );
+    let (_, mut missing_futs) = missing_out.tasks.into_parts();
+    assert_eq!(missing_futs.len(), 1);
+    let missing_msg = missing_futs.remove(0).await;
+    assert!(matches!(missing_msg, RssMessage::OpmlImportCompleted(Err(_))));
+    let missing_done = core.update(
+        PluginUpdateContext::default(),
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, None, &[]),
+            media: &mut media,
+        },
+        missing_msg,
+    );
+    assert!(matches!(
+        missing_done.settings_status,
+        Some(SettingsStatus::Error(_))
+    ));
+
+    // 3. ExportOpmlToPath must offload to an async PluginTask and write atomically.
+    let export_out = core.update(
+        PluginUpdateContext::default(),
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, None, &[]),
+            media: &mut media,
+        },
+        RssMessage::ExportOpmlToPath(Some(opml_out.clone())),
+    );
+    assert!(export_out.settings_status.is_none());
+    assert!(
+        !export_out.tasks.is_empty(),
+        "ExportOpmlToPath must return a non-empty async PluginTask"
+    );
+    let (export_ready, mut export_futs) = export_out.tasks.into_parts();
+    assert!(export_ready.is_empty());
+    assert_eq!(export_futs.len(), 1);
+    let export_msg = export_futs.remove(0).await;
+    assert!(
+        matches!(export_msg, RssMessage::OpmlExportCompleted(Ok((2, ref p))) if *p == opml_out),
+        "Expected OpmlExportCompleted(Ok((2, opml_out))), got {export_msg:?}"
+    );
+
+    let completed_export = core.update(
+        PluginUpdateContext::default(),
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, None, &[]),
+            media: &mut media,
+        },
+        export_msg,
+    );
+    assert!(matches!(
+        completed_export.settings_status,
+        Some(SettingsStatus::Success(ref msg)) if msg.contains("2 subscription(s)")
+    ));
+
+    let exported = std::fs::read_to_string(&opml_out).expect("read exported opml");
+    let parsed = parse_opml(&exported);
+    assert_eq!(parsed.len(), 2);
 }
 
 #[test]

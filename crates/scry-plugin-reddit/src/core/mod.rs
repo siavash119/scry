@@ -1589,6 +1589,7 @@ impl PluginCore for RedditCore {
             self.settings.request_interval_ms,
             self.settings.enforce_rate_limits,
         );
+        self.client.set_sandboxed(ctx.is_sandboxed);
         self.spawn_refresh_store_stats()
     }
 
@@ -2713,6 +2714,7 @@ impl PluginCore for RedditCore {
                     self.settings.request_interval_ms,
                     self.settings.enforce_rate_limits,
                 );
+                self.client.set_sandboxed(ctx.is_sandboxed);
                 out.tasks = self.spawn_refresh_store_stats();
             }
             PluginEvent::AuthRecoveryResolved(res) => {

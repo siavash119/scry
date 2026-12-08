@@ -106,12 +106,7 @@ fn slugify_provider_id(raw: &str) -> String {
 impl ExternalArchiveProvider {
     /// Returns `true` when `self.base_url` targets a local loopback HTTP endpoint (`127.*`, `[::1]`, or `localhost`).
     pub fn is_loopback(&self) -> bool {
-        let lower = self.base_url.trim().to_ascii_lowercase();
-        lower.starts_with("http://127.")
-            || lower.starts_with("http://[::1]:")
-            || lower == "http://[::1]"
-            || lower.starts_with("http://localhost:")
-            || lower == "http://localhost"
+        scry_runtime::http::is_loopback_url(&self.base_url)
     }
 
     /// Returns the isolated [`scry_core::CookieDomainSpec`] for this `ExternalArchive` provider

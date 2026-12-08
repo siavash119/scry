@@ -64,6 +64,7 @@ pub use host_effects::{
     ScreenshotRenderJob, evict_closed_tab_private_media, settings_picker_dialog_spec,
     settings_picker_followup_action,
 };
+pub use http::{SandboxRedirectDecision, SandboxRedirectGuard, is_loopback_url};
 pub use agent_bridge::{
     ARCHIVE_EXPLORER_EMPTY_ALL, ARCHIVE_EXPLORER_EMPTY_BODY_SEARCH,
     ARCHIVE_EXPLORER_EMPTY_FILTERED, ARCHIVE_EXPLORER_EXPORT_JSON_LABEL,

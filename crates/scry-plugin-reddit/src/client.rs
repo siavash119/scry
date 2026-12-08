@@ -9,8 +9,9 @@ use reqwest::header::{COOKIE, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER,
 use scry_core::{AuthRecoveryState, CookieDomainSpec};
 use scry_runtime::cookies::SharedCookieStore;
 use scry_runtime::http::{
-    apply_rate_limit_backoff, classify_auth_recovery, is_cloudflare_challenge_response,
-    log_http_error, log_http_request, log_http_response,
+    SandboxRedirectDecision, SandboxRedirectGuard, apply_rate_limit_backoff,
+    classify_auth_recovery, is_cloudflare_challenge_response, log_http_error, log_http_request,
+    log_http_response,
 };
 use scry_runtime::rate_limiter::{
     EndpointBucketConfig, EndpointRateLimitConfig, EndpointRateLimiter, RequestPriority,
@@ -91,6 +92,7 @@ pub struct RedditClient {
     base_url: String,
     cookies: SharedCookieStore,
     limiter: Arc<EndpointRateLimiter>,
+    sandbox_guard: SandboxRedirectGuard,
 }
 
 impl RedditClient {
@@ -109,9 +111,17 @@ impl RedditClient {
         request_interval_ms: u64,
         enforce_rate_limits: bool,
     ) -> Self {
+        let sandbox_guard = SandboxRedirectGuard::new(scry_core::is_test_env(), 5);
+        let redirect_guard = sandbox_guard.clone();
+        let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+            match redirect_guard.check_redirect(attempt.previous().len(), attempt.url().as_str()) {
+                SandboxRedirectDecision::Follow => attempt.follow(),
+                SandboxRedirectDecision::Block(reason) => attempt.error(reason),
+            }
+        });
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::limited(5))
+            .redirect(redirect_policy)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -131,7 +141,16 @@ impl RedditClient {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             cookies,
             limiter,
+            sandbox_guard,
         }
+    }
+
+    pub fn set_sandboxed(&self, sandboxed: bool) {
+        self.sandbox_guard.set_sandboxed(sandboxed);
+    }
+
+    pub fn is_sandboxed(&self) -> bool {
+        self.sandbox_guard.is_sandboxed()
     }
 
     pub fn base_url(&self) -> &str {
