@@ -11,7 +11,7 @@ Usage: scripts/build.sh [scry|scry-chan|scry-x|all|--help|-h] [iced|egui|all] [h
 Build and package release archives into ./release/ (plus SHA256SUMS.txt):
 
 Targets:
-  scry            Build and package `scry` (`chan,x,reddit`, without `notes`; default)
+  scry            Build and package `scry` (`chan,x,reddit,rss`, without `notes`; default)
   scry-chan       Build and package standalone `scry-chan`
   scry-x          Build and package standalone `scry-x`
   all             Build and package `scry`, `scry-chan`, and `scry-x`
@@ -148,7 +148,7 @@ build_and_package_one() {
     local host_target="$4"
     local features="$frontend"
     if [[ "$pkg" == "scry" ]]; then
-        features="${frontend},chan,x,reddit"
+        features="${frontend},chan,x,reddit,rss"
     fi
 
     local triple

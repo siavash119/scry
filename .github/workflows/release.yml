@@ -98,7 +98,7 @@ jobs:
       - name: Build scry release binary
         shell: bash
         run: |
-          cargo build --release -p scry --no-default-features --features "${{ matrix.frontend }},chan,x,reddit"
+          cargo build --release -p scry --no-default-features --features "${{ matrix.frontend }},chan,x,reddit,rss"
 
       - name: Package release archive
         shell: bash

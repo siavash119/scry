@@ -1,0 +1,212 @@
+//! Keybind dispatch (`PluginEvent::KeybindAction`) for [`super::RssCore`].
+
+use scry_core::{
+    CardMediaTileKind, MediaKey, NestedStreamCommand, NestedStreamOutcome, SharedStreamAction,
+};
+use scry_runtime::plugin::{PluginCore, PluginOutcome, PluginStateRef, PluginUpdateContext};
+use scry_runtime::{
+    ClipboardPayload, LightboxOriginalFetcher, MediaLightboxItem, MediaLightboxRequest,
+    StreamScrollerKind, nested_stream_outcome_to_scroll_intent, open_local_folder,
+    sanitize_saved_media_filename,
+};
+
+use crate::model::RssRoute;
+
+use super::{RssCore, RssMessage, RssTabSession};
+
+impl RssCore {
+    pub(super) fn handle_keybind_action(
+        &mut self,
+        ctx: PluginUpdateContext,
+        mut state: PluginStateRef<'_, RssRoute, RssTabSession>,
+        action_id: &str,
+    ) -> PluginOutcome<RssRoute, RssMessage> {
+        let mut out = PluginOutcome::none();
+        let Some(tab_id) = ctx.active_tab else {
+            return out;
+        };
+
+        if action_id == "toggle_entry_read" {
+            let target = state
+                .tab(tab_id)
+                .and_then(|sess| sess.focused_entry())
+                .map(|e| (e.feed_url.clone(), e.entry_id.clone()));
+            if let Some((feed_url, entry_id)) = target {
+                return self.update(
+                    ctx,
+                    state,
+                    RssMessage::ToggleEntryRead {
+                        tab_id,
+                        feed_url,
+                        entry_id,
+                    },
+                );
+            }
+            return out;
+        }
+
+        if action_id == "toggle_unread_only" {
+            return self.update(ctx, state, RssMessage::ToggleUnreadOnly(tab_id));
+        }
+
+        let Some(action) = SharedStreamAction::from_action_id(action_id) else {
+            return out;
+        };
+
+        match action {
+            SharedStreamAction::Refresh => {
+                return self.update(ctx, state, RssMessage::RefreshTab(tab_id));
+            }
+            SharedStreamAction::ToggleArchiveThread => {
+                return self.update(ctx, state, RssMessage::ToggleArchiveFeed(tab_id));
+            }
+            SharedStreamAction::ArchiveThreadFullMedia => {
+                return self.update(ctx, state, RssMessage::ArchiveFeedFullMedia(tab_id));
+            }
+            SharedStreamAction::OpenFileExplorer => {
+                let is_priv = state.is_tab_private(tab_id);
+                if let Some(target) = self.resolve_file_explorer_target(is_priv)
+                    && !self.is_sandboxed
+                {
+                    let _ = open_local_folder(&target);
+                }
+            }
+            SharedStreamAction::Activate => {
+                let target = state
+                    .tab(tab_id)
+                    .and_then(|sess| sess.focused_entry())
+                    .map(|e| (e.feed_url.clone(), e.entry_id.clone()));
+                if let Some((feed_url, entry_id)) = target {
+                    return self.update(
+                        ctx,
+                        state,
+                        RssMessage::OpenArticle {
+                            tab_id,
+                            feed_url,
+                            entry_id,
+                        },
+                    );
+                }
+            }
+            SharedStreamAction::OpenInBrowser | SharedStreamAction::OpenExternalMedia => {
+                let url_opt = state
+                    .tab(tab_id)
+                    .and_then(|sess| sess.focused_entry())
+                    .and_then(|e| e.link.clone());
+                if let Some(url) = url_opt {
+                    return self.update(
+                        ctx,
+                        state,
+                        RssMessage::OpenExternalUrl { tab_id, url },
+                    );
+                }
+            }
+            SharedStreamAction::CopyText => {
+                let text_opt = state
+                    .tab(tab_id)
+                    .and_then(|sess| sess.focused_entry())
+                    .map(|e| {
+                        let body = e.body_text();
+                        if body.is_empty() {
+                            e.title.clone()
+                        } else {
+                            format!("{}\n\n{}", e.title, body)
+                        }
+                    });
+                if let Some(text) = text_opt {
+                    out.clipboard_write = Some(ClipboardPayload::Text(text));
+                }
+            }
+            SharedStreamAction::OpenLightbox => {
+                let is_private = state.is_tab_private(tab_id);
+                let ua = self.effective_user_agent();
+                let req_opt = state.tab(tab_id).and_then(|sess| {
+                    let visible = sess.visible_entry_indices();
+                    let focused_idx = sess.stream.focused_idx;
+                    let mut lb_items: Vec<MediaLightboxItem> = Vec::new();
+                    let mut initial_index = 0usize;
+                    for (card_i, &entry_idx) in visible.iter().enumerate() {
+                        let Some(entry) = sess.entries.get(entry_idx) else {
+                            continue;
+                        };
+                        let Some(ref media_url) = entry.media_url else {
+                            continue;
+                        };
+                        if card_i == focused_idx {
+                            initial_index = lb_items.len();
+                        }
+                        let (media_key, fetcher) = if let Some(k) = sess.media_key_for_url(media_url)
+                        {
+                            (k, None)
+                        } else {
+                            let client = self.client.clone();
+                            let url_for_task = media_url.clone();
+                            let ua_for_task = ua.clone();
+                            let f = LightboxOriginalFetcher::new(move || {
+                                let client = client.clone();
+                                let url = url_for_task.clone();
+                                let ua = ua_for_task.clone();
+                                async move { client.fetch_media_bytes(&url, &ua).await }
+                            });
+                            (
+                                MediaKey::ephemeral(format!("lightbox:rss:{media_url}")),
+                                Some(f),
+                            )
+                        };
+                        let suggested_filename = sanitize_saved_media_filename(&format!(
+                            "rss_{}_{}.jpg",
+                            entry.key, card_i
+                        ));
+                        lb_items.push(MediaLightboxItem {
+                            media_key,
+                            fallback_thumbnail: None,
+                            kind: CardMediaTileKind::Image,
+                            title: entry.title.clone(),
+                            subtitle: entry.author.clone().unwrap_or_else(|| entry.feed_url.clone()),
+                            suggested_filename,
+                            external_url: Some(media_url.clone()),
+                            natural_dims: None,
+                            original_fetcher: fetcher,
+                        });
+                    }
+                    if lb_items.is_empty() {
+                        None
+                    } else {
+                        Some(MediaLightboxRequest {
+                            items: lb_items,
+                            initial_index,
+                            is_private,
+                        })
+                    }
+                });
+                if let Some(req) = req_opt {
+                    return PluginOutcome::none().with_open_lightbox(req);
+                }
+            }
+            other => {
+                if let Some(NestedStreamCommand::Stream(cmd)) = other.as_nested_stream_command()
+                    && let Some(sess) = state.tab_mut(tab_id)
+                {
+                    let visible = sess.visible_entry_indices();
+                    let keys: Vec<u64> = visible
+                        .iter()
+                        .filter_map(|&idx| sess.entries.get(idx).map(|e| e.key))
+                        .collect();
+                    let res: NestedStreamOutcome<String> =
+                        sess.stream.execute_command(cmd, &keys, 80.0).into();
+                    if let Some(intent) = nested_stream_outcome_to_scroll_intent(
+                        tab_id,
+                        StreamScrollerKind::Primary,
+                        &res,
+                        |idx| keys.get(idx).copied(),
+                        |_| None,
+                    ) {
+                        out.scroll_intents.push(intent);
+                    }
+                }
+            }
+        }
+
+        out
+    }
+}

@@ -1,0 +1,33 @@
+[package]
+name = "scry-plugin-rss"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Local-first RSS 2.0, Atom 1.0, and JSON Feed 1.1 reader, OPML manager, and two-tier SQLite archiver plugin for scry"
+
+[features]
+default = ["iced"]
+iced = ["dep:scry-iced", "dep:iced"]
+egui = ["dep:scry-egui", "dep:egui", "dep:egui_virtual_list"]
+
+[dependencies]
+chrono = "0.4"
+egui = { workspace = true, optional = true }
+egui_virtual_list = { workspace = true, optional = true }
+feed-rs = "2"
+iced = { workspace = true, optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "rustls"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+scry-core.workspace = true
+scry-egui = { workspace = true, optional = true, default-features = false }
+scry-iced = { workspace = true, optional = true }
+scry-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tracing.workspace = true
+url = "2.5"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
