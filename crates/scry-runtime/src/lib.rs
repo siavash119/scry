@@ -1,6 +1,7 @@
 //! Toolkit-independent runtime services for scry browser shells.
 
 pub mod agent_bridge;
+mod agent_queries;
 pub mod archive_settings_ui;
 pub mod chrome_models;
 pub mod cookies;
@@ -26,9 +27,11 @@ pub mod verified_io;
 pub mod workspace;
 
 pub use archive_settings_ui::{
-    ArchiveSettingsCardConfig, ArchiveSettingsDrafts, MAX_ROLLING_AGE_DAYS, MAX_ROLLING_SIZE_MIB,
-    build_archive_settings_card, clamp_rolling_age_days, clamp_rolling_size_mib,
-    format_archive_settings_summary, step_rolling_age_days, step_rolling_size_mib,
+    ArchiveSettingsAction, ArchiveSettingsCardConfig, ArchiveSettingsDrafts, MAX_ROLLING_AGE_DAYS,
+    MAX_ROLLING_SIZE_MIB, apply_global_archive_settings_action,
+    apply_plugin_archive_override_action, build_archive_settings_card, clamp_rolling_age_days,
+    clamp_rolling_size_mib, format_archive_settings_summary, step_rolling_age_days,
+    step_rolling_size_mib,
 };
 pub use chrome_models::{
     BlankTabViewModel, ClosedTabHistoryRowModel, ClosedWindowHistoryRowModel,
@@ -62,10 +65,13 @@ pub use host_effects::{
     settings_picker_followup_action,
 };
 pub use agent_bridge::{
-    AgentArchiveEntry, AgentArchiveListOptions, AgentDocument, AgentFetchOptions,
-    AgentIpcOpenResponse, AgentIpcTabsResponse, AgentMediaItem, AgentPost, AgentSaveMediaResult,
-    AgentSearchHit, AgentSearchOptions, AgentSearchScope, AgentTabInfo, ArchiveExportFormat,
-    IpcRpcRequest, IpcRpcResponse, execute_agent_cli_subcommand, format_agent_document_export,
+    ARCHIVE_EXPLORER_EMPTY_ALL, ARCHIVE_EXPLORER_EMPTY_BODY_SEARCH,
+    ARCHIVE_EXPLORER_EMPTY_FILTERED, ARCHIVE_EXPLORER_EXPORT_JSON_LABEL,
+    ARCHIVE_EXPLORER_EXPORT_MD_LABEL, ARCHIVE_EXPLORER_SEARCH_BODIES_LABEL, AgentArchiveEntry,
+    AgentArchiveListOptions, AgentDocument, AgentFetchOptions, AgentIpcOpenResponse,
+    AgentIpcTabsResponse, AgentMediaItem, AgentPost, AgentSaveMediaResult, AgentSearchHit,
+    AgentSearchOptions, AgentSearchScope, AgentTabInfo, ArchiveExportFormat, IpcRpcRequest,
+    IpcRpcResponse, execute_agent_cli_subcommand, format_agent_document_export,
     mcp_tool_definitions, open_urls_in_live_gui, query_live_gui_tabs, run_agent_async_blocking,
     run_mcp_stdio_server, truncate_agent_snippet,
 };

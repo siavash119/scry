@@ -215,7 +215,13 @@ fn ui_header_bar(
 
         ui.add_space(4.0);
 
-        if toggle_pill_button(ui, "Search Bodies", state.search_bodies, p).clicked()
+        if toggle_pill_button(
+            ui,
+            scry_runtime::ARCHIVE_EXPLORER_SEARCH_BODIES_LABEL,
+            state.search_bodies,
+            p,
+        )
+        .clicked()
             && action.is_none()
         {
             *action = Some(ArchiveExplorerAction::ToggleSearchBodies);
@@ -252,9 +258,9 @@ fn ui_empty_state(ui: &mut Ui, state: &ArchiveExplorerState, p: &AppPalette) {
     let has_filter =
         state.plugin_filter.is_some() || !state.query.trim().is_empty() || state.full_media_only;
     let message = if has_filter {
-        "No archived entries match the current filter."
+        scry_runtime::ARCHIVE_EXPLORER_EMPTY_FILTERED
     } else {
-        "No archived entries yet. Archive a thread or document to browse it here offline."
+        scry_runtime::ARCHIVE_EXPLORER_EMPTY_ALL
     };
 
     Frame::NONE
@@ -326,20 +332,25 @@ fn ui_archive_entry_card(
                         background: false,
                     });
                 }
-                if secondary_button(ui, "Background", p).clicked() && action.is_none() {
+                if secondary_button(ui, "Open in Background", p).clicked() && action.is_none() {
                     *action = Some(ArchiveExplorerAction::OpenEntry {
                         url: entry.url.clone(),
                         background: true,
                     });
                 }
-                if secondary_button(ui, "Export MD", p).clicked() && action.is_none() {
+                if secondary_button(ui, scry_runtime::ARCHIVE_EXPLORER_EXPORT_MD_LABEL, p).clicked()
+                    && action.is_none()
+                {
                     *action = Some(ArchiveExplorerAction::ExportEntry {
                         url: entry.url.clone(),
                         title: title_text.to_string(),
                         format: ArchiveExportFormat::Markdown,
                     });
                 }
-                if secondary_button(ui, "Export JSON", p).clicked() && action.is_none() {
+                if secondary_button(ui, scry_runtime::ARCHIVE_EXPLORER_EXPORT_JSON_LABEL, p)
+                    .clicked()
+                    && action.is_none()
+                {
                     *action = Some(ArchiveExplorerAction::ExportEntry {
                         url: entry.url.clone(),
                         title: title_text.to_string(),
@@ -369,7 +380,7 @@ fn ui_body_hits_empty_state(ui: &mut Ui, state: &ArchiveExplorerState, p: &AppPa
     let message = if state.is_loading {
         "Searching archived post and article bodies..."
     } else {
-        "No archived post or article bodies match the current query."
+        scry_runtime::ARCHIVE_EXPLORER_EMPTY_BODY_SEARCH
     };
 
     Frame::NONE
@@ -459,14 +470,14 @@ fn ui_body_hit_card(
                         background: true,
                     });
                 }
-                if secondary_button(ui, "Export MD", p).clicked() && action.is_none() {
+                if secondary_button(ui, scry_runtime::ARCHIVE_EXPLORER_EXPORT_MD_LABEL, p).clicked() && action.is_none() {
                     *action = Some(ArchiveExplorerAction::ExportEntry {
                         url: hit.url.clone(),
                         title: title_text.to_string(),
                         format: ArchiveExportFormat::Markdown,
                     });
                 }
-                if secondary_button(ui, "Export JSON", p).clicked() && action.is_none() {
+                if secondary_button(ui, scry_runtime::ARCHIVE_EXPLORER_EXPORT_JSON_LABEL, p).clicked() && action.is_none() {
                     *action = Some(ArchiveExplorerAction::ExportEntry {
                         url: hit.url.clone(),
                         title: title_text.to_string(),

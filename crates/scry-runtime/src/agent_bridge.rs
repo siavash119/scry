@@ -15,6 +15,16 @@ use crate::profile::ShellProfile;
 use crate::router::RuntimeRouter;
 use scry_core::ShellSettings;
 
+/// Shared UI copy constants for `scry://archive` (`ArchiveExplorer`) across `scry-iced` and `scry-egui`.
+pub const ARCHIVE_EXPLORER_SEARCH_BODIES_LABEL: &str = "Search Bodies";
+pub const ARCHIVE_EXPLORER_EXPORT_MD_LABEL: &str = "Export MD";
+pub const ARCHIVE_EXPLORER_EXPORT_JSON_LABEL: &str = "Export JSON";
+pub const ARCHIVE_EXPLORER_EMPTY_FILTERED: &str = "No archived entries match the current filters.";
+pub const ARCHIVE_EXPLORER_EMPTY_ALL: &str =
+    "No archived entries yet. Archive a thread or document to browse it here offline.";
+pub const ARCHIVE_EXPLORER_EMPTY_BODY_SEARCH: &str =
+    "No archived post or article bodies match the current query.";
+
 /// Normalized media attachment descriptor returned by `AgentBridge` (never inline base64).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentMediaItem {

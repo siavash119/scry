@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use scry_core::{
     ArchiveSettings, ArchiveToggleEffect, AuthRecoveryAction, AuthRecoveryState, CardWidthMode,
     CookieDomainSpec, EphemeralMediaRole, FeedItem, MediaExpansionMode, MediaKey, NavAction,
-    PluginKeybindSpec, PluginTabStore, RetentionPolicy, TabId, ThreadArchiveState,
-    TimestampDisplayMode, VirtualStream,
+    PluginKeybindSpec, PluginTabStore, TabId, ThreadArchiveState, TimestampDisplayMode,
+    VirtualStream,
 };
 use scry_runtime::cookies::SharedCookieStore;
 use scry_runtime::plugin::{
@@ -22,11 +22,11 @@ use scry_runtime::plugin::{
     PluginUpdateContext, SearchStatus,
 };
 use scry_runtime::{
-    ArchiveSettingsDrafts, MediaBytesFetcher, PluginContext, PluginHeaderAction, PluginRouteMeta,
-    PluginSettingsSection, SavedMediaExportRequest, ScrollAlignMode, ScrollIntent, ScrollOp,
-    ScrollSlot, SettingsSectionSpec, StreamScrollerKind, clamp_rolling_age_days,
-    clamp_rolling_size_mib, format_last_refreshed_pill, is_cache_stale,
-    sanitize_saved_media_filename, step_rolling_age_days, step_rolling_size_mib,
+    ArchiveSettingsAction, ArchiveSettingsDrafts, MediaBytesFetcher, PluginContext,
+    PluginHeaderAction, PluginRouteMeta, PluginSettingsSection, SavedMediaExportRequest,
+    ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, SettingsSectionSpec, StreamScrollerKind,
+    apply_plugin_archive_override_action, format_last_refreshed_pill, is_cache_stale,
+    sanitize_saved_media_filename,
 };
 
 use crate::client::{RedditClient, RedditClientError, reddit_cookie_domain_specs};
@@ -854,17 +854,7 @@ pub enum RedditMessage {
     CommitMaxCardWidthInput,
     StepMaxCardWidthPx(i32),
     SetMaxCardWidthPx(u32),
-    ToggleInheritGlobalArchive(bool),
-    SetRetentionPolicy(RetentionPolicy),
-    ToggleArchiveDownloadMedia(bool),
-    SetRollingMaxAgeDaysInput(String),
-    CommitRollingMaxAgeDaysInput,
-    StepRollingMaxAgeDays(i32),
-    SetRollingMaxAgeDays(u32),
-    SetRollingMaxSizeMibInput(String),
-    CommitRollingMaxSizeMibInput,
-    StepRollingMaxSizeMib(i32),
-    SetRollingMaxSizeMib(u32),
+    ArchiveSettings(ArchiveSettingsAction),
     PruneRollingCache,
     StoreStatsLoaded(RedditStoreStats),
     SetCustomDataDirText(String),
@@ -2606,80 +2596,15 @@ impl PluginCore for RedditCore {
                 self.max_card_width_draft = next.to_string();
                 out.save_settings = true;
             }
-            RedditMessage::ToggleInheritGlobalArchive(inherit) => {
-                if !inherit && self.settings.archive_override.inherit_global {
-                    self.settings.archive_override.settings = self.global_archive;
-                }
-                self.settings.archive_override.inherit_global = inherit;
-                self.sync_archive_drafts();
-                out.save_settings = true;
-            }
-            RedditMessage::SetRetentionPolicy(pol) => {
-                self.settings.archive_override.inherit_global = false;
-                self.settings.archive_override.settings.retention_policy = pol;
-                out.save_settings = true;
-            }
-            RedditMessage::ToggleArchiveDownloadMedia(v) => {
-                self.settings.archive_override.inherit_global = false;
-                self.settings
-                    .archive_override
-                    .settings
-                    .archive_full_media_by_default = v;
-                out.save_settings = true;
-            }
-            RedditMessage::SetRollingMaxAgeDaysInput(raw) => {
-                if let Some(clamped) = self.archive_drafts.update_age_draft(&raw) {
-                    self.settings.archive_override.inherit_global = false;
-                    self.settings.archive_override.settings.rolling_max_age_days = clamped;
+            RedditMessage::ArchiveSettings(action) => {
+                if apply_plugin_archive_override_action(
+                    &mut self.settings.archive_override,
+                    &mut self.archive_drafts,
+                    self.global_archive,
+                    action,
+                ) {
                     out.save_settings = true;
                 }
-            }
-            RedditMessage::CommitRollingMaxAgeDaysInput => {
-                self.sync_archive_drafts();
-            }
-            RedditMessage::StepRollingMaxAgeDays(delta) => {
-                let next = step_rolling_age_days(
-                    self.settings.archive_override.settings.rolling_max_age_days,
-                    delta,
-                );
-                self.settings.archive_override.inherit_global = false;
-                self.settings.archive_override.settings.rolling_max_age_days = next;
-                self.sync_archive_drafts();
-                out.save_settings = true;
-            }
-            RedditMessage::SetRollingMaxAgeDays(v) => {
-                let next = clamp_rolling_age_days(v);
-                self.settings.archive_override.inherit_global = false;
-                self.settings.archive_override.settings.rolling_max_age_days = next;
-                self.sync_archive_drafts();
-                out.save_settings = true;
-            }
-            RedditMessage::SetRollingMaxSizeMibInput(raw) => {
-                if let Some(clamped) = self.archive_drafts.update_size_draft(&raw) {
-                    self.settings.archive_override.inherit_global = false;
-                    self.settings.archive_override.settings.rolling_max_size_mib = clamped;
-                    out.save_settings = true;
-                }
-            }
-            RedditMessage::CommitRollingMaxSizeMibInput => {
-                self.sync_archive_drafts();
-            }
-            RedditMessage::StepRollingMaxSizeMib(delta) => {
-                let next = step_rolling_size_mib(
-                    self.settings.archive_override.settings.rolling_max_size_mib,
-                    delta,
-                );
-                self.settings.archive_override.inherit_global = false;
-                self.settings.archive_override.settings.rolling_max_size_mib = next;
-                self.sync_archive_drafts();
-                out.save_settings = true;
-            }
-            RedditMessage::SetRollingMaxSizeMib(v) => {
-                let next = clamp_rolling_size_mib(v);
-                self.settings.archive_override.inherit_global = false;
-                self.settings.archive_override.settings.rolling_max_size_mib = next;
-                self.sync_archive_drafts();
-                out.save_settings = true;
             }
             RedditMessage::PruneRollingCache => {
                 let effective = self.effective_archive();

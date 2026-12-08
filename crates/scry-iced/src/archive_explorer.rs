@@ -91,7 +91,7 @@ fn build_header_bar<'a>(
 
     toolbar = toolbar
         .push_toggle_button(
-            "Search Bodies",
+            scry_runtime::ARCHIVE_EXPLORER_SEARCH_BODIES_LABEL,
             state.search_bodies,
             ArchiveExplorerAction::ToggleSearchBodies,
         )
@@ -227,9 +227,9 @@ fn build_empty_state<'a>(
         || state.plugin_filter.is_some()
         || state.full_media_only;
     let msg = if has_filters {
-        "No archived threads match the current filters."
+        scry_runtime::ARCHIVE_EXPLORER_EMPTY_FILTERED
     } else {
-        "No archived threads found."
+        scry_runtime::ARCHIVE_EXPLORER_EMPTY_ALL
     };
 
     container(
@@ -323,7 +323,7 @@ fn build_entry_card<'a>(
             },
         ),
         toolbar_button(
-            "Export MD",
+            scry_runtime::ARCHIVE_EXPLORER_EXPORT_MD_LABEL,
             &p,
             ArchiveExplorerAction::ExportEntry {
                 url: entry.url.clone(),
@@ -332,7 +332,7 @@ fn build_entry_card<'a>(
             },
         ),
         toolbar_button(
-            "Export JSON",
+            scry_runtime::ARCHIVE_EXPLORER_EXPORT_JSON_LABEL,
             &p,
             ArchiveExplorerAction::ExportEntry {
                 url: entry.url.clone(),
@@ -428,7 +428,7 @@ fn build_body_hits_empty_state<'a>(
     let msg = if state.is_loading {
         "Searching archived post and article bodies..."
     } else {
-        "No archived post or article bodies match the current query."
+        scry_runtime::ARCHIVE_EXPLORER_EMPTY_BODY_SEARCH
     };
 
     container(
@@ -557,7 +557,7 @@ fn build_body_hit_card<'a>(
             },
         ),
         toolbar_button(
-            "Export MD",
+            scry_runtime::ARCHIVE_EXPLORER_EXPORT_MD_LABEL,
             &p,
             ArchiveExplorerAction::ExportEntry {
                 url: hit.url.clone(),
@@ -566,7 +566,7 @@ fn build_body_hit_card<'a>(
             },
         ),
         toolbar_button(
-            "Export JSON",
+            scry_runtime::ARCHIVE_EXPLORER_EXPORT_JSON_LABEL,
             &p,
             ArchiveExplorerAction::ExportEntry {
                 url: hit.url.clone(),

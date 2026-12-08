@@ -201,6 +201,7 @@ impl ChanCore {
                     &mut self.cookie_store,
                     &default_storage,
                     &default_rolling,
+                    self.global_archive,
                     other,
                 );
                 let diff = self.reconcile_settings_change(&prev, Some(tabs), Some(topo));

@@ -1,10 +1,12 @@
-//! Deep shared declarative **Archiving & Rolling Cache** settings card and draft/stepper helpers
-//! reused across Global Settings (`SettingsController`), `ChanPlugin`, `XPlugin`, and `RedditPlugin`.
+//! Deep shared declarative **Archiving & Rolling Cache** settings card, action enum, and pure
+//! reducers reused across Global Settings (`SettingsController`), `ChanPlugin`, `XPlugin`,
+//! `RedditPlugin`, and `RssPlugin`.
 
 use std::sync::Arc;
 
 use scry_core::{
-    ArchiveSettings, DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB, RetentionPolicy,
+    ArchiveSettings, DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB,
+    PluginArchiveOverride, RetentionPolicy,
 };
 
 use crate::settings_spec::{
@@ -97,11 +99,160 @@ impl ArchiveSettingsDrafts {
     }
 }
 
-pub type InheritToggleSpec<M> = (
-    bool,
-    ArchiveSettings,
-    Arc<dyn Fn(bool) -> M + Send + Sync>,
-);
+/// Unified typed action emitted by [`build_archive_settings_card`] for both global
+/// [`ArchiveSettings`] and per-plugin [`PluginArchiveOverride`] controls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArchiveSettingsAction {
+    SetInheritGlobal(bool),
+    SetRetentionPolicy(RetentionPolicy),
+    StepMaxAgeDays(i32),
+    InputMaxAgeDays(String),
+    CommitMaxAgeDays,
+    StepMaxSizeMib(i32),
+    InputMaxSizeMib(String),
+    CommitMaxSizeMib,
+    ToggleFullMedia(bool),
+    ResetDefaults,
+}
+
+/// Applies an [`ArchiveSettingsAction`] to global [`ArchiveSettings`] and its live numeric
+/// [`ArchiveSettingsDrafts`]. Returns `true` if persisted settings changed and should be saved.
+pub fn apply_global_archive_settings_action(
+    settings: &mut ArchiveSettings,
+    drafts: &mut ArchiveSettingsDrafts,
+    action: ArchiveSettingsAction,
+) -> bool {
+    match action {
+        ArchiveSettingsAction::SetInheritGlobal(_) => false,
+        ArchiveSettingsAction::SetRetentionPolicy(policy) => {
+            if settings.retention_policy == policy {
+                return false;
+            }
+            settings.retention_policy = policy;
+            true
+        }
+        ArchiveSettingsAction::StepMaxAgeDays(delta) => {
+            let next = step_rolling_age_days(settings.rolling_max_age_days, delta);
+            let changed = settings.rolling_max_age_days != next;
+            settings.rolling_max_age_days = next;
+            drafts.max_age_days = next.to_string();
+            changed
+        }
+        ArchiveSettingsAction::InputMaxAgeDays(raw) => {
+            if let Some(clamped) = drafts.update_age_draft(&raw) {
+                let changed = settings.rolling_max_age_days != clamped;
+                settings.rolling_max_age_days = clamped;
+                return changed;
+            }
+            false
+        }
+        ArchiveSettingsAction::CommitMaxAgeDays => {
+            if let Ok(parsed) = drafts.max_age_days.trim().parse::<u32>() {
+                let clamped = clamp_rolling_age_days(parsed);
+                let changed = settings.rolling_max_age_days != clamped;
+                settings.rolling_max_age_days = clamped;
+                drafts.max_age_days = clamped.to_string();
+                changed
+            } else {
+                drafts.max_age_days = settings.rolling_max_age_days.to_string();
+                false
+            }
+        }
+        ArchiveSettingsAction::StepMaxSizeMib(delta) => {
+            let next = step_rolling_size_mib(settings.rolling_max_size_mib, delta);
+            let changed = settings.rolling_max_size_mib != next;
+            settings.rolling_max_size_mib = next;
+            drafts.max_size_mib = next.to_string();
+            changed
+        }
+        ArchiveSettingsAction::InputMaxSizeMib(raw) => {
+            if let Some(clamped) = drafts.update_size_draft(&raw) {
+                let changed = settings.rolling_max_size_mib != clamped;
+                settings.rolling_max_size_mib = clamped;
+                return changed;
+            }
+            false
+        }
+        ArchiveSettingsAction::CommitMaxSizeMib => {
+            if let Ok(parsed) = drafts.max_size_mib.trim().parse::<u32>() {
+                let clamped = clamp_rolling_size_mib(parsed);
+                let changed = settings.rolling_max_size_mib != clamped;
+                settings.rolling_max_size_mib = clamped;
+                drafts.max_size_mib = clamped.to_string();
+                changed
+            } else {
+                drafts.max_size_mib = settings.rolling_max_size_mib.to_string();
+                false
+            }
+        }
+        ArchiveSettingsAction::ToggleFullMedia(enabled) => {
+            if settings.archive_full_media_by_default == enabled {
+                return false;
+            }
+            settings.archive_full_media_by_default = enabled;
+            true
+        }
+        ArchiveSettingsAction::ResetDefaults => {
+            let defaults = ArchiveSettings::default();
+            let changed = *settings != defaults;
+            *settings = defaults;
+            drafts.sync_from(*settings);
+            changed
+        }
+    }
+}
+
+/// Applies an [`ArchiveSettingsAction`] to a per-plugin [`PluginArchiveOverride`] and its live
+/// numeric [`ArchiveSettingsDrafts`]. Returns `true` if persisted settings changed and should be
+/// saved.
+pub fn apply_plugin_archive_override_action(
+    override_cfg: &mut PluginArchiveOverride,
+    drafts: &mut ArchiveSettingsDrafts,
+    global_settings: ArchiveSettings,
+    action: ArchiveSettingsAction,
+) -> bool {
+    match action {
+        ArchiveSettingsAction::SetInheritGlobal(inherit) => {
+            let was_inherited = override_cfg.inherit_global;
+            override_cfg.inherit_global = inherit;
+            if was_inherited && !inherit {
+                override_cfg.settings = global_settings;
+            }
+            drafts.sync_from(override_cfg.settings);
+            was_inherited != inherit
+        }
+        ArchiveSettingsAction::ResetDefaults => {
+            let defaults = PluginArchiveOverride::default();
+            let changed = *override_cfg != defaults;
+            *override_cfg = defaults;
+            drafts.sync_from(override_cfg.settings);
+            changed
+        }
+        other => {
+            let was_inherited = override_cfg.inherit_global;
+            let mut candidate_settings = if was_inherited {
+                global_settings
+            } else {
+                override_cfg.settings
+            };
+            let is_input_or_commit = matches!(
+                other,
+                ArchiveSettingsAction::InputMaxAgeDays(_)
+                    | ArchiveSettingsAction::CommitMaxAgeDays
+                    | ArchiveSettingsAction::InputMaxSizeMib(_)
+                    | ArchiveSettingsAction::CommitMaxSizeMib
+            );
+            let settings_changed =
+                apply_global_archive_settings_action(&mut candidate_settings, drafts, other);
+            if was_inherited && is_input_or_commit && !settings_changed {
+                return false;
+            }
+            override_cfg.inherit_global = false;
+            override_cfg.settings = candidate_settings;
+            was_inherited || settings_changed
+        }
+    }
+}
 
 /// Configuration for [`build_archive_settings_card`].
 pub struct ArchiveSettingsCardConfig<M> {
@@ -109,20 +260,13 @@ pub struct ArchiveSettingsCardConfig<M> {
     pub id_prefix: String,
     pub title: String,
     pub subtitle: String,
-    /// `Some((inherit_global, global_settings, on_toggle_inherit))` for plugins; `None` for Global Settings.
-    pub inherit_toggle: Option<InheritToggleSpec<M>>,
+    /// `Some((inherit_global, global_settings))` for plugins; `None` for Global Settings.
+    pub inherit_toggle: Option<(bool, ArchiveSettings)>,
     /// Active settings shown in the controls (either `ShellSettings::archive` or plugin's custom override).
     pub active_settings: ArchiveSettings,
     pub max_age_draft: String,
     pub max_size_draft: String,
-    pub on_set_policy: Arc<dyn Fn(RetentionPolicy) -> M + Send + Sync>,
-    pub on_step_age: Arc<dyn Fn(i32) -> M + Send + Sync>,
-    pub on_input_age: Arc<dyn Fn(String) -> M + Send + Sync>,
-    pub on_commit_age: Option<M>,
-    pub on_step_size: Arc<dyn Fn(i32) -> M + Send + Sync>,
-    pub on_input_size: Arc<dyn Fn(String) -> M + Send + Sync>,
-    pub on_commit_size: Option<M>,
-    pub on_toggle_full_media: Arc<dyn Fn(bool) -> M + Send + Sync>,
+    pub on_action: Arc<dyn Fn(ArchiveSettingsAction) -> M + Send + Sync>,
     pub header_reset: Option<(String, M)>,
     /// Optional trailing controls appended to the card (e.g., Global Rolling Cache PathRow & Clear button,
     /// or plugin-specific storage stats callout).
@@ -138,9 +282,11 @@ pub fn build_archive_settings_card<M: Clone + 'static>(
     let mut controls = Vec::new();
     let defaults = ArchiveSettings::default();
     let mut is_inherited = false;
+    let on_action = cfg.on_action;
 
-    if let Some((inherit_global, global_settings, on_toggle_inherit)) = cfg.inherit_toggle {
+    if let Some((inherit_global, global_settings)) = cfg.inherit_toggle {
         is_inherited = inherit_global;
+        let emit_inherit = Arc::clone(&on_action);
         controls.push(SettingsControlSpec::Toggle {
             id: Some(format!("{}_inherit_global_archive", cfg.id_prefix)),
             label: "Inherit Global Archiving & Rolling Cache".to_string(),
@@ -150,7 +296,7 @@ pub fn build_archive_settings_card<M: Clone + 'static>(
             ),
             value: inherit_global,
             enabled: true,
-            on_toggle: on_toggle_inherit,
+            on_toggle: Arc::new(move |v| emit_inherit(ArchiveSettingsAction::SetInheritGlobal(v))),
         });
         if inherit_global {
             controls.push(SettingsControlSpec::InfoCallout {
@@ -176,13 +322,18 @@ pub fn build_archive_settings_card<M: Clone + 'static>(
                         format!("{}_retention_{p:?}", cfg.id_prefix),
                         p.label(),
                         cfg.active_settings.retention_policy == p,
-                        (cfg.on_set_policy)(p),
+                        on_action(ArchiveSettingsAction::SetRetentionPolicy(p)),
                     )
                 })
                 .collect(),
             trailing_badges: Vec::new(),
             reset: (cfg.active_settings.retention_policy != defaults.retention_policy).then(|| {
-                SettingsButtonSpec::chip("Reset", (cfg.on_set_policy)(defaults.retention_policy))
+                SettingsButtonSpec::chip(
+                    "Reset",
+                    on_action(ArchiveSettingsAction::SetRetentionPolicy(
+                        defaults.retention_policy,
+                    )),
+                )
             }),
         });
 
@@ -192,6 +343,7 @@ pub fn build_archive_settings_card<M: Clone + 'static>(
         } else {
             format!("{age_val} d")
         };
+        let emit_age_input = Arc::clone(&on_action);
         controls.push(SettingsControlSpec::Stepper {
             label: "Rolling Cache Max Age (days)".to_string(),
             description: Some(
@@ -203,21 +355,27 @@ pub fn build_archive_settings_card<M: Clone + 'static>(
                 value: cfg.max_age_draft,
                 placeholder: DEFAULT_ROLLING_MAX_AGE_DAYS.to_string(),
                 width_px: 72.0,
-                on_input: cfg.on_input_age,
-                on_submit: cfg.on_commit_age,
+                on_input: Arc::new(move |raw| {
+                    emit_age_input(ArchiveSettingsAction::InputMaxAgeDays(raw))
+                }),
+                on_submit: Some(on_action(ArchiveSettingsAction::CommitMaxAgeDays)),
             }),
             decrement_label: "-7d".to_string(),
-            on_decrement: (age_val > 0).then(|| (cfg.on_step_age)(-7)),
+            on_decrement: (age_val > 0)
+                .then(|| on_action(ArchiveSettingsAction::StepMaxAgeDays(-7))),
             increment_label: "+7d".to_string(),
-            on_increment: (age_val < MAX_ROLLING_AGE_DAYS).then(|| (cfg.on_step_age)(7)),
+            on_increment: (age_val < MAX_ROLLING_AGE_DAYS)
+                .then(|| on_action(ArchiveSettingsAction::StepMaxAgeDays(7))),
             extra_chips: vec![SettingsButtonSpec::chip(
                 "Unlimited",
-                (cfg.on_step_age)(-(age_val as i32)),
+                on_action(ArchiveSettingsAction::StepMaxAgeDays(-(age_val as i32))),
             )],
             reset: (age_val != DEFAULT_ROLLING_MAX_AGE_DAYS).then(|| {
                 SettingsButtonSpec::chip(
                     "Reset",
-                    (cfg.on_step_age)(DEFAULT_ROLLING_MAX_AGE_DAYS as i32 - age_val as i32),
+                    on_action(ArchiveSettingsAction::StepMaxAgeDays(
+                        DEFAULT_ROLLING_MAX_AGE_DAYS as i32 - age_val as i32,
+                    )),
                 )
             }),
         });
@@ -228,6 +386,7 @@ pub fn build_archive_settings_card<M: Clone + 'static>(
         } else {
             format!("{size_val} MiB")
         };
+        let emit_size_input = Arc::clone(&on_action);
         controls.push(SettingsControlSpec::Stepper {
             label: "Rolling Cache Max Size (MiB)".to_string(),
             description: Some(
@@ -239,25 +398,32 @@ pub fn build_archive_settings_card<M: Clone + 'static>(
                 value: cfg.max_size_draft,
                 placeholder: DEFAULT_ROLLING_MAX_SIZE_MIB.to_string(),
                 width_px: 82.0,
-                on_input: cfg.on_input_size,
-                on_submit: cfg.on_commit_size,
+                on_input: Arc::new(move |raw| {
+                    emit_size_input(ArchiveSettingsAction::InputMaxSizeMib(raw))
+                }),
+                on_submit: Some(on_action(ArchiveSettingsAction::CommitMaxSizeMib)),
             }),
             decrement_label: "-256".to_string(),
-            on_decrement: (size_val > 0).then(|| (cfg.on_step_size)(-256)),
+            on_decrement: (size_val > 0)
+                .then(|| on_action(ArchiveSettingsAction::StepMaxSizeMib(-256))),
             increment_label: "+256".to_string(),
-            on_increment: (size_val < MAX_ROLLING_SIZE_MIB).then(|| (cfg.on_step_size)(256)),
+            on_increment: (size_val < MAX_ROLLING_SIZE_MIB)
+                .then(|| on_action(ArchiveSettingsAction::StepMaxSizeMib(256))),
             extra_chips: vec![SettingsButtonSpec::chip(
                 "Unlimited",
-                (cfg.on_step_size)(-(size_val as i32)),
+                on_action(ArchiveSettingsAction::StepMaxSizeMib(-(size_val as i32))),
             )],
             reset: (size_val != DEFAULT_ROLLING_MAX_SIZE_MIB).then(|| {
                 SettingsButtonSpec::chip(
                     "Reset",
-                    (cfg.on_step_size)(DEFAULT_ROLLING_MAX_SIZE_MIB as i32 - size_val as i32),
+                    on_action(ArchiveSettingsAction::StepMaxSizeMib(
+                        DEFAULT_ROLLING_MAX_SIZE_MIB as i32 - size_val as i32,
+                    )),
                 )
             }),
         });
 
+        let emit_full_media = Arc::clone(&on_action);
         controls.push(SettingsControlSpec::Toggle {
             id: Some(format!("{}_archive_full_media", cfg.id_prefix)),
             label: "Download Full Media on Archive".to_string(),
@@ -267,7 +433,7 @@ pub fn build_archive_settings_card<M: Clone + 'static>(
             ),
             value: cfg.active_settings.archive_full_media_by_default,
             enabled: true,
-            on_toggle: cfg.on_toggle_full_media,
+            on_toggle: Arc::new(move |v| emit_full_media(ArchiveSettingsAction::ToggleFullMedia(v))),
         });
     }
 
@@ -305,5 +471,149 @@ mod tests {
         assert!(summary.contains("Rolling Cache + Archived"));
         assert!(summary.contains("30 days"));
         assert!(summary.contains("2048 MiB"));
+    }
+
+    #[test]
+    fn global_archive_settings_reducer_clamps_commits_and_reverts_invalid_drafts() {
+        let mut settings = ArchiveSettings::default();
+        let mut drafts = ArchiveSettingsDrafts::from_settings(settings);
+
+        assert!(!apply_global_archive_settings_action(
+            &mut settings,
+            &mut drafts,
+            ArchiveSettingsAction::SetInheritGlobal(false),
+        ));
+        assert!(apply_global_archive_settings_action(
+            &mut settings,
+            &mut drafts,
+            ArchiveSettingsAction::SetRetentionPolicy(RetentionPolicy::ArchiveEverything),
+        ));
+        assert_eq!(settings.retention_policy, RetentionPolicy::ArchiveEverything);
+
+        assert!(apply_global_archive_settings_action(
+            &mut settings,
+            &mut drafts,
+            ArchiveSettingsAction::InputMaxAgeDays("99999".to_string()),
+        ));
+        assert_eq!(settings.rolling_max_age_days, MAX_ROLLING_AGE_DAYS);
+        assert_eq!(drafts.max_age_days, "99999");
+
+        // Commit normalizes clamped draft text.
+        assert!(!apply_global_archive_settings_action(
+            &mut settings,
+            &mut drafts,
+            ArchiveSettingsAction::CommitMaxAgeDays,
+        ));
+        assert_eq!(drafts.max_age_days, MAX_ROLLING_AGE_DAYS.to_string());
+
+        // Empty input leaves setting intact, and commit reverts draft text.
+        assert!(!apply_global_archive_settings_action(
+            &mut settings,
+            &mut drafts,
+            ArchiveSettingsAction::InputMaxAgeDays(String::new()),
+        ));
+        assert_eq!(drafts.max_age_days, "");
+        assert!(!apply_global_archive_settings_action(
+            &mut settings,
+            &mut drafts,
+            ArchiveSettingsAction::CommitMaxAgeDays,
+        ));
+        assert_eq!(drafts.max_age_days, MAX_ROLLING_AGE_DAYS.to_string());
+
+        assert!(apply_global_archive_settings_action(
+            &mut settings,
+            &mut drafts,
+            ArchiveSettingsAction::StepMaxSizeMib(-256),
+        ));
+        assert_eq!(settings.rolling_max_size_mib, 2048 - 256);
+        assert_eq!(drafts.max_size_mib, "1792");
+
+        assert!(apply_global_archive_settings_action(
+            &mut settings,
+            &mut drafts,
+            ArchiveSettingsAction::ToggleFullMedia(true),
+        ));
+        assert!(settings.archive_full_media_by_default);
+
+        assert!(apply_global_archive_settings_action(
+            &mut settings,
+            &mut drafts,
+            ArchiveSettingsAction::ResetDefaults,
+        ));
+        assert_eq!(settings, ArchiveSettings::default());
+        assert_eq!(drafts.max_age_days, DEFAULT_ROLLING_MAX_AGE_DAYS.to_string());
+        assert_eq!(drafts.max_size_mib, DEFAULT_ROLLING_MAX_SIZE_MIB.to_string());
+    }
+
+    #[test]
+    fn plugin_archive_override_reducer_seeds_from_global_and_resets() {
+        let global = ArchiveSettings {
+            retention_policy: RetentionPolicy::ArchivedOnly,
+            rolling_max_age_days: 14,
+            rolling_max_size_mib: 512,
+            archive_full_media_by_default: true,
+        };
+        let mut override_cfg = PluginArchiveOverride::default();
+        let mut drafts = ArchiveSettingsDrafts::from_settings(override_cfg.settings);
+
+        assert!(apply_plugin_archive_override_action(
+            &mut override_cfg,
+            &mut drafts,
+            global,
+            ArchiveSettingsAction::SetInheritGlobal(false),
+        ));
+        assert!(!override_cfg.inherit_global);
+        assert_eq!(override_cfg.settings, global);
+        assert_eq!(drafts.max_age_days, "14");
+        assert_eq!(drafts.max_size_mib, "512");
+
+        assert!(apply_plugin_archive_override_action(
+            &mut override_cfg,
+            &mut drafts,
+            global,
+            ArchiveSettingsAction::StepMaxAgeDays(7),
+        ));
+        assert_eq!(override_cfg.settings.rolling_max_age_days, 21);
+
+        assert!(apply_plugin_archive_override_action(
+            &mut override_cfg,
+            &mut drafts,
+            global,
+            ArchiveSettingsAction::ResetDefaults,
+        ));
+        assert_eq!(override_cfg, PluginArchiveOverride::default());
+        assert!(override_cfg.inherit_global);
+
+        // Invalid/empty draft input while inherited must not clear inherit_global.
+        assert!(!apply_plugin_archive_override_action(
+            &mut override_cfg,
+            &mut drafts,
+            global,
+            ArchiveSettingsAction::InputMaxAgeDays(String::new()),
+        ));
+        assert!(override_cfg.inherit_global);
+        assert!(!apply_plugin_archive_override_action(
+            &mut override_cfg,
+            &mut drafts,
+            global,
+            ArchiveSettingsAction::CommitMaxAgeDays,
+        ));
+        assert!(override_cfg.inherit_global);
+
+        // Direct mutation while inherited seeds untouched fields from global_settings.
+        assert!(apply_plugin_archive_override_action(
+            &mut override_cfg,
+            &mut drafts,
+            global,
+            ArchiveSettingsAction::ToggleFullMedia(false),
+        ));
+        assert!(!override_cfg.inherit_global);
+        assert_eq!(
+            override_cfg.settings.retention_policy,
+            RetentionPolicy::ArchivedOnly
+        );
+        assert_eq!(override_cfg.settings.rolling_max_age_days, 14);
+        assert_eq!(override_cfg.settings.rolling_max_size_mib, 512);
+        assert!(!override_cfg.settings.archive_full_media_by_default);
     }
 }

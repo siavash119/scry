@@ -574,7 +574,9 @@ fn core_exposes_declarative_storage_settings_and_enforces_auto_pin_and_pinned_on
             topology: PluginTopology::new(&workspace, "x", None, &[]),
             media: &mut media,
         },
-        XMessage::SetRetentionPolicy(RetentionPolicy::ArchivedOnly),
+        XMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::SetRetentionPolicy(
+            RetentionPolicy::ArchivedOnly,
+        )),
     );
     assert_eq!(
         core.effective_archive_settings().retention_policy,
@@ -589,7 +591,7 @@ fn core_exposes_declarative_storage_settings_and_enforces_auto_pin_and_pinned_on
             topology: PluginTopology::new(&workspace, "x", None, &[]),
             media: &mut media,
         },
-        XMessage::ToggleArchiveFullMediaByDefault(true),
+        XMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::ToggleFullMedia(true)),
     );
     assert!(core.effective_archive_settings().archive_full_media_by_default);
 
@@ -600,7 +602,7 @@ fn core_exposes_declarative_storage_settings_and_enforces_auto_pin_and_pinned_on
             topology: PluginTopology::new(&workspace, "x", None, &[]),
             media: &mut media,
         },
-        XMessage::StepRollingMaxAgeDays(15),
+        XMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::StepMaxAgeDays(15)),
     );
     assert_eq!(core.effective_archive_settings().rolling_max_age_days, 45);
 
@@ -611,7 +613,7 @@ fn core_exposes_declarative_storage_settings_and_enforces_auto_pin_and_pinned_on
             topology: PluginTopology::new(&workspace, "x", None, &[]),
             media: &mut media,
         },
-        XMessage::StepRollingMaxSizeMib(-512),
+        XMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::StepMaxSizeMib(-512)),
     );
     assert_eq!(core.effective_archive_settings().rolling_max_size_mib, 1536);
 }
@@ -877,7 +879,9 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
         // Switch to PinnedOnly first: browsing 800 stays in RAM only until TogglePinThread!
         let _ = shell.send_plugin_message::<XPlugin>(
             X_PLUGIN_ID,
-            XMessage::SetRetentionPolicy(RetentionPolicy::ArchivedOnly),
+            XMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::SetRetentionPolicy(
+            RetentionPolicy::ArchivedOnly,
+        )),
         );
 
         let _ = shell.update(scry_iced::ShellMessage::Sidebar(
@@ -1044,7 +1048,9 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
         }
         let _ = shell.send_plugin_message::<XPlugin>(
             X_PLUGIN_ID,
-            XMessage::SetRetentionPolicy(RetentionPolicy::RollingWithArchived),
+            XMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::SetRetentionPolicy(
+                RetentionPolicy::RollingWithArchived,
+            )),
         );
 
         let _ = shell.update(scry_iced::ShellMessage::Sidebar(
@@ -1075,7 +1081,9 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
         // Switching to ArchiveEverything and refreshing DOES auto-archive the thread
         let _ = shell.send_plugin_message::<XPlugin>(
             X_PLUGIN_ID,
-            XMessage::SetRetentionPolicy(RetentionPolicy::ArchiveEverything),
+            XMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::SetRetentionPolicy(
+                RetentionPolicy::ArchiveEverything,
+            )),
         );
         let _ = shell.send_plugin_message::<XPlugin>(X_PLUGIN_ID, XMessage::RefreshTab(auto_tid));
         shell.settle_plugin_tasks_async().await;
@@ -1414,7 +1422,9 @@ async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydra
         }
         let _ = shell.send_plugin_message::<XPlugin>(
             X_PLUGIN_ID,
-            XMessage::SetRetentionPolicy(RetentionPolicy::ArchivedOnly),
+            XMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::SetRetentionPolicy(
+            RetentionPolicy::ArchivedOnly,
+        )),
         );
         let _ = shell.update(scry_iced::ShellMessage::Sidebar(
             scry_iced::SidebarMessage::UrlInputChanged("x://home".into()),
@@ -1753,7 +1763,7 @@ fn declarative_x_storage_directories_templates_and_typable_steppers_work_end_to_
             topology: PluginTopology::new(&workspace, "x", None, &[]),
             media: &mut media,
         },
-        XMessage::ToggleArchiveInheritGlobal(false),
+        XMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::SetInheritGlobal(false)),
     );
     let storage_spec = core.settings_section_spec("storage");
     // Verify typable inline_input on Rolling Cache Max Age (days) and Rolling Cache Max Size (MiB)
@@ -1832,12 +1842,28 @@ fn declarative_x_storage_directories_templates_and_typable_steppers_work_end_to_
     };
 
     // 2. Mutate typable steppers via inline_input + commit
-    let _ = send(&mut core, XMessage::SetRollingMaxAgeDaysInput("14".into()));
-    let _ = send(&mut core, XMessage::CommitRollingMaxAgeDaysInput);
+    let _ = send(
+        &mut core,
+        XMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::InputMaxAgeDays(
+            "14".into(),
+        )),
+    );
+    let _ = send(
+        &mut core,
+        XMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::CommitMaxAgeDays),
+    );
     assert_eq!(core.effective_archive_settings().rolling_max_age_days, 14);
 
-    let _ = send(&mut core, XMessage::SetRollingMaxSizeMibInput("4096".into()));
-    let _ = send(&mut core, XMessage::CommitRollingMaxSizeMibInput);
+    let _ = send(
+        &mut core,
+        XMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::InputMaxSizeMib(
+            "4096".into(),
+        )),
+    );
+    let _ = send(
+        &mut core,
+        XMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::CommitMaxSizeMib),
+    );
     assert_eq!(core.effective_archive_settings().rolling_max_size_mib, 4096);
 
     let _ = send(
@@ -2279,7 +2305,9 @@ async fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_sem
             topology: PluginTopology::new(&workspace, "x", Some(tab_id), &[]),
             media: &mut media,
         },
-        XMessage::SetRetentionPolicy(RetentionPolicy::ArchivedOnly),
+        XMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::SetRetentionPolicy(
+            RetentionPolicy::ArchivedOnly,
+        )),
     );
     let out = core.update(
         ctx_for(tab_id),
@@ -2306,7 +2334,9 @@ async fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_sem
             topology: PluginTopology::new(&workspace, "x", Some(tab_id), &[]),
             media: &mut media,
         },
-        XMessage::SetRetentionPolicy(RetentionPolicy::ArchiveEverything),
+        XMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::SetRetentionPolicy(
+                RetentionPolicy::ArchiveEverything,
+            )),
     );
     let out = core.update(
         ctx_for(tab_id),
