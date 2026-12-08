@@ -687,8 +687,9 @@ pub fn take_sandboxed_clipboard_png() -> Option<Vec<u8>> {
         .and_then(|mut guard| guard.take())
 }
 
-/// Copies encoded PNG bytes to the host OS clipboard from headless CLI (`wl-copy` on Wayland,
-/// `xclip` on X11), suppressing host process spawns when `is_sandboxed` is `true`.
+/// Copies encoded PNG bytes to the host OS clipboard from headless CLI (`wl-copy` / `xclip` on
+/// Linux, `arboard` on Windows and macOS), suppressing host clipboard access when `is_sandboxed`
+/// is `true`.
 pub fn copy_png_to_system_clipboard(png_bytes: &[u8], is_sandboxed: bool) -> Result<(), String> {
     if is_sandboxed {
         if let Ok(mut guard) = LAST_SANDBOXED_CLIPBOARD_PNG.lock() {
@@ -697,31 +698,51 @@ pub fn copy_png_to_system_clipboard(png_bytes: &[u8], is_sandboxed: bool) -> Res
         return Ok(());
     }
 
-    use std::io::Write;
-    use std::process::{Command, Stdio};
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
 
-    let candidates: &[(&str, &[&str])] = &[
-        ("wl-copy", &["--type", "image/png"]),
-        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-i"]),
-    ];
+        let candidates: &[(&str, &[&str])] = &[
+            ("wl-copy", &["--type", "image/png"]),
+            ("xclip", &["-selection", "clipboard", "-t", "image/png", "-i"]),
+        ];
 
-    for (bin, args) in candidates {
-        if let Ok(mut child) = Command::new(bin)
-            .args(*args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(png_bytes);
-            }
-            if let Ok(status) = child.wait()
-                && status.success()
+        for (bin, args) in candidates {
+            if let Ok(mut child) = Command::new(bin)
+                .args(*args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
             {
-                return Ok(());
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(png_bytes);
+                }
+                if let Ok(status) = child.wait()
+                    && status.success()
+                {
+                    return Ok(());
+                }
             }
         }
+        Err("No compatible clipboard utility (wl-copy or xclip) succeeded".to_string())
     }
-    Err("No compatible clipboard utility (wl-copy or xclip) succeeded".to_string())
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let rgba = image::load_from_memory(png_bytes)
+            .map_err(|e| format!("Failed to decode PNG for clipboard: {e}"))?
+            .to_rgba8();
+        let (width, height) = rgba.dimensions();
+        let mut clipboard = arboard::Clipboard::new()
+            .map_err(|e| format!("Failed to access system clipboard: {e}"))?;
+        clipboard
+            .set_image(arboard::ImageData {
+                width: width as usize,
+                height: height as usize,
+                bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+            })
+            .map_err(|e| format!("Failed to write image to system clipboard: {e}"))
+    }
 }

@@ -73,7 +73,7 @@ pub use ipc::{
     peek_cli_toolkit, resolve_launch_toolkit, resolve_process_launch_toolkit,
     send_external_open_if_running, send_ipc_rpc_discover, send_ipc_rpc_on_socket,
     strip_no_ipc_args, strip_toolkit_args, try_forward_for_profile,
-    try_send_urls_to_running_instance,
+    try_send_urls_to_running_instance, windows_pipe_name_for_socket_path,
 };
 pub use media::{
     DecodedRgbaBuffer, GifAnimation, GifFrameRgba, MAX_ATLAS_TILE_WIDTH, MAX_SYNC_RGBA_PIXELS,
