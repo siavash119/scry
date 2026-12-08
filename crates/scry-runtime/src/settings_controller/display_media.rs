@@ -831,62 +831,15 @@ impl SettingsController {
                 host.sync_shell_settings(&self.settings);
                 SettingsOutcome::none()
             }
-            ShellSettingsMessage::SetGlobalArchiveRetentionPolicy(policy) => {
-                self.settings.archive.retention_policy = policy;
-                self.persist_shell_settings();
-                host.sync_shell_settings(&self.settings);
-                SettingsOutcome::none()
-            }
-            ShellSettingsMessage::StepGlobalRollingMaxAgeDays(delta) => {
-                self.settings.archive.rolling_max_age_days =
-                    crate::archive_settings_ui::step_rolling_age_days(
-                        self.settings.archive.rolling_max_age_days,
-                        delta,
-                    );
-                self.archive_rolling_max_age_draft =
-                    self.settings.archive.rolling_max_age_days.to_string();
-                self.persist_shell_settings();
-                host.sync_shell_settings(&self.settings);
-                SettingsOutcome::none()
-            }
-            ShellSettingsMessage::SetGlobalRollingMaxAgeDaysInput(val) => {
-                let digits: String = val.chars().filter(char::is_ascii_digit).take(5).collect();
-                self.archive_rolling_max_age_draft = digits.clone();
-                if let Ok(days) = digits.parse::<u32>() {
-                    self.settings.archive.rolling_max_age_days =
-                        crate::archive_settings_ui::clamp_rolling_age_days(days);
+            ShellSettingsMessage::ArchiveSettings(action) => {
+                if crate::archive_settings_ui::apply_global_archive_settings_action(
+                    &mut self.settings.archive,
+                    &mut self.archive_drafts,
+                    action,
+                ) {
                     self.persist_shell_settings();
                     host.sync_shell_settings(&self.settings);
                 }
-                SettingsOutcome::none()
-            }
-            ShellSettingsMessage::StepGlobalRollingMaxSizeMib(delta) => {
-                self.settings.archive.rolling_max_size_mib =
-                    crate::archive_settings_ui::step_rolling_size_mib(
-                        self.settings.archive.rolling_max_size_mib,
-                        delta,
-                    );
-                self.archive_rolling_max_size_draft =
-                    self.settings.archive.rolling_max_size_mib.to_string();
-                self.persist_shell_settings();
-                host.sync_shell_settings(&self.settings);
-                SettingsOutcome::none()
-            }
-            ShellSettingsMessage::SetGlobalRollingMaxSizeMibInput(val) => {
-                let digits: String = val.chars().filter(char::is_ascii_digit).take(7).collect();
-                self.archive_rolling_max_size_draft = digits.clone();
-                if let Ok(mib) = digits.parse::<u32>() {
-                    self.settings.archive.rolling_max_size_mib =
-                        crate::archive_settings_ui::clamp_rolling_size_mib(mib);
-                    self.persist_shell_settings();
-                    host.sync_shell_settings(&self.settings);
-                }
-                SettingsOutcome::none()
-            }
-            ShellSettingsMessage::ToggleGlobalArchiveFullMedia(enabled) => {
-                self.settings.archive.archive_full_media_by_default = enabled;
-                self.persist_shell_settings();
-                host.sync_shell_settings(&self.settings);
                 SettingsOutcome::none()
             }
             ShellSettingsMessage::SetGlobalRollingCacheDirInput(val) => {
@@ -966,10 +919,7 @@ impl SettingsController {
                 self.settings.archive = scry_core::ArchiveSettings::default();
                 self.settings.rolling_cache_dir_override = None;
                 self.settings.saved_media_dir_override = None;
-                self.archive_rolling_max_age_draft =
-                    self.settings.archive.rolling_max_age_days.to_string();
-                self.archive_rolling_max_size_draft =
-                    self.settings.archive.rolling_max_size_mib.to_string();
+                self.archive_drafts.sync_from(self.settings.archive);
                 let eff = self.profile.effective_rolling_cache_root(&self.settings);
                 self.rolling_cache_dir_draft = eff.to_string_lossy().into_owned();
                 self.saved_media_dir_draft = self

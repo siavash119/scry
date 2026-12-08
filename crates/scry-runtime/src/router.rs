@@ -1764,7 +1764,34 @@ impl RuntimeRouter {
         format_runtime_shell_help(self, profile)
     }
 
-    /// Headless `AgentBridge` fetch dispatching `url` to the first claiming enabled plugin.
+    pub(crate) fn has_plugin(&self, plugin_id: &str) -> bool {
+        self.entries.iter().any(|e| e.plugin.id() == plugin_id)
+    }
+
+    pub(crate) fn plugin_agent_ops(
+        &self,
+        plugin_id: &str,
+    ) -> Option<Arc<dyn crate::plugin::PluginAgentOps>> {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .and_then(|e| e.plugin.agent_ops())
+    }
+
+    pub(crate) fn plugin_claims_cli_url(
+        &self,
+        plugin_id: &str,
+        ctx: &PluginContext,
+        url: &str,
+    ) -> bool {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .is_some_and(|e| e.plugin.claims_cli_url(ctx, url))
+    }
+
+    /// Headless `AgentBridge` fetch dispatching `url` to the first claiming enabled plugin
+    /// (falling back to all enabled plugins with `agent_ops()` when no plugin claims `url`).
     pub fn agent_fetch(
         &self,
         profile: &ShellProfile,
@@ -1772,28 +1799,14 @@ impl RuntimeRouter {
         url: &str,
         opts: &crate::agent_bridge::AgentFetchOptions,
     ) -> Result<crate::agent_bridge::AgentDocument, String> {
-        let expanded = shell_settings
-            .expand_short_protocol(url)
-            .unwrap_or_else(|| url.to_string());
-        let reg_ids = self.registered_ids();
-        let ordered = shell_settings.effective_plugin_order(&reg_ids);
-        let is_standalone = profile.is_standalone;
-        for pid in ordered {
-            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
-                continue;
-            }
-            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
-                continue;
-            };
-            let ctx = profile.plugin_context_for(&pid, shell_settings);
-            if slot.plugin.claims_cli_url(&ctx, &expanded) {
-                return match slot.plugin.agent_ops() {
-                    Some(ops) => ops.agent_fetch(&ctx, &expanded, opts),
-                    None => Err(format!("Plugin '{pid}' does not support agent fetch")),
-                };
-            }
-        }
-        Err(format!("No enabled plugin claims URL '{url}' for fetch"))
+        let plan = crate::agent_queries::plan_url_fetch_candidates(
+            self,
+            profile,
+            shell_settings,
+            url,
+            "fetch",
+        )?;
+        crate::agent_queries::execute_fetch_candidates(&plan, url, "fetch", opts)
     }
 
     /// Headless `AgentBridge` search fanning out across enabled plugins (or a single `--plugin`).
@@ -1803,47 +1816,13 @@ impl RuntimeRouter {
         shell_settings: &ShellSettings,
         opts: &crate::agent_bridge::AgentSearchOptions,
     ) -> Result<Vec<crate::agent_bridge::AgentSearchHit>, String> {
-        let reg_ids = self.registered_ids();
-        let ordered = shell_settings.effective_plugin_order(&reg_ids);
-        let is_standalone = profile.is_standalone;
-        let mut all_hits = Vec::new();
-        let mut first_err: Option<String> = None;
-        for pid in ordered {
-            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
-                continue;
-            }
-            if let Some(ref wanted) = opts.plugin
-                && wanted != &pid
-            {
-                continue;
-            }
-            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
-                continue;
-            };
-            let ctx = profile.plugin_context_for(&pid, shell_settings);
-            let Some(ops) = slot.plugin.agent_ops() else {
-                continue;
-            };
-            match ops.agent_search(&ctx, opts) {
-                Ok(hits) => all_hits.extend(hits),
-                Err(e) => {
-                    if opts.plugin.is_some() {
-                        return Err(e);
-                    }
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-            }
-        }
-        all_hits.sort_by_key(|h| std::cmp::Reverse(h.timestamp_unix));
-        all_hits.truncate(opts.limit);
-        if all_hits.is_empty()
-            && let Some(err) = first_err
-        {
-            return Err(err);
-        }
-        Ok(all_hits)
+        let candidates = crate::agent_queries::plan_enabled_agent_ops(
+            self,
+            profile,
+            shell_settings,
+            opts.plugin.as_deref(),
+        );
+        crate::agent_queries::execute_search_candidates(&candidates, opts)
     }
 
     /// Headless `AgentBridge` cross-plugin archive listing (also reused by `scry://archive`).
@@ -1853,42 +1832,16 @@ impl RuntimeRouter {
         shell_settings: &ShellSettings,
         opts: &crate::agent_bridge::AgentArchiveListOptions,
     ) -> Result<Vec<crate::agent_bridge::AgentArchiveEntry>, String> {
-        let reg_ids = self.registered_ids();
-        let ordered = shell_settings.effective_plugin_order(&reg_ids);
-        let is_standalone = profile.is_standalone;
-        let mut all_entries = Vec::new();
-        for pid in ordered {
-            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
-                continue;
-            }
-            if let Some(ref wanted) = opts.plugin
-                && wanted != &pid
-            {
-                continue;
-            }
-            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
-                continue;
-            };
-            let ctx = profile.plugin_context_for(&pid, shell_settings);
-            let per_plugin_opts = crate::agent_bridge::AgentArchiveListOptions {
-                plugin: Some(pid.clone()),
-                query: opts.query.clone(),
-                full_media_only: opts.full_media_only,
-                limit: opts.offset.saturating_add(opts.limit),
-                offset: 0,
-            };
-            if let Some(ops) = slot.plugin.agent_ops()
-                && let Ok(entries) = ops.agent_list_archives(&ctx, &per_plugin_opts)
-            {
-                all_entries.extend(entries);
-            }
-        }
-        all_entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp_unix));
-        Ok(all_entries
-            .into_iter()
-            .skip(opts.offset)
-            .take(opts.limit)
-            .collect())
+        let candidates = crate::agent_queries::plan_enabled_agent_ops(
+            self,
+            profile,
+            shell_settings,
+            opts.plugin.as_deref(),
+        );
+        Ok(crate::agent_queries::execute_list_archives_candidates(
+            &candidates,
+            opts,
+        ))
     }
 
     /// Off-thread version of [`Self::agent_list_archives`] returning a `'static` future that
@@ -1906,68 +1859,23 @@ impl RuntimeRouter {
                 + 'static,
         >,
     > {
-        let reg_ids = self.registered_ids();
-        let ordered = shell_settings.effective_plugin_order(&reg_ids);
-        let is_standalone = profile.is_standalone;
-        let mut async_jobs: Vec<(
-            Arc<dyn crate::plugin::PluginAgentOps>,
-            PluginContext,
-            crate::agent_bridge::AgentArchiveListOptions,
-        )> = Vec::new();
-        for pid in ordered {
-            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
-                continue;
-            }
-            if let Some(ref wanted) = opts.plugin
-                && wanted != &pid
-            {
-                continue;
-            }
-            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
-                continue;
-            };
-            let Some(ops) = slot.plugin.agent_ops() else {
-                continue;
-            };
-            let ctx = profile.plugin_context_for(&pid, shell_settings);
-            let per_plugin_opts = crate::agent_bridge::AgentArchiveListOptions {
-                plugin: Some(pid.clone()),
-                query: opts.query.clone(),
-                full_media_only: opts.full_media_only,
-                limit: opts.offset.saturating_add(opts.limit),
-                offset: 0,
-            };
-            async_jobs.push((ops, ctx, per_plugin_opts));
-        }
-        let offset = opts.offset;
-        let limit = opts.limit;
+        let candidates = crate::agent_queries::plan_enabled_agent_ops(
+            self,
+            profile,
+            shell_settings,
+            opts.plugin.as_deref(),
+        );
         Box::pin(async move {
-            let mut all_entries = Vec::new();
-            if !async_jobs.is_empty() {
-                let job = move || {
-                    let mut out = Vec::new();
-                    for (ops, ctx, per_opts) in async_jobs {
-                        if let Ok(entries) = ops.agent_list_archives(&ctx, &per_opts) {
-                            out.extend(entries);
-                        }
-                    }
-                    out
-                };
-                let fetched = match tokio::runtime::Handle::try_current() {
-                    Ok(handle) => handle
-                        .spawn_blocking(job)
-                        .await
-                        .map_err(|e| format!("Archive query task failed: {e}"))?,
-                    Err(_) => job(),
-                };
-                all_entries.extend(fetched);
+            if candidates.is_empty() {
+                return Ok(Vec::new());
             }
-            all_entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp_unix));
-            Ok(all_entries
-                .into_iter()
-                .skip(offset)
-                .take(limit)
-                .collect())
+            crate::agent_queries::run_blocking_query("Archive query task", move || {
+                Ok(crate::agent_queries::execute_list_archives_candidates(
+                    &candidates,
+                    &opts,
+                ))
+            })
+            .await
         })
     }
 
@@ -1986,68 +1894,20 @@ impl RuntimeRouter {
                 + 'static,
         >,
     > {
-        let reg_ids = self.registered_ids();
-        let ordered = shell_settings.effective_plugin_order(&reg_ids);
-        let is_standalone = profile.is_standalone;
-        let mut async_jobs: Vec<(
-            String,
-            PluginContext,
-            Arc<dyn crate::plugin::PluginAgentOps>,
-        )> = Vec::new();
-        for pid in ordered {
-            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
-                continue;
-            }
-            if let Some(ref wanted) = opts.plugin
-                && wanted != &pid
-            {
-                continue;
-            }
-            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
-                continue;
-            };
-            let Some(ops) = slot.plugin.agent_ops() else {
-                continue;
-            };
-            let ctx = profile.plugin_context_for(&pid, shell_settings);
-            async_jobs.push((pid, ctx, ops));
-        }
+        let candidates = crate::agent_queries::plan_enabled_agent_ops(
+            self,
+            profile,
+            shell_settings,
+            opts.plugin.as_deref(),
+        );
         Box::pin(async move {
-            if async_jobs.is_empty() {
+            if candidates.is_empty() {
                 return Ok(Vec::new());
             }
-            let job = move || -> Result<Vec<crate::agent_bridge::AgentSearchHit>, String> {
-                let mut all_hits = Vec::new();
-                let mut first_err: Option<String> = None;
-                for (_pid, ctx, ops) in async_jobs {
-                    match ops.agent_search(&ctx, &opts) {
-                        Ok(hits) => all_hits.extend(hits),
-                        Err(e) => {
-                            if opts.plugin.is_some() {
-                                return Err(e);
-                            }
-                            if first_err.is_none() {
-                                first_err = Some(e);
-                            }
-                        }
-                    }
-                }
-                all_hits.sort_by_key(|h| std::cmp::Reverse(h.timestamp_unix));
-                all_hits.truncate(opts.limit);
-                if all_hits.is_empty()
-                    && let Some(err) = first_err
-                {
-                    return Err(err);
-                }
-                Ok(all_hits)
-            };
-            match tokio::runtime::Handle::try_current() {
-                Ok(handle) => handle
-                    .spawn_blocking(job)
-                    .await
-                    .map_err(|e| format!("Archive body search task failed: {e}"))?,
-                Err(_) => job(),
-            }
+            crate::agent_queries::run_blocking_query("Archive body search task", move || {
+                crate::agent_queries::execute_search_candidates(&candidates, &opts)
+            })
+            .await
         })
     }
 
@@ -2068,79 +1928,25 @@ impl RuntimeRouter {
                 + 'static,
         >,
     > {
-        let expanded = shell_settings
-            .expand_short_protocol(&url)
-            .unwrap_or_else(|| url.clone());
-        let reg_ids = self.registered_ids();
-        let ordered = shell_settings.effective_plugin_order(&reg_ids);
-        let is_standalone = profile.is_standalone;
-        let mut claimed: Option<(PluginContext, Arc<dyn crate::plugin::PluginAgentOps>)> = None;
-        let mut fallback_candidates: Vec<(PluginContext, Arc<dyn crate::plugin::PluginAgentOps>)> =
-            Vec::new();
-        for pid in ordered {
-            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
-                continue;
-            }
-            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
-                continue;
-            };
-            let Some(ops) = slot.plugin.agent_ops() else {
-                continue;
-            };
-            let ctx = profile.plugin_context_for(&pid, shell_settings);
-            if claimed.is_none() && slot.plugin.claims_cli_url(&ctx, &expanded) {
-                claimed = Some((ctx, ops));
-                break;
-            }
-            fallback_candidates.push((ctx, ops));
-        }
-        let candidates = match claimed {
-            Some(pair) => vec![pair],
-            None => fallback_candidates,
+        let plan = match crate::agent_queries::plan_url_fetch_candidates(
+            self,
+            profile,
+            shell_settings,
+            &url,
+            "export",
+        ) {
+            Ok(p) => p,
+            Err(err) => return Box::pin(async move { Err(err) }),
         };
-        if candidates.is_empty() {
+        if plan.candidates.is_empty() {
             let err = format!("No enabled plugin claims URL '{url}' for export");
             return Box::pin(async move { Err(err) });
         }
         Box::pin(async move {
-            let job = move || -> Result<std::path::PathBuf, String> {
-                let fetch_opts = crate::agent_bridge::AgentFetchOptions::default();
-                let mut doc_opt = None;
-                let mut first_err: Option<String> = None;
-                for (ctx, ops) in candidates {
-                    match ops.agent_fetch(&ctx, &expanded, &fetch_opts) {
-                        Ok(doc) => {
-                            doc_opt = Some(doc);
-                            break;
-                        }
-                        Err(err) => {
-                            if first_err.is_none() {
-                                first_err = Some(err);
-                            }
-                        }
-                    }
-                }
-                let doc = match doc_opt {
-                    Some(d) => d,
-                    None => {
-                        return Err(first_err.unwrap_or_else(|| {
-                            format!("Failed to load archived document for '{url}'")
-                        }));
-                    }
-                };
-                let content = crate::agent_bridge::format_agent_document_export(&doc, format)?;
-                crate::verified_io::write_atomic_0600(&dest_path, content.as_bytes()).map_err(
-                    |e| format!("Failed to write export file '{}': {e}", dest_path.display()),
-                )?;
-                Ok(dest_path)
-            };
-            match tokio::runtime::Handle::try_current() {
-                Ok(handle) => handle
-                    .spawn_blocking(job)
-                    .await
-                    .map_err(|e| format!("Archive export task failed: {e}"))?,
-                Err(_) => job(),
-            }
+            crate::agent_queries::run_blocking_query("Archive export task", move || {
+                crate::agent_queries::execute_export_archive(&plan, &url, format, &dest_path)
+            })
+            .await
         })
     }
 
@@ -2155,24 +1961,23 @@ impl RuntimeRouter {
         thread_id: String,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'static>>
     {
-        let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) else {
-            let err = format!("Unknown plugin '{plugin_id}'");
-            return Box::pin(async move { Err(err) });
+        let planned = match crate::agent_queries::plan_plugin_ops_by_id(
+            self,
+            profile,
+            shell_settings,
+            plugin_id,
+            "archive deletion",
+        ) {
+            Ok(p) => p,
+            Err(err) => return Box::pin(async move { Err(err) }),
         };
-        let Some(ops) = slot.plugin.agent_ops() else {
-            let err = format!("Plugin '{plugin_id}' does not support archive deletion");
-            return Box::pin(async move { Err(err) });
-        };
-        let ctx = profile.plugin_context_for(plugin_id, shell_settings);
         Box::pin(async move {
-            let job = move || ops.delete_archive_entry(&ctx, &site, &container, &thread_id);
-            match tokio::runtime::Handle::try_current() {
-                Ok(handle) => handle
-                    .spawn_blocking(job)
-                    .await
-                    .map_err(|e| format!("Archive delete task failed: {e}"))?,
-                Err(_) => job(),
-            }
+            crate::agent_queries::run_blocking_query("Archive delete task", move || {
+                planned
+                    .ops
+                    .delete_archive_entry(&planned.ctx, &site, &container, &thread_id)
+            })
+            .await
         })
     }
 
@@ -2186,24 +1991,21 @@ impl RuntimeRouter {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'static>,
     > {
-        let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) else {
-            let err = format!("Unknown plugin '{plugin_id}'");
-            return Box::pin(async move { Err(err) });
+        let planned = match crate::agent_queries::plan_plugin_ops_by_id(
+            self,
+            profile,
+            shell_settings,
+            plugin_id,
+            "archive rescan",
+        ) {
+            Ok(p) => p,
+            Err(err) => return Box::pin(async move { Err(err) }),
         };
-        let Some(ops) = slot.plugin.agent_ops() else {
-            let err = format!("Plugin '{plugin_id}' does not support archive rescan");
-            return Box::pin(async move { Err(err) });
-        };
-        let ctx = profile.plugin_context_for(plugin_id, shell_settings);
         Box::pin(async move {
-            let job = move || ops.rescan_archive(&ctx, clean_rebuild);
-            match tokio::runtime::Handle::try_current() {
-                Ok(handle) => handle
-                    .spawn_blocking(job)
-                    .await
-                    .map_err(|e| format!("Archive rescan task failed: {e}"))?,
-                Err(_) => job(),
-            }
+            crate::agent_queries::run_blocking_query("Archive rescan task", move || {
+                planned.ops.rescan_archive(&planned.ctx, clean_rebuild)
+            })
+            .await
         })
     }
 
@@ -2217,34 +2019,16 @@ impl RuntimeRouter {
         attachment_idx: usize,
         output: Option<&std::path::Path>,
     ) -> Result<crate::agent_bridge::AgentSaveMediaResult, String> {
-        let expanded = shell_settings
-            .expand_short_protocol(url)
-            .unwrap_or_else(|| url.to_string());
-        let reg_ids = self.registered_ids();
-        let ordered = shell_settings.effective_plugin_order(&reg_ids);
-        let is_standalone = profile.is_standalone;
-        for pid in ordered {
-            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
-                continue;
-            }
-            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
-                continue;
-            };
-            let ctx = profile.plugin_context_for(&pid, shell_settings);
-            if slot.plugin.claims_cli_url(&ctx, &expanded) {
-                return match slot.plugin.agent_ops() {
-                    Some(ops) => {
-                        ops.agent_save_media(&ctx, &expanded, post_id, attachment_idx, output)
-                    }
-                    None => Err(format!(
-                        "Plugin '{pid}' does not support agent media export"
-                    )),
-                };
-            }
-        }
-        Err(format!(
-            "No enabled plugin claims URL '{url}' for save-media"
-        ))
+        let (expanded, planned) = crate::agent_queries::plan_strict_url_owner(
+            self,
+            profile,
+            shell_settings,
+            url,
+            "save-media",
+        )?;
+        planned
+            .ops
+            .agent_save_media(&planned.ctx, &expanded, post_id, attachment_idx, output)
     }
 
     /// Headless `AgentBridge` silent thread archiving dispatching `url` to the claiming plugin.
@@ -2254,32 +2038,14 @@ impl RuntimeRouter {
         shell_settings: &ShellSettings,
         url: &str,
     ) -> Result<crate::agent_bridge::AgentArchiveEntry, String> {
-        let expanded = shell_settings
-            .expand_short_protocol(url)
-            .unwrap_or_else(|| url.to_string());
-        let reg_ids = self.registered_ids();
-        let ordered = shell_settings.effective_plugin_order(&reg_ids);
-        let is_standalone = profile.is_standalone;
-        for pid in ordered {
-            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
-                continue;
-            }
-            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
-                continue;
-            };
-            let ctx = profile.plugin_context_for(&pid, shell_settings);
-            if slot.plugin.claims_cli_url(&ctx, &expanded) {
-                return match slot.plugin.agent_ops() {
-                    Some(ops) => ops.agent_archive_thread(&ctx, &expanded),
-                    None => Err(format!(
-                        "Plugin '{pid}' does not support agent thread archiving"
-                    )),
-                };
-            }
-        }
-        Err(format!(
-            "No enabled plugin claims URL '{url}' for archive"
-        ))
+        let (expanded, planned) = crate::agent_queries::plan_strict_url_owner(
+            self,
+            profile,
+            shell_settings,
+            url,
+            "archive",
+        )?;
+        planned.ops.agent_archive_thread(&planned.ctx, &expanded)
     }
 
     /// Deletes a single archived entry owned by `plugin_id` (used by `scry://archive`).
@@ -2292,16 +2058,16 @@ impl RuntimeRouter {
         container: &str,
         thread_id: &str,
     ) -> Result<(), String> {
-        let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) else {
-            return Err(format!("Unknown plugin '{plugin_id}'"));
-        };
-        let ctx = profile.plugin_context_for(plugin_id, shell_settings);
-        match slot.plugin.agent_ops() {
-            Some(ops) => ops.delete_archive_entry(&ctx, site, container, thread_id),
-            None => Err(format!(
-                "Plugin '{plugin_id}' does not support archive deletion"
-            )),
-        }
+        let planned = crate::agent_queries::plan_plugin_ops_by_id(
+            self,
+            profile,
+            shell_settings,
+            plugin_id,
+            "archive deletion",
+        )?;
+        planned
+            .ops
+            .delete_archive_entry(&planned.ctx, site, container, thread_id)
     }
 
     /// Returns enabled plugin `(id, display_name, supports_rescan)` tuples for `scry://archive` filter pills.
@@ -2338,16 +2104,14 @@ impl RuntimeRouter {
         plugin_id: &str,
         clean_rebuild: bool,
     ) -> Result<String, String> {
-        let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) else {
-            return Err(format!("Unknown plugin '{plugin_id}'"));
-        };
-        let ctx = profile.plugin_context_for(plugin_id, shell_settings);
-        match slot.plugin.agent_ops() {
-            Some(ops) => ops.rescan_archive(&ctx, clean_rebuild),
-            None => Err(format!(
-                "Plugin '{plugin_id}' does not support archive rescan"
-            )),
-        }
+        let planned = crate::agent_queries::plan_plugin_ops_by_id(
+            self,
+            profile,
+            shell_settings,
+            plugin_id,
+            "archive rescan",
+        )?;
+        planned.ops.rescan_archive(&planned.ctx, clean_rebuild)
     }
 
     pub fn execute_shell_cli(

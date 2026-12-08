@@ -2661,7 +2661,13 @@ fn test_t5_settings_legacy_migration_and_global_archive_inheritance_override() {
         topology: PluginTopology::new(&ws, "reddit", None, &[]),
         media: &mut media,
     };
-    let out = core.update(ctx, state, RedditMessage::ToggleInheritGlobalArchive(false));
+    let out = core.update(
+        ctx,
+        state,
+        RedditMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::SetInheritGlobal(
+            false,
+        )),
+    );
     assert!(out.save_settings);
     assert!(!core.settings.archive_override.inherit_global);
     assert_eq!(core.effective_archive(), shell.archive);
@@ -2681,26 +2687,44 @@ fn test_t5_settings_legacy_migration_and_global_archive_inheritance_override() {
     core.update(
         ctx,
         state,
-        RedditMessage::SetRetentionPolicy(RetentionPolicy::ArchivedOnly),
+        RedditMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::SetRetentionPolicy(
+            RetentionPolicy::ArchivedOnly,
+        )),
     );
     let state = PluginStateRef {
         tabs: &mut tabs,
         topology: PluginTopology::new(&ws, "reddit", None, &[]),
         media: &mut media,
     };
-    core.update(ctx, state, RedditMessage::SetRollingMaxAgeDays(7));
+    core.update(
+        ctx,
+        state,
+        RedditMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::InputMaxAgeDays(
+            "7".to_string(),
+        )),
+    );
     let state = PluginStateRef {
         tabs: &mut tabs,
         topology: PluginTopology::new(&ws, "reddit", None, &[]),
         media: &mut media,
     };
-    core.update(ctx, state, RedditMessage::SetRollingMaxSizeMib(256));
+    core.update(
+        ctx,
+        state,
+        RedditMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::InputMaxSizeMib(
+            "256".to_string(),
+        )),
+    );
     let state = PluginStateRef {
         tabs: &mut tabs,
         topology: PluginTopology::new(&ws, "reddit", None, &[]),
         media: &mut media,
     };
-    core.update(ctx, state, RedditMessage::ToggleArchiveDownloadMedia(false));
+    core.update(
+        ctx,
+        state,
+        RedditMessage::ArchiveSettings(scry_runtime::ArchiveSettingsAction::ToggleFullMedia(false)),
+    );
 
     let eff = core.effective_archive();
     assert_eq!(eff.retention_policy, RetentionPolicy::ArchivedOnly);

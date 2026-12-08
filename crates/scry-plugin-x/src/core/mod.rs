@@ -32,17 +32,17 @@ use scry_core::{
     TabBadge, TabId, ThreadArchiveState, VirtualStream, clamp_stream_item_key,
 };
 use scry_runtime::{
-    AuthRecoveryRequest, ClipboardReadData, CrossUrlMode, EndpointRateLimitConfig,
-    EndpointRateLimiter, ExternalMediaPlayer, FileDialogRequest, LightboxOriginalFetcher,
-    MediaBytesFetcher, MediaLightboxItem, MediaLightboxRequest, PluginContext, PluginCore,
-    PluginEvent, PluginHeaderAction, PluginHeaderContext, PluginInputEvent, PluginOutcome,
-    PluginPanelAction, PluginRouteMeta, PluginSettingsSection, PluginSnapshot, PluginStateRef,
-    PluginSubscriptions, PluginTask, PluginTimerSpec, PluginUpdateContext,
-    PreparedStreamScreenshot, RequestPriority, SavedMediaExportRequest, ScrollAlignMode,
-    ScrollIntent, ScrollOp, ScrollSlot, SearchStatus, SettingsSectionSpec, SettingsStatus,
-    SharedCookieStore, StreamScrollerKind, clamp_rolling_age_days, clamp_rolling_size_mib,
-    open_ephemeral_media_player_with, open_local_folder, step_rolling_age_days,
-    step_rolling_size_mib, stream_scroll_target_to_intent,
+    ArchiveSettingsAction, ArchiveSettingsDrafts, AuthRecoveryRequest, ClipboardReadData,
+    CrossUrlMode, EndpointRateLimitConfig, EndpointRateLimiter, ExternalMediaPlayer,
+    FileDialogRequest, LightboxOriginalFetcher, MediaBytesFetcher, MediaLightboxItem,
+    MediaLightboxRequest, PluginContext, PluginCore, PluginEvent, PluginHeaderAction,
+    PluginHeaderContext, PluginInputEvent, PluginOutcome, PluginPanelAction, PluginRouteMeta,
+    PluginSettingsSection, PluginSnapshot, PluginStateRef, PluginSubscriptions, PluginTask,
+    PluginTimerSpec, PluginUpdateContext, PreparedStreamScreenshot, RequestPriority,
+    SavedMediaExportRequest, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, SearchStatus,
+    SettingsSectionSpec, SettingsStatus, SharedCookieStore, StreamScrollerKind,
+    apply_plugin_archive_override_action, open_ephemeral_media_player_with, open_local_folder,
+    stream_scroll_target_to_intent,
 };
 
 use crate::cli::X_CLI_SUBCOMMAND_SPECS;
@@ -77,8 +77,8 @@ use crate::model::settings::{
     MAX_AUTO_REFRESH_STALE_PAGES_MINS, XArchiveNamingConfig, XExternalPlaybackMode, XSettings,
 };
 use crate::model::store::{
-    DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB, RetentionPolicy, XStore, XStoreStats,
-    fetch_verified_image_bytes, fetch_verified_mp4_bytes, now_unix_secs,
+    RetentionPolicy, XStore, XStoreStats, fetch_verified_image_bytes, fetch_verified_mp4_bytes,
+    now_unix_secs,
 };
 use crate::model::timeline::{
     TimelineData, TimelinePage, TrendLocation, TrendsFetchOutcome, UserProfileFetchOutcome,
@@ -932,17 +932,7 @@ pub enum XMessage {
         tab_id: TabId,
         status_id: u64,
     },
-    ToggleArchiveInheritGlobal(bool),
-    ToggleArchiveFullMediaByDefault(bool),
-    SetRetentionPolicy(RetentionPolicy),
-    StepRollingMaxAgeDays(i32),
-    SetRollingMaxAgeDaysInput(String),
-    CommitRollingMaxAgeDaysInput,
-    ResetRollingMaxAgeDays,
-    StepRollingMaxSizeMib(i32),
-    SetRollingMaxSizeMibInput(String),
-    CommitRollingMaxSizeMibInput,
-    ResetRollingMaxSizeMib,
+    ArchiveSettings(ArchiveSettingsAction),
     SettingsPruneRollingCacheNow,
     StoreStatsLoaded(XStoreStats),
     RollingCachePruned(Result<XStoreStats, String>),
@@ -1235,8 +1225,7 @@ pub struct XCore {
     pub filter_draft_error: Option<String>,
     pub filter_rules_text_draft: String,
     pub filter_rules_text_error: Option<String>,
-    pub rolling_max_age_days_draft: String,
-    pub rolling_max_size_mib_draft: String,
+    pub archive_drafts: ArchiveSettingsDrafts,
     pub auto_refresh_interval_secs_draft: String,
     pub auto_refresh_stale_pages_mins_draft: String,
     pub max_card_width_draft: String,
@@ -1334,8 +1323,9 @@ impl XCore {
             filter_draft_error: None,
             filter_rules_text_draft: String::new(),
             filter_rules_text_error: None,
-            rolling_max_age_days_draft: DEFAULT_ROLLING_MAX_AGE_DAYS.to_string(),
-            rolling_max_size_mib_draft: DEFAULT_ROLLING_MAX_SIZE_MIB.to_string(),
+            archive_drafts: ArchiveSettingsDrafts::from_settings(
+                scry_core::ArchiveSettings::default(),
+            ),
             auto_refresh_interval_secs_draft: DEFAULT_AUTO_REFRESH_INTERVAL_SECS.to_string(),
             auto_refresh_stale_pages_mins_draft: DEFAULT_AUTO_REFRESH_STALE_PAGES_MINS.to_string(),
             max_card_width_draft: scry_core::DEFAULT_CARD_MAX_WIDTH.to_string(),
@@ -1466,18 +1456,9 @@ impl XCore {
         self.settings.effective_archive_settings(self.global_archive)
     }
 
-    fn ensure_custom_archive_override(&mut self) -> &mut scry_core::ArchiveSettings {
-        if self.settings.archive_override.inherit_global {
-            self.settings.archive_override =
-                scry_core::PluginArchiveOverride::custom(self.global_archive);
-        }
-        &mut self.settings.archive_override.settings
-    }
-
     pub(crate) fn sync_storage_and_stepper_drafts(&mut self) {
         let eff_arch = self.effective_archive_settings();
-        self.rolling_max_age_days_draft = eff_arch.rolling_max_age_days.to_string();
-        self.rolling_max_size_mib_draft = eff_arch.rolling_max_size_mib.to_string();
+        self.archive_drafts.sync_from(eff_arch);
         self.auto_refresh_interval_secs_draft = self.settings.auto_refresh_interval_secs.to_string();
         self.auto_refresh_stale_pages_mins_draft =
             self.settings.auto_refresh_stale_pages_mins.to_string();
@@ -5358,102 +5339,18 @@ impl PluginCore for XCore {
                 }
                 PluginOutcome::from_task(PluginTask::batch(tasks))
             }
-            XMessage::ToggleArchiveInheritGlobal(inherit) => {
-                if inherit {
-                    self.settings.archive_override.inherit_global = true;
-                } else {
-                    let eff = self.effective_archive_settings();
-                    self.settings.archive_override = scry_core::PluginArchiveOverride::custom(eff);
-                }
-                self.sync_storage_and_stepper_drafts();
-                PluginOutcome::none().with_save_settings()
-            }
-            XMessage::ToggleArchiveFullMediaByDefault(val) => {
-                self.ensure_custom_archive_override()
-                    .archive_full_media_by_default = val;
-                PluginOutcome::none().with_save_settings()
-            }
-            XMessage::SetRetentionPolicy(policy) => {
-                self.ensure_custom_archive_override().retention_policy = policy;
-                PluginOutcome::none().with_save_settings()
-            }
-            XMessage::StepRollingMaxAgeDays(delta) => {
-                let arch = self.ensure_custom_archive_override();
-                arch.rolling_max_age_days = step_rolling_age_days(arch.rolling_max_age_days, delta);
-                let updated = arch.rolling_max_age_days;
-                self.rolling_max_age_days_draft = updated.to_string();
-                PluginOutcome::none().with_save_settings()
-            }
-            XMessage::SetRollingMaxAgeDaysInput(raw) => {
-                let mut saved = false;
-                if let Ok(parsed) = raw.trim().parse::<u32>() {
-                    self.ensure_custom_archive_override().rolling_max_age_days =
-                        clamp_rolling_age_days(parsed);
-                    saved = true;
-                }
-                self.rolling_max_age_days_draft = raw;
-                if saved {
+            XMessage::ArchiveSettings(action) => {
+                let changed = apply_plugin_archive_override_action(
+                    &mut self.settings.archive_override,
+                    &mut self.archive_drafts,
+                    self.global_archive,
+                    action,
+                );
+                if changed {
                     PluginOutcome::none().with_save_settings()
                 } else {
                     PluginOutcome::none()
                 }
-            }
-            XMessage::CommitRollingMaxAgeDaysInput => {
-                if let Ok(parsed) = self.rolling_max_age_days_draft.trim().parse::<u32>() {
-                    let clamped = clamp_rolling_age_days(parsed);
-                    self.ensure_custom_archive_override().rolling_max_age_days = clamped;
-                    self.rolling_max_age_days_draft = clamped.to_string();
-                    PluginOutcome::none().with_save_settings()
-                } else {
-                    self.rolling_max_age_days_draft =
-                        self.effective_archive_settings().rolling_max_age_days.to_string();
-                    PluginOutcome::none()
-                }
-            }
-            XMessage::ResetRollingMaxAgeDays => {
-                self.ensure_custom_archive_override().rolling_max_age_days =
-                    DEFAULT_ROLLING_MAX_AGE_DAYS;
-                self.rolling_max_age_days_draft = DEFAULT_ROLLING_MAX_AGE_DAYS.to_string();
-                PluginOutcome::none().with_save_settings()
-            }
-            XMessage::StepRollingMaxSizeMib(delta) => {
-                let arch = self.ensure_custom_archive_override();
-                arch.rolling_max_size_mib = step_rolling_size_mib(arch.rolling_max_size_mib, delta);
-                let updated = arch.rolling_max_size_mib;
-                self.rolling_max_size_mib_draft = updated.to_string();
-                PluginOutcome::none().with_save_settings()
-            }
-            XMessage::SetRollingMaxSizeMibInput(raw) => {
-                let mut saved = false;
-                if let Ok(parsed) = raw.trim().parse::<u32>() {
-                    self.ensure_custom_archive_override().rolling_max_size_mib =
-                        clamp_rolling_size_mib(parsed);
-                    saved = true;
-                }
-                self.rolling_max_size_mib_draft = raw;
-                if saved {
-                    PluginOutcome::none().with_save_settings()
-                } else {
-                    PluginOutcome::none()
-                }
-            }
-            XMessage::CommitRollingMaxSizeMibInput => {
-                if let Ok(parsed) = self.rolling_max_size_mib_draft.trim().parse::<u32>() {
-                    let clamped = clamp_rolling_size_mib(parsed);
-                    self.ensure_custom_archive_override().rolling_max_size_mib = clamped;
-                    self.rolling_max_size_mib_draft = clamped.to_string();
-                    PluginOutcome::none().with_save_settings()
-                } else {
-                    self.rolling_max_size_mib_draft =
-                        self.effective_archive_settings().rolling_max_size_mib.to_string();
-                    PluginOutcome::none()
-                }
-            }
-            XMessage::ResetRollingMaxSizeMib => {
-                self.ensure_custom_archive_override().rolling_max_size_mib =
-                    DEFAULT_ROLLING_MAX_SIZE_MIB;
-                self.rolling_max_size_mib_draft = DEFAULT_ROLLING_MAX_SIZE_MIB.to_string();
-                PluginOutcome::none().with_save_settings()
             }
             XMessage::SettingsPruneRollingCacheNow => {
                 let eff_archive = self.effective_archive_settings();
@@ -6999,8 +6896,7 @@ impl PluginCore for XCore {
             self.saved_media_dir = default_dir.clone();
         }
         if self.settings.archive_override.inherit_global {
-            self.rolling_max_age_days_draft = self.global_archive.rolling_max_age_days.to_string();
-            self.rolling_max_size_mib_draft = self.global_archive.rolling_max_size_mib.to_string();
+            self.archive_drafts.sync_from(self.global_archive);
         }
     }
 

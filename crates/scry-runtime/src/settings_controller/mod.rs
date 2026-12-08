@@ -212,12 +212,7 @@ pub enum ShellSettingsMessage {
     SetFallbackBrowser(String),
     SetShortProtocolsText(String),
     ResetShortProtocols,
-    SetGlobalArchiveRetentionPolicy(scry_core::RetentionPolicy),
-    StepGlobalRollingMaxAgeDays(i32),
-    SetGlobalRollingMaxAgeDaysInput(String),
-    StepGlobalRollingMaxSizeMib(i32),
-    SetGlobalRollingMaxSizeMibInput(String),
-    ToggleGlobalArchiveFullMedia(bool),
+    ArchiveSettings(crate::archive_settings_ui::ArchiveSettingsAction),
     SetGlobalRollingCacheDirInput(String),
     SaveGlobalRollingCacheDir,
     ResetGlobalRollingCacheDir,
@@ -1057,8 +1052,7 @@ pub struct SettingsController {
     fallback_browser_draft: String,
     short_protocols_draft: String,
     short_protocols_error: Option<String>,
-    archive_rolling_max_age_draft: String,
-    archive_rolling_max_size_draft: String,
+    archive_drafts: crate::archive_settings_ui::ArchiveSettingsDrafts,
     rolling_cache_dir_draft: String,
     saved_media_dir_draft: String,
     cached_rolling_cache_stats: crate::rolling_cache::AppRollingCacheStats,
@@ -1220,8 +1214,8 @@ impl SettingsController {
             .unwrap_or_default();
         let short_protocols_draft =
             scry_core::format_short_protocols_text(&settings.short_protocols);
-        let archive_rolling_max_age_draft = settings.archive.rolling_max_age_days.to_string();
-        let archive_rolling_max_size_draft = settings.archive.rolling_max_size_mib.to_string();
+        let archive_drafts =
+            crate::archive_settings_ui::ArchiveSettingsDrafts::from_settings(settings.archive);
         let rolling_cache_dir_draft = profile
             .effective_rolling_cache_root(&settings)
             .to_string_lossy()
@@ -1286,8 +1280,7 @@ impl SettingsController {
             fallback_browser_draft,
             short_protocols_draft,
             short_protocols_error: None,
-            archive_rolling_max_age_draft,
-            archive_rolling_max_size_draft,
+            archive_drafts,
             rolling_cache_dir_draft,
             saved_media_dir_draft,
             cached_rolling_cache_stats,
@@ -1396,10 +1389,7 @@ impl SettingsController {
         self.short_protocols_draft =
             scry_core::format_short_protocols_text(&self.settings.short_protocols);
         self.short_protocols_error = None;
-        self.archive_rolling_max_age_draft =
-            self.settings.archive.rolling_max_age_days.to_string();
-        self.archive_rolling_max_size_draft =
-            self.settings.archive.rolling_max_size_mib.to_string();
+        self.archive_drafts.sync_from(self.settings.archive);
         self.rolling_cache_dir_draft = self
             .profile
             .effective_rolling_cache_root(&self.settings)
@@ -1764,10 +1754,7 @@ impl SettingsController {
             self.short_protocols_error = None;
         }
         if self.settings.archive != prev_archive {
-            self.archive_rolling_max_age_draft =
-                self.settings.archive.rolling_max_age_days.to_string();
-            self.archive_rolling_max_size_draft =
-                self.settings.archive.rolling_max_size_mib.to_string();
+            self.archive_drafts.sync_from(self.settings.archive);
         }
         self.rolling_cache_dir_draft = self
             .profile
@@ -2053,12 +2040,7 @@ impl SettingsController {
             | ShellSettingsMessage::SetFallbackBrowser(_)
             | ShellSettingsMessage::SetShortProtocolsText(_)
             | ShellSettingsMessage::ResetShortProtocols
-            | ShellSettingsMessage::SetGlobalArchiveRetentionPolicy(_)
-            | ShellSettingsMessage::StepGlobalRollingMaxAgeDays(_)
-            | ShellSettingsMessage::SetGlobalRollingMaxAgeDaysInput(_)
-            | ShellSettingsMessage::StepGlobalRollingMaxSizeMib(_)
-            | ShellSettingsMessage::SetGlobalRollingMaxSizeMibInput(_)
-            | ShellSettingsMessage::ToggleGlobalArchiveFullMedia(_)
+            | ShellSettingsMessage::ArchiveSettings(_)
             | ShellSettingsMessage::SetGlobalRollingCacheDirInput(_)
             | ShellSettingsMessage::SaveGlobalRollingCacheDir
             | ShellSettingsMessage::ResetGlobalRollingCacheDir

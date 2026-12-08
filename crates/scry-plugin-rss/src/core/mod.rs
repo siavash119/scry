@@ -19,10 +19,10 @@ use scry_runtime::plugin::{
     PluginOutcome, PluginSnapshot, PluginStateRef, PluginTask, PluginUpdateContext, SearchStatus,
 };
 use scry_runtime::{
-    ArchiveSettingsDrafts, FileDialogRequest, PluginContext, PluginHeaderAction, PluginRouteMeta,
-    PluginSettingsSection, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
-    SettingsSectionSpec, SettingsStatus, StreamScrollerKind, format_post_timestamp,
-    run_agent_async_blocking, step_rolling_age_days, step_rolling_size_mib,
+    ArchiveSettingsAction, ArchiveSettingsDrafts, FileDialogRequest, PluginContext,
+    PluginHeaderAction, PluginRouteMeta, PluginSettingsSection, ScrollAlignMode, ScrollIntent,
+    ScrollOp, ScrollSlot, SettingsSectionSpec, SettingsStatus, StreamScrollerKind,
+    apply_plugin_archive_override_action, format_post_timestamp, run_agent_async_blocking,
 };
 
 use crate::client::{RssClient, RssClientError};
@@ -249,17 +249,7 @@ pub enum RssMessage {
     SetMaxCardWidth(u32),
     StepAutoRefreshMinutes(i32),
     SetAutoRefreshMinutes(u32),
-    ToggleInheritGlobalArchive(bool),
-    SetRetentionPolicy(RetentionPolicy),
-    ToggleArchiveDownloadMedia(bool),
-    SetRollingMaxAgeDaysInput(String),
-    CommitRollingMaxAgeDaysInput,
-    StepRollingMaxAgeDays(i32),
-    SetRollingMaxAgeDays(u32),
-    SetRollingMaxSizeMibInput(String),
-    CommitRollingMaxSizeMibInput,
-    StepRollingMaxSizeMib(i32),
-    SetRollingMaxSizeMib(u32),
+    ArchiveSettings(ArchiveSettingsAction),
     RequestImportOpmlDialog,
     RequestExportOpmlDialog,
     ImportOpmlFromPath(Option<PathBuf>),
@@ -1246,86 +1236,16 @@ impl PluginCore for RssCore {
                 self.settings.auto_refresh_minutes = v.min(1440);
                 out.save_settings = true;
             }
-            RssMessage::ToggleInheritGlobalArchive(inherit) => {
-                if !inherit && self.settings.archive_override.inherit_global {
-                    self.settings.archive_override.settings = self.global_archive;
-                }
-                self.settings.archive_override.inherit_global = inherit;
-                self.sync_archive_drafts();
-                self.sync_flat_archive_fields();
-                out.save_settings = true;
-            }
-            RssMessage::SetRetentionPolicy(pol) => {
-                self.settings.archive_override.inherit_global = false;
-                self.settings.archive_override.settings.retention_policy = pol;
-                self.sync_flat_archive_fields();
-                out.save_settings = true;
-            }
-            RssMessage::ToggleArchiveDownloadMedia(v) => {
-                self.settings.archive_override.inherit_global = false;
-                self.settings
-                    .archive_override
-                    .settings
-                    .archive_full_media_by_default = v;
-                out.save_settings = true;
-            }
-            RssMessage::SetRollingMaxAgeDaysInput(raw) => {
-                if let Some(clamped) = self.archive_drafts.update_age_draft(&raw) {
-                    self.settings.archive_override.inherit_global = false;
-                    self.settings.archive_override.settings.rolling_max_age_days = clamped;
+            RssMessage::ArchiveSettings(action) => {
+                if apply_plugin_archive_override_action(
+                    &mut self.settings.archive_override,
+                    &mut self.archive_drafts,
+                    self.global_archive,
+                    action,
+                ) {
                     self.sync_flat_archive_fields();
                     out.save_settings = true;
                 }
-            }
-            RssMessage::CommitRollingMaxAgeDaysInput => {
-                self.sync_archive_drafts();
-            }
-            RssMessage::StepRollingMaxAgeDays(delta) => {
-                let next = step_rolling_age_days(
-                    self.settings.archive_override.settings.rolling_max_age_days,
-                    delta,
-                );
-                self.settings.archive_override.inherit_global = false;
-                self.settings.archive_override.settings.rolling_max_age_days = next;
-                self.sync_archive_drafts();
-                self.sync_flat_archive_fields();
-                out.save_settings = true;
-            }
-            RssMessage::SetRollingMaxAgeDays(v) => {
-                self.settings.archive_override.inherit_global = false;
-                self.settings.archive_override.settings.rolling_max_age_days = v;
-                self.sync_archive_drafts();
-                self.sync_flat_archive_fields();
-                out.save_settings = true;
-            }
-            RssMessage::SetRollingMaxSizeMibInput(raw) => {
-                if let Some(clamped) = self.archive_drafts.update_size_draft(&raw) {
-                    self.settings.archive_override.inherit_global = false;
-                    self.settings.archive_override.settings.rolling_max_size_mib = clamped;
-                    self.sync_flat_archive_fields();
-                    out.save_settings = true;
-                }
-            }
-            RssMessage::CommitRollingMaxSizeMibInput => {
-                self.sync_archive_drafts();
-            }
-            RssMessage::StepRollingMaxSizeMib(delta) => {
-                let next = step_rolling_size_mib(
-                    self.settings.archive_override.settings.rolling_max_size_mib,
-                    delta,
-                );
-                self.settings.archive_override.inherit_global = false;
-                self.settings.archive_override.settings.rolling_max_size_mib = next;
-                self.sync_archive_drafts();
-                self.sync_flat_archive_fields();
-                out.save_settings = true;
-            }
-            RssMessage::SetRollingMaxSizeMib(v) => {
-                self.settings.archive_override.inherit_global = false;
-                self.settings.archive_override.settings.rolling_max_size_mib = v;
-                self.sync_archive_drafts();
-                self.sync_flat_archive_fields();
-                out.save_settings = true;
             }
             RssMessage::RequestImportOpmlDialog => {
                 if !self.is_sandboxed {
