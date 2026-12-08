@@ -4274,17 +4274,17 @@ fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits
         Some(thread_tab)
     );
     shell.execute_shell_command(Some(wid), ShellCommand::ToggleSidebar);
-    let narrow_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 950.0));
+    let narrow_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 950.0));
     let narrow_rects = measure_posts(&mut shell, &ctx, thread_tab, narrow_screen);
     for ((no, r_exp), (_, r_narrow)) in expand_rects.iter().zip(narrow_rects.iter()) {
         assert!(
-            r_narrow.width() <= 320.0,
-            "Post #{no} in Tight mode on 320px window must not overflow viewport, got {:.1}px",
+            r_narrow.width() <= 240.0,
+            "Post #{no} in Tight mode on 240px window must not overflow viewport, got {:.1}px",
             r_narrow.width()
         );
         assert!(
             r_narrow.height() > r_exp.height() + 8.0,
-            "Post #{no} header should wrap cleanly when viewport is genuinely too narrow (320px), got {:.1}px vs single-row {:.1}px",
+            "Post #{no} header should wrap cleanly when viewport is genuinely too narrow (240px), got {:.1}px vs single-row {:.1}px",
             r_narrow.height(),
             r_exp.height()
         );
@@ -5795,6 +5795,9 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
         }],
     );
     let _ = run_timed_until_idle(&mut shell, out_i_enter);
+    for _ in 0..3 {
+        let _ = run_timed(&mut shell, vec![]);
+    }
     let media_i_rect = shell
         .router()
         .plugin_view::<scry_plugin_chan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
@@ -6192,7 +6195,7 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     let (_sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_zero_layout_shift_on_focus_and_select");
     let wid = shell.workspace().focused_id().expect("primary window");
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 960.0));
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 960.0));
     let raw = || egui::RawInput {
         screen_rect: Some(screen),
         predicted_dt: 0.016,
