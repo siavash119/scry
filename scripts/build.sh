@@ -169,9 +169,9 @@ build_and_package_one() {
         case "$os_target" in
             windows-x86_64)
                 require_rustup_target "$triple"
-                if ! cargo xwin --version >/dev/null 2>&1; then
+                if ! command -v cargo-xwin >/dev/null 2>&1; then
                     echo "Error: 'cargo-xwin' is required to cross-build windows-x86_64 from ${host_target}." >&2
-                    echo "Install it with: cargo install cargo-xwin" >&2
+                    echo "Install it with: cargo install --locked cargo-xwin" >&2
                     exit 1
                 fi
                 echo "==> Cross-building ${pkg} (${features}) for ${os_target} (${triple}) via cargo-xwin..."
@@ -180,9 +180,9 @@ build_and_package_one() {
                 ;;
             linux-aarch64|linux-x86_64)
                 require_rustup_target "$triple"
-                if ! cargo zigbuild --version >/dev/null 2>&1; then
+                if ! command -v cargo-zigbuild >/dev/null 2>&1; then
                     echo "Error: 'cargo-zigbuild' is required to cross-build ${os_target} from ${host_target}." >&2
-                    echo "Install it with: cargo install cargo-zigbuild" >&2
+                    echo "Install it with: cargo install --locked cargo-zigbuild" >&2
                     exit 1
                 fi
                 echo "==> Cross-building ${pkg} (${features}) for ${os_target} (${triple}) via cargo-zigbuild..."
