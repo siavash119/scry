@@ -3,13 +3,14 @@
 use std::collections::HashSet;
 use std::process::Command;
 
-use scry_core::{ExternalOpenRequest, TestSandbox};
+#[cfg(unix)]
+use scry_core::ExternalOpenRequest;
+use scry_core::TestSandbox;
 use scry_plugin_chan::ChanPlugin;
 use scry_plugin_x::XPlugin;
-use scry_runtime::{
-    RuntimeRouter, ShellProfile, bind_ipc_listener, ordered_settings_sections,
-    try_forward_for_profile,
-};
+#[cfg(unix)]
+use scry_runtime::{bind_ipc_listener, try_forward_for_profile};
+use scry_runtime::{RuntimeRouter, ShellProfile, ordered_settings_sections};
 
 fn sandboxed_scry_cmd(sandbox: &TestSandbox) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_scry"));
@@ -84,39 +85,42 @@ async fn test_scry_scry_chan_and_scry_x_simultaneous_profile_directory_and_ipc_s
     .collect();
     assert_eq!(sock_paths.len(), 6);
 
-    let l_scry = bind_ipc_listener(&scry_iced.runtime_socket_path)
-        .await
-        .expect("bind scry-iced.sock");
-    let l_chan = bind_ipc_listener(&chan_iced.runtime_socket_path)
-        .await
-        .expect("bind scry-chan-iced.sock");
-    let l_x = bind_ipc_listener(&x_iced.runtime_socket_path)
-        .await
-        .expect("bind scry-x-iced.sock");
+    #[cfg(unix)]
+    {
+        let l_scry = bind_ipc_listener(&scry_iced.runtime_socket_path)
+            .await
+            .expect("bind scry-iced.sock");
+        let l_chan = bind_ipc_listener(&chan_iced.runtime_socket_path)
+            .await
+            .expect("bind scry-chan-iced.sock");
+        let l_x = bind_ipc_listener(&x_iced.runtime_socket_path)
+            .await
+            .expect("bind scry-x-iced.sock");
 
-    for (prof, listener, url) in [
-        (scry_iced.clone(), &l_scry, "https://x.com/explore"),
-        (
-            chan_iced.clone(),
-            &l_chan,
-            "https://boards.4chan.org/g/",
-        ),
-        (x_iced.clone(), &l_x, "https://x.com/rustlang"),
-    ] {
-        let target_url = url.to_string();
-        let send_url = target_url.clone();
-        let sender = tokio::task::spawn_blocking(move || {
-            try_forward_for_profile(
-                &prof,
-                &ExternalOpenRequest {
-                    urls: vec![send_url],
-                    ..Default::default()
-                },
-            )
-        });
-        let got = listener.next_request().await.expect("receive IPC open");
-        assert!(sender.await.expect("join sender"));
-        assert_eq!(got.urls, vec![target_url]);
+        for (prof, listener, url) in [
+            (scry_iced.clone(), &l_scry, "https://x.com/explore"),
+            (
+                chan_iced.clone(),
+                &l_chan,
+                "https://boards.4chan.org/g/",
+            ),
+            (x_iced.clone(), &l_x, "https://x.com/rustlang"),
+        ] {
+            let target_url = url.to_string();
+            let send_url = target_url.clone();
+            let sender = tokio::task::spawn_blocking(move || {
+                try_forward_for_profile(
+                    &prof,
+                    &ExternalOpenRequest {
+                        urls: vec![send_url],
+                        ..Default::default()
+                    },
+                )
+            });
+            let got = listener.next_request().await.expect("receive IPC open");
+            assert!(sender.await.expect("join sender"));
+            assert_eq!(got.urls, vec![target_url]);
+        }
     }
 
     // Settings chrome: multi-plugin `scry` includes `"plugins"` section (even with 1 plugin registered),
