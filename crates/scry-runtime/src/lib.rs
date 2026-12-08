@@ -64,9 +64,10 @@ pub use host_effects::{
 pub use agent_bridge::{
     AgentArchiveEntry, AgentArchiveListOptions, AgentDocument, AgentFetchOptions,
     AgentIpcOpenResponse, AgentIpcTabsResponse, AgentMediaItem, AgentPost, AgentSaveMediaResult,
-    AgentSearchHit, AgentSearchOptions, AgentSearchScope, AgentTabInfo, IpcRpcRequest,
-    IpcRpcResponse, execute_agent_cli_subcommand, mcp_tool_definitions, open_urls_in_live_gui,
-    query_live_gui_tabs, run_agent_async_blocking, run_mcp_stdio_server, truncate_agent_snippet,
+    AgentSearchHit, AgentSearchOptions, AgentSearchScope, AgentTabInfo, ArchiveExportFormat,
+    IpcRpcRequest, IpcRpcResponse, execute_agent_cli_subcommand, format_agent_document_export,
+    mcp_tool_definitions, open_urls_in_live_gui, query_live_gui_tabs, run_agent_async_blocking,
+    run_mcp_stdio_server, truncate_agent_snippet,
 };
 pub use ipc::{
     IpcIncoming, IpcListener, IpcRpcReplySender, bind_ipc_listener, bind_ipc_listener_for_profile,

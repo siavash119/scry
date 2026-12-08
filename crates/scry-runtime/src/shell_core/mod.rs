@@ -529,6 +529,18 @@ pub enum ShellAction {
         request_gen: u64,
         result: Result<Vec<crate::agent_bridge::AgentArchiveEntry>, String>,
     },
+    ArchiveExplorerBodySearchLoaded {
+        request_gen: u64,
+        result: Result<Vec<crate::agent_bridge::AgentSearchHit>, String>,
+    },
+    ArchiveExportPicked {
+        url: String,
+        format: crate::agent_bridge::ArchiveExportFormat,
+        path: Option<PathBuf>,
+    },
+    ArchiveExportCompleted {
+        result: Result<PathBuf, String>,
+    },
     ArchiveExplorerDeleted {
         result: Result<(), String>,
     },
@@ -1518,6 +1530,16 @@ where
                 request_gen,
                 result,
             } => self.handle_archive_explorer_loaded(request_gen, result),
+            ShellAction::ArchiveExplorerBodySearchLoaded {
+                request_gen,
+                result,
+            } => self.handle_archive_explorer_body_search_loaded(request_gen, result),
+            ShellAction::ArchiveExportPicked { url, format, path } => {
+                self.handle_archive_export_picked(url, format, path)
+            }
+            ShellAction::ArchiveExportCompleted { result } => {
+                self.handle_archive_export_completed(result)
+            }
             ShellAction::ArchiveExplorerDeleted { result } => {
                 self.handle_archive_explorer_deleted(result)
             }

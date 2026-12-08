@@ -74,6 +74,107 @@ pub struct AgentDocument {
     pub is_full_media_archived: bool,
 }
 
+/// Export file format for archived threads and documents (`scry://archive` and `scry export`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveExportFormat {
+    Markdown,
+    Json,
+}
+
+impl ArchiveExportFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Markdown => "md",
+            Self::Json => "json",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Markdown => "Markdown",
+            Self::Json => "JSON",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "md" | "markdown" => Some(Self::Markdown),
+            "json" => Some(Self::Json),
+            _ => None,
+        }
+    }
+}
+
+/// Formats an [`AgentDocument`] into portable Markdown or pretty-printed JSON.
+pub fn format_agent_document_export(
+    doc: &AgentDocument,
+    format: ArchiveExportFormat,
+) -> Result<String, String> {
+    match format {
+        ArchiveExportFormat::Json => serde_json::to_string_pretty(doc)
+            .map_err(|e| format!("Failed to serialize export JSON: {e}")),
+        ArchiveExportFormat::Markdown => {
+            use std::fmt::Write as _;
+
+            let mut out = String::new();
+            let title = if doc.title.trim().is_empty() {
+                doc.url.as_str()
+            } else {
+                doc.title.trim()
+            };
+            let _ = writeln!(out, "# {title}\n");
+            let _ = writeln!(out, "- **Source:** {}", doc.route_kind);
+            let _ = writeln!(out, "- **URL:** {}", doc.url);
+            let _ = writeln!(out, "- **Plugin:** {}", doc.plugin_id);
+            let _ = writeln!(out, "- **Items:** {}", doc.items.len());
+            for item in &doc.items {
+                let author = if item.author.trim().is_empty() {
+                    "Anonymous"
+                } else {
+                    item.author.trim()
+                };
+                let _ = writeln!(out, "\n## {author} (#{})", item.id);
+                if item.timestamp_unix > 0
+                    && let Some(dt) = chrono::DateTime::from_timestamp(item.timestamp_unix, 0)
+                {
+                    let _ = writeln!(out, "*{}*", dt.format("%Y-%m-%d %H:%M:%S UTC"));
+                }
+                if let Some(ref subject) = item.subject
+                    && !subject.trim().is_empty()
+                {
+                    let _ = writeln!(out, "\n**Subject:** {}", subject.trim());
+                }
+                if !item.text.trim().is_empty() {
+                    let _ = writeln!(out, "\n{}", item.text.trim_end());
+                }
+                if !item.media.is_empty() {
+                    let _ = writeln!(out, "\n### Media");
+                    for m in &item.media {
+                        let label = if m.filename.trim().is_empty() {
+                            m.url.as_str()
+                        } else {
+                            m.filename.trim()
+                        };
+                        if let Some(ref local) = m.local_path {
+                            let _ = writeln!(
+                                out,
+                                "- [{}] [{}]({}) (local: `{}`)",
+                                m.kind,
+                                label,
+                                m.url,
+                                local.display()
+                            );
+                        } else {
+                            let _ = writeln!(out, "- [{}] [{}]({})", m.kind, label, m.url);
+                        }
+                    }
+                }
+            }
+            Ok(out)
+        }
+    }
+}
+
 /// Filtering and pagination options for `scry fetch` / MCP `scry_read`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentFetchOptions {
@@ -471,7 +572,7 @@ pub fn open_urls_in_live_gui(
 }
 
 /// Dispatches top-level `AgentBridge` CLI subcommands (`fetch`, `search`, `archive`,
-/// `save-media`, `tabs`, `open`, `mcp`).
+/// `export`, `save-media`, `tabs`, `open`, `mcp`).
 pub fn execute_agent_cli_subcommand(
     router: &RuntimeRouter,
     profile: &ShellProfile,
@@ -483,6 +584,7 @@ pub fn execute_agent_cli_subcommand(
         "fetch" => run_cli_fetch(router, profile, shell_settings, args),
         "search" => run_cli_search(router, profile, shell_settings, args),
         "archive" => run_cli_archive(router, profile, shell_settings, args),
+        "export" => run_cli_export(router, profile, shell_settings, args),
         "save-media" => run_cli_save_media(router, profile, shell_settings, args),
         "tabs" => run_cli_tabs(profile, args),
         "open" => run_cli_open(profile, args),
@@ -632,6 +734,97 @@ fn run_cli_fetch(
         }
         Ok(())
     }
+}
+
+fn run_cli_export(
+    router: &RuntimeRouter,
+    profile: &ShellProfile,
+    shell_settings: &ShellSettings,
+    args: &[String],
+) -> Result<(), i32> {
+    if args.is_empty() || args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        println!(
+            "Usage: {} export <URL> [--format markdown|json] [--output <PATH>]",
+            profile.app_id
+        );
+        return Ok(());
+    }
+
+    let mut url: Option<String> = None;
+    let mut format = ArchiveExportFormat::Markdown;
+    let mut output: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if matches!(a, "--format" | "-f") {
+            let Some(v) = args.get(i + 1) else {
+                eprintln!("Missing value for {a}");
+                return Err(2);
+            };
+            let Some(parsed) = ArchiveExportFormat::parse(v) else {
+                eprintln!("Invalid --format '{v}'. Expected markdown or json.");
+                return Err(2);
+            };
+            format = parsed;
+            i += 2;
+        } else if let Some(v) = a.strip_prefix("--format=") {
+            let Some(parsed) = ArchiveExportFormat::parse(v) else {
+                eprintln!("Invalid --format='{v}'. Expected markdown or json.");
+                return Err(2);
+            };
+            format = parsed;
+            i += 1;
+        } else if matches!(a, "--output" | "-o") {
+            let Some(v) = args.get(i + 1) else {
+                eprintln!("Missing value for {a}");
+                return Err(2);
+            };
+            output = Some(PathBuf::from(v));
+            i += 2;
+        } else if let Some(v) = a.strip_prefix("--output=") {
+            output = Some(PathBuf::from(v));
+            i += 1;
+        } else if !a.starts_with('-') && url.is_none() {
+            url = Some(a.to_string());
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+
+    let Some(target_url) = url else {
+        eprintln!("Missing <URL> argument for 'export'");
+        return Err(2);
+    };
+
+    let doc = router
+        .agent_fetch(
+            profile,
+            shell_settings,
+            &target_url,
+            &AgentFetchOptions::default(),
+        )
+        .map_err(|e| {
+            eprintln!("{e}");
+            1
+        })?;
+
+    let formatted = format_agent_document_export(&doc, format).map_err(|e| {
+        eprintln!("{e}");
+        1
+    })?;
+
+    if let Some(out_path) = output {
+        crate::verified_io::write_atomic_0600(&out_path, formatted.as_bytes()).map_err(|e| {
+            eprintln!("Failed to write export file '{}': {e}", out_path.display());
+            1
+        })?;
+    } else if formatted.ends_with('\n') {
+        print!("{formatted}");
+    } else {
+        println!("{formatted}");
+    }
+    Ok(())
 }
 
 fn run_cli_search(
@@ -1658,5 +1851,98 @@ mod tests {
             serde_json::from_str(tabs_text).expect("parse tabs response");
         assert!(!tabs_resp.gui_running);
         assert!(tabs_resp.tabs.is_empty());
+    }
+
+    #[test]
+    fn test_archive_export_format_parsing_and_document_markdown_and_json_export() {
+        assert_eq!(
+            ArchiveExportFormat::parse("md"),
+            Some(ArchiveExportFormat::Markdown)
+        );
+        assert_eq!(
+            ArchiveExportFormat::parse("Markdown"),
+            Some(ArchiveExportFormat::Markdown)
+        );
+        assert_eq!(
+            ArchiveExportFormat::parse("JSON"),
+            Some(ArchiveExportFormat::Json)
+        );
+        assert_eq!(ArchiveExportFormat::parse("yaml"), None);
+        assert_eq!(ArchiveExportFormat::Markdown.extension(), "md");
+        assert_eq!(ArchiveExportFormat::Json.extension(), "json");
+        assert_eq!(ArchiveExportFormat::Markdown.label(), "Markdown");
+        assert_eq!(ArchiveExportFormat::Json.label(), "JSON");
+
+        let doc = AgentDocument {
+            plugin_id: "chan".to_string(),
+            route_kind: "thread".to_string(),
+            url: "https://boards.4chan.org/g/thread/12345".to_string(),
+            title: "Rust Async Discussion".to_string(),
+            total_items: 2,
+            offset: 0,
+            limit: None,
+            items: vec![
+                AgentPost {
+                    id: "12345".to_string(),
+                    parent_id: None,
+                    reply_to_ids: vec![],
+                    author: String::new(),
+                    subject: Some("OP Subject".to_string()),
+                    text: "First post body".to_string(),
+                    raw_html: None,
+                    timestamp_unix: 1_700_000_000,
+                    url: None,
+                    media: vec![AgentMediaItem {
+                        url: "https://i.4cdn.org/g/12345.png".to_string(),
+                        filename: "diagram.png".to_string(),
+                        kind: "image".to_string(),
+                        width: Some(800),
+                        height: Some(600),
+                        local_path: Some(PathBuf::from("/archive/diagram.png")),
+                    }],
+                    is_op: true,
+                    score: None,
+                },
+                AgentPost {
+                    id: "12346".to_string(),
+                    parent_id: Some("12345".to_string()),
+                    reply_to_ids: vec!["12345".to_string()],
+                    author: "Ferris".to_string(),
+                    subject: None,
+                    text: "Second post reply".to_string(),
+                    raw_html: None,
+                    timestamp_unix: 0,
+                    url: None,
+                    media: vec![],
+                    is_op: false,
+                    score: None,
+                },
+            ],
+            is_archived: true,
+            is_full_media_archived: true,
+        };
+
+        let md = format_agent_document_export(&doc, ArchiveExportFormat::Markdown)
+            .expect("format markdown");
+        assert!(md.starts_with("# Rust Async Discussion\n"));
+        assert!(md.contains("- **Source:** thread"));
+        assert!(md.contains("- **URL:** https://boards.4chan.org/g/thread/12345"));
+        assert!(md.contains("- **Plugin:** chan"));
+        assert!(md.contains("- **Items:** 2"));
+        assert!(md.contains("## Anonymous (#12345)"));
+        assert!(md.contains("*2023-11-14 22:13:20 UTC*"));
+        assert!(md.contains("**Subject:** OP Subject"));
+        assert!(md.contains("First post body"));
+        assert!(md.contains(
+            "- [image] [diagram.png](https://i.4cdn.org/g/12345.png) (local: `/archive/diagram.png`)"
+        ));
+        assert!(md.contains("## Ferris (#12346)"));
+        assert!(md.contains("Second post reply"));
+
+        let json_out =
+            format_agent_document_export(&doc, ArchiveExportFormat::Json).expect("format json");
+        let parsed: AgentDocument =
+            serde_json::from_str(&json_out).expect("deserialize exported json");
+        assert_eq!(parsed, doc);
     }
 }

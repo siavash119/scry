@@ -178,6 +178,22 @@ pub fn settings_picker_dialog_spec(picker: &SettingsPickerKind) -> FileDialogSpe
                 [ext],
             )
         }
+        SettingsPickerKind::ExportArchiveAs {
+            format,
+            default_path,
+            ..
+        } => {
+            let (filter_name, ext) = match format {
+                crate::agent_bridge::ArchiveExportFormat::Markdown => ("Markdown", "md"),
+                crate::agent_bridge::ArchiveExportFormat::Json => ("JSON", "json"),
+            };
+            FileDialogSpec::save_file(
+                "Export Archive As",
+                Some(default_path.clone()),
+                filter_name,
+                [ext],
+            )
+        }
     }
 }
 
@@ -218,6 +234,13 @@ pub fn settings_picker_followup_action(
         SettingsPickerKind::SaveMediaAs { export_id, .. } => {
             ShellAction::SavedMediaAsPicked {
                 export_id,
+                path: picked,
+            }
+        }
+        SettingsPickerKind::ExportArchiveAs { url, format, .. } => {
+            ShellAction::ArchiveExportPicked {
+                url,
+                format,
                 path: picked,
             }
         }
@@ -337,7 +360,16 @@ impl HostEffectExecutor {
         // 4. Settings pickers
         for picker_req in batch.settings_pickers {
             if suppress_native_dialogs {
-                adapter.enqueue_immediate_action(settings_picker_followup_action(picker_req, None));
+                let fallback_picked = match &picker_req {
+                    SettingsPickerKind::ExportArchiveAs { default_path, .. } => {
+                        Some(default_path.clone())
+                    }
+                    _ => None,
+                };
+                adapter.enqueue_immediate_action(settings_picker_followup_action(
+                    picker_req,
+                    fallback_picked,
+                ));
             } else {
                 let spec = settings_picker_dialog_spec(&picker_req);
                 adapter.run_os_file_dialog(

@@ -367,6 +367,11 @@ pub enum SettingsPickerKind {
         export_id: u64,
         default_path: PathBuf,
     },
+    ExportArchiveAs {
+        url: String,
+        format: crate::agent_bridge::ArchiveExportFormat,
+        default_path: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone)]

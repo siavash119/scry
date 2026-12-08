@@ -2,12 +2,24 @@
 
 #![cfg(feature = "notes")]
 
-use scry_core::{DomainKeyCode, KeyPressInput, ShellSettings, TestSandbox};
+use scry_core::{DomainKeyCode, DomainNamedKey, KeyPressInput, ShellSettings, TestSandbox};
 use scry_plugin_notes::NotesPlugin;
 use scry_runtime::{
-    ActiveSurface, ArchiveExplorerAction, RuntimeRouter, ShellAction, ShellBoot, ShellCore,
-    ShellProfile,
+    ActiveSurface, AgentDocument, ArchiveExplorerAction, ArchiveExportFormat, HostEffects,
+    RuntimeRouter, SettingsPickerKind, ShellAction, ShellBoot, ShellCore, ShellProfile,
 };
+
+async fn drain_shell_tasks(core: &mut ShellCore<RuntimeRouter>, mut fx: HostEffects) {
+    while !fx.shell_tasks.is_empty() {
+        let tasks = std::mem::take(&mut fx.shell_tasks);
+        let mut next_fx = HostEffects::none();
+        for task in tasks {
+            let action = task.await;
+            next_fx.merge(core.dispatch(action));
+        }
+        fx = next_fx;
+    }
+}
 
 #[tokio::test]
 async fn test_unified_archive_explorer_shortcut_url_routing_filtering_and_two_step_delete() {
@@ -223,4 +235,355 @@ async fn test_unified_archive_explorer_shortcut_url_routing_filtering_and_two_st
         after_open.windows.first().map(|w| &w.active_surface),
         Some(ActiveSurface::PluginTab { route, .. }) if route.plugin_id == "notes"
     ));
+}
+
+#[tokio::test]
+async fn test_archive_explorer_body_search_toggle_off_thread_hits_and_activate() {
+    let sandbox = TestSandbox::new("archive_body_search");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let shell_settings = ShellSettings::default();
+
+    // Seed a note whose distinctive phrase appears ONLY in the body, not in the title or slug.
+    let notes_ctx = profile.plugin_context_for("notes", &shell_settings);
+    std::fs::create_dir_all(&notes_ctx.plugin_data_dir).expect("create notes dir");
+    std::fs::write(
+        notes_ctx.plugin_data_dir.join("signal-note.json"),
+        r#"{
+            "slug": "signal-note",
+            "title": "Signal Telemetry Overview",
+            "author": "arya",
+            "paragraphs": [
+                "Introductory overview paragraph.",
+                "Contains distinctive zirconium-quasar-9182 phrase in body."
+            ],
+            "updated_unix": 1775000300,
+            "cross_links": []
+        }"#,
+    )
+    .expect("write signal note");
+    std::fs::write(
+        notes_ctx.plugin_data_dir.join("decoy-note.json"),
+        r#"{
+            "slug": "decoy-note",
+            "title": "Decoy Hardware Notes",
+            "author": "arya",
+            "paragraphs": ["Unrelated thermal readings."],
+            "updated_unix": 1775000200,
+            "cross_links": []
+        }"#,
+    )
+    .expect("write decoy note");
+
+    let router = RuntimeRouter::new().with_plugin(NotesPlugin::new());
+    let (mut core, boot_fx) = ShellCore::boot(ShellBoot::new(profile, router));
+    drain_shell_tasks(&mut core, boot_fx).await;
+
+    // Open `scry://archive`.
+    let fx = core.dispatch(ShellAction::SubmitUrl {
+        window_id: None,
+        url: Some("scry://archive".to_string()),
+    });
+    drain_shell_tasks(&mut core, fx).await;
+
+    // 1. With `search_bodies == false`, querying the body-only phrase must not activate body search.
+    let fx = core.dispatch(ShellAction::ArchiveExplorer {
+        window_id: None,
+        action: ArchiveExplorerAction::SetQuery("zirconium-quasar-9182".to_string()),
+    });
+    drain_shell_tasks(&mut core, fx).await;
+    assert!(!core.archive_explorer().search_bodies);
+    assert!(!core.archive_explorer().is_body_search_active());
+    assert!(core.archive_explorer().body_hits.is_empty());
+
+    // 2. Toggle body search ON, drain `HostEffects::shell_tasks`, and verify off-thread hits.
+    let fx = core.dispatch(ShellAction::ArchiveExplorer {
+        window_id: None,
+        action: ArchiveExplorerAction::ToggleSearchBodies,
+    });
+    assert!(core.archive_explorer().search_bodies);
+    assert!(core.archive_explorer().is_body_search_active());
+    assert!(
+        !fx.shell_tasks.is_empty(),
+        "ToggleSearchBodies with non-empty query must enqueue an off-thread body search task"
+    );
+    drain_shell_tasks(&mut core, fx).await;
+
+    assert!(core.archive_explorer().is_body_search_active());
+    assert_eq!(core.archive_explorer().body_hits.len(), 1);
+    let hit = &core.archive_explorer().body_hits[0];
+    assert_eq!(hit.url, "note:signal-note");
+    assert_eq!(hit.title, "Signal Telemetry Overview");
+    assert!(
+        hit.snippet.contains("zirconium-quasar-9182"),
+        "body hit snippet must contain the matched body phrase, got: {}",
+        hit.snippet
+    );
+
+    // 3. `SharedStreamAction::Activate` (Enter) opens the focused body hit URL.
+    let fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::named(DomainNamedKey::Enter, DomainKeyCode::Enter),
+        is_input_focused: false,
+    });
+    drain_shell_tasks(&mut core, fx).await;
+    let frame = core.frame();
+    assert!(matches!(
+        frame.windows.first().map(|w| &w.active_surface),
+        Some(ActiveSurface::PluginTab { route, .. })
+            if route.plugin_id == "notes" && route.uri.contains("signal-note")
+    ));
+
+    // 4. Return to `scry://archive` and toggle `ToggleSearchBodies` OFF:
+    //    `body_hits` clears and normal `entries` reload.
+    let fx = core.dispatch(ShellAction::SubmitUrl {
+        window_id: None,
+        url: Some("scry://archive".to_string()),
+    });
+    drain_shell_tasks(&mut core, fx).await;
+
+    let fx = core.dispatch(ShellAction::ArchiveExplorer {
+        window_id: None,
+        action: ArchiveExplorerAction::ToggleSearchBodies,
+    });
+    drain_shell_tasks(&mut core, fx).await;
+    assert!(!core.archive_explorer().search_bodies);
+    assert!(!core.archive_explorer().is_body_search_active());
+    assert!(core.archive_explorer().body_hits.is_empty());
+
+    let fx = core.dispatch(ShellAction::ArchiveExplorer {
+        window_id: None,
+        action: ArchiveExplorerAction::SetQuery(String::new()),
+    });
+    drain_shell_tasks(&mut core, fx).await;
+    assert!(
+        core.archive_explorer()
+            .entries
+            .iter()
+            .any(|e| e.thread_id == "signal-note")
+    );
+    assert!(
+        core.archive_explorer()
+            .entries
+            .iter()
+            .any(|e| e.thread_id == "decoy-note")
+    );
+}
+
+#[tokio::test]
+async fn test_archive_explorer_markdown_and_json_export_via_shell_core() {
+    let sandbox = TestSandbox::new("archive_export_core");
+    let mut profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let shell_settings = ShellSettings::default();
+
+    let notes_ctx = profile.plugin_context_for("notes", &shell_settings);
+    std::fs::create_dir_all(&notes_ctx.plugin_data_dir).expect("create notes dir");
+    std::fs::write(
+        notes_ctx.plugin_data_dir.join("export-target.json"),
+        r#"{
+            "slug": "export-target",
+            "title": "Exportable Research Note",
+            "author": "arya",
+            "paragraphs": [
+                "First paragraph about zero-copy buffers.",
+                "Second paragraph with benchmark conclusions."
+            ],
+            "updated_unix": 1775000400,
+            "cross_links": []
+        }"#,
+    )
+    .expect("write export-target note");
+
+    // Keep all paths inside `TestSandbox`, but allow native file picker intent emission so we can
+    // assert `SettingsPickerKind::ExportArchiveAs` and drive `ShellAction::ArchiveExportPicked`.
+    profile.is_sandboxed = false;
+
+    let router = RuntimeRouter::new().with_plugin(NotesPlugin::new());
+    let (mut core, boot_fx) = ShellCore::boot(ShellBoot::new(profile, router));
+    drain_shell_tasks(&mut core, boot_fx).await;
+
+    let fx = core.dispatch(ShellAction::SubmitUrl {
+        window_id: None,
+        url: Some("scry://archive".to_string()),
+    });
+    drain_shell_tasks(&mut core, fx).await;
+
+    // 1. Markdown export via `ExportEntry` -> `SettingsPickerKind::ExportArchiveAs` -> `ArchiveExportPicked`.
+    let fx = core.dispatch(ShellAction::ArchiveExplorer {
+        window_id: None,
+        action: ArchiveExplorerAction::ExportEntry {
+            url: "note:export-target".to_string(),
+            title: "Exportable Research Note".to_string(),
+            format: ArchiveExportFormat::Markdown,
+        },
+    });
+    assert!(
+        fx.settings_pickers.iter().any(|p| matches!(
+            p,
+            SettingsPickerKind::ExportArchiveAs {
+                url,
+                format: ArchiveExportFormat::Markdown,
+                ..
+            } if url == "note:export-target"
+        )),
+        "ExportEntry(Markdown) must emit SettingsPickerKind::ExportArchiveAs"
+    );
+
+    let md_dest = sandbox.path().join("exports").join("research-note.md");
+    let fx = core.dispatch(ShellAction::ArchiveExportPicked {
+        url: "note:export-target".to_string(),
+        format: ArchiveExportFormat::Markdown,
+        path: Some(md_dest.clone()),
+    });
+    drain_shell_tasks(&mut core, fx).await;
+
+    assert!(md_dest.is_file(), "exported Markdown file must exist");
+    let md_content = std::fs::read_to_string(&md_dest).expect("read exported markdown");
+    assert!(
+        md_content.contains("# Exportable Research Note"),
+        "exported Markdown must contain '# ' heading, got:\n{md_content}"
+    );
+    assert!(md_content.contains("First paragraph about zero-copy buffers."));
+    assert!(md_content.contains("Second paragraph with benchmark conclusions."));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&md_dest)
+            .expect("stat exported markdown")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "exported Markdown must be written with 0600 mode");
+    }
+    let md_status = core
+        .archive_explorer()
+        .status_message
+        .as_deref()
+        .unwrap_or_default();
+    assert!(
+        md_status.contains(&md_dest.display().to_string()),
+        "status_message must report exported Markdown path, got: {md_status}"
+    );
+
+    // 2. JSON export via `ExportEntry` -> `SettingsPickerKind::ExportArchiveAs` -> `ArchiveExportPicked`.
+    let fx = core.dispatch(ShellAction::ArchiveExplorer {
+        window_id: None,
+        action: ArchiveExplorerAction::ExportEntry {
+            url: "note:export-target".to_string(),
+            title: "Exportable Research Note".to_string(),
+            format: ArchiveExportFormat::Json,
+        },
+    });
+    assert!(
+        fx.settings_pickers.iter().any(|p| matches!(
+            p,
+            SettingsPickerKind::ExportArchiveAs {
+                url,
+                format: ArchiveExportFormat::Json,
+                ..
+            } if url == "note:export-target"
+        )),
+        "ExportEntry(Json) must emit SettingsPickerKind::ExportArchiveAs"
+    );
+
+    let json_dest = sandbox.path().join("exports").join("research-note.json");
+    let fx = core.dispatch(ShellAction::ArchiveExportPicked {
+        url: "note:export-target".to_string(),
+        format: ArchiveExportFormat::Json,
+        path: Some(json_dest.clone()),
+    });
+    drain_shell_tasks(&mut core, fx).await;
+
+    assert!(json_dest.is_file(), "exported JSON file must exist");
+    let json_content = std::fs::read_to_string(&json_dest).expect("read exported json");
+    let parsed: AgentDocument =
+        serde_json::from_str(&json_content).expect("exported JSON must parse as AgentDocument");
+    assert_eq!(parsed.url, "note:export-target");
+    assert_eq!(parsed.title, "Exportable Research Note");
+    assert_eq!(parsed.items.len(), 2);
+    assert_eq!(
+        parsed.items[0].text,
+        "First paragraph about zero-copy buffers."
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&json_dest)
+            .expect("stat exported json")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "exported JSON must be written with 0600 mode");
+    }
+    let json_status = core
+        .archive_explorer()
+        .status_message
+        .as_deref()
+        .unwrap_or_default();
+    assert!(
+        json_status.contains(&json_dest.display().to_string()),
+        "status_message must report exported JSON path, got: {json_status}"
+    );
+}
+
+#[test]
+fn test_cli_scry_export_markdown_and_json() {
+    let sandbox = TestSandbox::new("cli_scry_export");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let shell_settings = ShellSettings::default();
+
+    let notes_ctx = profile.plugin_context_for("notes", &shell_settings);
+    std::fs::create_dir_all(&notes_ctx.plugin_data_dir).expect("create notes dir");
+    std::fs::write(
+        notes_ctx.plugin_data_dir.join("cli-export-note.json"),
+        r#"{
+            "slug": "cli-export-note",
+            "title": "CLI Export Verification",
+            "author": "arya",
+            "paragraphs": ["Headless export body paragraph."],
+            "updated_unix": 1775000500,
+            "cross_links": []
+        }"#,
+    )
+    .expect("write cli-export-note");
+
+    let router = RuntimeRouter::new().with_plugin(NotesPlugin::new());
+    let url = "note:cli-export-note".to_string();
+
+    let md_path = sandbox.path().join("cli-out.md");
+    let md_args = vec![
+        url.clone(),
+        "--format".to_string(),
+        "markdown".to_string(),
+        "--output".to_string(),
+        md_path.display().to_string(),
+    ];
+    router
+        .execute_shell_cli(&profile, &shell_settings, "export", &md_args)
+        .expect("scry export --format markdown must succeed");
+
+    assert!(md_path.is_file());
+    let md_text = std::fs::read_to_string(&md_path).expect("read cli markdown");
+    assert!(md_text.contains("# CLI Export Verification"));
+    assert!(md_text.contains("Headless export body paragraph."));
+
+    let json_path = sandbox.path().join("cli-out.json");
+    let json_args = vec![
+        url,
+        "--format".to_string(),
+        "json".to_string(),
+        "--output".to_string(),
+        json_path.display().to_string(),
+    ];
+    router
+        .execute_shell_cli(&profile, &shell_settings, "export", &json_args)
+        .expect("scry export --format json must succeed");
+
+    assert!(json_path.is_file());
+    let json_text = std::fs::read_to_string(&json_path).expect("read cli json");
+    let doc: AgentDocument =
+        serde_json::from_str(&json_text).expect("cli json export must parse as AgentDocument");
+    assert_eq!(doc.url, "note:cli-export-note");
+    assert_eq!(doc.title, "CLI Export Verification");
+    assert_eq!(doc.items.len(), 1);
+    assert_eq!(doc.items[0].text, "Headless export body paragraph.");
 }

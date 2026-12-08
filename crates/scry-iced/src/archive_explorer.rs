@@ -4,7 +4,8 @@ use iced::widget::text::Wrapping;
 use iced::widget::{column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Border, Element, Length, Padding, Widget};
 use scry_runtime::{
-    AgentArchiveEntry, ArchiveExplorerAction, ArchiveExplorerState, PendingArchiveDelete,
+    AgentArchiveEntry, AgentSearchHit, ArchiveExplorerAction, ArchiveExplorerState,
+    ArchiveExportFormat, PendingArchiveDelete,
 };
 
 use crate::settings_form::settings_danger_button;
@@ -36,7 +37,13 @@ pub fn view_archive_explorer<'a>(
         page = page.push(build_delete_confirmation_banner(pending, &palette));
     }
 
-    let body = if state.entries.is_empty() {
+    let body = if state.is_body_search_active() {
+        if state.body_hits.is_empty() {
+            build_body_hits_empty_state(state, &palette)
+        } else {
+            build_body_hits_list(&state.body_hits, state.focused_idx, &palette)
+        }
+    } else if state.entries.is_empty() {
         build_empty_state(state, &palette)
     } else {
         build_entries_list(&state.entries, state.focused_idx, &palette)
@@ -57,9 +64,14 @@ fn build_header_bar<'a>(
     state: &'a ArchiveExplorerState,
     palette: &AppPalette,
 ) -> Element<'a, ArchiveExplorerAction> {
+    let count_pill = if state.is_body_search_active() {
+        format!("{} matches", state.body_hits.len())
+    } else {
+        format!("{} archived", state.entries.len())
+    };
     let mut toolbar = Toolbar::new(palette)
         .title("Archives")
-        .push_pill(format!("{} archived", state.entries.len()))
+        .push_pill(count_pill)
         .push_left(toolbar_toggle_button(
             "All",
             state.plugin_filter.is_none(),
@@ -78,6 +90,11 @@ fn build_header_bar<'a>(
     }
 
     toolbar = toolbar
+        .push_toggle_button(
+            "Search Bodies",
+            state.search_bodies,
+            ArchiveExplorerAction::ToggleSearchBodies,
+        )
         .push_toggle_button(
             "Full Media Only",
             state.full_media_only,
@@ -111,7 +128,12 @@ fn build_search_bar<'a>(
     palette: &AppPalette,
 ) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
-    let input = text_input("Search archived threads...", &state.query)
+    let placeholder = if state.search_bodies {
+        "Search archived post and article bodies..."
+    } else {
+        "Search archived threads..."
+    };
+    let input = text_input(placeholder, &state.query)
         .on_input(ArchiveExplorerAction::SetQuery)
         .padding([8, 10])
         .width(Length::Fill)
@@ -300,6 +322,24 @@ fn build_entry_card<'a>(
                 background: true,
             },
         ),
+        toolbar_button(
+            "Export MD",
+            &p,
+            ArchiveExplorerAction::ExportEntry {
+                url: entry.url.clone(),
+                title: title_str.to_string(),
+                format: ArchiveExportFormat::Markdown,
+            },
+        ),
+        toolbar_button(
+            "Export JSON",
+            &p,
+            ArchiveExplorerAction::ExportEntry {
+                url: entry.url.clone(),
+                title: title_str.to_string(),
+                format: ArchiveExportFormat::Json,
+            },
+        ),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -369,6 +409,196 @@ fn entry_display_title(entry: &AgentArchiveEntry) -> &str {
     } else {
         entry.thread_id.as_str()
     }
+}
+
+fn hit_display_title(hit: &AgentSearchHit) -> &str {
+    let trimmed = hit.title.trim();
+    if !trimmed.is_empty() {
+        trimmed
+    } else {
+        hit.url.trim()
+    }
+}
+
+fn build_body_hits_empty_state<'a>(
+    state: &'a ArchiveExplorerState,
+    palette: &AppPalette,
+) -> Element<'a, ArchiveExplorerAction> {
+    let p = *palette;
+    let msg = if state.is_loading {
+        "Searching archived post and article bodies..."
+    } else {
+        "No archived post or article bodies match the current query."
+    };
+
+    container(
+        text(msg)
+            .size(14)
+            .wrapping(Wrapping::WordOrGlyph)
+            .color(p.text_secondary),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .center_x(Length::Fill)
+    .center_y(Length::Fill)
+    .padding(24)
+    .boxed()
+}
+
+fn build_body_hits_list<'a>(
+    hits: &'a [AgentSearchHit],
+    focused_idx: usize,
+    palette: &AppPalette,
+) -> Element<'a, ArchiveExplorerAction> {
+    let mut list = column![]
+        .spacing(10)
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 4.0,
+            right: 16.0,
+            bottom: 16.0,
+            left: 16.0,
+        });
+    for (idx, hit) in hits.iter().enumerate() {
+        list = list.push(build_body_hit_card(hit, idx == focused_idx, palette));
+    }
+
+    scrollable(list)
+        .auto_scroll(true)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .boxed()
+}
+
+fn build_body_hit_card<'a>(
+    hit: &'a AgentSearchHit,
+    is_focused: bool,
+    palette: &AppPalette,
+) -> Element<'a, ArchiveExplorerAction> {
+    let p = *palette;
+    let source_pill = format!("{} · {}", hit.plugin_id, hit.source);
+    let title_str = hit_display_title(hit);
+
+    let mut badge_row = row![toolbar_pill(source_pill, &p)]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+    if hit.is_full_media_archived {
+        let full_media_badge = container(
+            text("Full Media")
+                .size(11)
+                .wrapping(Wrapping::None)
+                .color(p.accent_green),
+        )
+        .padding([3, 8])
+        .style(move |_theme| container::Style {
+            background: Some(p.bg_input.into()),
+            border: Border {
+                color: p.accent_green,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        });
+        badge_row = badge_row.push(full_media_badge.boxed());
+    }
+
+    let mut card_content = column![
+        badge_row,
+        text(title_str)
+            .size(14)
+            .wrapping(Wrapping::WordOrGlyph)
+            .color(p.text_primary),
+    ]
+    .spacing(6)
+    .width(Length::Fill);
+
+    if let Some(author) = hit
+        .author
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+    {
+        card_content = card_content.push(
+            text(author)
+                .size(12)
+                .wrapping(Wrapping::WordOrGlyph)
+                .color(p.text_secondary)
+                .boxed(),
+        );
+    }
+
+    let snippet = hit.snippet.trim();
+    if !snippet.is_empty() {
+        card_content = card_content.push(
+            text(snippet)
+                .size(12.5)
+                .wrapping(Wrapping::WordOrGlyph)
+                .color(p.text_secondary)
+                .boxed(),
+        );
+    }
+
+    let actions_row = row![
+        toolbar_button(
+            "Open",
+            &p,
+            ArchiveExplorerAction::OpenEntry {
+                url: hit.url.clone(),
+                background: false,
+            },
+        ),
+        toolbar_button(
+            "Open in Background",
+            &p,
+            ArchiveExplorerAction::OpenEntry {
+                url: hit.url.clone(),
+                background: true,
+            },
+        ),
+        toolbar_button(
+            "Export MD",
+            &p,
+            ArchiveExplorerAction::ExportEntry {
+                url: hit.url.clone(),
+                title: title_str.to_string(),
+                format: ArchiveExportFormat::Markdown,
+            },
+        ),
+        toolbar_button(
+            "Export JSON",
+            &p,
+            ArchiveExplorerAction::ExportEntry {
+                url: hit.url.clone(),
+                title: title_str.to_string(),
+                format: ArchiveExportFormat::Json,
+            },
+        ),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    card_content = card_content.push(actions_row.boxed());
+
+    let border_color = if is_focused {
+        p.accent
+    } else {
+        p.border_color
+    };
+    let border_width = if is_focused { 1.5 } else { 1.0 };
+    container(card_content)
+        .width(Length::Fill)
+        .padding(12)
+        .style(move |_theme| container::Style {
+            background: Some(p.bg_card.into()),
+            border: Border {
+                color: border_color,
+                width: border_width,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        })
+        .boxed()
 }
 
 #[cfg(test)]
@@ -447,5 +677,48 @@ mod tests {
             ..Default::default()
         };
         let _ = view_archive_explorer(&populated, DARK_PALETTE);
+
+        // Body-search mode: empty (loading & non-loading) and populated hits.
+        let body_empty = ArchiveExplorerState {
+            search_bodies: true,
+            query: "wasm".to_string(),
+            is_loading: true,
+            ..Default::default()
+        };
+        let _ = view_archive_explorer(&body_empty, DARK_PALETTE);
+
+        let body_hits_state = ArchiveExplorerState {
+            search_bodies: true,
+            query: "rust".to_string(),
+            body_hits: vec![
+                AgentSearchHit {
+                    plugin_id: "chan".to_string(),
+                    source: "archive".to_string(),
+                    url: "https://boards.4chan.org/g/thread/123456".to_string(),
+                    title: "Rust desktop GUI discussion".to_string(),
+                    snippet: "We switched the archive explorer to zero-DB body search.".to_string(),
+                    author: Some("Anonymous".to_string()),
+                    timestamp_unix: 1_700_000_000,
+                    replies_count: Some(42),
+                    is_archived: true,
+                    is_full_media_archived: true,
+                },
+                AgentSearchHit {
+                    plugin_id: "notes".to_string(),
+                    source: "archive".to_string(),
+                    url: "note:welcome".to_string(),
+                    title: "   ".to_string(),
+                    snippet: "Local note body match.".to_string(),
+                    author: None,
+                    timestamp_unix: 0,
+                    replies_count: None,
+                    is_archived: true,
+                    is_full_media_archived: false,
+                },
+            ],
+            focused_idx: 0,
+            ..Default::default()
+        };
+        let _ = view_archive_explorer(&body_hits_state, DARK_PALETTE);
     }
 }
