@@ -1,0 +1,113 @@
+stages:
+  - check
+  - test
+  - release
+
+variables:
+  CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: "always"
+
+default:
+  image: rust:latest
+  cache:
+    key:
+      files:
+        - Cargo.lock
+    paths:
+      - .cargo/bin/
+      - .cargo/registry/index/
+      - .cargo/registry/cache/
+      - .cargo/git/db/
+      - target/
+
+.linux-deps: &linux-deps
+  before_script:
+    - apt-get update -qq
+    - >
+      apt-get install -y -qq --no-install-recommends
+      pkg-config
+      libxkbcommon-dev
+      libwayland-dev
+      libx11-dev
+      libxcb1-dev
+      libxcb-render0-dev
+      libxcb-shape0-dev
+      libxcb-xfixes0-dev
+      libfontconfig1-dev
+      mesa-vulkan-drivers
+
+clippy:
+  stage: check
+  <<: *linux-deps
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "master"'
+    - if: '$CI_COMMIT_TAG =~ /^v/'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+  script:
+    - rustup component add clippy
+    - cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+test:
+  stage: test
+  <<: *linux-deps
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "master"'
+    - if: '$CI_COMMIT_TAG =~ /^v/'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+  script:
+    - cargo test --no-default-features
+    - cargo test --workspace --all-features
+
+release-linux-x86_64:
+  stage: release
+  <<: *linux-deps
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v/'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual
+  script:
+    - mkdir -p release
+    - |
+      for frontend in iced egui; do
+        cargo build --release -p scry --no-default-features --features "${frontend},chan,x,reddit"
+        tar -C target/release -czf "release/scry-${frontend}-linux-x86_64.tar.gz" scry
+      done
+    - (cd release && LC_ALL=C sha256sum ./*.tar.gz | sed 's| \./| |' | sort -k2 > SHA256SUMS-linux-x86_64.txt)
+    - ls -lh release/
+  artifacts:
+    name: "scry-linux-x86_64-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - release/*.tar.gz
+      - release/SHA256SUMS-linux-x86_64.txt
+    expire_in: 30 days
+
+release-windows-x86_64:
+  stage: release
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v/'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual
+  allow_failure: true
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends clang llvm lld zip
+    - rustup target add x86_64-pc-windows-msvc
+    - command -v cargo-xwin >/dev/null 2>&1 || cargo install --locked cargo-xwin
+  script:
+    - mkdir -p release
+    - |
+      for frontend in iced egui; do
+        cargo xwin build --target x86_64-pc-windows-msvc --release -p scry --no-default-features --features "${frontend},chan,x,reddit"
+        (cd target/x86_64-pc-windows-msvc/release && zip -q "$CI_PROJECT_DIR/release/scry-${frontend}-windows-x86_64.zip" scry.exe)
+      done
+    - (cd release && LC_ALL=C sha256sum ./*.zip | sed 's| \./| |' | sort -k2 > SHA256SUMS-windows-x86_64.txt)
+    - ls -lh release/
+  artifacts:
+    name: "scry-windows-x86_64-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - release/*.zip
+      - release/SHA256SUMS-windows-x86_64.txt
+    expire_in: 30 days
