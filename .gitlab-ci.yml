@@ -72,7 +72,7 @@ release-linux-x86_64:
     - mkdir -p release
     - |
       for frontend in iced egui; do
-        cargo build --release -p scry --no-default-features --features "${frontend},chan,x,reddit"
+        cargo build --release -p scry --no-default-features --features "${frontend},chan,x,reddit,rss"
         tar -C target/release -czf "release/scry-${frontend}-linux-x86_64.tar.gz" scry
       done
     - (cd release && LC_ALL=C sha256sum ./*.tar.gz | sed 's| \./| |' | sort -k2 > SHA256SUMS-linux-x86_64.txt)
@@ -100,7 +100,7 @@ release-windows-x86_64:
     - mkdir -p release
     - |
       for frontend in iced egui; do
-        cargo xwin build --target x86_64-pc-windows-msvc --release -p scry --no-default-features --features "${frontend},chan,x,reddit"
+        cargo xwin build --target x86_64-pc-windows-msvc --release -p scry --no-default-features --features "${frontend},chan,x,reddit,rss"
         (cd target/x86_64-pc-windows-msvc/release && zip -q "$CI_PROJECT_DIR/release/scry-${frontend}-windows-x86_64.zip" scry.exe)
       done
     - (cd release && LC_ALL=C sha256sum ./*.zip | sed 's| \./| |' | sort -k2 > SHA256SUMS-windows-x86_64.txt)

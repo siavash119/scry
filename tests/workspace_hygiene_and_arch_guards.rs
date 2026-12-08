@@ -221,10 +221,11 @@ fn ten_package_workspace_architecture_and_zero_panic_invariants() {
         "crates/scry-plugin-chan/src",
         "crates/scry-plugin-x/src",
         "crates/scry-plugin-reddit/src",
+        "crates/scry-plugin-rss/src",
         "crates/scry-chan/src",
         "crates/scry-x/src",
     ];
-    assert_eq!(package_src_dirs.len(), 11);
+    assert_eq!(package_src_dirs.len(), 12);
 
     let root_toml =
         std::fs::read_to_string(ws_root.join("Cargo.toml")).expect("read root Cargo.toml");
@@ -238,6 +239,7 @@ fn ten_package_workspace_architecture_and_zero_panic_invariants() {
         "\"crates/scry-plugin-chan\"",
         "\"crates/scry-plugin-x\"",
         "\"crates/scry-plugin-reddit\"",
+        "\"crates/scry-plugin-rss\"",
         "\"crates/scry-chan\"",
         "\"crates/scry-x\"",
     ] {
@@ -449,6 +451,11 @@ fn ten_package_workspace_architecture_and_zero_panic_invariants() {
             "crates/scry-plugin-reddit",
             &["crates/scry-plugin-reddit/src/iced_view"],
             &["crates/scry-plugin-reddit/src/egui_view"],
+        ),
+        (
+            "crates/scry-plugin-rss",
+            &["crates/scry-plugin-rss/src/iced_view"],
+            &["crates/scry-plugin-rss/src/egui_view"],
         ),
     ];
     for &(pkg_dir, iced_views, egui_views) in plugin_specs {

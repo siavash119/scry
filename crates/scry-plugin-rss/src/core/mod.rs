@@ -1,0 +1,1713 @@
+//! [`RssCore`], [`RssTabSession`] (aliased as [`RssState`]), [`RssMessage`], and [`PluginCore`]
+//! implementation for `scry-plugin-rss`.
+
+pub mod agent_bridge;
+mod keybinds;
+pub mod settings_spec;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use scry_core::{
+    ArchiveSettings, ArchiveToggleEffect, CardMediaTileKind, CardWidthMode, FeedItem,
+    FeedMediaAttachment, FeedMediaLayout, MediaKey, NavAction, PluginCliSubcommand,
+    PluginKeybindSpec, PluginTabStore, RetentionPolicy, TabId, ThreadArchiveState, VirtualStream,
+};
+use scry_runtime::plugin::{
+    CrossUrlMode, CrossUrlRequest, PluginAgentOps, PluginCore, PluginEvent, PluginHeaderContext,
+    PluginOutcome, PluginSnapshot, PluginStateRef, PluginTask, PluginUpdateContext, SearchStatus,
+};
+use scry_runtime::{
+    ArchiveSettingsDrafts, FileDialogRequest, PluginContext, PluginHeaderAction, PluginRouteMeta,
+    PluginSettingsSection, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
+    SettingsSectionSpec, SettingsStatus, StreamScrollerKind, format_post_timestamp,
+    run_agent_async_blocking, step_rolling_age_days, step_rolling_size_mib,
+};
+
+use crate::client::{RssClient, RssClientError};
+use crate::model::opml::{export_opml, parse_opml};
+use crate::model::{FeedSubscription, RssEntry, RssFeed, RssRoute, RssSettings};
+use crate::store::{RssStore, RssStoreStats};
+
+use agent_bridge::RssAgentOps;
+use settings_spec::rss_settings_sections;
+
+pub const RSS_PLUGIN_ID: &str = "rss";
+
+const RSS_CLI_SUBCOMMANDS: &[PluginCliSubcommand] = &[
+    PluginCliSubcommand {
+        name: "import-opml",
+        args_synopsis: "<path.opml>",
+        summary: "Import feed subscriptions from an OPML 1.0/2.0 file",
+    },
+    PluginCliSubcommand {
+        name: "export-opml",
+        args_synopsis: "<path.opml>",
+        summary: "Export subscribed feeds to an OPML 2.0 file",
+    },
+    PluginCliSubcommand {
+        name: "download",
+        args_synopsis: "<feed_url>",
+        summary: "Fetch and archive an RSS/Atom/JSON Feed into local SQLite storage",
+    },
+    PluginCliSubcommand {
+        name: "subscriptions",
+        args_synopsis: "",
+        summary: "List all subscribed RSS/Atom/JSON feeds",
+    },
+];
+
+/// Per-tab state owned by [`RssCore`] for an open [`RssRoute`].
+#[derive(Debug, Clone)]
+pub struct RssTabSession {
+    pub route: RssRoute,
+    pub feed: Option<RssFeed>,
+    pub entries: Vec<RssEntry>,
+    pub subscriptions: Vec<FeedSubscription>,
+    pub archive_state: ThreadArchiveState,
+    pub full_media_inflight: usize,
+    pub archived_media_urls: HashSet<String>,
+    pub last_refreshed_unix: Option<i64>,
+    pub loading: bool,
+    pub error_message: Option<String>,
+    pub unread_only: bool,
+    pub filter_query: String,
+    pub search_query: String,
+    pub search_matches: Vec<usize>,
+    pub search_cursor: Option<usize>,
+    pub downloaded_media: HashMap<String, MediaKey>,
+    pub inflight_media: HashSet<String>,
+    pub stream: VirtualStream<String>,
+}
+
+/// Type alias matching the plugin spec naming convention.
+pub type RssState = RssTabSession;
+
+impl Default for RssTabSession {
+    fn default() -> Self {
+        Self::new(RssRoute::Subscriptions, false)
+    }
+}
+
+impl RssTabSession {
+    pub fn new(route: RssRoute, unread_only: bool) -> Self {
+        Self {
+            route,
+            feed: None,
+            entries: Vec::new(),
+            subscriptions: Vec::new(),
+            archive_state: ThreadArchiveState::new(),
+            full_media_inflight: 0,
+            archived_media_urls: HashSet::new(),
+            last_refreshed_unix: None,
+            loading: false,
+            error_message: None,
+            unread_only,
+            filter_query: String::new(),
+            search_query: String::new(),
+            search_matches: Vec::new(),
+            search_cursor: None,
+            downloaded_media: HashMap::new(),
+            inflight_media: HashSet::new(),
+            stream: VirtualStream::new(),
+        }
+    }
+
+    /// Returns indices into `self.entries` matching the active `unread_only` and `filter_query`.
+    pub fn visible_entry_indices(&self) -> Vec<usize> {
+        let q = self.filter_query.trim().to_ascii_lowercase();
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                if self.unread_only && e.is_read {
+                    return false;
+                }
+                if !q.is_empty() {
+                    let author_match = e
+                        .author
+                        .as_deref()
+                        .is_some_and(|a| a.to_ascii_lowercase().contains(&q));
+                    return e.title.to_ascii_lowercase().contains(&q)
+                        || author_match
+                        || e.summary.to_ascii_lowercase().contains(&q)
+                        || e.content_text.to_ascii_lowercase().contains(&q);
+                }
+                true
+            })
+            .map(|(idx, _)| idx)
+            .collect()
+    }
+
+    /// Returns the currently focused visible [`RssEntry`], if any.
+    pub fn focused_entry(&self) -> Option<&RssEntry> {
+        let visible = self.visible_entry_indices();
+        let idx = *visible.get(self.stream.focused_idx)?;
+        self.entries.get(idx)
+    }
+
+    /// Returns the [`MediaKey`] cached in memory/disk for a downloaded media URL, if ready.
+    pub fn media_key_for_url(&self, url: &str) -> Option<MediaKey> {
+        self.downloaded_media.get(url).cloned()
+    }
+
+    /// Returns `true` when at least one entry in this tab has a media URL not yet archived locally.
+    pub fn has_missing_archive_media(&self) -> bool {
+        self.entries.iter().any(|e| {
+            e.media_url
+                .as_ref()
+                .is_some_and(|u| !self.archived_media_urls.contains(u))
+        })
+    }
+
+    /// Formats `last_refreshed_unix` for toolbar pill display.
+    pub fn formatted_refreshed_pill(
+        &self,
+        mode: scry_core::TimestampDisplayMode,
+    ) -> Option<String> {
+        let ts = self.last_refreshed_unix?;
+        if ts <= 0 {
+            return None;
+        }
+        Some(format!(
+            "Updated {}",
+            format_post_timestamp(ts, mode, None)
+        ))
+    }
+}
+
+/// Messages processed by [`RssCore::update`].
+#[derive(Debug, Clone)]
+pub enum RssMessage {
+    RefreshTab(TabId),
+    FeedFetched {
+        tab_id: TabId,
+        route: RssRoute,
+        result: Box<Result<(RssFeed, Vec<RssEntry>), RssClientError>>,
+    },
+    SubscriptionsLoaded {
+        tab_id: TabId,
+        subscriptions: Vec<FeedSubscription>,
+        entries: Vec<RssEntry>,
+    },
+    ToggleEntryRead {
+        tab_id: TabId,
+        feed_url: String,
+        entry_id: String,
+    },
+    MarkFeedAllRead(TabId),
+    ToggleUnreadOnly(TabId),
+    SetFilterQuery {
+        tab_id: TabId,
+        query: String,
+    },
+    SubscribeCurrentFeed(TabId),
+    UnsubscribeFeed {
+        tab_id: TabId,
+        feed_url: String,
+    },
+    OpenArticle {
+        tab_id: TabId,
+        feed_url: String,
+        entry_id: String,
+    },
+    OpenFeed {
+        tab_id: TabId,
+        url: String,
+    },
+    FocusEntry {
+        tab_id: TabId,
+        index: usize,
+    },
+    SyncViewport {
+        tab_id: TabId,
+        scroll_y: f32,
+        viewport_height: f32,
+    },
+    OpenExternalUrl {
+        tab_id: TabId,
+        url: String,
+    },
+    ToggleArchiveFeed(TabId),
+    ArchiveFeedFullMedia(TabId),
+    ArchiveMediaPersisted {
+        tab_id: TabId,
+        url: String,
+        persisted_path: Option<PathBuf>,
+    },
+    StoreStatsLoaded(RssStoreStats),
+    PruneRollingCache,
+    // Settings messages
+    SetStorageDirText(String),
+    ResetStorageDir,
+    ToggleShowUnreadOnlyDefault(bool),
+    SetCardWidthMode(CardWidthMode),
+    SetMaxCardWidthInput(String),
+    CommitMaxCardWidthInput,
+    StepMaxCardWidth(i32),
+    SetMaxCardWidth(u32),
+    StepAutoRefreshMinutes(i32),
+    SetAutoRefreshMinutes(u32),
+    ToggleInheritGlobalArchive(bool),
+    SetRetentionPolicy(RetentionPolicy),
+    ToggleArchiveDownloadMedia(bool),
+    SetRollingMaxAgeDaysInput(String),
+    CommitRollingMaxAgeDaysInput,
+    StepRollingMaxAgeDays(i32),
+    SetRollingMaxAgeDays(u32),
+    SetRollingMaxSizeMibInput(String),
+    CommitRollingMaxSizeMibInput,
+    StepRollingMaxSizeMib(i32),
+    SetRollingMaxSizeMib(u32),
+    RequestImportOpmlDialog,
+    RequestExportOpmlDialog,
+    ImportOpmlFromPath(Option<PathBuf>),
+    ExportOpmlToPath(Option<PathBuf>),
+}
+
+/// Toolkit-independent headless core for `scry-plugin-rss`.
+pub struct RssCore {
+    pub settings: RssSettings,
+    pub store: RssStore,
+    pub client: RssClient,
+    pub global_archive: ArchiveSettings,
+    pub archive_drafts: ArchiveSettingsDrafts,
+    pub max_card_width_draft: String,
+    pub cached_store_stats: RssStoreStats,
+    pub default_session: RssTabSession,
+    default_data_dir: PathBuf,
+    rolling_cache_dir: PathBuf,
+    saved_media_dir: PathBuf,
+    default_saved_media_dir: PathBuf,
+    shell_user_agent: Option<String>,
+    pub is_sandboxed: bool,
+}
+
+impl Default for RssCore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RssCore {
+    pub fn new() -> Self {
+        let settings = RssSettings::default();
+        let default_dir = std::env::temp_dir().join("scry-rss-uninit");
+        let global_archive = ArchiveSettings::default();
+        let archive_drafts = ArchiveSettingsDrafts::from_settings(settings.archive_override.settings);
+        let max_card_width_draft = settings.max_card_width.to_string();
+        let client = RssClient::new(settings.request_min_interval_ms, false);
+        Self {
+            settings,
+            store: RssStore::new(default_dir.clone()),
+            client,
+            global_archive,
+            archive_drafts,
+            max_card_width_draft,
+            cached_store_stats: RssStoreStats::default(),
+            default_session: RssTabSession::default(),
+            default_data_dir: default_dir.clone(),
+            rolling_cache_dir: default_dir.join("rolling_media"),
+            saved_media_dir: default_dir.join("saved_media"),
+            default_saved_media_dir: default_dir.join("saved_media"),
+            shell_user_agent: None,
+            is_sandboxed: false,
+        }
+    }
+
+    pub fn effective_archive(&self) -> ArchiveSettings {
+        self.settings
+            .archive_override
+            .resolve(self.global_archive)
+    }
+
+    pub fn effective_user_agent(&self) -> String {
+        self.settings
+            .effective_user_agent(self.shell_user_agent.as_deref())
+    }
+
+    fn sync_archive_drafts(&mut self) {
+        self.archive_drafts
+            .sync_from(self.settings.archive_override.settings);
+    }
+
+    fn sync_flat_archive_fields(&mut self) {
+        let eff = self.effective_archive();
+        self.settings.retention_policy = eff.retention_policy;
+        self.settings.rolling_cache_max_age_days = eff.rolling_max_age_days;
+        self.settings.rolling_cache_max_mb = eff.rolling_max_size_mib;
+    }
+
+    fn refresh_store_path(&mut self) {
+        let root = self
+            .settings
+            .storage_directory
+            .clone()
+            .unwrap_or_else(|| self.default_data_dir.clone());
+        self.store = RssStore::new_with_rolling_dir(root, self.rolling_cache_dir.clone());
+    }
+
+    fn spawn_refresh_store_stats(&self) -> PluginTask<RssMessage> {
+        let store = self.store.clone();
+        PluginTask::future(async move {
+            let stats = tokio::task::spawn_blocking(move || store.stats())
+                .await
+                .unwrap_or_default();
+            RssMessage::StoreStatsLoaded(stats)
+        })
+    }
+
+    fn spawn_fetch_feed(&self, tab_id: TabId, route: RssRoute, feed_url: String) -> PluginTask<RssMessage> {
+        let client = self.client.clone();
+        let ua = self.effective_user_agent();
+        PluginTask::future(async move {
+            let result = Box::new(client.fetch_feed(&feed_url, &ua).await);
+            RssMessage::FeedFetched {
+                tab_id,
+                route,
+                result,
+            }
+        })
+    }
+
+    fn spawn_load_subscriptions(&self, tab_id: TabId, unread_only: bool) -> PluginTask<RssMessage> {
+        let store = self.store.clone();
+        PluginTask::future(async move {
+            let (subscriptions, entries) = tokio::task::spawn_blocking(move || {
+                let subs = store.list_subscriptions().unwrap_or_default();
+                let entries = store
+                    .load_all_subscribed_entries(unread_only, 500)
+                    .unwrap_or_default();
+                (subs, entries)
+            })
+            .await
+            .unwrap_or_default();
+            RssMessage::SubscriptionsLoaded {
+                tab_id,
+                subscriptions,
+                entries,
+            }
+        })
+    }
+
+    fn load_route_for_tab(
+        &self,
+        tab_id: TabId,
+        route: &RssRoute,
+        state: &mut PluginStateRef<'_, RssRoute, RssTabSession>,
+        is_private: bool,
+        force_remote: bool,
+    ) -> PluginTask<RssMessage> {
+        let unread_default = self.settings.show_unread_only_default;
+        let sess = state.tab_or_default(tab_id, is_private);
+        if sess.route != *route {
+            *sess = RssTabSession::new(route.clone(), unread_default);
+        }
+        sess.error_message = None;
+
+        match route {
+            RssRoute::Subscriptions => {
+                if is_private {
+                    // PrivateTab: never read/write persistent SQLite subscriptions.
+                    sess.loading = false;
+                    PluginTask::none()
+                } else {
+                    sess.loading = true;
+                    self.spawn_load_subscriptions(tab_id, sess.unread_only)
+                }
+            }
+            RssRoute::Feed { url } => {
+                if !force_remote
+                    && !is_private
+                    && let Ok(Some((feed, entries))) = self.store.load_feed_and_entries(url)
+                {
+                    sess.archive_state = ThreadArchiveState {
+                        is_archived: feed.is_archived,
+                        is_full_media_archived: feed.is_full_media,
+                        full_media_downloading: false,
+                        explicitly_unarchived: false,
+                    };
+                    sess.last_refreshed_unix = feed.last_fetched_ts;
+                    sess.feed = Some(feed);
+                    for entry in &entries {
+                        if let Some(murl) = entry.media_url.as_deref()
+                            && self.store.has_persisted_media(murl)
+                        {
+                            let path = self.store.media_path_for_url(murl);
+                            sess.downloaded_media
+                                .insert(murl.to_string(), scry_core::MediaKey::Disk(path));
+                            sess.archived_media_urls.insert(murl.to_string());
+                        }
+                    }
+                    sess.entries = entries;
+                    sess.loading = false;
+                    return PluginTask::none();
+                }
+                sess.loading = true;
+                self.spawn_fetch_feed(tab_id, route.clone(), url.clone())
+            }
+            RssRoute::Article { feed_url, entry_id } => {
+                if !is_private
+                    && let Ok(Some((feed, entries))) = self.store.load_feed_and_entries(feed_url)
+                {
+                    let filtered: Vec<RssEntry> = entries
+                        .into_iter()
+                        .filter(|e| e.entry_id == *entry_id)
+                        .collect();
+                    sess.feed = Some(feed);
+                    if !filtered.is_empty() {
+                        for entry in &filtered {
+                            if let Some(murl) = entry.media_url.as_deref()
+                                && self.store.has_persisted_media(murl)
+                            {
+                                let path = self.store.media_path_for_url(murl);
+                                sess.downloaded_media
+                                    .insert(murl.to_string(), scry_core::MediaKey::Disk(path));
+                                sess.archived_media_urls.insert(murl.to_string());
+                            }
+                        }
+                        sess.entries = filtered;
+                        sess.loading = false;
+                        return PluginTask::none();
+                    }
+                }
+                sess.loading = true;
+                self.spawn_fetch_feed(tab_id, route.clone(), feed_url.clone())
+            }
+        }
+    }
+
+    /// Projects visible entries of `tab_id` into [`scry_core::FeedItem`]s for `UnifiedFeed`.
+    pub fn feed_items_for_tab(
+        &self,
+        tab_id: TabId,
+        sess: &RssTabSession,
+    ) -> Vec<FeedItem> {
+        let source_label = sess
+            .feed
+            .as_ref()
+            .map(|f| f.title.clone())
+            .unwrap_or_else(|| sess.route.default_title());
+
+        sess.visible_entry_indices()
+            .into_iter()
+            .filter_map(|idx| sess.entries.get(idx))
+            .map(|entry| {
+                let ts = entry.published_ts.unwrap_or(0);
+                let ts_display = if ts > 0 {
+                    format_post_timestamp(ts, scry_core::TimestampDisplayMode::SystemTime, None)
+                } else {
+                    String::new()
+                };
+                let media: Vec<FeedMediaAttachment> = entry
+                    .media_url
+                    .as_ref()
+                    .map(|url| {
+                        let key = sess.media_key_for_url(url);
+                        vec![FeedMediaAttachment {
+                            thumbnail: key.clone(),
+                            full_media: key,
+                            kind: CardMediaTileKind::Image,
+                            external_url: Some(url.clone()),
+                            ..FeedMediaAttachment::default()
+                        }]
+                    })
+                    .unwrap_or_default();
+                let target_url = entry.link.clone().unwrap_or_else(|| {
+                    RssRoute::Article {
+                        feed_url: entry.feed_url.clone(),
+                        entry_id: entry.entry_id.clone(),
+                    }
+                    .canonical_url()
+                });
+                let body = entry.body_text();
+                let body_summary = if body.chars().count() > 500 {
+                    let truncated: String = body.chars().take(500).collect();
+                    format!("{truncated}…")
+                } else {
+                    body.to_string()
+                };
+                FeedItem {
+                    id: format!("rss:{}:{}", entry.feed_url, entry.entry_id),
+                    plugin_id: RSS_PLUGIN_ID.to_string(),
+                    plugin_badge: "RSS".to_string(),
+                    source_tab_id: tab_id,
+                    source_label: source_label.clone(),
+                    author: entry.author.clone(),
+                    title: Some(entry.title.clone()),
+                    body_summary,
+                    timestamp_unix: ts,
+                    timestamp_display: ts_display,
+                    media_layout: FeedMediaLayout::PostBodyGrid,
+                    media,
+                    is_unread: !entry.is_read,
+                    target_url,
+                    ..Default::default()
+                }
+            })
+            .collect()
+    }
+
+    pub fn resolve_file_explorer_target(&self, is_private: bool) -> Option<PathBuf> {
+        if is_private {
+            return None;
+        }
+        Some(self.store.root_dir().to_path_buf())
+    }
+
+    fn spawn_full_media_archive_downloads(
+        &self,
+        tab_id: TabId,
+        sess: &mut RssTabSession,
+    ) -> PluginTask<RssMessage> {
+        let mut urls: Vec<String> = Vec::new();
+        let mut seen = HashSet::new();
+        for entry in &sess.entries {
+            if let Some(ref url) = entry.media_url
+                && (url.starts_with("http://") || url.starts_with("https://"))
+                && seen.insert(url.clone())
+                && !sess.archived_media_urls.contains(url)
+            {
+                if self.store.has_persisted_media(url) {
+                    sess.archived_media_urls.insert(url.clone());
+                } else {
+                    urls.push(url.clone());
+                }
+            }
+        }
+        if urls.is_empty() {
+            sess.archive_state.finish_full_media_download(true);
+            return PluginTask::none();
+        }
+        let ua = self.effective_user_agent();
+        let mut tasks = Vec::with_capacity(urls.len());
+        for url in urls {
+            sess.full_media_inflight = sess.full_media_inflight.saturating_add(1);
+            let client = self.client.clone();
+            let store = self.store.clone();
+            let ua_clone = ua.clone();
+            tasks.push(PluginTask::future(async move {
+                let persisted_path = match client.fetch_media_bytes(&url, &ua_clone).await {
+                    Ok(bytes) => {
+                        let url_bg = url.clone();
+                        tokio::task::spawn_blocking(move || {
+                            store.persist_verified_media(&url_bg, &bytes).ok()
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    }
+                    Err(_) => None,
+                };
+                RssMessage::ArchiveMediaPersisted {
+                    tab_id,
+                    url,
+                    persisted_path,
+                }
+            }));
+        }
+        PluginTask::batch(tasks)
+    }
+}
+
+fn compute_search_matches(sess: &RssTabSession, query: &str) -> Vec<usize> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    sess.visible_entry_indices()
+        .into_iter()
+        .enumerate()
+        .filter_map(|(card_idx, entry_idx)| {
+            let e = sess.entries.get(entry_idx)?;
+            let matched = e.title.to_ascii_lowercase().contains(&q)
+                || e.author
+                    .as_deref()
+                    .is_some_and(|a| a.to_ascii_lowercase().contains(&q))
+                || e.summary.to_ascii_lowercase().contains(&q)
+                || e.content_text.to_ascii_lowercase().contains(&q);
+            matched.then_some(card_idx)
+        })
+        .collect()
+}
+
+fn open_cli_store(ctx: &PluginContext) -> (RssSettings, RssStore) {
+    let settings = std::fs::read_to_string(&ctx.config_file)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<RssSettings>(&raw).ok())
+        .unwrap_or_default();
+    let root = settings
+        .storage_directory
+        .clone()
+        .unwrap_or_else(|| ctx.plugin_data_dir.clone());
+    let store = RssStore::new_with_rolling_dir(root, ctx.rolling_cache_dir.clone());
+    (settings, store)
+}
+
+impl PluginCore for RssCore {
+    type Route = RssRoute;
+    type TabState = RssTabSession;
+    type Message = RssMessage;
+    type Settings = RssSettings;
+
+    fn id(&self) -> &'static str {
+        RSS_PLUGIN_ID
+    }
+
+    fn name(&self) -> &'static str {
+        "RSS"
+    }
+
+    fn short_display_name(&self) -> &str {
+        "RSS"
+    }
+
+    fn description(&self) -> &'static str {
+        "Local-first RSS 2.0, Atom 1.0, and JSON Feed 1.1 reader, OPML manager, and archiver"
+    }
+
+    fn init(
+        &mut self,
+        ctx: &PluginContext,
+        settings: Self::Settings,
+        _tabs: &mut PluginTabStore<Self::TabState>,
+    ) -> PluginTask<Self::Message> {
+        self.default_data_dir = ctx.plugin_data_dir.clone();
+        self.rolling_cache_dir = ctx.rolling_cache_dir.clone();
+        self.saved_media_dir = ctx.saved_media_dir.clone();
+        self.default_saved_media_dir = ctx.saved_media_dir.clone();
+        self.is_sandboxed = ctx.is_sandboxed;
+        self.shell_user_agent = Some(ctx.default_user_agent.clone());
+        self.settings = settings;
+        self.max_card_width_draft = self.settings.max_card_width.to_string();
+        self.sync_archive_drafts();
+        self.refresh_store_path();
+        self.client = RssClient::new(self.settings.request_min_interval_ms, self.is_sandboxed);
+        self.spawn_refresh_store_stats()
+    }
+
+    fn settings(&self) -> Self::Settings {
+        self.settings.clone()
+    }
+
+    fn apply_settings(
+        &mut self,
+        settings: Self::Settings,
+        _tabs: &mut PluginTabStore<Self::TabState>,
+    ) {
+        self.settings = settings;
+        self.max_card_width_draft = self.settings.max_card_width.to_string();
+        self.sync_archive_drafts();
+        self.refresh_store_path();
+        self.client
+            .set_min_interval_ms(self.settings.request_min_interval_ms);
+    }
+
+    fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
+        self.global_archive = settings.archive;
+        self.saved_media_dir = settings
+            .saved_media_dir_override
+            .clone()
+            .unwrap_or_else(|| self.default_saved_media_dir.clone());
+    }
+
+    fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+        PluginRouteMeta {
+            canonical_uri: Some(route.canonical_url()),
+            default_title: route.default_title(),
+            display_type: match route {
+                RssRoute::Subscriptions => "Subscriptions".to_string(),
+                RssRoute::Feed { .. } => "Feed".to_string(),
+                RssRoute::Article { .. } => "Article".to_string(),
+            },
+            icon: "📰".to_string(),
+        }
+    }
+
+    fn parse_url(
+        &mut self,
+        raw: &str,
+        _active_route: Option<&Self::Route>,
+        _is_private: bool,
+    ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+        let route = RssRoute::parse_route(raw)?;
+        let title = route.default_title();
+        Some((
+            NavAction::FocusOrOpen {
+                title,
+                route,
+                focus: true,
+            },
+            PluginTask::none(),
+        ))
+    }
+
+    fn standalone_default_tabs(&self) -> Vec<(String, Self::Route)> {
+        vec![("RSS Subscriptions".to_string(), RssRoute::Subscriptions)]
+    }
+
+    fn sidebar_header_actions(&self, _ctx: PluginHeaderContext<'_>) -> Vec<PluginHeaderAction> {
+        vec![PluginHeaderAction {
+            action_id: "open_subscriptions".to_string(),
+            icon: "📰".to_string(),
+            label: "RSS".to_string(),
+            is_active: false,
+        }]
+    }
+
+    fn supports_shared_stream_keybinds(&self) -> bool {
+        true
+    }
+
+    fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
+        vec![
+            PluginKeybindSpec::tab(
+                "toggle_entry_read",
+                "Toggle Entry Read / Unread",
+                ["m"],
+                Some("RSS"),
+            ),
+            PluginKeybindSpec::tab(
+                "toggle_unread_only",
+                "Toggle Unread Only Filter",
+                ["u"],
+                Some("RSS"),
+            ),
+        ]
+    }
+
+    fn preferred_card_width(&self) -> Option<(CardWidthMode, f32)> {
+        Some((
+            self.settings.card_width_mode,
+            self.settings.max_card_width as f32,
+        ))
+    }
+
+    fn update(
+        &mut self,
+        _ctx: PluginUpdateContext,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        msg: Self::Message,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let mut out = PluginOutcome::none();
+
+        match msg {
+            RssMessage::RefreshTab(tab_id) => {
+                let is_priv = state.is_tab_private(tab_id);
+                if let Some(route) = state.route(tab_id).cloned() {
+                    out.tasks = self.load_route_for_tab(tab_id, &route, &mut state, is_priv, true);
+                }
+            }
+            RssMessage::FeedFetched {
+                tab_id,
+                route,
+                result,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let effective_archive = self.effective_archive();
+                let sess = state.tab_or_default(tab_id, is_priv);
+                sess.loading = false;
+                match *result {
+                    Ok((feed, entries)) => {
+                        sess.error_message = None;
+                        let feed_title = feed.title.clone();
+                        let now = chrono::Utc::now().timestamp();
+                        sess.last_refreshed_unix = Some(now);
+                        if let RssRoute::Article { ref entry_id, .. } = route {
+                            sess.entries = entries
+                                .iter()
+                                .filter(|e| e.entry_id == *entry_id)
+                                .cloned()
+                                .collect();
+                        } else {
+                            sess.entries = entries.clone();
+                        }
+                        sess.feed = Some(feed.clone());
+
+                        // Strict PrivateTab zero-disk-write isolation:
+                        if !is_priv {
+                            let should_persist = match effective_archive.retention_policy {
+                                RetentionPolicy::ArchiveEverything => true,
+                                RetentionPolicy::RollingWithArchived => true,
+                                RetentionPolicy::ArchivedOnly => sess.archive_state.is_archived,
+                            };
+                            if should_persist {
+                                let mut to_save = feed;
+                                if effective_archive.retention_policy
+                                    == RetentionPolicy::ArchiveEverything
+                                {
+                                    to_save.is_archived = true;
+                                    sess.archive_state.is_archived = true;
+                                }
+                                let store = self.store.clone();
+                                out.tasks = PluginTask::future(async move {
+                                    let stats = tokio::task::spawn_blocking(move || {
+                                        if let Err(e) =
+                                            store.save_feed_and_entries(&to_save, &entries)
+                                        {
+                                            tracing::warn!(
+                                                target: "scry::rss",
+                                                "Failed to save RSS feed: {e}"
+                                            );
+                                        }
+                                        let _ = store.prune_rolling_cache(effective_archive, now);
+                                        store.stats()
+                                    })
+                                    .await
+                                    .unwrap_or_default();
+                                    RssMessage::StoreStatsLoaded(stats)
+                                });
+                            }
+                        }
+
+                        if !feed_title.trim().is_empty() {
+                            out.title_updates.push((tab_id, feed_title));
+                        }
+                    }
+                    Err(err) => {
+                        sess.error_message = Some(err.to_string());
+                    }
+                }
+            }
+            RssMessage::SubscriptionsLoaded {
+                tab_id,
+                subscriptions,
+                entries,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let sess = state.tab_or_default(tab_id, is_priv);
+                sess.loading = false;
+                sess.subscriptions = subscriptions;
+                sess.entries = entries;
+            }
+            RssMessage::ToggleEntryRead {
+                tab_id,
+                feed_url,
+                entry_id,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && let Some(entry) = sess
+                        .entries
+                        .iter_mut()
+                        .find(|e| e.feed_url == feed_url && e.entry_id == entry_id)
+                {
+                    entry.is_read = !entry.is_read;
+                    let new_read = entry.is_read;
+                    if !is_priv {
+                        let store = self.store.clone();
+                        out.tasks = PluginTask::future(async move {
+                            let stats = tokio::task::spawn_blocking(move || {
+                                let _ = store.set_entry_read(&feed_url, &entry_id, new_read);
+                                store.stats()
+                            })
+                            .await
+                            .unwrap_or_default();
+                            RssMessage::StoreStatsLoaded(stats)
+                        });
+                    }
+                }
+            }
+            RssMessage::MarkFeedAllRead(tab_id) => {
+                let is_priv = state.is_tab_private(tab_id);
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    let mut feed_urls: Vec<String> = Vec::new();
+                    if let Some(feed) = sess.feed.as_ref() {
+                        feed_urls.push(feed.url.clone());
+                    } else {
+                        let mut seen = std::collections::HashSet::new();
+                        for entry in &sess.entries {
+                            if seen.insert(entry.feed_url.clone()) {
+                                feed_urls.push(entry.feed_url.clone());
+                            }
+                        }
+                    }
+                    for entry in &mut sess.entries {
+                        entry.is_read = true;
+                    }
+                    if !is_priv && !feed_urls.is_empty() {
+                        let store = self.store.clone();
+                        out.tasks = PluginTask::future(async move {
+                            let stats = tokio::task::spawn_blocking(move || {
+                                for url in &feed_urls {
+                                    let _ = store.mark_feed_all_read(url);
+                                }
+                                store.stats()
+                            })
+                            .await
+                            .unwrap_or_default();
+                            RssMessage::StoreStatsLoaded(stats)
+                        });
+                    }
+                }
+            }
+            RssMessage::ToggleUnreadOnly(tab_id) => {
+                let is_priv = state.is_tab_private(tab_id);
+                let sess = state.tab_or_default(tab_id, is_priv);
+                sess.unread_only = !sess.unread_only;
+                if sess.route == RssRoute::Subscriptions && !is_priv {
+                    let unread = sess.unread_only;
+                    out.tasks = self.spawn_load_subscriptions(tab_id, unread);
+                }
+            }
+            RssMessage::SetFilterQuery { tab_id, query } => {
+                let is_priv = state.is_tab_private(tab_id);
+                state.tab_or_default(tab_id, is_priv).filter_query = query;
+            }
+            RssMessage::SubscribeCurrentFeed(tab_id) => {
+                let is_priv = state.is_tab_private(tab_id);
+                if !is_priv
+                    && let Some(sess) = state.tab(tab_id)
+                    && let Some(feed) = sess.feed.clone()
+                {
+                    let sub = FeedSubscription {
+                        feed_url: feed.url,
+                        title: feed.title,
+                        site_url: feed.site_url,
+                        category: None,
+                        last_fetched_ts: feed.last_fetched_ts,
+                        etag: feed.etag,
+                        last_modified: feed.last_modified,
+                    };
+                    let store = self.store.clone();
+                    out.tasks = PluginTask::future(async move {
+                        let stats = tokio::task::spawn_blocking(move || {
+                            let _ = store.upsert_subscription(&sub);
+                            store.stats()
+                        })
+                        .await
+                        .unwrap_or_default();
+                        RssMessage::StoreStatsLoaded(stats)
+                    });
+                }
+            }
+            RssMessage::UnsubscribeFeed { tab_id, feed_url } => {
+                let is_priv = state.is_tab_private(tab_id);
+                if !is_priv {
+                    if let Some(sess) = state.tab_mut(tab_id) {
+                        sess.subscriptions.retain(|s| s.feed_url != feed_url);
+                    }
+                    let store = self.store.clone();
+                    out.tasks = PluginTask::future(async move {
+                        let stats = tokio::task::spawn_blocking(move || {
+                            let _ = store.remove_subscription(&feed_url);
+                            store.stats()
+                        })
+                        .await
+                        .unwrap_or_default();
+                        RssMessage::StoreStatsLoaded(stats)
+                    });
+                }
+            }
+            RssMessage::OpenArticle {
+                tab_id,
+                feed_url,
+                entry_id,
+            } => {
+                let route = RssRoute::Article { feed_url, entry_id };
+                let title = route.default_title();
+                out.nav_actions
+                    .push((Some(tab_id), NavAction::OpenNew { title, route }));
+            }
+            RssMessage::OpenFeed { tab_id, url } => {
+                let route = RssRoute::Feed { url };
+                let title = route.default_title();
+                out.nav_actions.push((
+                    Some(tab_id),
+                    NavAction::FocusOrOpen {
+                        title,
+                        route,
+                        focus: true,
+                    },
+                ));
+            }
+            RssMessage::FocusEntry { tab_id, index } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let sess = state.tab_or_default(tab_id, is_priv);
+                let vis_len = sess.visible_entry_indices().len();
+                if vis_len > 0 {
+                    sess.stream.focused_idx = index.min(vis_len - 1);
+                }
+            }
+            RssMessage::SyncViewport {
+                tab_id,
+                scroll_y,
+                viewport_height,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let sess = state.tab_or_default(tab_id, is_priv);
+                sess.stream.scroll_y = scroll_y.max(0.0);
+                sess.stream.viewport_height = viewport_height.max(0.0);
+            }
+            RssMessage::OpenExternalUrl { tab_id, url } => {
+                out.cross_url_actions.push(CrossUrlRequest {
+                    source_tab: Some(tab_id),
+                    url,
+                    mode: CrossUrlMode::ForceExternal,
+                });
+            }
+            RssMessage::ToggleArchiveFeed(tab_id) => {
+                let is_priv = state.is_tab_private(tab_id);
+                let effective = self.effective_archive();
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && let Some(feed) = sess.feed.clone()
+                    && let Some(effect) = sess.archive_state.toggle_archive(is_priv, effective)
+                {
+                    let entries = sess.entries.clone();
+                    let store = self.store.clone();
+                    match effect {
+                        ArchiveToggleEffect::Archive {
+                            download_full_media,
+                        } => {
+                            let mut archived_feed = feed;
+                            archived_feed.is_archived = true;
+                            archived_feed.is_full_media = download_full_media;
+                            let save_task = PluginTask::future(async move {
+                                let stats = tokio::task::spawn_blocking(move || {
+                                    let _ =
+                                        store.save_feed_and_entries(&archived_feed, &entries);
+                                    let _ = store.set_feed_archive_flags(
+                                        &archived_feed.url,
+                                        true,
+                                        download_full_media,
+                                    );
+                                    store.stats()
+                                })
+                                .await
+                                .unwrap_or_default();
+                                RssMessage::StoreStatsLoaded(stats)
+                            });
+                            let media_task = if download_full_media {
+                                self.spawn_full_media_archive_downloads(tab_id, sess)
+                            } else {
+                                PluginTask::none()
+                            };
+                            out.tasks = PluginTask::batch(vec![save_task, media_task]);
+                        }
+                        ArchiveToggleEffect::DemoteToRolling => {
+                            sess.archived_media_urls.clear();
+                            sess.full_media_inflight = 0;
+                            let url = feed.url;
+                            out.tasks = PluginTask::future(async move {
+                                let stats = tokio::task::spawn_blocking(move || {
+                                    let _ = store.set_feed_archive_flags(&url, false, false);
+                                    store.stats()
+                                })
+                                .await
+                                .unwrap_or_default();
+                                RssMessage::StoreStatsLoaded(stats)
+                            });
+                        }
+                        ArchiveToggleEffect::RemoveFromArchive => {
+                            sess.archived_media_urls.clear();
+                            sess.full_media_inflight = 0;
+                            let url = feed.url;
+                            out.tasks = PluginTask::future(async move {
+                                let stats = tokio::task::spawn_blocking(move || {
+                                    let _ = store.delete_feed_archive(&url);
+                                    store.stats()
+                                })
+                                .await
+                                .unwrap_or_default();
+                                RssMessage::StoreStatsLoaded(stats)
+                            });
+                        }
+                    }
+                }
+            }
+            RssMessage::ArchiveFeedFullMedia(tab_id) => {
+                let is_priv = state.is_tab_private(tab_id);
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && let Some(mut feed) = sess.feed.clone()
+                    && sess.archive_state.request_full_media(is_priv)
+                {
+                    feed.is_archived = true;
+                    feed.is_full_media = true;
+                    let entries = sess.entries.clone();
+                    let store = self.store.clone();
+                    let save_task = PluginTask::future(async move {
+                        let stats = tokio::task::spawn_blocking(move || {
+                            let _ = store.save_feed_and_entries(&feed, &entries);
+                            let _ = store.set_feed_archive_flags(&feed.url, true, true);
+                            store.stats()
+                        })
+                        .await
+                        .unwrap_or_default();
+                        RssMessage::StoreStatsLoaded(stats)
+                    });
+                    let media_task = self.spawn_full_media_archive_downloads(tab_id, sess);
+                    out.tasks = PluginTask::batch(vec![save_task, media_task]);
+                }
+            }
+            RssMessage::ArchiveMediaPersisted {
+                tab_id,
+                url,
+                persisted_path,
+            } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.full_media_inflight = sess.full_media_inflight.saturating_sub(1);
+                    if let Some(path) = persisted_path {
+                        sess.archived_media_urls.insert(url.clone());
+                        sess.downloaded_media.insert(url, MediaKey::disk(path));
+                    }
+                    if sess.full_media_inflight == 0 {
+                        sess.archive_state.finish_full_media_download(true);
+                        out.tasks = self.spawn_refresh_store_stats();
+                    }
+                }
+            }
+            RssMessage::StoreStatsLoaded(stats) => {
+                self.cached_store_stats = stats;
+            }
+            RssMessage::PruneRollingCache => {
+                let store = self.store.clone();
+                let archive = self.effective_archive();
+                let now = chrono::Utc::now().timestamp();
+                out.tasks = PluginTask::future(async move {
+                    let stats = tokio::task::spawn_blocking(move || {
+                        let _ = store.prune_rolling_cache(archive, now);
+                        store.stats()
+                    })
+                    .await
+                    .unwrap_or_default();
+                    RssMessage::StoreStatsLoaded(stats)
+                });
+            }
+            // Settings updates
+            RssMessage::SetStorageDirText(raw) => {
+                let trimmed = raw.trim();
+                self.settings.storage_directory = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(trimmed))
+                };
+                self.refresh_store_path();
+                out.save_settings = true;
+                out.tasks = self.spawn_refresh_store_stats();
+            }
+            RssMessage::ResetStorageDir => {
+                self.settings.storage_directory = None;
+                self.refresh_store_path();
+                out.save_settings = true;
+                out.tasks = self.spawn_refresh_store_stats();
+            }
+            RssMessage::ToggleShowUnreadOnlyDefault(val) => {
+                self.settings.show_unread_only_default = val;
+                out.save_settings = true;
+            }
+            RssMessage::SetCardWidthMode(mode) => {
+                self.settings.card_width_mode = mode;
+                out.save_settings = true;
+            }
+            RssMessage::SetMaxCardWidthInput(raw) => {
+                self.max_card_width_draft = raw;
+                if let Ok(parsed) = self.max_card_width_draft.trim().parse::<u32>()
+                    && (parsed == 0 || parsed >= 240)
+                {
+                    self.settings.max_card_width = parsed;
+                    out.save_settings = true;
+                }
+            }
+            RssMessage::CommitMaxCardWidthInput => {
+                if let Ok(parsed) = self.max_card_width_draft.trim().parse::<u32>() {
+                    let next = if parsed == 0 { 0 } else { parsed.max(240) };
+                    self.settings.max_card_width = next;
+                    self.max_card_width_draft = next.to_string();
+                    out.save_settings = true;
+                } else {
+                    self.max_card_width_draft = self.settings.max_card_width.to_string();
+                }
+            }
+            RssMessage::StepMaxCardWidth(delta) => {
+                let cur = self.settings.max_card_width as i32;
+                let next = if cur == 0 && delta > 0 {
+                    240
+                } else {
+                    let sum = cur + delta;
+                    if sum < 240 { 0 } else { sum as u32 }
+                };
+                self.settings.max_card_width = next;
+                self.max_card_width_draft = next.to_string();
+                out.save_settings = true;
+            }
+            RssMessage::SetMaxCardWidth(v) => {
+                let next = if v == 0 { 0 } else { v.max(240) };
+                self.settings.max_card_width = next;
+                self.max_card_width_draft = next.to_string();
+                out.save_settings = true;
+            }
+            RssMessage::StepAutoRefreshMinutes(delta) => {
+                let next = (self.settings.auto_refresh_minutes as i32 + delta).clamp(0, 1440);
+                self.settings.auto_refresh_minutes = next as u32;
+                out.save_settings = true;
+            }
+            RssMessage::SetAutoRefreshMinutes(v) => {
+                self.settings.auto_refresh_minutes = v.min(1440);
+                out.save_settings = true;
+            }
+            RssMessage::ToggleInheritGlobalArchive(inherit) => {
+                if !inherit && self.settings.archive_override.inherit_global {
+                    self.settings.archive_override.settings = self.global_archive;
+                }
+                self.settings.archive_override.inherit_global = inherit;
+                self.sync_archive_drafts();
+                self.sync_flat_archive_fields();
+                out.save_settings = true;
+            }
+            RssMessage::SetRetentionPolicy(pol) => {
+                self.settings.archive_override.inherit_global = false;
+                self.settings.archive_override.settings.retention_policy = pol;
+                self.sync_flat_archive_fields();
+                out.save_settings = true;
+            }
+            RssMessage::ToggleArchiveDownloadMedia(v) => {
+                self.settings.archive_override.inherit_global = false;
+                self.settings
+                    .archive_override
+                    .settings
+                    .archive_full_media_by_default = v;
+                out.save_settings = true;
+            }
+            RssMessage::SetRollingMaxAgeDaysInput(raw) => {
+                if let Some(clamped) = self.archive_drafts.update_age_draft(&raw) {
+                    self.settings.archive_override.inherit_global = false;
+                    self.settings.archive_override.settings.rolling_max_age_days = clamped;
+                    self.sync_flat_archive_fields();
+                    out.save_settings = true;
+                }
+            }
+            RssMessage::CommitRollingMaxAgeDaysInput => {
+                self.sync_archive_drafts();
+            }
+            RssMessage::StepRollingMaxAgeDays(delta) => {
+                let next = step_rolling_age_days(
+                    self.settings.archive_override.settings.rolling_max_age_days,
+                    delta,
+                );
+                self.settings.archive_override.inherit_global = false;
+                self.settings.archive_override.settings.rolling_max_age_days = next;
+                self.sync_archive_drafts();
+                self.sync_flat_archive_fields();
+                out.save_settings = true;
+            }
+            RssMessage::SetRollingMaxAgeDays(v) => {
+                self.settings.archive_override.inherit_global = false;
+                self.settings.archive_override.settings.rolling_max_age_days = v;
+                self.sync_archive_drafts();
+                self.sync_flat_archive_fields();
+                out.save_settings = true;
+            }
+            RssMessage::SetRollingMaxSizeMibInput(raw) => {
+                if let Some(clamped) = self.archive_drafts.update_size_draft(&raw) {
+                    self.settings.archive_override.inherit_global = false;
+                    self.settings.archive_override.settings.rolling_max_size_mib = clamped;
+                    self.sync_flat_archive_fields();
+                    out.save_settings = true;
+                }
+            }
+            RssMessage::CommitRollingMaxSizeMibInput => {
+                self.sync_archive_drafts();
+            }
+            RssMessage::StepRollingMaxSizeMib(delta) => {
+                let next = step_rolling_size_mib(
+                    self.settings.archive_override.settings.rolling_max_size_mib,
+                    delta,
+                );
+                self.settings.archive_override.inherit_global = false;
+                self.settings.archive_override.settings.rolling_max_size_mib = next;
+                self.sync_archive_drafts();
+                self.sync_flat_archive_fields();
+                out.save_settings = true;
+            }
+            RssMessage::SetRollingMaxSizeMib(v) => {
+                self.settings.archive_override.inherit_global = false;
+                self.settings.archive_override.settings.rolling_max_size_mib = v;
+                self.sync_archive_drafts();
+                self.sync_flat_archive_fields();
+                out.save_settings = true;
+            }
+            RssMessage::RequestImportOpmlDialog => {
+                if !self.is_sandboxed {
+                    out.file_dialogs.push(FileDialogRequest::open_file(
+                        "Import OPML Subscriptions",
+                        None,
+                        "OPML / XML",
+                        ["opml", "xml"],
+                        RssMessage::ImportOpmlFromPath,
+                    ));
+                }
+            }
+            RssMessage::RequestExportOpmlDialog => {
+                if !self.is_sandboxed {
+                    out.file_dialogs.push(FileDialogRequest::save_file(
+                        "Export OPML Subscriptions",
+                        None,
+                        "OPML",
+                        ["opml", "xml"],
+                        RssMessage::ExportOpmlToPath,
+                    ));
+                }
+            }
+            RssMessage::ImportOpmlFromPath(Some(path)) => {
+                match std::fs::read_to_string(&path) {
+                    Ok(xml) => {
+                        let outlines = parse_opml(&xml);
+                        let count = outlines.len();
+                        for outline in outlines {
+                            let _ = self.store.upsert_subscription(&FeedSubscription {
+                                feed_url: outline.xml_url,
+                                title: outline.title,
+                                site_url: outline.html_url,
+                                category: outline.category,
+                                last_fetched_ts: None,
+                                etag: None,
+                                last_modified: None,
+                            });
+                        }
+                        out.settings_status = Some(SettingsStatus::Success(format!(
+                            "Imported {count} feed(s) from {}",
+                            path.display()
+                        )));
+                        out.tasks = self.spawn_refresh_store_stats();
+                    }
+                    Err(e) => {
+                        out.settings_status = Some(SettingsStatus::Error(format!(
+                            "Failed to read OPML {}: {e}",
+                            path.display()
+                        )));
+                    }
+                }
+            }
+            RssMessage::ImportOpmlFromPath(None) => {}
+            RssMessage::ExportOpmlToPath(Some(path)) => match self.store.list_subscriptions() {
+                Ok(subs) => {
+                    let count = subs.len();
+                    let xml = export_opml(&subs);
+                    match std::fs::write(&path, xml) {
+                        Ok(()) => {
+                            out.settings_status = Some(SettingsStatus::Success(format!(
+                                "Exported {count} subscription(s) to {}",
+                                path.display()
+                            )));
+                        }
+                        Err(e) => {
+                            out.settings_status = Some(SettingsStatus::Error(format!(
+                                "Failed to write OPML {}: {e}",
+                                path.display()
+                            )));
+                        }
+                    }
+                }
+                Err(e) => {
+                    out.settings_status = Some(SettingsStatus::Error(e));
+                }
+            },
+            RssMessage::ExportOpmlToPath(None) => {}
+        }
+
+        out
+    }
+
+    fn on_event(
+        &mut self,
+        ctx: PluginUpdateContext,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        event: PluginEvent<Self::Route>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let mut out = PluginOutcome::none();
+        match event {
+            PluginEvent::TabActivated {
+                tab_id,
+                route,
+                is_private,
+            } => {
+                let already_loaded = state.tab(tab_id).is_some_and(|s| {
+                    s.route == route && (s.feed.is_some() || !s.entries.is_empty() || s.loading)
+                });
+                if !already_loaded {
+                    out.tasks =
+                        self.load_route_for_tab(tab_id, &route, &mut state, is_private, false);
+                }
+            }
+            PluginEvent::ProfilePathsChanged(ctx) => {
+                self.default_data_dir = ctx.plugin_data_dir.clone();
+                self.rolling_cache_dir = ctx.rolling_cache_dir.clone();
+                self.saved_media_dir = ctx.saved_media_dir.clone();
+                self.default_saved_media_dir = ctx.saved_media_dir.clone();
+                self.is_sandboxed = ctx.is_sandboxed;
+                self.shell_user_agent = Some(ctx.default_user_agent.clone());
+                self.refresh_store_path();
+                self.client =
+                    RssClient::new(self.settings.request_min_interval_ms, self.is_sandboxed);
+                out.tasks = self.spawn_refresh_store_stats();
+            }
+            PluginEvent::HeaderAction(action_id) => {
+                if action_id == "open_subscriptions" {
+                    let route = RssRoute::Subscriptions;
+                    out.nav_actions.push((
+                        ctx.active_tab,
+                        NavAction::FocusOrOpen {
+                            title: route.default_title(),
+                            route,
+                            focus: true,
+                        },
+                    ));
+                }
+            }
+            PluginEvent::KeybindAction(action_id) => {
+                return self.handle_keybind_action(ctx, state, &action_id);
+            }
+            PluginEvent::SearchQueryChanged { tab_id, query } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.search_query = query.clone();
+                    sess.search_matches = compute_search_matches(sess, &query);
+                    if let Some(&first_idx) = sess.search_matches.first() {
+                        sess.search_cursor = Some(0);
+                        sess.stream.focused_idx = first_idx;
+                        let item_key = sess
+                            .visible_entry_indices()
+                            .get(first_idx)
+                            .and_then(|&ei| sess.entries.get(ei))
+                            .map(|e| e.key)
+                            .unwrap_or(first_idx as u64);
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::AlignItem {
+                                item_key,
+                                sub_path: None,
+                                slot: ScrollSlot::Card,
+                                mode: ScrollAlignMode::AlignEdge { align_top: true },
+                            },
+                        });
+                    } else {
+                        sess.search_cursor = None;
+                    }
+                }
+            }
+            PluginEvent::SearchStep {
+                tab_id,
+                forward,
+                query,
+            } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    if sess.search_query != query {
+                        sess.search_query = query.clone();
+                        sess.search_matches = compute_search_matches(sess, &query);
+                    }
+                    let count = sess.search_matches.len();
+                    if count > 0 {
+                        let next_cursor = match sess.search_cursor {
+                            Some(cur) if forward => (cur + 1) % count,
+                            Some(cur) => (cur + count - 1) % count,
+                            None => 0,
+                        };
+                        sess.search_cursor = Some(next_cursor);
+                        if let Some(&card_idx) = sess.search_matches.get(next_cursor) {
+                            sess.stream.focused_idx = card_idx;
+                            let item_key = sess
+                                .visible_entry_indices()
+                                .get(card_idx)
+                                .and_then(|&ei| sess.entries.get(ei))
+                                .map(|e| e.key)
+                                .unwrap_or(card_idx as u64);
+                            out.scroll_intents.push(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::AlignItem {
+                                    item_key,
+                                    sub_path: None,
+                                    slot: ScrollSlot::Card,
+                                    mode: ScrollAlignMode::AlignEdge { align_top: true },
+                                },
+                            });
+                        }
+                    }
+                }
+            }
+            PluginEvent::SearchClosed { tab_id } => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    sess.search_query.clear();
+                    sess.search_matches.clear();
+                    sess.search_cursor = None;
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn search_status(
+        &self,
+        tab_id: TabId,
+        _query: &str,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> SearchStatus {
+        snap.tab(tab_id)
+            .map(|sess| SearchStatus {
+                match_count: sess.search_matches.len(),
+                current_match_idx: sess.search_cursor,
+            })
+            .unwrap_or_default()
+    }
+
+    fn feed_items(
+        &self,
+        tab_id: TabId,
+        _route: &Self::Route,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<FeedItem> {
+        let Some(sess) = snap.tab(tab_id) else {
+            return Vec::new();
+        };
+        self.feed_items_for_tab(tab_id, sess)
+    }
+
+    fn settings_sections(&self) -> Vec<PluginSettingsSection> {
+        rss_settings_sections()
+    }
+
+    fn settings_section_spec(&self, section_id: &str) -> SettingsSectionSpec<Self::Message> {
+        self.build_settings_section_spec(section_id)
+    }
+
+    fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
+        RSS_CLI_SUBCOMMANDS
+    }
+
+    fn claims_cli_url(&self, _ctx: &PluginContext, url: &str) -> bool {
+        RssRoute::parse_route(url).is_some()
+    }
+
+    fn execute_cli(
+        &self,
+        ctx: &PluginContext,
+        subcommand: &str,
+        args: &[String],
+    ) -> Result<(), i32> {
+        let (settings, store) = open_cli_store(ctx);
+        match subcommand {
+            "import-opml" => {
+                let Some(path) = args.first() else {
+                    eprintln!("Usage: scry rss import-opml <path.opml>");
+                    return Err(2);
+                };
+                let xml = match std::fs::read_to_string(path) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("Failed to read OPML file '{path}': {e}");
+                        return Err(1);
+                    }
+                };
+                let outlines = parse_opml(&xml);
+                for outline in &outlines {
+                    if let Err(e) = store.upsert_subscription(&FeedSubscription {
+                        feed_url: outline.xml_url.clone(),
+                        title: outline.title.clone(),
+                        site_url: outline.html_url.clone(),
+                        category: outline.category.clone(),
+                        last_fetched_ts: None,
+                        etag: None,
+                        last_modified: None,
+                    }) {
+                        eprintln!("Failed to store subscription {}: {e}", outline.xml_url);
+                        return Err(1);
+                    }
+                }
+                println!("Imported {} RSS subscription(s) from {path}", outlines.len());
+                Ok(())
+            }
+            "export-opml" => {
+                let Some(path) = args.first() else {
+                    eprintln!("Usage: scry rss export-opml <path.opml>");
+                    return Err(2);
+                };
+                let subs = match store.list_subscriptions() {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("Failed to load subscriptions: {e}");
+                        return Err(1);
+                    }
+                };
+                let xml = export_opml(&subs);
+                if let Err(e) = std::fs::write(path, xml) {
+                    eprintln!("Failed to write OPML file '{path}': {e}");
+                    return Err(1);
+                }
+                println!("Exported {} RSS subscription(s) to {path}", subs.len());
+                Ok(())
+            }
+            "download" => {
+                let Some(raw_url) = args.first() else {
+                    eprintln!("Usage: scry rss download <feed_url>");
+                    return Err(2);
+                };
+                let target_url = match RssRoute::parse_route(raw_url) {
+                    Some(RssRoute::Feed { url }) => url,
+                    Some(RssRoute::Article { feed_url, .. }) => feed_url,
+                    _ => raw_url.clone(),
+                };
+                let client = RssClient::new(settings.request_min_interval_ms, ctx.is_sandboxed);
+                let ua = settings.effective_user_agent(Some(&ctx.default_user_agent));
+                let fetched = run_agent_async_blocking(async move {
+                    client.fetch_feed(&target_url, &ua).await
+                });
+                let (mut feed, entries) = match fetched {
+                    Ok(Ok(pair)) => pair,
+                    Ok(Err(e)) => {
+                        eprintln!("Failed to fetch RSS feed: {e}");
+                        return Err(1);
+                    }
+                    Err(e) => {
+                        eprintln!("Failed to run RSS fetch runtime: {e}");
+                        return Err(1);
+                    }
+                };
+                feed.is_archived = true;
+                if let Err(e) = store.save_feed_and_entries(&feed, &entries) {
+                    eprintln!("Failed to save RSS feed: {e}");
+                    return Err(1);
+                }
+                let _ = store.set_feed_archive_flags(&feed.url, true, false);
+                println!(
+                    "Archived RSS feed '{}' ({}) with {} entries",
+                    feed.title,
+                    feed.url,
+                    entries.len()
+                );
+                Ok(())
+            }
+            "subscriptions" => {
+                let subs = match store.list_subscriptions() {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("Failed to list subscriptions: {e}");
+                        return Err(1);
+                    }
+                };
+                if subs.is_empty() {
+                    println!("No RSS subscriptions.");
+                } else {
+                    for sub in subs {
+                        let cat = sub
+                            .category
+                            .as_deref()
+                            .map(|c| format!(" [{c}]"))
+                            .unwrap_or_default();
+                        println!("{}{} — {}", sub.title, cat, sub.feed_url);
+                    }
+                }
+                Ok(())
+            }
+            other => {
+                eprintln!("Unknown rss subcommand: {other}");
+                Err(2)
+            }
+        }
+    }
+
+    fn agent_ops(&self) -> Option<Arc<dyn PluginAgentOps>> {
+        Some(Arc::new(RssAgentOps::new(self.settings.clone())))
+    }
+}

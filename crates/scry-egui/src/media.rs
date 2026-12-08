@@ -169,6 +169,7 @@ pub fn media_key_to_uri(key: &MediaKey) -> String {
 }
 
 /// Extracts the local filesystem path string from a `file://` URI produced by [`media_key_to_uri`].
+#[cfg(feature = "wgpu")]
 pub(crate) fn file_uri_to_path_str(uri: &str) -> Option<&str> {
     let raw = uri.strip_prefix("file://")?;
     #[cfg(windows)]
