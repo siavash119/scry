@@ -2,11 +2,14 @@
 
 use std::path::PathBuf;
 
-use crate::agent_bridge::{AgentArchiveEntry, AgentArchiveListOptions};
+use crate::agent_bridge::{
+    AgentArchiveEntry, AgentArchiveListOptions, AgentSearchHit, AgentSearchOptions,
+    AgentSearchScope, ArchiveExportFormat,
+};
 use crate::profile::open_local_folder;
 use crate::route::PluginRoute;
 use crate::router::RuntimeRouter;
-use crate::settings_controller::SettingsPluginHost;
+use crate::settings_controller::{SettingsPickerKind, SettingsPluginHost};
 use crate::shell_core::{HostEffects, ShellCore};
 use crate::workspace::RuntimeWindowId;
 use scry_core::NavAction;
@@ -28,9 +31,15 @@ pub enum ArchiveExplorerAction {
     SetPluginFilter(Option<String>),
     SetQuery(String),
     ToggleFullMediaOnly,
+    ToggleSearchBodies,
     OpenEntry {
         url: String,
         background: bool,
+    },
+    ExportEntry {
+        url: String,
+        title: String,
+        format: ArchiveExportFormat,
     },
     OpenFolder(PathBuf),
     RequestDelete {
@@ -54,7 +63,9 @@ pub struct ArchiveExplorerState {
     pub plugin_filter: Option<String>,
     pub query: String,
     pub full_media_only: bool,
+    pub search_bodies: bool,
     pub entries: Vec<AgentArchiveEntry>,
+    pub body_hits: Vec<AgentSearchHit>,
     pub focused_idx: usize,
     pub available_plugins: Vec<(String, String, bool)>,
     pub pending_delete: Option<PendingArchiveDelete>,
@@ -101,7 +112,42 @@ pub fn format_archive_entry_metadata(entry: &AgentArchiveEntry) -> String {
     parts.join("  •  ")
 }
 
+fn sanitize_archive_export_stem(title: &str, url: &str) -> String {
+    let raw = if title.trim().is_empty() {
+        url.trim()
+    } else {
+        title.trim()
+    };
+    let mut out = String::new();
+    let mut last_sep = false;
+    for ch in raw.chars() {
+        if out.len() >= 64 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            last_sep = false;
+        } else if (ch == '-' || ch == '_' || ch.is_whitespace() || ch == '/')
+            && !out.is_empty()
+            && !last_sep
+        {
+            out.push('_');
+            last_sep = true;
+        }
+    }
+    let trimmed = out.trim_matches(|c| c == '_' || c == '-').to_string();
+    if trimmed.is_empty() {
+        "archive_export".to_string()
+    } else {
+        trimmed
+    }
+}
+
 impl ArchiveExplorerState {
+    pub fn is_body_search_active(&self) -> bool {
+        self.search_bodies && !self.query.trim().is_empty()
+    }
+
     pub fn active_rescan_plugin(&self) -> Option<&str> {
         if let Some(ref pid) = self.plugin_filter {
             self.available_plugins
@@ -167,6 +213,34 @@ where
             .router
             .as_ref()
             .archive_explorer_plugins(&profile, &shell_settings);
+        self.archive_explorer.request_gen = self.archive_explorer.request_gen.wrapping_add(1);
+        let request_gen = self.archive_explorer.request_gen;
+        self.archive_explorer.is_loading = true;
+
+        let mut fx = HostEffects::none();
+        if self.archive_explorer.is_body_search_active() {
+            let search_opts = AgentSearchOptions {
+                query: self.archive_explorer.query.trim().to_string(),
+                scope: AgentSearchScope::Archive,
+                plugin: self.archive_explorer.plugin_filter.clone(),
+                target: None,
+                limit: 200,
+            };
+            let fut = self.router.as_ref().spawn_search_archives_task(
+                &profile,
+                &shell_settings,
+                search_opts,
+            );
+            fx.shell_tasks.push(Box::pin(async move {
+                crate::shell_core::ShellAction::ArchiveExplorerBodySearchLoaded {
+                    request_gen,
+                    result: fut.await,
+                }
+            }));
+            return fx;
+        }
+
+        self.archive_explorer.body_hits.clear();
         let query = self.archive_explorer.query.trim();
         let opts = AgentArchiveListOptions {
             plugin: self.archive_explorer.plugin_filter.clone(),
@@ -175,15 +249,10 @@ where
             limit: 500,
             offset: 0,
         };
-        self.archive_explorer.request_gen = self.archive_explorer.request_gen.wrapping_add(1);
-        let request_gen = self.archive_explorer.request_gen;
-        self.archive_explorer.is_loading = true;
-
         let fut = self
             .router
             .as_ref()
             .spawn_list_archives_task(&profile, &shell_settings, opts);
-        let mut fx = HostEffects::none();
         fx.shell_tasks.push(Box::pin(async move {
             crate::shell_core::ShellAction::ArchiveExplorerLoaded {
                 request_gen,
@@ -219,6 +288,83 @@ where
             Err(err) => {
                 self.archive_explorer.status_message = Some(err);
                 self.archive_explorer.loaded_once = true;
+            }
+        }
+        HostEffects::none()
+    }
+
+    /// Applies an off-thread `ArchiveExplorerBodySearchLoaded` completion if its generation is still current.
+    pub(super) fn handle_archive_explorer_body_search_loaded(
+        &mut self,
+        request_gen: u64,
+        result: Result<Vec<AgentSearchHit>, String>,
+    ) -> HostEffects {
+        if request_gen != self.archive_explorer.request_gen {
+            return HostEffects::none();
+        }
+        self.archive_explorer.is_loading = false;
+        match result {
+            Ok(mut hits) => {
+                if self.archive_explorer.full_media_only {
+                    hits.retain(|h| h.is_full_media_archived);
+                }
+                self.archive_explorer.body_hits = hits;
+                self.archive_explorer.focused_idx = if self.archive_explorer.body_hits.is_empty() {
+                    0
+                } else {
+                    self.archive_explorer
+                        .focused_idx
+                        .min(self.archive_explorer.body_hits.len().saturating_sub(1))
+                };
+                self.archive_explorer.loaded_once = true;
+            }
+            Err(err) => {
+                self.archive_explorer.status_message = Some(err);
+                self.archive_explorer.loaded_once = true;
+            }
+        }
+        HostEffects::none()
+    }
+
+    /// Starts the off-thread export task once the destination path has been picked (or resolved in sandbox mode).
+    pub(super) fn handle_archive_export_picked(
+        &mut self,
+        url: String,
+        format: ArchiveExportFormat,
+        path: Option<PathBuf>,
+    ) -> HostEffects {
+        let Some(dest_path) = path else {
+            return HostEffects::none();
+        };
+        let profile = self.settings.profile().clone();
+        let shell_settings = (*self.settings).clone();
+        self.archive_explorer.status_message = Some(format!("Exporting {}…", format.label()));
+        let fut = self.router.as_ref().spawn_export_archive_task(
+            &profile,
+            &shell_settings,
+            url,
+            format,
+            dest_path,
+        );
+        let mut fx = HostEffects::none();
+        fx.shell_tasks.push(Box::pin(async move {
+            crate::shell_core::ShellAction::ArchiveExportCompleted { result: fut.await }
+        }));
+        fx
+    }
+
+    /// Records the completion status of an off-thread archive export.
+    pub(super) fn handle_archive_export_completed(
+        &mut self,
+        result: Result<PathBuf, String>,
+    ) -> HostEffects {
+        match result {
+            Ok(path) => {
+                self.archive_explorer.status_message =
+                    Some(format!("Exported to {}", path.display()));
+            }
+            Err(err) => {
+                self.archive_explorer.status_message = Some(format!("Export failed: {err}"));
             }
         }
         HostEffects::none()
@@ -310,7 +456,12 @@ where
         let Some(action) = SharedStreamAction::from_action_id(action_id) else {
             return HostEffects::none();
         };
-        let len = self.archive_explorer.entries.len();
+        let body_active = self.archive_explorer.is_body_search_active();
+        let len = if body_active {
+            self.archive_explorer.body_hits.len()
+        } else {
+            self.archive_explorer.entries.len()
+        };
         match action {
             SharedStreamAction::Next => {
                 if len > 0 {
@@ -335,16 +486,22 @@ where
                 HostEffects::none()
             }
             SharedStreamAction::Activate | SharedStreamAction::OpenBackground => {
-                if let Some(entry) = self
-                    .archive_explorer
-                    .entries
-                    .get(self.archive_explorer.focused_idx)
-                    .cloned()
-                {
+                let target_url = if body_active {
+                    self.archive_explorer
+                        .body_hits
+                        .get(self.archive_explorer.focused_idx)
+                        .map(|h| h.url.clone())
+                } else {
+                    self.archive_explorer
+                        .entries
+                        .get(self.archive_explorer.focused_idx)
+                        .map(|e| e.url.clone())
+                };
+                if let Some(url) = target_url {
                     self.handle_archive_explorer_action(
                         window_id,
                         ArchiveExplorerAction::OpenEntry {
-                            url: entry.url,
+                            url,
                             background: action == SharedStreamAction::OpenBackground,
                         },
                     )
@@ -353,11 +510,12 @@ where
                 }
             }
             SharedStreamAction::DeletePost => {
-                if let Some(entry) = self
-                    .archive_explorer
-                    .entries
-                    .get(self.archive_explorer.focused_idx)
-                    .cloned()
+                if !body_active
+                    && let Some(entry) = self
+                        .archive_explorer
+                        .entries
+                        .get(self.archive_explorer.focused_idx)
+                        .cloned()
                 {
                     self.handle_archive_explorer_action(
                         window_id,
@@ -409,6 +567,32 @@ where
                 self.archive_explorer.full_media_only = !self.archive_explorer.full_media_only;
                 self.archive_explorer.pending_delete = None;
                 self.spawn_archive_explorer_refresh()
+            }
+            ArchiveExplorerAction::ToggleSearchBodies => {
+                self.archive_explorer.search_bodies = !self.archive_explorer.search_bodies;
+                self.archive_explorer.pending_delete = None;
+                self.archive_explorer.focused_idx = 0;
+                self.spawn_archive_explorer_refresh()
+            }
+            ArchiveExplorerAction::ExportEntry { url, title, format } => {
+                let stem = sanitize_archive_export_stem(&title, &url);
+                let filename = format!("{stem}.{}", format.extension());
+                let default_path = self
+                    .settings
+                    .profile()
+                    .data_dir
+                    .join("exports")
+                    .join(filename);
+                if self.settings.profile().is_sandboxed || !self.capabilities.native_file_dialogs {
+                    return self.handle_archive_export_picked(url, format, Some(default_path));
+                }
+                let mut fx = HostEffects::none();
+                fx.settings_pickers.push(SettingsPickerKind::ExportArchiveAs {
+                    url,
+                    format,
+                    default_path,
+                });
+                fx
             }
             ArchiveExplorerAction::OpenEntry { url, background } => {
                 let mut fx = HostEffects::none();

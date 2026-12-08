@@ -90,11 +90,16 @@ pub fn format_runtime_shell_help<H: CliDispatchHost + ?Sized>(
         profile.is_standalone,
         &specs,
     );
-    base.replacen(
+    let mut out = base.replacen(
         "    --profile-dir <DIR>",
         "    --toolkit <iced|egui>     Select UI frontend toolkit at launch\n    --no-ipc                  Disable single-instance IPC socket forwarding and binding\n    --profile-dir <DIR>",
         1,
-    )
+    );
+    out.push_str(&format!(
+        "\nARCHIVE EXPORT:\n    {} export <URL> [--format markdown|json] [--output <PATH>]  Export a thread/post as Markdown or JSON\n",
+        profile.app_id
+    ));
+    out
 }
 
 fn extract_first_positional_cli_arg(args: &[String]) -> Option<&str> {
@@ -197,6 +202,15 @@ pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
     } else {
         None
     };
+
+    if stripped_args.first().map(String::as_str) == Some("export") {
+        let export_args = stripped_args.get(1..).unwrap_or(&[]);
+        let settings = SettingsController::load(profile);
+        return host
+            .execute_shell_cli(settings.profile(), &settings, "export", export_args)
+            .map(|()| RuntimeCliOutcome::SubcommandExecuted)
+            .map_err(|code| (code, String::new()));
+    }
 
     match parse_shell_cli_args(&stripped_args, standalone_plugin, &subcommand_slices) {
         Ok(ParsedShellCli::Help) => {
@@ -1957,6 +1971,179 @@ impl RuntimeRouter {
         })
     }
 
+    /// Off-thread version of [`Self::agent_search`] returning a `'static` future that
+    /// executes `PluginAgentOps::agent_search` inside `tokio::task::spawn_blocking`.
+    pub fn spawn_search_archives_task(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        opts: crate::agent_bridge::AgentSearchOptions,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<Vec<crate::agent_bridge::AgentSearchHit>, String>,
+                > + Send
+                + 'static,
+        >,
+    > {
+        let reg_ids = self.registered_ids();
+        let ordered = shell_settings.effective_plugin_order(&reg_ids);
+        let is_standalone = profile.is_standalone;
+        let mut async_jobs: Vec<(
+            String,
+            PluginContext,
+            Arc<dyn crate::plugin::PluginAgentOps>,
+        )> = Vec::new();
+        for pid in ordered {
+            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
+                continue;
+            }
+            if let Some(ref wanted) = opts.plugin
+                && wanted != &pid
+            {
+                continue;
+            }
+            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
+                continue;
+            };
+            let Some(ops) = slot.plugin.agent_ops() else {
+                continue;
+            };
+            let ctx = profile.plugin_context_for(&pid, shell_settings);
+            async_jobs.push((pid, ctx, ops));
+        }
+        Box::pin(async move {
+            if async_jobs.is_empty() {
+                return Ok(Vec::new());
+            }
+            let job = move || -> Result<Vec<crate::agent_bridge::AgentSearchHit>, String> {
+                let mut all_hits = Vec::new();
+                let mut first_err: Option<String> = None;
+                for (_pid, ctx, ops) in async_jobs {
+                    match ops.agent_search(&ctx, &opts) {
+                        Ok(hits) => all_hits.extend(hits),
+                        Err(e) => {
+                            if opts.plugin.is_some() {
+                                return Err(e);
+                            }
+                            if first_err.is_none() {
+                                first_err = Some(e);
+                            }
+                        }
+                    }
+                }
+                all_hits.sort_by_key(|h| std::cmp::Reverse(h.timestamp_unix));
+                all_hits.truncate(opts.limit);
+                if all_hits.is_empty()
+                    && let Some(err) = first_err
+                {
+                    return Err(err);
+                }
+                Ok(all_hits)
+            };
+            match tokio::runtime::Handle::try_current() {
+                Ok(handle) => handle
+                    .spawn_blocking(job)
+                    .await
+                    .map_err(|e| format!("Archive body search task failed: {e}"))?,
+                Err(_) => job(),
+            }
+        })
+    }
+
+    /// Off-thread archive export returning a `'static` future that fetches the document via
+    /// `PluginAgentOps::agent_fetch`, formats it as Markdown or JSON, and writes atomically
+    /// via [`crate::verified_io::write_atomic_0600`].
+    pub fn spawn_export_archive_task(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        url: String,
+        format: crate::agent_bridge::ArchiveExportFormat,
+        dest_path: std::path::PathBuf,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<std::path::PathBuf, String>>
+                + Send
+                + 'static,
+        >,
+    > {
+        let expanded = shell_settings
+            .expand_short_protocol(&url)
+            .unwrap_or_else(|| url.clone());
+        let reg_ids = self.registered_ids();
+        let ordered = shell_settings.effective_plugin_order(&reg_ids);
+        let is_standalone = profile.is_standalone;
+        let mut claimed: Option<(PluginContext, Arc<dyn crate::plugin::PluginAgentOps>)> = None;
+        let mut fallback_candidates: Vec<(PluginContext, Arc<dyn crate::plugin::PluginAgentOps>)> =
+            Vec::new();
+        for pid in ordered {
+            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
+                continue;
+            }
+            let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
+                continue;
+            };
+            let Some(ops) = slot.plugin.agent_ops() else {
+                continue;
+            };
+            let ctx = profile.plugin_context_for(&pid, shell_settings);
+            if claimed.is_none() && slot.plugin.claims_cli_url(&ctx, &expanded) {
+                claimed = Some((ctx, ops));
+                break;
+            }
+            fallback_candidates.push((ctx, ops));
+        }
+        let candidates = match claimed {
+            Some(pair) => vec![pair],
+            None => fallback_candidates,
+        };
+        if candidates.is_empty() {
+            let err = format!("No enabled plugin claims URL '{url}' for export");
+            return Box::pin(async move { Err(err) });
+        }
+        Box::pin(async move {
+            let job = move || -> Result<std::path::PathBuf, String> {
+                let fetch_opts = crate::agent_bridge::AgentFetchOptions::default();
+                let mut doc_opt = None;
+                let mut first_err: Option<String> = None;
+                for (ctx, ops) in candidates {
+                    match ops.agent_fetch(&ctx, &expanded, &fetch_opts) {
+                        Ok(doc) => {
+                            doc_opt = Some(doc);
+                            break;
+                        }
+                        Err(err) => {
+                            if first_err.is_none() {
+                                first_err = Some(err);
+                            }
+                        }
+                    }
+                }
+                let doc = match doc_opt {
+                    Some(d) => d,
+                    None => {
+                        return Err(first_err.unwrap_or_else(|| {
+                            format!("Failed to load archived document for '{url}'")
+                        }));
+                    }
+                };
+                let content = crate::agent_bridge::format_agent_document_export(&doc, format)?;
+                crate::verified_io::write_atomic_0600(&dest_path, content.as_bytes()).map_err(
+                    |e| format!("Failed to write export file '{}': {e}", dest_path.display()),
+                )?;
+                Ok(dest_path)
+            };
+            match tokio::runtime::Handle::try_current() {
+                Ok(handle) => handle
+                    .spawn_blocking(job)
+                    .await
+                    .map_err(|e| format!("Archive export task failed: {e}"))?,
+                Err(_) => job(),
+            }
+        })
+    }
+
     /// Off-thread archive entry deletion returning a `'static` future via `spawn_blocking`.
     pub fn spawn_delete_archive_task(
         &self,
@@ -2173,7 +2360,7 @@ impl RuntimeRouter {
         if subcommand == "download" {
             return self.execute_shell_download_cli(profile, shell_settings, args);
         }
-        if scry_core::is_agent_bridge_cli_subcommand(subcommand) {
+        if subcommand == "export" || scry_core::is_agent_bridge_cli_subcommand(subcommand) {
             return crate::agent_bridge::execute_agent_cli_subcommand(
                 self,
                 profile,
