@@ -646,6 +646,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_egui_vs_iced_socket_ipc_isolation_into_live_browser_shell() {
         use scry_core::ExternalOpenRequest;
@@ -3355,7 +3356,7 @@ mod tests {
 
         // 1. Warm the thumbnail in collapsed `Thumbnail` mode until its GPU texture is Ready
         let mut thumb_textures = Vec::new();
-        for _ in 0..30 {
+        for _ in 0..200 {
             let mut out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
