@@ -1555,6 +1555,7 @@ impl XCore {
             self.ops_registry.clone(),
             self.rate_limiter.clone(),
         );
+        self.client.set_sandboxed(self.is_sandboxed);
     }
 
     fn spawn_route_load(
@@ -3371,6 +3372,7 @@ impl PluginCore for XCore {
             .set_enforce_rate_limits(self.settings.enforce_rate_limits);
         self.load_normal_draft_from_disk();
         self.rebuild_client();
+        self.client.set_sandboxed(ctx.is_sandboxed);
         self.spawn_store_stats_refresh()
     }
 
@@ -6472,6 +6474,7 @@ impl PluginCore for XCore {
                     .set_cache_path(Some(pctx.plugin_data_dir.join("graphql_ops_cache.json")));
                 self.load_normal_draft_from_disk();
                 self.rebuild_client();
+                self.client.set_sandboxed(pctx.is_sandboxed);
                 PluginOutcome::none()
             }
             PluginEvent::SessionTreeLoaded(tabs) => {

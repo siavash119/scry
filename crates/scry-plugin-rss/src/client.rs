@@ -7,8 +7,10 @@ use std::time::{Duration, Instant};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, ETAG, LAST_MODIFIED, RETRY_AFTER, USER_AGENT};
 use scry_core::decode_html_entities;
 use scry_runtime::http::{
-    apply_rate_limit_backoff, log_http_error, log_http_request, log_http_response,
+    SandboxRedirectDecision, SandboxRedirectGuard, apply_rate_limit_backoff, log_http_error,
+    log_http_request, log_http_response,
 };
+pub use scry_runtime::http::is_loopback_url;
 use scry_runtime::rate_limiter::{
     EndpointBucketConfig, EndpointRateLimitConfig, EndpointRateLimiter, RequestPriority,
 };
@@ -38,41 +40,24 @@ impl std::fmt::Display for RssClientError {
     }
 }
 
-/// Returns `true` if `raw_url` targets a loopback host (`127.0.0.1`, `localhost`, `[::1]`).
-pub fn is_loopback_url(raw_url: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(raw_url) else {
-        return false;
-    };
-    matches!(parsed.scheme(), "http" | "https")
-        && matches!(
-            parsed.host_str(),
-            Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
-        )
-}
-
 /// Pure-Rust RSS / Atom / JSON Feed HTTP client with per-host rate limiting and sandbox guard.
 #[derive(Clone)]
 pub struct RssClient {
     http: reqwest::Client,
     limiter: Arc<EndpointRateLimiter>,
-    is_sandboxed: bool,
+    sandbox_guard: SandboxRedirectGuard,
 }
 
 impl RssClient {
     pub fn new(request_min_interval_ms: u64, is_sandboxed: bool) -> Self {
-        let redirect_policy = if is_sandboxed {
-            reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() >= 5 {
-                    attempt.error("too many redirects")
-                } else if is_loopback_url(attempt.url().as_str()) {
-                    attempt.follow()
-                } else {
-                    attempt.error("redirect blocked outside loopback in sandboxed mode")
-                }
-            })
-        } else {
-            reqwest::redirect::Policy::limited(5)
-        };
+        let sandbox_guard = SandboxRedirectGuard::new(is_sandboxed, 5);
+        let redirect_guard = sandbox_guard.clone();
+        let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+            match redirect_guard.check_redirect(attempt.previous().len(), attempt.url().as_str()) {
+                SandboxRedirectDecision::Follow => attempt.follow(),
+                SandboxRedirectDecision::Block(reason) => attempt.error(reason),
+            }
+        });
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .redirect(redirect_policy)
@@ -93,16 +78,16 @@ impl RssClient {
         Self {
             http,
             limiter,
-            is_sandboxed,
+            sandbox_guard,
         }
     }
 
     pub fn set_sandboxed(&mut self, is_sandboxed: bool) {
-        self.is_sandboxed = is_sandboxed;
+        self.sandbox_guard.set_sandboxed(is_sandboxed);
     }
 
     pub fn is_sandboxed(&self) -> bool {
-        self.is_sandboxed
+        self.sandbox_guard.is_sandboxed()
     }
 
     pub fn set_min_interval_ms(&self, request_min_interval_ms: u64) {
@@ -119,7 +104,7 @@ impl RssClient {
     }
 
     fn check_sandbox_allowed(&self, url: &str) -> Result<(), RssClientError> {
-        if self.is_sandboxed && !is_loopback_url(url) {
+        if self.sandbox_guard.is_sandboxed() && !is_loopback_url(url) {
             return Err(RssClientError::SandboxBlocked(format!(
                 "Outbound RSS request to '{url}' blocked in sandboxed mode"
             )));
@@ -827,6 +812,43 @@ mod tests {
         assert_eq!(feed.title, "Local Feed");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].title, "Local Entry");
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn test_set_sandboxed_live_blocks_loopback_redirect_to_remote_host() {
+        let mut client = RssClient::new(50, false);
+        assert!(!client.is_sandboxed());
+        client.set_sandboxed(true);
+        assert!(client.is_sandboxed());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = "HTTP/1.1 302 Found\r\nLocation: https://example.com/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let redirect_url = format!("http://{addr}/redirect");
+        let err = client
+            .fetch_feed(&redirect_url, "scry-test")
+            .await
+            .expect_err("redirect to non-loopback host must be blocked after set_sandboxed(true)");
+        match err {
+            RssClientError::Network(msg) => {
+                assert!(
+                    msg.contains("error following redirect")
+                        || msg.contains("redirect blocked outside loopback in sandboxed mode"),
+                    "unexpected network error message: {msg}"
+                );
+            }
+            other => panic!("expected Network error from blocked redirect, got {other:?}"),
+        }
         let _ = server.await;
     }
 }

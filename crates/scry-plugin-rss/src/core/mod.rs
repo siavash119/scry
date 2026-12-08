@@ -254,6 +254,8 @@ pub enum RssMessage {
     RequestExportOpmlDialog,
     ImportOpmlFromPath(Option<PathBuf>),
     ExportOpmlToPath(Option<PathBuf>),
+    OpmlImportCompleted(Result<(usize, usize), String>),
+    OpmlExportCompleted(Result<(usize, PathBuf), String>),
 }
 
 /// Toolkit-independent headless core for `scry-plugin-rss`.
@@ -1270,60 +1272,104 @@ impl PluginCore for RssCore {
                 }
             }
             RssMessage::ImportOpmlFromPath(Some(path)) => {
-                match std::fs::read_to_string(&path) {
-                    Ok(xml) => {
-                        let outlines = parse_opml(&xml);
-                        let count = outlines.len();
-                        for outline in outlines {
-                            let _ = self.store.upsert_subscription(&FeedSubscription {
-                                feed_url: outline.xml_url,
-                                title: outline.title,
-                                site_url: outline.html_url,
-                                category: outline.category,
-                                last_fetched_ts: None,
-                                etag: None,
-                                last_modified: None,
-                            });
+                let store = self.store.clone();
+                out.tasks = PluginTask::perform(
+                    async move {
+                        let job = move || -> Result<(usize, usize), String> {
+                            let xml = std::fs::read_to_string(&path).map_err(|e| {
+                                format!("Failed to read OPML {}: {e}", path.display())
+                            })?;
+                            let outlines = parse_opml(&xml);
+                            let total = outlines.len();
+                            let mut imported = 0usize;
+                            for outline in outlines {
+                                if store
+                                    .upsert_subscription(&FeedSubscription {
+                                        feed_url: outline.xml_url,
+                                        title: outline.title,
+                                        site_url: outline.html_url,
+                                        category: outline.category,
+                                        last_fetched_ts: None,
+                                        etag: None,
+                                        last_modified: None,
+                                    })
+                                    .is_ok()
+                                {
+                                    imported += 1;
+                                }
+                            }
+                            Ok((imported, total))
+                        };
+                        match tokio::runtime::Handle::try_current() {
+                            Ok(handle) => handle
+                                .spawn_blocking(job)
+                                .await
+                                .map_err(|e| format!("OPML import task failed: {e}"))?,
+                            Err(_) => job(),
                         }
-                        out.settings_status = Some(SettingsStatus::Success(format!(
-                            "Imported {count} feed(s) from {}",
-                            path.display()
-                        )));
-                        out.tasks = self.spawn_refresh_store_stats();
-                    }
-                    Err(e) => {
-                        out.settings_status = Some(SettingsStatus::Error(format!(
-                            "Failed to read OPML {}: {e}",
-                            path.display()
-                        )));
-                    }
-                }
+                    },
+                    RssMessage::OpmlImportCompleted,
+                );
             }
             RssMessage::ImportOpmlFromPath(None) => {}
-            RssMessage::ExportOpmlToPath(Some(path)) => match self.store.list_subscriptions() {
-                Ok(subs) => {
-                    let count = subs.len();
-                    let xml = export_opml(&subs);
-                    match std::fs::write(&path, xml) {
-                        Ok(()) => {
-                            out.settings_status = Some(SettingsStatus::Success(format!(
-                                "Exported {count} subscription(s) to {}",
-                                path.display()
-                            )));
-                        }
-                        Err(e) => {
-                            out.settings_status = Some(SettingsStatus::Error(format!(
-                                "Failed to write OPML {}: {e}",
-                                path.display()
-                            )));
-                        }
+            RssMessage::OpmlImportCompleted(Ok((imported, total))) => {
+                let skipped = total.saturating_sub(imported);
+                let msg = if skipped == 0 {
+                    format!("Imported {imported} feed(s) from OPML")
+                } else {
+                    format!("Imported {imported} of {total} feed(s) ({skipped} failed)")
+                };
+                out.settings_status = Some(SettingsStatus::Success(msg));
+                let mut tasks = vec![self.spawn_refresh_store_stats()];
+                for tab in state.topology().open_tabs() {
+                    if !tab.is_private && matches!(tab.route, RssRoute::Subscriptions) {
+                        let unread_only = state
+                            .tab(tab.tab_id)
+                            .map(|s| s.unread_only)
+                            .unwrap_or(self.settings.show_unread_only_default);
+                        tasks.push(self.spawn_load_subscriptions(tab.tab_id, unread_only));
                     }
                 }
-                Err(e) => {
-                    out.settings_status = Some(SettingsStatus::Error(e));
-                }
-            },
+                out.tasks = PluginTask::batch(tasks);
+            }
+            RssMessage::OpmlImportCompleted(Err(e)) => {
+                out.settings_status = Some(SettingsStatus::Error(e));
+            }
+            RssMessage::ExportOpmlToPath(Some(path)) => {
+                let store = self.store.clone();
+                out.tasks = PluginTask::perform(
+                    async move {
+                        let job = move || -> Result<(usize, PathBuf), String> {
+                            let subs = store.list_subscriptions()?;
+                            let count = subs.len();
+                            let xml = export_opml(&subs);
+                            scry_runtime::verified_io::write_atomic_0600(&path, xml.as_bytes())
+                                .map_err(|e| {
+                                    format!("Failed to write OPML {}: {e}", path.display())
+                                })?;
+                            Ok((count, path))
+                        };
+                        match tokio::runtime::Handle::try_current() {
+                            Ok(handle) => handle
+                                .spawn_blocking(job)
+                                .await
+                                .map_err(|e| format!("OPML export task failed: {e}"))?,
+                            Err(_) => job(),
+                        }
+                    },
+                    RssMessage::OpmlExportCompleted,
+                );
+            }
             RssMessage::ExportOpmlToPath(None) => {}
+            RssMessage::OpmlExportCompleted(Ok((count, path))) => {
+                out.settings_status = Some(SettingsStatus::Success(format!(
+                    "Exported {count} subscription(s) to {}",
+                    path.display()
+                )));
+            }
+            RssMessage::OpmlExportCompleted(Err(e)) => {
+                out.settings_status = Some(SettingsStatus::Error(e));
+            }
         }
 
         out

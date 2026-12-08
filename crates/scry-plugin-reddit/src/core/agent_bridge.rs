@@ -55,12 +55,14 @@ impl RedditAgentOps {
             "reddit.com",
             &reddit_cookie_domain_specs(),
         );
-        RedditClient::with_base_url(
+        let client = RedditClient::with_base_url(
             &self.base_url,
             cookies,
             settings.request_interval_ms,
             settings.enforce_rate_limits,
-        )
+        );
+        client.set_sandboxed(ctx.is_sandboxed);
+        client
     }
 }
 

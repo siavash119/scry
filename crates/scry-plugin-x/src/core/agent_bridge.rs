@@ -58,12 +58,14 @@ fn build_agent_client(ctx: &PluginContext, endpoints: &XEndpoints) -> XClient {
     let ops = GraphQlOpsRegistry::load_or_default(Some(
         ctx.plugin_data_dir.join("graphql_ops_cache.json"),
     ));
-    XClient::new(
+    let client = XClient::new(
         endpoints.clone(),
         cookies,
         ops,
         EndpointRateLimiter::default(),
-    )
+    );
+    client.set_sandboxed(ctx.is_sandboxed);
+    client
 }
 
 fn run_agent_async<F, T>(fut: F) -> Result<T, String>
