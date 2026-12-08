@@ -1,11 +1,12 @@
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::time::Duration;
 
 use scry_core::ExternalOpenRequest;
+use sha2::{Digest, Sha256};
 
 use crate::agent_bridge::{IpcRpcRequest, IpcRpcResponse};
 use crate::profile::ShellProfile;
@@ -145,9 +146,67 @@ where
     (no_ipc, rest)
 }
 
+/// Derives a deterministic, local-only Windows Named Pipe path (`\\.\pipe\scry-<stem>-<16hex>`)
+/// from a profile's `runtime_socket_path`, isolating apps, toolkits, and sandboxes while staying
+/// well under Windows's 256-character pipe name limit.
+pub fn windows_pipe_name_for_socket_path(socket_path: &Path) -> String {
+    let normalized = socket_path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    let file_name = normalized.rsplit('/').next().unwrap_or("scry");
+    let raw_stem = file_name
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(file_name);
+    let sanitized_stem: String = raw_stem
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(32)
+        .collect();
+    let stem = if sanitized_stem.is_empty() {
+        "scry".to_string()
+    } else {
+        sanitized_stem
+    };
+    let digest = Sha256::digest(normalized.as_bytes());
+    let mut hex = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    format!(r"\\.\pipe\scry-{stem}-{hex}")
+}
+
+#[cfg(windows)]
+fn open_windows_named_pipe_with_retry(pipe_name: &str) -> std::io::Result<std::fs::File> {
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let mut attempts = 0u8;
+    loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(pipe_name)
+        {
+            Ok(file) => return Ok(file),
+            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempts < 5 => {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 /// Attempts to forward `request` to an already-running shell instance listening on `socket_path`.
 /// Returns `true` if a live instance accepted the request (so the CLI caller can exit `0`), or `false`
-/// if no live instance is listening (cleaning up any stale socket file left by an unclean exit).
+/// if no live instance is listening (cleaning up any stale socket/marker file left by an unclean exit).
 pub fn send_external_open_if_running(socket_path: &Path, request: &ExternalOpenRequest) -> bool {
     #[cfg(unix)]
     {
@@ -173,7 +232,30 @@ pub fn send_external_open_if_running(socket_path: &Path, request: &ExternalOpenR
         let mut reader = BufReader::new(stream);
         reader.read_line(&mut ack).is_ok() && ack.trim() == "OK"
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let pipe_name = windows_pipe_name_for_socket_path(socket_path);
+        let mut pipe = match open_windows_named_pipe_with_retry(&pipe_name) {
+            Ok(p) => p,
+            Err(err) => {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    let _ = std::fs::remove_file(socket_path);
+                }
+                return false;
+            }
+        };
+        let Ok(mut line) = serde_json::to_string(request) else {
+            return false;
+        };
+        line.push('\n');
+        if pipe.write_all(line.as_bytes()).is_err() || pipe.flush().is_err() {
+            return false;
+        }
+        let mut ack = String::new();
+        let mut reader = BufReader::new(pipe);
+        reader.read_line(&mut ack).is_ok() && ack.trim() == "OK"
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (socket_path, request);
         false
@@ -265,7 +347,27 @@ pub fn send_ipc_rpc_on_socket(
         }
         serde_json::from_str::<IpcRpcResponse>(reply_line.trim()).ok()
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let pipe_name = windows_pipe_name_for_socket_path(socket_path);
+        let Ok(mut pipe) = open_windows_named_pipe_with_retry(&pipe_name) else {
+            return None;
+        };
+        let Ok(mut line) = serde_json::to_string(request) else {
+            return None;
+        };
+        line.push('\n');
+        if pipe.write_all(line.as_bytes()).is_err() || pipe.flush().is_err() {
+            return None;
+        }
+        let mut reply_line = String::new();
+        let mut reader = BufReader::new(pipe);
+        if reader.read_line(&mut reply_line).is_err() {
+            return None;
+        }
+        serde_json::from_str::<IpcRpcResponse>(reply_line.trim()).ok()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (socket_path, request);
         None
@@ -309,12 +411,24 @@ pub fn send_ipc_rpc_discover(
     None
 }
 
-/// Bound single-instance Unix domain socket listener receiving [`ExternalOpenRequest`] and [`IpcRpcRequest`] payloads.
+/// Bound single-instance local IPC listener (Unix domain socket on Unix, local-only Named Pipe
+/// on Windows) receiving [`ExternalOpenRequest`] and [`IpcRpcRequest`] payloads.
 #[derive(Debug)]
 pub struct IpcListener {
     socket_path: PathBuf,
     #[cfg(unix)]
     listener: tokio::net::UnixListener,
+    #[cfg(windows)]
+    pipe_name: String,
+    #[cfg(windows)]
+    server: tokio::sync::Mutex<tokio::net::windows::named_pipe::NamedPipeServer>,
+}
+
+#[cfg(windows)]
+impl Drop for IpcListener {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.socket_path);
+    }
 }
 
 impl IpcListener {
@@ -380,7 +494,67 @@ impl IpcListener {
                 }
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+            use tokio::net::windows::named_pipe::ServerOptions;
+            loop {
+                let connected = {
+                    let mut guard = self.server.lock().await;
+                    if guard.connect().await.is_err() {
+                        let Ok(replacement) = ServerOptions::new()
+                            .reject_remote_clients(true)
+                            .create(&self.pipe_name)
+                        else {
+                            return None;
+                        };
+                        *guard = replacement;
+                        drop(guard);
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                        continue;
+                    }
+                    let Ok(next_server) = ServerOptions::new()
+                        .reject_remote_clients(true)
+                        .create(&self.pipe_name)
+                    else {
+                        return None;
+                    };
+                    std::mem::replace(&mut *guard, next_server)
+                };
+                let (read_half, mut write_half) = tokio::io::split(connected);
+                let mut lines = tokio::io::BufReader::new(read_half).lines();
+                let Ok(Some(line)) = lines.next_line().await else {
+                    continue;
+                };
+                if let Ok(rpc_req) = serde_json::from_str::<IpcRpcRequest>(&line) {
+                    let (tx, rx) = tokio::sync::oneshot::channel::<IpcRpcResponse>();
+                    tokio::spawn(async move {
+                        let resp =
+                            match tokio::time::timeout(Duration::from_secs(3), rx).await {
+                                Ok(Ok(r)) => r,
+                                _ => IpcRpcResponse::Error {
+                                    message: "Timed out waiting for shell IPC response".to_string(),
+                                },
+                            };
+                        if let Ok(mut encoded) = serde_json::to_string(&resp) {
+                            encoded.push('\n');
+                            let _ = write_half.write_all(encoded.as_bytes()).await;
+                            let _ = write_half.flush().await;
+                        }
+                    });
+                    return Some(IpcIncoming::Rpc {
+                        request: rpc_req,
+                        reply: IpcRpcReplySender::new(tx),
+                    });
+                }
+                if let Ok(req) = serde_json::from_str::<ExternalOpenRequest>(&line) {
+                    let _ = write_half.write_all(b"OK\n").await;
+                    let _ = write_half.flush().await;
+                    return Some(IpcIncoming::ExternalOpen(req));
+                }
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             std::future::pending::<Option<IpcIncoming>>().await
         }
@@ -405,7 +579,25 @@ pub async fn bind_ipc_listener(socket_path: &Path) -> std::io::Result<IpcListene
             listener,
         })
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use tokio::net::windows::named_pipe::ServerOptions;
+        let pipe_name = windows_pipe_name_for_socket_path(&owned);
+        let server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .reject_remote_clients(true)
+            .create(&pipe_name)?;
+        if let Some(parent) = owned.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+        let _ = tokio::fs::write(&owned, pipe_name.as_bytes()).await;
+        Ok(IpcListener {
+            socket_path: owned,
+            pipe_name,
+            server: tokio::sync::Mutex::new(server),
+        })
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         Ok(IpcListener { socket_path: owned })
     }
@@ -422,4 +614,50 @@ pub async fn bind_ipc_listener_for_profile(
     bind_ipc_listener(&profile.runtime_socket_path)
         .await
         .map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_pipe_name_is_deterministic_isolated_and_bounded() {
+        let p_iced = Path::new(r"C:\Users\Alice\AppData\Local\scry\run\scry-iced.sock");
+        let p_iced_fwd = Path::new("c:/users/alice/appdata/local/scry/run/scry-iced.sock");
+        let p_egui = Path::new(r"C:\Users\Alice\AppData\Local\scry\run\scry-egui.sock");
+        let p_chan = Path::new(r"C:\Users\Alice\AppData\Local\scry-chan\run\scry-chan-iced.sock");
+
+        let p_sandbox_a = Path::new(r"C:\Temp\scry-tests\sandbox_a\run\scry-iced.sock");
+        let p_sandbox_b = Path::new(r"C:\Temp\scry-tests\sandbox_b\run\scry-iced.sock");
+        let long_path_str = format!(
+            r"C:\Users\Alice\AppData\Local\{}\very_long_application_toolkit_identifier_exceeding_thirty_two_chars.sock",
+            "nested_dir/".repeat(24)
+        );
+        let p_long = Path::new(&long_path_str);
+
+        let n_iced = windows_pipe_name_for_socket_path(p_iced);
+        let n_iced_fwd = windows_pipe_name_for_socket_path(p_iced_fwd);
+        let n_egui = windows_pipe_name_for_socket_path(p_egui);
+        let n_chan = windows_pipe_name_for_socket_path(p_chan);
+        let n_sandbox_a = windows_pipe_name_for_socket_path(p_sandbox_a);
+        let n_sandbox_b = windows_pipe_name_for_socket_path(p_sandbox_b);
+        let n_long = windows_pipe_name_for_socket_path(p_long);
+
+        assert_eq!(
+            n_iced, n_iced_fwd,
+            "pipe name must normalize case and slash direction identically"
+        );
+        assert!(n_iced.starts_with(r"\\.\pipe\scry-scry-iced-"));
+        assert!(n_iced.len() < 128);
+        assert_ne!(n_iced, n_egui);
+        assert_ne!(n_iced, n_chan);
+        assert_ne!(
+            n_sandbox_a, n_sandbox_b,
+            "distinct sandbox directories with identical filenames must map to distinct pipe names"
+        );
+        assert!(
+            n_long.len() < 128 && long_path_str.len() > 256,
+            "over-length paths and stems must stay well under Windows's 256-char pipe limit"
+        );
+    }
 }
