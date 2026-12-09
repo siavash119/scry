@@ -1174,6 +1174,29 @@ impl MediaCache {
         self.resolve_handle_ref(&key)
     }
 
+    /// Non-blocking preview handle lookup for live `view()` passes: returns any cached handle or
+    /// `MediaStore` preview buffer immediately, or enqueues a background decode on
+    /// `"scry-media-worker"` (returning a transparent placeholder until `completion_subscription()`
+    /// wakes the shell). Falls back to synchronous decoding inside offscreen screenshot captures.
+    pub fn resolve_handle_ref_nonblocking(&self, key: &MediaKey) -> iced::widget::image::Handle {
+        if self.store.is_ephemeral_capture_scope() {
+            return self.resolve_handle_ref(key);
+        }
+        if let Some(existing) = self.peek_cached_handle(key) {
+            return existing;
+        }
+        self.store.enqueue_preview_decode(key.clone());
+        fallback_transparent_handle()
+    }
+
+    pub fn resolve_handle_nonblocking(
+        &self,
+        key: impl Into<MediaKey>,
+    ) -> iced::widget::image::Handle {
+        let key = key.into();
+        self.resolve_handle_ref_nonblocking(&key)
+    }
+
     pub fn invalidate_handle(&self, key: impl Into<MediaKey>) {
         let key = key.into();
         self.store.invalidate_key(key.clone());
@@ -3205,5 +3228,41 @@ mod tests {
                 "[{mode:?}] BUG REPRODUCED: Frame 4 stuck on stretched RED thumbnail ({f4:?}) instead of GREEN full original!"
             );
         }
+    }
+
+    #[test]
+    fn test_nonblocking_preview_decode_enqueues_worker_and_wakes_completion_subscription() {
+        let sandbox = scry_core::TestSandbox::new("nonblocking_preview_decode");
+        let img_path = sandbox.path().join("preview_async.png");
+        let img = image::RgbaImage::from_pixel(64, 48, image::Rgba([20, 180, 90, 255]));
+        img.save(&img_path).expect("save preview png");
+        let key = MediaKey::Disk(img_path);
+
+        let cache = MediaCache::new();
+        // Frame 1: cold miss returns transparent placeholder without blocking on decode
+        let first = cache.resolve_handle_nonblocking(key.clone());
+        assert_eq!(
+            handle_pixel_dimensions(&first),
+            None,
+            "cold resolve_handle_nonblocking must return placeholder and defer decode to worker"
+        );
+        assert!(cache.wait_for_background_idle(Duration::from_secs(10)));
+
+        // Frame 2: background worker populated MediaStore preview_lru -> immediate hit
+        let second = cache.resolve_handle_nonblocking(key.clone());
+        assert_eq!(
+            handle_pixel_dimensions(&second),
+            Some((64, 48)),
+            "after background worker completes, resolve_handle_nonblocking must return decoded handle"
+        );
+
+        // Ephemeral capture scope (offscreen screenshots) must still decode synchronously
+        let capture_cache = MediaCache::from_store(cache.store().without_progressive_async());
+        let sync_h = capture_cache.resolve_handle_nonblocking(key);
+        assert_eq!(
+            handle_pixel_dimensions(&sync_h),
+            Some((64, 48)),
+            "offscreen capture scope must resolve preview handles synchronously"
+        );
     }
 }

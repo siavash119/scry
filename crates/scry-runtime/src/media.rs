@@ -913,6 +913,7 @@ struct PendingTiledJob {
 enum WorkerJob {
     Tiled(MediaKey, PendingTiledJob),
     DirectGpu(MediaKey, MediaCacheEpoch),
+    Preview(MediaKey, MediaCacheEpoch),
     GifRefill(MediaKey, MediaCacheEpoch),
 }
 
@@ -922,6 +923,8 @@ struct WorkerQueue {
     tiled_jobs: HashMap<MediaKey, PendingTiledJob>,
     direct_gpu_order: VecDeque<MediaKey>,
     direct_gpu_jobs: HashMap<MediaKey, MediaCacheEpoch>,
+    preview_order: VecDeque<MediaKey>,
+    preview_jobs: HashMap<MediaKey, MediaCacheEpoch>,
     gif_order: VecDeque<MediaKey>,
     gif_jobs: HashMap<MediaKey, (MediaCacheEpoch, Option<usize>)>,
     active_tiled_keys: HashSet<MediaKey>,
@@ -933,6 +936,7 @@ impl WorkerQueue {
     fn is_idle(&self) -> bool {
         self.tiled_jobs.is_empty()
             && self.direct_gpu_jobs.is_empty()
+            && self.preview_jobs.is_empty()
             && self.gif_jobs.is_empty()
             && self.active_jobs == 0
     }
@@ -940,6 +944,12 @@ impl WorkerQueue {
     fn enqueue_direct_gpu(&mut self, key: MediaKey, epoch: MediaCacheEpoch) {
         if self.direct_gpu_jobs.insert(key.clone(), epoch).is_none() {
             self.direct_gpu_order.push_back(key);
+        }
+    }
+
+    fn enqueue_preview(&mut self, key: MediaKey, epoch: MediaCacheEpoch) {
+        if self.preview_jobs.insert(key.clone(), epoch).is_none() {
+            self.preview_order.push_back(key);
         }
     }
 
@@ -1000,6 +1010,8 @@ impl WorkerQueue {
         self.tiled_order.retain(|k| k != key);
         self.direct_gpu_jobs.remove(key);
         self.direct_gpu_order.retain(|k| k != key);
+        self.preview_jobs.remove(key);
+        self.preview_order.retain(|k| k != key);
         self.gif_jobs.remove(key);
         self.gif_order.retain(|k| k != key);
     }
@@ -1013,6 +1025,10 @@ impl WorkerQueue {
             .retain(|k, _| !k.is_ephemeral() && !purged_keys.contains(k));
         self.direct_gpu_order
             .retain(|k| !k.is_ephemeral() && !purged_keys.contains(k));
+        self.preview_jobs
+            .retain(|k, _| !k.is_ephemeral() && !purged_keys.contains(k));
+        self.preview_order
+            .retain(|k| !k.is_ephemeral() && !purged_keys.contains(k));
         self.gif_jobs
             .retain(|k, _| !k.is_ephemeral() && !purged_keys.contains(k));
         self.gif_order
@@ -1024,6 +1040,8 @@ impl WorkerQueue {
         self.tiled_order.clear();
         self.direct_gpu_jobs.clear();
         self.direct_gpu_order.clear();
+        self.preview_jobs.clear();
+        self.preview_order.clear();
         self.gif_jobs.clear();
         self.gif_order.clear();
     }
@@ -1051,6 +1069,12 @@ impl WorkerQueue {
                 return Some(WorkerJob::DirectGpu(key, epoch));
             }
         }
+        while let Some(key) = self.preview_order.pop_front() {
+            if let Some(epoch) = self.preview_jobs.remove(&key) {
+                self.active_jobs = self.active_jobs.saturating_add(1);
+                return Some(WorkerJob::Preview(key, epoch));
+            }
+        }
         let len = self.tiled_order.len();
         for _ in 0..len {
             let key = self.tiled_order.pop_front()?;
@@ -1073,7 +1097,7 @@ impl WorkerQueue {
             .gif_jobs
             .values()
             .any(|(_, owner)| owner.is_none() || *owner == Some(worker_idx));
-        if has_claimable_gif || !self.direct_gpu_jobs.is_empty() {
+        if has_claimable_gif || !self.direct_gpu_jobs.is_empty() || !self.preview_jobs.is_empty() {
             return Some(Duration::ZERO);
         }
         self.tiled_jobs
@@ -1451,6 +1475,54 @@ impl MediaStoreShared {
         }
     }
 
+    fn process_preview_job(&self, key: MediaKey, expected_epoch: MediaCacheEpoch) {
+        if let Ok(ep) = self.epochs.read()
+            && !self.is_epoch_valid_under_lock(&ep, &key, expected_epoch)
+        {
+            return;
+        }
+        if let Ok(res) = self.residency.lock()
+            && res.preview_lru.entries.contains_key(&key)
+        {
+            return;
+        }
+        let decoded = match &key {
+            MediaKey::Ephemeral(id) => self
+                .private_bytes
+                .read()
+                .ok()
+                .and_then(|g| g.get(id).cloned())
+                .and_then(|bytes| load_capped_rgba_from_bytes(&bytes)),
+            MediaKey::Disk(path) => try_load_capped_rgba_from_path(path),
+        };
+        let Some(decoded) = decoded else {
+            return;
+        };
+        let stored = if let Ok(ep) = self.epochs.read() {
+            if self.is_epoch_valid_under_lock(&ep, &key, expected_epoch) {
+                if let Ok(mut res) = self.residency.lock() {
+                    let budget = res.config.thumbnail_budget_bytes;
+                    let ev = res.preview_lru.insert(key, decoded, budget);
+                    for pk in ev {
+                        if !res.is_key_pinned(&pk) {
+                            res.evicted_keys.insert(pk);
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if stored {
+            self.completion_notify.notify_one();
+        }
+    }
+
     fn open_gif_frames_iterator(&self, key: &MediaKey) -> Option<image::Frames<'static>> {
         match key {
             MediaKey::Disk(path) => {
@@ -1734,6 +1806,10 @@ impl MediaWorkerOwner {
                 }
                 WorkerJob::DirectGpu(key, epoch) => {
                     shared.process_direct_gpu_job(key, epoch, &mut scratch);
+                    None
+                }
+                WorkerJob::Preview(key, epoch) => {
+                    shared.process_preview_job(key, epoch);
                     None
                 }
                 WorkerJob::GifRefill(key, epoch) => {
@@ -2677,6 +2753,22 @@ impl MediaStore {
             None,
         )?;
         Some((epoch, img))
+    }
+
+    pub fn enqueue_preview_decode(&self, key: MediaKey) {
+        if self.ephemeral_capture_scope || self.peek_preview_buffer(&key).is_some() {
+            return;
+        }
+        let Some(epoch) = self.current_epoch_for(&key) else {
+            return;
+        };
+        self.owner.ensure_spawned();
+        if let Ok(mut q) = self.owner.shared.queue.lock()
+            && !q.shutdown
+        {
+            q.enqueue_preview(key, epoch);
+            self.owner.shared.condvar.notify_one();
+        }
     }
 
     pub fn enqueue_direct_gpu_decode(&self, key: MediaKey) {
