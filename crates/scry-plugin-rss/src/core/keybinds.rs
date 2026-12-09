@@ -1,13 +1,14 @@
 //! Keybind dispatch (`PluginEvent::KeybindAction`) for [`super::RssCore`].
 
 use scry_core::{
-    CardMediaTileKind, MediaKey, NestedStreamCommand, NestedStreamOutcome, SharedStreamAction,
+    CardMediaTileKind, MediaKey, NestedStreamCommand, NestedStreamOutcome, ScreenshotCaptureScope,
+    SharedStreamAction, StreamCommand,
 };
 use scry_runtime::plugin::{PluginCore, PluginOutcome, PluginStateRef, PluginUpdateContext};
 use scry_runtime::{
     ClipboardPayload, LightboxOriginalFetcher, MediaLightboxItem, MediaLightboxRequest,
-    StreamScrollerKind, nested_stream_outcome_to_scroll_intent, open_local_folder,
-    sanitize_saved_media_filename,
+    StreamScreenshotIntent, StreamScrollerKind, nested_stream_outcome_to_scroll_intent,
+    open_local_folder, sanitize_saved_media_filename,
 };
 
 use crate::model::RssRoute;
@@ -183,10 +184,39 @@ impl RssCore {
                     return PluginOutcome::none().with_open_lightbox(req);
                 }
             }
+            SharedStreamAction::ScreenshotSelected => {
+                return PluginOutcome::none().with_stream_screenshot(
+                    StreamScreenshotIntent::Capture {
+                        tab_id,
+                        scope: ScreenshotCaptureScope::SelectedOrFocused,
+                    },
+                );
+            }
+            SharedStreamAction::ScreenshotStream => {
+                return PluginOutcome::none().with_stream_screenshot(
+                    StreamScreenshotIntent::Capture {
+                        tab_id,
+                        scope: ScreenshotCaptureScope::FullStream,
+                    },
+                );
+            }
+            SharedStreamAction::ScreenshotSaveAs => {
+                return PluginOutcome::none()
+                    .with_stream_screenshot(StreamScreenshotIntent::SaveAs { tab_id });
+            }
             other => {
                 if let Some(NestedStreamCommand::Stream(cmd)) = other.as_nested_stream_command()
                     && let Some(sess) = state.tab_mut(tab_id)
                 {
+                    if matches!(
+                        cmd,
+                        StreamCommand::ToggleSelection
+                            | StreamCommand::ClearSelection
+                            | StreamCommand::ToggleSelectedOnly
+                    ) && matches!(sess.route, RssRoute::Article { .. })
+                    {
+                        return out;
+                    }
                     let visible = sess.visible_entry_indices();
                     let keys: Vec<u64> = visible
                         .iter()
@@ -194,11 +224,21 @@ impl RssCore {
                         .collect();
                     let res: NestedStreamOutcome<String> =
                         sess.stream.execute_command(cmd, &keys, 80.0).into();
+                    let new_vis = sess.visible_entry_indices();
+                    if new_vis.is_empty() {
+                        sess.stream.focused_idx = 0;
+                    } else {
+                        sess.stream.focused_idx = sess.stream.focused_idx.min(new_vis.len() - 1);
+                    }
+                    let new_keys: Vec<u64> = new_vis
+                        .iter()
+                        .filter_map(|&idx| sess.entries.get(idx).map(|e| e.key))
+                        .collect();
                     if let Some(intent) = nested_stream_outcome_to_scroll_intent(
                         tab_id,
                         StreamScrollerKind::Primary,
                         &res,
-                        |idx| keys.get(idx).copied(),
+                        |idx| new_keys.get(idx).copied(),
                         |_| None,
                     ) {
                         out.scroll_intents.push(intent);

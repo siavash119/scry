@@ -10,13 +10,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use scry_core::{
-    ArchiveSettings, ArchiveToggleEffect, CardMediaTileKind, CardWidthMode, FeedItem,
+    ArchiveSettings, ArchiveToggleEffect, CardMediaTileKind, CardWidthMode, CustomColors, FeedItem,
     FeedMediaAttachment, FeedMediaLayout, MediaKey, NavAction, PluginCliSubcommand,
-    PluginKeybindSpec, PluginTabStore, RetentionPolicy, TabId, ThreadArchiveState, VirtualStream,
+    PluginKeybindSpec, PluginTabStore, RetentionPolicy, ScreenshotCaptureScope,
+    ScreenshotFilenameContext, TabId, ThreadArchiveState, VirtualStream,
 };
 use scry_runtime::plugin::{
     CrossUrlMode, CrossUrlRequest, PluginAgentOps, PluginCore, PluginEvent, PluginHeaderContext,
-    PluginOutcome, PluginSnapshot, PluginStateRef, PluginTask, PluginUpdateContext, SearchStatus,
+    PluginOutcome, PluginSnapshot, PluginStateRef, PluginTask, PluginUpdateContext,
+    PreparedStreamScreenshot, SearchStatus,
 };
 use scry_runtime::{
     ArchiveSettingsAction, ArchiveSettingsDrafts, FileDialogRequest, PluginContext,
@@ -56,6 +58,11 @@ const RSS_CLI_SUBCOMMANDS: &[PluginCliSubcommand] = &[
         args_synopsis: "",
         summary: "List all subscribed RSS/Atom/JSON feeds",
     },
+    PluginCliSubcommand {
+        name: "screenshot",
+        args_synopsis: "<URL> [--posts <IDS>] [--width <PX>] [-o <PATH>] [--clipboard]",
+        summary: "Render an RSS/Atom/JSON Feed or article to a chrome-free PNG screenshot",
+    },
 ];
 
 /// Per-tab state owned by [`RssCore`] for an open [`RssRoute`].
@@ -83,6 +90,22 @@ pub struct RssTabSession {
 
 /// Type alias matching the plugin spec naming convention.
 pub type RssState = RssTabSession;
+
+/// Toolkit-free offscreen capture snapshot for an [`RssCore`] stream or CLI screenshot job.
+#[derive(Debug, Clone)]
+pub struct RssScreenshotJob {
+    pub tab_id: TabId,
+    pub tab_state: RssTabSession,
+    pub captured_entries: Vec<RssEntry>,
+    pub settings: RssSettings,
+    pub full_article: bool,
+    pub is_private: bool,
+    pub render_width: f32,
+    pub render_height: f32,
+    pub font_scale: f32,
+    pub crop_to_content_width: bool,
+    pub effective_theme: CustomColors,
+}
 
 impl Default for RssTabSession {
     fn default() -> Self {
@@ -114,8 +137,9 @@ impl RssTabSession {
         }
     }
 
-    /// Returns indices into `self.entries` matching the active `unread_only` and `filter_query`.
-    pub fn visible_entry_indices(&self) -> Vec<usize> {
+    /// Returns indices into `self.entries` matching the active `unread_only` and `filter_query`,
+    /// before applying `StreamSelection`'s `selected_only` filter.
+    pub fn base_visible_entry_indices(&self) -> Vec<usize> {
         let q = self.filter_query.trim().to_ascii_lowercase();
         self.entries
             .iter()
@@ -137,6 +161,22 @@ impl RssTabSession {
                 true
             })
             .map(|(idx, _)| idx)
+            .collect()
+    }
+
+    /// Returns indices into `self.entries` matching the active `unread_only`, `filter_query`,
+    /// and (on `Subscriptions` / `Feed` streams) `StreamSelection`'s `selected_only` filter.
+    pub fn visible_entry_indices(&self) -> Vec<usize> {
+        let base = self.base_visible_entry_indices();
+        if !self.stream.is_selected_only() || matches!(self.route, RssRoute::Article { .. }) {
+            return base;
+        }
+        base.into_iter()
+            .filter(|&idx| {
+                self.entries
+                    .get(idx)
+                    .is_some_and(|e| self.stream.is_card_selected(e.key))
+            })
             .collect()
     }
 
@@ -220,6 +260,12 @@ pub enum RssMessage {
         tab_id: TabId,
         index: usize,
     },
+    ToggleEntrySelection {
+        tab_id: TabId,
+        entry_key: u64,
+    },
+    ClearEntrySelection(TabId),
+    ToggleSelectedOnly(TabId),
     SyncViewport {
         tab_id: TabId,
         scroll_y: f32,
@@ -1022,6 +1068,45 @@ impl PluginCore for RssCore {
                     sess.stream.focused_idx = index.min(vis_len - 1);
                 }
             }
+            RssMessage::ToggleEntrySelection { tab_id, entry_key } => {
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && !matches!(sess.route, RssRoute::Article { .. })
+                {
+                    let _ = sess.stream.toggle_card_selected(entry_key);
+                    let vis_len = sess.visible_entry_indices().len();
+                    if vis_len > 0 {
+                        sess.stream.focused_idx = sess.stream.focused_idx.min(vis_len - 1);
+                    } else {
+                        sess.stream.focused_idx = 0;
+                    }
+                }
+            }
+            RssMessage::ClearEntrySelection(tab_id) => {
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && !matches!(sess.route, RssRoute::Article { .. })
+                {
+                    let _ = sess.stream.clear_selection();
+                    let vis_len = sess.visible_entry_indices().len();
+                    if vis_len > 0 {
+                        sess.stream.focused_idx = sess.stream.focused_idx.min(vis_len - 1);
+                    } else {
+                        sess.stream.focused_idx = 0;
+                    }
+                }
+            }
+            RssMessage::ToggleSelectedOnly(tab_id) => {
+                if let Some(sess) = state.tab_mut(tab_id)
+                    && !matches!(sess.route, RssRoute::Article { .. })
+                {
+                    let _ = sess.stream.toggle_selected_only();
+                    let vis_len = sess.visible_entry_indices().len();
+                    if vis_len > 0 {
+                        sess.stream.focused_idx = sess.stream.focused_idx.min(vis_len - 1);
+                    } else {
+                        sess.stream.focused_idx = 0;
+                    }
+                }
+            }
             RssMessage::SyncViewport {
                 tab_id,
                 scroll_y,
@@ -1538,6 +1623,188 @@ impl PluginCore for RssCore {
         self.build_settings_section_spec(section_id)
     }
 
+    fn prepare_screenshot(
+        &mut self,
+        ctx: PluginUpdateContext,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        tab_id: TabId,
+        scope: ScreenshotCaptureScope,
+        render_width_override: Option<u32>,
+        effective_theme: CustomColors,
+    ) -> Result<PreparedStreamScreenshot, String> {
+        let Some(sess) = state.tab(tab_id) else {
+            return Err("Tab is not open or has no loaded RSS stream".to_string());
+        };
+        let is_private = ctx.is_private || state.is_tab_private(tab_id);
+        let route = state
+            .route(tab_id)
+            .cloned()
+            .unwrap_or_else(|| sess.route.clone());
+        let full_article = matches!(route, RssRoute::Article { .. });
+
+        let captured_entries: Vec<RssEntry> = if full_article {
+            sess.entries.first().cloned().into_iter().collect()
+        } else {
+            match scope {
+                ScreenshotCaptureScope::SelectedOrFocused => {
+                    if sess.stream.selected_count() > 0 {
+                        sess.base_visible_entry_indices()
+                            .into_iter()
+                            .filter_map(|idx| sess.entries.get(idx))
+                            .filter(|e| sess.stream.is_card_selected(e.key))
+                            .cloned()
+                            .collect()
+                    } else {
+                        let visible = sess.visible_entry_indices();
+                        visible
+                            .get(sess.stream.focused_idx)
+                            .and_then(|&idx| sess.entries.get(idx))
+                            .cloned()
+                            .into_iter()
+                            .collect()
+                    }
+                }
+                ScreenshotCaptureScope::FullStream => sess
+                    .visible_entry_indices()
+                    .into_iter()
+                    .filter_map(|idx| sess.entries.get(idx).cloned())
+                    .collect(),
+            }
+        };
+
+        if captured_entries.is_empty() {
+            return Err("No RSS entries available to screenshot on this tab".to_string());
+        }
+
+        let item_ids: Vec<u64> = captured_entries.iter().map(|e| e.key).collect();
+        let author = captured_entries
+            .iter()
+            .find_map(|e| e.author.clone())
+            .unwrap_or_default();
+
+        let tab_title = state
+            .topology
+            .tab_title(tab_id)
+            .filter(|t| !t.trim().is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| sess.feed.as_ref().map(|f| f.title.clone()))
+            .unwrap_or_else(|| route.default_title());
+
+        let (site, collection, stream_slug) = match &route {
+            RssRoute::Subscriptions => (
+                "rss".to_string(),
+                "subscriptions".to_string(),
+                "all".to_string(),
+            ),
+            RssRoute::Feed { url } => {
+                let host = url::Url::parse(url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(ToOwned::to_owned))
+                    .map(|h| scry_core::sanitize_filename_slug(&h))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "rss".to_string());
+                let slug = scry_core::sanitize_filename_slug(&tab_title);
+                (
+                    host,
+                    "feed".to_string(),
+                    if slug.is_empty() {
+                        "stream".to_string()
+                    } else {
+                        slug
+                    },
+                )
+            }
+            RssRoute::Article { feed_url, entry_id } => {
+                let host = url::Url::parse(feed_url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(ToOwned::to_owned))
+                    .map(|h| scry_core::sanitize_filename_slug(&h))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "rss".to_string());
+                let slug = scry_core::sanitize_filename_slug(entry_id);
+                (
+                    host,
+                    "article".to_string(),
+                    if slug.is_empty() {
+                        "entry".to_string()
+                    } else {
+                        slug
+                    },
+                )
+            }
+        };
+
+        let metadata = ScreenshotFilenameContext {
+            plugin: RSS_PLUGIN_ID.to_string(),
+            site,
+            collection,
+            stream: stream_slug,
+            author,
+            title: tab_title,
+            mode: if full_article {
+                "article".to_string()
+            } else {
+                "stream".to_string()
+            },
+            scope,
+            item_ids,
+            is_container: false,
+        };
+
+        let archive_screenshots_dir = if !is_private && sess.archive_state.is_archived {
+            Some(self.store.root_dir().join("screenshots"))
+        } else {
+            None
+        };
+
+        let render_width = render_width_override
+            .map(|w| (w as f32).clamp(240.0, 4096.0))
+            .unwrap_or_else(|| {
+                if sess.stream.viewport_width >= 240.0 {
+                    sess.stream.viewport_width.clamp(240.0, 4096.0)
+                } else {
+                    960.0
+                }
+            });
+        let render_height = if sess.stream.viewport_height >= 240.0 {
+            sess.stream.viewport_height.clamp(240.0, 4096.0)
+        } else {
+            720.0
+        };
+
+        let mut tab_state = sess.clone();
+        tab_state.stream.sub_focus = None;
+        tab_state.stream.viewport_width = render_width;
+        tab_state.stream.viewport_height = render_height;
+
+        let crop_to_content_width =
+            !full_article && self.settings.card_width_mode != CardWidthMode::Expand;
+
+        let job = RssScreenshotJob {
+            tab_id,
+            tab_state,
+            captured_entries,
+            settings: self.settings.clone(),
+            full_article,
+            is_private,
+            render_width,
+            render_height,
+            font_scale: 1.0,
+            crop_to_content_width,
+            effective_theme,
+        };
+
+        Ok(PreparedStreamScreenshot {
+            plugin_id: RSS_PLUGIN_ID.to_string(),
+            tab_id,
+            is_private,
+            metadata,
+            preformatted_filename: None,
+            archive_screenshots_dir,
+            payload: Box::new(job),
+        })
+    }
+
     fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
         RSS_CLI_SUBCOMMANDS
     }
@@ -1666,6 +1933,7 @@ impl PluginCore for RssCore {
                 }
                 Ok(())
             }
+            "screenshot" => crate::execute_rss_cli_screenshot_only(ctx, args),
             other => {
                 eprintln!("Unknown rss subcommand: {other}");
                 Err(2)

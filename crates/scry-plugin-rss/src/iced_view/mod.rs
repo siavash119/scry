@@ -8,16 +8,18 @@ use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Task, Widget};
 use scry_core::{CardMediaTileKind, CardPadding, CardWidthMode, TabId, TimestampDisplayMode};
 use scry_iced::{
-    AppPalette, CardMediaGrid, CardMediaGridTile, CoreUpdateContext, IntoRegisteredPlugin,
-    KeyedVirtualColumn, MeasuredLayoutCache, PageLayout, PluginSnapshot, PluginStateRef,
-    PluginView, PluginViewContext, RegisteredPluginBundle, StreamScrollFilter, Toolbar,
-    UniversalCard, ViewEvent, VirtualSliceMountSpec, card_padding_to_iced,
-    compute_stream_geometry_key, mount_virtual_stream_slice, should_emit_stream_scroll,
-    toolbar_button, toolbar_button_style, toolbar_toggle_button,
+    AppPalette, CardMediaGrid, CardMediaGridTile, CoreUpdateContext, CustomColorsExt,
+    IntoRegisteredPlugin, KeyedVirtualColumn, MeasuredLayoutCache, MediaCache,
+    OffscreenScreenshotRenderer, PageLayout, PluginSnapshot, PluginStateRef, PluginView,
+    PluginViewContext, RegisteredPluginBundle, RenderedScreenshot, SharedPrivateBytes,
+    StreamScrollFilter, Toolbar, UniversalCard, ViewEvent, VirtualSliceMountSpec,
+    card_padding_to_iced, compute_stream_geometry_key, mount_virtual_stream_slice,
+    render_element_to_rendered_screenshot, should_emit_stream_scroll, toolbar_button,
+    toolbar_button_style, toolbar_toggle_button, wrap_screenshot_card_column,
 };
 use scry_runtime::{ScrollIntent, format_post_timestamp};
 
-use crate::core::{RssCore, RssMessage, RssTabSession};
+use crate::core::{RssCore, RssMessage, RssScreenshotJob, RssTabSession};
 use crate::model::{RssEntry, RssRoute};
 
 #[derive(Debug, Clone)]
@@ -75,6 +77,7 @@ impl RssIcedView {
             acc.rotate_left(1) ^ u64::from(e.is_read) ^ e.key
         });
         read_mask.hash(&mut h);
+        sess.stream.selection.state_hash().hash(&mut h);
         timestamp_mode.hash(&mut h);
         h.finish()
     }
@@ -220,6 +223,7 @@ fn render_rss_entry_card<'a>(
     width_mode: CardWidthMode,
     is_focused: bool,
     full_article: bool,
+    for_screenshot: bool,
     ctx: &PluginViewContext<'a>,
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<RssMessage, RssIcedViewMsg>> {
@@ -242,7 +246,6 @@ fn render_rss_entry_card<'a>(
     };
 
     let mut card = UniversalCard::new(vis_idx, &pal)
-        .id(rss_card_id(tab_id, entry.key))
         .padding(card_padding_to_iced(RSS_CARD_PADDING))
         .width(if width_mode == CardWidthMode::Expand || full_article {
             Length::Fill
@@ -250,18 +253,32 @@ fn render_rss_entry_card<'a>(
             Length::Fixed(outer_w)
         })
         .font_scale(font_scale)
-        .focused(is_focused && !full_article)
+        .for_screenshot(for_screenshot)
         .semantic_border(if entry.is_read {
             Some((pal.border_subtle, 1.0))
         } else {
             Some((pal.border_color, 1.0))
         });
 
-    if !full_article {
-        card = card.on_press(ViewEvent::Core(RssMessage::FocusEntry {
-            tab_id,
-            index: vis_idx,
-        }));
+    if !for_screenshot {
+        card = card
+            .id(rss_card_id(tab_id, entry.key))
+            .focused(is_focused && !full_article);
+        if !full_article {
+            card = card
+                .modifiers(ctx.modifiers)
+                .selectable(
+                    sess.stream.is_card_selected(entry.key),
+                    ViewEvent::Core(RssMessage::ToggleEntrySelection {
+                        tab_id,
+                        entry_key: entry.key,
+                    }),
+                )
+                .on_press(ViewEvent::Core(RssMessage::FocusEntry {
+                    tab_id,
+                    index: vis_idx,
+                }));
+        }
     }
 
     // Header row: Read/Unread pill, author, timestamp
@@ -319,63 +336,65 @@ fn render_rss_entry_card<'a>(
         card = card.media_after_body(grid.build(media_cache, &pal).element);
     }
 
-    // Footer actions
-    let mut footer = row![].spacing(6).align_y(Alignment::Center);
-    if !full_article {
+    // Footer actions (suppressed in offscreen screenshots)
+    if !for_screenshot {
+        let mut footer = row![].spacing(6).align_y(Alignment::Center);
+        if !full_article {
+            footer = footer.push(card_action_btn(
+                "Read Article",
+                badge_pt,
+                &pal,
+                ViewEvent::Core(RssMessage::OpenArticle {
+                    tab_id,
+                    feed_url: entry.feed_url.clone(),
+                    entry_id: entry.entry_id.clone(),
+                }),
+            ));
+        } else {
+            footer = footer.push(card_action_btn(
+                "Back to Feed",
+                badge_pt,
+                &pal,
+                ViewEvent::Core(RssMessage::OpenFeed {
+                    tab_id,
+                    url: entry.feed_url.clone(),
+                }),
+            ));
+        }
+        if let Some(ref link) = entry.link
+            && !link.trim().is_empty()
+        {
+            footer = footer.push(card_action_btn(
+                if full_article {
+                    "Open in Browser"
+                } else {
+                    "Open Link"
+                },
+                badge_pt,
+                &pal,
+                ViewEvent::Core(RssMessage::OpenExternalUrl {
+                    tab_id,
+                    url: link.clone(),
+                }),
+            ));
+        }
         footer = footer.push(card_action_btn(
-            "Read Article",
+            if entry.is_read {
+                "Mark Unread"
+            } else {
+                "Mark Read"
+            },
             badge_pt,
             &pal,
-            ViewEvent::Core(RssMessage::OpenArticle {
+            ViewEvent::Core(RssMessage::ToggleEntryRead {
                 tab_id,
                 feed_url: entry.feed_url.clone(),
                 entry_id: entry.entry_id.clone(),
             }),
         ));
-    } else {
-        footer = footer.push(card_action_btn(
-            "Back to Feed",
-            badge_pt,
-            &pal,
-            ViewEvent::Core(RssMessage::OpenFeed {
-                tab_id,
-                url: entry.feed_url.clone(),
-            }),
-        ));
-    }
-    if let Some(ref link) = entry.link
-        && !link.trim().is_empty()
-    {
-        footer = footer.push(card_action_btn(
-            if full_article {
-                "Open in Browser"
-            } else {
-                "Open Link"
-            },
-            badge_pt,
-            &pal,
-            ViewEvent::Core(RssMessage::OpenExternalUrl {
-                tab_id,
-                url: link.clone(),
-            }),
-        ));
-    }
-    footer = footer.push(card_action_btn(
-        if entry.is_read {
-            "Mark Unread"
-        } else {
-            "Mark Read"
-        },
-        badge_pt,
-        &pal,
-        ViewEvent::Core(RssMessage::ToggleEntryRead {
-            tab_id,
-            feed_url: entry.feed_url.clone(),
-            entry_id: entry.entry_id.clone(),
-        }),
-    ));
 
-    card = card.footer(footer.wrap().boxed());
+        card = card.footer(footer.wrap().boxed());
+    }
     card.into_element()
 }
 
@@ -424,6 +443,20 @@ impl PluginView<RssCore> for RssIcedView {
                     &p,
                     ViewEvent::Core(RssMessage::MarkFeedAllRead(tab_id)),
                 ));
+                if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
+                    let sel_n = sess.stream.selected_count();
+                    tb = tb.push_left(toolbar_toggle_button(
+                        format!("☑ Selected ({sel_n})"),
+                        sess.stream.is_selected_only(),
+                        &p,
+                        ViewEvent::Core(RssMessage::ToggleSelectedOnly(tab_id)),
+                    ));
+                    tb = tb.push_left(toolbar_button(
+                        "✕ Clear",
+                        &p,
+                        ViewEvent::Core(RssMessage::ClearEntrySelection(tab_id)),
+                    ));
+                }
                 if !is_priv {
                     tb = tb.push_right(toolbar_button(
                         "Import OPML",
@@ -449,6 +482,20 @@ impl PluginView<RssCore> for RssIcedView {
                     &p,
                     ViewEvent::Core(RssMessage::MarkFeedAllRead(tab_id)),
                 ));
+                if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
+                    let sel_n = sess.stream.selected_count();
+                    tb = tb.push_left(toolbar_toggle_button(
+                        format!("☑ Selected ({sel_n})"),
+                        sess.stream.is_selected_only(),
+                        &p,
+                        ViewEvent::Core(RssMessage::ToggleSelectedOnly(tab_id)),
+                    ));
+                    tb = tb.push_left(toolbar_button(
+                        "✕ Clear",
+                        &p,
+                        ViewEvent::Core(RssMessage::ClearEntrySelection(tab_id)),
+                    ));
+                }
                 if !is_priv && sess.feed.is_some() {
                     tb = tb.push_left(toolbar_button(
                         "Subscribe",
@@ -579,6 +626,7 @@ impl PluginView<RssCore> for RssIcedView {
                     CardWidthMode::Expand,
                     false,
                     true,
+                    false,
                     &ctx,
                     &p,
                 ));
@@ -662,6 +710,7 @@ impl PluginView<RssCore> for RssIcedView {
                                 card_outer_w,
                                 width_mode,
                                 focused_vis_idx == Some(vis_idx),
+                                false,
                                 false,
                                 &ctx,
                                 &p,
@@ -760,4 +809,80 @@ impl PluginView<RssCore> for RssIcedView {
             |tid, item_key, _, _| rss_card_id(tid, item_key),
         )
     }
+
+    fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
+        Some(Arc::new(|payload, private_bytes, _fallback_palette| {
+            let job = payload
+                .downcast_ref::<RssScreenshotJob>()
+                .ok_or_else(|| "Invalid RssScreenshotJob payload".to_string())?;
+            render_rss_screenshot_job(job, private_bytes)
+        }))
+    }
+}
+
+/// Renders a toolkit-free [`RssScreenshotJob`] to a chrome-free PNG offscreen via `tiny-skia`.
+pub fn render_rss_screenshot_job(
+    job: &RssScreenshotJob,
+    private_bytes: &SharedPrivateBytes,
+) -> Result<RenderedScreenshot, String> {
+    if job.captured_entries.is_empty() {
+        return Err("No RSS entries to capture".to_string());
+    }
+    let palette = job.effective_theme.to_palette();
+    let media_cache =
+        MediaCache::with_shared_private_bytes(private_bytes.clone()).without_progressive_async();
+    let scale = job.font_scale.clamp(0.5, 3.0);
+    let vp_w = job.render_width.max(240.0);
+    let vp_h = job.render_height.max(240.0);
+    let width_mode = if job.full_article {
+        CardWidthMode::Expand
+    } else {
+        job.settings.card_width_mode
+    };
+    let max_card_w = job.settings.max_card_width as f32;
+    let stream_avail_w = (vp_w - 24.0).max(240.0);
+    let card_outer_w = rss_card_outer_width(width_mode, max_card_w, stream_avail_w);
+
+    let ctx = PluginViewContext {
+        is_private: job.is_private,
+        search: None,
+        palette,
+        window_size: iced::Size::new(vp_w, vp_h),
+        sidebar_width: 0.0,
+        scale_factor: 1.0,
+        post_font_size: scry_core::normalize_post_font_size(
+            (f32::from(scry_core::DEFAULT_POST_FONT_SIZE_PT) * scale).round() as u16,
+        ),
+        image_scaling_mode: scry_core::ImageScalingMode::default(),
+        timestamp_display_mode: TimestampDisplayMode::SystemTime,
+        scroll: scry_core::ScrollPrefs::default(),
+        smooth_wheel_scrolling: false,
+        smooth_keyboard_scrolling: false,
+        modifiers: iced::keyboard::Modifiers::empty(),
+    };
+
+    let mut cards: Vec<Element<'_, ()>> = Vec::with_capacity(job.captured_entries.len());
+    for (idx, entry) in job.captured_entries.iter().enumerate() {
+        cards.push(
+            render_rss_entry_card(
+                job.tab_id,
+                idx,
+                entry,
+                &job.tab_state,
+                &media_cache,
+                card_outer_w,
+                width_mode,
+                false,
+                job.full_article,
+                true,
+                &ctx,
+                &palette,
+            )
+            .map(|_| ())
+            .boxed(),
+        );
+    }
+
+    let root = wrap_screenshot_card_column(cards, width_mode, card_outer_w, vp_w, &palette);
+    render_element_to_rendered_screenshot(root, vp_w, job.crop_to_content_width, &palette)
 }
