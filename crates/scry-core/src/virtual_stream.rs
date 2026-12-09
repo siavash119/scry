@@ -2104,6 +2104,24 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         att_sum.hash(&mut combined);
         combined.finish()
     }
+
+    /// Computes a deterministic `u64` fingerprint of all geometry-affecting stream state
+    /// (`expansion_state_hash()` and `selection.state_hash()`), explicitly excluding transient
+    /// keyboard `sub_focus` / `focused_idx`, scroll/viewport offsets, and thumbnail arrival maps
+    /// so `MeasuredLayoutCache` stays stable across focus moves and background thumbnail loads
+    /// (`0` when all geometry-affecting state is default).
+    pub fn layout_geometry_hash(&self) -> u64 {
+        let exp_h = self.expansion_state_hash();
+        let sel_h = self.selection.state_hash();
+        if exp_h == 0 && sel_h == 0 {
+            return 0;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        0x4c47_u16.hash(&mut h);
+        exp_h.hash(&mut h);
+        sel_h.hash(&mut h);
+        h.finish()
+    }
 }
 
 impl VirtualStream<NestedPath> {
@@ -4185,5 +4203,73 @@ mod tests {
         assert!(back.handled && back.jump_restored);
         assert_eq!(stream.focused_idx, 1);
         assert_eq!(back.scroll_to_y, Some(120.0));
+    }
+
+    #[test]
+    fn test_layout_geometry_hash_tracks_geometry_and_ignores_transient_focus_and_scroll() {
+        let mut stream = VirtualStream::<NestedPath>::new();
+        assert_eq!(stream.layout_geometry_hash(), 0);
+
+        // Changing focused_idx, sub_focus, scroll/viewport metrics, or jump_list must NOT alter layout_geometry_hash
+        stream.focused_idx = 42;
+        stream.sub_focus = Some(vec![100, 200]);
+        stream.scroll_y = 980.5;
+        stream.viewport_y = 980.5;
+        stream.viewport_width = 1280.0;
+        stream.viewport_height = 720.0;
+        stream.content_height = 9600.0;
+        stream
+            .jump_list
+            .record_jump(StreamJumpEntry::root(100, 320.0));
+        assert_eq!(
+            stream.layout_geometry_hash(),
+            0,
+            "transient focus, sub_focus, scroll, viewport, and jump_list must not invalidate layout geometry"
+        );
+
+        // Toggling expanded_media changes layout_geometry_hash
+        let k1 = StreamItemKey::root(100);
+        stream.expanded_media.insert(k1.clone());
+        let h_expanded = stream.layout_geometry_hash();
+        assert_ne!(h_expanded, 0);
+
+        // Moving sub_focus while expanded still keeps layout_geometry_hash identical
+        stream.focused_idx = 7;
+        stream.sub_focus = Some(vec![100, 300, 400]);
+        assert_eq!(stream.layout_geometry_hash(), h_expanded);
+
+        // Toggling zoomed_media, expanded_bodies, revealed_sensitive_media, filter stubs, reply_tree, and selection each change the hash
+        stream.zoomed_media.insert(k1.clone());
+        let h_zoomed = stream.layout_geometry_hash();
+        assert_ne!(h_zoomed, h_expanded);
+
+        stream.expanded_bodies.insert(k1.clone());
+        let h_body = stream.layout_geometry_hash();
+        assert_ne!(h_body, h_zoomed);
+
+        stream.revealed_sensitive_media.insert(k1);
+        let h_sens = stream.layout_geometry_hash();
+        assert_ne!(h_sens, h_body);
+
+        stream.expanded_filter_stubs.insert(55);
+        let h_stub = stream.layout_geometry_hash();
+        assert_ne!(h_stub, h_sens);
+
+        stream.selection.toggle(100);
+        let h_sel = stream.layout_geometry_hash();
+        assert_ne!(h_sel, h_stub);
+
+        stream.selection.selected_only = true;
+        let h_sel_only = stream.layout_geometry_hash();
+        assert_ne!(h_sel_only, h_sel);
+
+        // Clearing everything returns to 0
+        stream.expanded_media.clear();
+        stream.zoomed_media.clear();
+        stream.expanded_bodies.clear();
+        stream.revealed_sensitive_media.clear();
+        stream.expanded_filter_stubs.clear();
+        stream.selection.clear();
+        assert_eq!(stream.layout_geometry_hash(), 0);
     }
 }
