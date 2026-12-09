@@ -138,6 +138,10 @@ _Avoid_: PluginEnv, ServiceLocator
 The per-plugin tab-state store inside `ViewRouter` owning each tab's live plugin state, resetting state on non-matching in-place route replacement, stashing and restoring closed tab state alongside `ClosedTabEntry` and `ClosedWindowEntry`, pruning evicted history, and purging `PrivateTab` state on private-context teardown.
 _Avoid_: TabStateMap, StashCache
 
+**TabViewCache**:
+The per-tab transient user-interface cache inside a **PluginView** mirroring **PluginTabStore**'s live, stashed, pruned, and **PrivateTab**-purge lifecycle so view-side layout and widget caches stay in lockstep with tab state without hand-rolled privacy tracking.
+_Avoid_: ViewStateMap, PrivateTabSet, UiCacheMap
+
 **EndpointRateLimiter**:
 A shared two-lane (`Interactive` ahead of `Background`) request scheduler that paces outgoing API and media calls per origin or endpoint using minimum-interval spacing, optional per-resource poll cooldowns, in-flight request coalescing, and server-reported quota or backoff windows.
 _Avoid_: ThrottleLoop, SleepTimer, PluginRateLimiter
