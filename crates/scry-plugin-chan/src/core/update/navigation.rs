@@ -309,9 +309,6 @@ impl ChanCore {
                         state.focus_item(idx);
                         let tr = state.focus_and_align_post_body(tab_kind, target_post, None, false);
                         if let Some(op) = tr.scroll {
-                            if !matches!(op, ScrollOp::ScrollToY(_)) {
-                                state.set_scroll_y(0.0);
-                            }
                             out.scroll_intents.push(ScrollIntent {
                                 tab_id,
                                 scroller: StreamScrollerKind::Thread,
@@ -321,7 +318,6 @@ impl ChanCore {
                         return you_task;
                     }
                     if state.take_pending_snap_bottom_on_activate() {
-                        state.set_scroll_y(0.0);
                         out.scroll_intents.push(ScrollIntent {
                             tab_id,
                             scroller: StreamScrollerKind::Thread,
