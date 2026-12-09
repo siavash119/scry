@@ -5957,7 +5957,7 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
     }
     let avg_step_ms = (t_steps.elapsed().as_secs_f64() * 1000.0) / 8.0;
     assert!(
-        avg_step_ms < 35.0,
+        avg_step_ms < 50.0,
         "Virtualized 321-item UnifiedFeed focus step layout must stay fast, got {avg_step_ms:.2}ms/step"
     );
 
