@@ -137,11 +137,34 @@ A `"Container"` tab (or parent tab with children) supports four view modes (pers
 
 ## 9. Theming & Typography
 
-- **Built-in Theme Presets:** `"dark"` (default), `"light"`, plus plugin/user presets.
-- **19 Color Tokens (`CustomColors`):** `bg_base`, `bg_surface`, `bg_card`, `bg_card_alt`, `bg_card_hover`, `bg_input`, `bg_input_alt`, `border_color`, `border_subtle`, `accent`, `accent_hover`, `accent_green`, `accent_orange`, `danger`, `danger_hover`, `text_primary`, `text_secondary`, `text_muted`, `match_highlight`.
+- **Built-in Theme Presets (`ThemePreset`):** 8 built-in presets (`"dark"` default, `"light"`, `"yotsuba"`, `"yotsuba_b"`, `"tomorrow"`, `"photon"`, `"catppuccin_mocha"`, `"lights_out"`), plus `"custom"` (resolved from `custom_colors`). No view may hardcode colors.
+- **19 Color Tokens (`AppPalette` / `CustomColors`):**
+
+| Token Name | Dark (`"dark"`) | Light (`"light"`) | Semantic Usage |
+|---|---|---|---|
+| `bg_base` | `#101216` | `#f5f6fa` | Root window & main content canvas background |
+| `bg_surface` | `#171922` | `#ffffff` | Sidebar, top toolbars, modal surfaces, sensitive-media blur tint |
+| `bg_card` | `#1f222e` | `#eef0f6` | Even-indexed post cards, catalog cards, standard toolbar buttons |
+| `bg_card_alt` | `#1a1c27` | `#e4e7f0` | Odd-indexed post cards |
+| `bg_card_hover` | `#272a39` | `#dce0eb` | Hovered buttons, cards, and interactive rows |
+| `bg_input` | `#13141c` | `#e6e9f2` | Text inputs, pill badges, disabled buttons, inline/block code, spoilers, even nested replies / quoted cards |
+| `bg_input_alt` | `#171923` | `#dce0eb` | Odd-indexed nested replies |
+| `border_color` | `#2b2f40` | `#c8cede` | Standard card, button, and toolbar dividers (`1px`) |
+| `border_subtle` | `#212534` | `#d8ddeb` | Unfocused text inputs, disabled borders, nested reply borders |
+| `accent` | `#4c72d6` | `#2f56b8` | Active tab indicator, focused card border, active toggles, quote/entity links |
+| `accent_hover` | `#5d83e7` | `#244496` | Hovered active toggle buttons and primary actions |
+| `accent_green` | `#5ea832` | `#388218` | Greentext (`>quote`), author tripcodes, unread badges (`+N`), archived badges |
+| `accent_orange` | `#df7b28` | `#c96618` | Warning badges, sticky indicators, `↩ (You)` highlights |
+| `danger` | `#cf4343` | `#c23232` | 404/deleted badges, delete actions, regex/draft error indicators |
+| `danger_hover` | `#e05353` | `#a82525` | Hovered destructive buttons |
+| `text_primary` | `#f0f2f5` | `#1a1c24` | Body text, titles, active button labels |
+| `text_secondary` | `#9aa1b5` | `#555b6e` | Subtitles, pill labels, inactive toggle button text, metadata |
+| `text_muted` | `#676d82` | `#80879c` | Timestamps, placeholders, disabled text, unfocused post numbers |
+| `match_highlight` | `#eaa526` | `#f0b030` | Search match borders, `MATCH` badges, duplicate tab blink border |
+
 - **Per-Plugin Theme Overrides (`plugin_themes`):** Any plugin may override the global theme preset and/or `CustomColors`. When `keep_sidebar_global_theme == true`, the sidebar retains the global theme while the content pane uses the active plugin's override.
 - **Typography & Scaling:**
-  - `ui_scale`: `0.5..=2.5` (default `1.0`, adjusted by `Ctrl+=` / `Ctrl+-` / `Ctrl+0`).
-  - `ui_font_size`: `9..=24` (default `13`).
-  - `tab_font_size`: `9..=22` (default `12`).
-  - `post_font_size`: `9..=28` (default `13`).
+  - `ui_scale`: `0.5–2.5` (default `1.0`, adjusted by `Ctrl+=` / `Ctrl+-` / `Ctrl+0`).
+  - `ui_font_size`: `9–24` (default `13`).
+  - `tab_font_size`: `9–22` (default `12`).
+  - `post_font_size`: `9–28` (default `13`).

@@ -151,6 +151,20 @@ Allows users to back up and migrate settings across machines (`<config_dir>/<app
 ## 4. Declarative Settings UI (`scry://settings` & `SettingsWindow`)
 
 Settings are rendered from toolkit-agnostic declarative `SettingsSectionSpec` descriptors contributed by `ShellCore` and each enabled plugin:
-- **Supported Control Types:** `SectionHeader`, `Toggle`, `NumberSlider` / `NumberInput`, `TextInput`, `PathPicker`, `Dropdown`, `ColorPicker`, `KeybindCaptureRow` (interactive key-chord capture with live conflict detection across Shell, Shared, and Plugin scopes), `ActionButton` (e.g., "Import Cookies", "Clear Rolling Cache", "Export Settings Bundle"), and `InfoBanner`.
+- **Supported Control Types:** `SectionHeader`, `Toggle`, `NumberSlider` / `NumberInput`, `TextInput`, `PathRow` (editable text input + native `Browse…` picker, suppressing OS dialogs when sandboxed), `Dropdown`, `ColorPicker`, `KeybindCaptureRow`, `ActionButton`, and `InfoBanner`.
 - **Live Search:** A top search bar filters sections and rows in real time across titles, descriptions, action IDs, and current keybind strings.
 - **Standalone vs. Tab Mode:** Accessible either as an embedded tab (`scry://settings`, `Ctrl+,`) or as a detached `SettingsWindow` (`880 × 640`, min `560 × 420`).
+
+### Zero-Shift 3-Track `KeybindCaptureRow` Layout Contract
+- Row height: **`30px`** (`26px` control height, `3px` vertical gap between rows), stacking cleanly into 2 rows only when `detail_width < 500px`:
+  - **Track 1 (`Fill`):** Action label + modified dot + compact inline `⚠` cross-scope overlap badge with hover tooltip (zero page-shifting warning callouts).
+  - **Track 2 (`220px` fixed width at an identical X-coordinate across every row):** Direct-type chord input (`Unbound` placeholder) that stages edits locally without mutating other rows mid-keystroke, commits on `Enter` / `✓ Save` / blur (`""` commits `Unbound`; invalid syntax shows `danger` border and reverts on blur/`Escape`), and swaps in-place to live key capture (`● Press keys…`) with `0.0px` X/Y shift when `Record` is clicked.
+  - **Track 3 (`124px` fixed width):** `64px` `Record` / `✓ Save` button + `6px` gap + permanent `54px` `Reset` / `Cancel` button (rendered disabled/muted when unmodified rather than omitted).
+
+### Canonical Plugin Settings Section Taxonomy
+Content plugins follow a unified section order: (1) `Reading`, (2) `Session & Auth`, (3) `Archiving & Storage`, (4) plugin-specific extras, and (5) `Filters`:
+- **`chan` (5 sections):** `chan:general`, `chan:auth`, `chan:storage`, `chan:external_archives`, `chan:filters`.
+- **`x` (4 sections):** `x:reading`, `x:session`, `x:storage`, `x:filters`.
+- **`reddit` (4 sections):** `reddit:reading`, `reddit:session`, `reddit:storage`, `reddit:filters`.
+- **`rss` (2 sections):** `rss:general`, `rss:archiving`.
+- **`notes` (1 section):** `notes:general`.

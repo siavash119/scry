@@ -16,7 +16,7 @@ When a key press arrives, the runtime resolves it strictly in this order (first 
 2. **Stage 2 — Active `DockablePanel` Scope (`PanelKeybind` / `AnyPanel`):**
    - If a dockable panel is open and focused (or the binding is marked `allow_while_input_focused = true`), check panel-scoped bindings (e.g., `submit_composer` `Ctrl+Enter`/`Ctrl+s`, `paste_composer_clipboard` `Alt+v`, `attach_composer_file` `Alt+a`, `toggle_scratchpad` `Alt+n`).
 3. **Stage 3 — `CountPrefix` Digit Accumulation (when no text input is focused):**
-   - Digits `1`–`9` start or append to the pending numeric count; `0` appends to an already-started count (capped at 4 digits / `9999`).
+   - Digits `1`–`9` start or append to the pending numeric count; `0` appends to an already-started count (capped at 5 digits / `99,999`).
    - `Escape` or `Backspace` cancels/edits the pending count.
    - Any non-digit key dispatches while consuming and clearing `pending_count` (default `null` → `1`).
 4. **Stage 4 — Shell (`ShellCommand`), Shared Stream (`SharedKeybind`), and Active Plugin Keybinds:**
@@ -154,10 +154,69 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | 56 | `save_focused_media_as` | Save Focused Media As… | Tab | `Alt+Shift+s` |
 | 57 | `open_file_explorer` | Open Archive / Cache Folder in File Manager | Tab | `Ctrl+e` |
 
-### Notable Plugin-Specific Keybinds (Collision-Free with Shell & Shared)
-- **`chan`:** `toggle_post_you` (`Alt+Shift+y`), `toggle_filter_you` (filter to `(You)` replies), `fetch_captcha` (inside `QuickReply`).
-- **`x`:** `toggle_like`, `toggle_repost`, `toggle_bookmark_post`, `open_trends`.
-- **`notes`:** `toggle_scratchpad` (`Alt+n`, panel `"quick_note"`, `allow_while_input_focused = true`).
+### Plugin-Specific Keybinds (42 Actions Across 5 Plugins, Collision-Free with Shell & Shared)
+
+#### `chan` Plugin (24 Actions)
+| Section | Action ID | Scope | Default Sequences | Behavior |
+|---|---|---|---|---|
+| Post & Thread Navigation | `jump_to_new_posts` | Tab | `Alt+n` | Jump to first unread post in active thread |
+| Post & Thread Navigation | `next_page` | Tab | `L` | Next board index page |
+| Post & Thread Navigation | `prev_page` | Tab | `H` | Previous board index page |
+| Post & Thread Navigation | `navigate_next_you_reply` | Tab | `]` | Jump to next `(You)` post or reply quoting `(You)` |
+| Post & Thread Navigation | `navigate_prev_you_reply` | Tab | `[` | Jump to previous `(You)` post or reply quoting `(You)` |
+| View Modes, Media & Appearance | `toggle_catalog` | Tab | `V` | Toggle Board Index ↔ Catalog grid |
+| View Modes, Media & Appearance | `cycle_catalog_sort` | Tab | `s` | Cycle `Bump → Date → Replies → Images` |
+| View Modes, Media & Appearance | `toggle_gallery` | Tab | `v` | Toggle Thread / Container Gallery mode |
+| View Modes, Media & Appearance | `toggle_video_playback` | Tab | `Space` | Launch / toggle video playback |
+| View Modes, Media & Appearance | `toggle_video_mute` | Tab | `m` | Toggle video mute |
+| Posting & (You) | `toggle_quick_reply` | Tab (input-allowed) | `Q` | Open/close tab-scoped `QuickReply` / `NewThread` panel |
+| Posting & (You) | `toggle_post_you` | Tab | `Alt+Shift+y` | Toggle `(You)` ownership tracking in `archive.db` (`user_posts`) |
+| Quick Reply Panel | `toggle_post_preview` | Panel(`quick_reply`, input-allowed) | `Ctrl+p` | Toggle Edit / Preview in `QuickReply` |
+| Quick Reply Panel | `load_captcha` | Panel(`quick_reply`, input-allowed) | `Ctrl+r` | Load / reload CAPTCHA |
+| Quick Reply Panel | `toggle_captcha_focus` | Panel(`quick_reply`, input-allowed) | `Ctrl+k` | Cycle editor ↔ CAPTCHA challenge focus |
+| Quick Reply Panel | `qr_toggle_sage` | Panel(`quick_reply`, input-allowed) | `Alt+g` | Toggle `sage` option on draft |
+| Quick Reply Panel | `qr_toggle_spoiler` | Panel(`quick_reply`, input-allowed) | `Alt+u` | Toggle spoiler attachment flag |
+| Quick Reply Panel | `qr_toggle_randomize_filename` | Panel(`quick_reply`, input-allowed) | `Alt+f` | Toggle randomized upload filename |
+| Quick Reply Panel | `qr_toggle_pin` | Panel(`quick_reply`, input-allowed) | `Alt+i` | Toggle keeping `QuickReply` open after submit |
+| Quick Reply Panel | `qr_toggle_detach` | Panel(`quick_reply`, input-allowed) | `Alt+d` | Detach / dock `QuickReply` window |
+| Filter, Archive & Refresh | `refresh_all_threads` | Tab | `R` | Refresh all live open thread tabs |
+| Filter, Archive & Refresh | `archive_cycle_board` | Tab | `B` | Cycle board filter in Archive view |
+| Filter, Archive & Refresh | `archive_rescan` | Tab | `Alt+r` | Rescan local archive |
+| Filter, Archive & Refresh | `archive_toggle_full_media` | Tab | `F` | Toggle `Full Media` archive filter |
+
+#### `x` Plugin (14 Actions)
+| Section | Action ID | Scope | Default Sequences | Behavior |
+|---|---|---|---|---|
+| X Stream & Media | `activate_quoted_post` | Tab | `Alt+q` | Jump inline to quoted post (recording `StreamJumpList`) or open child conversation tab |
+| X Stream & Media | `toggle_hide_reposts` | Tab | `H` | Toggle hiding pure reposts on active tab |
+| X Stream & Media | `toggle_hide_before_op` | Tab | `B` | Toggle hiding conversation replies written strictly before OP (filters platform ads) |
+| X Stream & Media | `toggle_thread_mode` | Tab | `v` | Toggle `ConversationThread` between `Nested` and `Flat` chronological mode |
+| X Stream & Media | `load_more_focal` | Tab | `m` | Load more posts for focal thread/timeline |
+| X Stream & Media | `load_more_selected` | Tab | `M` | Load more replies for focused root/nested post |
+| X Stream & Media | `prev_subtab` | Tab | `[` | Previous route sub-tab (`For You`/`Following`, `Posts`/`Replies`/`Media`/`Likes`, etc.) |
+| X Stream & Media | `next_subtab` | Tab | `]` | Next route sub-tab |
+| X Stream & Media | `toggle_location_picker` | Tab | `L` | Open/close searchable 467-WOEID location picker on Trends tabs |
+| X Post Actions | `quote_focused_post` | Tab | `Q` | Open `"x_composer"` targeting Quote of focused post |
+| X Post Actions | `like_focused_post` | Tab | `f` | Optimistically like/unlike focused post |
+| X Post Actions | `bookmark_focused_post` | Tab | `s` | Optimistically bookmark/unbookmark focused post |
+| X Post Actions | `repost_focused_post` | Tab | `R` | Open inline Repost/Quote confirmation bar (or unrepost) |
+| X Composer Panel | `toggle_composer_long_form` | Panel(`x_composer`, input-allowed) | `Alt+m` | Toggle 280-char standard vs. 25,000-char long-form mode |
+
+#### `reddit` Plugin (1 Action)
+| Action ID | Scope | Default Sequences | Behavior |
+|---|---|---|---|
+| `toggle_thread_mode` | Tab | `v` | Toggle `RedditCommentTree` between `Threaded` and `Flat` chronological view |
+
+#### `rss` Plugin (2 Actions)
+| Action ID | Scope | Default Sequences | Behavior |
+|---|---|---|---|
+| `toggle_entry_read` | Tab | `m` | Toggle read/unread state on focused feed entry |
+| `toggle_unread_only` | Tab | `U` | Toggle unread-only filter on active feed or Subscriptions tab |
+
+#### `notes` Plugin (1 Action)
+| Action ID | Scope | Default Sequences | Behavior |
+|---|---|---|---|
+| `toggle_scratchpad` | Panel(`quick_note`, input-allowed) | `Alt+n` | Toggle `"quick_note"` scratchpad panel |
 
 ---
 
@@ -171,9 +230,10 @@ Used by in-page search (`/`), toolbar filters (`Ctrl+f`), `FeedFilterRule`, and 
 
 ### 4chan X Compatible Filter Engine (`chan` plugin)
 Parses 4chan X filter syntax line-by-line:
-- Format: `/regex/flags;op:only|yes|no;boards:g,v;stub:yes|no;highlight:<class>;top:yes|no`
+- **14 Filter Categories (`FilterField`):** `general`, `comment`, `subject`, `name`, `tripcode`, `uniqueid`, `postid`, `pass`, `capcode`, `flag`, `filename`, `dimensions`, `filesize`, `md5` (plus SHA-256 content hashes on LynxChan attachments).
+- **Syntax:** `/regex/flags; [sites:4chan,8chan.moe; boards:g,v; exclude:b; op:only|yes|no; file:only|no; type:subject,comment; stub|collapse_stub|highlight; top:yes|no]`
 - Comments start with `#`.
-- `stub:yes` (or `stub;`) replaces matched posts/threads with a collapsible one-line stub rather than hiding them completely; `stub:no` hides completely.
+- `stub:yes` (or `stub;` / `collapse_stub;`) replaces matched posts/threads with a collapsible one-line stub rather than hiding them completely; `stub:no` hides completely; `highlight;` outlines cards in `match_highlight`.
 - `op:only` applies only to thread OPs (catalog/board view); `op:no` applies only to replies.
 - `boards:` restricts to comma-separated board codes (supports `!board` negation).
 

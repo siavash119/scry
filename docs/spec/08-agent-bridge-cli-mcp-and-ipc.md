@@ -21,6 +21,18 @@ Every `AgentBridge` CLI subcommand executes headlessly (no GUI required) and sup
 
 Implements the Model Context Protocol over newline-delimited JSON-RPC 2.0 on `stdin` / `stdout` (`stderr` reserved for diagnostics).
 
+### Standard Client Registration Snippet
+```json
+{
+  "mcpServers": {
+    "scry": {
+      "command": "scry",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
 ### Handshake & Protocol Version
 - `protocolVersion`: **`"2024-11-05"`**
 - Supported JSON-RPC methods:

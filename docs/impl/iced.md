@@ -1,0 +1,29 @@
+# `iced` (`0.15-dev` `master`) Frontend Conventions (`crates/scry-iced`)
+
+For portable UI layout, card geometry, theme tokens, and `VirtualStream` contracts, see [`docs/spec/03-virtual-stream-and-ui.md`](../spec/03-virtual-stream-and-ui.md) and [`docs/spec/07-settings-and-persistence.md`](../spec/07-settings-and-persistence.md).
+
+---
+
+## 1. Widget & Type-Erasure Conventions
+
+- **Use `.boxed()`, NOT `.into()`:** Import `use iced::Widget;` and call `.boxed()` to convert widgets into `Element<'a, Message>`.
+- **`text_input` Value Ownership:** Pass an owned `String` (`val.clone()`) when constructing `text_input` inside borrowed iterator/loop scopes.
+- **Pure `view()`:** Never spawn network tasks or mutate persistent state inside `PluginView::view()`.
+- **Palette Resolution:** Resolve all colors exclusively from `AppPalette` via `SettingsController::{global_palette, content_palette, sidebar_palette}`.
+
+---
+
+## 2. Stream, Grid & Layout Caches
+
+- **Vertical Streams (`VirtualStream`):** Mount every multi-item vertical stream through `KeyedVirtualColumn` + `VirtualStreamController` (never unvirtualized `scrollable(column(...))`).
+- **Multi-Column Grids (`VirtualGrid`):** Mount catalogs and galleries through `scry_iced::view_virtual_grid` backed by `scry_core::UniformGridLayout` (never `row(...).wrap()`).
+- **`MeasuredLayoutCache` Locking Discipline:** Never hold a `MeasuredLayoutCache` `RwLock` guard across child widget construction, `view()`, or `layout()`. Snapshot needed dimensions inside a short scoped read lock and drop the guard first.
+- **Rich Text & Click Yielding:** Use `scry_iced::rich_text::build_iced_rich_text_spans` + `link_yielding_click_area` so inner `@mention`/`#hashtag`/URL links yield cleanly ahead of outer card click handlers.
+- **Toolbar Helpers:** Use `Toolbar::new(palette)` with `toolbar_button`, `toolbar_toggle_button`, and `toolbar_refresh_button` (which enforces `TOOLBAR_REFRESH_BUTTON_MIN_WIDTH = 104.0`).
+
+---
+
+## 3. Offscreen CPU Screenshots (`tiny-skia`)
+
+- Executed off the UI thread inside `ScreenshotWorkerPool` via `<iced::Renderer as iced::advanced::renderer::Headless>::new(settings, Some("tiny-skia"))` over pre-hydrated RGBA handles (`MediaStore::without_progressive_async()`).
+- Cards rendered with `for_screenshot: true` suppress transient keyboard focus borders (`is_selected = false`) and hover/delete chrome while preserving inline-expanded media, expanded nested replies, collapsed filter stubs, and `(You)` badges.
