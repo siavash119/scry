@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use scry_core::{
     ArchiveSettings, CardWidthMode, MediaExpansionMode, PluginCliSubcommand,
-    ScreenshotCaptureScope, ScreenshotFilenameContext, ScreenshotStorageMode, TimestampDisplayMode,
+    ScreenshotCaptureScope, ScreenshotStorageMode, TimestampDisplayMode,
 };
 use scry_runtime::cookies::SharedCookieStore;
 use scry_runtime::{
@@ -14,11 +14,11 @@ use scry_runtime::{
 
 use crate::client::{DEFAULT_REDDIT_BASE_URL, RedditClient, reddit_cookie_domain_specs};
 use crate::core::{
-    REDDIT_PLUGIN_ID, RedditCore, RedditScreenshotJob, RedditTabSession,
-    reddit_card_filename_item_id, reddit_media_key,
+    RedditCore, RedditScreenshotJob, RedditTabSession, build_screenshot_filename_context,
+    reddit_media_key,
 };
 use crate::model::route::RedditRoute;
-use crate::model::settings::{DEFAULT_REDDIT_USER_AGENT, RedditSettings, RedditThreadViewMode};
+use crate::model::settings::{DEFAULT_REDDIT_USER_AGENT, RedditSettings};
 use crate::store::RedditStore;
 
 pub const REDDIT_CLI_SUBCOMMAND_SPECS: &[PluginCliSubcommand] = &[
@@ -597,64 +597,14 @@ pub fn prepare_reddit_cli_screenshot(
         ScreenshotCaptureScope::SelectedOrFocused
     };
 
-    let item_ids: Vec<u64> = captured_cards
-        .iter()
-        .map(|(k, _)| reddit_card_filename_item_id(k))
-        .collect();
-
-    let author = tab_state
-        .thread
-        .as_ref()
-        .map(|t| t.submission.author.clone())
-        .or_else(|| {
-            tab_state
-                .listing
-                .as_ref()
-                .and_then(|p| p.submissions.first().map(|s| s.author.clone()))
-        })
-        .unwrap_or_default();
-
-    let (collection, stream_slug) = match &route {
-        RedditRoute::Subreddit { subreddit, sort, .. } => {
-            (subreddit.clone(), sort.slug().to_string())
-        }
-        RedditRoute::Thread {
-            subreddit,
-            submission_id,
-            ..
-        } => (subreddit.clone(), submission_id.clone()),
-        RedditRoute::User { username, tab, .. } => {
-            ("user".to_string(), format!("{username}_{}", tab.slug()))
-        }
-        RedditRoute::Search {
-            query, subreddit, ..
-        } => (
-            subreddit.clone().unwrap_or_else(|| "search".to_string()),
-            scry_core::sanitize_filename_slug(query),
-        ),
-    };
-
-    let mode_slug = if tab_state.thread.is_some() {
-        match tab_state.effective_thread_view_mode(&settings) {
-            RedditThreadViewMode::Threaded => "threaded",
-            RedditThreadViewMode::Flat => "flat",
-        }
-    } else {
-        "listing"
-    };
-
-    let fn_ctx = ScreenshotFilenameContext {
-        plugin: REDDIT_PLUGIN_ID.to_string(),
-        site: "reddit".to_string(),
-        collection,
-        stream: stream_slug,
-        author,
-        title: route.default_title(),
-        mode: mode_slug.to_string(),
+    let fn_ctx = build_screenshot_filename_context(
+        &route,
+        &tab_state,
+        &settings,
+        route.default_title(),
         scope,
-        item_ids,
-        is_container: false,
-    };
+        &captured_cards,
+    );
 
     let output_path = if let Some(explicit) = parsed.output {
         explicit

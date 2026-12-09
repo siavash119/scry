@@ -164,7 +164,7 @@ Single-binding universal registry (`ShellSettings::stream_keybinds` / `SharedStr
 
 ### 4.3 `RssPlugin` (`scry-plugin-rss::core` — opts into all 54 `SharedKeybind`s + 2 unique actions)
 - `toggle_entry_read` (`Tab`, `["m"]`, category `"RSS"`): Toggles read/unread state on the focused `FeedEntry`.
-- `toggle_unread_only` (`Tab`, `["u"]`, category `"RSS"`): Toggles unread-only filtering on the active feed or `Subscriptions` tab.
+- `toggle_unread_only` (`Tab`, `["U"]`, category `"RSS"`): Toggles unread-only filtering on the active feed or `Subscriptions` tab.
 
 ### 4.4 `NotesPlugin` (`scry-plugin-notes` — opts into `SharedKeybind` + 1 unique panel action)
 - Uses `SharedKeybind` `stream_top` (`g, Home`), `stream_bottom` (`G, End`), `stream_jump_back` / `stream_jump_forward` (`Ctrl+o` / `Ctrl+i`, stepping paragraph-indexed `StreamJumpList` entries recorded across multi-paragraph search jumps), `open_composer` (`a`, opens new note child tab), `reply_focused_post` (`q`, toggles `"quick_note"` scratchpad panel), and `submit_composer` (`Ctrl+Enter, Ctrl+s`, appends `"quick_note"` draft to active note).
