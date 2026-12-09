@@ -28,6 +28,39 @@ pub const CHAN_CLI_SUBCOMMANDS: &[&str] = cli::CHAN_CLI_SUBCOMMANDS;
 pub const NO_UI_RENDERER_SCREENSHOT_ERROR: &str =
     "Screenshot capture requires an offscreen UI renderer feature (enable Cargo feature `iced` or `egui`)";
 
+fn load_fallback_settings_for_context(
+    ctx: &scry_runtime::PluginContext,
+    config_file: &Option<std::path::PathBuf>,
+) -> Result<Option<model::settings::AppSettings>, String> {
+    if config_file.is_some() {
+        return Ok(None);
+    }
+    let mut settings = if ctx.config_file.exists() {
+        model::settings::AppSettings::load_from(&ctx.config_file).ok_or_else(|| {
+            format!(
+                "Failed to load configuration from {}",
+                ctx.config_file.display()
+            )
+        })?
+    } else {
+        model::settings::AppSettings::default()
+    };
+    settings.bind_default_storage_dir(ctx.default_data_subdir("storage"));
+    Ok(Some(settings))
+}
+
+fn build_cli_execution_options(ctx: &scry_runtime::PluginContext) -> cli::CliExecutionOptions {
+    cli::CliExecutionOptions {
+        cookie_file: Some(ctx.plugin_data_dir.join("cookies.json")),
+        shell_default_user_agent: Some(ctx.default_user_agent.clone()),
+        cookie_import_source: ctx.cookie_import_source.clone(),
+        is_sandboxed: ctx.is_sandboxed,
+        screenshots_directory: Some(ctx.screenshots_directory.clone()),
+        screenshot_storage_mode: ctx.screenshot_storage_mode,
+        screenshot_filename_config: ctx.screenshot_filename_config.clone(),
+    }
+}
+
 /// Executes a headless [`ChanPlugin`] CLI subcommand using the isolated plugin directories and
 /// effective theme from `ctx` when `--config` or `--directory` are not explicitly passed.
 pub fn execute_cli_with_context(
@@ -35,15 +68,124 @@ pub fn execute_cli_with_context(
     subcommand: &str,
     args: &[String],
 ) -> Result<(), i32> {
+    if subcommand == "screenshot" {
+        let cli::ExtractedChanGlobalCliFlags {
+            config_file,
+            directory,
+            remaining: screenshot_args,
+        } = match cli::extract_chan_global_cli_flags(args) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                tracing::error!(error = %err, "invalid screenshot command-line arguments");
+                eprintln!("Error: {err}");
+                return Err(1);
+            }
+        };
+        let fallback_settings = match load_fallback_settings_for_context(ctx, &config_file) {
+            Ok(settings) => settings,
+            Err(err) => {
+                tracing::error!(
+                    path = %ctx.config_file.display(),
+                    error = %err,
+                    "failed to load plugin configuration"
+                );
+                eprintln!("Error: {err}");
+                return Err(1);
+            }
+        };
+        let cli_opts = build_cli_execution_options(ctx);
+
+        type PreparedChanScreenshot = (
+            cli::PreparedScreenshotInput,
+            core::screenshot::ChanScreenshotJob,
+            Option<std::path::PathBuf>,
+        );
+        #[cfg(not(all(feature = "iced", feature = "egui")))]
+        type ChanScreenshotRenderFn =
+            fn(&PreparedChanScreenshot) -> Result<scry_runtime::CliScreenshotRenderOutput, String>;
+
+        let prepare = |parsed: &scry_runtime::CliScreenshotArgs| -> Result<PreparedChanScreenshot, String> {
+            let posts = cli::parse_chan_screenshot_posts(&parsed.posts)?;
+            let mode = cli::parse_chan_screenshot_mode(parsed.mode.as_deref())?;
+            let cli_args = cli::CliArgs {
+                command: Some(cli::CliCommand::Screenshot {
+                    target: parsed.target.clone(),
+                    posts,
+                    mode,
+                    expand_images: parsed.expand_images,
+                    width: parsed.width,
+                    output: parsed.output.clone(),
+                    clipboard: parsed.clipboard,
+                }),
+                config_file,
+                directory,
+                private: false,
+            };
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| format!("Failed to initialize async runtime for CLI: {e}"))?;
+            let mut prep = rt.block_on(cli::prepare_cli_screenshot_with_options(
+                cli_args,
+                fallback_settings,
+                &cli_opts,
+            ))?;
+            prep.effective_theme = ctx.effective_theme.clone();
+            let mut job = core::screenshot::ChanScreenshotJob::from_cli_request(&prep)?;
+            let output_path = job.save_dest.take();
+            Ok((prep, job, output_path))
+        };
+
+        #[cfg(feature = "iced")]
+        let render_iced = Some(
+            |(_prep, job, output_path): &PreparedChanScreenshot| {
+                let post_count = job.plan.post_nos.len();
+                let rendered = gui::screenshot::ScreenshotRenderJob::from_core_job(job).execute()?;
+                Ok(scry_runtime::CliScreenshotRenderOutput {
+                    png_bytes: rendered.png_bytes,
+                    width: rendered.width,
+                    height: rendered.height,
+                    output_path: output_path.clone(),
+                    summary_label: format!("{post_count} posts"),
+                })
+            },
+        );
+        #[cfg(not(feature = "iced"))]
+        let render_iced: Option<ChanScreenshotRenderFn> = None;
+
+        #[cfg(feature = "egui")]
+        let render_egui = Some(
+            |(_prep, job, output_path): &PreparedChanScreenshot| {
+                let post_count = job.plan.post_nos.len();
+                let raw = egui_view::screenshot::render_chan_screenshot_job(job)?;
+                Ok(scry_runtime::CliScreenshotRenderOutput {
+                    png_bytes: raw.png_bytes,
+                    width: raw.width,
+                    height: raw.height,
+                    output_path: output_path.clone(),
+                    summary_label: format!("{post_count} posts"),
+                })
+            },
+        );
+        #[cfg(not(feature = "egui"))]
+        let render_egui: Option<ChanScreenshotRenderFn> = None;
+
+        return scry_runtime::run_cli_screenshot_with_renderers(
+            ctx,
+            &screenshot_args,
+            "<TARGET>",
+            cli::CHAN_SCREENSHOT_CAPABILITIES,
+            prepare,
+            render_iced,
+            render_egui,
+        );
+    }
+
     let mut full_args = Vec::with_capacity(args.len() + 1);
     full_args.push(subcommand.to_string());
     full_args.extend(args.iter().cloned());
 
-    let cmd_prefix = if ctx.is_standalone {
-        ctx.app_id.clone()
-    } else {
-        format!("{} {}", ctx.app_id, ctx.plugin_id)
-    };
+    let cmd_prefix = scry_runtime::cli_invocation_prefix(ctx);
 
     let mut cli_args = match cli::CliArgs::parse_with_prefix(full_args, &cmd_prefix) {
         Ok(parsed) => parsed,
@@ -54,45 +196,20 @@ pub fn execute_cli_with_context(
         }
     };
 
-    let mut fallback_settings = None;
-    if cli_args.config_file.is_none() {
-        let mut settings = if ctx.config_file.exists() {
-            match model::settings::AppSettings::load_from(&ctx.config_file) {
-                Some(loaded) => loaded,
-                None => {
-                    tracing::error!(
-                        path = %ctx.config_file.display(),
-                        "failed to load plugin configuration"
-                    );
-                    eprintln!(
-                        "Error: Failed to load configuration from {}",
-                        ctx.config_file.display()
-                    );
-                    return Err(1);
-                }
-            }
-        } else {
-            model::settings::AppSettings::default()
-        };
-        settings.bind_default_storage_dir(ctx.default_data_subdir("storage"));
-        fallback_settings = Some(settings);
-    }
-    if !args.iter().any(|a| a == "--width" || a.starts_with("--width="))
-        && let Some(custom_w) = ctx.screenshot_render_width
-        && let Some(cli::CliCommand::Screenshot { ref mut width, .. }) = cli_args.command
-    {
-        *width = custom_w;
-    }
-
-    let cli_opts = cli::CliExecutionOptions {
-        cookie_file: Some(ctx.plugin_data_dir.join("cookies.json")),
-        shell_default_user_agent: Some(ctx.default_user_agent.clone()),
-        cookie_import_source: ctx.cookie_import_source.clone(),
-        is_sandboxed: ctx.is_sandboxed,
-        screenshots_directory: Some(ctx.screenshots_directory.clone()),
-        screenshot_storage_mode: ctx.screenshot_storage_mode,
-        screenshot_filename_config: ctx.screenshot_filename_config.clone(),
+    let fallback_settings = match load_fallback_settings_for_context(ctx, &cli_args.config_file) {
+        Ok(settings) => settings,
+        Err(err) => {
+            tracing::error!(
+                path = %ctx.config_file.display(),
+                error = %err,
+                "failed to load plugin configuration"
+            );
+            eprintln!("Error: {err}");
+            return Err(1);
+        }
     };
+
+    let cli_opts = build_cli_execution_options(ctx);
 
     match cli_args.command.clone() {
         Some(cli::CliCommand::Help) | None => {
@@ -167,93 +284,8 @@ pub fn execute_cli_with_context(
                 }
             }
         }
-        #[cfg(any(feature = "iced", feature = "egui"))]
         Some(cli::CliCommand::Screenshot { .. }) => {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| {
-                    tracing::error!(error = %e, "failed to initialize async runtime for CLI");
-                    eprintln!("Error: {}", e);
-                    1
-                })?;
-            cli_args.private = false;
-            let theme = Some(ctx.effective_theme.clone());
-            let tk = ctx.toolkit_id.trim();
-
-            let use_egui = tk.eq_ignore_ascii_case("egui")
-                || (!tk.eq_ignore_ascii_case("iced") && !cfg!(feature = "iced"));
-
-            let shot_res = if use_egui {
-                #[cfg(feature = "egui")]
-                {
-                    rt.block_on(
-                        egui_view::screenshot::execute_cli_screenshot_with_execution_options(
-                            cli_args,
-                            theme,
-                            fallback_settings,
-                            &cli_opts,
-                            ctx.is_sandboxed,
-                        ),
-                    )
-                }
-                #[cfg(not(feature = "egui"))]
-                {
-                    let _ = (cli_args, theme, fallback_settings, &cli_opts);
-                    Err(
-                        "Toolkit 'egui' is not compiled into this binary (enable Cargo feature `egui`)"
-                            .to_string(),
-                    )
-                }
-            } else {
-                #[cfg(feature = "iced")]
-                {
-                    rt.block_on(
-                        gui::screenshot::execute_cli_screenshot_with_execution_options(
-                            cli_args,
-                            theme,
-                            fallback_settings,
-                            &cli_opts,
-                            ctx.is_sandboxed,
-                        ),
-                    )
-                }
-                #[cfg(not(feature = "iced"))]
-                {
-                    let _ = (cli_args, theme, fallback_settings, &cli_opts);
-                    Err(
-                        "Toolkit 'iced' is not compiled into this binary (enable Cargo feature `iced`)"
-                            .to_string(),
-                    )
-                }
-            };
-
-            match shot_res {
-                Ok(summary) => {
-                    println!(
-                        "Screenshot saved: {} ({}x{} px, {} posts)",
-                        summary.output_path.display(),
-                        summary.width,
-                        summary.height,
-                        summary.post_count
-                    );
-                    Ok(())
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "screenshot failed");
-                    eprintln!("Error: {}", e);
-                    Err(1)
-                }
-            }
-        }
-        #[cfg(not(any(feature = "iced", feature = "egui")))]
-        Some(cli::CliCommand::Screenshot { .. }) => {
-            let _ = fallback_settings;
-            tracing::error!(
-                error = NO_UI_RENDERER_SCREENSHOT_ERROR,
-                "screenshot failed"
-            );
-            eprintln!("Error: {}", NO_UI_RENDERER_SCREENSHOT_ERROR);
+            eprintln!("Error: Unexpected screenshot dispatch");
             Err(1)
         }
         Some(cli::CliCommand::Rescan { .. }) => {
