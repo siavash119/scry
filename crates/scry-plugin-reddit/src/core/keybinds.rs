@@ -2,13 +2,14 @@
 
 use scry_core::{
     CardMediaTileKind, FlatNestedTree, FlatTreeNeighbors, MediaKey, NavAction, NestedStreamCommand,
-    NestedStreamOutcome, SharedStreamAction, StreamCommand, TimestampDisplayMode,
+    NestedStreamOutcome, ScreenshotCaptureScope, SharedStreamAction, StreamCommand,
+    TimestampDisplayMode,
 };
 use scry_runtime::plugin::{PluginCore, PluginOutcome, PluginStateRef, PluginUpdateContext};
 use scry_runtime::{
     LightboxOriginalFetcher, MediaLightboxItem, MediaLightboxRequest, ScrollAlignMode,
-    ScrollIntent, ScrollOp, ScrollSlot, StreamScrollerKind, nested_stream_outcome_to_scroll_intent,
-    open_local_folder,
+    ScrollIntent, ScrollOp, ScrollSlot, StreamScreenshotIntent, StreamScrollerKind,
+    nested_stream_outcome_to_scroll_intent, open_local_folder,
 };
 
 use crate::model::route::RedditRoute;
@@ -16,7 +17,8 @@ use crate::model::settings::RedditThreadViewMode;
 
 use super::card_spec::RedditLinkTarget;
 use super::{
-    RedditCore, RedditMessage, RedditTabSession, find_comment_in_nodes, suggested_media_filename,
+    RedditCore, RedditMessage, RedditTabSession, find_comment_in_nodes, reddit_card_stream_key,
+    suggested_media_filename,
 };
 
 impl RedditCore {
@@ -299,6 +301,26 @@ impl RedditCore {
             SharedStreamAction::Refresh => {
                 return self.update(ctx, state, RedditMessage::RefreshTab(tab_id));
             }
+            SharedStreamAction::ScreenshotSelected => {
+                return PluginOutcome::none().with_stream_screenshot(
+                    StreamScreenshotIntent::Capture {
+                        tab_id,
+                        scope: ScreenshotCaptureScope::SelectedOrFocused,
+                    },
+                );
+            }
+            SharedStreamAction::ScreenshotStream => {
+                return PluginOutcome::none().with_stream_screenshot(
+                    StreamScreenshotIntent::Capture {
+                        tab_id,
+                        scope: ScreenshotCaptureScope::FullStream,
+                    },
+                );
+            }
+            SharedStreamAction::ScreenshotSaveAs => {
+                return PluginOutcome::none()
+                    .with_stream_screenshot(StreamScreenshotIntent::SaveAs { tab_id });
+            }
             SharedStreamAction::TogglePostNesting => {
                 // `c`: on OP (0) toggle collapse of all top-level comments;
                 // on any comment (top-level or nested) toggle its top-level (`depth == 0`) ancestor.
@@ -498,14 +520,19 @@ impl RedditCore {
                     let mut load_more_target: Option<RedditLinkTarget> = None;
                     if let Some(sess) = state.tab_mut(tab_id) {
                         let is_threaded = sess.thread.is_some()
+                            && !sess.stream.is_selected_only()
                             && sess.effective_thread_view_mode(&self.settings)
                                 == RedditThreadViewMode::Threaded;
                         let use_flat_tree = is_threaded
                             || (sess.thread.is_some()
+                                && !sess.stream.is_selected_only()
                                 && !matches!(nested_cmd, NestedStreamCommand::Stream(_)));
                         let cards = sess
                             .project_cards(&self.settings, TimestampDisplayMode::SystemTime);
-                        let keys: Vec<u64> = (0..cards.len() as u64).collect();
+                        let keys: Vec<u64> = cards
+                            .iter()
+                            .map(|(k, _)| reddit_card_stream_key(k))
+                            .collect();
                         let cur_idx = if keys.is_empty() {
                             0
                         } else {
@@ -566,7 +593,10 @@ impl RedditCore {
                                     &self.settings,
                                     TimestampDisplayMode::SystemTime,
                                 );
-                                let next_keys: Vec<u64> = (0..next_cards.len() as u64).collect();
+                                let next_keys: Vec<u64> = next_cards
+                                    .iter()
+                                    .map(|(k, _)| reddit_card_stream_key(k))
+                                    .collect();
                                 let next_nav = sess
                                     .find_comment_nav_neighbors(&self.settings, cur_idx as u64)
                                     .map(|n| FlatTreeNeighbors {

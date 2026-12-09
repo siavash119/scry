@@ -11,22 +11,22 @@ use std::path::PathBuf;
 
 use scry_core::{
     ArchiveSettings, ArchiveToggleEffect, AuthRecoveryAction, AuthRecoveryState, CardWidthMode,
-    CookieDomainSpec, EphemeralMediaRole, FeedItem, MediaExpansionMode, MediaKey, NavAction,
-    PluginKeybindSpec, PluginTabStore, TabId, ThreadArchiveState, TimestampDisplayMode,
-    VirtualStream,
+    CookieDomainSpec, CustomColors, EphemeralMediaRole, FeedItem, MediaExpansionMode, MediaKey,
+    NavAction, PluginKeybindSpec, PluginTabStore, ScreenshotCaptureScope,
+    ScreenshotFilenameContext, TabId, ThreadArchiveState, TimestampDisplayMode, VirtualStream,
 };
 use scry_runtime::cookies::SharedCookieStore;
 use scry_runtime::plugin::{
     AuthRecoveryRequest, CrossUrlMode, CrossUrlRequest, PluginCore, PluginEvent,
     PluginHeaderContext, PluginOutcome, PluginSnapshot, PluginStateRef, PluginTask,
-    PluginUpdateContext, SearchStatus,
+    PluginUpdateContext, PreparedStreamScreenshot, SearchStatus,
 };
 use scry_runtime::{
     ArchiveSettingsAction, ArchiveSettingsDrafts, MediaBytesFetcher, PluginContext,
     PluginHeaderAction, PluginRouteMeta, PluginSettingsSection, SavedMediaExportRequest,
-    ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, SettingsSectionSpec, StreamScrollerKind,
-    apply_plugin_archive_override_action, format_last_refreshed_pill, is_cache_stale,
-    sanitize_saved_media_filename,
+    ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, SettingsSectionSpec,
+    StreamScreenshotIntent, StreamScrollerKind, apply_plugin_archive_override_action,
+    format_last_refreshed_pill, is_cache_stale, sanitize_saved_media_filename,
 };
 
 use crate::client::{RedditClient, RedditClientError, reddit_cookie_domain_specs};
@@ -48,6 +48,18 @@ use card_spec::{
 use settings_spec::reddit_settings_sections;
 
 pub const REDDIT_PLUGIN_ID: &str = "reddit";
+
+/// Deterministic stable `u64` stream key for a Reddit card key (`"sub:{id}"`, `"c:{id}"`,
+/// `"more:{id}"`), used by `VirtualStream` `StreamSelection` and jump-list tracking so selections
+/// remain stable across filtering, collapsing, and selected-only mode.
+pub fn reddit_card_stream_key(card_key: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in card_key.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
 
 /// Deterministic ephemeral [`MediaKey`] for a tab-scoped Reddit image/GIF/thumbnail URL.
 pub fn reddit_media_key(tab_id: TabId, is_orig: bool, url: &str) -> MediaKey {
@@ -115,6 +127,8 @@ pub struct RedditTabSession {
     pub downloaded_media: HashMap<String, MediaKey>,
     pub inflight_media: HashSet<String>,
     pub stream: VirtualStream<String>,
+    pub screenshot_status: Option<String>,
+    pub screenshot_in_progress: bool,
 }
 
 impl Default for RedditTabSession {
@@ -152,6 +166,8 @@ impl RedditTabSession {
             downloaded_media: HashMap::new(),
             inflight_media: HashSet::new(),
             stream: VirtualStream::new(),
+            screenshot_status: None,
+            screenshot_in_progress: false,
         }
     }
 
@@ -206,8 +222,30 @@ impl RedditTabSession {
     }
 
     /// Projects all visible cards in this tab (either listing submissions or submission +
-    /// flattened comment tree) into [`RedditCardSpec`]s.
+    /// flattened comment tree) into [`RedditCardSpec`]s, applying `StreamSelection`
+    /// `selected_only` filtering when active.
     pub fn project_cards(
+        &self,
+        settings: &RedditSettings,
+        timestamp_mode: TimestampDisplayMode,
+    ) -> Vec<(String, RedditCardSpec)> {
+        let mut cards = self.project_cards_unfiltered_by_selection(settings, timestamp_mode);
+        if self.stream.is_selected_only() {
+            cards.retain(|(k, _)| self.stream.is_card_selected(reddit_card_stream_key(k)));
+            let clamped_focus = if cards.is_empty() {
+                0
+            } else {
+                self.stream.focused_idx.min(cards.len() - 1)
+            };
+            for (idx, (_, spec)) in cards.iter_mut().enumerate() {
+                spec.is_focused = idx == clamped_focus;
+            }
+        }
+        cards
+    }
+
+    /// Projects all visible cards in this tab before `StreamSelection` `selected_only` filtering.
+    pub fn project_cards_unfiltered_by_selection(
         &self,
         settings: &RedditSettings,
         timestamp_mode: TimestampDisplayMode,
@@ -217,6 +255,9 @@ impl RedditTabSession {
             let sub_key = format!("sub:{}", tree.submission.id);
             let sub_idx = 0usize;
             let expanded = self.stream.media_expansion_mode(sub_idx as u64, None);
+            let sub_selected = self
+                .stream
+                .is_card_selected(reddit_card_stream_key(&sub_key));
             out.push((
                 sub_key,
                 project_submission_card(
@@ -226,7 +267,7 @@ impl RedditTabSession {
                     &self.revealed_sensitive,
                     expanded,
                     self.stream.focused_idx == sub_idx,
-                    self.stream.is_card_selected(sub_idx as u64),
+                    sub_selected,
                     true,
                 ),
             ));
@@ -283,7 +324,7 @@ impl RedditTabSession {
                             settings,
                             timestamp_mode,
                             self.stream.focused_idx == idx,
-                            self.stream.is_card_selected(idx as u64),
+                            self.stream.is_card_selected(reddit_card_stream_key(&key)),
                         );
                         // Chan-style flat card: zero indentation, parent quote jump link, reply count.
                         spec.nesting_depth = 0;
@@ -381,7 +422,7 @@ impl RedditTabSession {
                                     settings,
                                     timestamp_mode,
                                     self.stream.focused_idx == idx,
-                                    self.stream.is_card_selected(idx as u64),
+                                    self.stream.is_card_selected(reddit_card_stream_key(&key)),
                                 );
                                 if let Some(grid) = spec.media_grid.as_mut() {
                                     grid.subreddit = tree.submission.subreddit.clone();
@@ -431,6 +472,8 @@ impl RedditTabSession {
                         ));
                     } else {
                         let expanded = self.stream.media_expansion_mode(idx as u64, None);
+                        let is_selected =
+                            self.stream.is_card_selected(reddit_card_stream_key(&key));
                         out.push((
                             key,
                             project_submission_card(
@@ -440,7 +483,7 @@ impl RedditTabSession {
                                 &self.revealed_sensitive,
                                 expanded,
                                 self.stream.focused_idx == idx,
-                                self.stream.is_card_selected(idx as u64),
+                                is_selected,
                                 false,
                             ),
                         ));
@@ -464,11 +507,14 @@ impl RedditTabSession {
         settings: &RedditSettings,
         timestamp_mode: TimestampDisplayMode,
     ) -> Option<(RedditCardSpec, Vec<RedditNestedCardNode>)> {
-        if self.effective_thread_view_mode(settings) == RedditThreadViewMode::Flat {
+        if self.stream.is_selected_only()
+            || self.effective_thread_view_mode(settings) == RedditThreadViewMode::Flat
+        {
             return None;
         }
         let tree = self.thread.as_ref()?;
         let expanded = self.stream.media_expansion_mode(0, None);
+        let sub_key = format!("sub:{}", tree.submission.id);
         let op_card = project_submission_card(
             &tree.submission,
             settings,
@@ -476,7 +522,8 @@ impl RedditTabSession {
             &self.revealed_sensitive,
             expanded,
             self.stream.focused_idx == 0,
-            self.stream.is_card_selected(0),
+            self.stream
+                .is_card_selected(reddit_card_stream_key(&sub_key)),
             true,
         );
         let q = self.filter_query.trim().to_ascii_lowercase();
@@ -556,7 +603,7 @@ impl RedditTabSession {
                             settings,
                             timestamp_mode,
                             self.stream.focused_idx == idx,
-                            self.stream.is_card_selected(idx as u64),
+                            self.stream.is_card_selected(reddit_card_stream_key(&key)),
                         );
                         if let Some(grid) = s.media_grid.as_mut() {
                             grid.subreddit = subreddit.to_string();
@@ -770,6 +817,32 @@ pub struct CommentNavNeighbors {
     pub comment_id: Option<String>,
 }
 
+/// Toolkit-free offscreen capture snapshot for a [`RedditCore`] stream or CLI screenshot job.
+#[derive(Debug, Clone)]
+pub struct RedditScreenshotJob {
+    pub tab_id: TabId,
+    pub tab_state: RedditTabSession,
+    pub captured_cards: Vec<(String, RedditCardSpec)>,
+    pub settings: RedditSettings,
+    pub is_private: bool,
+    pub render_width: f32,
+    pub render_height: f32,
+    pub font_scale: f32,
+    pub crop_to_content_width: bool,
+    pub effective_theme: CustomColors,
+}
+
+/// Maps a Reddit card key (`"sub:{id}"`, `"c:{id}"`, `"more:{id}"`) to a deterministic numeric
+/// item ID for [`ScreenshotFilenameContext::item_ids`].
+pub fn reddit_card_filename_item_id(card_key: &str) -> u64 {
+    let raw = card_key
+        .strip_prefix("sub:")
+        .or_else(|| card_key.strip_prefix("c:"))
+        .or_else(|| card_key.strip_prefix("more:"))
+        .unwrap_or(card_key);
+    u64::from_str_radix(raw, 36).unwrap_or_else(|_| reddit_card_stream_key(card_key))
+}
+
 #[derive(Debug, Clone)]
 pub enum RedditMessage {
     RefreshTab(TabId),
@@ -903,6 +976,9 @@ pub enum RedditMessage {
         suggested_name: String,
         save_as: bool,
     },
+    ToggleSelectedOnly(TabId),
+    ClearSelection(TabId),
+    ScreenshotSelected(TabId),
 }
 
 fn compute_search_matches(
@@ -2090,10 +2166,14 @@ impl PluginCore for RedditCore {
                         if let Some(idx) = target_idx {
                             let prev_idx = sess.stream.focused_idx;
                             if prev_idx != idx {
+                                let prev_key = cards
+                                    .get(prev_idx)
+                                    .map(|(k, _)| reddit_card_stream_key(k))
+                                    .unwrap_or(prev_idx as u64);
                                 sess.stream
                                     .jump_list
                                     .record_jump(scry_core::StreamJumpEntry::root(
-                                        prev_idx as u64,
+                                        prev_key,
                                         sess.stream.scroll_y,
                                     ));
                                 sess.stream.focused_idx = idx;
@@ -2665,6 +2745,29 @@ impl PluginCore for RedditCore {
                 self.settings.filter_rules = parse_reddit_filter_rules_text(&raw);
                 out.save_settings = true;
             }
+            RedditMessage::ToggleSelectedOnly(tab_id) => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    if !sess.stream.is_selected_only() && sess.stream.selected_count() == 0 {
+                        // No-op when nothing is selected.
+                    } else {
+                        let _ = sess.stream.toggle_selected_only();
+                        sess.stream.focused_idx = 0;
+                        sess.stream.scroll_y = 0.0;
+                    }
+                }
+            }
+            RedditMessage::ClearSelection(tab_id) => {
+                if let Some(sess) = state.tab_mut(tab_id) {
+                    let _ = sess.stream.clear_selection();
+                }
+            }
+            RedditMessage::ScreenshotSelected(tab_id) => {
+                out.stream_screenshot_intents
+                    .push(StreamScreenshotIntent::Capture {
+                        tab_id,
+                        scope: ScreenshotCaptureScope::SelectedOrFocused,
+                    });
+            }
         }
         out
     }
@@ -2890,8 +2993,245 @@ impl PluginCore for RedditCore {
         self.build_settings_section_spec(section_id)
     }
 
+    fn cli_subcommands(&self) -> &'static [scry_core::PluginCliSubcommand] {
+        crate::cli::REDDIT_CLI_SUBCOMMAND_SPECS
+    }
+
     fn claims_cli_url(&self, _ctx: &PluginContext, url: &str) -> bool {
         RedditRoute::parse(url).is_some()
+    }
+
+    fn execute_cli(
+        &self,
+        ctx: &PluginContext,
+        subcommand: &str,
+        args: &[String],
+    ) -> Result<(), i32> {
+        crate::execute_reddit_cli_with_context(ctx, self.client.base_url(), subcommand, args)
+    }
+
+    fn archive_screenshot_dir(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Option<PathBuf> {
+        if snap.is_tab_private(tab_id) {
+            return None;
+        }
+        if let RedditRoute::Thread { submission_id, .. } = route {
+            let tab_archived = snap
+                .tab(tab_id)
+                .is_some_and(|s| s.archive_state.is_archived);
+            if tab_archived {
+                return Some(self.store.thread_screenshots_dir(submission_id));
+            }
+            return self.store.archived_thread_screenshots_dir(submission_id);
+        }
+        None
+    }
+
+    fn prepare_screenshot(
+        &mut self,
+        ctx: PluginUpdateContext,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        tab_id: TabId,
+        scope: ScreenshotCaptureScope,
+        render_width_override: Option<u32>,
+        effective_theme: CustomColors,
+    ) -> Result<PreparedStreamScreenshot, String> {
+        let Some(sess) = state.tab(tab_id) else {
+            return Err("Tab is not open or has no loaded Reddit stream".to_string());
+        };
+        let is_private = ctx.is_private || state.is_tab_private(tab_id);
+        let route = state
+            .route(tab_id)
+            .cloned()
+            .unwrap_or_else(|| sess.route.clone());
+
+        let base_cards =
+            sess.project_cards_unfiltered_by_selection(&self.settings, TimestampDisplayMode::SystemTime);
+        let visible_cards =
+            sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+
+        let mut captured_cards: Vec<(String, RedditCardSpec)> = match scope {
+            ScreenshotCaptureScope::SelectedOrFocused => {
+                if sess.stream.selected_count() > 0 {
+                    base_cards
+                        .into_iter()
+                        .filter(|(k, _)| {
+                            !k.starts_with("more:")
+                                && sess.stream.is_card_selected(reddit_card_stream_key(k))
+                        })
+                        .collect()
+                } else {
+                    visible_cards
+                        .get(sess.stream.focused_idx)
+                        .cloned()
+                        .filter(|(k, _)| !k.starts_with("more:"))
+                        .into_iter()
+                        .collect()
+                }
+            }
+            ScreenshotCaptureScope::FullStream => visible_cards
+                .into_iter()
+                .filter(|(k, _)| !k.starts_with("more:"))
+                .collect(),
+        };
+
+        if captured_cards.is_empty() {
+            return Err("No Reddit posts or comments available to screenshot on this tab".to_string());
+        }
+
+        // Suppress transient focus/selection styling on captured cards; flatten nesting depth
+        // when capturing a single card alone so it renders flush without orphan rail indents.
+        let single_card = captured_cards.len() == 1;
+        for (_, spec) in &mut captured_cards {
+            spec.is_focused = false;
+            spec.is_selected = false;
+            if single_card {
+                spec.nesting_depth = 0;
+            }
+        }
+
+        let item_ids: Vec<u64> = captured_cards
+            .iter()
+            .map(|(k, _)| reddit_card_filename_item_id(k))
+            .collect();
+
+        let author = sess
+            .thread
+            .as_ref()
+            .map(|t| t.submission.author.clone())
+            .or_else(|| {
+                sess.listing
+                    .as_ref()
+                    .and_then(|p| p.submissions.first().map(|s| s.author.clone()))
+            })
+            .unwrap_or_default();
+
+        let tab_title = state
+            .topology
+            .tab_title(tab_id)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| route.default_title());
+
+        let (collection, stream_slug) = match &route {
+            RedditRoute::Subreddit { subreddit, sort, .. } => (
+                subreddit.clone(),
+                sort.slug().to_string(),
+            ),
+            RedditRoute::Thread {
+                subreddit,
+                submission_id,
+                ..
+            } => (subreddit.clone(), submission_id.clone()),
+            RedditRoute::User { username, tab, .. } => (
+                "user".to_string(),
+                format!("{username}_{}", tab.slug()),
+            ),
+            RedditRoute::Search {
+                query, subreddit, ..
+            } => (
+                subreddit
+                    .clone()
+                    .unwrap_or_else(|| "search".to_string()),
+                scry_core::sanitize_filename_slug(query),
+            ),
+        };
+
+        let mode_slug = if sess.thread.is_some() {
+            match sess.effective_thread_view_mode(&self.settings) {
+                RedditThreadViewMode::Threaded => "threaded",
+                RedditThreadViewMode::Flat => "flat",
+            }
+        } else {
+            "listing"
+        };
+
+        let metadata = ScreenshotFilenameContext {
+            plugin: REDDIT_PLUGIN_ID.to_string(),
+            site: "reddit".to_string(),
+            collection,
+            stream: stream_slug,
+            author,
+            title: tab_title,
+            mode: mode_slug.to_string(),
+            scope,
+            item_ids,
+            is_container: false,
+        };
+
+        let archive_screenshots_dir = if !is_private
+            && let RedditRoute::Thread { submission_id, .. } = &route
+        {
+            if sess.archive_state.is_archived {
+                Some(self.store.thread_screenshots_dir(submission_id))
+            } else {
+                self.store.archived_thread_screenshots_dir(submission_id)
+            }
+        } else {
+            None
+        };
+
+        let render_width = render_width_override
+            .map(|w| (w as f32).clamp(240.0, 4096.0))
+            .unwrap_or_else(|| {
+                if sess.stream.viewport_width >= 240.0 {
+                    sess.stream.viewport_width.clamp(240.0, 4096.0)
+                } else {
+                    960.0
+                }
+            });
+        let render_height = if sess.stream.viewport_height >= 240.0 {
+            sess.stream.viewport_height.clamp(240.0, 4096.0)
+        } else {
+            720.0
+        };
+
+        let mut tab_state = sess.clone();
+        tab_state.stream.sub_focus = None;
+        tab_state.stream.viewport_width = render_width;
+        tab_state.stream.viewport_height = render_height;
+
+        let crop_to_content_width = self.settings.card_width_mode != CardWidthMode::Expand;
+
+        let job = RedditScreenshotJob {
+            tab_id,
+            tab_state,
+            captured_cards,
+            settings: self.settings.clone(),
+            is_private,
+            render_width,
+            render_height,
+            font_scale: 1.0,
+            crop_to_content_width,
+            effective_theme,
+        };
+
+        Ok(PreparedStreamScreenshot {
+            plugin_id: REDDIT_PLUGIN_ID.to_string(),
+            tab_id,
+            is_private,
+            metadata,
+            preformatted_filename: None,
+            archive_screenshots_dir,
+            payload: Box::new(job),
+        })
+    }
+
+    fn on_screenshot_status_changed(
+        &mut self,
+        tabs: &mut PluginTabStore<Self::TabState>,
+        tab_id: TabId,
+        status: Option<&str>,
+        in_progress: bool,
+    ) {
+        if let Some(sess) = tabs.get_mut(tab_id) {
+            sess.screenshot_status = status.map(str::to_string);
+            sess.screenshot_in_progress = in_progress;
+        }
     }
 
     fn agent_ops(&self) -> Option<std::sync::Arc<dyn scry_runtime::PluginAgentOps>> {
