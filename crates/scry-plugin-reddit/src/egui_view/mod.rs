@@ -1,22 +1,22 @@
 //! `egui` `0.37` [`PluginView<RedditCore>`] implementation (`RedditEguiView`).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke};
 use scry_core::{
     CardMediaTileKind, CardPadding, CardWidthMode, MIN_NESTED_CARD_WIDTH_PX,
-    NESTED_CARD_RAIL_INDENT_PX, NestedCardWidthTree, TabId, TimestampDisplayMode,
+    NESTED_CARD_RAIL_INDENT_PX, NestedCardWidthTree, TabId, TabViewCache, TimestampDisplayMode,
     VIRTUAL_STREAM_CARD_SPACING, VIRTUAL_STREAM_SENTINEL_START, child_nested_avail_width,
     compute_nested_card_outer_width, nested_card_rail_overhead, resolve_nested_tree_outer_widths,
 };
 use scry_egui::{
-    AppPalette, CardMediaGrid, CardMediaGridTile, CardSlotRects, CustomColorsExt, EguiViewContext,
-    EguiVirtualStreamState, IntoRegisteredPlugin, OffscreenRenderOptions,
-    OffscreenScreenshotRenderer, PluginSnapshot, PluginView, RegisteredPluginBundle,
-    RenderedScreenshot, UniversalCard, compute_egui_stream_geometry_key,
+    AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CardSlotRects,
+    CustomColorsExt, EguiViewContext, EguiVirtualStreamState, IntoRegisteredPlugin,
+    OffscreenRenderOptions, OffscreenScreenshotRenderer, PluginSnapshot, PluginView,
+    RegisteredPluginBundle, RenderedScreenshot, UniversalCard, compute_egui_stream_geometry_key,
     render_egui_offscreen_with_options, show_nested_card_rail, show_nested_card_rail_with_indent,
 };
 use scry_runtime::{MediaStore, ScrollIntent, SharedPrivateBytes};
@@ -33,10 +33,14 @@ use crate::model::route::{
 const LOAD_MORE_ITEM_KEY: u64 = VIRTUAL_STREAM_SENTINEL_START - 1;
 
 #[derive(Default)]
+struct RedditEguiTabCache {
+    stream: EguiVirtualStreamState<String>,
+    last_viewport: Option<(f32, f32)>,
+}
+
+#[derive(Default)]
 pub struct RedditEguiView {
-    streams: HashMap<TabId, EguiVirtualStreamState<String>>,
-    last_viewport: HashMap<TabId, (f32, f32)>,
-    private_tabs: HashSet<TabId>,
+    tabs: TabViewCache<RedditEguiTabCache>,
 }
 
 impl RedditEguiView {
@@ -46,11 +50,12 @@ impl RedditEguiView {
 
     /// Returns the per-tab [`EguiVirtualStreamState`] if this tab has been viewed.
     pub fn stream_state(&self, tab_id: TabId) -> Option<&EguiVirtualStreamState<String>> {
-        self.streams.get(&tab_id)
+        self.tabs.get(tab_id).map(|t| &t.stream)
     }
 
-    fn ensure_stream_mut(&mut self, tab_id: TabId) -> &mut EguiVirtualStreamState<String> {
-        self.streams.entry(tab_id).or_default()
+    fn ensure_tab_mut(&mut self, tab_id: TabId, is_private: bool) -> &mut RedditEguiTabCache {
+        self.tabs
+            .get_or_insert_with(tab_id, is_private, RedditEguiTabCache::default)
     }
 
     fn compute_state_hash(
@@ -78,9 +83,7 @@ impl RedditEguiView {
         collapsed_xor.hash(&mut h);
         sess.revealed_sensitive.len().hash(&mut h);
         sess.revealed_stubs.len().hash(&mut h);
-        sess.stream.expanded_media.len().hash(&mut h);
-        sess.stream.zoomed_media.len().hash(&mut h);
-        sess.stream.selection.state_hash().hash(&mut h);
+        sess.stream.layout_geometry_hash().hash(&mut h);
         timestamp_mode.hash(&mut h);
         has_load_more.hash(&mut h);
         if let Some(ref tree) = sess.thread {
@@ -994,45 +997,16 @@ impl PluginView<RedditCore> for RedditEguiView {
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     if let Some(ref rec) = sess.auth_recovery {
-                        Frame::NONE
-                            .fill(p.bg_card)
-                            .stroke(Stroke::new(1.0, p.accent_orange))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::same(10))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(crate::client::auth_recovery_title(rec.kind))
-                                        .strong()
-                                        .color(p.accent_orange),
-                                );
-                                if let Some(ref detail) = rec.detail {
-                                    ui.label(RichText::new(detail).color(p.text_secondary));
-                                }
-                                ui.add_space(4.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    if ui.button("Import Cookies").clicked() {
-                                        emit(RedditMessage::AuthRecoveryAction {
-                                            tab_id,
-                                            action: scry_core::AuthRecoveryAction::ImportFromBrowser,
-                                        });
-                                    }
-                                    if ui.button("Open in Browser").clicked() {
-                                        emit(RedditMessage::AuthRecoveryAction {
-                                            tab_id,
-                                            action: scry_core::AuthRecoveryAction::OpenBrowser,
-                                        });
-                                    }
-                                    if ui.button("Retry").clicked() {
-                                        emit(RedditMessage::AuthRecoveryAction {
-                                            tab_id,
-                                            action: scry_core::AuthRecoveryAction::Retry,
-                                        });
-                                    }
-                                });
-                                if let Some(ref fb) = rec.status_feedback {
-                                    ui.label(RichText::new(fb).size(11.0).color(p.text_muted));
-                                }
-                            });
+                        let active_src = core.cookies.cookie_import_source();
+                        let src_opts = core.cookies.available_import_sources();
+                        let resp = AuthRecoveryBanner::new(rec, &p)
+                            .id_salt(("reddit_egui_recovery", tab_id))
+                            .font_scale(font_scale)
+                            .import_source(&active_src, &src_opts)
+                            .show(ui);
+                        if let Some(action) = resp.action {
+                            emit(RedditMessage::AuthRecoveryAction { tab_id, action });
+                        }
                         if sess.error_message.is_some() {
                             ui.add_space(6.0);
                         }
@@ -1076,16 +1050,11 @@ impl PluginView<RedditCore> for RedditEguiView {
             true,
         );
 
-        let (last_y, last_vp_h) = self
+        let tab_cache = self.ensure_tab_mut(tab_id, snap.is_tab_private(tab_id));
+        let (last_y, last_vp_h) = tab_cache
             .last_viewport
-            .get(&tab_id)
-            .copied()
             .unwrap_or((sess.stream.scroll_y, sess.stream.viewport_height));
-
-        if snap.is_tab_private(tab_id) {
-            self.private_tabs.insert(tab_id);
-        }
-        let vstate = self.ensure_stream_mut(tab_id);
+        let vstate = &mut tab_cache.stream;
         vstate.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
         vstate.ensure_geometry_keys(width_key, filter_key);
         vstate.stream.expanded_media = sess.stream.expanded_media.clone();
@@ -1279,7 +1248,7 @@ impl PluginView<RedditCore> for RedditEguiView {
         if synced_viewport {
             let new_y = vstate.stream.scroll_y.max(0.0);
             let new_h = vstate.stream.viewport_height.max(0.0);
-            self.last_viewport.insert(tab_id, (new_y, new_h));
+            tab_cache.last_viewport = Some((new_y, new_h));
             if (new_y - last_y).abs() > 1.0 || (new_h - last_vp_h).abs() > 1.0 {
                 emit(RedditMessage::SyncViewport {
                     tab_id,
@@ -1291,33 +1260,30 @@ impl PluginView<RedditCore> for RedditEguiView {
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
-        self.ensure_stream_mut(intent.tab_id)
+        let is_priv = self.tabs.is_private(intent.tab_id);
+        self.ensure_tab_mut(intent.tab_id, is_priv)
+            .stream
             .queue_scroll_intent(intent);
     }
 
+    fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
+        self.tabs.stash(tab_id, is_private);
+    }
+
     fn on_tab_closed(&mut self, tab_id: TabId) {
-        self.streams.remove(&tab_id);
-        self.last_viewport.remove(&tab_id);
-        self.private_tabs.remove(&tab_id);
+        self.tabs.remove(tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
-        self.streams.remove(&tab_id);
-        self.last_viewport.remove(&tab_id);
+        self.tabs.reset(tab_id);
     }
 
     fn on_prune_closed(&mut self, retained_ids: &HashSet<TabId>) {
-        self.streams.retain(|tid, _| retained_ids.contains(tid));
-        self.last_viewport
-            .retain(|tid, _| retained_ids.contains(tid));
-        self.private_tabs.retain(|tid| retained_ids.contains(tid));
+        self.tabs.prune_closed(retained_ids);
     }
 
     fn on_all_private_closed(&mut self) {
-        for tid in self.private_tabs.drain() {
-            self.streams.remove(&tid);
-            self.last_viewport.remove(&tid);
-        }
+        self.tabs.purge_all_private();
     }
 
     fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {

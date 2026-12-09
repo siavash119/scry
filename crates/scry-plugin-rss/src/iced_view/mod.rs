@@ -1,6 +1,6 @@
 //! `iced` `0.15-dev` [`PluginView<RssCore>`] implementation (`RssIcedView`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, RwLock};
 
@@ -11,11 +11,11 @@ use scry_iced::{
     AppPalette, CardMediaGrid, CardMediaGridTile, CoreUpdateContext, CustomColorsExt,
     IntoRegisteredPlugin, KeyedVirtualColumn, MeasuredLayoutCache, MediaCache,
     OffscreenScreenshotRenderer, PageLayout, PluginSnapshot, PluginStateRef, PluginView,
-    PluginViewContext, RegisteredPluginBundle, RenderedScreenshot, SharedPrivateBytes,
-    StreamScrollFilter, Toolbar, UniversalCard, ViewEvent, VirtualSliceMountSpec,
-    card_padding_to_iced, compute_stream_geometry_key, mount_virtual_stream_slice,
-    render_element_to_rendered_screenshot, should_emit_stream_scroll, toolbar_button,
-    toolbar_button_style, toolbar_toggle_button, wrap_screenshot_card_column,
+    PluginViewContext, RegisteredPluginBundle, RenderedScreenshot, RwLockTabViewCache,
+    SharedPrivateBytes, StreamScrollFilter, Toolbar, UniversalCard, ViewEvent,
+    VirtualSliceMountSpec, card_padding_to_iced, compute_stream_geometry_key,
+    mount_virtual_stream_slice, render_element_to_rendered_screenshot, should_emit_stream_scroll,
+    toolbar_button, toolbar_button_style, toolbar_toggle_button, wrap_screenshot_card_column,
 };
 use scry_runtime::{ScrollIntent, format_post_timestamp};
 
@@ -31,8 +31,7 @@ pub enum RssIcedViewMsg {
 pub struct RssIcedView {
     smooth_keyboard_scrolling: bool,
     smooth_wheel_scrolling: bool,
-    layout_caches: RwLock<HashMap<TabId, Arc<RwLock<MeasuredLayoutCache>>>>,
-    private_tabs: RwLock<HashSet<TabId>>,
+    layout_caches: RwLockTabViewCache<Arc<RwLock<MeasuredLayoutCache>>>,
 }
 
 impl RssIcedView {
@@ -42,23 +41,18 @@ impl RssIcedView {
 
     /// Returns the per-tab [`MeasuredLayoutCache`] if this tab has been viewed.
     pub fn layout_cache(&self, tab_id: TabId) -> Option<Arc<RwLock<MeasuredLayoutCache>>> {
-        self.layout_caches
-            .read()
-            .ok()
-            .and_then(|guard| guard.get(&tab_id).cloned())
+        self.layout_caches.get_cloned(tab_id)
     }
 
-    fn layout_cache_for_tab(&self, tab_id: TabId) -> Arc<RwLock<MeasuredLayoutCache>> {
-        if let Ok(guard) = self.layout_caches.read()
-            && let Some(cache) = guard.get(&tab_id)
-        {
-            return Arc::clone(cache);
-        }
-        let fresh = Arc::new(RwLock::new(MeasuredLayoutCache::default()));
-        if let Ok(mut guard) = self.layout_caches.write() {
-            return Arc::clone(guard.entry(tab_id).or_insert_with(|| Arc::clone(&fresh)));
-        }
-        fresh
+    fn layout_cache_for_tab(
+        &self,
+        tab_id: TabId,
+        is_private: bool,
+    ) -> Arc<RwLock<MeasuredLayoutCache>> {
+        self.layout_caches
+            .get_cloned_or_insert_with(tab_id, is_private, || {
+                Arc::new(RwLock::new(MeasuredLayoutCache::default()))
+            })
     }
 
     fn compute_state_hash(
@@ -76,7 +70,7 @@ impl RssIcedView {
             acc.rotate_left(1) ^ u64::from(e.is_read) ^ e.key
         });
         read_mask.hash(&mut h);
-        sess.stream.selection.state_hash().hash(&mut h);
+        sess.stream.layout_geometry_hash().hash(&mut h);
         timestamp_mode.hash(&mut h);
         h.finish()
     }
@@ -567,10 +561,6 @@ impl PluginView<RssCore> for RssIcedView {
         let max_card_w = core.settings.max_card_width as f32;
         let card_outer_w = rss_card_outer_width(width_mode, max_card_w, stream_avail_w);
 
-        if is_priv && let Ok(mut priv_guard) = self.private_tabs.write() {
-            priv_guard.insert(tab_id);
-        }
-
         // Subscriptions strip on Subscriptions route
         if matches!(route, RssRoute::Subscriptions) {
             if sess.subscriptions.is_empty() && !sess.loading {
@@ -660,7 +650,7 @@ impl PluginView<RssCore> for RssIcedView {
                     state_hash,
                     false,
                 );
-                let measured_cache = self.layout_cache_for_tab(tab_id);
+                let measured_cache = self.layout_cache_for_tab(tab_id, is_priv);
                 let mut vcol = KeyedVirtualColumn::new(Arc::clone(&measured_cache), geometry_key)
                     .spacing(10.0)
                     .padding(0.0)
@@ -751,44 +741,24 @@ impl PluginView<RssCore> for RssIcedView {
         self.smooth_wheel_scrolling = settings.smooth_wheel_scrolling;
     }
 
+    fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
+        self.layout_caches.stash(tab_id, is_private);
+    }
+
     fn on_tab_closed(&mut self, tab_id: TabId) {
-        if let Ok(mut guard) = self.layout_caches.write() {
-            guard.remove(&tab_id);
-        }
-        if let Ok(mut priv_guard) = self.private_tabs.write() {
-            priv_guard.remove(&tab_id);
-        }
+        self.layout_caches.remove(tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
-        if let Ok(mut guard) = self.layout_caches.write() {
-            guard.remove(&tab_id);
-        }
+        self.layout_caches.reset(tab_id);
     }
 
     fn on_prune_closed(&mut self, retained_live_or_closed_ids: &HashSet<TabId>) {
-        if let Ok(mut guard) = self.layout_caches.write() {
-            guard.retain(|tid, _| retained_live_or_closed_ids.contains(tid));
-        }
-        if let Ok(mut priv_guard) = self.private_tabs.write() {
-            priv_guard.retain(|tid| retained_live_or_closed_ids.contains(tid));
-        }
+        self.layout_caches.prune_closed(retained_live_or_closed_ids);
     }
 
     fn on_all_private_closed(&mut self) {
-        let to_remove: Vec<TabId> = self
-            .private_tabs
-            .write()
-            .ok()
-            .map(|mut g| g.drain().collect())
-            .unwrap_or_default();
-        if !to_remove.is_empty()
-            && let Ok(mut guard) = self.layout_caches.write()
-        {
-            for tid in to_remove {
-                guard.remove(&tid);
-            }
-        }
+        self.layout_caches.purge_all_private();
     }
 
     fn on_core_outcome(
