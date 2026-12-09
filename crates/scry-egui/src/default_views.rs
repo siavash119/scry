@@ -30,6 +30,38 @@ use crate::virtual_stream::{
     CardSlotRects, MiddleClickAutoScroll, compute_egui_stream_geometry_key,
 };
 
+/// Renders a fixed-width toolbar `Refresh` button (`TOOLBAR_REFRESH_BUTTON_MIN_WIDTH`) driven by a
+/// [`scry_core::RefreshWave`], disabled while active so neighboring controls never shift horizontally
+/// and repeat clicks cannot trigger duplicate request storms.
+pub fn ui_toolbar_refresh_button(
+    ui: &mut egui::Ui,
+    wave: scry_core::RefreshWave,
+    palette: &AppPalette,
+) -> egui::Response {
+    let is_active = wave.is_active();
+    let label = wave.refresh_button_label();
+    let (fill, stroke, text_color) = if is_active {
+        (
+            palette.accent_hover,
+            Stroke::new(1.0, palette.accent),
+            palette.text_primary,
+        )
+    } else {
+        (
+            palette.bg_card_alt,
+            Stroke::new(1.0, palette.border_subtle),
+            palette.text_primary,
+        )
+    };
+    let btn = egui::Button::new(RichText::new(label).size(12.0).color(text_color))
+        .min_size(egui::vec2(scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH, 22.0))
+        .wrap_mode(egui::TextWrapMode::Extend)
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(4));
+    ui.add_enabled(!is_active, btn)
+}
+
 /// Per-container scroll offset and middle-click auto-scroll state for `FolderOverview`.
 #[derive(Debug, Clone, Default)]
 pub struct FolderOverviewState {
@@ -1016,7 +1048,7 @@ fn render_unified_feed(
                 if ui.small_button(sort_label).clicked() {
                     toggle_sort = true;
                 }
-                if ui.small_button("↻ Refresh").clicked() {
+                if ui_toolbar_refresh_button(ui, scry_core::RefreshWave::default(), &p).clicked() {
                     refresh_clicked = true;
                 }
                 let flt_resp = ui.add(

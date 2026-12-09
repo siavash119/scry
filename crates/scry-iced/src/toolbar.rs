@@ -188,19 +188,36 @@ pub fn toolbar_toggle_button<'a, Message: 'a + Clone>(
         .boxed()
 }
 
-/// Standard toolbar refresh button.
+/// Standard toolbar refresh button with fixed width (`TOOLBAR_REFRESH_BUTTON_MIN_WIDTH`)
+/// and non-reentrant behavior while refreshing.
 pub fn toolbar_refresh_button<'a, Message: 'a + Clone>(
     is_refreshing: bool,
     palette: &AppPalette,
     on_press: Message,
 ) -> Element<'a, Message> {
+    toolbar_refresh_button_wave(
+        scry_core::RefreshWave::from_active(is_refreshing),
+        palette,
+        on_press,
+    )
+}
+
+/// Fixed-width toolbar refresh button driven by a [`scry_core::RefreshWave`] (`↻ Refresh`,
+/// `⏳ Refreshing`, or `⏳ done/total`), disabled while active so neighboring controls never shift
+/// and repeat clicks cannot trigger duplicate request storms.
+pub fn toolbar_refresh_button_wave<'a, Message: 'a + Clone>(
+    wave: scry_core::RefreshWave,
+    palette: &AppPalette,
+    on_press: Message,
+) -> Element<'a, Message> {
     let p = *palette;
-    let label = if is_refreshing {
-        "🔄 Refreshing..."
-    } else {
-        "🔄 Refresh"
-    };
-    button(text(label).size(12).wrapping(Wrapping::None))
+    let is_refreshing = wave.is_active();
+    let label = wave.refresh_button_label();
+    let content = container(text(label).size(12).wrapping(Wrapping::None))
+        .width(Length::Fill)
+        .align_x(iced::alignment::Horizontal::Center);
+    let btn = button(content)
+        .width(Length::Fixed(scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH))
         .padding([4, 8])
         .style(move |_theme, status| {
             if is_refreshing {
@@ -208,9 +225,12 @@ pub fn toolbar_refresh_button<'a, Message: 'a + Clone>(
             } else {
                 toolbar_button_style(&p, status)
             }
-        })
-        .on_press(on_press)
-        .boxed()
+        });
+    if is_refreshing {
+        btn.boxed()
+    } else {
+        btn.on_press(on_press).boxed()
+    }
 }
 
 /// Standard full-width toolbar container wrapping the toolbar row.
@@ -553,6 +573,12 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
     pub fn refresh(mut self, is_refreshing: bool, on_press: Message) -> Self {
         self.right_items
             .push(toolbar_refresh_button(is_refreshing, &self.palette, on_press));
+        self
+    }
+
+    pub fn refresh_wave(mut self, wave: scry_core::RefreshWave, on_press: Message) -> Self {
+        self.right_items
+            .push(toolbar_refresh_button_wave(wave, &self.palette, on_press));
         self
     }
 

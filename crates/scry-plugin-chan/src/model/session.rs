@@ -684,6 +684,8 @@ pub struct TabSession {
     auth_recovery: Option<scry_core::AuthRecoveryState>,
     load_error: Option<String>,
     last_refreshed_unix: Option<i64>,
+    manual_refresh: scry_core::RefreshWave,
+    background_refresh: scry_core::RefreshWave,
     show_archive_subposts: bool,
     archive_state: scry_core::ThreadArchiveState,
     cross_quote_states: HashMap<u64, CrossQuoteState>,
@@ -728,6 +730,8 @@ impl Default for TabSession {
             auth_recovery: None,
             load_error: None,
             last_refreshed_unix: None,
+            manual_refresh: scry_core::RefreshWave::default(),
+            background_refresh: scry_core::RefreshWave::default(),
             show_archive_subposts: true,
             archive_state: scry_core::ThreadArchiveState::new(),
             cross_quote_states: HashMap::new(),
@@ -884,6 +888,22 @@ impl TabSession {
 
     pub fn last_refreshed_unix(&self) -> Option<i64> {
         self.last_refreshed_unix
+    }
+
+    pub fn manual_refresh_wave(&self) -> scry_core::RefreshWave {
+        self.manual_refresh
+    }
+
+    pub fn manual_refresh_mut(&mut self) -> &mut scry_core::RefreshWave {
+        &mut self.manual_refresh
+    }
+
+    pub fn background_refresh_wave(&self) -> scry_core::RefreshWave {
+        self.background_refresh
+    }
+
+    pub fn background_refresh_mut(&mut self) -> &mut scry_core::RefreshWave {
+        &mut self.background_refresh
     }
 
     pub fn set_last_refreshed_unix(&mut self, ts: Option<i64>) {

@@ -112,7 +112,7 @@ pub fn ui_board_view(
             if ui_toolbar_button(right_ui, "Next ▶", &p).clicked() {
                 out_messages.push(Message::Board(BoardMessage::NextPage));
             }
-            if ui_toolbar_refresh_button(right_ui, core.is_refreshing, &p).clicked() {
+            if ui_toolbar_refresh_button(right_ui, session.manual_refresh_wave(), &p).clicked() {
                 out_messages.push(Message::Board(BoardMessage::Refresh));
             }
         },

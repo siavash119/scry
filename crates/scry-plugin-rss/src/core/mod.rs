@@ -909,6 +909,9 @@ impl PluginCore for RssCore {
 
         match msg {
             RssMessage::RefreshTab(tab_id) => {
+                if state.tab(tab_id).is_some_and(|s| s.loading) {
+                    return out;
+                }
                 let is_priv = state.is_tab_private(tab_id);
                 if let Some(route) = state.route(tab_id).cloned() {
                     out.tasks = self.load_route_for_tab(tab_id, &route, &mut state, is_priv, true);

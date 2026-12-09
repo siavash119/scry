@@ -230,6 +230,10 @@ pub struct XTabSession {
     pub unread_status_ids: HashSet<u64>,
     pub highlighted_status_ids: HashSet<u64>,
     pub pending_background_poll: bool,
+    pub manual_refresh: scry_core::RefreshWave,
+    pub background_refresh: scry_core::RefreshWave,
+    pub manual_refresh_pending_children: HashSet<TabId>,
+    pub background_refresh_pending_children: HashSet<TabId>,
     pub last_refreshed_unix: Option<i64>,
     content_rev: u64,
     projection_cache: ProjectionCacheCell,
@@ -278,6 +282,10 @@ impl Default for XTabSession {
             unread_status_ids: HashSet::new(),
             highlighted_status_ids: HashSet::new(),
             pending_background_poll: false,
+            manual_refresh: scry_core::RefreshWave::default(),
+            background_refresh: scry_core::RefreshWave::default(),
+            manual_refresh_pending_children: HashSet::new(),
+            background_refresh_pending_children: HashSet::new(),
             last_refreshed_unix: None,
             content_rev: 0,
             projection_cache: ProjectionCacheCell::default(),
@@ -341,6 +349,27 @@ impl XTabSession {
             }
         }
         false
+    }
+
+    /// Returns the active manual / initial-load [`scry_core::RefreshWave`] for the toolbar
+    /// `Refresh` button. Background auto-refreshes are excluded so the button never flickers.
+    pub fn effective_manual_refresh_wave(&self) -> scry_core::RefreshWave {
+        if self.is_merged_container {
+            self.manual_refresh
+        } else if self.loading && !self.pending_background_poll {
+            scry_core::RefreshWave::single_active()
+        } else {
+            scry_core::RefreshWave::default()
+        }
+    }
+
+    /// Returns the active background auto-refresh [`scry_core::RefreshWave`] for the `Auto` pill.
+    pub fn effective_background_refresh_wave(&self) -> scry_core::RefreshWave {
+        if self.is_merged_container {
+            self.background_refresh
+        } else {
+            scry_core::RefreshWave::default()
+        }
     }
 
     pub fn is_archived(&self) -> bool {
@@ -3632,12 +3661,16 @@ impl PluginCore for XCore {
             XMessage::Noop => PluginOutcome::none(),
             XMessage::RefreshTab(tab_id) => {
                 self.client.reset_circuit_breaker();
-                if let Some(descendants) = state
+                if let Some((descendants, already_refreshing)) = state
                     .tab(tab_id)
                     .filter(|t| t.is_merged_container)
-                    .map(|t| t.container_descendants.clone())
+                    .map(|t| (t.container_descendants.clone(), t.manual_refresh.is_active()))
                 {
+                    if already_refreshing {
+                        return PluginOutcome::none();
+                    }
                     let mut tasks = Vec::new();
+                    let mut started_children = HashSet::new();
                     for (child_id, child_route) in &descendants {
                         let child_priv = state.is_tab_private(*child_id);
                         let child_tab = state.tab_or_default(*child_id, child_priv);
@@ -3647,9 +3680,25 @@ impl PluginCore for XCore {
                             child_priv,
                             child_tab,
                         ));
+                        if child_tab.loading && !child_tab.pending_background_poll {
+                            started_children.insert(*child_id);
+                        }
+                    }
+                    let is_priv = state.is_tab_private(tab_id);
+                    {
+                        let ctab = state.tab_or_default(tab_id, is_priv);
+                        ctab.manual_refresh
+                            .start_batch(started_children.len() as u32);
+                        ctab.manual_refresh_pending_children = started_children;
                     }
                     self.rebuild_merged_container_tab(tab_id, &descendants, &mut state);
                     return PluginOutcome::from_task(PluginTask::batch(tasks));
+                }
+                if state
+                    .tab(tab_id)
+                    .is_some_and(|t| t.loading && !t.pending_background_poll)
+                {
+                    return PluginOutcome::none();
                 }
                 let is_priv = state.is_tab_private(tab_id);
                 let Some(route) = state.route(tab_id).cloned() else {
@@ -5786,7 +5835,7 @@ impl PluginCore for XCore {
                 let mut tasks = Vec::new();
                 let live_ids = state.tabs.live_ids();
                 let mut polled_ids = HashSet::new();
-                for tid in live_ids {
+                for &tid in &live_ids {
                     let Some((auto_on, is_loading, is_merged, descs)) = state.tab(tid).map(|t| {
                         (
                             t.auto_refresh,
@@ -5839,6 +5888,20 @@ impl PluginCore for XCore {
                             true,
                             tab,
                         ));
+                    }
+                }
+                if !tasks.is_empty() {
+                    let merged_containers: Vec<(TabId, Vec<(TabId, XRoute)>)> = live_ids
+                        .iter()
+                        .filter_map(|&cid| {
+                            state
+                                .tab(cid)
+                                .filter(|t| t.is_merged_container)
+                                .map(|t| (cid, t.container_descendants.clone()))
+                        })
+                        .collect();
+                    for (cid, descs) in merged_containers {
+                        self.rebuild_merged_container_tab(cid, &descs, &mut state);
                     }
                 }
                 PluginOutcome::from_task(PluginTask::batch(tasks))

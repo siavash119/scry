@@ -2304,8 +2304,11 @@ impl PluginView<XCore> for XIcedView {
                 snap.is_panel_open(X_COMPOSER_PANEL_KEY),
                 ViewEvent::Core(XMessage::ToggleComposerPanel),
             )
-            .refresh(
-                tab_opt.is_some_and(|t| t.loading),
+            .refresh_wave(
+                tab_opt.map_or_else(
+                    scry_core::RefreshWave::default,
+                    XTabSession::effective_manual_refresh_wave,
+                ),
                 ViewEvent::Core(XMessage::RefreshTab(tab_id)),
             );
 
@@ -2374,6 +2377,14 @@ impl PluginView<XCore> for XIcedView {
                     ViewEvent::Core(XMessage::ClearPostSelection(container_id)),
                 );
         }
+        let bg_wave = tab_opt.map_or_else(
+            scry_core::RefreshWave::default,
+            XTabSession::effective_background_refresh_wave,
+        );
+        let manual_wave = tab_opt.map_or_else(
+            scry_core::RefreshWave::default,
+            XTabSession::effective_manual_refresh_wave,
+        );
         toolbar = toolbar
             .push_toggle_button(
                 "🔁 Hide Reposts",
@@ -2386,8 +2397,8 @@ impl PluginView<XCore> for XIcedView {
                 ViewEvent::Core(XMessage::ToggleMediaOnly(container_id)),
             )
             .push_toggle_button(
-                "🔄 Auto",
-                tab_opt.is_some_and(|t| t.auto_refresh),
+                bg_wave.auto_button_label("🔄 Auto"),
+                tab_opt.is_some_and(|t| t.auto_refresh) || bg_wave.is_active(),
                 ViewEvent::Core(XMessage::ToggleAutoRefresh(container_id)),
             )
             .push_toggle_button(
@@ -2395,10 +2406,7 @@ impl PluginView<XCore> for XIcedView {
                 snap.is_panel_open(X_COMPOSER_PANEL_KEY),
                 ViewEvent::Core(XMessage::ToggleComposerPanel),
             )
-            .refresh(
-                tab_opt.is_some_and(|t| t.loading),
-                ViewEvent::Core(XMessage::RefreshTab(container_id)),
-            );
+            .refresh_wave(manual_wave, ViewEvent::Core(XMessage::RefreshTab(container_id)));
 
         Some(self.render_stream_surface(
             core,

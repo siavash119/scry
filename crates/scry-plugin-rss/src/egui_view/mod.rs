@@ -538,9 +538,12 @@ impl PluginView<RssCore> for RssEguiView {
                             query: filter_draft,
                         });
                     }
-                    if ui
-                        .button(if sess.loading { "…" } else { "↻ Refresh" })
-                        .clicked()
+                    if scry_egui::ui_toolbar_refresh_button(
+                        ui,
+                        scry_core::RefreshWave::from_active(sess.loading),
+                        &p,
+                    )
+                    .clicked()
                     {
                         emit(RssMessage::RefreshTab(tab_id));
                     }

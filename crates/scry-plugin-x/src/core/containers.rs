@@ -28,14 +28,19 @@ impl XCore {
         let mut merged_origs: HashMap<String, MediaKey> = HashMap::new();
         let mut merged_revealed = HashSet::new();
         let mut merged_pins = HashSet::new();
-        let mut any_loading = false;
+        let mut child_load_states: Vec<(TabId, bool, bool)> = Vec::with_capacity(descendants.len());
         let mut first_auth_recovery: Option<AuthRecoveryState> = None;
 
         for (child_id, _) in descendants {
             let Some(child_tab) = state.tab(*child_id) else {
+                child_load_states.push((*child_id, false, false));
                 continue;
             };
-            any_loading |= child_tab.loading;
+            child_load_states.push((
+                *child_id,
+                child_tab.loading,
+                child_tab.pending_background_poll,
+            ));
             if first_auth_recovery.is_none() {
                 first_auth_recovery = child_tab.auth_recovery.clone();
             }
@@ -113,10 +118,61 @@ impl XCore {
         }
 
         let has_posts = !merged_posts.is_empty();
+        let live_descendant_ids: HashSet<TabId> = descendants.iter().map(|(id, _)| *id).collect();
         let ctab = state.tab_or_default(container_id, is_priv);
         ctab.is_merged_container = true;
         ctab.container_descendants = descendants.to_vec();
-        ctab.loading = any_loading;
+
+        // Prune closed/removed children from pending waves so counters can never get stuck.
+        let pruned_manual: Vec<TabId> = ctab
+            .manual_refresh_pending_children
+            .iter()
+            .copied()
+            .filter(|id| !live_descendant_ids.contains(id))
+            .collect();
+        for id in &pruned_manual {
+            ctab.manual_refresh_pending_children.remove(id);
+        }
+        if !pruned_manual.is_empty() {
+            ctab.manual_refresh.mark_settled(pruned_manual.len() as u32);
+        }
+
+        let pruned_bg: Vec<TabId> = ctab
+            .background_refresh_pending_children
+            .iter()
+            .copied()
+            .filter(|id| !live_descendant_ids.contains(id))
+            .collect();
+        for id in &pruned_bg {
+            ctab.background_refresh_pending_children.remove(id);
+        }
+        if !pruned_bg.is_empty() {
+            ctab.background_refresh.mark_settled(pruned_bg.len() as u32);
+        }
+
+        for (child_id, child_loading, child_is_bg) in child_load_states {
+            if child_loading {
+                if child_is_bg && ctab.background_refresh_pending_children.insert(child_id) {
+                    ctab.background_refresh.add_started(1);
+                }
+            } else {
+                if ctab.manual_refresh_pending_children.remove(&child_id) {
+                    ctab.manual_refresh.mark_settled(1);
+                }
+                if ctab.background_refresh_pending_children.remove(&child_id) {
+                    ctab.background_refresh.mark_settled(1);
+                }
+            }
+        }
+        if ctab.manual_refresh_pending_children.is_empty() && ctab.manual_refresh.is_active() {
+            ctab.manual_refresh.clear();
+        }
+        if ctab.background_refresh_pending_children.is_empty()
+            && ctab.background_refresh.is_active()
+        {
+            ctab.background_refresh.clear();
+        }
+        ctab.loading = ctab.manual_refresh.is_active();
         ctab.auth_recovery = if has_posts { None } else { first_auth_recovery };
         ctab.media_thumbs.extend(merged_thumbs);
         ctab.media_origs.extend(merged_origs);
@@ -461,5 +517,187 @@ impl XCore {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scry_core::{PluginTabStore, RefreshWave, TabId};
+    use scry_runtime::{MediaStore, PluginStateRef, PluginTopology, ShellWorkspace};
+
+    #[test]
+    fn merged_container_refresh_waves_separate_manual_and_staggered_background_children() {
+        let core = XCore::new();
+        let ws = ShellWorkspace::new();
+        let mut tabs = PluginTabStore::<XTabSession>::new();
+        let mut media = MediaStore::new();
+
+        let cid: TabId = 100;
+        let c1: TabId = 101;
+        let c2: TabId = 102;
+        let c3: TabId = 103;
+        let descs = vec![
+            (
+                c1,
+                XRoute::UserProfile {
+                    handle: "a".to_string(),
+                    tab: UserProfileTab::Posts,
+                },
+            ),
+            (
+                c2,
+                XRoute::UserProfile {
+                    handle: "b".to_string(),
+                    tab: UserProfileTab::Posts,
+                },
+            ),
+            (
+                c3,
+                XRoute::UserProfile {
+                    handle: "c".to_string(),
+                    tab: UserProfileTab::Posts,
+                },
+            ),
+        ];
+
+        // 1. Staggered background auto-refresh: child 1 starts -> Auto (0/1), Refresh stays idle!
+        {
+            let t1 = tabs.entry_or_default(c1, false);
+            t1.loading = true;
+            t1.pending_background_poll = true;
+        }
+        {
+            let topo = PluginTopology::new(&ws, X_PLUGIN_ID, Some(cid), &[]);
+            let mut state = PluginStateRef {
+                tabs: &mut tabs,
+                media: &mut media,
+                topology: topo,
+            };
+            core.rebuild_merged_container_tab(cid, &descs, &mut state);
+        }
+        let ctab = tabs.get(cid).expect("ctab");
+        assert_eq!(ctab.effective_manual_refresh_wave(), RefreshWave::default());
+        assert_eq!(
+            ctab.effective_background_refresh_wave().auto_button_label("🔄 Auto"),
+            "🔄 Auto (0/1)"
+        );
+
+        // Child 2 starts background poll while child 1 is still running -> Auto (0/2), Refresh still idle!
+        {
+            let t2 = tabs.entry_or_default(c2, false);
+            t2.loading = true;
+            t2.pending_background_poll = true;
+        }
+        {
+            let topo = PluginTopology::new(&ws, X_PLUGIN_ID, Some(cid), &[]);
+            let mut state = PluginStateRef {
+                tabs: &mut tabs,
+                media: &mut media,
+                topology: topo,
+            };
+            core.rebuild_merged_container_tab(cid, &descs, &mut state);
+        }
+        let ctab = tabs.get(cid).expect("ctab");
+        assert!(!ctab.effective_manual_refresh_wave().is_active());
+        assert_eq!(
+            ctab.effective_background_refresh_wave().auto_button_label("🔄 Auto"),
+            "🔄 Auto (0/2)"
+        );
+
+        // Child 1 settles -> Auto (1/2); child 2 settles -> Auto idle!
+        tabs.entry_or_default(c1, false).loading = false;
+        {
+            let topo = PluginTopology::new(&ws, X_PLUGIN_ID, Some(cid), &[]);
+            let mut state = PluginStateRef {
+                tabs: &mut tabs,
+                media: &mut media,
+                topology: topo,
+            };
+            core.rebuild_merged_container_tab(cid, &descs, &mut state);
+        }
+        assert_eq!(
+            tabs.get(cid)
+                .unwrap()
+                .effective_background_refresh_wave()
+                .auto_button_label("🔄 Auto"),
+            "🔄 Auto (1/2)"
+        );
+        tabs.entry_or_default(c2, false).loading = false;
+        {
+            let topo = PluginTopology::new(&ws, X_PLUGIN_ID, Some(cid), &[]);
+            let mut state = PluginStateRef {
+                tabs: &mut tabs,
+                media: &mut media,
+                topology: topo,
+            };
+            core.rebuild_merged_container_tab(cid, &descs, &mut state);
+        }
+        assert!(!tabs.get(cid).unwrap().effective_background_refresh_wave().is_active());
+
+        // 2. Manual batch across all 3 children -> 0/3 -> 1/3 -> child 3 closed mid-batch -> 2/3 -> 0/0!
+        for id in [c1, c2, c3] {
+            let t = tabs.entry_or_default(id, false);
+            t.loading = true;
+            t.pending_background_poll = false;
+        }
+        {
+            let ct = tabs.entry_or_default(cid, false);
+            ct.manual_refresh.start_batch(3);
+            ct.manual_refresh_pending_children = [c1, c2, c3].into_iter().collect();
+        }
+        tabs.entry_or_default(c1, false).loading = false;
+        {
+            let topo = PluginTopology::new(&ws, X_PLUGIN_ID, Some(cid), &[]);
+            let mut state = PluginStateRef {
+                tabs: &mut tabs,
+                media: &mut media,
+                topology: topo,
+            };
+            core.rebuild_merged_container_tab(cid, &descs, &mut state);
+        }
+        assert_eq!(
+            tabs.get(cid)
+                .unwrap()
+                .effective_manual_refresh_wave()
+                .refresh_button_label(),
+            "⏳ 1/3"
+        );
+        // Close child 3 while still loading -> pruned & settled to 2/3!
+        let remaining_descs = vec![descs[0].clone(), descs[1].clone()];
+        {
+            let topo = PluginTopology::new(&ws, X_PLUGIN_ID, Some(cid), &[]);
+            let mut state = PluginStateRef {
+                tabs: &mut tabs,
+                media: &mut media,
+                topology: topo,
+            };
+            core.rebuild_merged_container_tab(cid, &remaining_descs, &mut state);
+        }
+        assert_eq!(
+            tabs.get(cid)
+                .unwrap()
+                .effective_manual_refresh_wave()
+                .refresh_button_label(),
+            "⏳ 2/3"
+        );
+        // Settle child 2 -> back to idle "↻ Refresh"!
+        tabs.entry_or_default(c2, false).loading = false;
+        {
+            let topo = PluginTopology::new(&ws, X_PLUGIN_ID, Some(cid), &[]);
+            let mut state = PluginStateRef {
+                tabs: &mut tabs,
+                media: &mut media,
+                topology: topo,
+            };
+            core.rebuild_merged_container_tab(cid, &remaining_descs, &mut state);
+        }
+        assert_eq!(
+            tabs.get(cid)
+                .unwrap()
+                .effective_manual_refresh_wave()
+                .refresh_button_label(),
+            "↻ Refresh"
+        );
     }
 }

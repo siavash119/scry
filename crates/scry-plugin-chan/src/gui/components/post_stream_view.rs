@@ -318,6 +318,10 @@ impl PostStreamView {
                     .push_pill(format!("{} threads", child_thread_count))
                     .push_pill(format!("{} posts", total_posts))
                     .push_pill(format!("{} images", total_images));
+                let bg_wave = ctx.tab_state.background_refresh_wave();
+                if bg_wave.is_active() {
+                    toolbar = toolbar.push_pill(bg_wave.auto_button_label("⏱ Auto"));
+                }
             }
         }
 
