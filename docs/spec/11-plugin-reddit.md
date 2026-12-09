@@ -1,0 +1,102 @@
+# 11 — Plugin Specification: `reddit` (Read-Only Reddit Reader & Archiver)
+
+- **Plugin ID:** `"reddit"`
+- **Icon:** `"👽"`
+- **Cookie Domain:** `reddit.com` (aliases: `www.reddit.com`, `old.reddit.com`, `sh.reddit.com`, `np.reddit.com`, `m.reddit.com`, `oauth.reddit.com`; access cookies: `cf_clearance`, `edgebucket`, `over18`).
+
+---
+
+## 1. Supported Routes & Shorthands
+
+Accepted hosts: `reddit.com`, `www.reddit.com`, `old.reddit.com`, `new.reddit.com`, `np.reddit.com`, `m.reddit.com`, `sh.reddit.com`, plus `redd.it/<submission_id>`.
+Accepted shorthands: `r/<sub>[/sort]`, `/r/<sub>[/sort]` (including multireddits like `r/rust+programming`), `u/<name>`, `/u/<name>`, `user/<name>`, `/user/<name>`, and `r:<path>` via `ShortProtocol`.
+
+| Route Variant | Parameters |
+|---|---|
+| `Subreddit` | `subreddit` (root `/` defaults to `"popular"`), `sort`: `Hot \| New \| Top \| Rising`, `time`: `Hour \| Day \| Week \| Month \| Year \| All \| null` |
+| `Thread` | `subreddit`, `submission_id`, `slug?`, `comment_id?`, `sort`: `Best (confidence) \| Top \| New \| Controversial \| Old \| Qa \| null` |
+| `User` | `username`, `tab`: `Overview \| Submitted \| Comments`, `sort`, `time` |
+| `Search` | `query`, `subreddit?`, `sort`: `Relevance \| Hot \| Top \| New \| Comments`, `time` |
+
+---
+
+## 2. Wire Protocol (HTML Scraper + JSON Endpoints)
+
+Default base URL: `https://www.reddit.com`.
+
+### 2.1 Subreddit Listings (HTML-First with JSON Fallback)
+- Primary fetch: `GET https://old.reddit.com/r/{sub}/{sort}/[?t={time}][&count=25&after={cursor}]`.
+- Parser (`parse_subreddit_html`) supports **both** HTML dialects without a webview:
+  1. **Shreddit SSR HTML:** `<shreddit-post ...>` elements (skipping `is-promoted`/`promoted`) + `more-posts-cursor` / `faceplate-partial` pagination cursors.
+  2. **Old Reddit HTML:** `<div class="... thing ..." data-fullname="t3_...">` elements + `next-button` `after=` pagination links.
+- If the response body is JSON (e.g., from a local mock or direct JSON endpoint), falls back cleanly to standard Reddit Listing JSON parsing.
+
+### 2.2 JSON Endpoints (`raw_json=1`)
+- **Subreddit JSON helper:** `{base}/r/{sub}/{sort}.json?raw_json=1&limit=25[&t={time}][&after={cursor}]`
+- **Thread + Comments:** `{base}/r/{sub}/comments/{id}[/_/{comment_id}].json?raw_json=1[&sort={sort}]` (returns 2-element JSON array `[submission_listing, comments_listing]`)
+- **User Profile:** `{base}/user/{user}/{tab}.json?raw_json=1&sort={sort}&limit=25[&t={time}][&after={cursor}]`
+- **Search:** `{base}[/r/{sub}]/search.json?raw_json=1&q={q}[&restrict_sr=1]&sort={sort}&limit=25[&t={time}][&after={cursor}]`
+- **`more` Comment Expansion:** `GET {base}/api/morechildren.json?api_type=json&raw_json=1&link_id={t3_id}&children={id1,id2,...}` (batched up to **50** IDs per request).
+
+---
+
+## 3. Comment Tree & Media Normalization
+
+### Comment Tree (`RedditCommentTree`)
+- Tree nodes are either `Comment { comment, replies[] }` or `More { id, parent_id, depth, count, children_ids[] }`.
+- Expanding a `More` stub parses `json.data.things` (`t1` comments + nested `more` stubs), reconstructs parent-child hierarchy via `parent_id`, recomputes depths recursively, and splices the new nodes in place of the stub.
+- Supports two stream projections:
+  1. **Threaded DFS (`flatten_visible(collapsed_ids)`):** Pre-order traversal honoring collapsed branches (displaying hidden descendant counts) and navigated via `h`/`l`/`c`/`C`.
+  2. **Chronological (`flatten_chronological()`):** Flat sort by `(created_utc, id)`.
+- **Comment Inline Media:** Extracts `comment.data.media_metadata` (`s.gif` / `s.u`, preview `p.last()`) and body tokens `![gif](giphy|<ID>)` → `https://media.giphy.com/media/{id}/giphy.gif` (thumb `200w.gif`) and `![img](<media_id>)`.
+
+### Submission Media Classification (`RedditMediaKind`)
+Classified in strict priority order (preserving `crosspost` metadata from `crosspost_parent_list[0]`):
+1. **`Video`:** `is_video` or `secure_media.reddit_video` / `media.reddit_video` (`fallback_url`, `dash_url`, `poster_url`, `duration`, `width`, `height`).
+2. **`Gallery`:** `is_gallery` — iterates `gallery_data.items` in order, resolving each `media_id` via `media_metadata[media_id]` (`s.u`/`s.gif`, `p.last().u` thumb, `s.x`/`s.y`, `caption`); falls back to `ExternalLink` if empty.
+3. **`SelfText`:** `is_self == true`.
+4. **`Image`:** Giphy URL resolution, direct image extension (`.jpg`/`.jpeg`/`.png`/`.gif`/`.webp`), or `domain == "i.redd.it"`.
+5. **`ExternalLink`:** Fallback with `url`, `domain`, `thumb_url`.
+
+---
+
+## 4. SQLite Schema (`<data_dir>/plugins/reddit/reddit_store.sqlite`)
+
+Mode `0600`, WAL. Archived media is stored in `<data_dir>/plugins/reddit/media/`; rolling media in `<rolling_cache_root>/reddit/`.
+
+```sql
+CREATE TABLE IF NOT EXISTS reddit_listings (
+    cache_key TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    cached_at_unix INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reddit_threads (
+    submission_id TEXT PRIMARY KEY,
+    subreddit TEXT NOT NULL,
+    title TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    archived INTEGER NOT NULL DEFAULT 0,
+    full_media_archived INTEGER NOT NULL DEFAULT 0,
+    cached_at_unix INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_reddit_threads_archived_ts
+    ON reddit_threads (archived, cached_at_unix DESC);
+
+CREATE TABLE IF NOT EXISTS reddit_media (
+    url_hash TEXT PRIMARY KEY,
+    submission_id TEXT,
+    rel_path TEXT NOT NULL,
+    byte_len INTEGER NOT NULL,
+    cached_at_unix INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_reddit_media_submission
+    ON reddit_media (submission_id);
+```
+
+---
+
+## 5. CLI Subcommands
+
+- `scry reddit download <URL>` — Archive a Reddit thread (metadata + media).
+- `scry reddit screenshot <URL> [--width N]` — Render offscreen PNG of a Reddit submission/thread.

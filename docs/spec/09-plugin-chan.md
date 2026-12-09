@@ -1,0 +1,146 @@
+# 09 — Plugin Specification: `chan` (4chan & 8chan.moe / LynxChan)
+
+- **Plugin ID:** `"chan"`
+- **Icon:** `"🍀"`
+- **Standalone Profile:** `scry-chan`
+- **Cookie Domain:** `4chan.org` (aliases: `4channel.org`, `4cdn.org`; bare fallback `"4chan_pass"`), plus per-site `8chan.moe`.
+
+---
+
+## 1. Supported Sites & URL Routing
+
+`chan` supports two site dialects via a unified `ChanSite` abstraction:
+
+| Site ID | Dialect | Canonical Web Origin | API Base | Media Base | Static / Sys Base |
+|---|---|---|---|---|---|
+| `"4chan"` | `FourChan` | `https://boards.4chan.org` | `https://a.4cdn.org` | `https://i.4cdn.org` | `https://s.4cdn.org` / `https://sys.4chan.org` |
+| `"8chan"` | `LynxChan` | `https://8chan.moe` | `https://8chan.moe` | `https://8chan.moe` | `https://8chan.moe` |
+
+### Route Types
+- **Board Catalog:** `https://boards.4chan.org/{board}/[catalog]`, `4:{board}/`, `https://8chan.moe/{board}/[catalog.html]`, `8:{board}/`
+- **Board Index Page:** `https://boards.4chan.org/{board}/{page}`
+- **Thread:** `https://boards.4chan.org/{board}/thread/{thread_no}[#p{post_no}]`, `https://8chan.moe/{board}/res/{thread_no}.html[#q{post_no}]`
+- **Merged Multi-Board Container:** When a `"Container"` tab contains multiple `chan` board/catalog tabs, `"PluginMerged"` displays a combined deduplicated catalog sorted by bump/reply/creation order.
+
+---
+
+## 2. Wire Protocols
+
+### 2.1 4chan Read-Only JSON & Media Endpoints
+- Boards list: `GET {api_base}/boards.json`
+- Catalog: `GET {api_base}/{board}/catalog.json`
+- Threads index: `GET {api_base}/{board}/threads.json`
+- Board index page: `GET {api_base}/{board}/{page}.json` (`page >= 1`)
+- Thread JSON: `GET {api_base}/{board}/thread/{thread_no}.json` (supports `If-Modified-Since` using `http_validators` table; `304 Not Modified` preserves cached thread)
+- Board archive list: `GET {api_base}/{board}/archive.json`
+- Full media: `GET {image_base}/{board}/{tim}{ext}`
+- Thumbnail: `GET {image_base}/{board}/{tim}s.jpg`
+- Spoiler / Flags: `GET {static_base}/image/spoiler[-{cs}].png`, `GET {static_base}/image/country/[troll/]{code}.gif`
+
+### 2.2 4chan Posting, T-Captcha, Deletion & Pass Auth
+- **T-Captcha Challenge:** `GET {sys_base}/captcha?board={board}[&thread_id={thread_no}][&ticket={ticket}]`
+  - Parses raw JSON or `.postMessage({"twister":{...}})` HTML wrapper.
+  - Handles `"challenge": "noop"`, multi-choice image grid `tasks` (stripping hidden decoy spans with `display:none`/`opacity:0`/`width<3px`), legacy slider `img`/`bg` PNGs, and `pcd`/`cd`/`cd_until` cooldowns while preserving `ticket` (or clearing when `"ticket": false`).
+  - Detects `mcl.spur.us` / Cloudflare interstitials and surfaces `AuthRecoveryState`.
+- **Submit Thread / Reply:** `POST {sys_base}/{board}/post` (`multipart/form-data`, `Referer: https://boards.4chan.org/{board}/`, `Origin: https://boards.4chan.org`)
+  - Fields: `MAX_FILE_SIZE=10485760`, `mode=regist`, optional `resto`, `name`, `email`, `sub`, `com`, `pwd`, optional `spoiler=on`, optional `t-challenge` + `t-response`, optional `upfile`.
+  - Parses `<!-- thread:{t},no:{p} -->` on success (auto-recording `(You)` in `user_posts`) or `id="errmsg"` on failure.
+- **Delete Post / File:** `POST {sys_base}/{board}/imgboard.php` (`application/x-www-form-urlencoded`): `mode=usrdel&{post_no}=delete&pwd={pwd}[&onlyimgdel=on]`.
+- **4chan Pass Login:** `POST {sys_base}/auth` (`application/x-www-form-urlencoded`): `act=do_login&id={token}&pin={pin}&long_login=1`.
+- **Email Verification Sign-In:** `{sys_base}/signin`.
+
+### 2.3 8chan.moe / LynxChan Protocol
+- Catalog: `GET https://8chan.moe/{board}/catalog.json`
+- Thread: `GET https://8chan.moe/{board}/res/{thread_no}.json`
+- Multi-file attachments: Each post may contain `files[]` with `path` (full media) and `thumb` (thumbnail), resolved against `https://8chan.moe`. Supports SHA-256 verification (`op_media_sha256`).
+- Posting & CAPTCHA: LynxChan `captcha.js`, `newThread.js`, `replyThread.js`, `contentActions.js` (deletion) using session cookies and `bypassId`.
+
+### 2.4 External Archives (FoolFuuka 404 Catchup)
+- Supports FoolFuuka REST JSON providers only (`import_4chan_x_archives_json` imports `"software": "foolfuuka"` and skips HTML-only `"fuuka"`).
+- Default prioritized providers: `desuarchive` (`https://desuarchive.org`), `4plebs` (`https://archive.4plebs.org`), `b4k` (`https://arch.b4k.dev`), `thebarchive` (`https://thebarchive.com`), `palanq` (`https://archive.palanq.win`).
+- Endpoints:
+  - Thread catchup: `GET {base_url}/_/api/chan/thread/?board={board}&num={thread_no}`
+  - Single-post cross-thread lookup: `GET {base_url}/_/api/chan/post/?board={board}&num={post_no}`
+- On live `404`, if `!thread.external_archive_synced`, queries matching enabled providers for the board, normalizes `comment_processed` quote links (`/<board>/thread/<t>/#<p>`, `/<board>/post/<p>`, `#q<p>`) back to `>>p` / `>>>/board/p`, merges missing posts, and sets `external_archive_synced = true`.
+
+---
+
+## 3. SQLite Schema (`<storage_dir>/archive.db`)
+
+Location: `<data_dir>/plugins/chan/storage/archive.db` (mode `0600`, WAL). Rolling cache threads in `<rolling_cache_root>/chan/` are **NEVER** indexed in `archive.db`.
+
+```sql
+CREATE TABLE IF NOT EXISTS threads (
+    site TEXT NOT NULL DEFAULT '4chan',
+    board TEXT NOT NULL,
+    thread_no INTEGER NOT NULL,
+    op_time INTEGER NOT NULL,
+    last_modified INTEGER NOT NULL,
+    subject TEXT,
+    comment TEXT,
+    author TEXT,
+    tripcode TEXT,
+    replies_count INTEGER NOT NULL,
+    images_count INTEGER NOT NULL,
+    is_closed INTEGER NOT NULL DEFAULT 0,
+    is_sticky INTEGER NOT NULL DEFAULT 0,
+    is_dead INTEGER NOT NULL DEFAULT 0,
+    op_media_tim INTEGER,
+    op_media_filename TEXT,
+    op_media_ext TEXT,
+    op_media_w INTEGER,
+    op_media_h INTEGER,
+    op_media_size INTEGER,
+    op_media_md5 TEXT,
+    op_media_sha256 TEXT,
+    folder_path TEXT NOT NULL,
+    has_thumbnail INTEGER NOT NULL DEFAULT 0,
+    has_original_media INTEGER NOT NULL DEFAULT 0,
+    is_fully_archived INTEGER NOT NULL DEFAULT 0,
+    scanned_at INTEGER NOT NULL,
+    PRIMARY KEY (site, board, thread_no)
+);
+CREATE INDEX IF NOT EXISTS idx_threads_site_board ON threads(site, board);
+CREATE INDEX IF NOT EXISTS idx_threads_op_time ON threads(op_time);
+CREATE INDEX IF NOT EXISTS idx_threads_last_modified ON threads(last_modified);
+CREATE INDEX IF NOT EXISTS idx_threads_site_board_op_time ON threads(site, board, op_time DESC);
+
+CREATE TABLE IF NOT EXISTS user_posts (
+    site TEXT NOT NULL DEFAULT '4chan',
+    board TEXT NOT NULL,
+    thread_no INTEGER NOT NULL,
+    post_no INTEGER NOT NULL,
+    password TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (site, board, post_no)
+);
+CREATE INDEX IF NOT EXISTS idx_user_posts_site_thread ON user_posts(site, board, thread_no);
+
+CREATE TABLE IF NOT EXISTS post_index (
+    site TEXT NOT NULL DEFAULT '4chan',
+    board TEXT NOT NULL,
+    post_no INTEGER NOT NULL,
+    thread_no INTEGER NOT NULL,
+    PRIMARY KEY (site, board, post_no)
+);
+CREATE INDEX IF NOT EXISTS idx_post_index_site_thread ON post_index(site, board, thread_no);
+
+CREATE TABLE IF NOT EXISTS http_validators (
+    site TEXT NOT NULL,
+    url TEXT NOT NULL,
+    last_modified TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (site, url)
+);
+```
+
+### Thread Folder Layout
+Default `ArchiveNamingConfig`: `{storage_dir}/{site}/{board}/{YYYY-MM}/{thread_no}/` containing `thread.json`, `thumbs/`, `media/`, and optional `screenshots/`.
+
+---
+
+## 4. Behavioral Features & CLI Subcommands
+
+- **`(You)` Tracking:** Posts created via `QuickReply` or manually marked via `toggle_post_you` (`Alt+Shift+y`) are recorded in `user_posts`. Quotes to `(You)` posts highlight the replying post and increment the tab's `highlight_count` badge (triggering desktop notifications when configured).
+- **4chan X Filters:** Evaluates user filter rules (`stub;`, `op:only`, `boards:`) in real time on catalogs and threads.
+- **CLI Subcommands (`scry chan ...` / `scry-chan ...`):** `import-cookies`, `download <URL>`, `screenshot <TARGET> [--posts ...] [--mode ...] [--width N]`, `rescan`, `rebuild-db`.

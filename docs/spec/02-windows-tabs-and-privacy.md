@@ -1,0 +1,142 @@
+# 02 — Windows, Tabs, Tree Structure, History & Privacy
+
+## 1. Multi-Window Workspace (`WindowWorkspace`)
+
+Scry manages one or more top-level OS windows inside a single `WindowWorkspace`:
+
+- Each window has a unique runtime `WindowId`, dimensions (`width`, `height`, defaults `1280 × 840`, minimums `480 × 360`), `sidebar_visible` (default `true`), `is_private_window` (default `false`), and its own independent `TabTree`.
+- Exactly one window is tracked as `focused_window_index`.
+- **Undo Stacks (workspace-global, capped at 100 entries each):**
+  - `closed_tabs`: LIFO stack of `ClosedTabEntry` (`{ subtree: TabSubtree }`). Reopening (`Ctrl+Shift+t`) restores the entire closed subtree at its original `old_parent_id` and `old_sibling_index` (or at the root if `old_parent_id` no longer exists).
+  - `closed_windows`: LIFO stack of `ClosedWindowEntry` (`{ window: WindowTreeSnapshot }`). Reopening (`Ctrl+Shift+n`) recreates the window with its full `TabTree`.
+  - **Privacy invariant:** Closing a `PrivateTab` or a private window **MUST NEVER** push an entry onto `closed_tabs` or `closed_windows`.
+
+---
+
+## 2. Tree Style Tabs (`TabTree`)
+
+Each window owns a forest of `TabNode`s ordered by `root_tabs: uint64[]` and per-node `children: uint64[]`.
+
+### `TabNode` Data Model
+| Field | Type | Invariants |
+|---|---|---|
+| `id` | `uint64` | Strictly monotonic unique ID within the session (`>= 1`). |
+| `parent_id` | `uint64 \| null` | `null` iff `id` is in `root_tabs`. Acyclic invariant enforced on every reparenting operation. |
+| `children` | `uint64[]` | Ordered list of direct child IDs. Every child's `parent_id == this.id`. |
+| `title` | `string` | Display label in sidebar & window title. Editable via `F2` (`rename_active_tab`). |
+| `kind` | `ShellTabKind` | One of: `"Blank"`, `"Container"`, or `{"View": PluginRoute}`. |
+| `is_collapsed` | `boolean` | When `true`, descendants are hidden in the sidebar tree (does not affect `children` list). |
+| `badge` | `TabBadge` | `{ primary_count?, highlight_count?, highlight_label?, alert_label? }` (e.g., unread count, `(You)` reply count, `"404"` dead alert). |
+| `is_private` | `boolean` | `true` for `PrivateTab`s. |
+| `route_history` | `RouteHistory` | Per-tab Back/Forward stack (max 64 entries per direction). |
+| `container_view_mode` | `ContainerViewMode` | `"Auto" \| "PluginMerged" \| "UnifiedFeed" \| "FolderOverview"` (meaningful when `kind == "Container"` or when viewing a parent tab with children). |
+
+### Tree Operations & Invariants
+1. **Visible Traversal Order:** Depth-first pre-order over `root_tabs`, skipping descendants of any node with `is_collapsed == true`. `select_next_tab` / `select_prev_tab` wrap around this visible order.
+2. **Sibling & Hierarchy Navigation:**
+   - `switch_parent_tab`: Focus `active.parent_id` if present.
+   - `switch_child_tab`: Expand `active` if collapsed, then focus `active.children[0]` if present.
+   - `switch_prev_sibling_tab` / `switch_next_sibling_tab`: Move to adjacent sibling in the same parent's `children` (or `root_tabs`).
+3. **Structural Edits:**
+   - `move_tab_up` / `move_tab_down`: Swap with previous/next sibling (preserving entire subtree).
+   - `increase_indent`: Reparent `active` as the last child of its immediately preceding sibling.
+   - `decrease_indent`: Reparent `active` as the immediate next sibling of its current `parent_id`.
+   - **Drag-and-drop:** Supports dropping a tab *before*, *after*, or *inside* (as child of) another tab. Dropping a node onto itself or any of its descendants **MUST** be rejected.
+4. **Closing & Subtree Promotion:**
+   - `close_active_tab`: Closes the active tab and its descendants (or promotes children if configured; default closes subtree as a unit and records a single `ClosedTabEntry` for non-private subtrees).
+   - `close_child_tabs`: Closes all direct and indirect descendants of the active tab while keeping the active tab open.
+   - **Dead-Tab Promotion (`close_subtree_dead_tabs` / `close_window_dead_tabs`):**
+     - A tab is "dead" when its `badge.alert_label` indicates a 404/archived-dead terminal state (e.g., 4chan 404 thread).
+     - Closing dead tabs **MUST** promote any living children of a closed dead tab up to the dead tab's parent so living sub-threads are never accidentally lost.
+5. **Move to New Window (`move_tab_to_new_window`):**
+   - Detaches `active` and its entire subtree from the current window and inserts it as the root of a newly created window. If the moved root is a `PrivateTab`, the new window inherits `is_private_window = true`.
+
+---
+
+## 3. Per-Tab Navigation History (`RouteHistory`)
+
+Each `TabNode` maintains `back_stack` and `forward_stack` of `RouteHistoryEntry { title, kind }`, each capped at **64** entries:
+
+- **Navigate to new route:** Push the current `{ title, kind }` onto `back_stack` (evicting oldest if `len == 64`) and clear `forward_stack`.
+- **Navigate Back (`Alt+[`):** Pop from `back_stack`, push current onto `forward_stack`, restore popped `{ title, kind }`.
+- **Navigate Forward (`Alt+]`):** Pop from `forward_stack`, push current onto `back_stack`, restore popped `{ title, kind }`.
+- Navigating to the exact same canonical `uri` is a no-op (does not duplicate history entries).
+
+---
+
+## 4. Privacy Model (`PrivateTab` Contagion & Purge)
+
+Private browsing is enforced at the domain and runtime layers with strict contagion and zero-leak guarantees:
+
+### Contagion Rules
+1. Any tab opened inside a window with `is_private_window == true` **MUST** have `is_private = true`.
+2. Any child tab opened from a parent tab with `is_private == true` **MUST** inherit `is_private = true` (even inside a normal window).
+3. Any tab explicitly opened via `new_private_tab` (`Ctrl+Alt+t`), `stream_open_private` (`Ctrl+Alt+o`), or `stream_open_private_background` (`Alt+Shift+o`) has `is_private = true`.
+4. Private status is sticky for the lifetime of the tab (cannot be downgraded to non-private).
+
+### Zero-Leakage Invariants
+While `is_private == true`, the shell and all plugins **MUST NOT**:
+- Persist the tab or its window into `tab_tree_session.json`.
+- Push the tab onto `closed_tabs` / `closed_windows`.
+- Record visits in `visit_history.json`.
+- Write fetched posts, threads, feeds, notes, or media into SQLite stores or `RollingCache`.
+- Auto-save screenshots to disk (screenshots from a `PrivateTab` go to clipboard only unless the user explicitly invokes Save As).
+- Send account-class cookies unless `use_account_cookies_in_private_tabs == true` (access-class cookies such as Cloudflare clearance MAY be shared; see `06-networking-cookies-and-rate-limiting.md`).
+
+### Total Purge (`AllPrivateClosed`)
+The instant the count of open `PrivateTab`s across all windows transitions from `> 0` to `0`, the runtime **MUST** synchronously trigger `AllPrivateClosed`:
+1. Clear `SharedCookieStore` private RAM overlay and private User-Agent overrides.
+2. Increment `MediaStore` private cache epoch and evict all private media keys.
+3. Increment `private_screenshot_epoch` (cancelling any in-flight private screenshot jobs) and clear the OS clipboard if the last clipboard write originated from a `PrivateTab`.
+4. Delete any ephemeral `0700` temp files created for private external media playback.
+5. Notify every plugin (`on_all_private_closed()`) to wipe in-memory private state (e.g., private notes, private scratchpad drafts).
+
+---
+
+## 5. Bookmarks & Visit History
+
+### Bookmarks (`<data_dir>/bookmarks.json`)
+- Schema: `{ "bookmarks": Bookmark[] }` where each `Bookmark` contains:
+  - `uri`: `string` (canonical unique key)
+  - `title`: `string`
+  - `plugin_id`: `string`
+  - `tags`: `string[]` (optional)
+  - `created_at_unix`: `uint64`
+- `toggle_bookmark` (`Ctrl+Shift+d`) adds or removes the active tab's canonical `uri` (disabled for `"Blank"` and `"Container"` tabs without a URI).
+
+### Visit History (`<data_dir>/visit_history.json`)
+- Schema: `{ "entries": VisitHistoryEntry[] }` where each entry contains:
+  - `uri`: `string` (unique key)
+  - `title`: `string`
+  - `plugin_id`: `string`
+  - `visit_count`: `uint64`
+  - `last_visited_unix`: `uint64`
+- Updated on non-private tab navigation only. Deduplicated by `uri`, incrementing `visit_count` and updating `last_visited_unix`.
+
+---
+
+## 6. Quick Switcher (`Ctrl+Shift+k`)
+
+A modal fuzzy-search palette over four live sources, ranked by match score and recency:
+1. **Open Tabs** across all windows (shows window index, tree breadcrumb, plugin icon, title, URI).
+2. **Bookmarks** from `bookmarks.json`.
+3. **Visit History** from `visit_history.json`.
+4. **Archived Threads/Feeds** from plugin archive indices (optional/async).
+
+### Key Handling
+- Typing filters results instantaneously (case-insensitive substring / subsequence scoring).
+- `ArrowDown` / `Ctrl+n` / `Tab`: Next result.
+- `ArrowUp` / `Ctrl+p` / `Shift+Tab`: Previous result.
+- `Enter`: Focus existing open tab (switching windows if necessary) or open selected bookmark/history/archive item in a new tab.
+- `Escape`: Close palette without changing focus.
+
+---
+
+## 7. Unread Jump & Desktop Notifications
+
+- **Next Unread Tab (`Ctrl+Alt+u`):** Cycles through open tabs in visible tree order that have `badge.highlight_count > 0` (prioritized first) or `badge.primary_count > 0`.
+- **Desktop Notifications (`desktop_notifications` setting):**
+  - `"off"`: Never emit OS notifications.
+  - `"highlights_only"`: Emit only when `highlight_count` increases (e.g., new `(You)` reply or direct mention).
+  - `"all_unread"`: Emit whenever `primary_count` or `highlight_count` increases on a non-focused tab or unfocused window.
+  - **Privacy invariant:** Notifications from a `PrivateTab` **MUST** redact the body/title (or suppress notifications entirely) so private content never appears in OS notification history.

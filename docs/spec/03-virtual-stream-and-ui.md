@@ -1,0 +1,147 @@
+# 03 — Virtual Stream, Cards, Reply Nesting, Refresh Waves & UI Contracts
+
+## 1. Layout Shell & Fixed-Width Toolbar Invariants
+
+Every browser window consists of:
+1. **Collapsible Left Sidebar** (`sidebar_visible`, resizable width `140..=700 px`, default `250 px`):
+   - Top action bar: New Tab, New Private Tab, New Container, plugin quick-actions (e.g., Notes `"📝 Quick Note"`), Settings (`Ctrl+,`), Archive Explorer (`Ctrl+Shift+a`).
+   - Scrollable `TabTree` list with indentation proportional to node depth, collapse chevrons, plugin icon, title, private indicator, and right-aligned `TabBadge` pills (`primary_count`, `highlight_count`, `alert_label`).
+   - Sidebar tab style: `"filled"` (highlighted active pill) or `"minimal"` (subtle left accent bar).
+2. **Top Navigation / Stream Toolbar:**
+   - Back (`Alt+[`), Forward (`Alt+]`), URL / ShortProtocol input (`Ctrl+l`), Bookmark star (`Ctrl+Shift+d`), Refresh button, Auto-Refresh toggle (`u`), Filter input (`Ctrl+f`), View-specific controls, and Archive/Media toolbar controls.
+   - **Fixed-Width Refresh Button Invariant (Zero Layout Shift):**
+     - The primary Refresh button **MUST** reserve a minimum width of **`104 px`** (`TOOLBAR_REFRESH_BUTTON_MIN_WIDTH = 104.0`) with centered content so toggling between `"Refresh"`, `"Refreshing..."`, and `"Refreshing (k/n)"` **NEVER** shifts adjacent toolbar buttons horizontally.
+   - **CountPrefix HUD Pill:**
+     - Whenever a Vim-style numeric prefix is active (see `04-keybindings-count-prefix-and-filters.md`), render a compact non-interactive overlay pill in the bottom-right corner displaying the accumulated digits (e.g., `12`).
+3. **Main Content Area:** Hosts the active tab's view (a virtualized stream, container view, article/note reader, `scry://settings`, `scry://archive`, or `scry://unclaimed`).
+4. **Optional `DockablePanel`:** Floating or detached auxiliary panel (e.g., Chan `QuickReply`, X `XComposer`, Notes `"quick_note"` scratchpad).
+
+---
+
+## 2. Virtualized Stream Engine (`VirtualStream`)
+
+Streams (imageboard threads/catalogs, X timelines/conversations, Reddit listings/comments, RSS feeds, Unified Feeds) can contain thousands of items and hundreds of images. The UI **MUST** render only the visible viewport window plus a small overscan buffer.
+
+### Core State (`VirtualStream<ItemKey>`)
+- `ordered_keys`: `ItemKey[]` (filtered, sorted visible item IDs).
+- `focused_key`: `ItemKey | null` (the keyboard-focused card).
+- `selected_keys`: `set<ItemKey>` (marked cards for multi-card screenshots or batch operations via `Alt+s`).
+- `selected_only`: `boolean` (`Alt+Shift+v` filters the visible list to `selected_keys`).
+- `scroll_offset_px`: Logical pixel offset from top of stream.
+- `measured_heights`: Cache of `ItemKey → height_px` (invalidated when card width, font size, inline media expansion, or inline reply nesting changes).
+
+### Performance & Scroll Invariants
+1. **Viewport-proportional work:** Scrolling a 1,200-item stream with 400 images **MUST** perform O(visible_items) layout/draw work per frame, never O(total_items).
+2. **Focus alignment:**
+   - `stream_next` (`j`) / `stream_prev` (`k`) move `focused_key` by `count` (default `1`) and scroll minimally so the focused card is visible.
+   - `stream_align_top` (`t`) / `stream_align_bottom` (`b`) align the focused card's top or bottom edge with the viewport edge.
+   - `stream_top` (`g`) / `stream_bottom` (`G`) jump to the first/last item (or 1-based item index `count` when a `CountPrefix` is present).
+3. **Middle-Click Auto-Scroll:** Pressing middle mouse button in a stream anchors an origin indicator; moving the pointer vertically scrolls proportionally to distance from origin; clicking any button or pressing `Escape` exits auto-scroll.
+4. **Smooth Scrolling:** Controlled independently by `smooth_wheel_scrolling` and `smooth_keyboard_scrolling` (both default `false` for instant zero-latency response).
+
+---
+
+## 3. `StreamJumpList` (`Ctrl+o` / `Ctrl+i`)
+
+Each stream tab maintains an intra-stream jump history (separate from tab `RouteHistory`):
+- Records `(focused_key, scroll_offset_px)` before non-linear jumps (`g`, `G`, quote-link jump, `T` jump to nested post, search match jump).
+- `stream_jump_back` (`Ctrl+o`) steps backward; `stream_jump_forward` (`Ctrl+i`) steps forward.
+- Capped at 64 entries; duplicate consecutive keys are coalesced.
+
+---
+
+## 4. `UniversalCard` & `CardMediaGrid`
+
+All stream plugins project their items into a unified declarative `UniversalCardSpec` so keyboard focus, selection, media expansion, copy, and offscreen screenshots behave identically across plugins.
+
+### `UniversalCardSpec` Anatomy
+1. **Header Row:** Author name / handle / tripcode / badges (OP, Mod, Verified, `(You)`), timestamp (formatted according to `timestamp_display_mode`: `"SystemTime"`, `"RelativeRecent"`, or `"Relative"`), item ID / permalink, and action badges (reply count, quote backlinks, bookmark/archive indicator, selection checkbox).
+2. **Optional Subject / Title Line:** Bold heading (thread subject, Reddit title, RSS headline, Note title).
+3. **Media Region (`CardMediaGrid`):**
+   - Zero, one, or multiple attachments (`Image`, `AnimatedGif`, `Video`, `Audio`, `ExternalLinkPreview`).
+   - Supports per-attachment focus cycling (`}` / `{` → `navigate_next_attachment` / `navigate_prev_attachment`), single-attachment inline expand (`e`), all-card attachments expand (`Alt+e`), all-stream attachments expand (`E`), 1:1 native pixel zoom toggle (`z`), full-screen `MediaLightbox` (`Z`), and external player launch (`O`).
+   - **Image Scaling Modes (`image_scaling_mode`):**
+     - `"tiled_cpu"`: High-quality CPU Lanczos/box downscaling into GPU tiles (`MAX_ATLAS_TILE_WIDTH = 2048 px`) to prevent shimmering and texture-size overflow on tall infographics.
+     - `"direct_gpu"`: Direct GPU texture sampling with trilinear mipmaps.
+4. **Body Region (`RichTextSpan<Link>`):**
+   - Structured inline spans: `Plain`, `Bold`, `Italic`, `Code`, `Spoiler` (revealed on hover/click), `QuoteText` (greentext `>foo`), `QuoteLink` (`>>12345`, `>>>/board/12345`), `Hyperlink`, `Hashtag`, `Mention`, `SearchMatch` (highlighted with `match_highlight`), and `LineBreak`.
+   - Supports selectable text copy and clickable link/quote hit-testing.
+5. **Optional Quote / Crosspost / Repost Embedded Sub-Card:** Renders quoted posts (X quote-tweets, Reddit crossposts) inside a bordered nested box.
+6. **Footer Row:** Backlinks (`>>reply_id`), inline-reply expansion toggle (`c`), and plugin-specific metrics (likes/reposts/replies/score).
+
+### Card Width Modes (`CardWidthMode`)
+- `"tight"`: Shrink-wraps content up to `max_card_width`.
+- `"fixed"`: Fixed column width (`min(viewport_width, max_card_width)`), centered.
+- `"expand"`: Fills available viewport width up to `max_card_width`.
+- Default `unified_feed_max_card_width = 860 px` (`320..=2400 px`).
+
+---
+
+## 5. `InlineReplyTree`
+
+Allows expanding replies/quotes directly underneath any card without losing scroll position:
+- `toggle_post_nesting` (`c`): Expand or collapse direct replies under the focused card.
+- `toggle_sub_nesting` (`C`): Expand or collapse replies under the currently focused nested reply.
+- `navigate_next_nested` (`J` / `Shift+ArrowDown`) & `navigate_prev_nested` (`K` / `Shift+ArrowUp`): Move nested focus among expanded inline replies.
+- `stream_nest_child` (`l`) & `stream_nest_parent` (`h`): Step one level deeper into child replies or one level back up to the parent comment/post.
+- `close_focused_nested_post` (`d`): Collapse the currently focused nested branch.
+- `jump_to_focused_nested_post` (`T`): Record current position in `StreamJumpList` and jump main stream focus to the canonical top-level card of the focused nested post.
+- Cycle guard: An inline branch **MUST** track its ancestor path and refuse to expand an already-present ancestor ID (preventing infinite quote loops).
+
+---
+
+## 6. Per-Tab `RefreshWave` Coordination
+
+Containers with many child tabs (e.g., 10+ boards, timelines, or feeds) previously suffered from toolbar flicker as children finished or auto-refreshed asynchronously. Every tab (and container) tracks refresh progress via a deterministic `RefreshWave` state machine:
+
+### State Fields
+- `active_wave_id`: `uint64` (0 when idle; monotonically incremented on each manual wave).
+- `manual_pending`: `set<TargetId>` (targets explicitly triggered by a manual Refresh click or `r` keybind).
+- `manual_total`: `uint32` (total targets started in the current manual wave).
+- `background_pending`: `set<TargetId>` (targets currently refreshing due to auto-refresh timers).
+
+### Behavioral Rules
+1. **Starting a manual wave:** Increment `active_wave_id`, set `manual_total = targets.len()`, populate `manual_pending`, and dispatch fetches tagged with `wave_id = active_wave_id`.
+2. **Completing a fetch:**
+   - If the response's `wave_id == active_wave_id`, remove `target_id` from `manual_pending`. When `manual_pending` becomes empty, reset `manual_total = 0`.
+   - Always remove `target_id` from `background_pending` if present.
+   - Stale responses with `wave_id != active_wave_id` (and `wave_id != 0`) **MUST NOT** prematurely clear a newer manual wave.
+3. **Toolbar Button Display:**
+   - If `manual_pending` is non-empty and `manual_total > 1`: Display `"Refreshing (completed/total)"` where `completed = manual_total - manual_pending.len()`, with button disabled/busy.
+   - If `manual_pending` is non-empty and `manual_total <= 1`: Display `"Refreshing..."`.
+   - If `manual_pending` is empty (even if `background_pending` is non-empty): Display `"Refresh"` (clickable). Auto-refreshing child tabs **MUST NOT** cause the parent container's Refresh button to flip to `"Refreshing..."` or flicker; optional subtle background activity may be shown only on individual child badges.
+
+---
+
+## 7. `ContainerViewMode`
+
+A `"Container"` tab (or parent tab with children) supports four view modes (persisted per tab in `container_view_mode`):
+- `"Auto"`: Selects `"PluginMerged"` if all direct children belong to the same plugin and that plugin supports merged container views (e.g., Chan multi-board catalog, X multi-timeline); otherwise selects `"UnifiedFeed"`.
+- `"PluginMerged"`: Delegates rendering to the shared plugin's native multi-tab view.
+- `"UnifiedFeed"`: Projects `FeedItem`s from all descendant tabs across *all* plugins into a single chronological stream (`unified_feed_newest_first`, `unified_feed_media_only`, `unified_feed_filter_rules`). Clicking an item focuses or opens its source tab/URL.
+- `"FolderOverview"`: Displays a summary grid/list of direct child tabs with titles, icons, badges, and quick-open buttons.
+
+---
+
+## 8. `MediaLightbox` & `DockablePanel`
+
+### `MediaLightbox` (`Z`)
+- Full-window modal overlay for inspecting images/GIFs/videos at high zoom.
+- Supports pan (drag), zoom (scroll wheel / `+` / `-` / `0` reset / `z` 1:1), prev/next attachment (`}` / `{` or `ArrowLeft` / `ArrowRight`), copy media (`Y`), save media (`S` / `Alt+Shift+s`), open external (`O`), and dismiss (`Escape` or `Z`).
+
+### `DockablePanel`
+- Reusable floating or OS-detached auxiliary window (`QuickReply`, `XComposer`, `"quick_note"`).
+- Persists `DockablePanelPrefs` per panel key in `shell.json`: `width` (default `420`), `height` (default `380`), `detached` (default `false`), `always_on_top` (default `false`), docked `x`/`y`, and detached `detached_x`/`detached_y`.
+
+---
+
+## 9. Theming & Typography
+
+- **Built-in Theme Presets:** `"dark"` (default), `"light"`, plus plugin/user presets.
+- **19 Color Tokens (`CustomColors`):** `bg_base`, `bg_surface`, `bg_card`, `bg_card_alt`, `bg_card_hover`, `bg_input`, `bg_input_alt`, `border_color`, `border_subtle`, `accent`, `accent_hover`, `accent_green`, `accent_orange`, `danger`, `danger_hover`, `text_primary`, `text_secondary`, `text_muted`, `match_highlight`.
+- **Per-Plugin Theme Overrides (`plugin_themes`):** Any plugin may override the global theme preset and/or `CustomColors`. When `keep_sidebar_global_theme == true`, the sidebar retains the global theme while the content pane uses the active plugin's override.
+- **Typography & Scaling:**
+  - `ui_scale`: `0.5..=2.5` (default `1.0`, adjusted by `Ctrl+=` / `Ctrl+-` / `Ctrl+0`).
+  - `ui_font_size`: `9..=24` (default `13`).
+  - `tab_font_size`: `9..=22` (default `12`).
+  - `post_font_size`: `9..=28` (default `13`).
