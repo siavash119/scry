@@ -1,7 +1,7 @@
 //! `iced` `0.15-dev` [`PluginView<RedditCore>`] implementation (`RedditIcedView`).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, RwLock};
 
@@ -14,14 +14,14 @@ use scry_core::{
     resolve_nested_tree_outer_widths,
 };
 use scry_iced::{
-    AppPalette, CardMediaGrid, CardMediaGridTile, CoreUpdateContext, CustomColorsExt,
-    IntoRegisteredPlugin, KeyedVirtualColumn, MeasuredLayoutCache, MediaCache,
+    AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CoreUpdateContext,
+    CustomColorsExt, IntoRegisteredPlugin, KeyedVirtualColumn, MeasuredLayoutCache, MediaCache,
     OffscreenScreenshotRenderer, PageLayout, PluginSnapshot, PluginStateRef, PluginView,
-    PluginViewContext, RegisteredPluginBundle, RenderedScreenshot, SharedPrivateBytes,
-    StreamScrollFilter, Toolbar, UniversalCard, ViewEvent, VirtualSliceMountSpec,
-    card_padding_to_iced, compute_stream_geometry_key, mount_virtual_stream_slice,
-    render_element_to_rendered_screenshot, render_rich_text_spans, should_emit_stream_scroll,
-    toolbar_button, toolbar_button_style, toolbar_toggle_button,
+    PluginViewContext, RegisteredPluginBundle, RenderedScreenshot, RwLockTabViewCache,
+    SharedPrivateBytes, StreamScrollFilter, Toolbar, UniversalCard, ViewEvent,
+    VirtualSliceMountSpec, card_padding_to_iced, compute_stream_geometry_key,
+    mount_virtual_stream_slice, render_element_to_rendered_screenshot, render_rich_text_spans,
+    should_emit_stream_scroll, toolbar_button, toolbar_button_style, toolbar_toggle_button,
     universal_card_nested_rail_with_indent, wrap_screenshot_card_column,
 };
 use scry_runtime::ScrollIntent;
@@ -44,8 +44,7 @@ pub enum RedditIcedViewMsg {
 pub struct RedditIcedView {
     smooth_keyboard_scrolling: bool,
     smooth_wheel_scrolling: bool,
-    layout_caches: RwLock<HashMap<TabId, Arc<RwLock<MeasuredLayoutCache>>>>,
-    private_tabs: RwLock<HashSet<TabId>>,
+    layout_caches: RwLockTabViewCache<Arc<RwLock<MeasuredLayoutCache>>>,
 }
 
 impl RedditIcedView {
@@ -55,27 +54,18 @@ impl RedditIcedView {
 
     /// Returns the per-tab [`MeasuredLayoutCache`] if this tab has been viewed.
     pub fn layout_cache(&self, tab_id: TabId) -> Option<Arc<RwLock<MeasuredLayoutCache>>> {
-        self.layout_caches
-            .read()
-            .ok()
-            .and_then(|guard| guard.get(&tab_id).cloned())
+        self.layout_caches.get_cloned(tab_id)
     }
 
-    fn layout_cache_for_tab(&self, tab_id: TabId) -> Arc<RwLock<MeasuredLayoutCache>> {
-        if let Ok(guard) = self.layout_caches.read()
-            && let Some(cache) = guard.get(&tab_id)
-        {
-            return Arc::clone(cache);
-        }
-        let fresh = Arc::new(RwLock::new(MeasuredLayoutCache::default()));
-        if let Ok(mut guard) = self.layout_caches.write() {
-            return Arc::clone(
-                guard
-                    .entry(tab_id)
-                    .or_insert_with(|| Arc::clone(&fresh)),
-            );
-        }
-        fresh
+    fn layout_cache_for_tab(
+        &self,
+        tab_id: TabId,
+        is_private: bool,
+    ) -> Arc<RwLock<MeasuredLayoutCache>> {
+        self.layout_caches
+            .get_cloned_or_insert_with(tab_id, is_private, || {
+                Arc::new(RwLock::new(MeasuredLayoutCache::default()))
+            })
     }
 
     fn compute_state_hash(
@@ -102,9 +92,7 @@ impl RedditIcedView {
         collapsed_xor.hash(&mut h);
         sess.revealed_sensitive.len().hash(&mut h);
         sess.revealed_stubs.len().hash(&mut h);
-        sess.stream.expanded_media.len().hash(&mut h);
-        sess.stream.zoomed_media.len().hash(&mut h);
-        sess.stream.selection.state_hash().hash(&mut h);
+        sess.stream.layout_geometry_hash().hash(&mut h);
         timestamp_mode.hash(&mut h);
         if let Some(ref tree) = sess.thread {
             tree.submission.id.hash(&mut h);
@@ -846,64 +834,20 @@ impl PluginView<RedditCore> for RedditIcedView {
         let mut list_col: iced::widget::Column<Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>>> =
             column![].spacing(10).padding(16).width(Length::Fill);
 
+        let font_scale = scry_core::post_font_scale(ctx.post_font_size);
+
         if let Some(ref rec) = sess.auth_recovery {
-            let mut banner_col: iced::widget::Column<
-                Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>>,
-            > = column![
-                text(crate::client::auth_recovery_title(rec.kind).to_string())
-                    .size(13)
-                    .color(p.accent_orange)
-                    .boxed(),
-                text(rec.detail.clone().unwrap_or_default())
-                    .size(12)
-                    .color(p.text_secondary)
-                    .boxed(),
-                row![
-                    toolbar_button(
-                        "Import Cookies",
-                        &p,
-                        ViewEvent::Core(RedditMessage::AuthRecoveryAction {
-                            tab_id,
-                            action: scry_core::AuthRecoveryAction::ImportFromBrowser,
-                        }),
-                    ),
-                    toolbar_button(
-                        "Open in Browser",
-                        &p,
-                        ViewEvent::Core(RedditMessage::AuthRecoveryAction {
-                            tab_id,
-                            action: scry_core::AuthRecoveryAction::OpenBrowser,
-                        }),
-                    ),
-                    toolbar_button(
-                        "Retry",
-                        &p,
-                        ViewEvent::Core(RedditMessage::AuthRecoveryAction {
-                            tab_id,
-                            action: scry_core::AuthRecoveryAction::Retry,
-                        }),
-                    ),
-                ]
-                .spacing(6)
-                .boxed(),
-            ]
-            .spacing(6);
-            if let Some(ref fb) = rec.status_feedback {
-                banner_col = banner_col.push(text(fb.clone()).size(11).color(p.text_muted).boxed());
-            }
-            let banner = container(banner_col)
-                .padding([10, 12])
-                .width(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(p.bg_card.into()),
-                    border: iced::Border {
-                        color: p.accent_orange,
-                        width: 1.0,
-                        radius: 6.0.into(),
-                    },
-                    ..Default::default()
-                });
-            list_col = list_col.push(banner.boxed());
+            let active_src = core.cookies.cookie_import_source();
+            let src_opts = core.cookies.available_import_sources();
+            let banner = AuthRecoveryBanner::new(rec, &p)
+                .scope(format!("reddit_tab_{tab_id}"))
+                .font_scale(font_scale)
+                .import_source(&active_src, &src_opts)
+                .on_action(move |action| {
+                    ViewEvent::Core(RedditMessage::AuthRecoveryAction { tab_id, action })
+                })
+                .into_element();
+            list_col = list_col.push(banner);
         }
 
         if let Some(ref err) = sess.error_message {
@@ -913,7 +857,6 @@ impl PluginView<RedditCore> for RedditIcedView {
         let media_cache = snap.media;
         let stream_avail_w = (ctx.window_size.width - ctx.sidebar_width - 48.0).max(320.0);
         let vp_h = (ctx.window_size.height - 80.0).max(240.0);
-        let font_scale = scry_core::post_font_scale(ctx.post_font_size);
         let state_hash =
             Self::compute_state_hash(core, route, sess, ctx.timestamp_display_mode);
         let geometry_key = compute_stream_geometry_key(
@@ -925,12 +868,7 @@ impl PluginView<RedditCore> for RedditIcedView {
             state_hash,
             false,
         );
-        let measured_cache = self.layout_cache_for_tab(tab_id);
-        if snap.is_tab_private(tab_id)
-            && let Ok(mut priv_guard) = self.private_tabs.write()
-        {
-            priv_guard.insert(tab_id);
-        }
+        let measured_cache = self.layout_cache_for_tab(tab_id, snap.is_tab_private(tab_id));
 
         if let Some((op_card, comment_roots)) =
             sess.project_thread_tree(&core.settings, ctx.timestamp_display_mode)
@@ -1151,44 +1089,24 @@ impl PluginView<RedditCore> for RedditIcedView {
         self.smooth_wheel_scrolling = settings.smooth_wheel_scrolling;
     }
 
+    fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
+        self.layout_caches.stash(tab_id, is_private);
+    }
+
     fn on_tab_closed(&mut self, tab_id: TabId) {
-        if let Ok(mut guard) = self.layout_caches.write() {
-            guard.remove(&tab_id);
-        }
-        if let Ok(mut priv_guard) = self.private_tabs.write() {
-            priv_guard.remove(&tab_id);
-        }
+        self.layout_caches.remove(tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
-        if let Ok(mut guard) = self.layout_caches.write() {
-            guard.remove(&tab_id);
-        }
+        self.layout_caches.reset(tab_id);
     }
 
     fn on_prune_closed(&mut self, retained_live_or_closed_ids: &HashSet<TabId>) {
-        if let Ok(mut guard) = self.layout_caches.write() {
-            guard.retain(|tid, _| retained_live_or_closed_ids.contains(tid));
-        }
-        if let Ok(mut priv_guard) = self.private_tabs.write() {
-            priv_guard.retain(|tid| retained_live_or_closed_ids.contains(tid));
-        }
+        self.layout_caches.prune_closed(retained_live_or_closed_ids);
     }
 
     fn on_all_private_closed(&mut self) {
-        let to_remove: Vec<TabId> = self
-            .private_tabs
-            .write()
-            .ok()
-            .map(|mut g| g.drain().collect())
-            .unwrap_or_default();
-        if !to_remove.is_empty()
-            && let Ok(mut guard) = self.layout_caches.write()
-        {
-            for tid in to_remove {
-                guard.remove(&tid);
-            }
-        }
+        self.layout_caches.purge_all_private();
     }
 
     fn on_core_outcome(

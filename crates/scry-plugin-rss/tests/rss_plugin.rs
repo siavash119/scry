@@ -1649,3 +1649,113 @@ async fn rss_cli_screenshot_and_top_level_dispatch() {
         assert!(!out_png.exists());
     }
 }
+
+#[test]
+fn rss_tab_restored_undo_close_emits_scroll_to_y() {
+    use scry_core::{ShellTabKind, TabTree, WindowGeometry};
+    use scry_runtime::{
+        MediaStore, PluginEvent, PluginRoute, PluginUpdateContext, RuntimeRouter, RuntimeWindowId,
+        ScrollIntent, ScrollOp, ShellWorkspace, StreamScrollerKind,
+    };
+
+    let mut router = RuntimeRouter::new();
+    router.register_plugin(RssCore::new());
+
+    let typed_route = RssRoute::Feed {
+        url: "https://example.org/feed.xml".to_string(),
+    };
+    let route = PluginRoute::from_typed(
+        RSS_PLUGIN_ID,
+        scry_runtime::PluginRouteMeta {
+            canonical_uri: Some(typed_route.canonical_url()),
+            default_title: typed_route.default_title(),
+            icon: String::new(),
+            display_type: "Feed".to_string(),
+        },
+        &typed_route,
+    )
+    .expect("encode rss route");
+
+    let mut tree = TabTree::new();
+    let tab_id = tree.add_tab(
+        None,
+        "Example Feed".to_string(),
+        ShellTabKind::View(route.clone()),
+    );
+    let (ws, _) =
+        ShellWorkspace::from_single_tree(RuntimeWindowId::unique(), tree, WindowGeometry::default());
+
+    {
+        let sess = router
+            .plugin_tabs_mut::<RssCore>(RSS_PLUGIN_ID)
+            .expect("rss tabs")
+            .entry_or_default(tab_id, false);
+        sess.route = typed_route;
+        sess.entries = vec![RssEntry {
+            key: 1,
+            feed_url: "https://example.org/feed.xml".to_string(),
+            entry_id: "entry-1".to_string(),
+            title: "First Entry".to_string(),
+            link: Some("https://example.org/1".to_string()),
+            author: Some("Author".to_string()),
+            published_ts: Some(1_700_000_000),
+            summary: "Summary text".to_string(),
+            content_text: "Body text".to_string(),
+            media_url: None,
+            is_read: false,
+        }];
+        sess.stream.scroll_y = 345.0;
+    }
+
+    let mut media = MediaStore::new();
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..PluginUpdateContext::default()
+    };
+
+    // 1. TabActivated restores scroll_y = 345.0 via PluginCore::tab_scroll_restore
+    let out_act = router.dispatch_event(
+        &ws,
+        RSS_PLUGIN_ID,
+        ctx,
+        &mut media,
+        PluginEvent::TabActivated {
+            tab_id,
+            route: route.clone(),
+            is_private: false,
+        },
+    );
+    assert_eq!(
+        out_act.scroll_intents,
+        vec![ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::ScrollToY(345.0),
+        }]
+    );
+
+    // 2. Stash (close) then TabRestored (undo-close) automatically restores scroll_y = 345.0
+    router
+        .plugin_tabs_mut::<RssCore>(RSS_PLUGIN_ID)
+        .expect("rss tabs")
+        .stash_tab(tab_id, false);
+    let out_rest = router.dispatch_event(
+        &ws,
+        RSS_PLUGIN_ID,
+        ctx,
+        &mut media,
+        PluginEvent::TabRestored {
+            tab_id,
+            route: route.clone(),
+            is_private: false,
+        },
+    );
+    assert_eq!(
+        out_rest.scroll_intents,
+        vec![ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::ScrollToY(345.0),
+        }]
+    );
+}

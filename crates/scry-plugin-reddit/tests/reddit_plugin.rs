@@ -4068,3 +4068,288 @@ fn test_reddit_agent_bridge_claims_archives_search_fetch_and_save_media() {
     assert_eq!(saved_comment.sha256, sha256_hex(TINY_PNG));
     assert_eq!(std::fs::read(&explicit_out).expect("read explicit"), TINY_PNG);
 }
+
+#[test]
+fn reddit_tab_restored_undo_close_emits_scroll_to_y() {
+    use scry_core::{ShellTabKind, TabTree, TestSandbox, WindowGeometry};
+    use scry_plugin_reddit::REDDIT_PLUGIN_ID;
+    use scry_runtime::{
+        MediaStore, PluginEvent, PluginRoute, PluginUpdateContext, RuntimeRouter, RuntimeWindowId,
+        ScrollIntent, ScrollOp, ShellWorkspace, StreamScrollerKind,
+    };
+
+    let sandbox = TestSandbox::new("reddit-tab-restored-scroll");
+    let mut router = RuntimeRouter::new();
+    router.register_plugin(RedditCore::with_base_url(
+        "http://127.0.0.1:9",
+        sandbox.root().join("reddit"),
+    ));
+
+    let typed_route = RedditRoute::Subreddit {
+        subreddit: "rust".to_string(),
+        sort: RedditListingSort::Hot,
+        time: None,
+    };
+    let route = PluginRoute::from_typed(
+        REDDIT_PLUGIN_ID,
+        scry_runtime::PluginRouteMeta {
+            canonical_uri: Some(typed_route.canonical_url()),
+            default_title: typed_route.default_title(),
+            icon: String::new(),
+            display_type: "Subreddit".to_string(),
+        },
+        &typed_route,
+    )
+    .expect("encode reddit route");
+
+    let mut tree = TabTree::new();
+    let tab_id = tree.add_tab(
+        None,
+        "r/rust".to_string(),
+        ShellTabKind::View(route.clone()),
+    );
+    let (ws, _) =
+        ShellWorkspace::from_single_tree(RuntimeWindowId::unique(), tree, WindowGeometry::default());
+
+    {
+        let sess = router
+            .plugin_tabs_mut::<RedditCore>(REDDIT_PLUGIN_ID)
+            .expect("reddit tabs")
+            .entry_or_default(tab_id, false);
+        sess.route = typed_route;
+        sess.listing = Some(scry_plugin_reddit::RedditListingPage::default());
+        sess.stream.scroll_y = 612.5;
+    }
+
+    let mut media = MediaStore::new();
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..PluginUpdateContext::default()
+    };
+
+    // 1. TabActivated restores scroll_y = 612.5 via PluginCore::tab_scroll_restore
+    let out_act = router.dispatch_event(
+        &ws,
+        REDDIT_PLUGIN_ID,
+        ctx,
+        &mut media,
+        PluginEvent::TabActivated {
+            tab_id,
+            route: route.clone(),
+            is_private: false,
+        },
+    );
+    assert_eq!(
+        out_act.scroll_intents,
+        vec![ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::ScrollToY(612.5),
+        }]
+    );
+
+    // 2. Stash (close) then TabRestored (undo-close) automatically restores scroll_y = 612.5
+    router
+        .plugin_tabs_mut::<RedditCore>(REDDIT_PLUGIN_ID)
+        .expect("reddit tabs")
+        .stash_tab(tab_id, false);
+    let out_rest = router.dispatch_event(
+        &ws,
+        REDDIT_PLUGIN_ID,
+        ctx,
+        &mut media,
+        PluginEvent::TabRestored {
+            tab_id,
+            route: route.clone(),
+            is_private: false,
+        },
+    );
+    assert_eq!(
+        out_rest.scroll_intents,
+        vec![ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::ScrollToY(612.5),
+        }]
+    );
+}
+
+#[cfg(feature = "iced")]
+#[tokio::test]
+async fn reddit_iced_view_renders_shared_four_action_auth_recovery_banner() {
+    use iced::advanced::renderer::{self, Headless};
+    use iced::advanced::widget::{Operation, Tree};
+    use iced::advanced::{Layout, Widget};
+    use scry_core::{
+        AuthRecoveryState, BrowserKind, CookieImportSource, CookieImportSourceOption,
+        ImageScalingMode, PluginTabStore, ScrollPrefs, TabId,
+    };
+    use scry_iced::{
+        AppPalette, MediaCache, PluginView, PluginViewContext, auth_recovery_banner_id,
+        auth_recovery_import_cookies_btn_id, auth_recovery_open_browser_btn_id,
+        auth_recovery_paste_cookies_btn_id, auth_recovery_retry_btn_id,
+        auth_recovery_source_chip_id,
+    };
+    use scry_plugin_reddit::REDDIT_PLUGIN_ID;
+    use scry_plugin_reddit::iced_view::RedditIcedView;
+    use scry_runtime::{PluginSnapshot, PluginTopology, ShellWorkspace};
+
+    struct BannerInspector {
+        ids: Vec<iced::widget::Id>,
+        texts: Vec<String>,
+    }
+
+    impl Operation<()> for BannerInspector {
+        fn container(
+            &mut self,
+            id: Option<&iced::widget::Id>,
+            _bounds: iced::Rectangle,
+            _viewport: &iced::Rectangle,
+        ) {
+            if let Some(id) = id {
+                self.ids.push(id.clone());
+            }
+        }
+
+        fn text(
+            &mut self,
+            id: Option<&iced::widget::Id>,
+            _bounds: iced::Rectangle,
+            text: &mut dyn iced::advanced::widget::operation::Text,
+        ) {
+            if let Some(id) = id {
+                self.ids.push(id.clone());
+            }
+            self.texts.push(text.text().to_string());
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+            operate(self);
+        }
+    }
+
+    let core = RedditCore::new();
+    core.cookies.set_available_import_sources(vec![
+        CookieImportSourceOption::new(CookieImportSource::Auto, "Auto (detected)"),
+        CookieImportSourceOption::new(
+            CookieImportSource::Browser(BrowserKind::Firefox),
+            "Firefox",
+        ),
+    ]);
+    core.cookies
+        .set_cookie_import_source(CookieImportSource::Auto);
+
+    let view = RedditIcedView::new();
+    let workspace = ShellWorkspace::new();
+    let media_cache = MediaCache::new();
+    let tab_id: TabId = 42;
+    let route = RedditRoute::Subreddit {
+        subreddit: "rust".to_string(),
+        sort: RedditListingSort::Hot,
+        time: None,
+    };
+
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    {
+        let sess = tabs.entry_or_default(tab_id, false);
+        sess.route = route.clone();
+        sess.auth_recovery = Some(
+            AuthRecoveryState::site_challenge("reddit.com", "https://www.reddit.com/r/rust/")
+                .with_detail(
+                    "HTTP 403 blocked by Reddit — import cookies or paste Cookie header.",
+                ),
+        );
+    }
+
+    let snap = PluginSnapshot {
+        tabs: &tabs,
+        topology: PluginTopology::new(&workspace, REDDIT_PLUGIN_ID, Some(tab_id), &[]),
+        media: &media_cache,
+    };
+    let vctx = PluginViewContext {
+        is_private: false,
+        search: None,
+        palette: AppPalette::default(),
+        window_size: iced::Size::new(1280.0, 800.0),
+        sidebar_width: 240.0,
+        scale_factor: 1.0,
+        post_font_size: scry_core::DEFAULT_POST_FONT_SIZE_PT,
+        image_scaling_mode: ImageScalingMode::default(),
+        timestamp_display_mode: TimestampDisplayMode::Relative,
+        scroll: ScrollPrefs::default(),
+        smooth_wheel_scrolling: false,
+        smooth_keyboard_scrolling: false,
+        modifiers: iced::keyboard::Modifiers::empty(),
+    };
+
+    let mut el = view.view(&core, tab_id, &route, snap, vctx);
+    let mut tree = Tree::empty();
+    tree.diff(&mut el);
+
+    let renderer =
+        <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+            .await
+            .expect("headless tiny-skia renderer");
+    let limits = iced::advanced::layout::Limits::new(
+        iced::Size::ZERO,
+        iced::Size::new(1040.0, 800.0),
+    );
+    let vp = iced::Rectangle::with_size(iced::Size::new(1040.0, 800.0));
+    el.layout(&mut tree, &renderer, &limits);
+    let sz = tree.size;
+    let mut inspector = BannerInspector {
+        ids: Vec::new(),
+        texts: Vec::new(),
+    };
+    el.operate(
+        &mut tree,
+        Layout::new(sz),
+        &vp,
+        &renderer,
+        &mut iced::advanced::widget::operation::black_box(&mut inspector),
+    );
+
+    let scope = format!("reddit_tab_{tab_id}");
+    assert!(
+        inspector.ids.contains(&auth_recovery_banner_id(&scope)),
+        "RedditIcedView must mount shared scry_iced::AuthRecoveryBanner"
+    );
+    assert!(
+        inspector
+            .ids
+            .contains(&auth_recovery_open_browser_btn_id(&scope)),
+        "AuthRecoveryBanner must mount Open in Browser action"
+    );
+    assert!(
+        inspector
+            .ids
+            .contains(&auth_recovery_import_cookies_btn_id(&scope)),
+        "AuthRecoveryBanner must mount Import Cookies action"
+    );
+    assert!(
+        inspector
+            .ids
+            .contains(&auth_recovery_paste_cookies_btn_id(&scope)),
+        "AuthRecoveryBanner must mount Paste from Clipboard action"
+    );
+    assert!(
+        inspector.ids.contains(&auth_recovery_retry_btn_id(&scope)),
+        "AuthRecoveryBanner must mount Retry action"
+    );
+    assert!(
+        inspector
+            .ids
+            .contains(&auth_recovery_source_chip_id(&scope, 0)),
+        "AuthRecoveryBanner must mount inline CookieImportSource selector chip"
+    );
+
+    let joined_text = inspector.texts.join("\n");
+    assert!(
+        joined_text.contains("Paste from Clipboard"),
+        "rendered banner text must include 'Paste from Clipboard', got:\n{joined_text}"
+    );
+    assert!(
+        joined_text.contains("Auto (detected)") && joined_text.contains("Firefox"),
+        "rendered banner text must include CookieImportSource selector options, got:\n{joined_text}"
+    );
+}
