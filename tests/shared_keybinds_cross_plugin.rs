@@ -1,4 +1,10 @@
-#![cfg(all(feature = "chan", feature = "notes", feature = "x"))]
+#![cfg(all(
+    feature = "chan",
+    feature = "notes",
+    feature = "x",
+    feature = "reddit",
+    feature = "rss"
+))]
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,6 +22,14 @@ use scry_plugin_chan::model::api::post::Post;
 use scry_plugin_chan::model::session::ThreadViewMode;
 use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanCore, Message as ChanMessage};
 use scry_plugin_notes::{NOTES_PLUGIN_ID, NotesPlugin, QUICK_NOTE_PANEL_KEY};
+use scry_plugin_reddit::{
+    REDDIT_PLUGIN_ID, RedditComment, RedditCommentNode, RedditCommentSort, RedditCommentTree,
+    RedditMediaKind, RedditMessage, RedditPlugin, RedditRoute, RedditSubmission,
+    RedditThreadViewMode,
+};
+use scry_plugin_rss::{
+    RSS_PLUGIN_ID, RssEntry, RssFeed, RssMessage, RssPlugin, RssRoute, compute_entry_key,
+};
 use scry_plugin_x::client::XEndpoints;
 use scry_plugin_x::client::conversation::ConversationFetchOutcome;
 use scry_plugin_x::{
@@ -34,6 +48,8 @@ fn build_all_plugins_router() -> RuntimeRouter {
     RuntimeRouter::new()
         .with_plugin(ChanCore::new_plugin())
         .with_plugin(x_plugin)
+        .with_plugin(RedditPlugin::new())
+        .with_plugin(RssPlugin::new())
         .with_plugin(NotesPlugin::new())
 }
 
@@ -256,7 +272,7 @@ fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_a
 
     let shared_ids: HashSet<&str> = shared_specs.iter().map(|s| s.action_id.as_str()).collect();
 
-    // 3. Every first-party plugin (`ChanCore`, `XPlugin`, `NotesPlugin`):
+    // 3. Every first-party plugin (`ChanCore`, `XPlugin`, `RedditPlugin`, `RssPlugin`, `NotesPlugin`):
     //    - opts into `supports_shared_stream_keybinds() == true`
     //    - duplicates 0 `SharedKeybind` action IDs
     //    - has 0 internal conflicts in `Tab` and in each `Panel(panel_key)`
@@ -265,14 +281,20 @@ fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_a
     //    - has 0 `Tab`-scope conflicts with `SharedKeybind(Tab)`
     let chan = ChanCore::new_plugin();
     let x = XPlugin::new();
+    let reddit = RedditPlugin::new();
+    let rss = RssPlugin::new();
     let notes = NotesPlugin::new();
     assert!(PluginCore::supports_shared_stream_keybinds(&chan));
     assert!(PluginCore::supports_shared_stream_keybinds(&x));
+    assert!(PluginCore::supports_shared_stream_keybinds(&reddit));
+    assert!(PluginCore::supports_shared_stream_keybinds(&rss));
     assert!(PluginCore::supports_shared_stream_keybinds(&notes));
 
-    let plugin_sets: [(&str, Vec<PluginKeybindSpec>); 3] = [
+    let plugin_sets: [(&str, Vec<PluginKeybindSpec>); 5] = [
         (CHAN_PLUGIN_ID, PluginCore::keybind_specs(&chan)),
         (X_PLUGIN_ID, PluginCore::keybind_specs(&x)),
+        (REDDIT_PLUGIN_ID, PluginCore::keybind_specs(&reddit)),
+        (RSS_PLUGIN_ID, PluginCore::keybind_specs(&rss)),
         (NOTES_PLUGIN_ID, PluginCore::keybind_specs(&notes)),
     ];
 
@@ -2805,5 +2827,368 @@ async fn test_x_jump_to_focused_nested_post_and_jump_back_restores_nested_path_a
             .map(|s| (s.stream.focused_idx, s.stream.sub_focus, s.stream.scroll_y)),
         Some((0, Some(XSubKey::QuotedPost(82001)), 112.0)),
         "Ctrl+o after QuotedPost jump must restore idx 0, QuotedPost(82001), and scroll_y 112.0"
+    );
+}
+
+#[tokio::test]
+async fn test_shared_keybind_rebind_and_dispatch_across_reddit_rss_and_five_plugin_unified_feed() {
+    use scry_core::STREAM_ACTION_TOGGLE_SELECTION;
+
+    let (_sandbox, mut core) =
+        ShellCore::sandboxed("cross_plugin_reddit_rss_keybinds", build_all_plugins_router());
+    let _ = core.settle().await;
+    let wid = core.workspace().focused_id().expect("primary window");
+
+    // 1. Create a UnifiedFeed container holding Chan, X, Reddit, RSS, and Notes child tabs
+    let container_id = {
+        let before: HashSet<TabId> = core
+            .workspace()
+            .window(wid)
+            .expect("win")
+            .tab_tree()
+            .nodes
+            .keys()
+            .copied()
+            .collect();
+        let _ = core.dispatch(ShellAction::ModifyTab {
+            window_id: wid,
+            op: TabModifyOp::AddContainer {
+                parent_id: None,
+                title: "Five-Plugin Stream".to_string(),
+                select: false,
+            },
+        });
+        core.workspace()
+            .window(wid)
+            .expect("win")
+            .tab_tree()
+            .nodes
+            .keys()
+            .copied()
+            .find(|id| !before.contains(id))
+            .expect("container id")
+    };
+    let _ = core.dispatch(ShellAction::SetContainerViewMode {
+        container_id,
+        mode: ContainerViewMode::UnifiedFeed,
+    });
+
+    let reddit_route =
+        parse_plugin_route(&mut core, "https://www.reddit.com/r/rust/comments/rk1/slug/");
+    let rss_url = "https://feeds.example.test/keybinds.xml";
+    let rss_route = parse_plugin_route(&mut core, &format!("rss:{rss_url}"));
+
+    let reddit_tid = add_plugin_tab(
+        &mut core,
+        wid,
+        Some(container_id),
+        "r/rust #rk1",
+        reddit_route,
+        false,
+    );
+    let rss_tid = add_plugin_tab(
+        &mut core,
+        wid,
+        Some(container_id),
+        "RSS Feed",
+        rss_route,
+        false,
+    );
+
+    // Hydrate Reddit thread (OP + 2 comments)
+    let reddit_tree = RedditCommentTree {
+        submission: RedditSubmission {
+            id: "rk1".to_string(),
+            fullname: "t3_rk1".to_string(),
+            subreddit: "rust".to_string(),
+            author: "ferris".to_string(),
+            title: "Reddit SharedKeybind Thread".to_string(),
+            selftext: "OP body".to_string(),
+            permalink: "/r/rust/comments/rk1/slug/".to_string(),
+            url: "https://www.reddit.com/r/rust/comments/rk1/slug/".to_string(),
+            domain: "self.rust".to_string(),
+            score: 50,
+            num_comments: 2,
+            created_utc: 1_750_001_000,
+            flair_text: None,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            media: RedditMediaKind::SelfText,
+            crosspost: None,
+        },
+        roots: vec![
+            RedditCommentNode::Comment {
+                comment: RedditComment {
+                    id: "rc1".to_string(),
+                    fullname: "t1_rc1".to_string(),
+                    parent_id: "t3_rk1".to_string(),
+                    author: "alice".to_string(),
+                    body: "First comment".to_string(),
+                    score: 12,
+                    created_utc: 1_750_001_100,
+                    depth: 0,
+                    is_submitter: false,
+                    stickied: false,
+                    distinguished: None,
+                    author_flair: None,
+                    permalink: "/r/rust/comments/rk1/slug/rc1/".to_string(),
+                    inline_media: Vec::new(),
+                },
+                replies: Vec::new(),
+            },
+            RedditCommentNode::Comment {
+                comment: RedditComment {
+                    id: "rc2".to_string(),
+                    fullname: "t1_rc2".to_string(),
+                    parent_id: "t3_rk1".to_string(),
+                    author: "bob".to_string(),
+                    body: "Second comment".to_string(),
+                    score: 7,
+                    created_utc: 1_750_001_200,
+                    depth: 0,
+                    is_submitter: false,
+                    stickied: false,
+                    distinguished: None,
+                    author_flair: None,
+                    permalink: "/r/rust/comments/rk1/slug/rc2/".to_string(),
+                    inline_media: Vec::new(),
+                },
+                replies: Vec::new(),
+            },
+        ],
+    };
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        REDDIT_PLUGIN_ID,
+        RedditMessage::ThreadFetched {
+            tab_id: reddit_tid,
+            route: RedditRoute::Thread {
+                subreddit: "rust".to_string(),
+                submission_id: "rk1".to_string(),
+                slug: Some("slug".to_string()),
+                comment_id: None,
+                sort: Some(RedditCommentSort::Best),
+            },
+            result: Ok(Box::new(reddit_tree)),
+        },
+    )));
+
+    // Hydrate RSS feed (3 entries)
+    let rss_feed = RssFeed {
+        url: rss_url.to_string(),
+        title: "Keybind Feed".to_string(),
+        site_url: None,
+        description: None,
+        icon_url: None,
+        last_fetched_ts: Some(1_750_001_300),
+        is_archived: false,
+        is_full_media: false,
+        etag: None,
+        last_modified: None,
+    };
+    let rss_entries = vec![
+        RssEntry {
+            key: compute_entry_key(rss_url, "e1"),
+            feed_url: rss_url.to_string(),
+            entry_id: "e1".to_string(),
+            title: "Entry 1".to_string(),
+            author: Some("Author".to_string()),
+            link: None,
+            published_ts: Some(1_750_001_310),
+            summary: "Summary 1".to_string(),
+            content_text: "Body 1".to_string(),
+            media_url: None,
+            is_read: false,
+        },
+        RssEntry {
+            key: compute_entry_key(rss_url, "e2"),
+            feed_url: rss_url.to_string(),
+            entry_id: "e2".to_string(),
+            title: "Entry 2".to_string(),
+            author: Some("Author".to_string()),
+            link: None,
+            published_ts: Some(1_750_001_320),
+            summary: "Summary 2".to_string(),
+            content_text: "Body 2".to_string(),
+            media_url: None,
+            is_read: false,
+        },
+        RssEntry {
+            key: compute_entry_key(rss_url, "e3"),
+            feed_url: rss_url.to_string(),
+            entry_id: "e3".to_string(),
+            title: "Entry 3".to_string(),
+            author: Some("Author".to_string()),
+            link: None,
+            published_ts: Some(1_750_001_330),
+            summary: "Summary 3".to_string(),
+            content_text: "Body 3".to_string(),
+            media_url: None,
+            is_read: false,
+        },
+    ];
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        RSS_PLUGIN_ID,
+        RssMessage::FeedFetched {
+            tab_id: rss_tid,
+            route: RssRoute::Feed {
+                url: rss_url.to_string(),
+            },
+            result: Box::new(Ok((rss_feed, rss_entries))),
+        },
+    )));
+
+    // 2. Rebind SharedKeybinds (`stream_next` -> `Ctrl+j`, `stream_top` -> `g g`, `toggle_stream_selection` -> `Alt+m`)
+    for (action_id, raw_csv) in [
+        (STREAM_ACTION_NEXT, "Ctrl+j"),
+        (STREAM_ACTION_TOP, "g g"),
+        (STREAM_ACTION_TOGGLE_SELECTION, "Alt+m"),
+    ] {
+        let target = KeybindDraftKey::Stream(action_id.to_string());
+        let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::UpdateKeybindDraft {
+                target: target.clone(),
+                raw_csv: raw_csv.to_string(),
+            },
+            false,
+        )));
+        let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::CommitKeybindDraft(target),
+            false,
+        )));
+    }
+
+    // 3. RedditPlugin obeys rebound `Ctrl+j`, `Alt+m`, `g g`, plus Reddit-unique `v`
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: reddit_tid,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("v", DomainKeyCode::KeyV),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<RedditPlugin>(REDDIT_PLUGIN_ID)
+            .and_then(|t| t.get(reddit_tid))
+            .and_then(|s| s.thread_view_mode),
+        Some(RedditThreadViewMode::Flat),
+        "Reddit-unique 'v' must toggle thread view mode to Flat"
+    );
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ).with_ctrl(),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("m", DomainKeyCode::KeyM).with_alt(),
+        is_input_focused: false,
+    });
+    {
+        let st = core
+            .router()
+            .plugin_tabs::<RedditPlugin>(REDDIT_PLUGIN_ID)
+            .and_then(|t| t.get(reddit_tid))
+            .expect("reddit state");
+        assert_eq!(st.stream.focused_idx, 1);
+        assert_eq!(st.stream.selected_count(), 1);
+    }
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<RedditPlugin>(REDDIT_PLUGIN_ID)
+            .and_then(|t| t.get(reddit_tid))
+            .map(|s| s.stream.focused_idx),
+        Some(0)
+    );
+
+    // 4. RssPlugin obeys rebound `Ctrl+j`, `Alt+m`, `g g`, plus RSS-unique `m` and `u`
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: rss_tid,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ).with_ctrl(),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("m", DomainKeyCode::KeyM).with_alt(),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("U", DomainKeyCode::KeyU).with_shift(),
+        is_input_focused: false,
+    });
+    {
+        let st = core
+            .router()
+            .plugin_tabs::<RssPlugin>(RSS_PLUGIN_ID)
+            .and_then(|t| t.get(rss_tid))
+            .expect("rss state");
+        assert_eq!(st.stream.focused_idx, 1);
+        assert_eq!(st.stream.selected_count(), 1);
+        assert!(st.unread_only, "RSS-unique 'U' must toggle unread_only");
+    }
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<RssPlugin>(RSS_PLUGIN_ID)
+            .and_then(|t| t.get(rss_tid))
+            .map(|s| s.stream.focused_idx),
+        Some(0)
+    );
+
+    // 5. UnifiedFeed container containing Reddit + RSS items obeys rebound `Ctrl+j` and `g g`
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: container_id,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ).with_ctrl(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.unified_feed_stream(container_id).map(|s| s.focused_idx),
+        Some(1)
+    );
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.unified_feed_stream(container_id).map(|s| s.focused_idx),
+        Some(0)
     );
 }
