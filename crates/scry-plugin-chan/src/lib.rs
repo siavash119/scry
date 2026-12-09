@@ -25,8 +25,7 @@ pub type ChanPlugin = ChanCore;
 pub const CHAN_CLI_SUBCOMMANDS: &[&str] = cli::CHAN_CLI_SUBCOMMANDS;
 
 /// Capability diagnostic printed when `screenshot` CLI subcommand is invoked in a zero-GUI build.
-pub const NO_UI_RENDERER_SCREENSHOT_ERROR: &str =
-    "Screenshot capture requires an offscreen UI renderer feature (enable Cargo feature `iced` or `egui`)";
+pub use scry_runtime::NO_UI_RENDERER_SCREENSHOT_ERROR;
 
 fn load_fallback_settings_for_context(
     ctx: &scry_runtime::PluginContext,

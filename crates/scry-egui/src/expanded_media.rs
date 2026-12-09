@@ -388,18 +388,38 @@ pub fn blur_rgba_box(
         return Vec::new();
     }
     let [sr, sg, sb] = bg_surface_rgb;
-    let mut out = vec![0u8; (BLUR_COLS as usize) * (BLUR_ROWS as usize) * 4];
+    let out_len = (BLUR_COLS as usize)
+        .saturating_mul(BLUR_ROWS as usize)
+        .saturating_mul(4);
+    let mut out = vec![0u8; out_len];
     for ry in 0..BLUR_ROWS {
-        let sy = (((ry * 2 + 1) * sh) / (BLUR_ROWS * 2)).min(sh - 1);
+        let sy = (ry
+            .saturating_mul(2)
+            .saturating_add(1)
+            .saturating_mul(sh)
+            / BLUR_ROWS.saturating_mul(2))
+        .min(sh.saturating_sub(1));
         for cx in 0..BLUR_COLS {
-            let sx = (((cx * 2 + 1) * sw) / (BLUR_COLS * 2)).min(sw - 1);
-            let idx = ((sy as usize) * (sw as usize) + (sx as usize)) * 4;
-            let dst = ((ry * BLUR_COLS + cx) as usize) * 4;
-            if idx + 3 < src.len() {
-                out[dst] = (src[idx] / 2).saturating_add(sr / 2);
-                out[dst + 1] = (src[idx + 1] / 2).saturating_add(sg / 2);
-                out[dst + 2] = (src[idx + 2] / 2).saturating_add(sb / 2);
-                out[dst + 3] = 255;
+            let sx = (cx
+                .saturating_mul(2)
+                .saturating_add(1)
+                .saturating_mul(sw)
+                / BLUR_COLS.saturating_mul(2))
+            .min(sw.saturating_sub(1));
+            let idx = (sy as usize)
+                .saturating_mul(sw as usize)
+                .saturating_add(sx as usize)
+                .saturating_mul(4);
+            let dst =
+                (ry.saturating_mul(BLUR_COLS).saturating_add(cx) as usize).saturating_mul(4);
+            if let (Some(px), Some(dst_px)) = (
+                src.get(idx..idx.saturating_add(4)),
+                out.get_mut(dst..dst.saturating_add(4)),
+            ) {
+                dst_px[0] = (px[0] / 2).saturating_add(sr / 2);
+                dst_px[1] = (px[1] / 2).saturating_add(sg / 2);
+                dst_px[2] = (px[2] / 2).saturating_add(sb / 2);
+                dst_px[3] = 255;
             }
         }
     }
@@ -435,25 +455,27 @@ pub(crate) fn paint_sensitive_blurred_cell(
         };
         if let Some(buf) = preview_buf {
             let grid_rgba = blur_rgba_box(&buf, [r, g, b]);
-            if grid_rgba.len() == (BLUR_COLS as usize) * (BLUR_ROWS as usize) * 4 {
+            let expected_grid = (BLUR_COLS as usize)
+                .saturating_mul(BLUR_ROWS as usize)
+                .saturating_mul(4);
+            if grid_rgba.len() == expected_grid {
                 let cell_w = tile_rect.width() / (BLUR_COLS as f32);
                 let cell_h = tile_rect.height() / (BLUR_ROWS as f32);
                 for ry in 0..BLUR_ROWS {
                     for cx in 0..BLUR_COLS {
-                        let dst = ((ry * BLUR_COLS + cx) as usize) * 4;
-                        let c = Color32::from_rgb(
-                            grid_rgba[dst],
-                            grid_rgba[dst + 1],
-                            grid_rgba[dst + 2],
-                        );
-                        let sub_rect = Rect::from_min_size(
-                            Pos2::new(
-                                tile_rect.min.x + (cx as f32) * cell_w,
-                                tile_rect.min.y + (ry as f32) * cell_h,
-                            ),
-                            Vec2::new(cell_w + 0.5, cell_h + 0.5),
-                        );
-                        painter.rect_filled(sub_rect, CornerRadius::ZERO, c);
+                        let dst = (ry.saturating_mul(BLUR_COLS).saturating_add(cx) as usize)
+                            .saturating_mul(4);
+                        if let Some(px) = grid_rgba.get(dst..dst.saturating_add(3)) {
+                            let c = Color32::from_rgb(px[0], px[1], px[2]);
+                            let sub_rect = Rect::from_min_size(
+                                Pos2::new(
+                                    tile_rect.min.x + (cx as f32) * cell_w,
+                                    tile_rect.min.y + (ry as f32) * cell_h,
+                                ),
+                                Vec2::new(cell_w + 0.5, cell_h + 0.5),
+                            );
+                            painter.rect_filled(sub_rect, CornerRadius::ZERO, c);
+                        }
                     }
                 }
             }
@@ -492,4 +514,247 @@ pub(crate) fn paint_sensitive_blurred_cell(
         FontId::proportional(11.0),
         p.text_secondary,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::time::Duration;
+
+    use super::*;
+    use scry_core::TestSandbox;
+
+    fn encode_solid_png(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba(rgba));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+            .expect("encode png");
+        buf
+    }
+
+    fn count_green_blur_rects(shapes: &[egui::epaint::ClippedShape], bg_g: u8) -> usize {
+        fn visit(shape: &egui::epaint::Shape, bg_g: u8, count: &mut usize) {
+            match shape {
+                egui::epaint::Shape::Rect(r) => {
+                    if r.fill.a() == 255 && r.fill.g() > bg_g.saturating_add(40) {
+                        *count += 1;
+                    }
+                }
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        visit(s, bg_g, count);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut count = 0;
+        for clipped in shapes {
+            visit(&clipped.shape, bg_g, &mut count);
+        }
+        count
+    }
+
+    fn collect_text_shapes(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn visit(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        visit(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            visit(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn render_sensitive_cell(
+        store: &MediaStore,
+        thumb_key: &MediaKey,
+        for_screenshot: bool,
+    ) -> egui::FullOutput {
+        let ctx = egui::Context::default();
+        let palette = crate::DARK_PALETTE;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 240.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(240.0, 180.0));
+                    paint_sensitive_blurred_cell(
+                        ui,
+                        Some(thumb_key),
+                        false,
+                        rect,
+                        store,
+                        &palette,
+                        for_screenshot,
+                    );
+                });
+            },
+        );
+        out.textures_delta.clear();
+        out
+    }
+
+    #[test]
+    fn test_paint_sensitive_blurred_cell_nonblocking_live_and_sync_in_capture_scope() {
+        let sandbox = TestSandbox::new("scry_egui_sensitive_blur_nonblocking");
+        let thumb_path = sandbox.join("sensitive_green.png");
+        std::fs::write(&thumb_path, encode_solid_png(160, 120, [10, 250, 20, 255]))
+            .expect("write green png");
+        let thumb_key = MediaKey::from(thumb_path.as_path());
+        let bg_g = crate::DARK_PALETTE.bg_surface.to_srgba_unmultiplied()[1];
+        let expected_cells = (BLUR_COLS * BLUR_ROWS) as usize;
+
+        // 1. Live cold frame: must NOT synchronously decode; instead enqueues onto MediaStore
+        // worker and paints 0 green blur cells on the cold frame.
+        let store = MediaStore::new();
+        let cold_out = render_sensitive_cell(&store, &thumb_key, false);
+        assert_eq!(
+            count_green_blur_rects(&cold_out.shapes, bg_g),
+            0,
+            "cold live frame must not block to synchronously decode sensitive-blur preview"
+        );
+        assert!(
+            store.wait_for_background_idle(Duration::from_secs(15)),
+            "MediaStore background preview worker should complete within timeout"
+        );
+        assert!(
+            store.peek_preview_buffer(&thumb_key).is_some(),
+            "cold live frame must enqueue preview decode onto MediaStore worker"
+        );
+
+        let warm_out = render_sensitive_cell(&store, &thumb_key, false);
+        assert_eq!(
+            count_green_blur_rects(&warm_out.shapes, bg_g),
+            expected_cells,
+            "warm live frame should paint all {expected_cells} blurred preview cells"
+        );
+
+        // 2. Ephemeral offscreen capture scope: must decode synchronously on a cold store
+        // without polluting the parent live preview LRU.
+        let cold_parent = MediaStore::new();
+        let capture_store = cold_parent.without_progressive_async();
+        assert!(capture_store.is_ephemeral_capture_scope());
+        let capture_out = render_sensitive_cell(&capture_store, &thumb_key, false);
+        assert_eq!(
+            count_green_blur_rects(&capture_out.shapes, bg_g),
+            expected_cells,
+            "ephemeral capture scope must synchronously decode sensitive-blur preview"
+        );
+        assert!(
+            cold_parent.peek_preview_buffer(&thumb_key).is_none(),
+            "ephemeral capture scope must not pollute parent live preview LRU"
+        );
+
+        // 3. Explicit for_screenshot = true on a cold store: must also decode synchronously.
+        let cold_screenshot_store = MediaStore::new();
+        let screenshot_out = render_sensitive_cell(&cold_screenshot_store, &thumb_key, true);
+        assert_eq!(
+            count_green_blur_rects(&screenshot_out.shapes, bg_g),
+            expected_cells,
+            "for_screenshot=true must synchronously decode sensitive-blur preview on cold store"
+        );
+    }
+
+    #[test]
+    fn test_show_expanded_media_renders_zoom_toggle_pill_in_fit_and_one_to_one_modes() {
+        let sandbox = TestSandbox::new("scry_egui_expanded_media_zoom_pill");
+        let full_path = sandbox.join("oversized.png");
+        std::fs::write(&full_path, encode_solid_png(1600, 1200, [40, 120, 200, 255]))
+            .expect("write oversized png");
+        let full_key = MediaKey::from(full_path.as_path());
+        let store = MediaStore::new();
+        let palette = crate::DARK_PALETTE;
+
+        let run_mode = |is_full_res: bool, needs_hscroll: bool, for_screenshot: bool| {
+            let ctx = egui::Context::default();
+            let mut outcome = ExpandedMediaOutcome::default();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        outcome = show_expanded_media(
+                            ui,
+                            ExpandedMediaParams {
+                                id_hash: 77,
+                                hit_id: ui.make_persistent_id(("test_expanded_media", is_full_res)),
+                                hscroll_salt_prefix: "test_hscroll",
+                                zoom_btn_salt_prefix: "test_zoom",
+                                tab_id: None,
+                                kind: ExpandedMediaKind::StaticImage,
+                                thumbnail_key: None,
+                                full_key: Some(&full_key),
+                                natural_dims: (1600, 1200),
+                                avail_w: 400.0,
+                                avail_h: 300.0,
+                                fit_dims: (400.0, 300.0),
+                                placeholder_dims: None,
+                                is_full_resolution_requested: is_full_res,
+                                needs_horizontal_scroll: needs_hscroll,
+                                min_hscroll_slot_height: None,
+                                show_fallback_loading_badge: false,
+                                shift_held: false,
+                                for_screenshot,
+                            },
+                            &store,
+                            &palette,
+                        );
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            (outcome, collect_text_shapes(&out.shapes))
+        };
+
+        // Fit mode: shows [1:1] toggle pill and does not activate horizontal scroll.
+        let (fit_outcome, fit_texts) = run_mode(false, false, false);
+        assert!(
+            fit_outcome.zoom_button_rect.is_some(),
+            "Fit mode on oversized static image must render [1:1] pill"
+        );
+        assert!(!fit_outcome.hscroll_active);
+        assert!(
+            fit_texts.iter().any(|t| t == "[1:1]"),
+            "Fit mode should paint `[1:1]` label, got: {fit_texts:?}"
+        );
+        assert!(
+            !fit_texts.iter().any(|t| t == "[Fit]"),
+            "Fit mode should not paint `[Fit]` label, got: {fit_texts:?}"
+        );
+
+        // OneToOne mode: shows [Fit] toggle pill and activates horizontal scroll.
+        let (one_to_one_outcome, one_to_one_texts) = run_mode(true, true, false);
+        assert!(
+            one_to_one_outcome.zoom_button_rect.is_some(),
+            "OneToOne mode must render [Fit] pill"
+        );
+        assert!(one_to_one_outcome.hscroll_active);
+        assert!(
+            one_to_one_texts.iter().any(|t| t == "[Fit]"),
+            "OneToOne mode should paint `[Fit]` label, got: {one_to_one_texts:?}"
+        );
+        assert!(
+            !one_to_one_texts.iter().any(|t| t == "[1:1]"),
+            "OneToOne mode should not paint `[1:1]` label, got: {one_to_one_texts:?}"
+        );
+
+        // Screenshot mode: suppresses zoom toggle pill cleanly.
+        let (ss_outcome, ss_texts) = run_mode(false, false, true);
+        assert!(ss_outcome.zoom_button_rect.is_none());
+        assert!(!ss_texts.iter().any(|t| t == "[1:1]" || t == "[Fit]"));
+    }
 }

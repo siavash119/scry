@@ -1171,10 +1171,11 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         };
         let mut out = self.core.on_event(ctx, state, typed_event);
         if let Some(tab_id) = restore_tab_id {
-            let already_has_scroll_to_y = out.scroll_intents.iter().any(|intent| {
-                intent.tab_id == tab_id && matches!(intent.op, ScrollOp::ScrollToY(_))
-            });
-            if !already_has_scroll_to_y {
+            let already_has_scroll_intent = out
+                .scroll_intents
+                .iter()
+                .any(|intent| intent.tab_id == tab_id);
+            if !already_has_scroll_intent {
                 let state_ref = PluginStateRef {
                     tabs: &mut self.tabs,
                     topology,
@@ -3962,7 +3963,7 @@ mod scroll_restore_tests {
     #[derive(Default)]
     struct TestTabState {
         scroll_y: f32,
-        emit_explicit_scroll_to_y: Option<f32>,
+        emit_explicit_scroll_op: Option<ScrollOp>,
     }
 
     struct ScrollRestorePlugin;
@@ -4017,14 +4018,14 @@ mod scroll_restore_tests {
             match event {
                 PluginEvent::TabActivated { tab_id, .. }
                 | PluginEvent::TabRestored { tab_id, .. } => {
-                    if let Some(explicit_y) = state
+                    if let Some(explicit_op) = state
                         .tab(tab_id)
-                        .and_then(|s| s.emit_explicit_scroll_to_y)
+                        .and_then(|s| s.emit_explicit_scroll_op.clone())
                     {
                         return PluginOutcome::none().with_scroll_intent(ScrollIntent {
                             tab_id,
                             scroller: StreamScrollerKind::Primary,
-                            op: ScrollOp::ScrollToY(explicit_y),
+                            op: explicit_op,
                         });
                     }
                     PluginOutcome::none()
@@ -4153,7 +4154,7 @@ mod scroll_restore_tests {
             .expect("tabs mut")
             .get_mut(tab_id)
             .expect("tab state")
-            .emit_explicit_scroll_to_y = Some(99.0);
+            .emit_explicit_scroll_op = Some(ScrollOp::ScrollToY(99.0));
         let out_explicit = router.dispatch_event(
             &ws,
             "scroll_test",
@@ -4174,6 +4175,33 @@ mod scroll_restore_tests {
             }]
         );
 
+        // 3b. Explicit plugin SnapBottom on TabActivated suppresses automatic tab_scroll_restore
+        router
+            .plugin_tabs_mut::<ScrollRestorePlugin>("scroll_test")
+            .expect("tabs mut")
+            .get_mut(tab_id)
+            .expect("tab state")
+            .emit_explicit_scroll_op = Some(ScrollOp::SnapBottom);
+        let out_snap_bottom = router.dispatch_event(
+            &ws,
+            "scroll_test",
+            ctx,
+            &mut media,
+            PluginEvent::TabActivated {
+                tab_id,
+                route: route.clone(),
+                is_private: false,
+            },
+        );
+        assert_eq!(
+            out_snap_bottom.scroll_intents,
+            vec![ScrollIntent {
+                tab_id,
+                scroller: StreamScrollerKind::Primary,
+                op: ScrollOp::SnapBottom,
+            }]
+        );
+
         // 4. Zero, negative, and NaN scroll_y are skipped
         for bad_y in [0.0f32, -12.0, f32::NAN, f32::INFINITY] {
             let tab_state = router
@@ -4181,7 +4209,7 @@ mod scroll_restore_tests {
                 .expect("tabs mut")
                 .get_mut(tab_id)
                 .expect("tab state");
-            tab_state.emit_explicit_scroll_to_y = None;
+            tab_state.emit_explicit_scroll_op = None;
             tab_state.scroll_y = bad_y;
 
             let out_skip = router.dispatch_event(

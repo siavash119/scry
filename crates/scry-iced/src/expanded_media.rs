@@ -63,15 +63,21 @@ pub fn blur_rgba_box(buf: &DecodedRgbaBuffer, bg_surface_rgba: [u8; 4]) -> Vec<u
         return Vec::new();
     }
     let [sr, sg, sb, _] = bg_surface_rgba;
-    let mut out = vec![0u8; (BLUR_DIM as usize) * (BLUR_DIM as usize) * 4];
+    let out_len = (BLUR_DIM as usize)
+        .saturating_mul(BLUR_DIM as usize)
+        .saturating_mul(4);
+    let mut out = vec![0u8; out_len];
     for by in 0..BLUR_DIM {
-        let y0 = ((by * sh) / BLUR_DIM).min(sh - 1);
-        let y1 = ((((by + 1) * sh) / BLUR_DIM).max(y0 + 1)).min(sh);
+        let y0 = (by.saturating_mul(sh) / BLUR_DIM).min(sh.saturating_sub(1));
+        let y1 = ((by.saturating_add(1).saturating_mul(sh) / BLUR_DIM).max(y0.saturating_add(1)))
+            .min(sh);
         for bx in 0..BLUR_DIM {
-            let x0 = ((bx * sw) / BLUR_DIM).min(sw - 1);
-            let x1 = ((((bx + 1) * sw) / BLUR_DIM).max(x0 + 1)).min(sw);
-            let step_x = ((x1 - x0) / 4).max(1);
-            let step_y = ((y1 - y0) / 4).max(1);
+            let x0 = (bx.saturating_mul(sw) / BLUR_DIM).min(sw.saturating_sub(1));
+            let x1 =
+                ((bx.saturating_add(1).saturating_mul(sw) / BLUR_DIM).max(x0.saturating_add(1)))
+                    .min(sw);
+            let step_x = (x1.saturating_sub(x0) / 4).max(1);
+            let step_y = (y1.saturating_sub(y0) / 4).max(1);
             let mut r_acc = 0u32;
             let mut g_acc = 0u32;
             let mut b_acc = 0u32;
@@ -80,23 +86,28 @@ pub fn blur_rgba_box(buf: &DecodedRgbaBuffer, bg_surface_rgba: [u8; 4]) -> Vec<u
             while sy < y1 {
                 let mut sx = x0;
                 while sx < x1 {
-                    let idx = ((sy as usize) * (sw as usize) + (sx as usize)) * 4;
-                    if idx + 3 < src.len() {
-                        r_acc += u32::from(src[idx]);
-                        g_acc += u32::from(src[idx + 1]);
-                        b_acc += u32::from(src[idx + 2]);
-                        count += 1;
+                    let idx = (sy as usize)
+                        .saturating_mul(sw as usize)
+                        .saturating_add(sx as usize)
+                        .saturating_mul(4);
+                    if let Some(px) = src.get(idx..idx.saturating_add(4)) {
+                        r_acc = r_acc.saturating_add(u32::from(px[0]));
+                        g_acc = g_acc.saturating_add(u32::from(px[1]));
+                        b_acc = b_acc.saturating_add(u32::from(px[2]));
+                        count = count.saturating_add(1);
                     }
                     sx = sx.saturating_add(step_x);
                 }
                 sy = sy.saturating_add(step_y);
             }
             let denom = count.max(1);
-            let dst = ((by * BLUR_DIM + bx) as usize) * 4;
-            out[dst] = (((r_acc / denom) as u8) / 2).saturating_add(sr / 2);
-            out[dst + 1] = (((g_acc / denom) as u8) / 2).saturating_add(sg / 2);
-            out[dst + 2] = (((b_acc / denom) as u8) / 2).saturating_add(sb / 2);
-            out[dst + 3] = 255;
+            let dst = (by.saturating_mul(BLUR_DIM).saturating_add(bx) as usize).saturating_mul(4);
+            if let Some(dst_px) = out.get_mut(dst..dst.saturating_add(4)) {
+                dst_px[0] = (((r_acc / denom) as u8) / 2).saturating_add(sr / 2);
+                dst_px[1] = (((g_acc / denom) as u8) / 2).saturating_add(sg / 2);
+                dst_px[2] = (((b_acc / denom) as u8) / 2).saturating_add(sb / 2);
+                dst_px[3] = 255;
+            }
         }
     }
     out
