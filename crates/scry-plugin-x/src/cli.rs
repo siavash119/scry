@@ -6,9 +6,11 @@ use scry_core::{
     ScreenshotFilenameContext, ScreenshotStorageMode,
 };
 use scry_runtime::{
-    CookieCliTarget, EndpointRateLimiter, IMPORT_COOKIES_SYNOPSIS, MediaStore, PluginContext,
-    RequestPriority, SharedPrivateBytes, UnifiedImportCookiesArgs,
-    execute_import_cookies_cli_on_targets, parse_import_cookies_cli_args,
+    CliScreenshotArgs, CliScreenshotCapabilities, CookieCliTarget, EndpointRateLimiter,
+    IMPORT_COOKIES_SYNOPSIS, MediaStore, PluginContext, RequestPriority, SharedPrivateBytes,
+    UnifiedImportCookiesArgs, clamp_cli_screenshot_width, cli_invocation_prefix,
+    cli_screenshot_args_specify_width, execute_import_cookies_cli_on_targets,
+    parse_cli_screenshot_args, parse_import_cookies_cli_args,
 };
 
 use crate::client::conversation::fetch_conversation_thread_with_priority;
@@ -67,12 +69,15 @@ pub const X_CLI_SUBCOMMAND_SPECS: &[PluginCliSubcommand] = &[
 
 pub type ImportCookiesCliArgs = UnifiedImportCookiesArgs;
 
+pub const X_CLI_SCREENSHOT_TARGET_PLACEHOLDER: &str = "<URL_OR_ID>";
+
+pub const X_CLI_SCREENSHOT_CAPABILITIES: CliScreenshotCapabilities = CliScreenshotCapabilities {
+    supports_expand_images: true,
+    supports_mode: false,
+};
+
 pub fn x_cli_invocation_prefix(ctx: &PluginContext) -> String {
-    if ctx.is_standalone {
-        ctx.app_id.clone()
-    } else {
-        format!("{} {}", ctx.app_id, ctx.plugin_id)
-    }
+    cli_invocation_prefix(ctx)
 }
 
 pub fn parse_import_cookies_args(args: &[String]) -> Result<ImportCookiesCliArgs, String> {
@@ -533,6 +538,23 @@ pub struct PreparedXCliScreenshot {
     pub post_count: usize,
 }
 
+fn parse_x_post_ids(raw_posts: &[String]) -> Result<Vec<u64>, String> {
+    let mut post_ids = Vec::with_capacity(raw_posts.len());
+    for raw in raw_posts {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let id = trimmed
+            .parse::<u64>()
+            .map_err(|_| format!("Invalid post status ID '{trimmed}' in --posts"))?;
+        if !post_ids.contains(&id) {
+            post_ids.push(id);
+        }
+    }
+    Ok(post_ids)
+}
+
 pub fn parse_screenshot_cli_args(args: &[String]) -> Result<ScreenshotCliArgs, String> {
     parse_screenshot_cli_args_with_prefix(args, None)
 }
@@ -541,84 +563,22 @@ fn parse_screenshot_cli_args_with_prefix(
     args: &[String],
     cli_prefix: Option<&str>,
 ) -> Result<ScreenshotCliArgs, String> {
-    let synopsis =
-        "<URL_OR_ID> [--posts <IDS>] [--width <PX>] [--expand-images] [-o <PATH>] [--clipboard]";
-    let usage_msg = || match cli_prefix {
-        Some(prefix) => format!("Usage: {prefix} screenshot {synopsis}"),
-        None => format!("Usage: scry x screenshot {synopsis} (or: scry-x screenshot {synopsis})"),
-    };
-
-    let mut parsed = ScreenshotCliArgs::default();
-    let mut i = 0usize;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        match arg {
-            "--posts" | "-p" => {
-                let Some(next) = args.get(i + 1) else {
-                    return Err("Missing post IDs after --posts".to_string());
-                };
-                for part in next.split(',') {
-                    let trimmed = part.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let id = trimmed
-                        .parse::<u64>()
-                        .map_err(|_| format!("Invalid post status ID '{trimmed}' in --posts"))?;
-                    if !parsed.post_ids.contains(&id) {
-                        parsed.post_ids.push(id);
-                    }
-                }
-                i += 1;
-            }
-            "--width" | "-w" => {
-                let Some(next) = args.get(i + 1) else {
-                    return Err("Missing pixel width after --width".to_string());
-                };
-                let w = next
-                    .trim()
-                    .parse::<u32>()
-                    .map_err(|_| format!("Invalid --width '{next}' (expected pixel integer)"))?;
-                if !(240..=4096).contains(&w) {
-                    return Err(format!("--width must be between 240 and 4096 (got {w})"));
-                }
-                parsed.width = Some(w);
-                i += 1;
-            }
-            "--expand-images" => {
-                parsed.expand_images = true;
-            }
-            "--output" | "-o" => {
-                let Some(next) = args.get(i + 1) else {
-                    return Err("Missing destination file path after -o/--output".to_string());
-                };
-                parsed.output = Some(PathBuf::from(next));
-                i += 1;
-            }
-            "--clipboard" => {
-                parsed.clipboard = true;
-            }
-            "-h" | "--help" => {
-                return Err(usage_msg());
-            }
-            other if other.starts_with('-') => {
-                return Err(format!("Unknown flag for screenshot: {other}"));
-            }
-            pos => {
-                if parsed.target.is_empty() {
-                    parsed.target = pos.to_string();
-                } else {
-                    return Err(format!("Unexpected extra argument '{pos}'. {}", usage_msg()));
-                }
-            }
-        }
-        i += 1;
-    }
-
-    if parsed.target.trim().is_empty() {
-        return Err(format!("Missing <URL_OR_ID> argument. {}", usage_msg()));
-    }
-    Ok(parsed)
+    let prefix = cli_prefix.unwrap_or("scry x");
+    let parsed = parse_cli_screenshot_args(
+        args,
+        prefix,
+        X_CLI_SCREENSHOT_TARGET_PLACEHOLDER,
+        X_CLI_SCREENSHOT_CAPABILITIES,
+    )?;
+    let post_ids = parse_x_post_ids(&parsed.posts)?;
+    Ok(ScreenshotCliArgs {
+        target: parsed.target,
+        post_ids,
+        width: cli_screenshot_args_specify_width(args).then_some(parsed.width),
+        expand_images: parsed.expand_images,
+        output: parsed.output,
+        clipboard: parsed.clipboard,
+    })
 }
 
 fn parse_cli_screenshot_route(raw: &str, default_woeid: u32) -> Result<XRoute, String> {
@@ -705,7 +665,27 @@ pub fn prepare_x_cli_screenshot(
     args: &[String],
 ) -> Result<PreparedXCliScreenshot, String> {
     let cli_prefix = x_cli_invocation_prefix(ctx);
-    let parsed = parse_screenshot_cli_args_with_prefix(args, Some(&cli_prefix))?;
+    let mut parsed = parse_cli_screenshot_args(
+        args,
+        &cli_prefix,
+        X_CLI_SCREENSHOT_TARGET_PLACEHOLDER,
+        X_CLI_SCREENSHOT_CAPABILITIES,
+    )?;
+    if !cli_screenshot_args_specify_width(args)
+        && let Some(ctx_width) = ctx.screenshot_render_width
+    {
+        parsed.width = clamp_cli_screenshot_width(ctx_width);
+    }
+    prepare_x_cli_screenshot_from_parsed(ctx, endpoints, default_woeid, &parsed)
+}
+
+pub fn prepare_x_cli_screenshot_from_parsed(
+    ctx: &PluginContext,
+    endpoints: &XEndpoints,
+    default_woeid: u32,
+    parsed: &CliScreenshotArgs,
+) -> Result<PreparedXCliScreenshot, String> {
+    let post_ids = parse_x_post_ids(&parsed.posts)?;
     let settings: XSettings = std::fs::read_to_string(&ctx.config_file)
         .ok()
         .and_then(|raw| serde_json::from_str::<XSettings>(&raw).ok())
@@ -723,7 +703,7 @@ pub fn prepare_x_cli_screenshot(
     let endpoints_cloned = endpoints.clone();
     let route_cloned = route.clone();
     let settings_cloned = settings.clone();
-    let post_ids_cloned = parsed.post_ids.clone();
+    let post_ids_cloned = post_ids.clone();
     let expand_images = parsed.expand_images;
 
     let worker_res = std::thread::spawn(
@@ -1043,11 +1023,7 @@ pub fn prepare_x_cli_screenshot(
     .map_err(|_| "Screenshot preparation worker thread terminated unexpectedly".to_string())??;
 
     let (mut tab_state, captured_items, private_bytes, own_author_ids) = worker_res;
-    let render_width = parsed
-        .width
-        .or(ctx.screenshot_render_width)
-        .unwrap_or(960)
-        .clamp(240, 4096) as f32;
+    let render_width = clamp_cli_screenshot_width(parsed.width) as f32;
     let render_height = 720.0_f32;
     tab_state.stream.viewport_width = render_width;
     tab_state.stream.viewport_height = render_height;
@@ -1062,7 +1038,7 @@ pub fn prepare_x_cli_screenshot(
         .collect();
     let post_count = item_ids.len();
 
-    let scope = if parsed.post_ids.is_empty() {
+    let scope = if post_ids.is_empty() {
         ScreenshotCaptureScope::FullStream
     } else {
         ScreenshotCaptureScope::SelectedOrFocused
@@ -1143,8 +1119,8 @@ pub fn prepare_x_cli_screenshot(
         is_container: false,
     };
 
-    let output_path = if let Some(explicit_out) = parsed.output {
-        explicit_out
+    let output_path = if let Some(ref explicit_out) = parsed.output {
+        explicit_out.clone()
     } else {
         let store = XStore::from_settings(&ctx.plugin_data_dir, &settings);
         let base_dir = if ctx.screenshot_storage_mode == ScreenshotStorageMode::RelativeToArchive

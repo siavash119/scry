@@ -50,7 +50,7 @@ pub use self::model::timeline::{
     XTrendItem, XUserProfile, filter_trend_locations, resolve_trend_location,
 };
 
-pub const NO_UI_RENDERER_SCREENSHOT_ERROR: &str = "CLI screenshot requires at least one UI renderer Cargo feature (`iced` or `egui`) enabled on `scry-plugin-x`";
+pub use scry_runtime::NO_UI_RENDERER_SCREENSHOT_ERROR;
 
 pub fn execute_x_cli_screenshot_only(
     ctx: &scry_runtime::PluginContext,
@@ -58,89 +58,53 @@ pub fn execute_x_cli_screenshot_only(
     default_woeid: u32,
     args: &[String],
 ) -> Result<(), i32> {
-    #[cfg(not(any(feature = "iced", feature = "egui")))]
-    {
-        let _ = (ctx, endpoints, default_woeid, args);
-        tracing::error!(error = NO_UI_RENDERER_SCREENSHOT_ERROR, "x screenshot failed");
-        eprintln!("Error: {NO_UI_RENDERER_SCREENSHOT_ERROR}");
-        Err(1)
-    }
+    #[cfg(not(all(feature = "iced", feature = "egui")))]
+    type XCliScreenshotRenderer =
+        fn(&cli::PreparedXCliScreenshot) -> Result<scry_runtime::CliScreenshotRenderOutput, String>;
 
-    #[cfg(any(feature = "iced", feature = "egui"))]
-    {
-        let prepared = match cli::prepare_x_cli_screenshot(ctx, endpoints, default_woeid, args) {
-            Ok(p) => p,
-            Err(msg) => {
-                eprintln!("{msg}");
-                return Err(1);
-            }
-        };
+    #[cfg(feature = "iced")]
+    let render_iced = Some(
+        |prepared: &cli::PreparedXCliScreenshot| -> Result<scry_runtime::CliScreenshotRenderOutput, String> {
+            let rendered =
+                iced_view::render_x_screenshot_job(&prepared.job, &prepared.private_bytes)?;
+            Ok(scry_runtime::CliScreenshotRenderOutput {
+                png_bytes: rendered.png_bytes,
+                width: rendered.width,
+                height: rendered.height,
+                output_path: Some(prepared.output_path.clone()),
+                summary_label: format!("{} posts", prepared.post_count),
+            })
+        },
+    );
+    #[cfg(not(feature = "iced"))]
+    let render_iced: Option<XCliScreenshotRenderer> = None;
 
-        let tk = ctx.toolkit_id.trim();
-        let use_egui = tk.eq_ignore_ascii_case("egui")
-            || (!tk.eq_ignore_ascii_case("iced") && !cfg!(feature = "iced"));
+    #[cfg(feature = "egui")]
+    let render_egui = Some(
+        |prepared: &cli::PreparedXCliScreenshot| -> Result<scry_runtime::CliScreenshotRenderOutput, String> {
+            let rendered =
+                egui_view::render_x_screenshot_job(&prepared.job, &prepared.private_bytes)?;
+            Ok(scry_runtime::CliScreenshotRenderOutput {
+                png_bytes: rendered.png_bytes,
+                width: rendered.width,
+                height: rendered.height,
+                output_path: Some(prepared.output_path.clone()),
+                summary_label: format!("{} posts", prepared.post_count),
+            })
+        },
+    );
+    #[cfg(not(feature = "egui"))]
+    let render_egui: Option<XCliScreenshotRenderer> = None;
 
-        let render_res = if use_egui {
-            #[cfg(feature = "egui")]
-            {
-                egui_view::render_x_screenshot_job(&prepared.job, &prepared.private_bytes)
-            }
-            #[cfg(not(feature = "egui"))]
-            {
-                Err(
-                    "Toolkit 'egui' is not compiled into this binary (enable Cargo feature `egui`)"
-                        .to_string(),
-                )
-            }
-        } else {
-            #[cfg(feature = "iced")]
-            {
-                iced_view::render_x_screenshot_job(&prepared.job, &prepared.private_bytes)
-            }
-            #[cfg(not(feature = "iced"))]
-            {
-                Err(
-                    "Toolkit 'iced' is not compiled into this binary (enable Cargo feature `iced`)"
-                        .to_string(),
-                )
-            }
-        };
-
-        let rendered = match render_res {
-            Ok(r) => r,
-            Err(err) => {
-                tracing::error!(error = %err, "x screenshot render failed");
-                eprintln!("Error: {err}");
-                return Err(1);
-            }
-        };
-
-        if let Err(err) =
-            scry_runtime::write_atomic_0600(&prepared.output_path, &rendered.png_bytes)
-        {
-            tracing::error!(error = %err, "x screenshot save failed");
-            eprintln!("Error: {err}");
-            return Err(1);
-        }
-
-        if prepared.copy_to_clipboard
-            && let Err(err) =
-                scry_runtime::copy_png_to_system_clipboard(&rendered.png_bytes, ctx.is_sandboxed)
-        {
-            tracing::error!(error = %err, "x screenshot clipboard copy failed");
-            eprintln!("Error: {err}");
-            return Err(1);
-        }
-
-        println!(
-            "Screenshot saved: {} ({}x{} px, {} posts)",
-            prepared.output_path.display(),
-            rendered.width,
-            rendered.height,
-            prepared.post_count
-        );
-        Ok(())
-    }
+    scry_runtime::run_cli_screenshot_with_renderers(
+        ctx,
+        args,
+        cli::X_CLI_SCREENSHOT_TARGET_PLACEHOLDER,
+        cli::X_CLI_SCREENSHOT_CAPABILITIES,
+        |parsed| cli::prepare_x_cli_screenshot_from_parsed(ctx, endpoints, default_woeid, parsed),
+        render_iced,
+        render_egui,
+    )
 }
 
 pub fn execute_x_cli_with_context(

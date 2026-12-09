@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use scry_core::{
     CardWidthMode, MIN_NESTED_CARD_WIDTH_PX, NESTED_CARD_RAIL_INDENT_PX,
-    NESTED_CARD_RAIL_OVERHEAD_PX, NestedCardWidthTree, TabId, TimestampDisplayMode,
+    NESTED_CARD_RAIL_OVERHEAD_PX, NestedCardWidthTree, TabId, TabViewCache, TimestampDisplayMode,
     VIRTUAL_STREAM_CARD_SPACING, resolve_nested_tree_outer_widths,
 };
 use scry_egui::{
@@ -208,24 +208,31 @@ struct CachedEguiProjection {
     available_origs: Arc<HashSet<String>>,
 }
 
-type StashedXStreamEntry = (
-    EguiVirtualStreamState<XSubKey>,
-    Arc<RichTextCache<u64, XRichLink>>,
-    bool,
-);
+struct XEguiTabCache {
+    stream: EguiVirtualStreamState<XSubKey>,
+    rich_text: Arc<RichTextCache<u64, XRichLink>>,
+    projection: Option<CachedEguiProjection>,
+}
+
+impl Default for XEguiTabCache {
+    fn default() -> Self {
+        Self {
+            stream: EguiVirtualStreamState::default(),
+            rich_text: Arc::new(RichTextCache::new()),
+            projection: None,
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct XEguiView {
-    streams: HashMap<TabId, EguiVirtualStreamState<XSubKey>>,
-    rich_texts: HashMap<TabId, Arc<RichTextCache<u64, XRichLink>>>,
-    stashed_streams: HashMap<TabId, StashedXStreamEntry>,
-    projections: HashMap<TabId, CachedEguiProjection>,
+    tabs: TabViewCache<XEguiTabCache>,
 }
 
 impl std::fmt::Debug for XEguiView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("XEguiView")
-            .field("stream_count", &self.streams.len())
+            .field("stream_count", &self.tabs.live_len())
             .finish()
     }
 }
@@ -236,56 +243,45 @@ impl XEguiView {
     }
 
     pub fn has_stashed_tab(&self, tab_id: TabId) -> bool {
-        self.stashed_streams.contains_key(&tab_id)
+        self.tabs.has_stashed(tab_id)
     }
 
     pub fn has_live_tab(&self, tab_id: TabId) -> bool {
-        self.streams.contains_key(&tab_id)
+        self.tabs.has_live(tab_id)
     }
 
     pub fn rich_text_cache(&self, tab_id: TabId) -> Option<&RichTextCache<u64, XRichLink>> {
-        self.rich_texts.get(&tab_id).map(Arc::as_ref)
+        self.tabs.get(tab_id).map(|entry| entry.rich_text.as_ref())
     }
 
-    fn ensure_rich_cache(&mut self, tab_id: TabId) -> Arc<RichTextCache<u64, XRichLink>> {
-        if let Some(rc) = self.rich_texts.get(&tab_id) {
-            return Arc::clone(rc);
-        }
-        let restored = self
-            .stashed_streams
-            .get(&tab_id)
-            .map(|(_, rc, _)| Arc::clone(rc))
-            .unwrap_or_else(|| Arc::new(RichTextCache::new()));
-        self.rich_texts.insert(tab_id, Arc::clone(&restored));
-        restored
+    fn ensure_rich_cache(
+        &mut self,
+        tab_id: TabId,
+        is_private: bool,
+    ) -> Arc<RichTextCache<u64, XRichLink>> {
+        Arc::clone(&self.tabs.get_or_default(tab_id, is_private).rich_text)
     }
 
-    fn ensure_stream_mut(&mut self, tab_id: TabId) -> &mut EguiVirtualStreamState<XSubKey> {
-        let stashed = &mut self.stashed_streams;
-        let rich_texts = &mut self.rich_texts;
-        self.streams.entry(tab_id).or_insert_with(|| {
-            if let Some((s, rc, _)) = stashed.remove(&tab_id) {
-                rich_texts.entry(tab_id).or_insert(rc);
-                s
-            } else {
-                rich_texts
-                    .entry(tab_id)
-                    .or_insert_with(|| Arc::new(RichTextCache::new()));
-                EguiVirtualStreamState::default()
-            }
-        })
+    fn ensure_stream_mut(
+        &mut self,
+        tab_id: TabId,
+        is_private: bool,
+    ) -> &mut EguiVirtualStreamState<XSubKey> {
+        &mut self.tabs.get_or_default(tab_id, is_private).stream
     }
 
     fn resolve_projection(
         &mut self,
         tab_id: TabId,
+        is_private: bool,
         core: &XCore,
         tab: &XTabSession,
         store: &MediaStore,
     ) -> (XStreamProjection, Arc<HashSet<String>>) {
         let projection = tab.projection(&core.settings);
         let origs_len = tab.media_origs.len();
-        if let Some(cached) = self.projections.get(&tab_id)
+        let entry = self.tabs.get_or_default(tab_id, is_private);
+        if let Some(cached) = entry.projection.as_ref()
             && cached.projection_rev == projection.revision
             && cached.origs_len == origs_len
         {
@@ -298,14 +294,11 @@ impl XEguiView {
             .map(|(mid, _)| mid.clone())
             .collect();
         let available_origs = Arc::new(avail);
-        self.projections.insert(
-            tab_id,
-            CachedEguiProjection {
-                projection_rev: projection.revision,
-                origs_len,
-                available_origs: Arc::clone(&available_origs),
-            },
-        );
+        entry.projection = Some(CachedEguiProjection {
+            projection_rev: projection.revision,
+            origs_len,
+            available_origs: Arc::clone(&available_origs),
+        });
         (projection, available_origs)
     }
 
@@ -362,7 +355,7 @@ impl XEguiView {
                 ..
             },
             available_origs,
-        ) = self.resolve_projection(tab_id, core, tab, store);
+        ) = self.resolve_projection(tab_id, ctx.is_private, core, tab, store);
         if items.is_empty() {
             let msg = if tab.loading {
                 "Loading conversation…"
@@ -420,8 +413,8 @@ impl XEguiView {
             own_author_ids.insert(twid);
         }
 
-        let rich_cache = self.ensure_rich_cache(tab_id);
-        let vstate = self.ensure_stream_mut(tab_id);
+        let rich_cache = self.ensure_rich_cache(tab_id, ctx.is_private);
+        let vstate = self.ensure_stream_mut(tab_id, ctx.is_private);
         vstate.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
         vstate.ensure_geometry_keys(width_key, filter_key);
 
@@ -754,7 +747,6 @@ impl XEguiView {
         pin_xor.hash(&mut h);
         tab.auto_refresh.hash(&mut h);
         core.settings.blur_sensitive_media.hash(&mut h);
-        tab.media_thumbs.len().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
         tab.user_profile.is_some().hash(&mut h);
         tab.trend_locations.len().hash(&mut h);
@@ -762,9 +754,7 @@ impl XEguiView {
         tab.pending_delete_confirm.hash(&mut h);
         tab.loading_inline_threads.len().hash(&mut h);
         tab.downloading_player_posts.len().hash(&mut h);
-        tab.stream.expansion_state_hash().hash(&mut h);
-        tab.stream.selection.state_hash().hash(&mut h);
-        tab.stream.sub_focus.hash(&mut h);
+        tab.stream.layout_geometry_hash().hash(&mut h);
         timestamp_display_mode.hash(&mut h);
         post_font_size.hash(&mut h);
         h.finish()
@@ -2802,7 +2792,7 @@ impl PluginView<XCore> for XEguiView {
             && matches!(route, XRoute::UserProfile { .. })
             && let Some(ref prof) = tab.user_profile
         {
-            let rich_cache = self.ensure_rich_cache(tab_id);
+            let rich_cache = self.ensure_rich_cache(tab_id, ctx.is_private);
             render_egui_user_profile_header(
                 ui,
                 tab_id,
@@ -2959,7 +2949,8 @@ impl PluginView<XCore> for XEguiView {
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
-        let vstate = self.ensure_stream_mut(intent.tab_id);
+        let is_priv = self.tabs.is_private(intent.tab_id);
+        let vstate = self.ensure_stream_mut(intent.tab_id, is_priv);
         if !matches!(intent.op, scry_runtime::ScrollOp::ScrollBy(_)) {
             vstate.suppress_core_focus_clamp();
         }
@@ -2967,39 +2958,26 @@ impl PluginView<XCore> for XEguiView {
     }
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
-        self.projections.remove(&tab_id);
-        let rc = self
-            .rich_texts
-            .remove(&tab_id)
-            .unwrap_or_else(|| Arc::new(RichTextCache::new()));
-        if let Some(st) = self.streams.remove(&tab_id) {
-            self.stashed_streams.insert(tab_id, (st, rc, is_private));
-        } else if let Some(entry) = self.stashed_streams.get_mut(&tab_id) {
-            entry.2 |= is_private;
+        if let Some(entry) = self.tabs.get_mut(tab_id) {
+            entry.projection = None;
         }
+        self.tabs.stash(tab_id, is_private);
     }
 
     fn on_tab_closed(&mut self, tab_id: TabId) {
-        self.projections.remove(&tab_id);
-        self.streams.remove(&tab_id);
-        self.rich_texts.remove(&tab_id);
-        self.stashed_streams.remove(&tab_id);
+        self.tabs.remove(tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
-        self.projections.remove(&tab_id);
-        self.streams.remove(&tab_id);
-        self.rich_texts.remove(&tab_id);
+        self.tabs.reset(tab_id);
     }
 
     fn on_prune_closed(&mut self, retained_ids: &HashSet<TabId>) {
-        self.stashed_streams
-            .retain(|tid, _| retained_ids.contains(tid));
+        self.tabs.prune_closed(retained_ids);
     }
 
     fn on_all_private_closed(&mut self) {
-        self.projections.clear();
-        self.stashed_streams.retain(|_, (_, _, is_priv)| !*is_priv);
+        self.tabs.purge_all_private();
     }
 }
 
