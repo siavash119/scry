@@ -1245,6 +1245,24 @@ impl BrowserShell {
                 if let Some(active_tid) = win.active_tab_id() {
                     let prev_tid = self.last_scrolled_sidebar_tabs.insert(rid, active_tid);
                     let force_reveal = fx.matched_existing_tab == Some(active_tid);
+                    if prev_tid != Some(active_tid)
+                        && let Some(saved_y) =
+                            self.core.unified_feed_stream(active_tid).map(|s| s.scroll_y)
+                        && saved_y > 0.0
+                    {
+                        if let Some(ctrl) = self.feed_ui.get_mut(active_tid) {
+                            ctrl.stream.scroll_y = saved_y;
+                            ctrl.stream.suppress_next_scroll_focus_clamp = true;
+                        }
+                        tasks.push(iced::widget::operation::scrollable::scroll_to(
+                            unified_feed_scroller_id(active_tid),
+                            iced::widget::operation::scrollable::AbsoluteOffset {
+                                x: None,
+                                y: Some(saved_y),
+                            },
+                            crate::scroll_ops::scroll_animation(false),
+                        ));
+                    }
                     if win.geometry.sidebar_visible && (prev_tid != Some(active_tid) || force_reveal)
                     {
                         let iced_wid = self.to_iced_wid(rid);
