@@ -8,12 +8,14 @@ A fast, offline-first, mouseless Tree Style Tab desktop browser shell (**`scry`*
 
 ## Features
 
-- **Tree Style Tab Multi-Window Shell**: Hierarchical collapsible tabs, cross-window drag-and-drop & tear-off, Private Tabs & Private Windows (`🕶️`), per-tab `RouteHistory` (`Alt+[` / `Alt+]`), inline `scry://settings` tabs & standalone `SettingsWindow`, and cross-plugin `Container` folders (`PluginMerged`, `UnifiedFeed`, `FolderOverview`).
-- **Multi-Site Imageboards (`ChanPlugin`)**: `4chan` and `8chan.moe` (LynxChan) browsing, `MultiBoard` (`/{b1}+{b2}/`, `/overboard/`, `/sfw/`) aggregation, Quick Reply / New Thread posting, multi-attachment `PostCard`s (`0..N` files per post), FoolFuuka `404` recovery & cross-thread `>>>/board/post` quote resolution, offscreen PNG post/thread screenshots, two-tier `RollingCache` + manual `ThreadArchive` / `FullMediaArchive` SQLite + media archiver, and 4chan X post filters.
-- **Personal-Session X (`XPlugin`)**: `x.com` / `twitter.com` `ConversationThread`s (`Nested` & `Flat` chronological modes), `Home` (`For You` / `Following`), `UserProfile`s, `Search`, `Bookmarks`, `Lists`, 467-WOEID regional `Trends` & `Explore`, workspace-scoped post/reply/quote composer with chunked image/GIF/video uploads, local `XFilterRule`s (`Hide` or `CollapseStub`), and two-tier SQLite WAL storage (`RollingCache` + `ThreadArchive` / `FullMediaArchive`).
-- **Reddit (`RedditPlugin`)**: Read-only `reddit.com` / `redd.it` browsing (`r/` subreddits, multireddits, `RedditCommentTree`s with `more` continuations, user profiles, and search) via public `.json` endpoints with optional session cookies, inline media expansion/zoom, client-side filters, and two-tier `RollingCache` + `ThreadArchive` / `FullMediaArchive` persistence.
-- **Unified Archiving & Shared `RollingCache`**: Global `RetentionPolicy` (`Rolling Cache + Archived`, `Archive Everything`, or `Archived Only`) with per-plugin overrides, one shared app-wide `<cache_dir>/rolling_cache/{chan,x,reddit,rss}/` root and disk budget, 1-click `Archive` (`Ctrl+Alt+a`) and `Archive Full` (`Alt+Shift+a`) across `ChanPlugin`, `XPlugin`, `RedditPlugin`, and `RssPlugin`, and strict zero-disk-write `PrivateTab` isolation.
-- **Mouseless Vim-Style Navigation**: Customizable multi-key chord sequences (`KeybindSequence`), 50 universal `SharedKeybind`s across plugins & `UnifiedFeed`, user-defined short protocols (`4:`, `8:`, `x:`, `r:`), per-tab `StreamJumpList` (`Ctrl+o` / `Ctrl+i`), inline recursive reply nesting (`c` / `C`, `J` / `K`, `h` / `l`), `Fit ↔ 1:1` media zoom (`z`), and regex in-page search (`/`).
+- **Tree Style Tab Multi-Window Shell**: Hierarchical collapsible tabs, cross-window drag-and-drop & tear-off, `PrivateTab`s & `PrivateWindow`s (`🕶️`), per-tab `RouteHistory` (`Alt+[` / `Alt+]`), `QuickSwitcher` (`Ctrl+Shift+k`, fuzzy jump across open tabs, `Bookmark`s, `VisitHistory`, `ThreadArchive`s, and commands), desktop notifications & `NextUnreadTab` (`Ctrl+Alt+u`), inline `scry://settings` tabs & standalone `SettingsWindow`, and cross-plugin `Container` folders (`PluginMerged`, `UnifiedFeed`, `FolderOverview`).
+- **Multi-Site Imageboards (`ChanPlugin`)**: `4chan` and `8chan.moe` (LynxChan) browsing, `MultiBoard` (`/{b1}+{b2}/`, `/overboard/`, `/sfw/`) aggregation, Quick Reply / New Thread posting, multi-attachment `PostCard`s (`0..N` files per post), FoolFuuka `404` recovery & cross-thread `>>>/board/post` quote resolution, offscreen PNG `StreamScreenshot`s, two-tier `RollingCache` + manual `ThreadArchive` / `FullMediaArchive` SQLite + media archiver, and 4chan X post filters.
+- **Personal-Session X (`XPlugin`)**: `x.com` / `twitter.com` `ConversationThread`s (`Nested` & `Flat` chronological modes), `Home` (`For You` / `Following`), `UserProfile`s, `Search`, `Bookmarks`, `Lists`, 467-WOEID regional `Trends` & `Explore`, workspace-scoped post/reply/quote composer with chunked image/GIF/video uploads, local `XFilterRule`s (`Hide` or `CollapseStub`), offscreen `StreamScreenshot`s, and two-tier SQLite WAL storage (`RollingCache` + `ThreadArchive` / `FullMediaArchive`).
+- **Reddit (`RedditPlugin`)**: Read-only `reddit.com` / `redd.it` browsing (`r/` subreddits, multireddits, `RedditCommentTree`s with `more` continuations, user profiles, and search) via public `.json` endpoints with optional session cookies, inline media expansion/zoom, client-side filters, `StreamSelection` + offscreen `StreamScreenshot`s, CLI subcommands (`download`, `import-cookies`, `screenshot`), and two-tier `RollingCache` + `ThreadArchive` / `FullMediaArchive` persistence.
+- **RSS / Atom / JSON Feed (`RssPlugin`)**: Local-first RSS 2.0, Atom, and JSON Feed 1.1 reader (`rss:`/`feed:` routes + unclaimed feed URL auto-claim + HTML `FeedAutodiscovery`), OPML import/export, read/unread tracking, `StreamSelection` + offscreen `StreamScreenshot`s, `UnifiedFeed` projection, and two-tier `RollingCache` + `ThreadArchive` / `FullMediaArchive` persistence.
+- **Unified Archiving, `ArchiveExplorer`, `MediaLightbox`, & `SavedMedia`**: Global `RetentionPolicy` (`Rolling Cache + Archived`, `Archive Everything`, or `Archived Only`) with per-plugin overrides, plugin-agnostic `<cache_dir>/rolling_cache/<plugin>/` disk accounting (`AppRollingCacheStats`), cross-plugin `ArchiveExplorer` (`scry://archive` / `Ctrl+Shift+a`) with full-body search and Markdown/JSON export, 1-click `Archive` (`Ctrl+Alt+a`) and `Archive Full` (`Alt+Shift+a`), in-window `MediaLightbox` (`Z`), direct `SavedMedia` export (`Alt+Shift+m` / `Ctrl+Alt+m`, open folder via `Ctrl+e`), and strict zero-disk-write `PrivateTab` isolation.
+- **`AgentBridge` & Cross-Platform Local IPC**: Headless `--json` CLI subcommands (`fetch`, `search`, `archive`, `export`, `save-media`, `tabs`, `open`), built-in stdio MCP server (`scry mcp`), and local-only single-instance + RPC IPC over `0600` Unix sockets (`<app>-<toolkit>.sock`) and Windows Named Pipes (`\\.\pipe\scry-...`) with `PrivateTab`s strictly invisible and cross-platform `arboard` CLI PNG clipboard support.
+- **Mouseless Vim-Style Navigation**: Customizable multi-key chord sequences (`KeybindSequence`), 54 universal `SharedKeybind`s across plugins & `UnifiedFeed`, user-defined short protocols (`4:`, `8:`, `x:`, `r:`, `rss:`), per-tab `StreamJumpList` (`Ctrl+o` / `Ctrl+i`), inline recursive reply nesting (`c` / `C`, `J` / `K`, `h` / `l`), `Fit ↔ 1:1` media zoom (`z`), `MediaLightbox` (`Z`), 4-plugin `StreamSelection` & offscreen `StreamScreenshot` (`Alt+s`, `S`, `Ctrl+Shift+s`, `Alt+Shift+s`), and regex in-page search (`/`).
 - **19-Token Theming & Dual Toolkits**: 8 built-in `ThemePreset`s (`Dark`, `Light`, `CatppuccinMocha`, `LightsOut`, `YotsubaB`, `Yotsuba`, `Tomorrow`, `Photon`) plus per-plugin `Custom` overrides, running natively on `iced` (default), `egui` (`wgpu`), `egui-glow` (`glow`), or zero-GUI `--no-default-features` headless CLI builds.
 
 ## Building
@@ -56,14 +58,30 @@ cargo build --release -p scry-x --no-default-features --features egui-glow
 ./target/release/scry
 ./target/release/scry https://boards.4chan.org/g/ https://8chan.moe/v/ https://x.com/explore note:welcome
 
-# Headless `scry` CLI subcommands (`scry <plugin_id> <subcommand>`)
+# Headless `scry` CLI subcommands (`scry <subcommand>` / `scry <plugin_id> <subcommand>`)
+./target/release/scry screenshot https://www.reddit.com/r/rust/comments/1abcdef/example/ --width 960
 ./target/release/scry chan import-cookies --from-browser
 ./target/release/scry chan download https://boards.4chan.org/g/thread/110203754
 ./target/release/scry chan screenshot /g/110203754 --posts 110203754 --width 960
 ./target/release/scry x import-cookies --from-browser
 ./target/release/scry x download https://x.com/rustlang/status/1800000000000000000
+./target/release/scry x screenshot https://x.com/rustlang/status/1800000000000000000 --width 960
 ./target/release/scry x trends "United States"
 ./target/release/scry x post "Hello from scry"
+./target/release/scry reddit import-cookies --from-browser
+./target/release/scry reddit download https://www.reddit.com/r/rust/comments/1abcdef/example/
+./target/release/scry reddit screenshot https://www.reddit.com/r/rust/comments/1abcdef/example/ --width 960
+./target/release/scry rss import-opml feeds.opml
+./target/release/scry rss screenshot https://blog.rust-lang.org/feed.xml --width 960
+
+# AgentBridge structured `--json` CLI & stdio MCP server
+./target/release/scry fetch https://boards.4chan.org/g/catalog --json
+./target/release/scry search "rust" --scope archive --json
+./target/release/scry archive list --json
+./target/release/scry export https://boards.4chan.org/g/thread/110203754 --format md
+./target/release/scry save-media https://x.com/rustlang/status/1800000000000000000 --json
+./target/release/scry tabs --json
+./target/release/scry mcp
 
 # Standalone `scry-chan` GUI & top-level CLI
 ./target/release/scry-chan
@@ -78,10 +96,12 @@ cargo build --release -p scry-x --no-default-features --features egui-glow
 
 ## Tips
 
-- `4:/g/catalog`, `8:/v/`, `x:rustlang`, `r:/r/rust`, or `rss:https://blog.rust-lang.org/feed.xml` (`rss://subscriptions`) use built-in (and user-editable) short protocols; `g+sci` opens a merged `MultiBoard`; `https://x.com/explore` opens regional X trends; `scry://settings` opens Settings inline in a tab.
+- `4:/g/catalog`, `8:/v/`, `x:rustlang`, `r:/r/rust`, or `rss:https://blog.rust-lang.org/feed.xml` (`rss://subscriptions`) use built-in (and user-editable) short protocols; `g+sci` opens a merged `MultiBoard`; `https://x.com/explore` opens regional X trends; `scry://settings` opens Settings inline in a tab; `scry://archive` (`Ctrl+Shift+a`) opens `ArchiveExplorer`.
+- `Ctrl+Shift+k` opens `QuickSwitcher` to jump across open tabs, `Bookmark`s (`Ctrl+Shift+d`), `VisitHistory`, and `ThreadArchive`s; `Ctrl+Alt+u` jumps to the next unread/highlighted tab.
 - `Alt+o`, middle-click, or Ctrl-click opens a thread/post in a background child tab (blinks in the tab tree if already open).
 - `Alt+t` (or `Ctrl+Shift+g`) opens a `Container` folder tab (`PluginMerged`, cross-plugin `UnifiedFeed`, or `FolderOverview`).
-- `Ctrl+Alt+a` archives/unarchives the current thread/feed (`ThreadArchive`) and `Alt+Shift+a` upgrades it to a `FullMediaArchive` across `ChanPlugin`, `XPlugin`, `RedditPlugin`, and `RssPlugin`.
+- `Ctrl+Alt+a` archives/unarchives the current thread/feed (`ThreadArchive`), `Alt+Shift+a` upgrades it to a `FullMediaArchive`, `Alt+Shift+m` / `Ctrl+Alt+m` exports focused media to `SavedMedia`, `Ctrl+e` opens its local folder, and `Z` opens the in-window `MediaLightbox`.
+- `Alt+s` / `Ctrl+Alt+s` / `Alt+Shift+v` manages per-tab `StreamSelection`, and `S` / `Ctrl+Shift+s` / `Alt+Shift+s` captures chrome-free offscreen `StreamScreenshot`s across `ChanPlugin`, `XPlugin`, `RedditPlugin`, `RssPlugin`, and `UnifiedFeed`.
 - `j` / `k` selects next/prev post; `g` / `G` jumps to top/bottom; `Ctrl+o` / `Ctrl+i` steps back/forward in the stream jump list.
 - In `ChanPlugin`: `c` / `C` expands/collapses nested replies, `J` / `K` steps through nested reply trees, `}` / `{` cycles multi-file post attachments (`Alt+e` expands all attachments on a post), `i` toggles images-only mode, `v` toggles gallery grid, and `q` / `a` opens Quick Reply.
 - In `XPlugin`: `1`–`4` or `{` / `}` selects/expands media grid tiles, `v` toggles `Nested` vs `Flat` chronological conversation view, `f` likes, `s` bookmarks, `R` reposts/quotes, `L` opens the 467-WOEID trend location picker, and `a` / `q` / `Q` opens the X post composer (`Ctrl+Enter` submits).

@@ -12,7 +12,7 @@ This document specifies the four-stage scoped keyboard command engine (`Browser 
    - **Stage 1 — `Browser Shell` (`ShellCommand` in `ShellSettings::shell_keybinds`, compiled onto `CompiledKeybinds<ShellCommand>`):** Global window, `TabTree`, `RouteHistory` (`Alt+[` / `Alt+]`), search, and UI-scale shortcuts across all browser windows. Never preempted by plugin keybinds.
    - **Stage 2 — Open `DockablePanel` `PanelKeybind`s (`KeybindScope::Panel(panel_key)` → `KeybindScope::AnyOpenPanel`):** Evaluates `CompiledScopedKeybinds::panel_maps[panel_key]` for plugins with that `panel_key` open in the focused window (prioritizing the active tab's plugin when multiple panels are open), followed by `SharedKeybind` `KeybindScope::AnyOpenPanel` bindings (`submit_composer`, `paste_composer_clipboard`, `attach_composer_file`) routed to the open composer panel's plugin. Detached `AuxiliaryWindow` panels evaluate their own `Panel(panel_key)` and `AnyOpenPanel` maps directly. **Never** evaluates `KeybindScope::Tab` shortcuts of non-active plugins.
    - **Stage 3 — Active Plugin's `KeybindScope::Tab` Bindings (`CompiledScopedKeybinds::tab_map`):** Evaluates domain-unique shortcuts (`v`, `s`, `Q`, `R`, `p`, `f`, `1`–`4`, `[` / `]`, etc.) declared by the focused tab's `PluginCore`.
-   - **Stage 4 — `SharedKeybind` `KeybindScope::Tab` Bindings (`ShellSettings::stream_keybinds`):** Routed to `ShellCore`'s `UnifiedFeed` controller when viewing a `Container` in `ContainerViewMode::UnifiedFeed`, or delivered as `PluginEvent::KeybindAction(action_id)` to the active `PluginCore` when `PluginCore::supports_shared_stream_keybinds()` returns `true` (`ChanPlugin`, `XPlugin`, `NotesPlugin`).
+   - **Stage 4 — `SharedKeybind` `KeybindScope::Tab` Bindings (`ShellSettings::stream_keybinds`):** Routed to `ShellCore`'s `UnifiedFeed` or `ArchiveExplorer` controller when active, or delivered as `PluginEvent::KeybindAction(action_id)` to the active `PluginCore` when `PluginCore::supports_shared_stream_keybinds()` returns `true` (`ChanPlugin`, `XPlugin`, `RedditPlugin`, `RssPlugin`, `NotesPlugin`).
 
 ### Chord & Sequence Format, Deduplication & Legacy Migration (`KeybindChord` & `KeybindSequence`)
 - Persisted in `shell.json` (`shell_keybinds`, `stream_keybinds`, `plugin_keybinds`); canonically deduplicated via `deduplicate_keybind_sequences` (`KeybindSequence::parse` equality).
@@ -24,9 +24,9 @@ This document specifies the four-stage scoped keyboard command engine (`Browser 
 
 ---
 
-## 2. Canonical 53-Action `SharedKeybind` Registry (`scry_core::default_stream_keybind_specs()`)
+## 2. Canonical 54-Action `SharedKeybind` Registry (`scry_core::default_stream_keybind_specs()`)
 
-Single-binding universal registry (`ShellSettings::stream_keybinds`) shared across `ContainerViewMode::UnifiedFeed`, `ChanPlugin`, `XPlugin`, `RedditPlugin`, and `NotesPlugin` (always visible in `Settings → Keybindings` under **Shared Stream & Composer**, including in standalone `scry-chan` and `scry-x`):
+Single-binding universal registry (`ShellSettings::stream_keybinds` / `SharedStreamAction`) shared across `ContainerViewMode::UnifiedFeed`, `ArchiveExplorer`, `ChanPlugin`, `XPlugin`, `RedditPlugin`, `RssPlugin`, and `NotesPlugin` (always visible in `Settings → Keybindings` under **Shared Stream & Composer**, including in standalone `scry-chan` and `scry-x`):
 
 ### Stream Navigation (`category: "Stream Navigation"`, `KeybindScope::Tab` — 12 actions)
 | Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
@@ -56,7 +56,7 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | `close_focused_nested_post` | `["d"]` | Collapses/dismisses the currently focused inline nested reply/comment and advances focus (`next sibling → prev sibling → parent → root/OP`) |
 | `jump_to_focused_nested_post` | `["T"]` | Jumps root stream focus to the focused inline nested reply (recording `StreamJumpList` entry for `Ctrl+o` return), or opens cross-thread / child thread tab (`RedditPlugin` opens focused comment permalink in a child tab) |
 
-### Media & Stream Actions (`category: "Media & Stream Actions"`, `KeybindScope::Tab` — 17 actions)
+### Media & Stream Actions (`category: "Media & Stream Actions"`, `KeybindScope::Tab` — 18 actions)
 | Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
 | :--- | :--- | :--- |
 | `stream_activate` | `["Enter", "o"]` | Opens focused item/thread, expands collapsed filter/more-replies stub, or activates focused media |
@@ -65,8 +65,9 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | `stream_open_private_background` | `["Alt+Shift+o", "Ctrl+Alt+Shift+o"]` | Opens focused item/thread in an unfocused background `PrivateTab` (`🕶️`) child tab |
 | `toggle_inline_expand` | `["e"]` | Expands/collapses focused media attachment or tile (`Thumbnail ↔ Fit`) |
 | `toggle_post_attachments_expand` | `["Alt+e"]` | Expands/collapses all media attachments/tiles on the focused card |
-| `toggle_all_inline_expand` | `["E"]` | Expands/collapses all inline media across the active stream (`UnifiedFeed`, `ChanPlugin`, `XPlugin`) |
+| `toggle_all_inline_expand` | `["E"]` | Expands/collapses all inline media across the active stream (`UnifiedFeed`, `ChanPlugin`, `XPlugin`, `RedditPlugin`, `RssPlugin`) |
 | `stream_zoom_media` | `["z"]` | Toggles `Fit ↔ 1:1` (`FullResolution`) media zoom |
+| `stream_open_lightbox` | `["Z"]` | Opens focused stream image in the in-window `MediaLightbox` overlay (`Prev`/`Next` stepping, `Fit ↔ 1:1` zoom, `SavedMedia` export) |
 | `navigate_prev_attachment` | `["{", "Shift+ArrowLeft"]` | Cycles intra-card attachment/tile focus backward |
 | `navigate_next_attachment` | `["}", "Shift+ArrowRight"]` | Cycles intra-card attachment/tile focus forward |
 | `open_external_media` | `["O"]` | Opens media in external viewer / native media player (`yt-dlp` download+archive+play or direct link on `XPlugin`) |
@@ -82,8 +83,8 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | :--- | :--- | :--- | :--- |
 | `toggle_stream_selection` | **Yes** | `["Alt+s"]` | Marks/unmarks focused root card in per-tab `StreamSelection` |
 | `clear_stream_selection` | **Yes** | `["Ctrl+Alt+s"]` | Clears all marked cards in `StreamSelection` (exiting `SelectedOnly` filter if active) |
-| `toggle_selected_only` | **Yes** | `["Alt+Shift+v"]` | Toggles filtering the active stream (`UnifiedFeed`, `ChanPlugin`, `XPlugin`) to marked cards |
-| `screenshot_selected` | No | `["S"]` | Captures offscreen PNG `StreamScreenshot` of marked cards (or focused card + expanded replies/media) |
+| `toggle_selected_only` | **Yes** | `["Alt+Shift+v"]` | Toggles filtering the active stream (`UnifiedFeed`, `ChanPlugin`, `XPlugin`, `RedditPlugin`, `RssPlugin`) to marked cards |
+| `screenshot_selected` | No | `["S"]` | Captures offscreen PNG `StreamScreenshot` of marked cards (or focused card + expanded replies/media) across `ChanPlugin`, `XPlugin`, `RedditPlugin`, `RssPlugin`, and `UnifiedFeed` |
 | `screenshot_stream` | **Yes** | `["Ctrl+Shift+s"]` | Captures full-height offscreen PNG `StreamScreenshot` of the visible stream |
 | `screenshot_save_as` | **Yes** | `["Alt+Shift+s"]` | Opens save-as file dialog and captures PNG `StreamScreenshot` to the chosen path |
 
@@ -99,8 +100,8 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 ### Archiving (`category: "Archiving"`, `KeybindScope::Tab` — 5 actions)
 | Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
 | :--- | :--- | :--- |
-| `toggle_archive_thread` | `["Ctrl+Alt+a"]` | 1-click archives/unarchives the current thread (`ThreadArchive` ↔ `RollingCache` / RAM; disabled in `PrivateTab`s) across `ChanPlugin`, `XPlugin`, and `RedditPlugin` |
-| `archive_thread_full_media` | `["Alt+Shift+a"]` | Upgrades the current thread to a `FullMediaArchive` by downloading all original attachments in the background (disabled in `PrivateTab`s) |
+| `toggle_archive_thread` | `["Ctrl+Alt+a"]` | 1-click archives/unarchives the current thread/feed (`ThreadArchive` ↔ `RollingCache` / RAM; disabled in `PrivateTab`s) across `ChanPlugin`, `XPlugin`, `RedditPlugin`, and `RssPlugin` |
+| `archive_thread_full_media` | `["Alt+Shift+a"]` | Upgrades the current thread/feed to a `FullMediaArchive` by downloading all original attachments in the background (disabled in `PrivateTab`s) |
 | `save_focused_media` | `["Alt+Shift+m"]` | Quick-saves the focused original media attachment (image/GIF/video) directly into `SavedMedia` (`<data_dir>/saved_media/` or override) with a collision-safe filename; works in `PrivateTab`s |
 | `save_focused_media_as` | `["Ctrl+Alt+m"]` | Opens an OS Save As… dialog to export the focused original media attachment to any user-chosen path (same flow as clicking the card's `💾` button); works in `PrivateTab`s |
 | `open_file_explorer` | `["Ctrl+e"]` | Opens the most specific existing local folder (`ThreadArchive` → `RollingCache` → `SavedMedia` / archive root) in the OS file manager without creating empty folders (no-op in `PrivateTab`s) |
@@ -109,7 +110,7 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 
 ## 3. `ChanPlugin`-Unique Keybindings (`scry-plugin-chan::model::command`)
 
-`ChanPlugin` opts into all 53 `SharedKeybind`s above and declares **27 imageboard-specific actions** across 5 Title-Case sections:
+`ChanPlugin` opts into all 54 `SharedKeybind`s above and declares **27 imageboard-specific actions** across 5 Title-Case sections:
 
 | Section | Action ID | Scope | Default Sequences | Behavior |
 | :--- | :--- | :--- | :--- | :--- |
@@ -139,9 +140,9 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 
 ---
 
-## 4. `XPlugin`-Unique & `NotesPlugin`-Unique Scoped Keybindings
+## 4. `XPlugin`, `RedditPlugin`, `RssPlugin`, & `NotesPlugin`-Unique Scoped Keybindings
 
-### 4.1 `XPlugin` (`scry-plugin-x::core` — opts into all 50 `SharedKeybind`s + 18 unique actions)
+### 4.1 `XPlugin` (`scry-plugin-x::core` — opts into all 54 `SharedKeybind`s + 18 unique actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |
 | :--- | :--- | :--- | :--- | :--- |
 | **X Stream & Media** | `media_tile_1` .. `media_tile_4` | `Tab` | `["1"]` .. `["4"]` | Focuses and expands/collapses media grid tile `1`–`4` on focused root or nested `XCard` (revealing sensitive blur first if blurred) |
@@ -158,13 +159,20 @@ Single-binding universal registry (`ShellSettings::stream_keybinds`) shared acro
 | | `repost_focused_post` | `Tab` | `["R"]` | Opens inline `[Repost]` / `[Quote]` confirmation bar (or unreposts) on focused post |
 | **X Composer Panel** | `toggle_composer_long_form` | `Panel("x_composer")` | `["Alt+m"]` | Toggles `280`-char standard mode vs `25,000`-char `CreateNoteTweet` long-form mode (`allow_while_input_focused: true`) |
 
-### 4.2 `NotesPlugin` (`scry-plugin-notes` — opts into `SharedKeybind` + 1 unique panel action)
+### 4.2 `RedditPlugin` (`scry-plugin-reddit::core` — opts into all 54 `SharedKeybind`s + 1 unique action)
+- `toggle_thread_mode` (`Tab`, `["v"]`, category `"Reddit"`): Toggles `RedditCommentTree` between `Threaded` and `Flat` chronological view.
+
+### 4.3 `RssPlugin` (`scry-plugin-rss::core` — opts into all 54 `SharedKeybind`s + 2 unique actions)
+- `toggle_entry_read` (`Tab`, `["m"]`, category `"RSS"`): Toggles read/unread state on the focused `FeedEntry`.
+- `toggle_unread_only` (`Tab`, `["u"]`, category `"RSS"`): Toggles unread-only filtering on the active feed or `Subscriptions` tab.
+
+### 4.4 `NotesPlugin` (`scry-plugin-notes` — opts into `SharedKeybind` + 1 unique panel action)
 - Uses `SharedKeybind` `stream_top` (`g, Home`), `stream_bottom` (`G, End`), `stream_jump_back` / `stream_jump_forward` (`Ctrl+o` / `Ctrl+i`, stepping paragraph-indexed `StreamJumpList` entries recorded across multi-paragraph search jumps), `open_composer` (`a`, opens new note child tab), `reply_focused_post` (`q`, toggles `"quick_note"` scratchpad panel), and `submit_composer` (`Ctrl+Enter, Ctrl+s`, appends `"quick_note"` draft to active note).
 - Unique `Panel("quick_note")` action (`category: "Quick Note Panel"`): `toggle_scratchpad` (`["Alt+n"]`, `allow_while_input_focused: true`) — toggles the `"quick_note"` `DockablePanel`.
 
 ---
 
-## 5. Global Browser Shell Shortcuts (`scry_core::ShellCommand`)
+## 5. Global Browser Shell Shortcuts (`scry_core::ShellCommand` — 42 actions)
 
 Grouped under 4 Title-Case `SectionHeader` categories (`scry_core::shell_command_category`):
 
@@ -189,7 +197,9 @@ Grouped under 4 Title-Case `SectionHeader` categories (`scry_core::shell_command
 | **Search & Appearance** | `open_search` / `find_next` / `find_prev` | `["/", "Ctrl+Shift+f"]` / `["n"]` / `["N"]` | Bottom regex search bar & match stepping |
 | | `toggle_sidebar` | `["Ctrl+b"]` | Toggles left Tree Style Tab sidebar |
 | | `increase_ui_scale` / `decrease` / `reset` | `["Ctrl+=", "Ctrl++"]` / `["Ctrl+-", "Ctrl+_"]` / `["Ctrl+0"]` | Adjusts global `ui_scale` (`0.5x–2.5x`) |
-| | `open_settings` / `close_overlay` | `["Ctrl+,"]` / `["Escape"]` | Opens `SettingsWindow` / dismisses active overlay or panel |
+| | `open_settings` / `open_archive` | `["Ctrl+,"]` / `["Ctrl+Shift+a"]` | Opens `SettingsWindow` / `ArchiveExplorer` (`scry://archive`) |
+| | `open_quick_switcher` / `toggle_bookmark` | `["Ctrl+Shift+k"]` / `["Ctrl+Shift+d"]` | Opens `QuickSwitcher` / bookmarks or unbookmarks active tab |
+| | `next_unread_tab` / `close_overlay` | `["Ctrl+Alt+u"]` / `["Escape"]` | Jumps to next unread/highlighted tab / dismisses active overlay or panel |
 
 ---
 
