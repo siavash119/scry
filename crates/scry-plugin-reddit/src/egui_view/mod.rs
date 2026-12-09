@@ -3,26 +3,28 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke};
 use scry_core::{
     CardMediaTileKind, CardPadding, CardWidthMode, MIN_NESTED_CARD_WIDTH_PX,
     NESTED_CARD_RAIL_INDENT_PX, NestedCardWidthTree, TabId, TimestampDisplayMode,
-    VIRTUAL_STREAM_SENTINEL_START, child_nested_avail_width, compute_nested_card_outer_width,
-    nested_card_rail_overhead, resolve_nested_tree_outer_widths,
+    VIRTUAL_STREAM_CARD_SPACING, VIRTUAL_STREAM_SENTINEL_START, child_nested_avail_width,
+    compute_nested_card_outer_width, nested_card_rail_overhead, resolve_nested_tree_outer_widths,
 };
 use scry_egui::{
-    AppPalette, CardMediaGrid, CardMediaGridTile, CardSlotRects, EguiViewContext,
-    EguiVirtualStreamState, IntoRegisteredPlugin, PluginSnapshot, PluginView,
-    RegisteredPluginBundle, UniversalCard, compute_egui_stream_geometry_key,
-    show_nested_card_rail, show_nested_card_rail_with_indent,
+    AppPalette, CardMediaGrid, CardMediaGridTile, CardSlotRects, CustomColorsExt, EguiViewContext,
+    EguiVirtualStreamState, IntoRegisteredPlugin, OffscreenRenderOptions,
+    OffscreenScreenshotRenderer, PluginSnapshot, PluginView, RegisteredPluginBundle,
+    RenderedScreenshot, UniversalCard, compute_egui_stream_geometry_key,
+    render_egui_offscreen_with_options, show_nested_card_rail, show_nested_card_rail_with_indent,
 };
-use scry_runtime::{MediaStore, ScrollIntent};
+use scry_runtime::{MediaStore, ScrollIntent, SharedPrivateBytes};
 
 use crate::core::card_spec::{
     RedditCardSpec, RedditCardTone, RedditHeaderItem, RedditMediaGrid, RedditNestedCardNode,
 };
-use crate::core::{RedditCore, RedditMessage, RedditTabSession};
+use crate::core::{RedditCore, RedditMessage, RedditScreenshotJob, RedditTabSession};
 use crate::model::route::{
     RedditCommentSort, RedditListingSort, RedditRoute, RedditSearchSort, RedditTimeRange,
     RedditUserTab,
@@ -79,6 +81,7 @@ impl RedditEguiView {
         sess.downloaded_media.len().hash(&mut h);
         sess.stream.expanded_media.len().hash(&mut h);
         sess.stream.zoomed_media.len().hash(&mut h);
+        sess.stream.selection.state_hash().hash(&mut h);
         timestamp_mode.hash(&mut h);
         has_load_more.hash(&mut h);
         if let Some(ref tree) = sess.thread {
@@ -279,6 +282,7 @@ fn render_egui_reddit_body_spans(
     tab_id: TabId,
     spans: &[scry_core::RichTextSpan<crate::core::card_spec::RedditLinkTarget>],
     body_pt: f32,
+    for_screenshot: bool,
     p: &AppPalette,
     pending_msgs: &RefCell<Vec<RedditMessage>>,
 ) {
@@ -290,7 +294,9 @@ fn render_egui_reddit_body_spans(
             }
             if span.link.is_some() {
                 rt = rt.color(p.accent);
-                if ui.link(rt).clicked()
+                if for_screenshot {
+                    ui.label(rt);
+                } else if ui.link(rt).clicked()
                     && let Some(target) = span.link.clone()
                     && let Ok(mut q) = pending_msgs.try_borrow_mut()
                 {
@@ -369,13 +375,12 @@ fn render_egui_reddit_footer(
                 );
                 for span in &quote.body_spans {
                     if let Some(target) = span.link.clone() {
-                        if ui
-                            .link(
-                                RichText::new(&span.text)
-                                    .size(quote_body_pt)
-                                    .color(p.accent),
-                            )
-                            .clicked()
+                        let rt = RichText::new(&span.text)
+                            .size(quote_body_pt)
+                            .color(p.accent);
+                        if for_screenshot {
+                            ui.label(rt);
+                        } else if ui.link(rt).clicked()
                             && let Ok(mut q) = pending_msgs.try_borrow_mut()
                         {
                             q.push(RedditMessage::OpenLink { tab_id, target });
@@ -397,7 +402,9 @@ fn render_egui_reddit_footer(
     if !spec.footer_pills.is_empty() || save_media_action.is_some() {
         ui.horizontal_wrapped(|ui| {
             for pill in &spec.footer_pills {
-                if let Some(target) = &pill.action {
+                if let Some(target) = &pill.action
+                    && !for_screenshot
+                {
                     let clicked = if compact_buttons {
                         ui.small_button(RichText::new(&pill.label).size(badge_pt))
                             .clicked()
@@ -488,7 +495,15 @@ fn render_egui_reddit_card(
     if !spec.body_spans.is_empty() {
         let body_spans = &spec.body_spans;
         card = card.body(move |ui| {
-            render_egui_reddit_body_spans(ui, tab_id, body_spans, body_pt, p, pending_ref);
+            render_egui_reddit_body_spans(
+                ui,
+                tab_id,
+                body_spans,
+                body_pt,
+                for_screenshot,
+                p,
+                pending_ref,
+            );
         });
     }
 
@@ -649,7 +664,15 @@ fn render_egui_nested_node(
     if !node.spec.body_spans.is_empty() {
         let body_spans = &node.spec.body_spans;
         card = card.body(move |ui| {
-            render_egui_reddit_body_spans(ui, tab_id, body_spans, body_pt, p, pending_ref);
+            render_egui_reddit_body_spans(
+                ui,
+                tab_id,
+                body_spans,
+                body_pt,
+                for_screenshot,
+                p,
+                pending_ref,
+            );
         });
     }
 
@@ -940,6 +963,27 @@ impl PluginView<RedditCore> for RedditEguiView {
                         .clicked()
                     {
                         emit(RedditMessage::RefreshTab(tab_id));
+                    }
+                    let selected_count = sess.stream.selected_count();
+                    if selected_count > 0 || sess.stream.is_selected_only() {
+                        if ui
+                            .selectable_label(
+                                sess.stream.is_selected_only(),
+                                format!("Selected ({selected_count})"),
+                            )
+                            .clicked()
+                        {
+                            emit(RedditMessage::ToggleSelectedOnly(tab_id));
+                        }
+                        if ui.button("Clear").clicked() {
+                            emit(RedditMessage::ClearSelection(tab_id));
+                        }
+                        if ui.button("Screenshot").clicked() {
+                            emit(RedditMessage::ScreenshotSelected(tab_id));
+                        }
+                    }
+                    if let Some(ref shot_status) = sess.screenshot_status {
+                        ui.label(RichText::new(shot_status).size(11.0).color(p.text_muted));
                     }
                 });
             });
@@ -1276,4 +1320,60 @@ impl PluginView<RedditCore> for RedditEguiView {
             self.last_viewport.remove(&tid);
         }
     }
+
+    fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
+        Some(Arc::new(|payload, private_bytes| {
+            let job = payload
+                .downcast_ref::<RedditScreenshotJob>()
+                .ok_or_else(|| "Invalid RedditScreenshotJob payload".to_string())?;
+            render_reddit_screenshot_job(job, private_bytes)
+        }))
+    }
+}
+
+/// Renders a toolkit-free [`RedditScreenshotJob`] to a chrome-free PNG offscreen via `scry-egui`'s
+/// `wgpu` offscreen rasterizer.
+pub fn render_reddit_screenshot_job(
+    job: &RedditScreenshotJob,
+    private_bytes: &SharedPrivateBytes,
+) -> Result<RenderedScreenshot, String> {
+    if job.captured_cards.is_empty() {
+        return Err("No Reddit stream cards to capture".to_string());
+    }
+    let palette = job.effective_theme.to_palette();
+    let media_store = MediaStore::with_shared_private_bytes(private_bytes.clone());
+    let scale = job.font_scale.clamp(0.5, 3.0);
+
+    let mut opts = OffscreenRenderOptions::new(
+        (job.render_width.round() as u32).clamp(240, 8192),
+        palette.bg_base,
+    );
+    opts.palette = Some(palette);
+    opts.crop_to_content_width = job.crop_to_content_width;
+
+    render_egui_offscreen_with_options(&opts, private_bytes.clone(), |ui| {
+        Frame::NONE
+            .fill(palette.bg_base)
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = VIRTUAL_STREAM_CARD_SPACING;
+                    let mut noop_emit = |_msg: RedditMessage| {};
+                    for (idx, (_, spec)) in job.captured_cards.iter().enumerate() {
+                        let _ = render_egui_reddit_card(
+                            ui,
+                            job.tab_id,
+                            idx as u64,
+                            spec,
+                            &job.tab_state,
+                            &media_store,
+                            scale,
+                            true,
+                            &palette,
+                            &mut noop_emit,
+                        );
+                    }
+                });
+            });
+    })
 }
