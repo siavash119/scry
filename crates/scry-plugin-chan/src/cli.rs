@@ -165,6 +165,90 @@ pub struct ScreenshotSummary {
     pub output_path: PathBuf,
 }
 
+pub const CHAN_SCREENSHOT_CAPABILITIES: scry_runtime::CliScreenshotCapabilities =
+    scry_runtime::CliScreenshotCapabilities {
+        supports_expand_images: true,
+        supports_mode: true,
+    };
+
+/// Global `-c`/`--config` and `-d`/`--directory` overrides stripped before subcommand flag parsing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedChanGlobalCliFlags {
+    pub config_file: Option<PathBuf>,
+    pub directory: Option<PathBuf>,
+    pub remaining: Vec<String>,
+}
+
+/// Extracts chan-specific global `-c`/`--config` and `-d`/`--directory` flags from `args`.
+pub fn extract_chan_global_cli_flags(
+    args: &[String],
+) -> Result<ExtractedChanGlobalCliFlags, String> {
+    let mut config_file = None;
+    let mut directory = None;
+    let mut remaining = Vec::with_capacity(args.len());
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-c" || arg == "--config" {
+            let val = iter
+                .next()
+                .ok_or_else(|| "Missing value for --config argument".to_string())?;
+            config_file = Some(PathBuf::from(val));
+        } else if let Some(val) = arg.strip_prefix("--config=") {
+            config_file = Some(PathBuf::from(val));
+        } else if arg == "-d" || arg == "--directory" {
+            let val = iter
+                .next()
+                .ok_or_else(|| "Missing value for --directory argument".to_string())?;
+            directory = Some(PathBuf::from(val));
+        } else if let Some(val) = arg.strip_prefix("--directory=") {
+            directory = Some(PathBuf::from(val));
+        } else {
+            remaining.push(arg.clone());
+        }
+    }
+    Ok(ExtractedChanGlobalCliFlags {
+        config_file,
+        directory,
+        remaining,
+    })
+}
+
+/// Parses `--posts` ID strings produced by [`scry_runtime::parse_cli_screenshot_args_or_help`]
+/// into numeric chan post numbers (allowing an optional leading `#`).
+pub fn parse_chan_screenshot_posts(raw_posts: &[String]) -> Result<Vec<u64>, String> {
+    let mut out = Vec::with_capacity(raw_posts.len());
+    for raw in raw_posts {
+        let trimmed = raw.trim().trim_start_matches('#');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let no = trimmed
+            .parse::<u64>()
+            .map_err(|_| format!("Invalid post number '{}' in --posts", trimmed))?;
+        if !out.contains(&no) {
+            out.push(no);
+        }
+    }
+    Ok(out)
+}
+
+/// Parses an optional `--mode` value from [`scry_runtime::CliScreenshotArgs`] into [`ThreadViewMode`].
+pub fn parse_chan_screenshot_mode(raw_mode: Option<&str>) -> Result<ThreadViewMode, String> {
+    let Some(raw) = raw_mode else {
+        return Ok(ThreadViewMode::All);
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "all" | "all-posts" => Ok(ThreadViewMode::All),
+        "images" | "images-only" | "images_only" => Ok(ThreadViewMode::ImagesOnly),
+        "gallery" => Ok(ThreadViewMode::Gallery),
+        "selected" | "selected-only" | "selected_only" => Ok(ThreadViewMode::SelectedOnly),
+        other => Err(format!(
+            "Invalid --mode '{}'. Expected 'all', 'images', 'gallery', or 'selected'",
+            other
+        )),
+    }
+}
+
 impl CliArgs {
     /// Parses command line arguments using default standalone command prefix in error examples.
     pub fn parse<I, T>(args: I) -> Result<Self, String>
@@ -193,24 +277,78 @@ impl CliArgs {
             &raw_args[..]
         };
 
-        let mut config_file = None;
-        let mut directory = None;
+        let ExtractedChanGlobalCliFlags {
+            config_file,
+            directory,
+            remaining: without_global_paths,
+        } = extract_chan_global_cli_flags(slice)?;
+
         let mut command = None;
         let mut private = false;
         let mut rebuild = false;
-        let mut posts: Vec<u64> = Vec::new();
-        let mut mode = ThreadViewMode::All;
-        let mut expand_images = false;
-        let mut width: u32 = 960;
-        let mut output: Option<PathBuf> = None;
-        let mut clipboard = false;
         let mut positional = Vec::new();
 
-        // Pre-scan global options (`-h`/`--help`, `-p`/`--private`, `-c`/`--config`, `-d`/`--directory`)
-        // so `import-cookies` can delegate its subcommand flags directly to `scry_runtime::parse_import_cookies_cli_args`.
-        let mut filtered_tokens: Vec<String> = Vec::with_capacity(slice.len());
-        let mut pre_iter = slice.iter();
-        while let Some(arg) = pre_iter.next() {
+        // Check for leading `--private` flags before a subcommand so `screenshot -p <POSTS>`
+        // still forwards `-p` to `scry_runtime::parse_cli_screenshot_args_or_help`.
+        let mut sub_start = 0usize;
+        while sub_start < without_global_paths.len() {
+            match without_global_paths[sub_start].as_str() {
+                "-p" | "--private" | "--private-window" => {
+                    private = true;
+                    sub_start += 1;
+                }
+                "-h" | "--help" | "help" => {
+                    return Ok(CliArgs {
+                        command: Some(CliCommand::Help),
+                        config_file,
+                        directory,
+                        private,
+                    });
+                }
+                _ => break,
+            }
+        }
+
+        let sub_tokens = &without_global_paths[sub_start..];
+        if sub_tokens.first().map(String::as_str) == Some("screenshot") {
+            let outcome = scry_runtime::parse_cli_screenshot_args_or_help(
+                &sub_tokens[1..],
+                cmd_prefix,
+                "<TARGET>",
+                CHAN_SCREENSHOT_CAPABILITIES,
+            )?;
+            return match outcome {
+                scry_runtime::CliScreenshotParseOutcome::Help(_) => Ok(CliArgs {
+                    command: Some(CliCommand::Help),
+                    config_file,
+                    directory,
+                    private,
+                }),
+                scry_runtime::CliScreenshotParseOutcome::Parsed(shot) => {
+                    let posts = parse_chan_screenshot_posts(&shot.posts)?;
+                    let mode = parse_chan_screenshot_mode(shot.mode.as_deref())?;
+                    Ok(CliArgs {
+                        command: Some(CliCommand::Screenshot {
+                            target: shot.target,
+                            posts,
+                            mode,
+                            expand_images: shot.expand_images,
+                            width: shot.width,
+                            output: shot.output,
+                            clipboard: shot.clipboard,
+                        }),
+                        config_file,
+                        directory,
+                        private,
+                    })
+                }
+            };
+        }
+
+        // Pre-scan remaining global options (`-h`/`--help`, `-p`/`--private`) so `import-cookies`
+        // can delegate its subcommand flags directly to `scry_runtime::parse_import_cookies_cli_args`.
+        let mut filtered_tokens: Vec<String> = Vec::with_capacity(sub_tokens.len());
+        for arg in sub_tokens {
             if arg == "-h" || arg == "--help" || arg == "help" {
                 return Ok(CliArgs {
                     command: Some(CliCommand::Help),
@@ -220,22 +358,6 @@ impl CliArgs {
                 });
             } else if arg == "-p" || arg == "--private" || arg == "--private-window" {
                 private = true;
-            } else if arg == "-c" || arg == "--config" {
-                if let Some(val) = pre_iter.next() {
-                    config_file = Some(PathBuf::from(val));
-                } else {
-                    return Err("Missing value for --config argument".to_string());
-                }
-            } else if let Some(val) = arg.strip_prefix("--config=") {
-                config_file = Some(PathBuf::from(val));
-            } else if arg == "-d" || arg == "--directory" {
-                if let Some(val) = pre_iter.next() {
-                    directory = Some(PathBuf::from(val));
-                } else {
-                    return Err("Missing value for --directory argument".to_string());
-                }
-            } else if let Some(val) = arg.strip_prefix("--directory=") {
-                directory = Some(PathBuf::from(val));
             } else {
                 filtered_tokens.push(arg.clone());
             }
@@ -259,74 +381,9 @@ impl CliArgs {
             });
         }
 
-        let parse_posts_csv = |s: &str| -> Result<Vec<u64>, String> {
-            let mut out = Vec::new();
-            for part in s.split(',') {
-                let trimmed = part.trim().trim_start_matches('#');
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let no = trimmed
-                    .parse::<u64>()
-                    .map_err(|_| format!("Invalid post number '{}' in --posts", trimmed))?;
-                out.push(no);
-            }
-            Ok(out)
-        };
-
-        let parse_mode_str = |s: &str| -> Result<ThreadViewMode, String> {
-            match s.trim().to_ascii_lowercase().as_str() {
-                "all" | "all-posts" => Ok(ThreadViewMode::All),
-                "images" | "images-only" | "images_only" => Ok(ThreadViewMode::ImagesOnly),
-                "gallery" => Ok(ThreadViewMode::Gallery),
-                "selected" | "selected-only" | "selected_only" => Ok(ThreadViewMode::SelectedOnly),
-                other => Err(format!(
-                    "Invalid --mode '{}'. Expected 'all', 'images', 'gallery', or 'selected'",
-                    other
-                )),
-            }
-        };
-
-        let mut iter = filtered_tokens.iter();
-        while let Some(arg) = iter.next() {
+        for arg in &filtered_tokens {
             if arg == "--rebuild" {
                 rebuild = true;
-            } else if arg == "--expand-images" {
-                expand_images = true;
-            } else if arg == "--clipboard" {
-                clipboard = true;
-            } else if arg == "--posts" {
-                let val = iter
-                    .next()
-                    .ok_or_else(|| "Missing value for --posts argument".to_string())?;
-                posts.extend(parse_posts_csv(val)?);
-            } else if let Some(val) = arg.strip_prefix("--posts=") {
-                posts.extend(parse_posts_csv(val)?);
-            } else if arg == "--mode" {
-                let val = iter
-                    .next()
-                    .ok_or_else(|| "Missing value for --mode argument".to_string())?;
-                mode = parse_mode_str(val)?;
-            } else if let Some(val) = arg.strip_prefix("--mode=") {
-                mode = parse_mode_str(val)?;
-            } else if arg == "--width" {
-                let val = iter
-                    .next()
-                    .ok_or_else(|| "Missing value for --width argument".to_string())?;
-                width = val
-                    .parse::<u32>()
-                    .map_err(|_| format!("Invalid --width value '{}'", val))?;
-            } else if let Some(val) = arg.strip_prefix("--width=") {
-                width = val
-                    .parse::<u32>()
-                    .map_err(|_| format!("Invalid --width value '{}'", val))?;
-            } else if arg == "-o" || arg == "--output" {
-                let val = iter
-                    .next()
-                    .ok_or_else(|| "Missing value for --output argument".to_string())?;
-                output = Some(PathBuf::from(val));
-            } else if let Some(val) = arg.strip_prefix("--output=") {
-                output = Some(PathBuf::from(val));
             } else {
                 positional.push(arg.clone());
             }
@@ -345,25 +402,10 @@ impl CliArgs {
                         ));
                     }
                 }
-                "screenshot" => {
-                    if positional.len() > 1 {
-                        command = Some(CliCommand::Screenshot {
-                            target: positional[1].clone(),
-                            posts,
-                            mode,
-                            expand_images,
-                            width,
-                            output,
-                            clipboard,
-                        });
-                    } else {
-                        return Err(format!(
-                            "Missing thread target for 'screenshot' command. Example: {cmd_prefix} screenshot /g/110203754"
-                        ));
-                    }
-                }
                 "rescan" | "rebuild-db" | "scan" => {
-                    let is_rebuild = rebuild || positional.iter().any(|p| p == "--rebuild" || p == "rebuild") || positional[0] == "rebuild-db";
+                    let is_rebuild = rebuild
+                        || positional.iter().any(|p| p == "--rebuild" || p == "rebuild")
+                        || positional[0] == "rebuild-db";
                     command = Some(CliCommand::Rescan {
                         rebuild: is_rebuild,
                     });

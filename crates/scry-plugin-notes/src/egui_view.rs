@@ -1,6 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use scry_core::TabId;
+use scry_core::{TabId, TabViewCache};
 use scry_egui::{
     AppPalette, EguiPanelMeta, EguiViewContext, IntoRegisteredPlugin, MiddleClickAutoScroll,
     PluginSnapshot, PluginView, RegisteredPluginBundle, ScrollIntent, contrast_text_on_highlight,
@@ -16,11 +16,17 @@ fn scaled_pt(base: f32, font_scale: f32) -> f32 {
     (base * font_scale).clamp(8.0, 48.0)
 }
 
+#[derive(Debug, Default)]
+struct NotesEguiTabCache {
+    pending_scroll: Option<ScrollOp>,
+    scroll_y: f32,
+    autoscroll: MiddleClickAutoScroll,
+}
+
 /// Idiomatic `egui` [`PluginView`] implementation for [`NotesCore`], compiled under feature `"egui"`.
 #[derive(Debug, Default)]
 pub struct NotesEguiView {
-    pending_scrolls: HashMap<TabId, ScrollOp>,
-    scroll_states: HashMap<TabId, (f32, MiddleClickAutoScroll)>,
+    tabs: TabViewCache<NotesEguiTabCache>,
 }
 
 impl NotesEguiView {
@@ -30,14 +36,12 @@ impl NotesEguiView {
 
     /// Returns the vertical scroll offset (`scroll_y`) of `tab_id`'s note scroll area, if rendered.
     pub fn scroll_y(&self, tab_id: TabId) -> Option<f32> {
-        self.scroll_states.get(&tab_id).map(|(y, _)| *y)
+        self.tabs.get(tab_id).map(|t| t.scroll_y)
     }
 
     /// Returns the active middle-click auto-scroll origin for `tab_id`, if active.
     pub fn autoscroll_origin(&self, tab_id: TabId) -> Option<egui::Pos2> {
-        self.scroll_states
-            .get(&tab_id)
-            .and_then(|(_, auto)| auto.origin())
+        self.tabs.get(tab_id).and_then(|t| t.autoscroll.origin())
     }
 }
 
@@ -123,7 +127,8 @@ impl PluginView<NotesCore> for NotesEguiView {
             .map(|t| t.search_cursor)
             .and_then(|idx| matches.get(idx).copied());
 
-        let pending_op = self.pending_scrolls.remove(&tab_id);
+        let tab_cache = self.tabs.get_or_default(tab_id, ctx.is_private);
+        let pending_op = tab_cache.pending_scroll.take();
         let smooth_kb = ctx.smooth_keyboard_scrolling;
         let scroll_id_salt = ("notes_plugin_scroll", tab_id);
         let scroll_id = ui.make_persistent_id(scroll_id_salt);
@@ -132,10 +137,7 @@ impl PluginView<NotesCore> for NotesEguiView {
             .id_salt(scroll_id_salt)
             .animated(smooth_kb)
             .auto_shrink([false, false]);
-        let cur_y = self
-            .scroll_states
-            .get(&tab_id)
-            .map_or(0.0, |(y, _)| *y);
+        let cur_y = tab_cache.scroll_y;
         let mut scroll_plan = scry_egui::NonVirtualScrollPlan::new(cur_y, known_max_y, None);
         if let Some(ref op) = pending_op {
             scroll_plan.apply_op(op, smooth_kb);
@@ -144,7 +146,8 @@ impl PluginView<NotesCore> for NotesEguiView {
             scroll_area = scroll_area.vertical_scroll_offset(y);
         }
 
-        let (scroll_y, autoscroll) = self.scroll_states.entry(tab_id).or_default();
+        let scroll_y = &mut tab_cache.scroll_y;
+        let autoscroll = &mut tab_cache.autoscroll;
         let sa_out = autoscroll.show_scroll_area(
             ui,
             scroll_area,
@@ -376,39 +379,33 @@ impl PluginView<NotesCore> for NotesEguiView {
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
-        if let Some((_, auto)) = self.scroll_states.get_mut(&intent.tab_id) {
-            auto.cancel();
-        }
-        self.pending_scrolls
-            .insert(intent.tab_id, intent.op.clone());
+        let is_priv = self.tabs.is_private(intent.tab_id);
+        let tab = self.tabs.get_or_default(intent.tab_id, is_priv);
+        tab.autoscroll.cancel();
+        tab.pending_scroll = Some(intent.op.clone());
     }
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
-        if is_private {
-            self.pending_scrolls.remove(&tab_id);
-            self.scroll_states.remove(&tab_id);
-        } else if let Some((_, auto)) = self.scroll_states.get_mut(&tab_id) {
-            auto.cancel();
+        if let Some(tab) = self.tabs.get_mut(tab_id) {
+            tab.autoscroll.cancel();
+            tab.pending_scroll = None;
         }
+        self.tabs.stash(tab_id, is_private);
     }
 
     fn on_tab_closed(&mut self, tab_id: TabId) {
-        self.pending_scrolls.remove(&tab_id);
-        self.scroll_states.remove(&tab_id);
+        self.tabs.remove(tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
-        self.pending_scrolls.remove(&tab_id);
-        self.scroll_states.remove(&tab_id);
+        self.tabs.reset(tab_id);
     }
 
     fn on_prune_closed(&mut self, retained_ids: &HashSet<TabId>) {
-        self.pending_scrolls.retain(|tid, _| retained_ids.contains(tid));
-        self.scroll_states.retain(|tid, _| retained_ids.contains(tid));
+        self.tabs.prune_closed(retained_ids);
     }
 
     fn on_all_private_closed(&mut self) {
-        self.pending_scrolls.clear();
-        self.scroll_states.clear();
+        self.tabs.purge_all_private();
     }
 }

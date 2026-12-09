@@ -11,11 +11,11 @@ pub mod screenshot;
 pub mod state;
 pub mod thread_view;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::time::Instant;
 
-use scry_core::TabId;
+use scry_core::{TabId, TabViewCache};
 use scry_egui::{
     AppPalette, EguiPanelMeta, EguiViewContext, IntoRegisteredPlugin, PluginSnapshot, PluginView,
     RegisteredPluginBundle, ScrollIntent, focus_and_select_all_text_edit,
@@ -205,13 +205,13 @@ pub(crate) fn ui_chan_toolbar<T>(
 /// Idiomatic `egui` [`PluginView`] implementation for [`ChanCore`].
 #[derive(Default)]
 pub struct ChanEguiView {
-    tabs: HashMap<TabId, ChanEguiTabCache>,
+    tabs: TabViewCache<ChanEguiTabCache>,
 }
 
 impl std::fmt::Debug for ChanEguiView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChanEguiView")
-            .field("cached_tabs", &self.tabs.len())
+            .field("cached_tabs", &self.tabs.live_len())
             .finish()
     }
 }
@@ -225,28 +225,28 @@ impl ChanEguiView {
     /// allowing headless tests and benchmarks to verify bounded virtualization.
     pub fn post_stream_mounted_range(&self, tab_id: TabId) -> Option<Range<usize>> {
         self.tabs
-            .get(&tab_id)
+            .get(tab_id)
             .map(|c| c.post_stream.last_mounted_range.clone())
     }
 
     /// Returns the last mounted `VirtualList` item range for `tab_id` (`Archive` Explorer).
     pub fn archive_mounted_range(&self, tab_id: TabId) -> Option<Range<usize>> {
         self.tabs
-            .get(&tab_id)
+            .get(tab_id)
             .map(|c| c.archive_stream.last_mounted_range.clone())
     }
 
     /// Returns `true` if middle-click auto-scroll is currently active on `tab_id`'s post stream.
     pub fn is_post_stream_autoscroll_active(&self, tab_id: TabId) -> bool {
         self.tabs
-            .get(&tab_id)
+            .get(tab_id)
             .is_some_and(|c| c.post_stream.autoscroll.is_active())
     }
 
     /// Returns the `1:1` horizontal media scroller ID bound to active post-stream auto-scroll on `tab_id`, if any.
     pub fn post_stream_autoscroll_hscroll_id(&self, tab_id: TabId) -> Option<u64> {
         self.tabs
-            .get(&tab_id)
+            .get(tab_id)
             .and_then(|c| c.post_stream.autoscroll.target_hscroll_id())
     }
 
@@ -259,7 +259,7 @@ impl ChanEguiView {
     ) -> Option<egui::Rect> {
         let key = scry_core::clamp_stream_item_key(post_no);
         self.tabs
-            .get(&tab_id)?
+            .get(tab_id)?
             .post_stream
             .slot_rects
             .get(&(key, sub_path))
@@ -286,8 +286,7 @@ impl PluginView<ChanCore> for ChanEguiView {
     ) {
         let tab_cache = self
             .tabs
-            .entry(tab_id)
-            .or_insert_with(|| ChanEguiTabCache::new(ctx.is_private));
+            .get_or_insert_with(tab_id, ctx.is_private, || ChanEguiTabCache::new(ctx.is_private));
         tab_cache.is_private = ctx.is_private;
         if snap.topology().active_tab != Some(tab_id) {
             tab_cache.cancel_all_autoscrolls();
@@ -399,10 +398,11 @@ impl PluginView<ChanCore> for ChanEguiView {
         ctx: &EguiViewContext<'_>,
         emit: &mut dyn FnMut(Message),
     ) -> bool {
-        let tab_cache = self
-            .tabs
-            .entry(container_id)
-            .or_insert_with(|| ChanEguiTabCache::new(ctx.is_private));
+        let tab_cache = self.tabs.get_or_insert_with(
+            container_id,
+            ctx.is_private,
+            || ChanEguiTabCache::new(ctx.is_private),
+        );
         tab_cache.is_private = ctx.is_private;
         if snap.topology().active_tab != Some(container_id) {
             tab_cache.cancel_all_autoscrolls();
@@ -479,8 +479,7 @@ impl PluginView<ChanCore> for ChanEguiView {
         let is_priv = snap.is_tab_private(tid);
         let tab_cache = self
             .tabs
-            .entry(tid)
-            .or_insert_with(|| ChanEguiTabCache::new(is_priv));
+            .get_or_insert_with(tid, is_priv, || ChanEguiTabCache::new(is_priv));
         tab_cache.is_private = is_priv;
         if let Some(session) = snap.tab(tid) {
             tab_cache.reconcile(session);
@@ -513,9 +512,9 @@ impl PluginView<ChanCore> for ChanEguiView {
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
+        let is_priv = self.tabs.is_private(intent.tab_id);
         self.tabs
-            .entry(intent.tab_id)
-            .or_default()
+            .get_or_insert_with(intent.tab_id, is_priv, || ChanEguiTabCache::new(is_priv))
             .on_scroll_intent(intent);
     }
 
@@ -542,30 +541,31 @@ impl PluginView<ChanCore> for ChanEguiView {
     }
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
-        if is_private {
-            self.tabs.remove(&tab_id);
+        let was_priv = is_private || self.tabs.is_private(tab_id);
+        if let Some(cache) = self.tabs.get_mut(tab_id) {
+            cache.cancel_all_autoscrolls();
+            if was_priv {
+                cache.qr_clipboard_preview_tex = None;
+                cache.qr_captcha_textures = None;
+            }
         }
+        self.tabs.stash(tab_id, was_priv);
     }
 
     fn on_tab_closed(&mut self, tab_id: TabId) {
-        self.tabs.remove(&tab_id);
+        self.tabs.remove(tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
-        if let Some(cache) = self.tabs.get_mut(&tab_id) {
-            cache.clear_comments();
-            cache.reset_all_layouts();
-            cache.qr_clipboard_preview_tex = None;
-            cache.qr_captcha_textures = None;
-        }
+        self.tabs.reset(tab_id);
     }
 
     fn on_prune_closed(&mut self, retained_ids: &HashSet<TabId>) {
-        self.tabs.retain(|tid, _| retained_ids.contains(tid));
+        self.tabs.prune_closed(retained_ids);
     }
 
     fn on_all_private_closed(&mut self) {
-        self.tabs.retain(|_, cache| !cache.is_private);
+        self.tabs.purge_all_private();
     }
 }
 
