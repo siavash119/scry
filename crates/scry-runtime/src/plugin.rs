@@ -2146,6 +2146,19 @@ pub trait PluginCore: Any + Send + 'static {
         PluginOutcome::none()
     }
 
+    /// Optional read-only scroll-restoration hook consulted automatically by `RuntimeRouter` after
+    /// [`PluginEvent::TabActivated`] and [`PluginEvent::TabRestored`]. When this returns
+    /// `Some((scroller, y))` with `y > 0.0` and the plugin has not already emitted a
+    /// [`ScrollOp::ScrollToY`] for `tab_id`, `RuntimeRouter` appends
+    /// `ScrollIntent { tab_id, scroller, op: ScrollOp::ScrollToY(y) }`.
+    fn tab_scroll_restore(
+        &self,
+        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        _tab_id: TabId,
+    ) -> Option<(StreamScrollerKind, f32)> {
+        None
+    }
+
     fn on_input(
         &mut self,
         _ctx: PluginUpdateContext,
