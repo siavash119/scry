@@ -14,20 +14,22 @@ use scry_core::{
     resolve_nested_tree_outer_widths,
 };
 use scry_iced::{
-    AppPalette, CardMediaGrid, CardMediaGridTile, CoreUpdateContext, IntoRegisteredPlugin,
-    KeyedVirtualColumn, MeasuredLayoutCache, MediaCache, PageLayout, PluginSnapshot,
-    PluginStateRef, PluginView, PluginViewContext, RegisteredPluginBundle, StreamScrollFilter,
-    Toolbar, UniversalCard, ViewEvent, VirtualSliceMountSpec, card_padding_to_iced,
-    compute_stream_geometry_key, mount_virtual_stream_slice, render_rich_text_spans,
-    should_emit_stream_scroll, toolbar_button, toolbar_button_style, toolbar_toggle_button,
-    universal_card_nested_rail_with_indent,
+    AppPalette, CardMediaGrid, CardMediaGridTile, CoreUpdateContext, CustomColorsExt,
+    IntoRegisteredPlugin, KeyedVirtualColumn, MeasuredLayoutCache, MediaCache,
+    OffscreenScreenshotRenderer, PageLayout, PluginSnapshot, PluginStateRef, PluginView,
+    PluginViewContext, RegisteredPluginBundle, RenderedScreenshot, SharedPrivateBytes,
+    StreamScrollFilter, Toolbar, UniversalCard, ViewEvent, VirtualSliceMountSpec,
+    card_padding_to_iced, compute_stream_geometry_key, mount_virtual_stream_slice,
+    render_element_to_rendered_screenshot, render_rich_text_spans, should_emit_stream_scroll,
+    toolbar_button, toolbar_button_style, toolbar_toggle_button,
+    universal_card_nested_rail_with_indent, wrap_screenshot_card_column,
 };
 use scry_runtime::ScrollIntent;
 
 use crate::core::card_spec::{
     RedditCardSpec, RedditCardTone, RedditHeaderItem, RedditMediaGrid, RedditNestedCardNode,
 };
-use crate::core::{RedditCore, RedditMessage, RedditTabSession};
+use crate::core::{RedditCore, RedditMessage, RedditScreenshotJob, RedditTabSession};
 use crate::model::route::{
     RedditCommentSort, RedditListingSort, RedditRoute, RedditSearchSort, RedditTimeRange,
     RedditUserTab,
@@ -103,6 +105,7 @@ impl RedditIcedView {
         sess.downloaded_media.len().hash(&mut h);
         sess.stream.expanded_media.len().hash(&mut h);
         sess.stream.zoomed_media.len().hash(&mut h);
+        sess.stream.selection.state_hash().hash(&mut h);
         timestamp_mode.hash(&mut h);
         if let Some(ref tree) = sess.thread {
             tree.submission.id.hash(&mut h);
@@ -245,6 +248,7 @@ fn render_iced_reddit_media_grid<'a>(
     sess: &RedditTabSession,
     media_cache: &MediaCache,
     inner_w: f32,
+    for_screenshot: bool,
     ctx: &PluginViewContext<'a>,
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> {
@@ -277,22 +281,25 @@ fn render_iced_reddit_media_grid<'a>(
             .natural_dims(dims)
             .kind(kind)
             .expansion_mode(exp_mode)
-            .sensitive_blurred(blurred)
-            .on_press(ViewEvent::Core(RedditMessage::ActivateMediaTile {
-                tab_id,
-                item_key,
-                full_url: full_url.clone(),
-                is_video: tile.is_video,
-            }))
-            .on_toggle_zoom(ViewEvent::Core(RedditMessage::ToggleMediaZoom {
-                tab_id,
-                item_key,
-                full_url,
-            }))
-            .on_reveal_sensitive(ViewEvent::Core(RedditMessage::RevealSensitive {
-                tab_id,
-                submission_id: sub_id.clone(),
-            }));
+            .sensitive_blurred(blurred);
+        if !for_screenshot {
+            t = t
+                .on_press(ViewEvent::Core(RedditMessage::ActivateMediaTile {
+                    tab_id,
+                    item_key,
+                    full_url: full_url.clone(),
+                    is_video: tile.is_video,
+                }))
+                .on_toggle_zoom(ViewEvent::Core(RedditMessage::ToggleMediaZoom {
+                    tab_id,
+                    item_key,
+                    full_url,
+                }))
+                .on_reveal_sensitive(ViewEvent::Core(RedditMessage::RevealSensitive {
+                    tab_id,
+                    submission_id: sub_id.clone(),
+                }));
+        }
         if let Some(badge) = tile.badge {
             t = t.badge_label(badge);
         }
@@ -397,6 +404,7 @@ fn build_reddit_universal_card<'a>(
             sess,
             media_cache,
             media_w,
+            for_screenshot,
             ctx,
             &pal,
         ));
@@ -446,7 +454,9 @@ fn build_reddit_universal_card<'a>(
     let footer_pills_el = if !spec.footer_pills.is_empty() || save_media_action.is_some() {
         let mut ftr = row![].spacing(6).align_y(Alignment::Center);
         for pill in spec.footer_pills {
-            if let Some(target) = pill.action {
+            if let Some(target) = pill.action
+                && !for_screenshot
+            {
                 ftr = ftr.push(scaled_card_button(
                     pill.label,
                     badge_pt,
@@ -701,6 +711,28 @@ impl PluginView<RedditCore> for RedditIcedView {
         }
         if let Some(refreshed) = sess.formatted_refreshed_pill(ctx.timestamp_display_mode) {
             tb = tb.push_pill(refreshed);
+        }
+        let selected_count = sess.stream.selected_count();
+        if selected_count > 0 || sess.stream.is_selected_only() {
+            tb = tb.push_right(toolbar_toggle_button(
+                format!("Selected ({selected_count})"),
+                sess.stream.is_selected_only(),
+                &p,
+                ViewEvent::Core(RedditMessage::ToggleSelectedOnly(tab_id)),
+            ));
+            tb = tb.push_right(toolbar_button(
+                "Clear",
+                &p,
+                ViewEvent::Core(RedditMessage::ClearSelection(tab_id)),
+            ));
+            tb = tb.push_right(toolbar_button(
+                "Screenshot",
+                &p,
+                ViewEvent::Core(RedditMessage::ScreenshotSelected(tab_id)),
+            ));
+        }
+        if let Some(ref shot_status) = sess.screenshot_status {
+            tb = tb.push_pill(shot_status.clone());
         }
 
         match route {
@@ -1177,4 +1209,75 @@ impl PluginView<RedditCore> for RedditIcedView {
             |tid, item_key, _, _| reddit_card_id(tid, item_key),
         )
     }
+
+    fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
+        Some(Arc::new(|payload, private_bytes, _fallback_palette| {
+            let job = payload
+                .downcast_ref::<RedditScreenshotJob>()
+                .ok_or_else(|| "Invalid RedditScreenshotJob payload".to_string())?;
+            render_reddit_screenshot_job(job, private_bytes)
+        }))
+    }
+}
+
+/// Renders a toolkit-free [`RedditScreenshotJob`] to a chrome-free PNG offscreen via `tiny-skia`.
+pub fn render_reddit_screenshot_job(
+    job: &RedditScreenshotJob,
+    private_bytes: &SharedPrivateBytes,
+) -> Result<RenderedScreenshot, String> {
+    if job.captured_cards.is_empty() {
+        return Err("No Reddit stream cards to capture".to_string());
+    }
+    let palette = job.effective_theme.to_palette();
+    let media_cache =
+        MediaCache::with_shared_private_bytes(private_bytes.clone()).without_progressive_async();
+    let scale = job.font_scale.clamp(0.5, 3.0);
+    let width_mode = job.settings.card_width_mode;
+    let vp_w = job.render_width.max(240.0);
+    let vp_h = job.render_height.max(240.0);
+    let stream_avail_w = (vp_w - 24.0).max(240.0);
+
+    let ctx = PluginViewContext {
+        is_private: job.is_private,
+        search: None,
+        palette,
+        window_size: iced::Size::new(vp_w, vp_h),
+        sidebar_width: 0.0,
+        scale_factor: 1.0,
+        post_font_size: scry_core::normalize_post_font_size(
+            (f32::from(scry_core::DEFAULT_POST_FONT_SIZE_PT) * scale).round() as u16,
+        ),
+        image_scaling_mode: scry_core::ImageScalingMode::default(),
+        timestamp_display_mode: TimestampDisplayMode::SystemTime,
+        scroll: scry_core::ScrollPrefs::default(),
+        smooth_wheel_scrolling: false,
+        smooth_keyboard_scrolling: false,
+        modifiers: iced::keyboard::Modifiers::empty(),
+    };
+
+    let mut cards: Vec<Element<'_, ()>> = Vec::with_capacity(job.captured_cards.len());
+    let mut max_outer_w = 0.0_f32;
+
+    for (idx, (_, spec)) in job.captured_cards.iter().enumerate() {
+        let indent_px = f32::from(spec.nesting_depth) * NESTED_CARD_RAIL_INDENT_PX;
+        let outer_w = reddit_card_outer_width(spec, stream_avail_w, scale);
+        max_outer_w = max_outer_w.max((outer_w + indent_px).min(stream_avail_w));
+        let card_el = render_reddit_card(
+            job.tab_id,
+            idx as u64,
+            spec.clone(),
+            &job.tab_state,
+            &media_cache,
+            stream_avail_w,
+            true,
+            &ctx,
+            &palette,
+        )
+        .map(|_| ())
+        .boxed();
+        cards.push(card_el);
+    }
+
+    let root = wrap_screenshot_card_column(cards, width_mode, max_outer_w, vp_w, &palette);
+    render_element_to_rendered_screenshot(root, vp_w, job.crop_to_content_width, &palette)
 }

@@ -90,6 +90,23 @@ impl RedditStore {
         &self.rolling_media_dir
     }
 
+    /// Canonical `RelativeToArchive` screenshots directory for a Reddit thread (`threads/<id>/screenshots`).
+    pub fn thread_screenshots_dir(&self, submission_id: &str) -> PathBuf {
+        let safe_id = scry_core::sanitize_filename_slug(submission_id);
+        self.root_dir
+            .join("threads")
+            .join(safe_id)
+            .join("screenshots")
+    }
+
+    /// Returns [`Self::thread_screenshots_dir`] if `submission_id` is permanently archived in SQLite.
+    pub fn archived_thread_screenshots_dir(&self, submission_id: &str) -> Option<PathBuf> {
+        let flags = self.load_thread_archive_flags(submission_id).ok().flatten()?;
+        flags
+            .archived
+            .then(|| self.thread_screenshots_dir(submission_id))
+    }
+
     fn resolve_media_rel_path(&self, rel_path: &str) -> PathBuf {
         if let Some(rest) = rel_path.strip_prefix("rolling/") {
             self.rolling_media_dir.join(rest)
