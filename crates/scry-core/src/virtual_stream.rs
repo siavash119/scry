@@ -20,8 +20,8 @@ pub const DEFAULT_CARD_MAX_WIDTH: u32 = 760;
 /// Maximum visible item count rendered unvirtualized (`0..n` with zero spacers).
 pub const VIRTUAL_STREAM_THRESHOLD: usize = 80;
 
-/// Quantization chunk size (`16` items) for virtualized stream window slices.
-pub const VIRTUAL_STREAM_CHUNK_SIZE: usize = 16;
+/// Quantization chunk size (`4` items) for virtualized stream window slices.
+pub const VIRTUAL_STREAM_CHUNK_SIZE: usize = 4;
 
 /// Default vertical spacing (`12.0`px) between cards in a [`VirtualStreamPlan`].
 pub const VIRTUAL_STREAM_CARD_SPACING: f32 = 12.0;
@@ -3318,8 +3318,8 @@ pub fn compute_virtual_stream_plan_with_spacing(
         .min(n - 1);
     let f_idx = focused_vis_idx.unwrap_or(scroll_center_idx).min(n - 1);
     let f_chunk = (f_idx / VIRTUAL_STREAM_CHUNK_SIZE) * VIRTUAL_STREAM_CHUNK_SIZE;
-    let f_start = f_chunk.saturating_sub(VIRTUAL_STREAM_CHUNK_SIZE);
-    let f_end = (f_chunk + VIRTUAL_STREAM_CHUNK_SIZE * 3).min(n);
+    let f_start = f_chunk.saturating_sub(16);
+    let f_end = (f_chunk + 48).min(n);
 
     let spacer_px = |a: usize, b: usize| -> f32 {
         if b > a {

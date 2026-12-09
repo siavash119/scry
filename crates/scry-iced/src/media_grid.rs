@@ -721,7 +721,7 @@ fn build_single_grid_tile<'a, Message: Clone + 'a>(
                                     <= u64::from(MAX_SYNC_RGBA_PIXELS)
                             })
                     {
-                        cache.resolve_handle(tk.clone())
+                        cache.resolve_handle_nonblocking(tk.clone())
                     } else {
                         fallback_transparent_handle()
                     }
@@ -730,7 +730,7 @@ fn build_single_grid_tile<'a, Message: Clone + 'a>(
                 };
                 (preview_h, false)
             } else if let Some(ref tk) = tile.thumbnail_key {
-                (cache.resolve_handle(tk.clone()), true)
+                (cache.resolve_handle_nonblocking(tk.clone()), true)
             } else {
                 (fallback_transparent_handle(), true)
             }
@@ -850,7 +850,7 @@ fn build_single_grid_tile<'a, Message: Clone + 'a>(
 
     // Unexpanded tile (`1`, `1x2`, `1+2`, `2x2` thumbnail cell or unexpanded sibling)
     let base_thumb: Element<'a, Message> = if let Some(ref tk) = tile.thumbnail_key {
-        let handle = cache.resolve_handle(tk.clone());
+        let handle = cache.resolve_handle_nonblocking(tk.clone());
         if handle_pixel_dimensions(&handle).is_some() {
             image(handle)
                 .width(Length::Fixed(slot.width))

@@ -815,3 +815,294 @@ async fn egui_browser_shell_renders_timelines_profile_header_search_bookmarks_li
     );
     assert!(!priv_search_texts.is_empty());
 }
+
+#[tokio::test]
+async fn iced_x_home_following_hold_j_never_blocks_ui_thread_on_sync_media_decode() {
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::{self, Headless};
+    use iced::advanced::widget::Operation;
+    use iced::advanced::{Layout, Widget};
+    use iced::{Rectangle, Size};
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let base = format!("http://{addr}");
+
+    let mut key_bytes = [0x11u8; 48];
+    key_bytes[2] = 0;
+    key_bytes[3] = 8;
+    key_bytes[4] = 8;
+    key_bytes[5] = 1;
+    key_bytes[6] = 10;
+    let key_b64 = base64::engine::general_purpose::STANDARD.encode(key_bytes);
+    let signing_html = Arc::new(format!(
+        r#"<html><head><meta name="twitter-site-verification" content="{key_b64}">
+           <script>"ondemand.s":"abcdef0123456789"</script></head><body>
+           <svg id="loading-x-anim-0"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-1"><path d="M0 0"/><path d="M 10 20 C 0 100 200 100 200 100 141 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-2"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-3"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           </body></html>"#
+    ));
+
+    let jpegs: Arc<Vec<Vec<u8>>> = Arc::new(
+        (0..8u8)
+            .map(|variant| {
+                let img = image::RgbImage::from_fn(320, 180, |x, y| {
+                    image::Rgb([
+                        ((x * 3 + u32::from(variant) * 31) & 0xFF) as u8,
+                        ((y * 5 + u32::from(variant) * 47) & 0xFF) as u8,
+                        (((x ^ y) * 2 + u32::from(variant) * 19) & 0xFF) as u8,
+                    ])
+                });
+                let mut buf = std::io::Cursor::new(Vec::new());
+                image::DynamicImage::ImageRgb8(img)
+                    .write_to(&mut buf, image::ImageFormat::Jpeg)
+                    .expect("encode jpeg");
+                buf.into_inner()
+            })
+            .collect(),
+    );
+
+    let entries: Vec<serde_json::Value> = (0..120usize)
+        .map(|i| {
+            let id = 2_000_000_000u64 + i as u64;
+            let mut legacy = serde_json::json!({
+                "id_str": id.to_string(),
+                "full_text": format!("Following post #{i} discussing smooth virtual stream navigation #rust"),
+                "created_at": "Sat Nov 28 07:00:00 +0000 2026"
+            });
+            if i % 2 == 0 {
+                legacy["extended_entities"] = serde_json::json!({
+                    "media": [{
+                        "id_str": format!("m_{id}"),
+                        "media_url_https": format!("{base}/media/img_{}.jpg", i % 8),
+                        "type": "photo",
+                        "original_info": { "width": 640, "height": 360 }
+                    }]
+                });
+            }
+            serde_json::json!({
+                "entryId": format!("tweet-{id}"),
+                "content": {
+                    "entryType": "TimelineTimelineItem",
+                    "itemContent": {
+                        "itemType": "TimelineTweet",
+                        "tweet_results": {
+                            "result": {
+                                "__typename": "Tweet",
+                                "rest_id": id.to_string(),
+                                "core": {
+                                    "user_results": {
+                                        "result": {
+                                            "rest_id": format!("u_{}", i % 20),
+                                            "legacy": {
+                                                "name": format!("Author {}", i % 20),
+                                                "screen_name": format!("author_{}", i % 20),
+                                                "description": ""
+                                            }
+                                        }
+                                    }
+                                },
+                                "legacy": legacy
+                            }
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+    let home_json = Arc::new(
+        serde_json::json!({
+            "data": {
+                "home": {
+                    "home_timeline_urt": {
+                        "instructions": [{
+                            "type": "TimelineAddEntries",
+                            "entries": entries
+                        }]
+                    }
+                }
+            }
+        })
+        .to_string(),
+    );
+
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let signing_html = Arc::clone(&signing_html);
+            let home_json = Arc::clone(&home_json);
+            let jpegs = Arc::clone(&jpegs);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (ct, body): (&str, Vec<u8>) = if path.contains("HomeLatestTimeline")
+                    || path.contains("HomeTimeline")
+                {
+                    ("application/json", home_json.as_bytes().to_vec())
+                } else if let Some(rest) = path.strip_prefix("/media/img_") {
+                    let idx = rest
+                        .strip_suffix(".jpg")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(0)
+                        % jpegs.len();
+                    ("image/jpeg", jpegs[idx].clone())
+                } else if path.contains("ondemand.s") {
+                    (
+                        "application/javascript",
+                        br#"function f(x){return [parseInt(x[2], 16), parseInt(x[3], 16), parseInt(x[4], 16), parseInt(x[6], 16)];}"#.to_vec(),
+                    )
+                } else {
+                    ("text/html", signing_html.as_bytes().to_vec())
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.write_all(&body).await;
+            });
+        }
+    });
+
+    let sandbox = TestSandbox::new("iced_x_home_following_hold_j_smooth");
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let router = scry_iced::ViewRouter::new()
+        .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
+    let (mut shell, _) = scry_iced::BrowserShell::new(profile, router);
+    shell.enable_headless_task_capture();
+
+    if let Some(core) = shell.plugin::<XPlugin>(X_PLUGIN_ID) {
+        core.cookie_store
+            .import_from_raw_str("Cookie: auth_token=smooth_tok; ct0=smooth_csrf", false);
+        core.cookie_store.save().expect("save cookies");
+    }
+
+    let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+        scry_iced::SidebarMessage::UrlInputChanged("https://x.com/home".to_string()),
+    ));
+    let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+        scry_iced::SidebarMessage::UrlSubmitted,
+    ));
+    shell.settle_plugin_tasks_async().await;
+
+    let home_tid = shell.focused_tree().and_then(|t| t.active_tab_id).unwrap();
+    let loaded = shell
+        .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+        .and_then(|t| t.get(home_tid))
+        .and_then(|s| s.timeline())
+        .map(|tl| tl.posts.len())
+        .unwrap_or(0);
+    assert_eq!(loaded, 120);
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless renderer");
+
+    let win_size = Size::new(1440.0, 960.0);
+    let viewport = Rectangle::with_size(win_size);
+    let limits = Limits::new(Size::ZERO, win_size);
+    let theme = iced::Theme::TokyoNight;
+    let style = renderer::Style {
+        text_color: iced::Color::WHITE,
+    };
+
+    let mut elem = shell.view();
+    let mut tree = iced::advanced::widget::Tree::empty();
+    tree.diff(&mut elem);
+    elem.layout(&mut tree, &renderer, &limits);
+    drop(elem);
+
+    let mut max_view_ms = 0.0f64;
+    for _ in 0..40 {
+        let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+            window_id: None,
+            input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+            is_input_focused: false,
+        });
+
+        let t_view = Instant::now();
+        let mut elem = shell.view();
+        max_view_ms = max_view_ms.max(t_view.elapsed().as_secs_f64() * 1000.0);
+
+        tree.diff(&mut elem);
+        elem.layout(&mut tree, &renderer, &limits);
+
+        let focused_id = shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(home_tid))
+            .and_then(|s| s.timeline().and_then(|tl| tl.posts.get(s.stream.focused_idx)))
+            .map(|p| p.status_id);
+        let mut resolved_placement = None;
+        if let Some(sid) = focused_id {
+            let card_id = iced::widget::Id::from(format!("x_card_{home_tid}_{sid}"));
+            let mut op = scry_iced::find_bounds(card_id);
+            let sz = tree.size;
+            elem.operate(
+                &mut tree,
+                Layout::new(sz),
+                &viewport,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            resolved_placement = match op.finish() {
+                iced::advanced::widget::operation::Outcome::Some(res) => res,
+                _ => None,
+            };
+        }
+
+        elem.draw(
+            &tree,
+            &mut renderer,
+            &theme,
+            &style,
+            Layout::new(tree.size),
+            iced::mouse::Cursor::Unavailable,
+            &viewport,
+        );
+        drop(elem);
+
+        if let Some(mut placement) = resolved_placement {
+            let cur_scroll_y = shell
+                .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+                .and_then(|t| t.get(home_tid))
+                .map(|s| s.stream.scroll_y)
+                .unwrap_or(0.0);
+            placement.card_screen_bounds.y -= cur_scroll_y;
+            let _ = shell.update(scry_iced::ShellMessage::Plugin(
+                scry_iced::RouterMessage::new(
+                    X_PLUGIN_ID,
+                    scry_iced::ViewEvent::<XMessage, scry_plugin_x::XIcedViewMsg>::View(
+                        scry_plugin_x::XIcedViewMsg::Stream(
+                            home_tid,
+                            scry_iced::VirtualStreamMessage::BoundsResolved {
+                                placement: Some(placement),
+                                mode: scry_iced::ScrollAlignmentMode::FocusStep { is_down: true },
+                                clear_realign: false,
+                            },
+                        ),
+                    ),
+                ),
+            ));
+        }
+    }
+
+    assert!(
+        shell.media_cache().wait_for_background_idle(Duration::from_secs(10)),
+        "background media preview worker must drain cleanly"
+    );
+    assert!(
+        max_view_ms < 45.0,
+        "Iced X Home j-navigation view() must not block on synchronous image decodes (max_view_ms={max_view_ms:.2}ms)"
+    );
+}

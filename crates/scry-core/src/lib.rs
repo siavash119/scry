@@ -932,17 +932,17 @@ mod tests {
         let heights = vec![100.0; 320];
         let expected_total_h = 320.0 * 100.0 + 319.0 * 12.0;
 
-        // Scroll near top (0.0), focus near bottom (index 290): produces two distinct 16-chunked slices
+        // Scroll near top (0.0), focus near bottom (index 290): produces two distinct chunked slices
         let split_plan = compute_virtual_stream_plan(&heights, 0.0, 700.0, Some(290));
         assert_eq!(split_plan.first_range.start, 0);
-        assert_eq!(split_plan.first_range.end % 16, 0);
+        assert_eq!(split_plan.first_range.end % VIRTUAL_STREAM_CHUNK_SIZE, 0);
         assert_eq!(split_plan.top_spacer_px, 0.0);
         let second = split_plan
             .second_range
             .clone()
             .expect("distant focus produces second slice");
         assert!(second.contains(&290));
-        assert_eq!(second.start % 16, 0);
+        assert_eq!(second.start % VIRTUAL_STREAM_CHUNK_SIZE, 0);
         assert!(split_plan.middle_spacer_px > 0.0);
         assert!(split_plan.bottom_spacer_px >= 0.0);
         assert!(split_plan.mounted_count() < 128);

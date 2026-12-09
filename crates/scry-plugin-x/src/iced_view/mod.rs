@@ -1805,7 +1805,7 @@ fn render_user_profile_header<'a>(
     let p_copy = *p;
     let avatar_el: Element<'a, ViewEvent<XMessage, XIcedViewMsg>> =
         if let Some(av_key) = tab.media_thumbs.get(&prof.avatar_media_id()) {
-            let handle = media_cache.resolve_handle_ref(av_key);
+            let handle = media_cache.resolve_handle_ref_nonblocking(av_key);
             image(handle)
                 .width(Length::Fixed(48.0))
                 .height(Length::Fixed(48.0))
