@@ -6512,34 +6512,50 @@ impl PluginCore for XCore {
                 if had_unread {
                     out = out.with_badge(tab_id, TabBadge::default());
                 }
+                let saved_scroll_y = tab.stream.scroll_y;
                 if !tab.has_loaded_content() && !tab.loading {
                     tab.set_display_mode(default_mode);
                     let task = self.spawn_route_load(tab_id, &route, is_private, tab);
                     out = out.with_task(task);
+                } else if saved_scroll_y > 0.0 {
+                    out = out.with_scroll_intent(ScrollIntent {
+                        tab_id,
+                        scroller: scry_runtime::StreamScrollerKind::Primary,
+                        op: ScrollOp::ScrollToY(saved_scroll_y),
+                    });
                 }
                 out
             }
             PluginEvent::TabOpenedBackground {
                 tab_id,
-                route,
+                ref route,
                 is_private,
             }
             | PluginEvent::TabRestored {
                 tab_id,
-                route,
+                ref route,
                 is_private,
             } => {
                 let eff_priv = is_private || state.is_tab_private(tab_id);
                 let default_mode = self.settings.default_conversation_mode;
                 let tab = state.tab_or_default(tab_id, eff_priv);
+                let saved_scroll_y = tab.stream.scroll_y;
                 if !tab.has_loaded_content() && !tab.loading {
                     tab.set_display_mode(default_mode);
-                    let task = self.spawn_route_load(tab_id, &route, eff_priv, tab);
+                    let task = self.spawn_route_load(tab_id, route, eff_priv, tab);
                     return PluginOutcome::from_task(task);
                 }
-                PluginOutcome::from_task(
+                let mut out = PluginOutcome::from_task(
                     self.rehydrate_evicted_expanded_originals(tab_id, eff_priv, &mut state),
-                )
+                );
+                if matches!(event, PluginEvent::TabRestored { .. }) && saved_scroll_y > 0.0 {
+                    out = out.with_scroll_intent(ScrollIntent {
+                        tab_id,
+                        scroller: scry_runtime::StreamScrollerKind::Primary,
+                        op: ScrollOp::ScrollToY(saved_scroll_y),
+                    });
+                }
+                out
             }
             PluginEvent::AllPrivateClosed => {
                 self.cookie_store.shared().clear_private_overlay();

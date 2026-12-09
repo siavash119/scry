@@ -148,6 +148,8 @@ pub struct XIcedView {
     smooth_wheel_scrolling: bool,
     smooth_keyboard_scrolling: bool,
     last_post_font_size: std::cell::Cell<Option<u16>>,
+    last_timestamp_display_mode: std::cell::Cell<TimestampDisplayMode>,
+    last_active_highlight_query: std::cell::RefCell<Option<String>>,
 }
 
 impl XIcedView {
@@ -287,6 +289,13 @@ impl XIcedView {
         config.max_card_width = core.settings.max_card_width as f32;
         config.font_scale = scale;
         let timestamp_display_mode = ctx.timestamp_display_mode;
+        self.last_timestamp_display_mode.set(timestamp_display_mode);
+        if let Ok(mut guard) = self.last_active_highlight_query.try_borrow_mut() {
+            let next_q = active_highlight_q.map(str::to_string);
+            if *guard != next_q {
+                *guard = next_q;
+            }
+        }
         config.state_hash = Self::compute_state_hash_with_search(
             core,
             tab,
@@ -540,8 +549,6 @@ impl XIcedView {
         core.settings.blur_sensitive_media.hash(&mut h);
         tab.stream.expansion_state_hash().hash(&mut h);
         tab.stream.selection.state_hash().hash(&mut h);
-        tab.stream.sub_focus.hash(&mut h);
-        tab.media_thumbs.len().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
         tab.user_profile.is_some().hash(&mut h);
         tab.trend_locations.len().hash(&mut h);
@@ -2448,7 +2455,7 @@ impl PluginView<XCore> for XIcedView {
                     .get()
                     .unwrap_or(scry_core::DEFAULT_POST_FONT_SIZE_PT);
                 let font_scale = scry_core::post_font_scale(post_font_size);
-                let (items, by_id, backlinks, width_mode, max_card_width, state_hash) = {
+                let (items, by_id, backlinks, width_mode, max_card_width, last_ts_mode, state_hash) = {
                     let Some(tab) = state.tab(tab_id) else {
                         return (None, Task::none());
                     };
@@ -2461,17 +2468,24 @@ impl PluginView<XCore> for XIcedView {
                     if items.is_empty() {
                         return (None, Task::none());
                     }
+                    let last_ts_mode = self.last_timestamp_display_mode.get();
+                    let last_hl_q = self
+                        .last_active_highlight_query
+                        .try_borrow()
+                        .ok()
+                        .and_then(|g| g.clone());
                     (
                         items,
                         by_id,
                         backlinks,
                         core.settings.card_width_mode,
                         core.settings.max_card_width as f32,
+                        last_ts_mode,
                         Self::compute_state_hash_with_search(
                             core,
                             tab,
-                            None,
-                            TimestampDisplayMode::SystemTime,
+                            last_hl_q.as_deref(),
+                            last_ts_mode,
                             post_font_size,
                         ),
                     )
@@ -2510,7 +2524,7 @@ impl PluginView<XCore> for XIcedView {
                                 &core.settings,
                                 font_scale,
                                 false,
-                                TimestampDisplayMode::SystemTime,
+                                last_ts_mode,
                                 &by_id,
                                 &backlinks,
                                 own_ids,
@@ -2694,9 +2708,19 @@ impl PluginView<XCore> for XIcedView {
                     }
                 }
                 scry_runtime::ScrollOp::ScrollToY(y) => {
-                    ctrl.stream.scroll_y = y.max(0.0);
+                    let clamped_y = y.max(0.0);
+                    ctrl.stream.scroll_y = clamped_y;
                     ctrl.stream.pending_scroll_realign = None;
-                    None
+                    ctrl.stream.suppress_next_scroll_focus_clamp = true;
+                    tasks.push(iced::widget::operation::scrollable::scroll_to(
+                        x_scroller_id(tid),
+                        iced::widget::operation::scrollable::AbsoluteOffset {
+                            x: None,
+                            y: Some(clamped_y),
+                        },
+                        scry_iced::scroll_ops::scroll_animation(false),
+                    ));
+                    continue;
                 }
                 _ => None,
             };
@@ -2793,6 +2817,10 @@ impl PluginView<XCore> for XIcedView {
             if let Some(tab) = state.tab(*tab_id) {
                 ctrl.stream.focused_idx = tab.stream.focused_idx;
                 ctrl.stream.sub_focus = tab.stream.sub_focus;
+                ctrl.stream.scroll_y = tab.stream.scroll_y;
+                if tab.stream.scroll_y > 0.0 {
+                    ctrl.stream.suppress_next_scroll_focus_clamp = true;
+                }
                 ctrl.stream.expanded_media = tab.stream.expanded_media.clone();
                 ctrl.stream.zoomed_media = tab.stream.zoomed_media.clone();
                 ctrl.stream.revealed_sensitive_media =

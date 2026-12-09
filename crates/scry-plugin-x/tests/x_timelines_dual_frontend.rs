@@ -1106,3 +1106,169 @@ async fn iced_x_home_following_hold_j_never_blocks_ui_thread_on_sync_media_decod
         "Iced X Home j-navigation view() must not block on synchronous image decodes (max_view_ms={max_view_ms:.2}ms)"
     );
 }
+
+#[tokio::test]
+async fn iced_x_home_preserves_scroll_on_tab_switch_and_never_thrashes_layout_cache_on_relative_timestamps_or_thumbs() {
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::{self, Headless};
+    use iced::advanced::{Layout, Widget};
+    use iced::{Rectangle, Size};
+    use scry_core::TimestampDisplayMode;
+
+    let base = spawn_ticket03_mock_server().await;
+    let sandbox = TestSandbox::new("iced_x_home_tab_switch_and_cache_stability");
+    let profile = scry_runtime::ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let router = scry_iced::ViewRouter::new()
+        .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
+    let (mut shell, _) = scry_iced::BrowserShell::new(profile, router);
+    shell.enable_headless_task_capture();
+
+    // Enable Relative timestamps (non-default) to expose any view() vs handle_view_message() state_hash mismatch!
+    let _ = shell.update(scry_iced::ShellMessage::ShellSettingsDeclarative {
+        event: scry_iced::settings_form::DeclarativeSettingsEvent::Plugin(
+            scry_runtime::ShellSettingsMessage::SetTimestampDisplayMode(
+                TimestampDisplayMode::Relative,
+            ),
+        ),
+        is_standalone_window: false,
+    });
+
+    if let Some(core) = shell.plugin::<XPlugin>(X_PLUGIN_ID) {
+        core.cookie_store
+            .import_from_raw_str("Cookie: auth_token=tab_tok; ct0=tab_csrf", false);
+        core.cookie_store.save().expect("save cookies");
+    }
+
+    let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+        scry_iced::SidebarMessage::UrlInputChanged("https://x.com/home".to_string()),
+    ));
+    let _ = shell.update(scry_iced::ShellMessage::Sidebar(
+        scry_iced::SidebarMessage::UrlSubmitted,
+    ));
+    shell.settle_plugin_tasks_async().await;
+
+    let home_tid = shell.focused_tree().and_then(|t| t.active_tab_id).unwrap();
+
+    let renderer = <iced::Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless renderer");
+    let win_size = Size::new(1440.0, 960.0);
+    let limits = Limits::new(Size::ZERO, win_size);
+
+    // Warm up layout cache
+    let mut elem = shell.view();
+    let mut tree = iced::advanced::widget::Tree::empty();
+    tree.diff(&mut elem);
+    elem.layout(&mut tree, &renderer, &limits);
+    drop(elem);
+
+    let geom_key_before = shell
+        .plugin_view::<scry_plugin_x::XIcedView>(X_PLUGIN_ID)
+        .and_then(|v| v.controller(home_tid))
+        .map(|c| c.measured_cache.read().unwrap().geometry_key)
+        .unwrap_or(0);
+
+    // Simulate BoundsResolved (from j navigation) + a thumbnail finishing download
+    let _ = shell.update(scry_iced::ShellMessage::Plugin(
+        scry_iced::RouterMessage::new(
+            X_PLUGIN_ID,
+            scry_iced::ViewEvent::<XMessage, scry_plugin_x::XIcedViewMsg>::View(
+                scry_plugin_x::XIcedViewMsg::Stream(
+                    home_tid,
+                    scry_iced::VirtualStreamMessage::BoundsResolved {
+                        placement: Some(scry_iced::WidgetPlacement {
+                            card_screen_bounds: Rectangle::new(
+                                iced::Point::new(0.0, 1200.0),
+                                Size::new(800.0, 260.0),
+                            ),
+                            viewport_screen_bounds: Rectangle::new(
+                                iced::Point::new(0.0, 48.0),
+                                Size::new(1100.0, 900.0),
+                            ),
+                        }),
+                        mode: scry_iced::ScrollAlignmentMode::FocusStep { is_down: true },
+                        clear_realign: false,
+                    },
+                ),
+            ),
+        ),
+    ));
+
+    // Check geometry_key immediately after BoundsResolved (before view() flips it back!)
+    let geom_key_after_bounds = shell
+        .plugin_view::<scry_plugin_x::XIcedView>(X_PLUGIN_ID)
+        .and_then(|v| v.controller(home_tid))
+        .map(|c| c.measured_cache.read().unwrap().geometry_key)
+        .unwrap_or(0);
+    assert_eq!(
+        geom_key_after_bounds, geom_key_before,
+        "handle_view_message(BoundsResolved) must not change MeasuredLayoutCache geometry_key under Relative timestamps"
+    );
+
+    // Re-render view() under Relative timestamps
+    let mut elem = shell.view();
+    tree.diff(&mut elem);
+    elem.layout(&mut tree, &renderer, &limits);
+    let _ = Layout::new(tree.size);
+    drop(elem);
+
+    // Simulate a new thumbnail arriving in tab.media_thumbs
+    if let Some(tabs) = shell.plugin_tabs_mut::<XPlugin>(X_PLUGIN_ID)
+        && let Some(tab) = tabs.get_mut(home_tid)
+    {
+        tab.media_thumbs.insert(
+            "diag_thumb_arrival".to_string(),
+            scry_iced::MediaKey::Ephemeral("diag_thumb_arrival".to_string()),
+        );
+    }
+    let mut elem = shell.view();
+    tree.diff(&mut elem);
+    elem.layout(&mut tree, &renderer, &limits);
+    drop(elem);
+
+    let geom_key_after_thumb = shell
+        .plugin_view::<scry_plugin_x::XIcedView>(X_PLUGIN_ID)
+        .and_then(|v| v.controller(home_tid))
+        .map(|c| c.measured_cache.read().unwrap().geometry_key)
+        .unwrap_or(0);
+    assert_eq!(
+        geom_key_after_thumb, geom_key_before,
+        "incoming media_thumbs must never wipe MeasuredLayoutCache during j/k scrolling (before={geom_key_before}, after={geom_key_after_thumb})"
+    );
+
+    // Verify scroll_y is non-zero before switching away
+    let saved_y = shell
+        .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+        .and_then(|t| t.get(home_tid))
+        .map(|s| s.stream.scroll_y)
+        .unwrap_or(0.0);
+    assert!(
+        saved_y > 0.0,
+        "expected non-zero scroll_y before tab switch, got {saved_y}"
+    );
+
+    // Switch away to a new tab, then switch BACK to the X Home tab
+    let _ = shell.update(scry_iced::ShellMessage::ShellCmd(ShellCommand::NewTab));
+    let other_tid = shell.focused_tree().and_then(|t| t.active_tab_id).unwrap();
+    assert_ne!(other_tid, home_tid);
+
+    let restore_task = shell.update(scry_iced::ShellMessage::Sidebar(
+        scry_iced::SidebarMessage::TabSelected(home_tid),
+    ));
+    assert!(
+        restore_task.units() > 0,
+        "returning to a scrolled X Home tab must emit a scroll_to Task to restore the Iced scrollable offset"
+    );
+    let restored_y = shell
+        .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+        .and_then(|t| t.get(home_tid))
+        .map(|s| s.stream.scroll_y)
+        .unwrap_or(0.0);
+    assert!(
+        (restored_y - saved_y).abs() < 1.0,
+        "X Home scroll_y must be preserved across tab switches (saved={saved_y}, restored={restored_y})"
+    );
+}
