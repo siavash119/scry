@@ -1,4 +1,11 @@
-#![cfg(feature = "iced")]
+#![cfg(all(
+    feature = "iced",
+    feature = "chan",
+    feature = "notes",
+    feature = "x",
+    feature = "reddit",
+    feature = "rss"
+))]
 
 use scry_plugin_notes::{
     NOTES_PLUGIN_ID, NoteTabState, NotesMessage, NotesPlugin, NotesRoute, QUICK_NOTE_PANEL_KEY,
@@ -7918,6 +7925,354 @@ fn test_user_defined_short_protocols_defaults_and_settings_editing() {
         shell.settings().short_protocols,
         scry_core::default_short_protocols()
     );
+}
+
+#[tokio::test]
+async fn test_five_plugin_iced_shell_routing_settings_rolling_cache_and_unified_feed() {
+    use scry_plugin_reddit::{
+        REDDIT_PLUGIN_ID, RedditComment, RedditCommentNode, RedditCommentSort, RedditCommentTree,
+        RedditMediaKind, RedditMessage, RedditPlugin, RedditRoute, RedditSubmission,
+    };
+    use scry_plugin_rss::{
+        RSS_PLUGIN_ID, RssEntry, RssFeed, RssMessage, RssPlugin, RssRoute, compute_entry_key,
+    };
+    use scry_plugin_x::client::XEndpoints;
+    use scry_plugin_x::client::conversation::ConversationFetchOutcome;
+    use scry_plugin_x::{
+        ConversationThreadData, X_PLUGIN_ID, XAuthor, XMessage, XPlugin, XPost,
+    };
+    use scry_runtime::SettingsControlSpec;
+
+    let sandbox = TestSandbox::new("five_plugin_iced_shell");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.path());
+
+    // 1. Seed RollingCache across all four content plugins (`chan`, `x`, `reddit`, `rss`)
+    let rolling_root = profile.effective_rolling_cache_root(&ShellSettings::default());
+    for (plugin_id, bytes) in [
+        ("chan", 2048usize),
+        ("x", 1536usize),
+        ("reddit", 1024usize),
+        ("rss", 4096usize),
+    ] {
+        let dir = rolling_root.join(plugin_id);
+        std::fs::create_dir_all(&dir).expect("create rolling cache plugin dir");
+        std::fs::write(dir.join("cached.bin"), vec![0xCDu8; bytes])
+            .expect("write rolling cache fixture");
+    }
+
+    let reddit_data_dir = profile.plugin_context(REDDIT_PLUGIN_ID).plugin_data_dir;
+    let mut router = ViewRouter::new();
+    router.register_plugin(ChanPlugin::new_plugin());
+    router.register_plugin(
+        XPlugin::new().with_endpoints(XEndpoints::with_loopback_base("http://127.0.0.1:9")),
+    );
+    router.register_plugin(RedditPlugin::with_base_url(
+        "http://127.0.0.1:9",
+        reddit_data_dir,
+    ));
+    router.register_plugin(RssPlugin::new());
+    router.register_plugin(NotesPlugin::new());
+
+    let (mut shell, _) = BrowserShell::new(profile, router);
+    for msg in [
+        SettingsMessage::SiteApiBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::SiteImageBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::SiteStaticBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::SiteSysBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::SaveSiteConfig,
+    ] {
+        let _ = shell.send_plugin_message::<ChanPlugin>(
+            CHAN_PLUGIN_ID,
+            scry_plugin_chan::Message::Settings(msg),
+        );
+    }
+
+    // 2. Verify SettingsWindow renders `privacy` (with `RSS:` in AppRollingCacheStats) + Reddit & RSS sections
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::OpenSettings));
+    let privacy_spec = shell
+        .settings()
+        .global_section_spec("privacy", shell.router().runtime());
+    let rolling_callout = privacy_spec
+        .iter_controls()
+        .find_map(|c| match c {
+            SettingsControlSpec::InfoCallout { id: Some(id), text, .. }
+                if id == "scry_settings_rolling_cache_usage" =>
+            {
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .expect("scry_settings_rolling_cache_usage InfoCallout");
+    for token in ["Chan:", "Reddit:", "RSS:", "X:"] {
+        assert!(
+            rolling_callout.contains(token),
+            "Global Archive & Retention summary must contain '{token}', got: {rolling_callout}"
+        );
+    }
+    for sec in [
+        "privacy",
+        "reddit:reading",
+        "reddit:session",
+        "reddit:storage",
+        "reddit:filters",
+        "rss:general",
+        "rss:archiving",
+    ] {
+        shell.settings_mut().select_window_section(sec);
+        assert_settings_window_renders_headlessly(&shell).await;
+    }
+
+    // 3. Create a 5-plugin Container (`chan`, `x`, `reddit`, `rss`, `notes`) and verify URL routing + UnifiedFeed
+    let container_id = shell
+        .modify_focused_tab(scry_core::TabModifyOp::AddContainer {
+            parent_id: None,
+            title: "All Five Plugins".to_string(),
+            select: true,
+        })
+        .0
+        .expect("container_id");
+
+    let open_child = |shell: &mut BrowserShell, url: &str, expected_plugin: &str| -> scry_core::TabId {
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(
+            container_id,
+        )));
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+            url.to_string(),
+        )));
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+        let tid = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("opened child tab");
+        let pid = shell
+            .focused_tree()
+            .and_then(|t| t.get_node(tid))
+            .and_then(|n| match &n.kind {
+                ShellTabKind::View(r) => Some(r.plugin_id.as_str()),
+                _ => None,
+            });
+        assert_eq!(pid, Some(expected_plugin), "URL '{url}' must route to '{expected_plugin}'");
+        tid
+    };
+
+    let chan_tid = open_child(
+        &mut shell,
+        "https://boards.4chan.org/g/thread/66100",
+        CHAN_PLUGIN_ID,
+    );
+    let x_tid = open_child(
+        &mut shell,
+        "https://x.com/rustlang/status/66200",
+        X_PLUGIN_ID,
+    );
+    let reddit_tid = open_child(
+        &mut shell,
+        "https://www.reddit.com/r/rust/comments/i55/five/",
+        REDDIT_PLUGIN_ID,
+    );
+    let rss_url = "https://feeds.example.test/iced-five.xml";
+    let rss_tid = open_child(&mut shell, &format!("rss:{rss_url}"), RSS_PLUGIN_ID);
+    let _notes_tid = open_child(&mut shell, "notes://welcome", NOTES_PLUGIN_ID);
+
+    // Hydrate Chan, X, Reddit, RSS tabs
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        scry_plugin_chan::Message::prepared_thread(
+            &repo,
+            false,
+            chan_tid,
+            "g",
+            66_100,
+            false,
+            Ok(Thread::new(vec![Post {
+                no: 66_100,
+                time: 1_730_000_100,
+                name: "Anonymous".to_string(),
+                sub: Some("Iced 5-plugin Chan".to_string()),
+                com: Some("Chan body".to_string()),
+                ..Default::default()
+            }])),
+        ),
+    );
+    let _ = shell.send_plugin_message::<XPlugin>(
+        X_PLUGIN_ID,
+        XMessage::ConversationLoaded {
+            tab_id: x_tid,
+            status_id: 66_200,
+            result: Ok(Box::new(ConversationFetchOutcome {
+                thread: ConversationThreadData {
+                    focal_status_id: 66_200,
+                    ancestors: Vec::new(),
+                    focal_post: Some(XPost {
+                        status_id: 66_200,
+                        author: XAuthor {
+                            rest_id: "66200".to_string(),
+                            name: "Rust".to_string(),
+                            handle: "rustlang".to_string(),
+                            avatar_url: None,
+                            bio: String::new(),
+                            verified: false,
+                            protected: false,
+                        },
+                        text: "Iced 5-plugin X".to_string(),
+                        is_note_tweet: false,
+                        created_at_unix: 1_730_000_200,
+                        created_at_display: "1m".to_string(),
+                        in_reply_to_status_id: None,
+                        in_reply_to_handle: None,
+                        in_reply_to_user_id: None,
+                        reposted_by: None,
+                        media: Vec::new(),
+                        quoted_post: None,
+                        poll: None,
+                        reply_count: 0,
+                        repost_count: 0,
+                        like_count: 0,
+                        bookmark_count: 0,
+                        view_count: None,
+                        liked: false,
+                        reposted: false,
+                        bookmarked: false,
+                        possibly_sensitive: false,
+                        is_tombstone: false,
+                        deleted: false,
+                    }),
+                    replies: Vec::new(),
+                    reply_cursors: Vec::new(),
+                    bottom_cursor: None,
+                },
+                auth_recovery: None,
+            })),
+        },
+    );
+    let _ = shell.send_plugin_message::<RedditPlugin>(
+        REDDIT_PLUGIN_ID,
+        RedditMessage::ThreadFetched {
+            tab_id: reddit_tid,
+            route: RedditRoute::Thread {
+                subreddit: "rust".to_string(),
+                submission_id: "i55".to_string(),
+                slug: Some("five".to_string()),
+                comment_id: None,
+                sort: Some(RedditCommentSort::Best),
+            },
+            result: Ok(Box::new(RedditCommentTree {
+                submission: RedditSubmission {
+                    id: "i55".to_string(),
+                    fullname: "t3_i55".to_string(),
+                    subreddit: "rust".to_string(),
+                    author: "ferris".to_string(),
+                    title: "Iced 5-plugin Reddit".to_string(),
+                    selftext: "Reddit body".to_string(),
+                    permalink: "/r/rust/comments/i55/five/".to_string(),
+                    url: "https://www.reddit.com/r/rust/comments/i55/five/".to_string(),
+                    domain: "self.rust".to_string(),
+                    score: 12,
+                    num_comments: 1,
+                    created_utc: 1_730_000_300,
+                    flair_text: None,
+                    over_18: false,
+                    spoiler: false,
+                    stickied: false,
+                    locked: false,
+                    archived: false,
+                    media: RedditMediaKind::SelfText,
+                    crosspost: None,
+                },
+                roots: vec![RedditCommentNode::Comment {
+                    comment: RedditComment {
+                        id: "i55_c1".to_string(),
+                        fullname: "t1_i55_c1".to_string(),
+                        parent_id: "t3_i55".to_string(),
+                        author: "alice".to_string(),
+                        body: "Reddit reply".to_string(),
+                        score: 2,
+                        created_utc: 1_730_000_310,
+                        depth: 0,
+                        is_submitter: false,
+                        stickied: false,
+                        distinguished: None,
+                        author_flair: None,
+                        permalink: "/r/rust/comments/i55/five/i55_c1/".to_string(),
+                        inline_media: Vec::new(),
+                    },
+                    replies: Vec::new(),
+                }],
+            })),
+        },
+    );
+    let _ = shell.send_plugin_message::<RssPlugin>(
+        RSS_PLUGIN_ID,
+        RssMessage::FeedFetched {
+            tab_id: rss_tid,
+            route: RssRoute::Feed {
+                url: rss_url.to_string(),
+            },
+            result: Box::new(Ok((
+                RssFeed {
+                    url: rss_url.to_string(),
+                    title: "Iced 5-plugin RSS".to_string(),
+                    site_url: None,
+                    description: None,
+                    icon_url: None,
+                    last_fetched_ts: Some(1_730_000_400),
+                    is_archived: false,
+                    is_full_media: false,
+                    etag: None,
+                    last_modified: None,
+                },
+                vec![RssEntry {
+                    key: compute_entry_key(rss_url, "f1"),
+                    feed_url: rss_url.to_string(),
+                    entry_id: "f1".to_string(),
+                    title: "Iced 5-plugin RSS entry".to_string(),
+                    author: Some("Editor".to_string()),
+                    link: None,
+                    published_ts: Some(1_730_000_400),
+                    summary: "Summary".to_string(),
+                    content_text: "Body".to_string(),
+                    media_url: None,
+                    is_read: false,
+                }],
+            ))),
+        },
+    );
+
+    // Collect chronological FeedItems across all 5 plugins and render UnifiedFeed headlessly!
+    let (mut all_items, unprojected_tabs) = shell.router().collect_feed_items(
+        shell.workspace(),
+        shell.focused_tree().expect("tree"),
+        container_id,
+        shell.media_cache(),
+        shell.shell_settings(),
+        shell.profile().is_standalone,
+    );
+    sort_feed_items_chronologically(&mut all_items, true);
+    assert_eq!(unprojected_tabs, 0);
+    let present_plugins: std::collections::BTreeSet<&str> =
+        all_items.iter().map(|i| i.plugin_id.as_str()).collect();
+    for expected in [
+        CHAN_PLUGIN_ID,
+        X_PLUGIN_ID,
+        REDDIT_PLUGIN_ID,
+        RSS_PLUGIN_ID,
+        NOTES_PLUGIN_ID,
+    ] {
+        assert!(
+            present_plugins.contains(expected),
+            "5-plugin UnifiedFeed must project items from '{expected}'; got: {present_plugins:?}"
+        );
+    }
+
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(
+        container_id,
+    )));
+    assert_shell_renders_headlessly(&shell).await;
 }
 
 

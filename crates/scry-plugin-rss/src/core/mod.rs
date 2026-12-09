@@ -809,7 +809,7 @@ impl PluginCore for RssCore {
             PluginKeybindSpec::tab(
                 "toggle_unread_only",
                 "Toggle Unread Only Filter",
-                ["u"],
+                ["U"],
                 Some("RSS"),
             ),
         ]
@@ -848,6 +848,7 @@ impl PluginCore for RssCore {
                 sess.loading = false;
                 match *result {
                     Ok((feed, entries)) => {
+                        sess.route = route.clone();
                         sess.error_message = None;
                         let feed_title = feed.title.clone();
                         let now = chrono::Utc::now().timestamp();

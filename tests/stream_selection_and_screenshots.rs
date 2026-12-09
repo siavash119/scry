@@ -1,13 +1,21 @@
 use std::time::Duration;
 
 use scry_core::{
-    ContainerViewMode, DomainKeyCode, DomainNamedKey, KeyPressInput, ScreenshotStorageMode,
-    ShellCommand, TestSandbox,
+    ArchiveSettings, ContainerViewMode, DomainKeyCode, DomainNamedKey, KeyPressInput,
+    ScreenshotStorageMode, ShellCommand, TestSandbox,
 };
 use scry_plugin_chan::model::api::{Post, Thread};
 use scry_plugin_chan::model::archive_store::ArchiveStore;
 use scry_plugin_chan::{CHAN_PLUGIN_ID, ChanPlugin};
 use scry_plugin_notes::NotesPlugin;
+use scry_plugin_reddit::{
+    REDDIT_PLUGIN_ID, RedditComment, RedditCommentNode, RedditCommentSort, RedditCommentTree,
+    RedditMediaKind, RedditMessage, RedditPlugin, RedditRoute, RedditStore, RedditSubmission,
+    reddit_card_stream_key,
+};
+use scry_plugin_rss::{
+    RSS_PLUGIN_ID, RssEntry, RssFeed, RssMessage, RssPlugin, RssRoute, RssStore, compute_entry_key,
+};
 use scry_plugin_x::client::conversation::ConversationFetchOutcome;
 use scry_plugin_x::{
     ConversationThreadData, HomeTimelineMode, RetentionPolicy, TimelinePage, XAuthor, XMessage,
@@ -88,12 +96,148 @@ fn sample_x_thread(focal_id: u64) -> ConversationThreadData {
     }
 }
 
+fn sample_reddit_thread(submission_id: &str) -> RedditCommentTree {
+    let op = RedditSubmission {
+        id: submission_id.to_string(),
+        fullname: format!("t3_{submission_id}"),
+        subreddit: "rust".to_string(),
+        author: "ferris".to_string(),
+        title: "Cross-Plugin Stream Selection & Screenshots".to_string(),
+        selftext: "OP selftext for cross-plugin integration testing".to_string(),
+        permalink: format!("/r/rust/comments/{submission_id}/cross_plugin/"),
+        url: format!("https://www.reddit.com/r/rust/comments/{submission_id}/cross_plugin/"),
+        domain: "self.rust".to_string(),
+        score: 128,
+        num_comments: 2,
+        created_utc: 1_700_000_500,
+        flair_text: None,
+        over_18: false,
+        spoiler: false,
+        stickied: false,
+        locked: false,
+        archived: false,
+        media: RedditMediaKind::SelfText,
+        crosspost: None,
+    };
+    let c1 = RedditComment {
+        id: format!("{submission_id}_c1"),
+        fullname: format!("t1_{submission_id}_c1"),
+        parent_id: format!("t3_{submission_id}"),
+        author: "alice".to_string(),
+        body: "First top-level Reddit comment".to_string(),
+        score: 21,
+        created_utc: 1_700_000_520,
+        depth: 0,
+        is_submitter: false,
+        stickied: false,
+        distinguished: None,
+        author_flair: None,
+        permalink: format!("/r/rust/comments/{submission_id}/cross_plugin/{submission_id}_c1/"),
+        inline_media: Vec::new(),
+    };
+    let c2 = RedditComment {
+        id: format!("{submission_id}_c2"),
+        fullname: format!("t1_{submission_id}_c2"),
+        parent_id: format!("t3_{submission_id}"),
+        author: "bob".to_string(),
+        body: "Second top-level Reddit comment".to_string(),
+        score: 9,
+        created_utc: 1_700_000_540,
+        depth: 0,
+        is_submitter: false,
+        stickied: false,
+        distinguished: None,
+        author_flair: None,
+        permalink: format!("/r/rust/comments/{submission_id}/cross_plugin/{submission_id}_c2/"),
+        inline_media: Vec::new(),
+    };
+    RedditCommentTree {
+        submission: op,
+        roots: vec![
+            RedditCommentNode::Comment {
+                comment: c1,
+                replies: Vec::new(),
+            },
+            RedditCommentNode::Comment {
+                comment: c2,
+                replies: Vec::new(),
+            },
+        ],
+    }
+}
+
+fn sample_rss_feed_and_entries(feed_url: &str) -> (RssFeed, Vec<RssEntry>) {
+    let feed = RssFeed {
+        url: feed_url.to_string(),
+        title: "Cross-Plugin RSS Feed".to_string(),
+        site_url: Some("https://feeds.example.test".to_string()),
+        description: Some("Offline RSS fixture for root integration tests".to_string()),
+        icon_url: None,
+        last_fetched_ts: Some(1_700_000_600),
+        is_archived: false,
+        is_full_media: false,
+        etag: None,
+        last_modified: None,
+    };
+    let e1_id = "entry-1".to_string();
+    let e2_id = "entry-2".to_string();
+    let e3_id = "entry-3".to_string();
+    let entries = vec![
+        RssEntry {
+            key: compute_entry_key(feed_url, &e1_id),
+            feed_url: feed_url.to_string(),
+            entry_id: e1_id,
+            title: "First RSS Entry".to_string(),
+            author: Some("Editor".to_string()),
+            link: Some("https://feeds.example.test/posts/1".to_string()),
+            published_ts: Some(1_700_000_610),
+            summary: "Summary of first RSS entry".to_string(),
+            content_text: "Full article body of first RSS entry".to_string(),
+            media_url: None,
+            is_read: false,
+        },
+        RssEntry {
+            key: compute_entry_key(feed_url, &e2_id),
+            feed_url: feed_url.to_string(),
+            entry_id: e2_id,
+            title: "Second RSS Entry".to_string(),
+            author: Some("Editor".to_string()),
+            link: Some("https://feeds.example.test/posts/2".to_string()),
+            published_ts: Some(1_700_000_620),
+            summary: "Summary of second RSS entry".to_string(),
+            content_text: "Full article body of second RSS entry".to_string(),
+            media_url: None,
+            is_read: false,
+        },
+        RssEntry {
+            key: compute_entry_key(feed_url, &e3_id),
+            feed_url: feed_url.to_string(),
+            entry_id: e3_id,
+            title: "Third RSS Entry".to_string(),
+            author: Some("Editor".to_string()),
+            link: Some("https://feeds.example.test/posts/3".to_string()),
+            published_ts: Some(1_700_000_630),
+            summary: "Summary of third RSS entry".to_string(),
+            content_text: "Full article body of third RSS entry".to_string(),
+            media_url: None,
+            is_read: false,
+        },
+    ];
+    (feed, entries)
+}
+
 fn build_iced_multi_shell(sandbox: &TestSandbox) -> scry_iced::BrowserShell {
     let profile = scry_iced::ShellProfile::sandboxed("scry", "scry", false, sandbox);
+    let reddit_data_dir = profile.plugin_context(REDDIT_PLUGIN_ID).plugin_data_dir;
     let mut router = scry_iced::ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     router.register_plugin(NotesPlugin::new());
     router.register_plugin(XPlugin::new());
+    router.register_plugin(RedditPlugin::with_base_url(
+        "http://127.0.0.1:9",
+        reddit_data_dir,
+    ));
+    router.register_plugin(RssPlugin::new());
     let (mut shell, _) = scry_iced::BrowserShell::new(profile, router);
     // Point ChanSite to offline loopback port 9 so zero external network calls ever occur
     for msg in [
@@ -680,10 +824,35 @@ fn test_egui_x_stream_screenshot_and_top_level_url_routed_screenshot_cli() {
         )
         .expect("seed Chan ArchiveStore thread");
 
+    let reddit_ctx = cli_profile.plugin_context(REDDIT_PLUGIN_ID);
+    let reddit_store = RedditStore::new(reddit_ctx.plugin_data_dir.clone());
+    reddit_store
+        .save_thread(
+            &sample_reddit_thread("rcli1"),
+            ArchiveSettings::default(),
+            true,
+            false,
+            1_700_000_500,
+        )
+        .expect("seed RedditStore thread");
+
+    let rss_ctx = cli_profile.plugin_context(RSS_PLUGIN_ID);
+    let rss_feed_url = "https://feeds.example.test/cli.xml";
+    let (rss_feed, rss_entries) = sample_rss_feed_and_entries(rss_feed_url);
+    let rss_store = RssStore::new(rss_ctx.plugin_data_dir);
+    rss_store
+        .save_feed_and_entries(&rss_feed, &rss_entries)
+        .expect("seed RssStore feed");
+
     let mut router = scry_runtime::RuntimeRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     router.register_plugin(NotesPlugin::new());
     router.register_plugin(XPlugin::new());
+    router.register_plugin(RedditPlugin::with_base_url(
+        "http://127.0.0.1:9",
+        reddit_ctx.plugin_data_dir,
+    ));
+    router.register_plugin(RssPlugin::new());
 
     // 2a. Top-level `scry screenshot https://x.com/rustlang/status/18500 --posts 18500,18501 --width 760 -o <path>`
     let x_cli_out = sandbox.join("cli_top_level_x.png");
@@ -726,6 +895,44 @@ fn test_egui_x_stream_screenshot_and_top_level_url_routed_screenshot_cli() {
     assert!(chan_cli_out.is_file());
     let chan_img = image::open(&chan_cli_out).expect("decode top-level chan CLI PNG");
     assert!(chan_img.width() <= 720 && chan_img.width() >= 240 && chan_img.height() > 40);
+
+    // 2b-reddit. Top-level `scry screenshot https://www.reddit.com/r/rust/comments/rcli1/cross_plugin/ --width 740 -o <path>`
+    let reddit_cli_out = sandbox.join("cli_top_level_reddit.png");
+    let reddit_top_args = vec![
+        "screenshot".to_string(),
+        "https://www.reddit.com/r/rust/comments/rcli1/cross_plugin/".to_string(),
+        "--width".to_string(),
+        "740".to_string(),
+        "-o".to_string(),
+        reddit_cli_out.to_string_lossy().into_owned(),
+    ];
+    let res_reddit = resolve_and_dispatch_cli(&router, cli_profile.clone(), &reddit_top_args);
+    assert!(
+        matches!(res_reddit, Ok(RuntimeCliOutcome::SubcommandExecuted)),
+        "Expected SubcommandExecuted for Reddit URL, got: {res_reddit:?}"
+    );
+    assert!(reddit_cli_out.is_file());
+    let reddit_img = image::open(&reddit_cli_out).expect("decode top-level reddit CLI PNG");
+    assert!(reddit_img.width() <= 740 && reddit_img.width() >= 240 && reddit_img.height() > 40);
+
+    // 2b-rss. Top-level `scry screenshot rss:https://feeds.example.test/cli.xml --width 740 -o <path>`
+    let rss_cli_out = sandbox.join("cli_top_level_rss.png");
+    let rss_top_args = vec![
+        "screenshot".to_string(),
+        format!("rss:{rss_feed_url}"),
+        "--width".to_string(),
+        "740".to_string(),
+        "-o".to_string(),
+        rss_cli_out.to_string_lossy().into_owned(),
+    ];
+    let res_rss = resolve_and_dispatch_cli(&router, cli_profile.clone(), &rss_top_args);
+    assert!(
+        matches!(res_rss, Ok(RuntimeCliOutcome::SubcommandExecuted)),
+        "Expected SubcommandExecuted for RSS URL, got: {res_rss:?}"
+    );
+    assert!(rss_cli_out.is_file());
+    let rss_img = image::open(&rss_cli_out).expect("decode top-level rss CLI PNG");
+    assert!(rss_img.width() <= 740 && rss_img.width() >= 240 && rss_img.height() > 40);
 
     // 2c. Standalone `scry-x screenshot 18500 --posts 18500 --width 680 -o <path>`
     let standalone_x_profile =
@@ -827,4 +1034,568 @@ fn test_egui_x_stream_screenshot_and_top_level_url_routed_screenshot_cli() {
         Some(X_PLUGIN_ID),
         "claims_cli_url must honor custom web_origin persisted in x.json"
     );
+}
+
+#[test]
+fn test_cross_plugin_stream_selection_and_offscreen_screenshots_for_chan_x_reddit_and_rss_iced_and_egui() {
+    let sandbox = TestSandbox::new("cross_plugin_four_content_stream_shots");
+    let mut shell = build_iced_multi_shell(&sandbox);
+    let iced_shots = sandbox.join("iced_four_plugin_shots");
+    let _ = shell.update(scry_iced::ShellMessage::Settings(
+        SettingsEvent::screenshots_dir_picked(Some(iced_shots.clone())),
+    ));
+    let _ = shell.update(scry_iced::ShellMessage::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::ToggleScreenshotSaveToDisk(true),
+        false,
+    )));
+    let _ = shell.update(scry_iced::ShellMessage::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::ToggleScreenshotCopyToClipboard(false),
+        false,
+    )));
+
+    let count_pngs = |dir: &std::path::Path| -> usize {
+        std::fs::read_dir(dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("png"))
+            .count()
+    };
+
+    let alt_s = KeyPressInput::char("s", DomainKeyCode::KeyS).with_alt();
+    let ctrl_alt_s = KeyPressInput::char("s", DomainKeyCode::KeyS)
+        .with_ctrl()
+        .with_alt();
+    let alt_shift_v = KeyPressInput::char("V", DomainKeyCode::KeyV)
+        .with_alt()
+        .with_shift();
+    let shift_s = KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift();
+    let ctrl_shift_s = KeyPressInput::char("S", DomainKeyCode::KeyS)
+        .with_ctrl()
+        .with_shift();
+    let alt_shift_s = KeyPressInput::char("S", DomainKeyCode::KeyS)
+        .with_alt()
+        .with_shift();
+
+    // 1. Iced: RedditPlugin StreamSelection + StreamScreenshot (single, selected, full) + PrivateTab disk suppression
+    let reddit_route = RedditRoute::Thread {
+        subreddit: "rust".to_string(),
+        submission_id: "rop1".to_string(),
+        slug: Some("cross_plugin".to_string()),
+        comment_id: None,
+        sort: Some(RedditCommentSort::Best),
+    };
+    let reddit_tab = open_url_in_iced_shell(
+        &mut shell,
+        "https://www.reddit.com/r/rust/comments/rop1/cross_plugin/",
+    );
+    let _ = shell.send_plugin_message::<RedditPlugin>(
+        REDDIT_PLUGIN_ID,
+        RedditMessage::ThreadFetched {
+            tab_id: reddit_tab,
+            route: reddit_route.clone(),
+            result: Ok(Box::new(sample_reddit_thread("rop1"))),
+        },
+    );
+
+    // Mark OP and first comment (`Alt+s`, `j`, `Alt+s`)
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: alt_s.clone(),
+        is_input_focused: false,
+    });
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: alt_s.clone(),
+        is_input_focused: false,
+    });
+    {
+        let tabs = shell
+            .plugin_tabs::<RedditPlugin>(REDDIT_PLUGIN_ID)
+            .expect("reddit tabs");
+        let st = tabs.get(reddit_tab).expect("reddit tab state");
+        assert_eq!(st.stream.selected_count(), 2);
+        assert!(st.stream.is_card_selected(reddit_card_stream_key("sub:rop1")));
+        assert!(
+            st.stream
+                .is_card_selected(reddit_card_stream_key("c:rop1_c1"))
+        );
+    }
+
+    // Selected-only filter (`Alt+Shift+v`)
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: alt_shift_v.clone(),
+        is_input_focused: false,
+    });
+    assert!(
+        shell
+            .plugin_tabs::<RedditPlugin>(REDDIT_PLUGIN_ID)
+            .and_then(|t| t.get(reddit_tab))
+            .is_some_and(|s| s.stream.is_selected_only())
+    );
+
+    // Capture selected subset (`Ctrl+Shift+s`), clear selection (`Ctrl+Alt+s`), capture single (`S`), capture full (`Alt+Shift+s`)
+    let reddit_sel_out = iced_shots.join("iced_reddit_selected.png");
+    shell.stage_next_save_screenshot_path(Some(reddit_sel_out.clone()));
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: ctrl_shift_s.clone(),
+        is_input_focused: false,
+    });
+    assert!(shell.wait_for_pending_screenshots(Duration::from_secs(15)));
+
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: ctrl_alt_s.clone(),
+        is_input_focused: false,
+    });
+    {
+        let tabs = shell
+            .plugin_tabs::<RedditPlugin>(REDDIT_PLUGIN_ID)
+            .expect("reddit tabs");
+        let st = tabs.get(reddit_tab).expect("reddit tab state");
+        assert_eq!(st.stream.selected_count(), 0);
+        assert!(!st.stream.is_selected_only());
+    }
+
+    let before_reddit_single = count_pngs(&iced_shots);
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: shift_s.clone(),
+        is_input_focused: false,
+    });
+    assert!(shell.wait_for_pending_screenshots(Duration::from_secs(15)));
+    assert_eq!(count_pngs(&iced_shots), before_reddit_single + 1);
+
+    let reddit_full_out = iced_shots.join("iced_reddit_full.png");
+    shell.stage_next_save_screenshot_path(Some(reddit_full_out.clone()));
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: alt_shift_s.clone(),
+        is_input_focused: false,
+    });
+    assert!(shell.wait_for_pending_screenshots(Duration::from_secs(15)));
+    assert!(reddit_full_out.is_file());
+    let reddit_full_img = image::open(&reddit_full_out).expect("valid iced Reddit PNG");
+    assert!(reddit_full_img.width() >= 240 && reddit_full_img.height() > 40);
+
+    // 2. Iced: RssPlugin StreamSelection + StreamScreenshot (single, selected, full)
+    let rss_url = "https://feeds.example.test/iced-cross.xml";
+    let (rss_feed, rss_entries) = sample_rss_feed_and_entries(rss_url);
+    let _ = shell.update(scry_iced::ShellMessage::ShellCmd(ShellCommand::NewTab));
+    let rss_tab = open_url_in_iced_shell(&mut shell, &format!("rss:{rss_url}"));
+    let _ = shell.send_plugin_message::<RssPlugin>(
+        RSS_PLUGIN_ID,
+        RssMessage::FeedFetched {
+            tab_id: rss_tab,
+            route: RssRoute::Feed {
+                url: rss_url.to_string(),
+            },
+            result: Box::new(Ok((rss_feed.clone(), rss_entries.clone()))),
+        },
+    );
+
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: alt_s.clone(),
+        is_input_focused: false,
+    });
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: alt_s,
+        is_input_focused: false,
+    });
+    {
+        let tabs = shell.plugin_tabs::<RssPlugin>(RSS_PLUGIN_ID).expect("rss tabs");
+        let st = tabs.get(rss_tab).expect("rss tab state");
+        assert_eq!(st.stream.selected_count(), 2);
+        assert!(st.stream.is_card_selected(rss_entries[0].key));
+        assert!(st.stream.is_card_selected(rss_entries[1].key));
+    }
+
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: alt_shift_v,
+        is_input_focused: false,
+    });
+    assert!(
+        shell
+            .plugin_tabs::<RssPlugin>(RSS_PLUGIN_ID)
+            .and_then(|t| t.get(rss_tab))
+            .is_some_and(|s| s.stream.is_selected_only())
+    );
+
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: ctrl_alt_s,
+        is_input_focused: false,
+    });
+    assert_eq!(
+        shell
+            .plugin_tabs::<RssPlugin>(RSS_PLUGIN_ID)
+            .and_then(|t| t.get(rss_tab))
+            .map(|s| s.stream.selected_count()),
+        Some(0)
+    );
+
+    let rss_full_out = iced_shots.join("iced_rss_full.png");
+    shell.stage_next_save_screenshot_path(Some(rss_full_out.clone()));
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: alt_shift_s.clone(),
+        is_input_focused: false,
+    });
+    assert!(shell.wait_for_pending_screenshots(Duration::from_secs(15)));
+    assert!(rss_full_out.is_file());
+    let rss_full_img = image::open(&rss_full_out).expect("valid iced RSS PNG");
+    assert!(rss_full_img.width() >= 240 && rss_full_img.height() > 40);
+
+    // 3. Iced: ChanPlugin + XPlugin in the same 5-plugin shell
+    let _ = shell.update(scry_iced::ShellMessage::ShellCmd(ShellCommand::NewTab));
+    let chan_tab = open_url_in_iced_shell(&mut shell, "https://boards.4chan.org/g/thread/77100");
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        scry_plugin_chan::Message::prepared_thread(
+            &repo,
+            false,
+            chan_tab,
+            "g",
+            77100,
+            false,
+            Ok(Thread::new(vec![Post {
+                no: 77100,
+                time: 1_700_000_700,
+                name: "Anonymous".to_string(),
+                com: Some("Chan post in 4-plugin screenshot matrix".to_string()),
+                ..Default::default()
+            }])),
+        ),
+    );
+    let chan_out = iced_shots.join("iced_chan_single.png");
+    shell.stage_next_save_screenshot_path(Some(chan_out.clone()));
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: alt_shift_s.clone(),
+        is_input_focused: false,
+    });
+    assert!(shell.wait_for_pending_screenshots(Duration::from_secs(15)));
+    assert!(chan_out.is_file());
+
+    let _ = shell.update(scry_iced::ShellMessage::ShellCmd(ShellCommand::NewTab));
+    let x_tab = open_url_in_iced_shell(&mut shell, "https://x.com/rustlang/status/77200");
+    let _ = shell.send_plugin_message::<XPlugin>(
+        X_PLUGIN_ID,
+        XMessage::ConversationLoaded {
+            tab_id: x_tab,
+            status_id: 77200,
+            result: Ok(Box::new(ConversationFetchOutcome {
+                thread: sample_x_thread(77200),
+                auth_recovery: None,
+            })),
+        },
+    );
+    let x_out = iced_shots.join("iced_x_single.png");
+    shell.stage_next_save_screenshot_path(Some(x_out.clone()));
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: alt_shift_s,
+        is_input_focused: false,
+    });
+    assert!(shell.wait_for_pending_screenshots(Duration::from_secs(15)));
+    assert!(x_out.is_file());
+
+    // 4. Iced PrivateTab disk suppression for BOTH RedditPlugin and RssPlugin
+    let count_before_priv = count_pngs(&iced_shots);
+    let _ = shell.update(scry_iced::ShellMessage::ShellCmd(
+        ShellCommand::NewPrivateTab,
+    ));
+    let priv_reddit_tab = open_url_in_iced_shell(
+        &mut shell,
+        "https://www.reddit.com/r/rust/comments/rop_priv/cross_plugin/",
+    );
+    let _ = shell.send_plugin_message::<RedditPlugin>(
+        REDDIT_PLUGIN_ID,
+        RedditMessage::ThreadFetched {
+            tab_id: priv_reddit_tab,
+            route: RedditRoute::Thread {
+                subreddit: "rust".to_string(),
+                submission_id: "rop_priv".to_string(),
+                slug: Some("cross_plugin".to_string()),
+                comment_id: None,
+                sort: Some(RedditCommentSort::Best),
+            },
+            result: Ok(Box::new(sample_reddit_thread("rop_priv"))),
+        },
+    );
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: shift_s.clone(),
+        is_input_focused: false,
+    });
+    assert!(shell.wait_for_pending_screenshots(Duration::from_secs(15)));
+    assert_eq!(
+        count_pngs(&iced_shots),
+        count_before_priv,
+        "PrivateTab Reddit screenshot must not auto-write to disk"
+    );
+
+    let _ = shell.update(scry_iced::ShellMessage::ShellCmd(
+        ShellCommand::NewPrivateTab,
+    ));
+    let priv_rss_tab = open_url_in_iced_shell(&mut shell, &format!("rss:{rss_url}"));
+    let _ = shell.send_plugin_message::<RssPlugin>(
+        RSS_PLUGIN_ID,
+        RssMessage::FeedFetched {
+            tab_id: priv_rss_tab,
+            route: RssRoute::Feed {
+                url: rss_url.to_string(),
+            },
+            result: Box::new(Ok((rss_feed.clone(), rss_entries.clone()))),
+        },
+    );
+    let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: shift_s,
+        is_input_focused: false,
+    });
+    assert!(shell.wait_for_pending_screenshots(Duration::from_secs(15)));
+    assert_eq!(
+        count_pngs(&iced_shots),
+        count_before_priv,
+        "PrivateTab RSS screenshot must not auto-write to disk"
+    );
+
+    // 5. egui: All 4 content plugins (`chan`, `x`, `reddit`, `rss`) StreamSelection + wgpu offscreen StreamScreenshot
+    if scry_egui::is_offscreen_wgpu_available() {
+        let egui_profile = scry_egui::ShellProfile::sandboxed("scry", "scry", false, &sandbox)
+            .with_toolkit_id("egui");
+        let reddit_dir = egui_profile.plugin_context(REDDIT_PLUGIN_ID).plugin_data_dir;
+        let mut egui_router = scry_egui::ViewRouter::new();
+        egui_router.register_plugin(ChanPlugin::new_plugin());
+        egui_router.register_plugin(NotesPlugin::new());
+        egui_router.register_plugin(XPlugin::new());
+        egui_router.register_plugin(RedditPlugin::with_base_url(
+            "http://127.0.0.1:9",
+            reddit_dir,
+        ));
+        egui_router.register_plugin(RssPlugin::new());
+
+        let mut egui_shell = scry_egui::BrowserShell::new(egui_profile, egui_router);
+        for msg in [
+            scry_plugin_chan::model::settings::SettingsMessage::SiteApiBaseChanged(
+                "http://127.0.0.1:9".to_string(),
+            ),
+            scry_plugin_chan::model::settings::SettingsMessage::SiteImageBaseChanged(
+                "http://127.0.0.1:9".to_string(),
+            ),
+            scry_plugin_chan::model::settings::SettingsMessage::SiteStaticBaseChanged(
+                "http://127.0.0.1:9".to_string(),
+            ),
+            scry_plugin_chan::model::settings::SettingsMessage::SiteSysBaseChanged(
+                "http://127.0.0.1:9".to_string(),
+            ),
+            scry_plugin_chan::model::settings::SettingsMessage::SaveSiteConfig,
+        ] {
+            egui_shell.send_plugin_message::<ChanPlugin>(
+                CHAN_PLUGIN_ID,
+                scry_plugin_chan::Message::Settings(msg),
+            );
+        }
+
+        let egui_shots = sandbox.join("egui_four_plugin_shots");
+        egui_shell.apply_settings_event(SettingsEvent::screenshots_dir_picked(Some(
+            egui_shots.clone(),
+        )));
+        egui_shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::ToggleScreenshotSaveToDisk(true),
+            false,
+        ));
+        egui_shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::ToggleScreenshotCopyToClipboard(false),
+            false,
+        ));
+
+        let ctx = egui::Context::default();
+        let send_egui_key = |shell: &mut scry_egui::BrowserShell, key: egui::Key, alt: bool, shift: bool| {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    alt,
+                    shift,
+                    ..Default::default()
+                },
+            });
+            shell.run_headless_frame(&ctx, raw);
+        };
+
+        egui_shell.run_headless_frame(&ctx, egui::RawInput::default());
+
+        // 5a. Chan in egui
+        egui_shell.submit_url("https://boards.4chan.org/g/thread/88100");
+        egui_shell.run_headless_frame(&ctx, egui::RawInput::default());
+        let egui_chan_tid = egui_shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("egui chan tab");
+        let egui_repo = egui_shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .repo
+            .clone();
+        egui_shell.send_plugin_message::<ChanPlugin>(
+            CHAN_PLUGIN_ID,
+            scry_plugin_chan::Message::prepared_thread(
+                &egui_repo,
+                false,
+                egui_chan_tid,
+                "g",
+                88100,
+                false,
+                Ok(Thread::new(vec![Post {
+                    no: 88100,
+                    time: 1_700_000_800,
+                    name: "Anonymous".to_string(),
+                    com: Some("Egui Chan screenshot verification".to_string()),
+                    ..Default::default()
+                }])),
+            ),
+        );
+        send_egui_key(&mut egui_shell, egui::Key::S, true, false);
+        assert!(
+            egui_shell
+                .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+                .and_then(|t| t.get(egui_chan_tid))
+                .is_some_and(|s| s.is_post_selected(88100))
+        );
+        let egui_chan_png = egui_shots.join("egui_chan.png");
+        egui_shell.stage_next_save_screenshot_path(Some(egui_chan_png.clone()));
+        send_egui_key(&mut egui_shell, egui::Key::S, true, true);
+        assert!(egui_shell.wait_for_pending_screenshots(Duration::from_secs(20)));
+        let decoded = image::open(&egui_chan_png).expect("valid egui Chan PNG");
+        assert!(decoded.width() >= 240 && decoded.height() > 30);
+
+        // 5b. X in egui
+        egui_shell.submit_url("https://x.com/rustlang/status/88200");
+        egui_shell.run_headless_frame(&ctx, egui::RawInput::default());
+        let egui_x_tid = egui_shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("egui x tab");
+        egui_shell.send_plugin_message::<XPlugin>(
+            X_PLUGIN_ID,
+            XMessage::ConversationLoaded {
+                tab_id: egui_x_tid,
+                status_id: 88200,
+                result: Ok(Box::new(ConversationFetchOutcome {
+                    thread: sample_x_thread(88200),
+                    auth_recovery: None,
+                })),
+            },
+        );
+        send_egui_key(&mut egui_shell, egui::Key::S, true, false);
+        assert_eq!(
+            egui_shell
+                .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+                .and_then(|t| t.get(egui_x_tid))
+                .map(|s| s.stream.selected_count()),
+            Some(1)
+        );
+        let egui_x_png = egui_shots.join("egui_x.png");
+        egui_shell.stage_next_save_screenshot_path(Some(egui_x_png.clone()));
+        send_egui_key(&mut egui_shell, egui::Key::S, true, true);
+        assert!(egui_shell.wait_for_pending_screenshots(Duration::from_secs(20)));
+        let decoded = image::open(&egui_x_png).expect("valid egui X PNG");
+        assert!(decoded.width() >= 240 && decoded.height() > 30);
+
+        // 5c. Reddit in egui
+        egui_shell.submit_url("https://www.reddit.com/r/rust/comments/egui_r1/cross_plugin/");
+        egui_shell.run_headless_frame(&ctx, egui::RawInput::default());
+        let egui_reddit_tid = egui_shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("egui reddit tab");
+        egui_shell.send_plugin_message::<RedditPlugin>(
+            REDDIT_PLUGIN_ID,
+            RedditMessage::ThreadFetched {
+                tab_id: egui_reddit_tid,
+                route: RedditRoute::Thread {
+                    subreddit: "rust".to_string(),
+                    submission_id: "egui_r1".to_string(),
+                    slug: Some("cross_plugin".to_string()),
+                    comment_id: None,
+                    sort: Some(RedditCommentSort::Best),
+                },
+                result: Ok(Box::new(sample_reddit_thread("egui_r1"))),
+            },
+        );
+        send_egui_key(&mut egui_shell, egui::Key::S, true, false);
+        assert_eq!(
+            egui_shell
+                .plugin_tabs::<RedditPlugin>(REDDIT_PLUGIN_ID)
+                .and_then(|t| t.get(egui_reddit_tid))
+                .map(|s| s.stream.selected_count()),
+            Some(1)
+        );
+        let egui_reddit_png = egui_shots.join("egui_reddit.png");
+        egui_shell.stage_next_save_screenshot_path(Some(egui_reddit_png.clone()));
+        send_egui_key(&mut egui_shell, egui::Key::S, true, true);
+        assert!(egui_shell.wait_for_pending_screenshots(Duration::from_secs(20)));
+        let decoded = image::open(&egui_reddit_png).expect("valid egui Reddit PNG");
+        assert!(decoded.width() >= 240 && decoded.height() > 30);
+
+        // 5d. RSS in egui
+        let egui_rss_url = "https://feeds.example.test/egui-cross.xml";
+        let (egui_rss_feed, egui_rss_entries) = sample_rss_feed_and_entries(egui_rss_url);
+        egui_shell.submit_url(&format!("rss:{egui_rss_url}"));
+        egui_shell.run_headless_frame(&ctx, egui::RawInput::default());
+        let egui_rss_tid = egui_shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("egui rss tab");
+        egui_shell.send_plugin_message::<RssPlugin>(
+            RSS_PLUGIN_ID,
+            RssMessage::FeedFetched {
+                tab_id: egui_rss_tid,
+                route: RssRoute::Feed {
+                    url: egui_rss_url.to_string(),
+                },
+                result: Box::new(Ok((egui_rss_feed, egui_rss_entries))),
+            },
+        );
+        send_egui_key(&mut egui_shell, egui::Key::S, true, false);
+        assert_eq!(
+            egui_shell
+                .plugin_tabs::<RssPlugin>(RSS_PLUGIN_ID)
+                .and_then(|t| t.get(egui_rss_tid))
+                .map(|s| s.stream.selected_count()),
+            Some(1)
+        );
+        let egui_rss_png = egui_shots.join("egui_rss.png");
+        egui_shell.stage_next_save_screenshot_path(Some(egui_rss_png.clone()));
+        send_egui_key(&mut egui_shell, egui::Key::S, true, true);
+        assert!(egui_shell.wait_for_pending_screenshots(Duration::from_secs(20)));
+        let decoded = image::open(&egui_rss_png).expect("valid egui RSS PNG");
+        assert!(decoded.width() >= 240 && decoded.height() > 30);
+    }
 }

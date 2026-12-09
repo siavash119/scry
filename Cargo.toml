@@ -122,15 +122,15 @@ tokio.workspace = true
 
 [[test]]
 name = "multi_plugin_shell"
-required-features = ["iced", "chan", "notes"]
+required-features = ["iced", "chan", "notes", "x", "reddit", "rss"]
 
 [[test]]
 name = "shared_keybinds_cross_plugin"
-required-features = ["chan", "notes", "x"]
+required-features = ["chan", "notes", "x", "reddit", "rss"]
 
 [[test]]
 name = "egui_settings_and_feed"
-required-features = ["egui", "chan", "notes"]
+required-features = ["egui", "chan", "notes", "x", "reddit", "rss"]
 
 [[test]]
 name = "egui_tracer_bullet"
@@ -142,7 +142,7 @@ required-features = ["chan", "x"]
 
 [[test]]
 name = "stream_selection_and_screenshots"
-required-features = ["iced", "egui", "chan", "notes", "x"]
+required-features = ["iced", "egui", "chan", "notes", "x", "reddit", "rss"]
 
 [profile.test]
 debug = 0
