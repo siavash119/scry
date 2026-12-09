@@ -174,6 +174,10 @@ _Avoid_: PinnedArchive, SavedThreads, BookmarkCache
 A **ThreadArchive** entry whose post and reply attachments have all been downloaded and verified locally as original full-resolution media files rather than thumbnails alone.
 _Avoid_: CompleteThread, OfflineThread
 
+**ArchiveExplorer**:
+The built-in cross-plugin archive browser (`scry://archive`) for listing, searching, reopening, and exporting **ThreadArchive** entries across all enabled **ViewPlugin**s in one unified view.
+_Avoid_: ArchiveManager, SavedThreadsTab, ArchiveBrowser
+
 **SavedMedia**:
 Individual images, animated GIFs, or videos explicitly exported by the user (via Quick-Save to a configurable saved-media folder or via Save Media As…) independently of **RollingCache** and **ThreadArchive**.
 _Avoid_: ExportedFile, MediaDump, LocalCopy
