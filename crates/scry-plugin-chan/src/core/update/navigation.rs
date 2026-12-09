@@ -252,13 +252,7 @@ impl ChanCore {
                 if tabs.get(tab_id).is_some_and(|s| s.board_data().is_some()) {
                     let you_task =
                         self.request_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
-                    let scroll_y = tabs.entry_or_default(tab_id, is_private).scroll_y();
                     self.is_refreshing = false;
-                    out.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Board,
-                        op: ScrollOp::ScrollToY(scroll_y),
-                    });
                     return you_task;
                 }
                 self.is_refreshing = true;
@@ -315,6 +309,9 @@ impl ChanCore {
                         state.focus_item(idx);
                         let tr = state.focus_and_align_post_body(tab_kind, target_post, None, false);
                         if let Some(op) = tr.scroll {
+                            if !matches!(op, ScrollOp::ScrollToY(_)) {
+                                state.set_scroll_y(0.0);
+                            }
                             out.scroll_intents.push(ScrollIntent {
                                 tab_id,
                                 scroller: StreamScrollerKind::Thread,
@@ -323,16 +320,14 @@ impl ChanCore {
                         }
                         return you_task;
                     }
-                    let op = if state.take_pending_snap_bottom_on_activate() {
-                        ScrollOp::SnapBottom
-                    } else {
-                        ScrollOp::ScrollToY(state.scroll_y())
-                    };
-                    out.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Thread,
-                        op,
-                    });
+                    if state.take_pending_snap_bottom_on_activate() {
+                        state.set_scroll_y(0.0);
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Thread,
+                            op: ScrollOp::SnapBottom,
+                        });
+                    }
                     return you_task;
                 }
                 tabs.entry_or_default(tab_id, is_private)
@@ -345,12 +340,6 @@ impl ChanCore {
                     let you_task =
                         self.request_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
                     self.is_refreshing = false;
-                    let scroll_y = tabs.entry_or_default(tab_id, is_private).scroll_y();
-                    out.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Catalog,
-                        op: ScrollOp::ScrollToY(scroll_y),
-                    });
                     return you_task;
                 }
                 self.is_refreshing = true;
@@ -391,12 +380,6 @@ impl ChanCore {
                 let state = tabs.entry_or_default(tab_id, is_private);
                 if state.archive_threads().is_some() {
                     self.is_refreshing = false;
-                    let scroll_y = state.scroll_y();
-                    out.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Archive,
-                        op: ScrollOp::ScrollToY(scroll_y),
-                    });
                     return PluginTask::none();
                 }
                 self.is_refreshing = true;
