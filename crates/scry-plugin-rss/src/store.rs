@@ -70,6 +70,11 @@ impl RssStore {
         &self.rolling_media_dir
     }
 
+    /// Canonical `RelativeToArchive` screenshots directory for archived RSS feeds (`screenshots`).
+    pub fn screenshots_dir(&self) -> PathBuf {
+        self.root_dir.join("screenshots")
+    }
+
     fn url_hash_and_filename(url: &str) -> (String, String) {
         let ext = url
             .split('?')

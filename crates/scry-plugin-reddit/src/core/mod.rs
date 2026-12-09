@@ -832,6 +832,75 @@ pub struct RedditScreenshotJob {
     pub effective_theme: CustomColors,
 }
 
+/// Builds the canonical [`ScreenshotFilenameContext`] for a Reddit stream or thread capture
+/// (shared between interactive GUI screenshots and headless CLI screenshots).
+pub fn build_screenshot_filename_context(
+    route: &RedditRoute,
+    sess: &RedditTabSession,
+    settings: &RedditSettings,
+    title: String,
+    scope: ScreenshotCaptureScope,
+    captured_cards: &[(String, RedditCardSpec)],
+) -> ScreenshotFilenameContext {
+    let item_ids: Vec<u64> = captured_cards
+        .iter()
+        .map(|(k, _)| reddit_card_filename_item_id(k))
+        .collect();
+
+    let author = sess
+        .thread
+        .as_ref()
+        .map(|t| t.submission.author.clone())
+        .or_else(|| {
+            sess.listing
+                .as_ref()
+                .and_then(|p| p.submissions.first().map(|s| s.author.clone()))
+        })
+        .unwrap_or_default();
+
+    let (collection, stream_slug) = match route {
+        RedditRoute::Subreddit {
+            subreddit, sort, ..
+        } => (subreddit.clone(), sort.slug().to_string()),
+        RedditRoute::Thread {
+            subreddit,
+            submission_id,
+            ..
+        } => (subreddit.clone(), submission_id.clone()),
+        RedditRoute::User { username, tab, .. } => {
+            ("user".to_string(), format!("{username}_{}", tab.slug()))
+        }
+        RedditRoute::Search {
+            query, subreddit, ..
+        } => (
+            subreddit.clone().unwrap_or_else(|| "search".to_string()),
+            scry_core::sanitize_filename_slug(query),
+        ),
+    };
+
+    let mode_slug = if sess.thread.is_some() {
+        match sess.effective_thread_view_mode(settings) {
+            RedditThreadViewMode::Threaded => "threaded",
+            RedditThreadViewMode::Flat => "flat",
+        }
+    } else {
+        "listing"
+    };
+
+    ScreenshotFilenameContext {
+        plugin: REDDIT_PLUGIN_ID.to_string(),
+        site: "reddit".to_string(),
+        collection,
+        stream: stream_slug,
+        author,
+        title,
+        mode: mode_slug.to_string(),
+        scope,
+        item_ids,
+        is_container: false,
+    }
+}
+
 /// Maps a Reddit card key (`"sub:{id}"`, `"c:{id}"`, `"more:{id}"`) to a deterministic numeric
 /// item ID for [`ScreenshotFilenameContext::item_ids`].
 pub fn reddit_card_filename_item_id(card_key: &str) -> u64 {
@@ -3094,22 +3163,6 @@ impl PluginCore for RedditCore {
             }
         }
 
-        let item_ids: Vec<u64> = captured_cards
-            .iter()
-            .map(|(k, _)| reddit_card_filename_item_id(k))
-            .collect();
-
-        let author = sess
-            .thread
-            .as_ref()
-            .map(|t| t.submission.author.clone())
-            .or_else(|| {
-                sess.listing
-                    .as_ref()
-                    .and_then(|p| p.submissions.first().map(|s| s.author.clone()))
-            })
-            .unwrap_or_default();
-
         let tab_title = state
             .topology
             .tab_title(tab_id)
@@ -3117,51 +3170,14 @@ impl PluginCore for RedditCore {
             .map(str::to_string)
             .unwrap_or_else(|| route.default_title());
 
-        let (collection, stream_slug) = match &route {
-            RedditRoute::Subreddit { subreddit, sort, .. } => (
-                subreddit.clone(),
-                sort.slug().to_string(),
-            ),
-            RedditRoute::Thread {
-                subreddit,
-                submission_id,
-                ..
-            } => (subreddit.clone(), submission_id.clone()),
-            RedditRoute::User { username, tab, .. } => (
-                "user".to_string(),
-                format!("{username}_{}", tab.slug()),
-            ),
-            RedditRoute::Search {
-                query, subreddit, ..
-            } => (
-                subreddit
-                    .clone()
-                    .unwrap_or_else(|| "search".to_string()),
-                scry_core::sanitize_filename_slug(query),
-            ),
-        };
-
-        let mode_slug = if sess.thread.is_some() {
-            match sess.effective_thread_view_mode(&self.settings) {
-                RedditThreadViewMode::Threaded => "threaded",
-                RedditThreadViewMode::Flat => "flat",
-            }
-        } else {
-            "listing"
-        };
-
-        let metadata = ScreenshotFilenameContext {
-            plugin: REDDIT_PLUGIN_ID.to_string(),
-            site: "reddit".to_string(),
-            collection,
-            stream: stream_slug,
-            author,
-            title: tab_title,
-            mode: mode_slug.to_string(),
+        let metadata = build_screenshot_filename_context(
+            &route,
+            sess,
+            &self.settings,
+            tab_title,
             scope,
-            item_ids,
-            is_container: false,
-        };
+            &captured_cards,
+        );
 
         let archive_screenshots_dir = if !is_private
             && let RedditRoute::Thread { submission_id, .. } = &route

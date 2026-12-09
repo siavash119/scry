@@ -2,13 +2,11 @@
 
 use std::path::PathBuf;
 
-use scry_core::{
-    CardWidthMode, ScreenshotCaptureScope, ScreenshotFilenameContext, ScreenshotStorageMode,
-};
+use scry_core::{CardWidthMode, ScreenshotCaptureScope, ScreenshotStorageMode};
 use scry_runtime::{PluginContext, SharedPrivateBytes, run_agent_async_blocking};
 
 use crate::client::RssClient;
-use crate::core::{RSS_PLUGIN_ID, RssScreenshotJob, RssTabSession};
+use crate::core::{RssScreenshotJob, RssTabSession, build_screenshot_filename_context};
 use crate::model::{RssEntry, RssRoute, RssSettings};
 use crate::store::RssStore;
 
@@ -17,7 +15,6 @@ pub struct RssScreenshotCliArgs {
     pub target: String,
     pub entry_filters: Vec<String>,
     pub width: Option<u32>,
-    pub expand_images: bool,
     pub output: Option<PathBuf>,
     pub clipboard: bool,
 }
@@ -32,8 +29,7 @@ pub struct PreparedRssCliScreenshot {
 }
 
 pub fn parse_rss_screenshot_cli_args(args: &[String]) -> Result<RssScreenshotCliArgs, String> {
-    let synopsis =
-        "<URL> [--posts <IDS>] [--width <PX>] [--expand-images] [-o <PATH>] [--clipboard]";
+    let synopsis = "<URL> [--posts <IDS>] [--width <PX>] [-o <PATH>] [--clipboard]";
     let usage_msg = || format!("Usage: scry rss screenshot {synopsis}");
 
     let mut parsed = RssScreenshotCliArgs::default();
@@ -66,9 +62,6 @@ pub fn parse_rss_screenshot_cli_args(args: &[String]) -> Result<RssScreenshotCli
                 }
                 parsed.width = Some(w);
                 i += 1;
-            }
-            "--expand-images" => {
-                parsed.expand_images = true;
             }
             "--output" | "-o" => {
                 let Some(next) = args.get(i + 1) else {
@@ -242,69 +235,13 @@ pub fn prepare_rss_cli_screenshot(
         .map(|f| f.title.clone())
         .unwrap_or_else(|| route.default_title());
 
-    let (site, collection, stream_slug) = match &route {
-        RssRoute::Subscriptions => (
-            "rss".to_string(),
-            "subscriptions".to_string(),
-            "all".to_string(),
-        ),
-        RssRoute::Feed { url } => {
-            let host = url::Url::parse(url)
-                .ok()
-                .and_then(|u| u.host_str().map(ToOwned::to_owned))
-                .map(|h| scry_core::sanitize_filename_slug(&h))
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "rss".to_string());
-            let slug = scry_core::sanitize_filename_slug(&tab_title);
-            (
-                host,
-                "feed".to_string(),
-                if slug.is_empty() {
-                    "stream".to_string()
-                } else {
-                    slug
-                },
-            )
-        }
-        RssRoute::Article { feed_url, entry_id } => {
-            let host = url::Url::parse(feed_url)
-                .ok()
-                .and_then(|u| u.host_str().map(ToOwned::to_owned))
-                .map(|h| scry_core::sanitize_filename_slug(&h))
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "rss".to_string());
-            let slug = scry_core::sanitize_filename_slug(entry_id);
-            (
-                host,
-                "article".to_string(),
-                if slug.is_empty() {
-                    "entry".to_string()
-                } else {
-                    slug
-                },
-            )
-        }
-    };
-
-    let fn_ctx = ScreenshotFilenameContext {
-        plugin: RSS_PLUGIN_ID.to_string(),
-        site,
-        collection,
-        stream: stream_slug,
-        author: captured_entries
-            .iter()
-            .find_map(|e| e.author.clone())
-            .unwrap_or_default(),
-        title: tab_title,
-        mode: if full_article {
-            "article".to_string()
-        } else {
-            "stream".to_string()
-        },
+    let fn_ctx = build_screenshot_filename_context(
+        &route,
+        tab_title,
+        full_article,
         scope,
-        item_ids: captured_entries.iter().map(|e| e.key).collect(),
-        is_container: false,
-    };
+        &captured_entries,
+    );
 
     let output_path = if let Some(explicit) = parsed.output {
         explicit
@@ -312,7 +249,7 @@ pub fn prepare_rss_cli_screenshot(
         let base_dir = if ctx.screenshot_storage_mode == ScreenshotStorageMode::RelativeToArchive
             && sess.archive_state.is_archived
         {
-            store.root_dir().join("screenshots")
+            store.screenshots_dir()
         } else {
             ctx.screenshots_directory.clone()
         };

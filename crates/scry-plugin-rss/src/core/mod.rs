@@ -37,6 +37,83 @@ use settings_spec::rss_settings_sections;
 
 pub const RSS_PLUGIN_ID: &str = "rss";
 
+/// Builds the canonical [`ScreenshotFilenameContext`] for an RSS feed or article capture
+/// (shared between interactive GUI screenshots and headless CLI screenshots).
+pub fn build_screenshot_filename_context(
+    route: &RssRoute,
+    title: String,
+    full_article: bool,
+    scope: ScreenshotCaptureScope,
+    captured_entries: &[RssEntry],
+) -> ScreenshotFilenameContext {
+    let item_ids: Vec<u64> = captured_entries.iter().map(|e| e.key).collect();
+    let author = captured_entries
+        .iter()
+        .find_map(|e| e.author.clone())
+        .unwrap_or_default();
+
+    let (site, collection, stream_slug) = match route {
+        RssRoute::Subscriptions => (
+            "rss".to_string(),
+            "subscriptions".to_string(),
+            "all".to_string(),
+        ),
+        RssRoute::Feed { url } => {
+            let host = url::Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(ToOwned::to_owned))
+                .map(|h| scry_core::sanitize_filename_slug(&h))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "rss".to_string());
+            let slug = scry_core::sanitize_filename_slug(&title);
+            (
+                host,
+                "feed".to_string(),
+                if slug.is_empty() {
+                    "stream".to_string()
+                } else {
+                    slug
+                },
+            )
+        }
+        RssRoute::Article { feed_url, entry_id } => {
+            let host = url::Url::parse(feed_url)
+                .ok()
+                .and_then(|u| u.host_str().map(ToOwned::to_owned))
+                .map(|h| scry_core::sanitize_filename_slug(&h))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "rss".to_string());
+            let slug = scry_core::sanitize_filename_slug(entry_id);
+            (
+                host,
+                "article".to_string(),
+                if slug.is_empty() {
+                    "entry".to_string()
+                } else {
+                    slug
+                },
+            )
+        }
+    };
+
+    ScreenshotFilenameContext {
+        plugin: RSS_PLUGIN_ID.to_string(),
+        site,
+        collection,
+        stream: stream_slug,
+        author,
+        title,
+        mode: if full_article {
+            "article".to_string()
+        } else {
+            "stream".to_string()
+        },
+        scope,
+        item_ids,
+        is_container: false,
+    }
+}
+
 const RSS_CLI_SUBCOMMANDS: &[PluginCliSubcommand] = &[
     PluginCliSubcommand {
         name: "import-opml",
@@ -1677,12 +1754,6 @@ impl PluginCore for RssCore {
             return Err("No RSS entries available to screenshot on this tab".to_string());
         }
 
-        let item_ids: Vec<u64> = captured_entries.iter().map(|e| e.key).collect();
-        let author = captured_entries
-            .iter()
-            .find_map(|e| e.author.clone())
-            .unwrap_or_default();
-
         let tab_title = state
             .topology
             .tab_title(tab_id)
@@ -1691,69 +1762,16 @@ impl PluginCore for RssCore {
             .or_else(|| sess.feed.as_ref().map(|f| f.title.clone()))
             .unwrap_or_else(|| route.default_title());
 
-        let (site, collection, stream_slug) = match &route {
-            RssRoute::Subscriptions => (
-                "rss".to_string(),
-                "subscriptions".to_string(),
-                "all".to_string(),
-            ),
-            RssRoute::Feed { url } => {
-                let host = url::Url::parse(url)
-                    .ok()
-                    .and_then(|u| u.host_str().map(ToOwned::to_owned))
-                    .map(|h| scry_core::sanitize_filename_slug(&h))
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "rss".to_string());
-                let slug = scry_core::sanitize_filename_slug(&tab_title);
-                (
-                    host,
-                    "feed".to_string(),
-                    if slug.is_empty() {
-                        "stream".to_string()
-                    } else {
-                        slug
-                    },
-                )
-            }
-            RssRoute::Article { feed_url, entry_id } => {
-                let host = url::Url::parse(feed_url)
-                    .ok()
-                    .and_then(|u| u.host_str().map(ToOwned::to_owned))
-                    .map(|h| scry_core::sanitize_filename_slug(&h))
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "rss".to_string());
-                let slug = scry_core::sanitize_filename_slug(entry_id);
-                (
-                    host,
-                    "article".to_string(),
-                    if slug.is_empty() {
-                        "entry".to_string()
-                    } else {
-                        slug
-                    },
-                )
-            }
-        };
-
-        let metadata = ScreenshotFilenameContext {
-            plugin: RSS_PLUGIN_ID.to_string(),
-            site,
-            collection,
-            stream: stream_slug,
-            author,
-            title: tab_title,
-            mode: if full_article {
-                "article".to_string()
-            } else {
-                "stream".to_string()
-            },
+        let metadata = build_screenshot_filename_context(
+            &route,
+            tab_title,
+            full_article,
             scope,
-            item_ids,
-            is_container: false,
-        };
+            &captured_entries,
+        );
 
         let archive_screenshots_dir = if !is_private && sess.archive_state.is_archived {
-            Some(self.store.root_dir().join("screenshots"))
+            Some(self.store.screenshots_dir())
         } else {
             None
         };

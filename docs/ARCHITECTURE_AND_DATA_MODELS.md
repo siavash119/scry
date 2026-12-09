@@ -1,6 +1,6 @@
 # Architecture & Data Models Specification
 
-This document specifies the framework-agnostic domain model, unified three-tier `scry` shell runtime (`scry-core` → `scry-runtime` → `scry-<toolkit>`), `PluginCore` + `PluginView` plugin architecture, network engines, local filesystem & SQLite archives, `AgentBridge`, cross-platform toolkit-namespaced single-instance IPC, and CLI interfaces of `scry`, `scry-chan`, and `scry-x`. Everything in `crates/scry-core`, `crates/scry-runtime`, `crates/scry-plugin-chan/src/{model,core,cli.rs}`, `crates/scry-plugin-x/src/{model,client,core,cli.rs}`, `crates/scry-plugin-reddit/src/{model,core,store.rs,cli.rs}`, `crates/scry-plugin-rss/src/{model,core,store.rs}`, and `crates/scry-plugin-notes/src/lib.rs` is pure Rust with **zero dependency on any GUI framework**.
+This document specifies the framework-agnostic domain model, unified three-tier `scry` shell runtime (`scry-core` → `scry-runtime` → `scry-<toolkit>`), `PluginCore` + `PluginView` plugin architecture, network engines, local filesystem & SQLite archives, `AgentBridge`, cross-platform toolkit-namespaced single-instance IPC, and CLI interfaces of `scry`, `scry-chan`, and `scry-x`. Everything in `crates/scry-core`, `crates/scry-runtime`, `crates/scry-plugin-chan/src/{model,core,cli.rs}`, `crates/scry-plugin-x/src/{model,client,core,cli.rs}`, `crates/scry-plugin-reddit/src/{model,core,store.rs,cli.rs}`, `crates/scry-plugin-rss/src/{model,core,store.rs,cli.rs}`, and `crates/scry-plugin-notes/src/lib.rs` is pure Rust with **zero dependency on any GUI framework**.
 
 ---
 
