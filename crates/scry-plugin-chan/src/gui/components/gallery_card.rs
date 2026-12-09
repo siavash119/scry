@@ -249,7 +249,7 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
             self.is_private,
             &post.thread_thumb_ref_at(self.board_code, self.thread_no, att_idx),
         ) {
-            let img = image(self.media.resolve_handle(&thumb_path))
+            let img = image(self.media.resolve_handle_nonblocking(&thumb_path))
                 .width(t_w)
                 .height(t_h)
                 .content_fit(iced::ContentFit::Contain);
