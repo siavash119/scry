@@ -35,3 +35,8 @@
 ## 6. Test Isolation
 - Never read from or write to the user's live `shell.json`, `plugins/*.json`, `tab_tree_session.json`, `cookies.json` / `plugins/<id>/cookies.json`, local browser profiles, IPC socket, or default storage directory during tests, and never spawn real external OS browser processes.
 - Use `ShellProfile::sandboxed(...)` and `scry_core::TestSandbox` (`TestSandbox::isolate_command` for child CLI processes) or `tempfile::tempdir()` for all filesystem, database, cookie store (`plugins/<id>/cookies.json`), IPC, and UI simulator tests.
+
+## 7. Living Specification Anti-Drift (`docs/spec/`)
+- `docs/spec/` is the normative, strictly language- and framework-agnostic clean-room specification of Scry (`docs/spec/README.md` + `01`–`13`).
+- Any commit that changes observable behavior, SQLite DDL, JSON persistence schemas (`shell.json`, `tab_tree_session.json`, `cookies.json`, `SettingsBundle`), wire protocols (HTTP/GraphQL/RSS/OPML/MCP/IPC/CLI), keybindings (`ShellCommand`, `SharedKeybind`, plugin keybinds), or UI layout invariants MUST update the corresponding `docs/spec/*.md` document(s) in the same commit.
+- Never introduce Rust, Cargo, `iced`, `egui`, or `eframe` identifiers into `docs/spec/*.md` (enforced alongside index/command/plugin coverage by `docs_spec_suite_completeness_and_anti_drift_guard` in `tests/workspace_hygiene_and_arch_guards.rs`).

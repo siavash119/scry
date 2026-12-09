@@ -738,3 +738,134 @@ fn build_script_cli_help_and_unknown_target_behavior() {
     );
 }
 
+#[test]
+fn docs_spec_suite_completeness_and_anti_drift_guard() {
+    let ws_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let spec_dir = ws_root.join("docs/spec");
+    let readme_path = spec_dir.join("README.md");
+    assert!(
+        readme_path.is_file(),
+        "clean-room spec index must exist at docs/spec/README.md"
+    );
+
+    let readme_src = std::fs::read_to_string(&readme_path).expect("read docs/spec/README.md");
+    let mut spec_files = Vec::new();
+    for entry in std::fs::read_dir(&spec_dir)
+        .expect("read docs/spec directory")
+        .flatten()
+    {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("md") {
+            spec_files.push(path);
+        }
+    }
+    spec_files.sort();
+    assert!(
+        spec_files.len() >= 14,
+        "docs/spec/ must contain README.md + 13 numbered spec documents, found {}",
+        spec_files.len()
+    );
+
+    let mut keybinds_spec_text = String::new();
+    let forbidden_impl_substrings = [
+        "crates/scry-",
+        "scry_core::",
+        "scry_runtime::",
+        "scry_iced",
+        "scry_egui",
+        "eframe",
+        "tiny-skia",
+        "HashMap<",
+        "Vec<",
+        "Arc<",
+        "#[serde",
+    ];
+    let forbidden_impl_words = ["iced", "egui", "wgpu", "tokio", "serde", "Cargo", "Rust"];
+
+    for path in &spec_files {
+        let filename = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("utf-8 filename in docs/spec");
+        if filename != "README.md" {
+            assert!(
+                readme_src.contains(filename),
+                "docs/spec/README.md must index `{filename}`"
+            );
+        }
+        let body = std::fs::read_to_string(path).expect("read docs/spec/*.md");
+        for forbidden in forbidden_impl_substrings {
+            assert!(
+                !body.contains(forbidden),
+                "docs/spec/{filename} must stay language/framework-agnostic (found `{forbidden}`)"
+            );
+        }
+        for word in forbidden_impl_words {
+            let found_word = body
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|token| token == word);
+            assert!(
+                !found_word,
+                "docs/spec/{filename} must stay language/framework-agnostic (found identifier `{word}`)"
+            );
+        }
+        if filename == "04-keybindings-count-prefix-and-filters.md" {
+            keybinds_spec_text = body;
+        }
+    }
+
+    // Verify every relative markdown link target in docs/spec/README.md exists on disk.
+    let mut cursor = 0usize;
+    while let Some(rel_start) = readme_src[cursor..].find("](") {
+        let link_start = cursor + rel_start + 2;
+        let Some(rel_end) = readme_src[link_start..].find(')') else {
+            break;
+        };
+        let target = &readme_src[link_start..link_start + rel_end];
+        cursor = link_start + rel_end + 1;
+        if target.starts_with("http://") || target.starts_with("https://") || target.starts_with('#')
+        {
+            continue;
+        }
+        let path_part = target.split('#').next().unwrap_or(target);
+        if path_part.ends_with(".md") {
+            let resolved = spec_dir.join(path_part);
+            assert!(
+                resolved.is_file(),
+                "docs/spec/README.md links to missing markdown file `{target}`"
+            );
+        }
+    }
+
+    // Verify all 42 canonical ShellCommands are documented in docs/spec/04-*.md.
+    for cmd in scry_core::ShellCommand::ALL {
+        let action_id = cmd.action_name();
+        assert!(
+            keybinds_spec_text.contains(action_id),
+            "ShellCommand `{action_id}` is missing from docs/spec/04-keybindings-count-prefix-and-filters.md"
+        );
+    }
+
+    // Verify all 57 canonical SharedKeybinds are documented in docs/spec/04-*.md.
+    for spec in scry_core::default_stream_keybind_specs() {
+        assert!(
+            keybinds_spec_text.contains(&spec.action_id),
+            "SharedKeybind `{}` is missing from docs/spec/04-keybindings-count-prefix-and-filters.md",
+            spec.action_id
+        );
+    }
+
+    // Verify all 5 built-in plugins have dedicated spec files indexed in README.md.
+    for plugin_id in ["chan", "x", "reddit", "rss", "notes"] {
+        let has_plugin_doc = spec_files.iter().any(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(&format!("plugin-{plugin_id}.md")))
+        });
+        assert!(
+            has_plugin_doc,
+            "missing dedicated plugin spec docs/spec/*-plugin-{plugin_id}.md"
+        );
+    }
+}
+

@@ -1,0 +1,125 @@
+# 10 — Plugin Specification: `x` (X / Twitter Personal-Session Client)
+
+- **Plugin ID:** `"x"`
+- **Icon:** `"𝕏"`
+- **Standalone Profile:** `scry-x`
+- **Cookie Domain:** `x.com` (alias: `twitter.com`; account cookies: `auth_token`, `ct0`; access cookies: `guest_id`, `gt`, `cf_clearance`).
+
+---
+
+## 1. Supported Routes
+
+| Route | URL / Shorthand Patterns |
+|---|---|
+| **Home Timeline** | `https://x.com/home`, `x:home` (Following / For You toggle) |
+| **Explore / Regional Trends** | `https://x.com/explore`, `x:explore`, `x:trends[/<location>]` |
+| **Notifications** | `https://x.com/notifications`, `x:notifications` |
+| **Bookmarks** | `https://x.com/i/bookmarks`, `x:bookmarks` |
+| **Search** | `https://x.com/search?q=<query>[&f=live\|top\|image\|video]` |
+| **User Profile** | `https://x.com/<handle>[/with_replies\|/media\|/likes]`, `x:<handle>` |
+| **Status / Conversation** | `https://x.com/<handle>/status/<status_id>`, `https://twitter.com/i/status/<status_id>` |
+| **List** | `https://x.com/i/lists/<list_id>` |
+
+---
+
+## 2. Wire Protocols & Discovery
+
+### 2.1 Authentication Headers
+Authenticated requests to `https://x.com/i/api/...` include:
+- `Authorization: Bearer <web_client_bearer_token>`
+- `x-csrf-token: <ct0 cookie value>`
+- `x-twitter-auth-type: OAuth2Session`
+- `x-twitter-active-user: yes`
+- `Cookie:` header from `SharedCookieStore` (respecting `PrivateTab` isolation).
+
+### 2.2 Dynamic GraphQL Operation Registry (`graphql_ops_cache.json`)
+X periodically rotates GraphQL `queryId` hashes. The client maintains a `GraphQlOpsRegistry`:
+1. Persisted at `<data_dir>/plugins/x/graphql_ops_cache.json`.
+2. Maps operation names (`HomeTimeline`, `HomeLatestTimeline`, `UserByScreenName`, `UserTweets`, `UserTweetsAndReplies`, `UserMedia`, `TweetDetail`, `SearchTimeline`, `Bookmarks`, `CreateTweet`, `DeleteTweet`, `FavoriteTweet`, `UnfavoriteTweet`, `CreateRetweet`, `DeleteRetweet`, `CreateBookmark`, `DeleteBookmark`, etc.) to `{ query_id, features, field_toggles }`.
+3. On `HTTP 404` or GraphQL operation mismatch, automatically refreshes operation hashes from X's public web JS bundle and updates `graphql_ops_cache.json`.
+
+### 2.3 Read-Only Fallbacks (Unauthenticated / Guest)
+When no `auth_token` is present (or in a `PrivateTab` with `use_account_cookies_in_private_tabs == false`):
+- Individual status URLs fall back to X's public Syndication API (`https://cdn.syndication.twimg.com/tweet-result?id=<id>&token=<token>`) or guest token activation (`POST https://api.x.com/1.1/guest/activate.json`) where available.
+- If an endpoint strictly requires login (e.g., Home Timeline, Bookmarks, Search), surface `AuthRecoveryState` (`LoginRequired`) with one-click browser cookie import.
+
+### 2.4 Regional Trends
+- Fetches WOEID-mapped regional trends (e.g., `"United States"`, `"Worldwide"`, `"Japan"`, etc.) via Explore/Trends endpoints and exposes them both in GUI (`x:explore`) and CLI (`scry x trends "<region>"`).
+
+### 2.5 Publishing (`XComposer`) & Circuit Breakers
+- `XComposer` (`DockablePanel` key `"x_composer"`) supports new posts, replies (`in_reply_to_tweet_id`), quote-posts (`attachment_url`), and media uploads (chunked `INIT` / `APPEND` / `FINALIZE` / `STATUS` via `upload.x.com/i/media/upload.json`).
+- **Write Circuit Breakers:** If an account-mutating endpoint returns `HTTP 401`, `HTTP 403` (locked/suspended/CSRF), or `HTTP 429`, the client trips a per-action cooldown circuit breaker and surfaces `AuthRecoveryState` rather than retrying writes blindly.
+
+---
+
+## 3. Two-Tier SQLite Schema (`x_store.db`)
+
+X uses **two separate SQLite databases with identical DDL** (both mode `0600`, WAL):
+- **Pinned / Archived Tier:** `<data_dir>/plugins/x/x_store.db` + `<data_dir>/plugins/x/media/{thumbs,orig}/`
+- **Rolling Tier:** `<rolling_cache_root>/x/x_store.db` + `<rolling_cache_root>/x/media/{thumbs,orig}/`
+
+```sql
+CREATE TABLE IF NOT EXISTS posts (
+    status_id INTEGER PRIMARY KEY,
+    author_handle TEXT NOT NULL,
+    created_at_unix INTEGER NOT NULL,
+    ingested_at_unix INTEGER NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    post_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_posts_pinned_ingested
+    ON posts(pinned, ingested_at_unix ASC);
+
+CREATE TABLE IF NOT EXISTS threads (
+    focal_status_id INTEGER PRIMARY KEY,
+    ingested_at_unix INTEGER NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    thread_json TEXT NOT NULL,
+    archive_rel_dir TEXT,
+    full_media_archived INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_threads_pinned_ingested
+    ON threads(pinned, ingested_at_unix ASC);
+
+CREATE TABLE IF NOT EXISTS thread_posts (
+    focal_status_id INTEGER NOT NULL,
+    status_id INTEGER NOT NULL,
+    PRIMARY KEY (focal_status_id, status_id)
+);
+CREATE INDEX IF NOT EXISTS idx_thread_posts_status
+    ON thread_posts(status_id);
+
+CREATE TABLE IF NOT EXISTS media_assets (
+    media_id TEXT PRIMARY KEY,
+    status_id INTEGER NOT NULL,
+    thumb_rel_path TEXT,
+    orig_rel_path TEXT,
+    thumb_bytes INTEGER NOT NULL DEFAULT 0,
+    orig_bytes INTEGER NOT NULL DEFAULT 0,
+    updated_at_unix INTEGER NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_media_assets_status
+    ON media_assets(status_id);
+CREATE INDEX IF NOT EXISTS idx_media_assets_pinned_updated
+    ON media_assets(pinned, updated_at_unix ASC);
+
+CREATE TABLE IF NOT EXISTS feed_views (
+    route_key TEXT PRIMARY KEY,
+    updated_at_unix INTEGER NOT NULL,
+    profile_json TEXT,
+    page_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_feed_views_updated
+    ON feed_views(updated_at_unix ASC);
+```
+
+---
+
+## 4. Behavioral Features & CLI Subcommands
+
+- **Multi-Attachment Cards:** Supports up to 4 photos, animated GIFs (MP4), native videos (highest-bitrate MP4 or HLS via `yt-dlp`), and embedded quote-tweets.
+- **Filter Rules (`XFilterRule`):** Hide or collapse-stub posts by handle, keyword/regex, repost/reply status, or media-only toggle (`i`).
+- **CLI Subcommands (`scry x ...` / `scry-x ...`):** `import-cookies`, `download <URL>`, `screenshot <URL> [--width N]`, `trends [REGION]`, `post "<TEXT>"`.
