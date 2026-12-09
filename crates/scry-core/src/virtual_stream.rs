@@ -2430,6 +2430,26 @@ impl<SubKey> VirtualStream<SubKey> {
     where
         SubKey: Clone + PartialEq,
     {
+        self.execute_command_with_count(cmd, None, item_keys, scroll_step_px)
+    }
+
+    /// Executes a canonical [`StreamCommand`] with an optional Vim-style [`crate::CountPrefix`].
+    ///
+    /// - `Top` / `Bottom` with `Some(count)` performs a 1-based absolute jump clamped to `1..=len`
+    ///   and records the departure in [`StreamJumpList`].
+    /// - `Next` / `Prev`, `ScrollUp` / `ScrollDown`, `PageUp` / `PageDown`, and
+    ///   `JumpBack` / `JumpForward` scale or repeat by `count.unwrap_or(1)`.
+    pub fn execute_command_with_count(
+        &mut self,
+        cmd: StreamCommand,
+        count: Option<u32>,
+        item_keys: &[u64],
+        scroll_step_px: f32,
+    ) -> StreamCommandResult<SubKey>
+    where
+        SubKey: Clone + PartialEq,
+    {
+        let repeats = count.unwrap_or(1).max(1);
         match cmd {
             StreamCommand::ClearSelection => {
                 let selection_changed = self.clear_selection();
@@ -2461,13 +2481,14 @@ impl<SubKey> VirtualStream<SubKey> {
                 } else {
                     80.0
                 };
-                let delta = match cmd {
+                let base_delta = match cmd {
                     StreamCommand::ScrollUp => -step,
                     StreamCommand::ScrollDown => step,
                     StreamCommand::PageUp => -stream_page_scroll_delta(self.viewport_height),
                     StreamCommand::PageDown => stream_page_scroll_delta(self.viewport_height),
                     _ => 0.0,
                 };
+                let delta = base_delta * (repeats as f32);
                 self.scroll_y = (self.scroll_y + delta).max(0.0);
                 self.suppress_next_scroll_focus_clamp = false;
                 return StreamCommandResult {
@@ -2503,7 +2524,21 @@ impl<SubKey> VirtualStream<SubKey> {
                 }
             }
             StreamCommand::Next => {
-                let scroll_target = self.navigate_next(len, None);
+                let scroll_target = if repeats <= 1 {
+                    self.navigate_next(len, None)
+                } else {
+                    let target = self
+                        .focused_idx
+                        .saturating_add(repeats as usize)
+                        .min(len.saturating_sub(1));
+                    self.focused_idx = target;
+                    self.sub_focus = None;
+                    Some(StreamScrollTarget::FocusStep {
+                        index: target,
+                        sub_key: None,
+                        is_down: true,
+                    })
+                };
                 let focus_changed = self.focused_idx != prev_idx || self.sub_focus != prev_sub;
                 StreamCommandResult {
                     handled: true,
@@ -2513,11 +2548,49 @@ impl<SubKey> VirtualStream<SubKey> {
                 }
             }
             StreamCommand::Prev => {
-                let scroll_target = self.navigate_prev(len, None);
+                let scroll_target = if repeats <= 1 {
+                    self.navigate_prev(len, None)
+                } else {
+                    let target = self.focused_idx.saturating_sub(repeats as usize);
+                    self.focused_idx = target;
+                    self.sub_focus = None;
+                    Some(StreamScrollTarget::FocusStep {
+                        index: target,
+                        sub_key: None,
+                        is_down: false,
+                    })
+                };
                 let focus_changed = self.focused_idx != prev_idx || self.sub_focus != prev_sub;
                 StreamCommandResult {
                     handled: true,
                     scroll_target,
+                    focus_changed,
+                    ..Default::default()
+                }
+            }
+            StreamCommand::Top | StreamCommand::Bottom if count.is_some() => {
+                let target = (repeats as usize)
+                    .saturating_sub(1)
+                    .min(len.saturating_sub(1));
+                if (self.focused_idx != target || self.sub_focus.is_some())
+                    && let Some(&cur_key) = item_keys.get(self.focused_idx)
+                {
+                    self.jump_list.record_jump(StreamJumpEntry::new(
+                        cur_key,
+                        self.sub_focus.clone(),
+                        self.scroll_y,
+                    ));
+                }
+                self.focused_idx = target;
+                self.sub_focus = None;
+                let focus_changed = self.focused_idx != prev_idx || self.sub_focus != prev_sub;
+                StreamCommandResult {
+                    handled: true,
+                    scroll_target: Some(StreamScrollTarget::AlignEdge {
+                        index: target,
+                        sub_key: None,
+                        align_top: true,
+                    }),
                     focus_changed,
                     ..Default::default()
                 }
@@ -2572,44 +2645,49 @@ impl<SubKey> VirtualStream<SubKey> {
                 }
             }
             StreamCommand::JumpBack | StreamCommand::JumpForward => {
-                let cur_key = item_keys[self.focused_idx];
-                let cur_entry =
-                    StreamJumpEntry::new(cur_key, self.sub_focus.clone(), self.scroll_y);
                 let is_back = matches!(cmd, StreamCommand::JumpBack);
-                let mut stepped = if is_back {
-                    self.jump_list.jump_backward(cur_entry)
-                } else {
-                    self.jump_list.jump_forward()
-                };
-                while let Some(target_entry) = stepped {
-                    if let Some(idx) = item_keys
-                        .iter()
-                        .position(|&k| clamp_stream_item_key(k) == target_entry.item_key)
-                    {
-                        let _ = self.set_focus(idx, target_entry.sub_key);
-                        self.scroll_y = target_entry.scroll_y;
-                        self.pending_scroll_realign = None;
-                        self.suppress_next_scroll_focus_clamp = true;
-                        let focus_changed =
-                            self.focused_idx != prev_idx || self.sub_focus != prev_sub;
-                        return StreamCommandResult {
-                            handled: true,
-                            scroll_to_y: Some(target_entry.scroll_y),
-                            focus_changed,
-                            jump_restored: true,
-                            ..Default::default()
-                        };
-                    }
-                    stepped = if is_back {
-                        self.jump_list.step_backward_from_cursor()
+                let mut last_scroll_to_y: Option<f32> = None;
+                let mut any_restored = false;
+                for _ in 0..repeats {
+                    let cur_key = item_keys[self.focused_idx];
+                    let cur_entry =
+                        StreamJumpEntry::new(cur_key, self.sub_focus.clone(), self.scroll_y);
+                    let mut stepped = if is_back {
+                        self.jump_list.jump_backward(cur_entry)
                     } else {
                         self.jump_list.jump_forward()
                     };
+                    let mut step_restored = false;
+                    while let Some(target_entry) = stepped {
+                        if let Some(idx) = item_keys
+                            .iter()
+                            .position(|&k| clamp_stream_item_key(k) == target_entry.item_key)
+                        {
+                            let _ = self.set_focus(idx, target_entry.sub_key);
+                            self.scroll_y = target_entry.scroll_y;
+                            self.pending_scroll_realign = None;
+                            self.suppress_next_scroll_focus_clamp = true;
+                            last_scroll_to_y = Some(target_entry.scroll_y);
+                            any_restored = true;
+                            step_restored = true;
+                            break;
+                        }
+                        stepped = if is_back {
+                            self.jump_list.step_backward_from_cursor()
+                        } else {
+                            self.jump_list.jump_forward()
+                        };
+                    }
+                    if !step_restored {
+                        break;
+                    }
                 }
                 let focus_changed = self.focused_idx != prev_idx || self.sub_focus != prev_sub;
                 StreamCommandResult {
                     handled: true,
+                    scroll_to_y: last_scroll_to_y,
                     focus_changed,
+                    jump_restored: any_restored,
                     ..Default::default()
                 }
             }
@@ -2633,6 +2711,93 @@ impl<SubKey> VirtualStream<SubKey> {
     /// (with lazy child auto-expansion), pre-order DFS `J`/`K` beneath the focused root card,
     /// `T` local jump + `jump_list` push (or `jump_target_not_local` for non-local targets),
     /// and `Ctrl+o`/`Ctrl+i` jump-list restore.
+    /// Executes a [`NestedStreamCommand`] with an optional Vim-style [`crate::CountPrefix`].
+    pub fn execute_inline_nested_command_with_count(
+        &mut self,
+        cmd: NestedStreamCommand,
+        count: Option<u32>,
+        item_keys: &[u64],
+        adapter: &impl InlineNestedAdapter<SubKey>,
+        scroll_step_px: f32,
+    ) -> NestedStreamOutcome<SubKey>
+    where
+        SubKey: Clone + PartialEq,
+    {
+        let Some(n) = count else {
+            return self.execute_inline_nested_command(cmd, item_keys, adapter, scroll_step_px);
+        };
+        let repeats = n.max(1);
+        match cmd {
+            NestedStreamCommand::Stream(
+                sc @ (StreamCommand::Top
+                | StreamCommand::Bottom
+                | StreamCommand::ScrollUp
+                | StreamCommand::ScrollDown
+                | StreamCommand::PageUp
+                | StreamCommand::PageDown
+                | StreamCommand::JumpBack
+                | StreamCommand::JumpForward),
+            ) => self
+                .execute_command_with_count(sc, Some(repeats), item_keys, scroll_step_px)
+                .into(),
+            NestedStreamCommand::Stream(sc @ (StreamCommand::Next | StreamCommand::Prev)) => {
+                let in_nested = self
+                    .sub_focus
+                    .as_ref()
+                    .and_then(|s| adapter.nested_path(s))
+                    .is_some_and(|p| p.len() >= 2);
+                if !in_nested {
+                    return self
+                        .execute_command_with_count(sc, Some(repeats), item_keys, scroll_step_px)
+                        .into();
+                }
+                let mut combined = NestedStreamOutcome {
+                    handled: true,
+                    ..Default::default()
+                };
+                for _ in 0..repeats {
+                    let step = self.execute_inline_nested_command(
+                        cmd,
+                        item_keys,
+                        adapter,
+                        scroll_step_px,
+                    );
+                    if !step.changed {
+                        break;
+                    }
+                    combined.changed = true;
+                    combined.scroll_target = step.scroll_target.or(combined.scroll_target);
+                }
+                combined
+            }
+            NestedStreamCommand::NextNested
+            | NestedStreamCommand::PrevNested
+            | NestedStreamCommand::NestParent
+            | NestedStreamCommand::NestChild => {
+                let mut combined = NestedStreamOutcome {
+                    handled: true,
+                    ..Default::default()
+                };
+                for _ in 0..repeats {
+                    let step = self.execute_inline_nested_command(
+                        cmd,
+                        item_keys,
+                        adapter,
+                        scroll_step_px,
+                    );
+                    if !step.changed && !step.expanded_children {
+                        break;
+                    }
+                    combined.changed |= step.changed;
+                    combined.expanded_children |= step.expanded_children;
+                    combined.scroll_target = step.scroll_target.or(combined.scroll_target);
+                }
+                combined
+            }
+            _ => self.execute_inline_nested_command(cmd, item_keys, adapter, scroll_step_px),
+        }
+    }
+
     pub fn execute_inline_nested_command(
         &mut self,
         cmd: NestedStreamCommand,
@@ -2836,6 +3001,59 @@ impl<SubKey> VirtualStream<SubKey> {
     /// Handles level-wise sibling `j`/`k`, `h`/`l` parent/child, full-tree visible DFS `J`/`K`,
     /// `G` landing on the last top-level root item (with `jump_list` recording), `gg` top jump,
     /// `Ctrl+o`/`Ctrl+i` jump-list restore, and standard scroll/selection commands.
+    /// Executes a flat-indexed [`NestedStreamCommand`] with an optional Vim-style [`crate::CountPrefix`].
+    pub fn execute_flat_nested_command_with_count(
+        &mut self,
+        cmd: NestedStreamCommand,
+        count: Option<u32>,
+        item_keys: &[u64],
+        tree: &impl FlatNestedTree,
+        scroll_step_px: f32,
+    ) -> NestedStreamOutcome<SubKey>
+    where
+        SubKey: Clone + PartialEq,
+    {
+        let Some(n) = count else {
+            return self.execute_flat_nested_command(cmd, item_keys, tree, scroll_step_px);
+        };
+        let repeats = n.max(1);
+        match cmd {
+            NestedStreamCommand::Stream(
+                sc @ (StreamCommand::Top
+                | StreamCommand::Bottom
+                | StreamCommand::ScrollUp
+                | StreamCommand::ScrollDown
+                | StreamCommand::PageUp
+                | StreamCommand::PageDown
+                | StreamCommand::JumpBack
+                | StreamCommand::JumpForward),
+            ) => self
+                .execute_command_with_count(sc, Some(repeats), item_keys, scroll_step_px)
+                .into(),
+            NestedStreamCommand::Stream(StreamCommand::Next | StreamCommand::Prev)
+            | NestedStreamCommand::NextNested
+            | NestedStreamCommand::PrevNested
+            | NestedStreamCommand::NestParent
+            | NestedStreamCommand::NestChild => {
+                let mut combined = NestedStreamOutcome {
+                    handled: true,
+                    ..Default::default()
+                };
+                for _ in 0..repeats {
+                    let step =
+                        self.execute_flat_nested_command(cmd, item_keys, tree, scroll_step_px);
+                    if !step.changed {
+                        break;
+                    }
+                    combined.changed = true;
+                    combined.scroll_target = step.scroll_target.or(combined.scroll_target);
+                }
+                combined
+            }
+            _ => self.execute_flat_nested_command(cmd, item_keys, tree, scroll_step_px),
+        }
+    }
+
     pub fn execute_flat_nested_command(
         &mut self,
         cmd: NestedStreamCommand,

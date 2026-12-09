@@ -476,10 +476,15 @@ async fn x_filter_rules_hide_and_collapse_stub_view_toggles_and_sensitive_blur_w
     }
 
     // Sensitive media blur end-to-end on #507 (index 0):
-    // 1st press of '1' reveals blur WITHOUT expanding; 2nd press of '1' expands inline to Fit!
+    // 1st press of '1e' reveals blur WITHOUT expanding; 2nd press of '1e' expands inline to Fit!
     let _ = iced_shell.update(scry_iced::ShellMessage::KeyPressed {
         window_id: None,
         input: KeyPressInput::char("1", DomainKeyCode::Digit1),
+        is_input_focused: false,
+    });
+    let _ = iced_shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("e", DomainKeyCode::KeyE),
         is_input_focused: false,
     });
     {
@@ -500,6 +505,11 @@ async fn x_filter_rules_hide_and_collapse_stub_view_toggles_and_sensitive_blur_w
     let _ = iced_shell.update(scry_iced::ShellMessage::KeyPressed {
         window_id: None,
         input: KeyPressInput::char("1", DomainKeyCode::Digit1),
+        is_input_focused: false,
+    });
+    let _ = iced_shell.update(scry_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("e", DomainKeyCode::KeyE),
         is_input_focused: false,
     });
     iced_shell.settle_plugin_tasks_async().await;
@@ -599,7 +609,7 @@ async fn x_filter_rules_hide_and_collapse_stub_view_toggles_and_sensitive_blur_w
         "CollapseStub filter must render 1-line stub in egui, got:\n{joined}"
     );
 
-    // Disable blur_sensitive_media in Settings -> pressing '1' on #507 immediately expands inline (skipping unblur click)!
+    // Disable blur_sensitive_media in Settings -> pressing '1e' on #507 immediately expands inline (skipping unblur click)!
     egui_shell.send_plugin_message::<XPlugin>(X_PLUGIN_ID, XMessage::ToggleBlurSensitive(false));
     egui_shell.send_plugin_message::<XPlugin>(X_PLUGIN_ID, XMessage::ToggleMediaOnly(egui_tid));
     egui_shell.run_headless_frame(&ctx, raw_frame());
@@ -607,13 +617,22 @@ async fn x_filter_rules_hide_and_collapse_stub_view_toggles_and_sensitive_blur_w
         &ctx,
         egui::RawInput {
             screen_rect: Some(screen),
-            events: vec![egui::Event::Key {
-                key: egui::Key::Num1,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
+            events: vec![
+                egui::Event::Key {
+                    key: egui::Key::Num1,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: egui::Key::E,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
             ..Default::default()
         },
     );

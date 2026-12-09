@@ -5045,7 +5045,7 @@ mod tests {
             .expect("archived tab");
         let fx_arch = core.dispatch(ShellAction::KeyPressed {
             window_id: Some(wid),
-            input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+            input: KeyPressInput::char("P", DomainKeyCode::KeyP).with_shift(),
             is_input_focused: false,
         });
         assert_eq!(
@@ -5088,7 +5088,7 @@ mod tests {
             .expect("unarchived tab");
         let fx_unarch = core.dispatch(ShellAction::KeyPressed {
             window_id: Some(wid),
-            input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+            input: KeyPressInput::char("P", DomainKeyCode::KeyP).with_shift(),
             is_input_focused: false,
         });
         assert_eq!(fx_unarch.screenshot_requests.len(), 1);
@@ -5162,7 +5162,7 @@ mod tests {
         );
         let fx_uf = core.dispatch(ShellAction::KeyPressed {
             window_id: Some(wid),
-            input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+            input: KeyPressInput::char("P", DomainKeyCode::KeyP).with_shift(),
             is_input_focused: false,
         });
         assert_eq!(fx_uf.screenshot_requests.len(), 1);
@@ -5209,7 +5209,7 @@ mod tests {
 
         let fx_priv_auto = core.dispatch(ShellAction::KeyPressed {
             window_id: Some(wid),
-            input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+            input: KeyPressInput::char("P", DomainKeyCode::KeyP).with_shift(),
             is_input_focused: false,
         });
         assert_eq!(fx_priv_auto.screenshot_requests.len(), 1);
@@ -5236,12 +5236,12 @@ mod tests {
             Some("📸 Copied to clipboard")
         );
 
-        // Explicit Save Screenshot As (`Alt+Shift+s`) in PrivateTab saves ONLY to staged path
+        // Explicit Save Screenshot As (`Alt+Shift+p`) in PrivateTab saves ONLY to staged path
         let explicit_priv_dest = sandbox.root().join("user_chosen_private_save.png");
         core.stage_next_save_screenshot_path(Some(explicit_priv_dest.clone()));
         let fx_priv_save_as = core.dispatch(ShellAction::KeyPressed {
             window_id: Some(wid),
-            input: KeyPressInput::char("s", DomainKeyCode::KeyS)
+            input: KeyPressInput::char("p", DomainKeyCode::KeyP)
                 .with_alt()
                 .with_shift(),
             is_input_focused: false,
@@ -5259,7 +5259,7 @@ mod tests {
         // Start another PrivateTab screenshot, then close the last PrivateTab (`AllPrivateClosed`) BEFORE it finishes!
         let fx_priv_inflight = core.dispatch(ShellAction::KeyPressed {
             window_id: Some(wid),
-            input: KeyPressInput::char("s", DomainKeyCode::KeyS)
+            input: KeyPressInput::char("p", DomainKeyCode::KeyP)
                 .with_ctrl()
                 .with_shift(),
             is_input_focused: false,

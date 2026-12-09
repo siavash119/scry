@@ -6963,6 +6963,49 @@ impl TabSession {
         self.apply_scroll_target_transition(tab_kind, scry_core::StreamScrollTarget::SnapStart)
     }
 
+    /// Jumps focus to a 1-based visible item index (`[count]g` / `[count]G`), clamped to
+    /// `1..=vis_len`, recording the departure in `stream.jump_list`.
+    pub fn navigate_to_1based_index(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        one_based_index: u32,
+    ) -> SessionTransition {
+        let prev_idx = self.stream.focused_idx;
+        let prev_scroll_y = self.stream.scroll_y;
+        let prev_sub = self.stream.sub_focus.clone();
+        let prev_item_id = self.stream_item_id_at(prev_idx, tab_kind, filters);
+        let (vis_indices, _) = self.visible_stream_indices_and_keys(tab_kind, filters);
+        if vis_indices.is_empty() {
+            return SessionTransition::default();
+        }
+        let target_vis_pos = (one_based_index as usize)
+            .saturating_sub(1)
+            .min(vis_indices.len().saturating_sub(1));
+        let target_idx = vis_indices[target_vis_pos];
+        if (prev_idx != target_idx || prev_sub.is_some())
+            && let Some(orig_id) = prev_item_id
+        {
+            self.stream
+                .jump_list
+                .record_jump(scry_core::StreamJumpEntry::new(
+                    orig_id,
+                    prev_sub,
+                    prev_scroll_y,
+                ));
+        }
+        self.stream.focused_idx = target_idx;
+        self.stream.sub_focus = None;
+        self.apply_scroll_target_transition(
+            tab_kind,
+            scry_core::StreamScrollTarget::AlignEdge {
+                index: target_idx,
+                sub_key: None,
+                align_top: true,
+            },
+        )
+    }
+
     /// Jumps focus to the last visible item and snaps to the bottom of the view (`G`), recording
     /// the prior focus and `scroll_y` in `stream.jump_list`.
     pub fn navigate_bottom(

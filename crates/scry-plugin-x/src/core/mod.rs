@@ -3570,10 +3570,6 @@ impl PluginCore for XCore {
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
         const CAT: Option<&str> = Some("X Stream & Media");
         let mut specs = vec![
-            PluginKeybindSpec::tab(ACTION_MEDIA_TILE_1, "Expand Media Tile 1", ["1"], CAT),
-            PluginKeybindSpec::tab(ACTION_MEDIA_TILE_2, "Expand Media Tile 2", ["2"], CAT),
-            PluginKeybindSpec::tab(ACTION_MEDIA_TILE_3, "Expand Media Tile 3", ["3"], CAT),
-            PluginKeybindSpec::tab(ACTION_MEDIA_TILE_4, "Expand Media Tile 4", ["4"], CAT),
             PluginKeybindSpec::tab(
                 ACTION_ACTIVATE_QUOTED,
                 "Jump to or Open Focused Quoted Post",
@@ -6598,7 +6594,10 @@ impl PluginCore for XCore {
                 })
             }
             PluginEvent::KeybindAction(action_id) => {
-                self.handle_keybind_action(ctx, state, &action_id)
+                self.handle_keybind_action(ctx, state, &action_id, None)
+            }
+            PluginEvent::CountedKeybindAction { action_id, count } => {
+                self.handle_keybind_action(ctx, state, &action_id, Some(count))
             }
             PluginEvent::SearchQueryChanged { tab_id, query } => {
                 if let Some(tab) = state.tab_mut(tab_id) {
@@ -6788,7 +6787,7 @@ impl PluginCore for XCore {
                 } else {
                     SharedStreamAction::JumpBack.as_action_id()
                 };
-                Some(self.handle_keybind_action(ctx, state, action))
+                Some(self.handle_keybind_action(ctx, state, action, None))
             }
         }
     }

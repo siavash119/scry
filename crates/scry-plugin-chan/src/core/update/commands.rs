@@ -23,8 +23,137 @@ impl ChanCore {
         out: &mut ChanOutcome,
         cmd: ChanCommand,
     ) -> PluginTask<Message> {
+        self.handle_command_with_count(tabs, media, topo, out, cmd, None)
+    }
+
+    pub(crate) fn handle_command_with_count(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        media: &mut MediaStore,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        cmd: ChanCommand,
+        count: Option<u32>,
+    ) -> PluginTask<Message> {
         let active_id = topo.active_tab;
         let active_kind = active_id.and_then(|id| Self::tab_kind(topo, id));
+
+        // Handle Vim-style CountPrefix (Groups 1–3) cleanly before falling through to single-step logic.
+        if let Some(n) = count {
+            let repeats = n.max(1);
+            match cmd {
+                // Group 1: 1-based absolute jump (`[count]g` / `[count]G`)
+                ChanCommand::NavigateTop | ChanCommand::NavigateBottom => {
+                    if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                        let is_priv = self.is_tab_private(tabs, topo, id);
+                        let tr = tabs.entry_or_default(id, is_priv).navigate_to_1based_index(
+                            &tab_kind,
+                            &self.compiled_filters,
+                            repeats,
+                        );
+                        if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
+                            self.sync_tab_unread_badges(tabs, topo, out, id);
+                        }
+                        return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
+                    }
+                    return PluginTask::none();
+                }
+                // Group 2: relative step counts (`j`/`k`, `J`/`K`, `h`/`l`, `ArrowUp`/`ArrowDown`,
+                // `Ctrl+u`/`Ctrl+d`, `Ctrl+o`/`Ctrl+i`, `{`/`}`)
+                ChanCommand::NavigateNext
+                | ChanCommand::NavigatePrev
+                | ChanCommand::ScrollViewUp
+                | ChanCommand::ScrollViewDown
+                | ChanCommand::ScrollViewPageUp
+                | ChanCommand::ScrollViewPageDown
+                | ChanCommand::JumpBackward
+                | ChanCommand::JumpForward
+                | ChanCommand::NavigateNextNested
+                | ChanCommand::NavigatePrevNested
+                | ChanCommand::NestParent
+                | ChanCommand::NestChild
+                | ChanCommand::NavigateNextAttachment
+                | ChanCommand::NavigatePrevAttachment => {
+                    let bounded = repeats.min(10_000);
+                    let is_scroll_delta = matches!(
+                        cmd,
+                        ChanCommand::ScrollViewUp
+                            | ChanCommand::ScrollViewDown
+                            | ChanCommand::ScrollViewPageUp
+                            | ChanCommand::ScrollViewPageDown
+                    );
+                    let mut total_scroll_by = 0.0f32;
+                    let mut last_scroll_intent = None;
+                    let mut tasks = Vec::new();
+                    for _ in 0..bounded {
+                        let mut step_out = ChanOutcome::none();
+                        let t = self.handle_command_with_count(
+                            tabs,
+                            media,
+                            topo,
+                            &mut step_out,
+                            cmd,
+                            None,
+                        );
+                        tasks.push(t);
+                        for intent in step_out.scroll_intents.drain(..) {
+                            if is_scroll_delta
+                                && let scry_runtime::ScrollOp::ScrollBy(dy) = intent.op
+                            {
+                                total_scroll_by += dy;
+                                last_scroll_intent = Some(scry_runtime::ScrollIntent {
+                                    tab_id: intent.tab_id,
+                                    scroller: intent.scroller,
+                                    op: scry_runtime::ScrollOp::ScrollBy(total_scroll_by),
+                                });
+                            } else {
+                                last_scroll_intent = Some(intent);
+                            }
+                        }
+                        out.merge(step_out);
+                    }
+                    if let Some(intent) = last_scroll_intent {
+                        out.scroll_intents.push(intent);
+                    }
+                    return PluginTask::batch(tasks);
+                }
+                // Group 3: 1-based direct attachment targeting (`[count]e` / `[count]z` / `[count]Z`)
+                ChanCommand::ToggleInlineExpand
+                | ChanCommand::ToggleMediaZoom
+                | ChanCommand::OpenLightbox => {
+                    if let (Some(id), Some(ref tab_kind)) = (active_id, active_kind.as_ref()) {
+                        let is_priv = self.is_tab_private(tabs, topo, id);
+                        let state = tabs.entry_or_default(id, is_priv);
+                        if let Some((post, _, _)) =
+                            state.focused_post_with_context(tab_kind, &self.compiled_filters)
+                        {
+                            let att_count = post.attachment_count();
+                            if att_count > 0 {
+                                let target_idx = (repeats as usize)
+                                    .saturating_sub(1)
+                                    .min(att_count.saturating_sub(1));
+                                let path = state
+                                    .focused_nested_path()
+                                    .map(<[u64]>::to_vec)
+                                    .unwrap_or_else(|| {
+                                        if matches!(
+                                            tab_kind,
+                                            TabKind::View(ChanRoute::Board { .. })
+                                        ) {
+                                            vec![post.no]
+                                        } else {
+                                            vec![post.stream_key()]
+                                        }
+                                    });
+                                state.set_active_attachment_at_path(path, target_idx);
+                            }
+                        }
+                    }
+                    // Fall through to single-step execution with the updated active attachment.
+                }
+                _ => {}
+            }
+        }
 
         match cmd {
             ChanCommand::NavigateNext => {
@@ -1088,6 +1217,45 @@ impl ChanCore {
                         && !text.is_empty()
                     {
                         let payload = ClipboardPayload::Text(text);
+                        self.last_clipboard_payload = Some(payload.clone());
+                        out.clipboard_write = Some(payload);
+                        return PluginTask::none();
+                    }
+                }
+            }
+            ChanCommand::CopyPostUrl => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let url_opt = {
+                        let state = tabs.entry_or_default(id, is_priv);
+                        if let Some((post, thread_no, board_code)) =
+                            state.focused_post_with_context(&tab_kind, &self.compiled_filters)
+                        {
+                            let site_id = post
+                                .site_id
+                                .clone()
+                                .unwrap_or_else(|| self.tab_site_id(topo, Some(id)));
+                            let chan_site = self
+                                .settings
+                                .site_registry
+                                .get_by_id(&site_id)
+                                .cloned()
+                                .unwrap_or_else(|| self.repo.resolve_site(&site_id));
+                            let post_frag =
+                                (post.no > 0 && post.no != thread_no).then_some(post.no);
+                            Some(chan_site.canonical_thread_uri(
+                                &board_code,
+                                thread_no,
+                                post_frag,
+                            ))
+                        } else if let TabKind::View(ref route) = tab_kind {
+                            route.canonical_uri_with_registry(&self.settings.site_registry)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(url) = url_opt.filter(|u| !u.trim().is_empty()) {
+                        let payload = ClipboardPayload::Text(url);
                         self.last_clipboard_payload = Some(payload.clone());
                         out.clipboard_write = Some(payload);
                         return PluginTask::none();

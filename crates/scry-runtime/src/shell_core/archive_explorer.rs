@@ -446,11 +446,12 @@ where
     }
 
     /// Handles `SharedKeybind` stream actions (`j`/`k`/`g`/`G`/`Enter`/`o`/`Alt+o`/`D`/`r`)
-    /// when the active tab is `scry://archive`.
-    pub(super) fn handle_archive_explorer_stream_action(
+    /// with an optional Vim-style `CountPrefix` when the active tab is `scry://archive`.
+    pub(super) fn handle_archive_explorer_stream_action_with_count(
         &mut self,
         window_id: Option<RuntimeWindowId>,
         action_id: &str,
+        count: Option<u32>,
     ) -> HostEffects {
         use scry_core::SharedStreamAction;
         let Some(action) = SharedStreamAction::from_action_id(action_id) else {
@@ -462,17 +463,25 @@ where
         } else {
             self.archive_explorer.entries.len()
         };
+        let repeats = count.unwrap_or(1).max(1) as usize;
         match action {
             SharedStreamAction::Next => {
                 if len > 0 {
                     self.archive_explorer.focused_idx =
-                        (self.archive_explorer.focused_idx + 1).min(len - 1);
+                        self.archive_explorer.focused_idx.saturating_add(repeats).min(len - 1);
                 }
                 HostEffects::none()
             }
             SharedStreamAction::Prev => {
                 self.archive_explorer.focused_idx =
-                    self.archive_explorer.focused_idx.saturating_sub(1);
+                    self.archive_explorer.focused_idx.saturating_sub(repeats);
+                HostEffects::none()
+            }
+            SharedStreamAction::Top | SharedStreamAction::Bottom if count.is_some() => {
+                if len > 0 {
+                    self.archive_explorer.focused_idx =
+                        repeats.saturating_sub(1).min(len - 1);
+                }
                 HostEffects::none()
             }
             SharedStreamAction::Top => {

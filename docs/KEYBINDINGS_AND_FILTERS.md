@@ -24,9 +24,15 @@ This document specifies the four-stage scoped keyboard command engine (`Browser 
 
 ---
 
-## 2. Canonical 54-Action `SharedKeybind` Registry (`scry_core::default_stream_keybind_specs()`)
+## 2. Canonical 57-Action `SharedKeybind` Registry (`scry_core::default_stream_keybind_specs()`)
 
-Single-binding universal registry (`ShellSettings::stream_keybinds` / `SharedStreamAction`) shared across `ContainerViewMode::UnifiedFeed`, `ArchiveExplorer`, `ChanPlugin`, `XPlugin`, `RedditPlugin`, `RssPlugin`, and `NotesPlugin` (always visible in `Settings → Keybindings` under **Shared Stream & Composer**, including in standalone `scry-chan` and `scry-x`):
+Single-binding universal registry (`ShellSettings::stream_keybinds` / `SharedStreamAction`) shared across `ContainerViewMode::UnifiedFeed`, `ArchiveExplorer`, `ChanPlugin`, `XPlugin`, `RedditPlugin`, `RssPlugin`, and `NotesPlugin` (always visible in `Settings → Keybindings` under **Shared Stream & Composer**, including in standalone `scry-chan` and `scry-x`).
+
+### Vim-Style `CountPrefix` (`0`–`9`, capped at `99_999`)
+- When no text input or exclusive modal is focused, bare unmodified `1`–`9` starts a pending numeric `CountPrefix` (`0`–`9` appends; bare leading `0` is ignored; displayed subtly in the bottom-right HUD pill across `scry-iced` and `scry-egui`). `Escape` cancels and consumes the pending count; any dispatched action, unrecognized key, or text-input focus clears it.
+- **Group 1 — 1-based absolute item jump:** `[count]g` and `[count]G` jump to the 1-based item index (clamped to `1..=len`), recording the departure in `StreamJumpList`.
+- **Group 2 — Relative step counts:** `[count]` repeats stepping on `j`/`k`, `J`/`K`, `h`/`l`, `ArrowUp`/`ArrowDown`, `Ctrl+u`/`Ctrl+d`, `Ctrl+o`/`Ctrl+i`, `n`/`N`, `{`/`}`, and tab stepping (`Ctrl+Tab`/`Ctrl+Shift+Tab`, `Alt+j`/`Alt+k`).
+- **Group 3 — Direct 1-based attachment targeting:** `[count]e` (expand/collapse), `[count]z` (1:1 zoom), and `[count]Z` (`MediaLightbox`) target attachment `#count` (clamped to `1..=attachments.len()`) directly across `XPlugin`, `ChanPlugin`, `RedditPlugin`, and `UnifiedFeed`.
 
 ### Stream Navigation (`category: "Stream Navigation"`, `KeybindScope::Tab` — 12 actions)
 | Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
@@ -76,6 +82,9 @@ Single-binding universal registry (`ShellSettings::stream_keybinds` / `SharedStr
 | `toggle_auto_refresh` | `["u"]` | Toggles periodic background auto-refresh on the active tab |
 | `toggle_media_only` | `["i"]` | Toggles filtering the active stream to items with media attachments |
 | `copy_post_text` | `["y"]` | Copies focused card's cleaned text (or `target_url` fallback in `UnifiedFeed`) to clipboard |
+| `copy_post_media` | `["Y"]` | Copies focused original media attachment (image/file or media URL) to clipboard |
+| `copy_post_url` | `["Alt+y"]` | Copies focused post/thread/item canonical URL to clipboard |
+| `focus_filter_input` | `["Ctrl+f"]` | Focuses the active tab's toolbar filter input |
 | `delete_focused_post` | `["D", "Delete"]` | Opens inline post deletion confirmation (`(You)` / own `twid` post) or deletes archived thread |
 
 ### Screenshots & Selection (`category: "Screenshots & Selection"`, `KeybindScope::Tab` — 6 actions)
@@ -84,9 +93,9 @@ Single-binding universal registry (`ShellSettings::stream_keybinds` / `SharedStr
 | `toggle_stream_selection` | **Yes** | `["Alt+s"]` | Marks/unmarks focused root card in per-tab `StreamSelection` |
 | `clear_stream_selection` | **Yes** | `["Ctrl+Alt+s"]` | Clears all marked cards in `StreamSelection` (exiting `SelectedOnly` filter if active) |
 | `toggle_selected_only` | **Yes** | `["Alt+Shift+v"]` | Toggles filtering the active stream (`UnifiedFeed`, `ChanPlugin`, `XPlugin`, `RedditPlugin`, `RssPlugin`) to marked cards |
-| `screenshot_selected` | No | `["S"]` | Captures offscreen PNG `StreamScreenshot` of marked cards (or focused card + expanded replies/media) across `ChanPlugin`, `XPlugin`, `RedditPlugin`, `RssPlugin`, and `UnifiedFeed` |
-| `screenshot_stream` | **Yes** | `["Ctrl+Shift+s"]` | Captures full-height offscreen PNG `StreamScreenshot` of the visible stream |
-| `screenshot_save_as` | **Yes** | `["Alt+Shift+s"]` | Opens save-as file dialog and captures PNG `StreamScreenshot` to the chosen path |
+| `screenshot_selected` | No | `["P"]` | Captures offscreen PNG `StreamScreenshot` of marked cards (or focused card + expanded replies/media) across `ChanPlugin`, `XPlugin`, `RedditPlugin`, `RssPlugin`, and `UnifiedFeed` |
+| `screenshot_stream` | **Yes** | `["Ctrl+Shift+p"]` | Captures full-height offscreen PNG `StreamScreenshot` of the visible stream |
+| `screenshot_save_as` | **Yes** | `["Alt+Shift+p"]` | Opens save-as file dialog and captures PNG `StreamScreenshot` to the chosen path |
 
 ### Composer & Replies (`category: "Composer & Replies"` — 2 `Tab` + 3 `AnyOpenPanel` actions)
 | Action ID (`STREAM_ACTION_*`) | Scope | Active in Input? | Default Sequences | Behavior |
@@ -100,17 +109,17 @@ Single-binding universal registry (`ShellSettings::stream_keybinds` / `SharedStr
 ### Archiving (`category: "Archiving"`, `KeybindScope::Tab` — 5 actions)
 | Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
 | :--- | :--- | :--- |
-| `toggle_archive_thread` | `["Ctrl+Alt+a"]` | 1-click archives/unarchives the current thread/feed (`ThreadArchive` ↔ `RollingCache` / RAM; disabled in `PrivateTab`s) across `ChanPlugin`, `XPlugin`, `RedditPlugin`, and `RssPlugin` |
+| `toggle_archive_thread` | `["A"]` | 1-click archives/unarchives the current thread/feed (`ThreadArchive` ↔ `RollingCache` / RAM; disabled in `PrivateTab`s) across `ChanPlugin`, `XPlugin`, `RedditPlugin`, and `RssPlugin` |
 | `archive_thread_full_media` | `["Alt+Shift+a"]` | Upgrades the current thread/feed to a `FullMediaArchive` by downloading all original attachments in the background (disabled in `PrivateTab`s) |
-| `save_focused_media` | `["Alt+Shift+m"]` | Quick-saves the focused original media attachment (image/GIF/video) directly into `SavedMedia` (`<data_dir>/saved_media/` or override) with a collision-safe filename; works in `PrivateTab`s |
-| `save_focused_media_as` | `["Ctrl+Alt+m"]` | Opens an OS Save As… dialog to export the focused original media attachment to any user-chosen path (same flow as clicking the card's `💾` button); works in `PrivateTab`s |
+| `save_focused_media` | `["S"]` | Quick-saves the focused original media attachment (image/GIF/video) directly into `SavedMedia` (`<data_dir>/saved_media/` or override) with a collision-safe filename; works in `PrivateTab`s |
+| `save_focused_media_as` | `["Alt+Shift+s"]` | Opens an OS Save As… dialog to export the focused original media attachment to any user-chosen path (same flow as clicking the card's `💾` button); works in `PrivateTab`s |
 | `open_file_explorer` | `["Ctrl+e"]` | Opens the most specific existing local folder (`ThreadArchive` → `RollingCache` → `SavedMedia` / archive root) in the OS file manager without creating empty folders (no-op in `PrivateTab`s) |
 
 ---
 
 ## 3. `ChanPlugin`-Unique Keybindings (`scry-plugin-chan::model::command`)
 
-`ChanPlugin` opts into all 54 `SharedKeybind`s above and declares **27 imageboard-specific actions** across 5 Title-Case sections:
+`ChanPlugin` opts into all 57 `SharedKeybind`s above and declares **24 imageboard-specific actions** across 5 Title-Case sections:
 
 | Section | Action ID | Scope | Default Sequences | Behavior |
 | :--- | :--- | :--- | :--- | :--- |
@@ -121,9 +130,8 @@ Single-binding universal registry (`ShellSettings::stream_keybinds` / `SharedStr
 | | `cycle_catalog_sort` | `Tab` | `["s"]` | Cycles `Bump → Date → Replies → Images` |
 | | `toggle_gallery` | `Tab` | `["v"]` | Toggles Thread / Container Gallery mode |
 | | `toggle_video_playback` / `mute` | `Tab` | `["Space"]` / `["m"]` | Launches/toggles video playback / mute |
-| | `copy_post_media` | `Tab` | `["p"]` | Copies focused original media to clipboard |
 | **Posting & (You)** | `toggle_quick_reply` | `Tab` | `["Q"]` | Opens/closes tab-scoped `QuickReply` / `NewThread` composer |
-| | `toggle_post_you` | `Tab` | `["Y"]` | Toggles `(You)` ownership tracking in `archive.db` (`user_posts`) |
+| | `toggle_post_you` | `Tab` | `["Alt+Shift+y"]` | Toggles `(You)` ownership tracking in `archive.db` (`user_posts`) |
 | **Quick Reply Panel** | `toggle_post_preview` | `Panel("quick_reply")` | `["Ctrl+p"]` | Toggles Edit / Preview in `QuickReply` (`allow_while_input_focused: true`) |
 | | `load_captcha` | `Panel("quick_reply")` | `["Ctrl+r"]` | Loads / reloads CAPTCHA (`allow_while_input_focused: true`) |
 | | `toggle_captcha_focus` | `Panel("quick_reply")` | `["Ctrl+k"]` | Cycles editor ↔ CAPTCHA challenge focus (`allow_while_input_focused: true`) |
@@ -132,9 +140,7 @@ Single-binding universal registry (`ShellSettings::stream_keybinds` / `SharedStr
 | | `qr_toggle_randomize_filename` | `Panel("quick_reply")` | `["Alt+f"]` | Toggles randomized upload filename (`allow_while_input_focused: true`) |
 | | `qr_toggle_pin` | `Panel("quick_reply")` | `["Alt+i"]` | Toggles keeping `QuickReply` open after submitting (`keep_open`, `allow_while_input_focused: true`) |
 | | `qr_toggle_detach` | `Panel("quick_reply")` | `["Alt+d"]` | Detaches / docks `QuickReply` window (`allow_while_input_focused: true`) |
-| **Filter, Archive & Refresh** | `focus_filter_input` | `Tab` | `["f", "Ctrl+f"]` | Focuses top toolbar `Filter` input |
-| | `refresh_all_threads` | `Tab` | `["R"]` | Refreshes all live open Thread tabs |
-| | `open_archive` | `Tab` | `["Ctrl+Shift+a"]` | Opens Local Archive Explorer |
+| **Filter, Archive & Refresh** | `refresh_all_threads` | `Tab` | `["R"]` | Refreshes all live open Thread tabs |
 | | `archive_cycle_board` | `Tab` | `["B"]` | Cycles board filter in Archive Explorer |
 | | `archive_rescan` / `archive_toggle_full_media` | `Tab` | `["Alt+r"]` / `["F"]` | Rescans local archive / toggles `Full Media` archive filter |
 
@@ -142,11 +148,10 @@ Single-binding universal registry (`ShellSettings::stream_keybinds` / `SharedStr
 
 ## 4. `XPlugin`, `RedditPlugin`, `RssPlugin`, & `NotesPlugin`-Unique Scoped Keybindings
 
-### 4.1 `XPlugin` (`scry-plugin-x::core` — opts into all 54 `SharedKeybind`s + 18 unique actions)
+### 4.1 `XPlugin` (`scry-plugin-x::core` — opts into all 57 `SharedKeybind`s + 14 unique actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |
 | :--- | :--- | :--- | :--- | :--- |
-| **X Stream & Media** | `media_tile_1` .. `media_tile_4` | `Tab` | `["1"]` .. `["4"]` | Focuses and expands/collapses media grid tile `1`–`4` on focused root or nested `XCard` (revealing sensitive blur first if blurred) |
-| | `activate_quoted_post` | `Tab` | `["Alt+q"]` | Jumps inline to quoted post (recording `StreamJumpList` entry) if present in stream, else opens child `ConversationThread` tab |
+| **X Stream & Media** | `activate_quoted_post` | `Tab` | `["Alt+q"]` | Jumps inline to quoted post (recording `StreamJumpList` entry) if present in stream, else opens child `ConversationThread` tab |
 | | `toggle_hide_reposts` | `Tab` | `["H"]` | Toggles hiding pure reposts (`reposted_by.is_some()`) on active tab |
 | | `toggle_hide_before_op` | `Tab` | `["B"]` | Toggles hiding conversation replies written strictly before OP (`hide_posts_before_op`, filtering injected platform ads) |
 | | `toggle_thread_mode` | `Tab` | `["v"]` | Toggles `ConversationThread` between unindented `Nested` (`ChanPlugin`-style) mode and `Flat` chronological mode |
@@ -159,10 +164,10 @@ Single-binding universal registry (`ShellSettings::stream_keybinds` / `SharedStr
 | | `repost_focused_post` | `Tab` | `["R"]` | Opens inline `[Repost]` / `[Quote]` confirmation bar (or unreposts) on focused post |
 | **X Composer Panel** | `toggle_composer_long_form` | `Panel("x_composer")` | `["Alt+m"]` | Toggles `280`-char standard mode vs `25,000`-char `CreateNoteTweet` long-form mode (`allow_while_input_focused: true`) |
 
-### 4.2 `RedditPlugin` (`scry-plugin-reddit::core` — opts into all 54 `SharedKeybind`s + 1 unique action)
+### 4.2 `RedditPlugin` (`scry-plugin-reddit::core` — opts into all 57 `SharedKeybind`s + 1 unique action)
 - `toggle_thread_mode` (`Tab`, `["v"]`, category `"Reddit"`): Toggles `RedditCommentTree` between `Threaded` and `Flat` chronological view.
 
-### 4.3 `RssPlugin` (`scry-plugin-rss::core` — opts into all 54 `SharedKeybind`s + 2 unique actions)
+### 4.3 `RssPlugin` (`scry-plugin-rss::core` — opts into all 57 `SharedKeybind`s + 2 unique actions)
 - `toggle_entry_read` (`Tab`, `["m"]`, category `"RSS"`): Toggles read/unread state on the focused `FeedEntry`.
 - `toggle_unread_only` (`Tab`, `["U"]`, category `"RSS"`): Toggles unread-only filtering on the active feed or `Subscriptions` tab.
 

@@ -454,6 +454,28 @@ impl BrowserShell {
                 action,
             });
         }
+        if let Some(count) = self.core.pending_count_prefix() {
+            egui::Area::new(egui::Id::unique(("scry_count_prefix_hud", wid)))
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-14.0, -14.0))
+                .interactable(false)
+                .order(egui::Order::Foreground)
+                .show(&ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(content_p.bg_card)
+                        .stroke(egui::Stroke::new(1.0, content_p.border_color))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(count.to_string())
+                                    .monospace()
+                                    .size(13.0)
+                                    .color(content_p.accent),
+                            );
+                        });
+                });
+        }
+
         self.core.media_store().finish_surface_pass(wid.as_u64());
         let evicted = self.core.media_store().drain_evicted_keys();
         if !evicted.is_empty() {

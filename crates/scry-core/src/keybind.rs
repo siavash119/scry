@@ -634,6 +634,87 @@ impl KeySequenceState {
     }
 }
 
+/// Maximum numeric count prefix (`99_999`, 5 digits) to prevent overflow or runaway repetition.
+pub const MAX_KEYBIND_COUNT_PREFIX: u32 = 99_999;
+
+/// Vim-style numeric count prefix accumulator (e.g. `100G`, `15j`, `2e`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CountPrefix {
+    value: Option<u32>,
+}
+
+impl CountPrefix {
+    pub const fn is_empty(&self) -> bool {
+        self.value.is_none()
+    }
+
+    pub const fn value(&self) -> Option<u32> {
+        self.value
+    }
+
+    pub fn take(&mut self) -> Option<u32> {
+        self.value.take()
+    }
+
+    pub fn clear(&mut self) {
+        self.value = None;
+    }
+
+    /// Pushes a decimal digit (`0..=9`). Bare leading `0` is ignored and returns `false`.
+    pub fn push_digit(&mut self, digit: u8) -> bool {
+        if digit > 9 {
+            return false;
+        }
+        if self.value.is_none() && digit == 0 {
+            return false;
+        }
+        let next = self
+            .value
+            .unwrap_or(0)
+            .saturating_mul(10)
+            .saturating_add(u32::from(digit))
+            .min(MAX_KEYBIND_COUNT_PREFIX);
+        self.value = Some(next);
+        true
+    }
+
+    /// Attempts to consume an unmodified ASCII digit keypress (`0`–`9`).
+    /// Shifted or modified keys are never consumed; bare leading `0` is ignored.
+    pub fn try_consume_key(&mut self, input: &KeyPressInput) -> bool {
+        if input.ctrl || input.alt || input.command || input.shift {
+            return false;
+        }
+        let digit = match &input.key {
+            DomainKey::Character(s) if s.len() == 1 => {
+                let b = s.as_bytes()[0];
+                b.is_ascii_digit().then(|| b - b'0')
+            }
+            _ => match input.code {
+                DomainKeyCode::Digit0 => Some(0),
+                DomainKeyCode::Digit1 => Some(1),
+                DomainKeyCode::Digit2 => Some(2),
+                DomainKeyCode::Digit3 => Some(3),
+                DomainKeyCode::Digit4 => Some(4),
+                DomainKeyCode::Digit5 => Some(5),
+                DomainKeyCode::Digit6 => Some(6),
+                DomainKeyCode::Digit7 => Some(7),
+                DomainKeyCode::Digit8 => Some(8),
+                DomainKeyCode::Digit9 => Some(9),
+                _ => None,
+            },
+        };
+        match digit {
+            Some(d) => self.push_digit(d),
+            None => false,
+        }
+    }
+
+    /// Formats the currently accumulated count for subtle HUD display.
+    pub fn display_text(&self) -> Option<String> {
+        self.value.map(|v| v.to_string())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CompiledSequenceEntry<A> {
     action_id: String,
@@ -1979,6 +2060,9 @@ pub const STREAM_ACTION_REFRESH: &str = "refresh_stream";
 pub const STREAM_ACTION_TOGGLE_AUTO_REFRESH: &str = "toggle_auto_refresh";
 pub const STREAM_ACTION_TOGGLE_MEDIA_ONLY: &str = "toggle_media_only";
 pub const STREAM_ACTION_COPY_TEXT: &str = "copy_post_text";
+pub const STREAM_ACTION_COPY_MEDIA: &str = "copy_post_media";
+pub const STREAM_ACTION_COPY_URL: &str = "copy_post_url";
+pub const STREAM_ACTION_FOCUS_FILTER: &str = "focus_filter_input";
 pub const STREAM_ACTION_DELETE_POST: &str = "delete_focused_post";
 
 pub const STREAM_ACTION_TOGGLE_SELECTION: &str = "toggle_stream_selection";
@@ -2000,9 +2084,9 @@ pub const STREAM_ACTION_SAVE_FOCUSED_MEDIA: &str = "save_focused_media";
 pub const STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS: &str = "save_focused_media_as";
 pub const STREAM_ACTION_OPEN_FILE_EXPLORER: &str = "open_file_explorer";
 
-/// Typed enum covering all 54 canonical `SharedKeybind` (`ShellSettings::stream_keybinds`)
+/// Typed enum covering all 57 canonical `SharedKeybind` (`ShellSettings::stream_keybinds`)
 /// `STREAM_ACTION_*` identifiers, enabling exhaustive `match` dispatch across `UnifiedFeed`,
-/// `ArchiveExplorer`, and stream-backed plugins (`ChanCore`, `XCore`, `RedditCore`, `NotesCore`).
+/// `ArchiveExplorer`, and stream-backed plugins (`ChanCore`, `XCore`, `RedditCore`, `RssCore`, `NotesCore`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SharedStreamAction {
@@ -2030,7 +2114,7 @@ pub enum SharedStreamAction {
     NestParent,
     NestChild,
 
-    // 3. Media & Stream Actions (18)
+    // 3. Media & Stream Actions (21)
     Activate,
     OpenBackground,
     OpenPrivate,
@@ -2048,6 +2132,9 @@ pub enum SharedStreamAction {
     ToggleAutoRefresh,
     ToggleMediaOnly,
     CopyText,
+    CopyMedia,
+    CopyUrl,
+    FocusFilter,
     DeletePost,
 
     // 4. Screenshots & Selection (6)
@@ -2074,8 +2161,8 @@ pub enum SharedStreamAction {
 }
 
 impl SharedStreamAction {
-    /// All 54 canonical `SharedKeybind` stream actions in registry order.
-    pub const ALL: [Self; 54] = [
+    /// All 57 canonical `SharedKeybind` stream actions in registry order.
+    pub const ALL: [Self; 57] = [
         Self::Next,
         Self::Prev,
         Self::Top,
@@ -2113,6 +2200,9 @@ impl SharedStreamAction {
         Self::ToggleAutoRefresh,
         Self::ToggleMediaOnly,
         Self::CopyText,
+        Self::CopyMedia,
+        Self::CopyUrl,
+        Self::FocusFilter,
         Self::DeletePost,
         Self::ToggleSelection,
         Self::ClearSelection,
@@ -2172,6 +2262,9 @@ impl SharedStreamAction {
             STREAM_ACTION_TOGGLE_AUTO_REFRESH => Some(Self::ToggleAutoRefresh),
             STREAM_ACTION_TOGGLE_MEDIA_ONLY => Some(Self::ToggleMediaOnly),
             STREAM_ACTION_COPY_TEXT => Some(Self::CopyText),
+            STREAM_ACTION_COPY_MEDIA => Some(Self::CopyMedia),
+            STREAM_ACTION_COPY_URL => Some(Self::CopyUrl),
+            STREAM_ACTION_FOCUS_FILTER => Some(Self::FocusFilter),
             STREAM_ACTION_DELETE_POST => Some(Self::DeletePost),
             STREAM_ACTION_TOGGLE_SELECTION => Some(Self::ToggleSelection),
             STREAM_ACTION_CLEAR_SELECTION => Some(Self::ClearSelection),
@@ -2233,6 +2326,9 @@ impl SharedStreamAction {
             Self::ToggleAutoRefresh => STREAM_ACTION_TOGGLE_AUTO_REFRESH,
             Self::ToggleMediaOnly => STREAM_ACTION_TOGGLE_MEDIA_ONLY,
             Self::CopyText => STREAM_ACTION_COPY_TEXT,
+            Self::CopyMedia => STREAM_ACTION_COPY_MEDIA,
+            Self::CopyUrl => STREAM_ACTION_COPY_URL,
+            Self::FocusFilter => STREAM_ACTION_FOCUS_FILTER,
             Self::DeletePost => STREAM_ACTION_DELETE_POST,
             Self::ToggleSelection => STREAM_ACTION_TOGGLE_SELECTION,
             Self::ClearSelection => STREAM_ACTION_CLEAR_SELECTION,
@@ -2496,6 +2592,25 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
             MEDIA,
         ),
         PluginKeybindSpec::tab(
+            STREAM_ACTION_COPY_MEDIA,
+            "Copy Focused Media",
+            ["Y"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_COPY_URL,
+            "Copy Focused Post URL",
+            ["Alt+y"],
+            MEDIA,
+        ),
+        PluginKeybindSpec::tab(
+            STREAM_ACTION_FOCUS_FILTER,
+            "Focus Filter Input",
+            ["Ctrl+f"],
+            MEDIA,
+        )
+        .allow_in_input(true),
+        PluginKeybindSpec::tab(
             STREAM_ACTION_DELETE_POST,
             "Delete Focused Post",
             ["D", "Delete"],
@@ -2526,20 +2641,20 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
         PluginKeybindSpec::tab(
             STREAM_ACTION_SCREENSHOT_SELECTED,
             "Screenshot Focused / Selected Card(s)",
-            ["S"],
+            ["P"],
             SHOT,
         ),
         PluginKeybindSpec::tab(
             STREAM_ACTION_SCREENSHOT_STREAM,
             "Screenshot Entire Stream",
-            ["Ctrl+Shift+s"],
+            ["Ctrl+Shift+p"],
             SHOT,
         )
         .allow_in_input(true),
         PluginKeybindSpec::tab(
             STREAM_ACTION_SCREENSHOT_SAVE_AS,
             "Save Screenshot As…",
-            ["Alt+Shift+s"],
+            ["Alt+Shift+p"],
             SHOT,
         )
         .allow_in_input(true),
@@ -2581,7 +2696,7 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
         PluginKeybindSpec::tab(
             STREAM_ACTION_TOGGLE_ARCHIVE_THREAD,
             "Archive / Unarchive Current Thread",
-            ["Ctrl+Alt+a"],
+            ["A"],
             ARCHIVE,
         ),
         PluginKeybindSpec::tab(
@@ -2593,13 +2708,13 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
         PluginKeybindSpec::tab(
             STREAM_ACTION_SAVE_FOCUSED_MEDIA,
             "Quick-Save Focused Media",
-            ["Alt+Shift+m"],
+            ["S"],
             ARCHIVE,
         ),
         PluginKeybindSpec::tab(
             STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS,
             "Save Focused Media As…",
-            ["Ctrl+Alt+m"],
+            ["Alt+Shift+s"],
             ARCHIVE,
         ),
         PluginKeybindSpec::tab(
@@ -3030,5 +3145,58 @@ mod tests {
             );
         }
         assert_eq!(SharedStreamAction::from_action_id("nonexistent_action"), None);
+    }
+
+    #[test]
+    fn test_count_prefix_lifecycle_cap_zero_and_virtual_stream_groups() {
+        let mut cp = CountPrefix::default();
+        assert!(cp.is_empty());
+        // Bare leading 0 is ignored
+        assert!(!cp.try_consume_key(&KeyPressInput::char("0", DomainKeyCode::Digit0)));
+        assert!(cp.is_empty());
+        // Non-digit ASCII below '0' (like '/') must not panic or consume
+        assert!(!cp.try_consume_key(&KeyPressInput::char("/", DomainKeyCode::Slash)));
+        // Modified digits must not consume
+        assert!(!cp.try_consume_key(&KeyPressInput::char("1", DomainKeyCode::Digit1).with_ctrl()));
+        // Accumulate 105
+        assert!(cp.try_consume_key(&KeyPressInput::char("1", DomainKeyCode::Digit1)));
+        assert!(cp.try_consume_key(&KeyPressInput::char("0", DomainKeyCode::Digit0)));
+        assert!(cp.try_consume_key(&KeyPressInput::char("5", DomainKeyCode::Digit5)));
+        assert_eq!(cp.value(), Some(105));
+        assert_eq!(cp.display_text().as_deref(), Some("105"));
+        // Cap at MAX_KEYBIND_COUNT_PREFIX (99_999)
+        for _ in 0..4 {
+            assert!(cp.try_consume_key(&KeyPressInput::char("9", DomainKeyCode::Digit9)));
+        }
+        assert_eq!(cp.take(), Some(MAX_KEYBIND_COUNT_PREFIX));
+        assert!(cp.is_empty());
+
+        // VirtualStream Group 1 (1-based jump + jump_list) & Group 2 (relative steps + scroll scaling)
+        let keys: Vec<u64> = (1..=200).collect();
+        let mut stream = crate::VirtualStream::<()>::default();
+        let res = stream.execute_command_with_count(crate::StreamCommand::Bottom, Some(100), &keys, 80.0);
+        assert!(res.handled && res.focus_changed);
+        assert_eq!(stream.focused_idx, 99, "100G must land on 1-based item #100 (idx 99)");
+
+        let res_down = stream.execute_command_with_count(crate::StreamCommand::Next, Some(15), &keys, 80.0);
+        assert!(res_down.focus_changed);
+        assert_eq!(stream.focused_idx, 114, "15j must advance 15 items");
+
+        let res_up = stream.execute_command_with_count(crate::StreamCommand::Prev, Some(20), &keys, 80.0);
+        assert!(res_up.focus_changed);
+        assert_eq!(stream.focused_idx, 94, "20k must step back 20 items");
+
+        let res_clamped = stream.execute_command_with_count(crate::StreamCommand::Top, Some(999), &keys, 80.0);
+        assert!(res_clamped.focus_changed);
+        assert_eq!(stream.focused_idx, 199, "999g must clamp to last item");
+
+        // JumpBack twice restores 94 -> 0
+        let res_back = stream.execute_command_with_count(crate::StreamCommand::JumpBack, Some(2), &keys, 80.0);
+        assert!(res_back.jump_restored);
+        assert_eq!(stream.focused_idx, 0);
+
+        // Scroll scaling
+        let res_scroll = stream.execute_command_with_count(crate::StreamCommand::ScrollDown, Some(3), &keys, 80.0);
+        assert_eq!(res_scroll.scroll_delta, Some(240.0));
     }
 }

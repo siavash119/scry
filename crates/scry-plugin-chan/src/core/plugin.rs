@@ -849,6 +849,18 @@ impl PluginCore for ChanCore {
                 scry_core::STREAM_ACTION_COPY_TEXT,
             ),
             (
+                scry_core::STREAM_ACTION_COPY_MEDIA,
+                scry_core::STREAM_ACTION_COPY_MEDIA,
+            ),
+            (
+                scry_core::STREAM_ACTION_COPY_URL,
+                scry_core::STREAM_ACTION_COPY_URL,
+            ),
+            (
+                scry_core::STREAM_ACTION_FOCUS_FILTER,
+                scry_core::STREAM_ACTION_FOCUS_FILTER,
+            ),
+            (
                 "delete_selected_post",
                 scry_core::STREAM_ACTION_DELETE_POST,
             ),
@@ -1195,7 +1207,24 @@ impl PluginCore for ChanCore {
             PluginEvent::KeybindAction(action_id) => {
                 if let Some(cmd) = ChanCommand::from_action_name(&action_id) {
                     let mut out = ChanOutcome::none();
-                    let task = self.handle_command(tabs, media, topo, &mut out, cmd);
+                    let task =
+                        self.handle_command_with_count(tabs, media, topo, &mut out, cmd, None);
+                    out.with_task(task)
+                } else {
+                    PluginOutcome::none()
+                }
+            }
+            PluginEvent::CountedKeybindAction { action_id, count } => {
+                if let Some(cmd) = ChanCommand::from_action_name(&action_id) {
+                    let mut out = ChanOutcome::none();
+                    let task = self.handle_command_with_count(
+                        tabs,
+                        media,
+                        topo,
+                        &mut out,
+                        cmd,
+                        Some(count),
+                    );
                     out.with_task(task)
                 } else {
                     PluginOutcome::none()

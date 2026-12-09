@@ -250,6 +250,10 @@ _Avoid_: ScreenshotNamingRule, ImageFilenamePattern
 A cross-plugin keyboard shortcut owned by scry for universal stream navigation, edge alignment, inline reply nesting, media inspection, and draft initiation that applies uniformly across `UnifiedFeed` and every participating `ViewPlugin`.
 _Avoid_: DuplicatedStreamKey, GlobalPluginShortcut
 
+**CountPrefix**:
+A Vim-style numeric prefix accumulator (`1`–`9` to start, `0`–`9` to append, capped at `99_999`, cancelled by `Escape`) evaluated by `ShellCore` before Stage 1–4 keybind dispatch to parameterize 1-based absolute item jumps (`[count]g`/`[count]G`), relative step counts (`[count]j`/`k`/`J`/`K`/`h`/`l`/`Ctrl+o`/`i`/`n`/`N`/`{`/`}`/tab stepping), and direct 1-based attachment targeting (`[count]e`/`z`/`Z`).
+_Avoid_: DigitBuffer, RepeatCounter, VimCount
+
 **StreamCommand**:
 A typed domain-neutral stream action (focus stepping, edge alignment, viewport scrolling, `StreamJumpList` traversal, `StreamSelection` toggling, filter-stub toggling, attachment cycling, and media zoom) executed directly by `VirtualStream` on behalf of `UnifiedFeed` and participating `PluginCore`s.
 _Avoid_: RawActionString, AppCommand, StreamKeyHandler

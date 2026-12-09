@@ -893,6 +893,7 @@ where
         if is_settings_tab && (input.ctrl || input.command) && !input.alt && !input.shift && is_f {
             self.settings.clear_key_sequence();
             self.key_seq_state.clear();
+            self.count_prefix.clear();
             fx.focus_requests
                 .push(ShellFocusRequest::SettingsSearchInput { is_window: false });
             fx.key_consumed = true;
@@ -924,33 +925,69 @@ where
         // Pre-Stage-1 exclusive modal overlay key interception (MediaLightbox / QuickSwitcher),
         // strictly scoped to the modal's owning window so other windows are never hijacked.
         if let Some(modal_fx) = self.handle_active_modal_key_pressed(eff_wid, &input) {
+            self.count_prefix.clear();
             fx.merge(modal_fx);
+            return fx;
+        }
+
+        let input_blocks_count = is_input_focused || custom_control_focused;
+        if input_blocks_count {
+            self.count_prefix.clear();
+        } else if !self.settings.has_pending_key_sequence()
+            && self.key_seq_state.pending.is_empty()
+            && !eff_wid.and_then(|w| self.chrome.get(&w)).is_some_and(|c| {
+                c.renaming_tab.is_some() || c.context_menu_tab.is_some() || c.is_history_open
+            })
+            && self.count_prefix.try_consume_key(&input)
+        {
+            fx.key_consumed = true;
             return fx;
         }
 
         // Stage 1: Global ShellCommand evaluation (evaluated BEFORE plugin RawKeyPress)
         let (had_shell_prefix, shell_match) = self
             .settings
-            .match_shell_input(&input, is_input_focused || custom_control_focused);
+            .match_shell_input(&input, input_blocks_count);
         match shell_match {
             SequenceMatchOutcome::Matched(cmd) => {
                 if matches!(cmd, ShellCommand::CloseOverlay) {
-                    if had_shell_prefix || !self.key_seq_state.pending.is_empty() {
+                    if had_shell_prefix
+                        || !self.key_seq_state.pending.is_empty()
+                        || !self.count_prefix.is_empty()
+                    {
                         self.settings.clear_key_sequence();
                         self.key_seq_state.clear();
+                        self.count_prefix.clear();
                         fx.key_consumed = true;
                         return fx;
                     }
                     self.settings.clear_key_sequence();
                     self.key_seq_state.clear();
+                    self.count_prefix.clear();
                     fx.merge(self.execute_close_overlay_internal(
                         eff_wid,
-                        is_input_focused || custom_control_focused,
+                        input_blocks_count,
                     ));
                 } else {
                     self.settings.clear_key_sequence();
                     self.key_seq_state.clear();
-                    fx.merge(self.execute_shell_command_internal(eff_wid, cmd));
+                    let count = self.count_prefix.take().unwrap_or(1).max(1);
+                    if matches!(
+                        cmd,
+                        ShellCommand::SelectNextTab
+                            | ShellCommand::SelectPrevTab
+                            | ShellCommand::SwitchNextSiblingTab
+                            | ShellCommand::SwitchPrevSiblingTab
+                            | ShellCommand::FindNext
+                            | ShellCommand::FindPrev
+                    ) {
+                        let bounded = count.min(1_000);
+                        for _ in 0..bounded {
+                            fx.merge(self.execute_shell_command_internal(eff_wid, cmd));
+                        }
+                    } else {
+                        fx.merge(self.execute_shell_command_internal(eff_wid, cmd));
+                    }
                 }
                 fx.key_consumed = true;
                 return fx;
@@ -978,6 +1015,7 @@ where
         {
             self.settings.clear_key_sequence();
             self.key_seq_state.clear();
+            self.count_prefix.clear();
             fx.view_events.push(ViewLifecycleStep::PluginUpdated {
                 plugin_id: pid.clone(),
                 ctx,
@@ -1001,6 +1039,7 @@ where
             ) {
                 self.settings.clear_key_sequence();
                 self.key_seq_state.clear();
+                self.count_prefix.clear();
                 fx.view_events.push(ViewLifecycleStep::PluginUpdated {
                     plugin_id: panel_pid.clone(),
                     ctx,
@@ -1126,14 +1165,20 @@ where
             }
         };
 
-        let execute_matched = |this: &mut Self, stage: &DispatchStage, action_id: String| -> HostEffects {
+        let execute_matched = |this: &mut Self,
+                               stage: &DispatchStage,
+                               action_id: String,
+                               count: Option<u32>|
+         -> HostEffects {
             match stage {
-                DispatchStage::UnifiedFeed { container_id } => {
-                    this.handle_unified_feed_stream_action_internal(*container_id, &action_id)
-                }
-                DispatchStage::ArchiveTab => {
-                    this.handle_archive_explorer_stream_action(eff_wid, &action_id)
-                }
+                DispatchStage::UnifiedFeed { container_id } => this
+                    .handle_unified_feed_stream_action_with_count_internal(
+                        *container_id,
+                        &action_id,
+                        count,
+                    ),
+                DispatchStage::ArchiveTab => this
+                    .handle_archive_explorer_stream_action_with_count(eff_wid, &action_id, count),
                 DispatchStage::SharedAnyPanel { plugin_id }
                 | DispatchStage::SharedStreamTab { plugin_id }
                     if matches!(
@@ -1168,12 +1213,16 @@ where
                 DispatchStage::PanelSpecific { plugin_id, .. }
                 | DispatchStage::SharedAnyPanel { plugin_id }
                 | DispatchStage::PluginTab { plugin_id }
-                | DispatchStage::SharedStreamTab { plugin_id } => this
-                    .dispatch_plugin_event_and_record(
-                        plugin_id,
-                        ctx,
-                        PluginEvent::KeybindAction(action_id),
-                    ),
+                | DispatchStage::SharedStreamTab { plugin_id } => {
+                    let event = match count {
+                        Some(n) => PluginEvent::CountedKeybindAction {
+                            action_id,
+                            count: n,
+                        },
+                        None => PluginEvent::KeybindAction(action_id),
+                    };
+                    this.dispatch_plugin_event_and_record(plugin_id, ctx, event)
+                }
             }
         };
 
@@ -1191,7 +1240,8 @@ where
                 match outcome {
                     SequenceMatchOutcome::Matched(action_id) => {
                         self.key_seq_state.clear();
-                        fx.merge(execute_matched(self, &pending_stage, action_id));
+                        let count = self.count_prefix.take();
+                        fx.merge(execute_matched(self, &pending_stage, action_id, count));
                         fx.key_consumed = true;
                         return fx;
                     }
@@ -1213,7 +1263,8 @@ where
             match eval_stage(self, stage, &mut local_seq) {
                 SequenceMatchOutcome::Matched(action_id) => {
                     self.key_seq_state.clear();
-                    fx.merge(execute_matched(self, stage, action_id));
+                    let count = self.count_prefix.take();
+                    fx.merge(execute_matched(self, stage, action_id, count));
                     fx.key_consumed = true;
                     return fx;
                 }
@@ -1229,6 +1280,7 @@ where
         if stages.is_empty() {
             self.key_seq_state.clear();
         }
+        self.count_prefix.clear();
 
         fx
     }

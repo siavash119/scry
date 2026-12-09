@@ -611,7 +611,13 @@ impl PluginCore for NotesCore {
                 }
                 PluginOutcome::none()
             }
-            PluginEvent::KeybindAction(action_id) => {
+            PluginEvent::KeybindAction(ref action_id)
+            | PluginEvent::CountedKeybindAction { ref action_id, .. } => {
+                let count = match event {
+                    PluginEvent::CountedKeybindAction { count, .. } => Some(count),
+                    _ => None,
+                };
+                let repeats = count.unwrap_or(1).max(1) as usize;
                 self.last_action_log = Some(action_id.clone());
                 match action_id.as_str() {
                     STREAM_ACTION_NEXT | STREAM_ACTION_PREV => {
@@ -628,9 +634,9 @@ impl PluginCore for NotesCore {
                                 let tab = state.tab_or_default(tid, is_priv);
                                 let cur = tab.current_para_idx.unwrap_or(0).min(para_count - 1);
                                 let next = if is_down {
-                                    (cur + 1).min(para_count - 1)
+                                    cur.saturating_add(repeats).min(para_count - 1)
                                 } else {
-                                    cur.saturating_sub(1)
+                                    cur.saturating_sub(repeats)
                                 };
                                 tab.current_para_idx = Some(next);
                                 out = out.with_scroll_intent(ScrollIntent {
@@ -675,6 +681,40 @@ impl PluginCore for NotesCore {
                         }
                         out
                     }
+                    STREAM_ACTION_TOP | STREAM_ACTION_BOTTOM if count.is_some() => {
+                        let mut out = PluginOutcome::none();
+                        if let Some(tid) = ctx.active_tab {
+                            let is_priv = state.is_tab_private(tid);
+                            let para_count = state
+                                .route(tid)
+                                .and_then(|r| self.get_note(&r.slug, is_priv))
+                                .map(|d| d.paragraphs.len())
+                                .unwrap_or(0);
+                            if para_count > 0 {
+                                let target = repeats.saturating_sub(1).min(para_count - 1);
+                                let tab = state.tab_or_default(tid, is_priv);
+                                let prev = tab.current_para_idx.unwrap_or(0);
+                                if prev != target {
+                                    tab.jump_list.record_jump(scry_core::StreamJumpEntry::root(
+                                        prev as u64,
+                                        0.0,
+                                    ));
+                                }
+                                tab.current_para_idx = Some(target);
+                                out = out.with_scroll_intent(ScrollIntent {
+                                    tab_id: tid,
+                                    scroller: StreamScrollerKind::Primary,
+                                    op: ScrollOp::AlignItem {
+                                        item_key: target as u64,
+                                        sub_path: None,
+                                        slot: ScrollSlot::Card,
+                                        mode: ScrollAlignMode::AlignEdge { align_top: true },
+                                    },
+                                });
+                            }
+                        }
+                        out
+                    }
                     STREAM_ACTION_TOP => {
                         let mut out = PluginOutcome::none();
                         if let Some(tid) = ctx.active_tab {
@@ -691,6 +731,19 @@ impl PluginCore for NotesCore {
                                 scroller: StreamScrollerKind::Primary,
                                 op: ScrollOp::SnapTop,
                             });
+                        }
+                        out
+                    }
+                    scry_core::STREAM_ACTION_COPY_URL => {
+                        let mut out = PluginOutcome::none();
+                        if let Some(tid) = ctx.active_tab
+                            && let Some(route) = state.route(tid)
+                        {
+                            out.clipboard_write =
+                                Some(scry_runtime::ClipboardPayload::Text(format!(
+                                    "note:{}",
+                                    route.slug
+                                )));
                         }
                         out
                     }
@@ -766,18 +819,23 @@ impl PluginCore for NotesCore {
                             self.matching_indices_for_slug(&slug, is_priv, &active_query)
                         };
                         let tab = state.tab_or_default(tid, is_priv);
-                        let cur_para_idx = tab
-                            .current_para_idx
-                            .or_else(|| matches.get(tab.search_cursor).copied())
-                            .unwrap_or(0);
-                        let cur_entry =
-                            scry_core::StreamJumpEntry::root(cur_para_idx as u64, 0.0);
-                        let target_opt = if action_id == scry_core::STREAM_ACTION_JUMP_BACK {
-                            tab.jump_list.jump_backward(cur_entry)
-                        } else {
-                            tab.jump_list.jump_forward()
-                        };
-                        if let Some(entry) = target_opt {
+                        let is_back = action_id == scry_core::STREAM_ACTION_JUMP_BACK;
+                        let mut last_entry = None;
+                        for _ in 0..repeats {
+                            let cur_para_idx = tab
+                                .current_para_idx
+                                .or_else(|| matches.get(tab.search_cursor).copied())
+                                .unwrap_or(0);
+                            let cur_entry =
+                                scry_core::StreamJumpEntry::root(cur_para_idx as u64, 0.0);
+                            let stepped = if is_back {
+                                tab.jump_list.jump_backward(cur_entry)
+                            } else {
+                                tab.jump_list.jump_forward()
+                            };
+                            let Some(entry) = stepped else {
+                                break;
+                            };
                             let target_para = if doc_len > 0 {
                                 (entry.item_key as usize).min(doc_len - 1)
                             } else {
@@ -787,6 +845,9 @@ impl PluginCore for NotesCore {
                             if let Some(m_pos) = matches.iter().position(|&p| p == target_para) {
                                 tab.search_cursor = m_pos;
                             }
+                            last_entry = Some(target_para);
+                        }
+                        if let Some(target_para) = last_entry {
                             return PluginOutcome::none().with_scroll_intent(ScrollIntent {
                                 tab_id: tid,
                                 scroller: StreamScrollerKind::Primary,

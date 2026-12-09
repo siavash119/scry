@@ -27,6 +27,7 @@ impl RedditCore {
         ctx: PluginUpdateContext,
         mut state: PluginStateRef<'_, RedditRoute, RedditTabSession>,
         action_id: &str,
+        count: Option<u32>,
     ) -> PluginOutcome<RedditRoute, RedditMessage> {
         let mut out = PluginOutcome::none();
         let Some(tab_id) = ctx.active_tab else {
@@ -98,31 +99,50 @@ impl RedditCore {
             }
             SharedStreamAction::NextAttachment | SharedStreamAction::PrevAttachment => {
                 let forward = action == SharedStreamAction::NextAttachment;
+                let steps = count.unwrap_or(1).max(1);
                 if let Some(sess) = state.tab_mut(tab_id) {
                     let cards =
                         sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
                     let focused_idx = sess.stream.focused_idx;
-                    if let Some(count) = cards
+                    if let Some(att_count) = cards
                         .get(focused_idx)
                         .and_then(|(_, spec)| spec.media_grid.as_ref().map(|g| g.tiles.len()))
-                        && count > 1
+                        && att_count > 1
                     {
-                        let _ = sess.stream.cycle_attachment_at_path(
-                            vec![focused_idx as u64],
-                            count,
-                            forward,
-                        );
+                        for _ in 0..(steps as usize % att_count) {
+                            let _ = sess.stream.cycle_attachment_at_path(
+                                vec![focused_idx as u64],
+                                att_count,
+                                forward,
+                            );
+                        }
                     }
                 }
             }
             SharedStreamAction::ToggleInlineExpand | SharedStreamAction::TogglePostMediaExpand => {
-                let media_target = state.tab(tab_id).and_then(|sess| {
+                let media_target = state.tab_mut(tab_id).and_then(|sess| {
                     let cards =
                         sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
                     let focused_idx = sess.stream.focused_idx;
                     let (_, spec) = cards.get(focused_idx)?;
                     let grid = spec.media_grid.as_ref()?;
-                    let tile = grid.tiles.first()?;
+                    if grid.tiles.is_empty() {
+                        return None;
+                    }
+                    let tile_idx = if let Some(n) = count
+                        && action == SharedStreamAction::ToggleInlineExpand
+                    {
+                        let target = (n as usize)
+                            .saturating_sub(1)
+                            .min(grid.tiles.len().saturating_sub(1));
+                        sess.stream
+                            .set_active_attachment_at_path(vec![focused_idx as u64], target);
+                        target
+                    } else {
+                        sess.stream
+                            .active_root_attachment(focused_idx as u64, grid.tiles.len())
+                    };
+                    let tile = grid.tiles.get(tile_idx).or_else(|| grid.tiles.first())?;
                     let full_url = tile
                         .full_key
                         .clone()
@@ -143,13 +163,27 @@ impl RedditCore {
                 }
             }
             SharedStreamAction::ZoomMedia => {
-                let zoom_target = state.tab(tab_id).and_then(|sess| {
+                let zoom_target = state.tab_mut(tab_id).and_then(|sess| {
                     let cards =
                         sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
                     let focused_idx = sess.stream.focused_idx;
                     let (_, spec) = cards.get(focused_idx)?;
                     let grid = spec.media_grid.as_ref()?;
-                    let tile = grid.tiles.first()?;
+                    if grid.tiles.is_empty() {
+                        return None;
+                    }
+                    let tile_idx = if let Some(n) = count {
+                        let target = (n as usize)
+                            .saturating_sub(1)
+                            .min(grid.tiles.len().saturating_sub(1));
+                        sess.stream
+                            .set_active_attachment_at_path(vec![focused_idx as u64], target);
+                        target
+                    } else {
+                        sess.stream
+                            .active_root_attachment(focused_idx as u64, grid.tiles.len())
+                    };
+                    let tile = grid.tiles.get(tile_idx).or_else(|| grid.tiles.first())?;
                     if tile.is_video {
                         return None;
                     }
@@ -174,7 +208,7 @@ impl RedditCore {
             SharedStreamAction::OpenLightbox => {
                 let is_private = state.is_tab_private(tab_id);
                 let ua = self.effective_user_agent();
-                let req_opt = state.tab(tab_id).and_then(|sess| {
+                let req_opt = state.tab_mut(tab_id).and_then(|sess| {
                     let cards =
                         sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
                     let focused_idx = sess.stream.focused_idx;
@@ -185,8 +219,17 @@ impl RedditCore {
                             continue;
                         };
                         let active_tile = if card_i == focused_idx {
-                            sess.stream
-                                .active_root_attachment(card_i as u64, grid.tiles.len())
+                            if let Some(n) = count {
+                                let target = (n as usize)
+                                    .saturating_sub(1)
+                                    .min(grid.tiles.len().saturating_sub(1));
+                                sess.stream
+                                    .set_active_attachment_at_path(vec![card_i as u64], target);
+                                target
+                            } else {
+                                sess.stream
+                                    .active_root_attachment(card_i as u64, grid.tiles.len())
+                            }
                         } else {
                             0
                         };
@@ -300,6 +343,65 @@ impl RedditCore {
             }
             SharedStreamAction::Refresh => {
                 return self.update(ctx, state, RedditMessage::RefreshTab(tab_id));
+            }
+            SharedStreamAction::CopyUrl => {
+                let url_opt = state.tab(tab_id).and_then(|sess| {
+                    if let Some(ref th) = sess.thread {
+                        let permalink = th.submission.permalink.trim();
+                        if !permalink.is_empty() {
+                            return Some(if permalink.starts_with("http") {
+                                permalink.to_string()
+                            } else {
+                                format!("https://www.reddit.com{permalink}")
+                            });
+                        }
+                    }
+                    let cards =
+                        sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let (_, spec) = cards.get(sess.stream.focused_idx)?;
+                    spec.footer_pills.iter().find_map(|p| match &p.action {
+                        Some(RedditLinkTarget::ExternalUrl(u)) => Some(u.clone()),
+                        Some(RedditLinkTarget::Route(r)) => Some(r.canonical_url()),
+                        _ => None,
+                    })
+                });
+                if let Some(url) = url_opt.filter(|u| !u.trim().is_empty()) {
+                    out.clipboard_write = Some(scry_runtime::ClipboardPayload::Text(url));
+                }
+            }
+            SharedStreamAction::CopyMedia => {
+                let payload_opt = state.tab(tab_id).and_then(|sess| {
+                    let cards =
+                        sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
+                    let focused_idx = sess.stream.focused_idx;
+                    let (_, spec) = cards.get(focused_idx)?;
+                    let grid = spec.media_grid.as_ref()?;
+                    let active_idx = sess
+                        .stream
+                        .active_root_attachment(focused_idx as u64, grid.tiles.len());
+                    let tile = grid.tiles.get(active_idx).or_else(|| grid.tiles.first())?;
+                    let url = tile
+                        .full_key
+                        .clone()
+                        .unwrap_or_else(|| tile.thumb_key.clone());
+                    if let Some(path) = sess
+                        .media_key_for_url(&url)
+                        .as_ref()
+                        .and_then(MediaKey::as_disk_path)
+                        .filter(|p| p.is_file())
+                    {
+                        Some(scry_runtime::ClipboardPayload::Files(vec![
+                            path.to_path_buf(),
+                        ]))
+                    } else if !url.trim().is_empty() {
+                        Some(scry_runtime::ClipboardPayload::Text(url))
+                    } else {
+                        None
+                    }
+                });
+                if let Some(payload) = payload_opt {
+                    out.clipboard_write = Some(payload);
+                }
             }
             SharedStreamAction::ScreenshotSelected => {
                 return PluginOutcome::none().with_stream_screenshot(
@@ -575,10 +677,17 @@ impl RedditCore {
                                 }),
                                 last_top_level,
                             };
-                            sess.stream
-                                .execute_flat_nested_command(nested_cmd, &keys, &snap, 80.0)
+                            sess.stream.execute_flat_nested_command_with_count(
+                                nested_cmd,
+                                count,
+                                &keys,
+                                &snap,
+                                80.0,
+                            )
                         } else if let NestedStreamCommand::Stream(cmd) = nested_cmd {
-                            sess.stream.execute_command(cmd, &keys, 80.0).into()
+                            sess.stream
+                                .execute_command_with_count(cmd, count, &keys, 80.0)
+                                .into()
                         } else {
                             NestedStreamOutcome::default()
                         };

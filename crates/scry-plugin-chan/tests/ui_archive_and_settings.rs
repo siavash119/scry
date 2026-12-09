@@ -2740,7 +2740,7 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
     );
     assert_eq!(
         parse_key_command(
-            &key_press_input_from_iced(&Key::Character("f".into()), &Code::KeyF, &Modifiers::empty()),
+            &key_press_input_from_iced(&Key::Character("f".into()), &Code::KeyF, &Modifiers::CTRL),
             false,
         ),
         Some(ChanCommand::FocusFilterInput)

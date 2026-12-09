@@ -21,6 +21,7 @@ impl RssCore {
         ctx: PluginUpdateContext,
         mut state: PluginStateRef<'_, RssRoute, RssTabSession>,
         action_id: &str,
+        count: Option<u32>,
     ) -> PluginOutcome<RssRoute, RssMessage> {
         let mut out = PluginOutcome::none();
         let Some(tab_id) = ctx.active_tab else {
@@ -116,6 +117,34 @@ impl RssCore {
                     });
                 if let Some(text) = text_opt {
                     out.clipboard_write = Some(ClipboardPayload::Text(text));
+                }
+            }
+            SharedStreamAction::CopyUrl => {
+                let url_opt = state.tab(tab_id).and_then(|sess| {
+                    sess.focused_entry()
+                        .and_then(|e| e.link.clone().or_else(|| Some(e.feed_url.clone())))
+                });
+                if let Some(url) = url_opt.filter(|u| !u.trim().is_empty()) {
+                    out.clipboard_write = Some(ClipboardPayload::Text(url));
+                }
+            }
+            SharedStreamAction::CopyMedia => {
+                let media_opt = state.tab(tab_id).and_then(|sess| {
+                    let entry = sess.focused_entry()?;
+                    let media_url = entry.media_url.as_ref()?;
+                    if let Some(path) = sess
+                        .media_key_for_url(media_url)
+                        .as_ref()
+                        .and_then(MediaKey::as_disk_path)
+                        .filter(|p| p.is_file())
+                    {
+                        Some(ClipboardPayload::Files(vec![path.to_path_buf()]))
+                    } else {
+                        Some(ClipboardPayload::Text(media_url.clone()))
+                    }
+                });
+                if let Some(payload) = media_opt {
+                    out.clipboard_write = Some(payload);
                 }
             }
             SharedStreamAction::OpenLightbox => {
@@ -222,8 +251,10 @@ impl RssCore {
                         .iter()
                         .filter_map(|&idx| sess.entries.get(idx).map(|e| e.key))
                         .collect();
-                    let res: NestedStreamOutcome<String> =
-                        sess.stream.execute_command(cmd, &keys, 80.0).into();
+                    let res: NestedStreamOutcome<String> = sess
+                        .stream
+                        .execute_command_with_count(cmd, count, &keys, 80.0)
+                        .into();
                     let new_vis = sess.visible_entry_indices();
                     if new_vis.is_empty() {
                         sess.stream.focused_idx = 0;

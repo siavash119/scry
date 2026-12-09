@@ -2826,15 +2826,15 @@ async fn test_chan_shared_stream_keybinds_opt_in_specs_and_live_rebind_propagati
         "Old 'j' must not step ChanPlugin after rebinding stream_next"
     );
 
-    // Rebind stream_next to 'f2'-free single key '9' for crisp verification
+    // Rebind stream_next to free single key 'p' for crisp verification
     record_stream_bind(
         &mut core,
         STREAM_ACTION_NEXT,
-        vec![KeyPressInput::char("9", DomainKeyCode::Digit9)],
+        vec![KeyPressInput::char("p", DomainKeyCode::KeyP)],
     );
     core.dispatch(ShellAction::KeyPressed {
         window_id: Some(win_id),
-        input: KeyPressInput::char("9", DomainKeyCode::Digit9),
+        input: KeyPressInput::char("p", DomainKeyCode::KeyP),
         is_input_focused: false,
     });
     assert_eq!(
@@ -2843,7 +2843,7 @@ async fn test_chan_shared_stream_keybinds_opt_in_specs_and_live_rebind_propagati
             .and_then(|t| t.get(tid))
             .map(|s| s.focused_idx()),
         Some(1),
-        "Rebound stream_next ('9') must step ChanPlugin focused_idx 0 -> 1"
+        "Rebound stream_next ('p') must step ChanPlugin focused_idx 0 -> 1"
     );
 
     // Multi-chord 'z t' jumps back to top (0)
@@ -2866,15 +2866,15 @@ async fn test_chan_shared_stream_keybinds_opt_in_specs_and_live_rebind_propagati
         "Rebound multi-chord stream_top ('z t') must jump ChanPlugin to top"
     );
 
-    // Rebind toggle_post_nesting to '8' and verify inline reply nesting expands on post 9100
+    // Rebind toggle_post_nesting to free key 'W' and verify inline reply nesting expands on post 9100
     record_stream_bind(
         &mut core,
         STREAM_ACTION_TOGGLE_POST_NESTING,
-        vec![KeyPressInput::char("8", DomainKeyCode::Digit8)],
+        vec![KeyPressInput::char("W", DomainKeyCode::KeyW).with_shift()],
     );
     core.dispatch(ShellAction::KeyPressed {
         window_id: Some(win_id),
-        input: KeyPressInput::char("8", DomainKeyCode::Digit8),
+        input: KeyPressInput::char("W", DomainKeyCode::KeyW).with_shift(),
         is_input_focused: false,
     });
     assert!(
@@ -2885,7 +2885,7 @@ async fn test_chan_shared_stream_keybinds_opt_in_specs_and_live_rebind_propagati
             .expect("tab")
             .nested_quotes()
             .is_empty(),
-        "Rebound toggle_post_nesting ('8') must expand inline replies on post 9100"
+        "Rebound toggle_post_nesting ('W') must expand inline replies on post 9100"
     );
 
     // Open QuickReply via SharedKeybind 'a' (open_composer), rebind submit_composer to 'Ctrl+m', and verify submit while input-focused

@@ -1596,7 +1596,10 @@ impl PluginCore for RssCore {
                 }
             }
             PluginEvent::KeybindAction(action_id) => {
-                return self.handle_keybind_action(ctx, state, &action_id);
+                return self.handle_keybind_action(ctx, state, &action_id, None);
+            }
+            PluginEvent::CountedKeybindAction { action_id, count } => {
+                return self.handle_keybind_action(ctx, state, &action_id, Some(count));
             }
             PluginEvent::SearchQueryChanged { tab_id, query } => {
                 if let Some(sess) = state.tab_mut(tab_id) {
