@@ -2341,7 +2341,10 @@ impl<Message> CardMedia<Message> {
         Message: Clone + 'a,
     {
         use iced::Widget as _;
-        use iced::widget::{button, column, container, image, scrollable, text};
+        use iced::widget::{column, container, image, text};
+        use crate::expanded_media::{
+            ExpandedMediaKind, ExpandedMediaParams, build_expanded_media, wrap_interactive,
+        };
 
         let p = *palette;
         let spec = self.resolve_spec(cache);
@@ -2358,29 +2361,6 @@ impl<Message> CardMedia<Message> {
             compute_thumbnail_pixel_dims(tn_w, tn_h, orig_w, orig_h, self.max_thumbnail_box);
 
         let initial_mods = self.modifiers;
-        let wrap_interactive = |content: iced::Element<'a, Message>,
-                                reserve_middle_for_autoscroll: bool,
-                                toggle_msg: Option<Message>,
-                                shift_msg: Option<Message>,
-                                sec_msg: Option<Message>|
-         -> iced::Element<'a, Message> {
-            if !reserve_middle_for_autoscroll
-                && toggle_msg.is_none()
-                && shift_msg.is_none()
-                && sec_msg.is_none()
-            {
-                return content;
-            }
-            MediaInteractiveArea {
-                child: content,
-                initial_modifiers: initial_mods,
-                reserve_middle_for_autoscroll,
-                on_press: toggle_msg,
-                on_shift_press: shift_msg,
-                on_secondary_press: sec_msg,
-            }
-            .boxed()
-        };
 
         let is_video = matches!(self.kind, CardMediaKind::Video { .. });
         let is_expanded = self.expansion_mode.is_expanded();
@@ -2408,6 +2388,7 @@ impl<Message> CardMedia<Message> {
                 };
                 let interactive = wrap_interactive(
                     thumb_el,
+                    initial_mods,
                     false,
                     self.on_toggle.clone(),
                     None,
@@ -2431,164 +2412,42 @@ impl<Message> CardMedia<Message> {
                 column![interactive, tag].spacing(4).boxed()
             }
             CardMediaKind::AnimatedGif | CardMediaKind::StaticImage if is_expanded => {
-                if let Some(ref fk) = self.full_key
-                    && Some(fk) != self.thumbnail_key.as_ref()
-                {
-                    cache.store().mark_expanded_visible(None, fk, resolved_dims);
-                }
-                let (handle, is_thumb_fallback) = if matches!(self.kind, CardMediaKind::AnimatedGif)
-                    && let Some(ref fk) = self.full_key
-                    && let Some(gif_h) = cache.gif_frame_handle(fk.clone())
-                {
-                    (gif_h, false)
-                } else if matches!(self.kind, CardMediaKind::StaticImage)
-                    && cache.is_progressive_async()
-                    && let Some(ref fk) = self.full_key
-                {
-                    if let Some(full_h) = cache.peek_cached_handle(fk) {
-                        (full_h, false)
-                    } else if cache.is_media_available(fk.clone()) {
-                        let preview_h = if let Some(ref tk) = self.thumbnail_key {
-                            if let Some(th) = cache.peek_cached_handle(tk) {
-                                th
-                            } else if tk != fk
-                                && cache
-                                    .resolve_full_dimensions(tk.clone())
-                                    .is_some_and(|(w, h)| {
-                                        u64::from(w).saturating_mul(u64::from(h))
-                                            <= u64::from(MAX_SYNC_RGBA_PIXELS)
-                                    })
-                            {
-                                cache.resolve_handle(tk.clone())
-                            } else {
-                                fallback_transparent_handle()
-                            }
-                        } else {
-                            fallback_transparent_handle()
-                        };
-                        (preview_h, false)
-                    } else if let Some(ref tk) = self.thumbnail_key {
-                        (cache.resolve_handle(tk.clone()), true)
-                    } else {
-                        (fallback_transparent_handle(), true)
-                    }
-                } else if let Some(ref fk) = self.full_key {
-                    let full_h = cache.resolve_handle(fk.clone());
-                    if handle_pixel_dimensions(&full_h).is_some() {
-                        (full_h, false)
-                    } else if let Some(ref tk) = self.thumbnail_key {
-                        (cache.resolve_handle(tk.clone()), true)
-                    } else {
-                        (fallback_transparent_handle(), true)
-                    }
-                } else if let Some(ref tk) = self.thumbnail_key {
-                    (cache.resolve_handle(tk.clone()), true)
+                let expanded_kind = if matches!(self.kind, CardMediaKind::AnimatedGif) {
+                    ExpandedMediaKind::AnimatedGif
                 } else {
-                    (fallback_transparent_handle(), true)
+                    ExpandedMediaKind::StaticImage
                 };
-
-                let is_static_full_ready =
-                    matches!(self.kind, CardMediaKind::StaticImage) && !is_thumb_fallback;
-                let is_oversized =
-                    is_static_full_ready && is_expanded_image_oversized(ow, oh, avail_w, avail_h);
-                let is_full_res = is_static_full_ready && self.expansion_mode.is_full_resolution();
-                is_full_res_active = is_full_res;
-
-                let mut img_widget = if is_full_res {
-                    AspectFittedImage::new(handle, (ow.max(1)) as f32, None)
-                        .one_to_one(true)
-                        .natural_size(resolved_dims)
-                        .thumbnail_fallback(false)
-                } else {
-                    AspectFittedImage::new(handle, avail_w, Some(avail_h))
-                        .natural_size(resolved_dims)
-                        .thumbnail_fallback(is_thumb_fallback)
-                };
-                if is_static_full_ready && let Some(ref fk) = self.full_key {
-                    img_widget = img_widget.media_source(
-                        cache,
-                        fk.clone(),
-                        self.image_scaling_mode,
-                        self.scale_factor,
-                    );
-                }
-
-                let shift_zoom = (is_oversized || is_full_res)
-                    .then(|| self.on_toggle_zoom.clone())
-                    .flatten();
-                let interactive_img = wrap_interactive(
-                    img_widget.boxed(),
-                    is_full_res,
-                    self.on_toggle,
-                    shift_zoom,
-                    self.on_secondary_press,
+                let built = build_expanded_media(
+                    ExpandedMediaParams {
+                        kind: expanded_kind,
+                        thumbnail_key: self.thumbnail_key,
+                        full_key: self.full_key,
+                        resolved_dims,
+                        fallback_dims: (125, 125),
+                        avail_w,
+                        avail_h,
+                        is_full_resolution_requested: self.expansion_mode.is_full_resolution(),
+                        needs_horizontal_scroll: (ow as f32) > avail_w + 0.5,
+                        hscroll_width: Length::Fill,
+                        overlay_width: Length::Fill,
+                        overlay_height: Length::Fill,
+                        zoom_button_id: self.zoom_button_id,
+                        hscroll_id: self.hscroll_id,
+                        scaling_mode: self.image_scaling_mode,
+                        scale_factor: self.scale_factor,
+                        smooth_wheel_scrolling: self.smooth_wheel_scrolling,
+                        initial_modifiers: initial_mods,
+                        for_screenshot: false,
+                        sync_small_thumbnail_preview: true,
+                        on_press: self.on_toggle,
+                        on_toggle_zoom: self.on_toggle_zoom,
+                        on_secondary_press: self.on_secondary_press,
+                    },
+                    cache,
+                    &p,
                 );
-
-                let base_media: iced::Element<'a, Message> =
-                    if is_full_res && (ow as f32) > avail_w + 0.5 {
-                        let mut hscroll = scrollable(interactive_img)
-                            .smooth_scroll(self.smooth_wheel_scrolling)
-                            .direction(iced::widget::scrollable::Direction::Horizontal(
-                                iced::widget::scrollable::Scrollbar::new()
-                                    .width(8.0)
-                                    .scroller_width(8.0)
-                                    .spacing(4.0),
-                            ))
-                            .width(Length::Fill)
-                            .height(Length::Shrink);
-                        if let Some(hid) = self.hscroll_id {
-                            hscroll = hscroll.id(hid);
-                        }
-                        MediaHorizontalAutoScroller {
-                            child: hscroll.boxed(),
-                        }
-                        .boxed()
-                    } else {
-                        interactive_img
-                    };
-
-                if (is_oversized || is_full_res)
-                    && let Some(zoom_msg) = self.on_toggle_zoom
-                {
-                    let zoom_label = if is_full_res { "[Fit]" } else { "[1:1]" };
-                    let zoom_btn = button(
-                        text(zoom_label)
-                            .size(11)
-                            .wrapping(iced::widget::text::Wrapping::None),
-                    )
-                    .padding([3, 7])
-                    .style(move |_theme, status| {
-                        let hovered = matches!(status, iced::widget::button::Status::Hovered);
-                        iced::widget::button::Style {
-                            background: Some(
-                                if hovered { p.accent } else { p.bg_surface }.into(),
-                            ),
-                            text_color: p.text_primary,
-                            border: iced::Border {
-                                color: if hovered { p.accent } else { p.border_color },
-                                width: 1.0,
-                                radius: 4.0.into(),
-                            },
-                            ..Default::default()
-                        }
-                    })
-                    .on_press(zoom_msg);
-
-                    let mut tight_btn = container(zoom_btn);
-                    if let Some(zid) = self.zoom_button_id {
-                        tight_btn = tight_btn.id(zid);
-                    }
-                    let overlay = container(tight_btn)
-                        .padding(6)
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .align_x(iced::alignment::Horizontal::Right)
-                        .align_y(iced::alignment::Vertical::Top)
-                        .boxed();
-                    iced::widget::Stack::with_children(vec![base_media, overlay]).boxed()
-                } else {
-                    base_media
-                }
+                is_full_res_active = built.is_full_res_active;
+                built.element
             }
             CardMediaKind::AnimatedGif | CardMediaKind::StaticImage => {
                 let shift_zoom = matches!(self.kind, CardMediaKind::StaticImage)
@@ -2604,6 +2463,7 @@ impl<Message> CardMedia<Message> {
                             .boxed();
                         wrap_interactive(
                             thumb_img,
+                            initial_mods,
                             false,
                             self.on_toggle,
                             shift_zoom,
@@ -2618,6 +2478,7 @@ impl<Message> CardMedia<Message> {
                             .boxed();
                         wrap_interactive(
                             loading,
+                            initial_mods,
                             false,
                             self.on_toggle,
                             shift_zoom,
@@ -2633,6 +2494,7 @@ impl<Message> CardMedia<Message> {
                         .boxed();
                     wrap_interactive(
                         loading,
+                        initial_mods,
                         false,
                         self.on_toggle,
                         shift_zoom,
