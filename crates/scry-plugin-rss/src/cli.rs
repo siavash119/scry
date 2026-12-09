@@ -3,97 +3,34 @@
 use std::path::PathBuf;
 
 use scry_core::{CardWidthMode, ScreenshotCaptureScope, ScreenshotStorageMode};
-use scry_runtime::{PluginContext, SharedPrivateBytes, run_agent_async_blocking};
+use scry_runtime::{
+    CliScreenshotArgs, CliScreenshotCapabilities, PluginContext, SharedPrivateBytes,
+    clamp_cli_screenshot_width, cli_invocation_prefix, parse_cli_screenshot_args,
+    run_agent_async_blocking,
+};
 
 use crate::client::RssClient;
 use crate::core::{RssScreenshotJob, RssTabSession, build_screenshot_filename_context};
 use crate::model::{RssEntry, RssRoute, RssSettings};
 use crate::store::RssStore;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RssScreenshotCliArgs {
-    pub target: String,
-    pub entry_filters: Vec<String>,
-    pub width: Option<u32>,
-    pub output: Option<PathBuf>,
-    pub clipboard: bool,
-}
+pub const RSS_CLI_SCREENSHOT_CAPABILITIES: CliScreenshotCapabilities = CliScreenshotCapabilities {
+    supports_expand_images: false,
+    supports_mode: false,
+};
+
+pub type RssScreenshotCliArgs = CliScreenshotArgs;
 
 #[derive(Debug)]
 pub struct PreparedRssCliScreenshot {
     pub job: RssScreenshotJob,
     pub private_bytes: SharedPrivateBytes,
     pub output_path: PathBuf,
-    pub copy_to_clipboard: bool,
     pub entry_count: usize,
 }
 
 pub fn parse_rss_screenshot_cli_args(args: &[String]) -> Result<RssScreenshotCliArgs, String> {
-    let synopsis = "<URL> [--posts <IDS>] [--width <PX>] [-o <PATH>] [--clipboard]";
-    let usage_msg = || format!("Usage: scry rss screenshot {synopsis}");
-
-    let mut parsed = RssScreenshotCliArgs::default();
-    let mut i = 0usize;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        match arg {
-            "--posts" | "-p" => {
-                let Some(next) = args.get(i + 1) else {
-                    return Err("Missing entry IDs after --posts".to_string());
-                };
-                for part in next.split(',') {
-                    let trimmed = part.trim();
-                    if !trimmed.is_empty() && !parsed.entry_filters.iter().any(|p| p == trimmed) {
-                        parsed.entry_filters.push(trimmed.to_string());
-                    }
-                }
-                i += 1;
-            }
-            "--width" | "-w" => {
-                let Some(next) = args.get(i + 1) else {
-                    return Err("Missing pixel width after --width".to_string());
-                };
-                let w = next
-                    .trim()
-                    .parse::<u32>()
-                    .map_err(|_| format!("Invalid --width '{next}' (expected pixel integer)"))?;
-                if !(240..=4096).contains(&w) {
-                    return Err(format!("--width must be between 240 and 4096 (got {w})"));
-                }
-                parsed.width = Some(w);
-                i += 1;
-            }
-            "--output" | "-o" => {
-                let Some(next) = args.get(i + 1) else {
-                    return Err("Missing destination file path after -o/--output".to_string());
-                };
-                parsed.output = Some(PathBuf::from(next));
-                i += 1;
-            }
-            "--clipboard" => {
-                parsed.clipboard = true;
-            }
-            "-h" | "--help" => {
-                return Err(usage_msg());
-            }
-            other if other.starts_with('-') => {
-                return Err(format!("Unknown flag for screenshot: {other}"));
-            }
-            pos => {
-                if parsed.target.is_empty() {
-                    parsed.target = pos.to_string();
-                } else {
-                    return Err(format!("Unexpected extra argument '{pos}'. {}", usage_msg()));
-                }
-            }
-        }
-        i += 1;
-    }
-
-    if parsed.target.trim().is_empty() {
-        return Err(format!("Missing <URL> argument. {}", usage_msg()));
-    }
-    Ok(parsed)
+    parse_cli_screenshot_args(args, "scry rss", "<URL>", RSS_CLI_SCREENSHOT_CAPABILITIES)
 }
 
 fn parse_cli_route(raw: &str) -> Result<RssRoute, String> {
@@ -129,7 +66,20 @@ pub fn prepare_rss_cli_screenshot(
     ctx: &PluginContext,
     args: &[String],
 ) -> Result<PreparedRssCliScreenshot, String> {
-    let parsed = parse_rss_screenshot_cli_args(args)?;
+    let cli_prefix = cli_invocation_prefix(ctx);
+    let parsed = parse_cli_screenshot_args(
+        args,
+        &cli_prefix,
+        "<URL>",
+        RSS_CLI_SCREENSHOT_CAPABILITIES,
+    )?;
+    prepare_rss_cli_screenshot_from_args(ctx, &parsed)
+}
+
+pub fn prepare_rss_cli_screenshot_from_args(
+    ctx: &PluginContext,
+    parsed: &CliScreenshotArgs,
+) -> Result<PreparedRssCliScreenshot, String> {
     let route = parse_cli_route(&parsed.target)?;
     let (settings, store) = open_cli_store(ctx);
 
@@ -195,12 +145,12 @@ pub fn prepare_rss_cli_screenshot(
 
     let captured_entries: Vec<RssEntry> = if full_article {
         sess.entries.first().cloned().into_iter().collect()
-    } else if !parsed.entry_filters.is_empty() {
+    } else if !parsed.posts.is_empty() {
         sess.entries
             .iter()
             .filter(|e| {
                 parsed
-                    .entry_filters
+                    .posts
                     .iter()
                     .any(|f| f == &e.entry_id || f == &e.key.to_string())
             })
@@ -214,16 +164,12 @@ pub fn prepare_rss_cli_screenshot(
         return Err("No matching RSS entries found to screenshot".to_string());
     }
 
-    let render_width = parsed
-        .width
-        .or(ctx.screenshot_render_width)
-        .map(|w| (w as f32).clamp(240.0, 4096.0))
-        .unwrap_or(960.0);
+    let render_width = clamp_cli_screenshot_width(parsed.width) as f32;
     let render_height = 720.0;
     sess.stream.viewport_width = render_width;
     sess.stream.viewport_height = render_height;
 
-    let scope = if full_article || !parsed.entry_filters.is_empty() {
+    let scope = if full_article || !parsed.posts.is_empty() {
         ScreenshotCaptureScope::SelectedOrFocused
     } else {
         ScreenshotCaptureScope::FullStream
@@ -243,7 +189,7 @@ pub fn prepare_rss_cli_screenshot(
         &captured_entries,
     );
 
-    let output_path = if let Some(explicit) = parsed.output {
+    let output_path = if let Some(explicit) = parsed.output.clone() {
         explicit
     } else {
         let base_dir = if ctx.screenshot_storage_mode == ScreenshotStorageMode::RelativeToArchive
@@ -279,7 +225,6 @@ pub fn prepare_rss_cli_screenshot(
         job,
         private_bytes: SharedPrivateBytes::default(),
         output_path,
-        copy_to_clipboard: parsed.clipboard,
         entry_count,
     })
 }

@@ -1,12 +1,14 @@
 //! `egui` `0.38` [`PluginView<RssCore>`] implementation (`RssEguiView`).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use egui::{Frame, Margin, RichText, Stroke};
-use scry_core::{CardMediaTileKind, CardPadding, CardWidthMode, TabId, TimestampDisplayMode};
+use scry_core::{
+    CardMediaTileKind, CardPadding, CardWidthMode, TabId, TabViewCache, TimestampDisplayMode,
+};
 use scry_egui::{
     AppPalette, CardMediaGrid, CardMediaGridTile, CardSlotRects, CustomColorsExt, EguiViewContext,
     EguiVirtualStreamState, IntoRegisteredPlugin, OffscreenRenderOptions,
@@ -20,10 +22,14 @@ use crate::core::{RssCore, RssMessage, RssScreenshotJob, RssTabSession};
 use crate::model::{RssEntry, RssRoute};
 
 #[derive(Default)]
+struct RssEguiTabCache {
+    stream: EguiVirtualStreamState<String>,
+    last_viewport: Option<(f32, f32)>,
+}
+
+#[derive(Default)]
 pub struct RssEguiView {
-    streams: HashMap<TabId, EguiVirtualStreamState<String>>,
-    last_viewport: HashMap<TabId, (f32, f32)>,
-    private_tabs: HashSet<TabId>,
+    tabs: TabViewCache<RssEguiTabCache>,
 }
 
 impl RssEguiView {
@@ -33,11 +39,12 @@ impl RssEguiView {
 
     /// Returns the per-tab [`EguiVirtualStreamState`] if this tab has been viewed.
     pub fn stream_state(&self, tab_id: TabId) -> Option<&EguiVirtualStreamState<String>> {
-        self.streams.get(&tab_id)
+        self.tabs.get(tab_id).map(|t| &t.stream)
     }
 
-    fn ensure_stream_mut(&mut self, tab_id: TabId) -> &mut EguiVirtualStreamState<String> {
-        self.streams.entry(tab_id).or_default()
+    fn ensure_tab_mut(&mut self, tab_id: TabId, is_private: bool) -> &mut RssEguiTabCache {
+        self.tabs
+            .get_or_insert_with(tab_id, is_private, RssEguiTabCache::default)
     }
 
     fn compute_state_hash(
@@ -55,7 +62,7 @@ impl RssEguiView {
             acc.rotate_left(1) ^ u64::from(e.is_read) ^ e.key
         });
         read_mask.hash(&mut h);
-        sess.stream.selection.state_hash().hash(&mut h);
+        sess.stream.layout_geometry_hash().hash(&mut h);
         timestamp_mode.hash(&mut h);
         h.finish()
     }
@@ -595,10 +602,6 @@ impl PluginView<RssCore> for RssEguiView {
         let max_card_w = core.settings.max_card_width as f32;
         let card_outer_w = rss_card_outer_width(width_mode, max_card_w, stream_avail_w);
 
-        if is_priv {
-            self.private_tabs.insert(tab_id);
-        }
-
         if matches!(route, RssRoute::Article { .. }) {
             egui::ScrollArea::vertical()
                 .id_salt(("rss_egui_article", tab_id))
@@ -668,13 +671,12 @@ impl PluginView<RssCore> for RssEguiView {
             state_hash,
             true,
         );
-        let (last_y, last_vp_h) = self
+        let tab_cache = self.ensure_tab_mut(tab_id, is_priv);
+        let (last_y, last_vp_h) = tab_cache
             .last_viewport
-            .get(&tab_id)
-            .copied()
             .unwrap_or((sess.stream.scroll_y, sess.stream.viewport_height));
 
-        let vstate = self.ensure_stream_mut(tab_id);
+        let vstate = &mut tab_cache.stream;
         vstate.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
         vstate.ensure_geometry_keys(width_key, filter_key);
         let total_items = visible_indices.len();
@@ -743,7 +745,7 @@ impl PluginView<RssCore> for RssEguiView {
 
         let new_y = vstate.stream.scroll_y.max(0.0);
         let new_h = vstate.stream.viewport_height.max(0.0);
-        self.last_viewport.insert(tab_id, (new_y, new_h));
+        tab_cache.last_viewport = Some((new_y, new_h));
         if (new_y - last_y).abs() > 1.0 || (new_h - last_vp_h).abs() > 1.0 {
             emit(RssMessage::SyncViewport {
                 tab_id,
@@ -763,33 +765,30 @@ impl PluginView<RssCore> for RssEguiView {
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
-        self.ensure_stream_mut(intent.tab_id)
+        let is_priv = self.tabs.is_private(intent.tab_id);
+        self.ensure_tab_mut(intent.tab_id, is_priv)
+            .stream
             .queue_scroll_intent(intent);
     }
 
+    fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
+        self.tabs.stash(tab_id, is_private);
+    }
+
     fn on_tab_closed(&mut self, tab_id: TabId) {
-        self.streams.remove(&tab_id);
-        self.last_viewport.remove(&tab_id);
-        self.private_tabs.remove(&tab_id);
+        self.tabs.remove(tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
-        self.streams.remove(&tab_id);
-        self.last_viewport.remove(&tab_id);
+        self.tabs.reset(tab_id);
     }
 
     fn on_prune_closed(&mut self, retained_ids: &HashSet<TabId>) {
-        self.streams.retain(|tid, _| retained_ids.contains(tid));
-        self.last_viewport
-            .retain(|tid, _| retained_ids.contains(tid));
-        self.private_tabs.retain(|tid| retained_ids.contains(tid));
+        self.tabs.prune_closed(retained_ids);
     }
 
     fn on_all_private_closed(&mut self) {
-        for tid in self.private_tabs.drain() {
-            self.streams.remove(&tid);
-            self.last_viewport.remove(&tid);
-        }
+        self.tabs.purge_all_private();
     }
 }
 

@@ -1538,6 +1538,17 @@ impl PluginCore for RssCore {
         out
     }
 
+    fn tab_scroll_restore(
+        &self,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        tab_id: TabId,
+    ) -> Option<(scry_runtime::StreamScrollerKind, f32)> {
+        state
+            .tab(tab_id)
+            .filter(|s| s.stream.scroll_y > 0.0)
+            .map(|s| (scry_runtime::StreamScrollerKind::Primary, s.stream.scroll_y))
+    }
+
     fn on_event(
         &mut self,
         ctx: PluginUpdateContext,
@@ -1551,19 +1562,12 @@ impl PluginCore for RssCore {
                 route,
                 is_private,
             } => {
-                let saved_scroll_y = state.tab(tab_id).map_or(0.0, |s| s.stream.scroll_y);
                 let already_loaded = state.tab(tab_id).is_some_and(|s| {
                     s.route == route && (s.feed.is_some() || !s.entries.is_empty() || s.loading)
                 });
                 if !already_loaded {
                     out.tasks =
                         self.load_route_for_tab(tab_id, &route, &mut state, is_private, false);
-                } else if saved_scroll_y > 0.0 {
-                    out = out.with_scroll_intent(ScrollIntent {
-                        tab_id,
-                        scroller: scry_runtime::StreamScrollerKind::Primary,
-                        op: ScrollOp::ScrollToY(saved_scroll_y),
-                    });
                 }
             }
             PluginEvent::ProfilePathsChanged(ctx) => {

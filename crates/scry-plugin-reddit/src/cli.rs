@@ -8,8 +8,10 @@ use scry_core::{
 };
 use scry_runtime::cookies::SharedCookieStore;
 use scry_runtime::{
-    CookieCliTarget, IMPORT_COOKIES_SYNOPSIS, MediaStore, PluginContext, SharedPrivateBytes,
-    UnifiedImportCookiesArgs, execute_import_cookies_cli_on_targets, parse_import_cookies_cli_args,
+    CliScreenshotArgs, CliScreenshotCapabilities, CookieCliTarget, IMPORT_COOKIES_SYNOPSIS,
+    MediaStore, PluginContext, SharedPrivateBytes, UnifiedImportCookiesArgs,
+    clamp_cli_screenshot_width, cli_invocation_prefix, execute_import_cookies_cli_on_targets,
+    parse_cli_screenshot_args, parse_import_cookies_cli_args,
 };
 
 use crate::client::{DEFAULT_REDDIT_BASE_URL, RedditClient, reddit_cookie_domain_specs};
@@ -42,11 +44,7 @@ pub const REDDIT_CLI_SUBCOMMAND_SPECS: &[PluginCliSubcommand] = &[
 pub type ImportCookiesCliArgs = UnifiedImportCookiesArgs;
 
 pub fn reddit_cli_invocation_prefix(ctx: &PluginContext) -> String {
-    if ctx.is_standalone {
-        ctx.app_id.clone()
-    } else {
-        format!("{} {}", ctx.app_id, ctx.plugin_id)
-    }
+    cli_invocation_prefix(ctx)
 }
 
 pub fn parse_import_cookies_args(args: &[String]) -> Result<ImportCookiesCliArgs, String> {
@@ -293,109 +291,29 @@ fn execute_download(ctx: &PluginContext, base_url: &str, args: &[String]) -> Res
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ScreenshotCliArgs {
-    pub target: String,
-    pub post_ids: Vec<String>,
-    pub width: Option<u32>,
-    pub expand_images: bool,
-    pub output: Option<PathBuf>,
-    pub clipboard: bool,
-}
+pub const REDDIT_CLI_SCREENSHOT_CAPABILITIES: CliScreenshotCapabilities =
+    CliScreenshotCapabilities {
+        supports_expand_images: true,
+        supports_mode: false,
+    };
+
+pub type ScreenshotCliArgs = CliScreenshotArgs;
 
 #[derive(Debug)]
 pub struct PreparedRedditCliScreenshot {
     pub job: RedditScreenshotJob,
     pub private_bytes: SharedPrivateBytes,
     pub output_path: PathBuf,
-    pub copy_to_clipboard: bool,
     pub card_count: usize,
 }
 
 pub fn parse_screenshot_cli_args(args: &[String]) -> Result<ScreenshotCliArgs, String> {
-    parse_screenshot_cli_args_with_prefix(args, None)
-}
-
-fn parse_screenshot_cli_args_with_prefix(
-    args: &[String],
-    cli_prefix: Option<&str>,
-) -> Result<ScreenshotCliArgs, String> {
-    let synopsis =
-        "<URL> [--posts <IDS>] [--width <PX>] [--expand-images] [-o <PATH>] [--clipboard]";
-    let usage_msg = || match cli_prefix {
-        Some(prefix) => format!("Usage: {prefix} screenshot {synopsis}"),
-        None => format!("Usage: scry reddit screenshot {synopsis}"),
-    };
-
-    let mut parsed = ScreenshotCliArgs::default();
-    let mut i = 0usize;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        match arg {
-            "--posts" | "-p" => {
-                let Some(next) = args.get(i + 1) else {
-                    return Err("Missing post/comment IDs after --posts".to_string());
-                };
-                for part in next.split(',') {
-                    let trimmed = part.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let id = trimmed.to_string();
-                    if !parsed.post_ids.contains(&id) {
-                        parsed.post_ids.push(id);
-                    }
-                }
-                i += 1;
-            }
-            "--width" | "-w" => {
-                let Some(next) = args.get(i + 1) else {
-                    return Err("Missing pixel width after --width".to_string());
-                };
-                let w = next
-                    .trim()
-                    .parse::<u32>()
-                    .map_err(|_| format!("Invalid --width '{next}' (expected pixel integer)"))?;
-                if !(240..=4096).contains(&w) {
-                    return Err(format!("--width must be between 240 and 4096 (got {w})"));
-                }
-                parsed.width = Some(w);
-                i += 1;
-            }
-            "--expand-images" => {
-                parsed.expand_images = true;
-            }
-            "--output" | "-o" => {
-                let Some(next) = args.get(i + 1) else {
-                    return Err("Missing destination file path after -o/--output".to_string());
-                };
-                parsed.output = Some(PathBuf::from(next));
-                i += 1;
-            }
-            "--clipboard" => {
-                parsed.clipboard = true;
-            }
-            "-h" | "--help" => {
-                return Err(usage_msg());
-            }
-            other if other.starts_with('-') => {
-                return Err(format!("Unknown flag for screenshot: {other}"));
-            }
-            pos => {
-                if parsed.target.is_empty() {
-                    parsed.target = pos.to_string();
-                } else {
-                    return Err(format!("Unexpected extra argument '{pos}'. {}", usage_msg()));
-                }
-            }
-        }
-        i += 1;
-    }
-
-    if parsed.target.trim().is_empty() {
-        return Err(format!("Missing <URL> argument. {}", usage_msg()));
-    }
-    Ok(parsed)
+    parse_cli_screenshot_args(
+        args,
+        "scry reddit",
+        "<URL>",
+        REDDIT_CLI_SCREENSHOT_CAPABILITIES,
+    )
 }
 
 pub fn prepare_reddit_cli_screenshot(
@@ -404,7 +322,20 @@ pub fn prepare_reddit_cli_screenshot(
     args: &[String],
 ) -> Result<PreparedRedditCliScreenshot, String> {
     let cli_prefix = reddit_cli_invocation_prefix(ctx);
-    let parsed = parse_screenshot_cli_args_with_prefix(args, Some(&cli_prefix))?;
+    let parsed = parse_cli_screenshot_args(
+        args,
+        &cli_prefix,
+        "<URL>",
+        REDDIT_CLI_SCREENSHOT_CAPABILITIES,
+    )?;
+    prepare_reddit_cli_screenshot_from_args(ctx, base_url, &parsed)
+}
+
+pub fn prepare_reddit_cli_screenshot_from_args(
+    ctx: &PluginContext,
+    base_url: &str,
+    parsed: &CliScreenshotArgs,
+) -> Result<PreparedRedditCliScreenshot, String> {
     let route = RedditRoute::parse(&parsed.target)
         .ok_or_else(|| format!("Unrecognized Reddit URL: {}", parsed.target))?;
 
@@ -421,7 +352,7 @@ pub fn prepare_reddit_cli_screenshot(
     let route_cloned = route.clone();
     let settings_cloned = settings.clone();
     let expand_images = parsed.expand_images;
-    let post_ids = parsed.post_ids.clone();
+    let post_ids = parsed.posts.clone();
 
     struct PreparedWorkerPayload {
         tab_state: RedditTabSession,
@@ -584,14 +515,10 @@ pub fn prepare_reddit_cli_screenshot(
     .join()
     .map_err(|_| "Screenshot preparation worker thread terminated unexpectedly".to_string())??;
 
-    let render_width = parsed
-        .width
-        .or(ctx.screenshot_render_width)
-        .map(|w| (w as f32).clamp(240.0, 4096.0))
-        .unwrap_or(960.0);
+    let render_width = clamp_cli_screenshot_width(parsed.width) as f32;
     let render_height = 720.0;
 
-    let scope = if parsed.post_ids.is_empty() {
+    let scope = if parsed.posts.is_empty() {
         ScreenshotCaptureScope::FullStream
     } else {
         ScreenshotCaptureScope::SelectedOrFocused
@@ -606,7 +533,7 @@ pub fn prepare_reddit_cli_screenshot(
         &captured_cards,
     );
 
-    let output_path = if let Some(explicit) = parsed.output {
+    let output_path = if let Some(explicit) = parsed.output.clone() {
         explicit
     } else {
         let base_dir = if ctx.screenshot_storage_mode == ScreenshotStorageMode::RelativeToArchive
@@ -640,7 +567,6 @@ pub fn prepare_reddit_cli_screenshot(
         job,
         private_bytes,
         output_path,
-        copy_to_clipboard: parsed.clipboard,
         card_count,
     })
 }
