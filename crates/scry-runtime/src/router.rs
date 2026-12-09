@@ -21,7 +21,7 @@ use crate::plugin::{
     ClipboardPayload, ClipboardReadData, ClipboardReadKind, OpenPanelInfo, PluginCore, PluginEvent,
     PluginHeaderContext, PluginInputEvent, PluginOutcome, PluginSnapshot, PluginStateRef,
     PluginSubscriptions, PluginTask, PluginTopology, PluginUpdateContext, PreparedStreamScreenshot,
-    RegisteredPluginTypes, RouteInPlaceUpdate, SearchStatus,
+    RegisteredPluginTypes, RouteInPlaceUpdate, ScrollIntent, ScrollOp, SearchStatus,
 };
 use crate::profile::{PluginContext, ShellProfile, persist_file_nonblocking};
 use crate::route::{PluginHeaderAction, PluginRoute, PluginSettingsSection, SYSTEM_PLUGIN_ID};
@@ -1151,6 +1151,13 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
             _ => {}
         }
 
+        let restore_tab_id = match &typed_event {
+            PluginEvent::TabActivated { tab_id, .. } | PluginEvent::TabRestored { tab_id, .. } => {
+                Some(*tab_id)
+            }
+            _ => None,
+        };
+
         let topology = PluginTopology::new(
             workspace,
             self.core.id(),
@@ -1162,7 +1169,29 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
             topology,
             media,
         };
-        let out = self.core.on_event(ctx, state, typed_event);
+        let mut out = self.core.on_event(ctx, state, typed_event);
+        if let Some(tab_id) = restore_tab_id {
+            let already_has_scroll_to_y = out.scroll_intents.iter().any(|intent| {
+                intent.tab_id == tab_id && matches!(intent.op, ScrollOp::ScrollToY(_))
+            });
+            if !already_has_scroll_to_y {
+                let state_ref = PluginStateRef {
+                    tabs: &mut self.tabs,
+                    topology,
+                    media,
+                };
+                if let Some((scroller, y)) = self.core.tab_scroll_restore(state_ref, tab_id)
+                    && y.is_finite()
+                    && y > 0.0
+                {
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller,
+                        op: ScrollOp::ScrollToY(y),
+                    });
+                }
+            }
+        }
         (self.map_outcome(out), tab_reset)
     }
 
@@ -3912,6 +3941,264 @@ pub fn collect_view_descendants<'a>(
                 }
                 collect_view_descendants(tab_tree, child_id, out);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod scroll_restore_tests {
+    use super::*;
+    use crate::plugin::StreamScrollerKind;
+    use crate::route::PluginRouteMeta;
+    use scry_core::WindowGeometry;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct TestRoute(String);
+
+    #[derive(Debug, Clone)]
+    struct TestMsg;
+
+    #[derive(Default)]
+    struct TestTabState {
+        scroll_y: f32,
+        emit_explicit_scroll_to_y: Option<f32>,
+    }
+
+    struct ScrollRestorePlugin;
+
+    impl PluginCore for ScrollRestorePlugin {
+        type Route = TestRoute;
+        type Settings = ();
+        type Message = TestMsg;
+        type TabState = TestTabState;
+
+        fn id(&self) -> &'static str {
+            "scroll_test"
+        }
+
+        fn name(&self) -> &'static str {
+            "ScrollTest"
+        }
+
+        fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+            PluginRouteMeta {
+                canonical_uri: Some(format!("scroll://{}", route.0)),
+                default_title: route.0.clone(),
+                icon: String::new(),
+                display_type: "Test".to_string(),
+            }
+        }
+
+        fn parse_url(
+            &mut self,
+            _input: &str,
+            _active_route: Option<&Self::Route>,
+            _is_private: bool,
+        ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+            None
+        }
+
+        fn update(
+            &mut self,
+            _ctx: PluginUpdateContext,
+            _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+            _msg: Self::Message,
+        ) -> PluginOutcome<Self::Route, Self::Message> {
+            PluginOutcome::none()
+        }
+
+        fn on_event(
+            &mut self,
+            _ctx: PluginUpdateContext,
+            state: PluginStateRef<'_, Self::Route, Self::TabState>,
+            event: PluginEvent<Self::Route>,
+        ) -> PluginOutcome<Self::Route, Self::Message> {
+            match event {
+                PluginEvent::TabActivated { tab_id, .. }
+                | PluginEvent::TabRestored { tab_id, .. } => {
+                    if let Some(explicit_y) = state
+                        .tab(tab_id)
+                        .and_then(|s| s.emit_explicit_scroll_to_y)
+                    {
+                        return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::ScrollToY(explicit_y),
+                        });
+                    }
+                    PluginOutcome::none()
+                }
+                _ => PluginOutcome::none(),
+            }
+        }
+
+        fn tab_scroll_restore(
+            &self,
+            state: PluginStateRef<'_, Self::Route, Self::TabState>,
+            tab_id: TabId,
+        ) -> Option<(StreamScrollerKind, f32)> {
+            let tab = state.tab(tab_id)?;
+            Some((StreamScrollerKind::Thread, tab.scroll_y))
+        }
+    }
+
+    fn make_workspace_with_tab(
+        route: &PluginRoute,
+    ) -> (ShellWorkspace, TabId) {
+        let mut tree = TabTree::new();
+        let tab_id = tree.add_tab(None, "Test".to_string(), ShellTabKind::View(route.clone()));
+        let wid = RuntimeWindowId::unique();
+        let (ws, _) = ShellWorkspace::from_single_tree(wid, tree, WindowGeometry::default());
+        (ws, tab_id)
+    }
+
+    #[test]
+    fn test_runtime_router_auto_scroll_restore_on_tab_activated_and_tab_restored() {
+        let mut router = RuntimeRouter::new();
+        router.register_plugin(ScrollRestorePlugin);
+
+        let route = PluginRoute::from_typed(
+            "scroll_test",
+            PluginRouteMeta {
+                canonical_uri: Some("scroll://a".to_string()),
+                default_title: "a".to_string(),
+                icon: String::new(),
+                display_type: "Test".to_string(),
+            },
+            &TestRoute("a".to_string()),
+        )
+        .expect("encode route");
+
+        let (ws, tab_id) = make_workspace_with_tab(&route);
+        let mut media = MediaStore::new();
+        let ctx = PluginUpdateContext {
+            active_tab: Some(tab_id),
+            ..PluginUpdateContext::default()
+        };
+
+        // Seed tab state with scroll_y = 420.5
+        let out_bg = router.dispatch_event(
+            &ws,
+            "scroll_test",
+            ctx,
+            &mut media,
+            PluginEvent::TabOpenedBackground {
+                tab_id,
+                route: route.clone(),
+                is_private: false,
+            },
+        );
+        assert!(
+            out_bg.scroll_intents.is_empty(),
+            "TabOpenedBackground must not emit scroll restore"
+        );
+
+        router
+            .plugin_tabs_mut::<ScrollRestorePlugin>("scroll_test")
+            .expect("tabs mut")
+            .get_mut(tab_id)
+            .expect("tab state")
+            .scroll_y = 420.5;
+
+        // 1. TabActivated emits ScrollOp::ScrollToY(420.5) automatically
+        let out_act = router.dispatch_event(
+            &ws,
+            "scroll_test",
+            ctx,
+            &mut media,
+            PluginEvent::TabActivated {
+                tab_id,
+                route: route.clone(),
+                is_private: false,
+            },
+        );
+        assert_eq!(
+            out_act.scroll_intents,
+            vec![ScrollIntent {
+                tab_id,
+                scroller: StreamScrollerKind::Thread,
+                op: ScrollOp::ScrollToY(420.5),
+            }]
+        );
+
+        // 2. Stash then TabRestored restores scroll_y = 420.5 automatically
+        router
+            .plugin_tabs_mut::<ScrollRestorePlugin>("scroll_test")
+            .expect("tabs mut")
+            .stash_tab(tab_id, false);
+        let out_rest = router.dispatch_event(
+            &ws,
+            "scroll_test",
+            ctx,
+            &mut media,
+            PluginEvent::TabRestored {
+                tab_id,
+                route: route.clone(),
+                is_private: false,
+            },
+        );
+        assert_eq!(
+            out_rest.scroll_intents,
+            vec![ScrollIntent {
+                tab_id,
+                scroller: StreamScrollerKind::Thread,
+                op: ScrollOp::ScrollToY(420.5),
+            }]
+        );
+
+        // 3. Explicit plugin ScrollToY suppresses automatic duplicate
+        router
+            .plugin_tabs_mut::<ScrollRestorePlugin>("scroll_test")
+            .expect("tabs mut")
+            .get_mut(tab_id)
+            .expect("tab state")
+            .emit_explicit_scroll_to_y = Some(99.0);
+        let out_explicit = router.dispatch_event(
+            &ws,
+            "scroll_test",
+            ctx,
+            &mut media,
+            PluginEvent::TabActivated {
+                tab_id,
+                route: route.clone(),
+                is_private: false,
+            },
+        );
+        assert_eq!(
+            out_explicit.scroll_intents,
+            vec![ScrollIntent {
+                tab_id,
+                scroller: StreamScrollerKind::Primary,
+                op: ScrollOp::ScrollToY(99.0),
+            }]
+        );
+
+        // 4. Zero, negative, and NaN scroll_y are skipped
+        for bad_y in [0.0f32, -12.0, f32::NAN, f32::INFINITY] {
+            let tab_state = router
+                .plugin_tabs_mut::<ScrollRestorePlugin>("scroll_test")
+                .expect("tabs mut")
+                .get_mut(tab_id)
+                .expect("tab state");
+            tab_state.emit_explicit_scroll_to_y = None;
+            tab_state.scroll_y = bad_y;
+
+            let out_skip = router.dispatch_event(
+                &ws,
+                "scroll_test",
+                ctx,
+                &mut media,
+                PluginEvent::TabActivated {
+                    tab_id,
+                    route: route.clone(),
+                    is_private: false,
+                },
+            );
+            assert!(
+                out_skip.scroll_intents.is_empty(),
+                "scroll_y={bad_y:?} must not emit ScrollToY"
+            );
         }
     }
 }

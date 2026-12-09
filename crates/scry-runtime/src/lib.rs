@@ -4,6 +4,7 @@ pub mod agent_bridge;
 mod agent_queries;
 pub mod archive_settings_ui;
 pub mod chrome_models;
+pub mod cli_screenshot;
 pub mod cookies;
 pub mod host_effects;
 pub mod http;
@@ -42,6 +43,14 @@ pub use chrome_models::{
     project_closed_history, project_container_mode_bar, project_dormant_plugin_model,
     project_folder_overview_rows, project_node_badge_model, project_sidebar_header_buttons,
     project_sidebar_rows, project_tab_context_menu, project_unclaimed_url_model,
+};
+pub use cli_screenshot::{
+    CliScreenshotArgs, CliScreenshotCapabilities, CliScreenshotParseOutcome,
+    CliScreenshotRenderOutput, CliScreenshotToolkit, DEFAULT_CLI_SCREENSHOT_WIDTH,
+    MAX_CLI_SCREENSHOT_WIDTH, MIN_CLI_SCREENSHOT_WIDTH, NO_UI_RENDERER_SCREENSHOT_ERROR,
+    clamp_cli_screenshot_width, cli_invocation_prefix, cli_screenshot_args_specify_width,
+    finalize_cli_screenshot, parse_cli_screenshot_args, parse_cli_screenshot_args_or_help,
+    resolve_cli_screenshot_toolkit, run_cli_screenshot_outcome, run_cli_screenshot_with_renderers,
 };
 pub use cookies::{
     BrowserCookieImportReport, BrowserKind, CookieCliImportSummary, CookieCliTarget,
