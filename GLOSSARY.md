@@ -254,6 +254,10 @@ _Avoid_: DuplicatedStreamKey, GlobalPluginShortcut
 A Vim-style numeric prefix accumulator (`1`–`9` to start, `0`–`9` to append, capped at `99_999`, cancelled by `Escape`) evaluated by `ShellCore` before Stage 1–4 keybind dispatch to parameterize 1-based absolute item jumps (`[count]g`/`[count]G`), relative step counts (`[count]j`/`k`/`J`/`K`/`h`/`l`/`Ctrl+o`/`i`/`n`/`N`/`{`/`}`/tab stepping), and direct 1-based attachment targeting (`[count]e`/`z`/`Z`).
 _Avoid_: DigitBuffer, RepeatCounter, VimCount
 
+**RefreshWave**:
+A per-tab or per-container in-flight fetch tracker (`done/total`) distinguishing explicit manual refreshes and cold loads (shown on the fixed-width `Refresh` button) from silent background auto-refresh waves (shown on the `Auto` pill) so multi-child containers never flicker between states.
+_Avoid_: LoadingSpinnerFlag, GlobalRefreshingBool, RefreshCounter
+
 **StreamCommand**:
 A typed domain-neutral stream action (focus stepping, edge alignment, viewport scrolling, `StreamJumpList` traversal, `StreamSelection` toggling, filter-stub toggling, attachment cycling, and media zoom) executed directly by `VirtualStream` on behalf of `UnifiedFeed` and participating `PluginCore`s.
 _Avoid_: RawActionString, AppCommand, StreamKeyHandler

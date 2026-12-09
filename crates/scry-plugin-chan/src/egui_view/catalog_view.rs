@@ -102,7 +102,7 @@ pub fn ui_catalog_view(
             {
                 out_messages.push(Message::Catalog(CatalogMessage::FilterChanged(next_filter)));
             }
-            if ui_toolbar_refresh_button(right_ui, core.is_refreshing, &p).clicked() {
+            if ui_toolbar_refresh_button(right_ui, session.manual_refresh_wave(), &p).clicked() {
                 out_messages.push(Message::Catalog(CatalogMessage::Refresh));
             }
         },

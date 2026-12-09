@@ -106,6 +106,16 @@ impl ChanCore {
                     state.set_is_auto_updating(true);
                     let existing_in_ram = state.thread_data().cloned();
                     let explicitly_unarchived = state.explicitly_unarchived();
+                    let mut parent_opt = topo.tab_parent(tab_id);
+                    while let Some(pid) = parent_opt {
+                        if topo.is_container(pid) {
+                            let p_priv = self.is_tab_private(tabs, topo, pid);
+                            tabs.entry_or_default(pid, p_priv)
+                                .background_refresh_mut()
+                                .add_started(1);
+                        }
+                        parent_opt = topo.tab_parent(pid);
+                    }
                     tasks.push(crate::core::tasks::fetch_thread_auto_update_with_opt_out(
                         tab_repo,
                         existing_in_ram,
@@ -333,6 +343,11 @@ impl ChanCore {
                 }
                 let needs_catchup = phase.needs_remote_catchup() && result.is_ok();
                 self.is_refreshing = needs_catchup;
+                if !needs_catchup
+                    && let Some(state) = tabs.get_mut(tab_id)
+                {
+                    state.manual_refresh_mut().clear();
+                }
                 match result {
                     Ok(prepared) => {
                         self.apply_board_page_loaded(
@@ -621,6 +636,11 @@ impl ChanCore {
                 let is_private = self.is_tab_private(tabs, topo, tab_id);
                 let needs_catchup = phase.needs_remote_catchup() && result.is_ok();
                 self.is_refreshing = needs_catchup;
+                if !needs_catchup
+                    && let Some(state) = tabs.get_mut(tab_id)
+                {
+                    state.manual_refresh_mut().clear();
+                }
                 if let Ok(prepared) = result {
                     self.apply_merged_posts_loaded(
                         tabs,
@@ -666,6 +686,11 @@ impl ChanCore {
                 }
                 let needs_catchup = phase.needs_remote_catchup() && result.is_ok();
                 self.is_refreshing = needs_catchup;
+                if !needs_catchup
+                    && let Some(state) = tabs.get_mut(tab_id)
+                {
+                    state.manual_refresh_mut().clear();
+                }
                 match result {
                     Ok(prepared) => {
                         self.apply_catalog_threads_loaded(
@@ -842,6 +867,9 @@ impl ChanCore {
             }
             Message::ArchiveThreadsLoaded { tab_id, result } => {
                 self.is_refreshing = false;
+                if let Some(state) = tabs.get_mut(tab_id) {
+                    state.manual_refresh_mut().clear();
+                }
                 match result {
                     Ok((threads, boards)) => {
                         let is_private = self.is_tab_private(tabs, topo, tab_id);
@@ -856,6 +884,9 @@ impl ChanCore {
             }
             Message::ArchiveThreadsFilteredLoaded { tab_id, result } => {
                 self.is_refreshing = false;
+                if let Some(state) = tabs.get_mut(tab_id) {
+                    state.manual_refresh_mut().clear();
+                }
                 match result {
                     Ok((threads, sites, boards)) => {
                         let is_private = self.is_tab_private(tabs, topo, tab_id);
@@ -872,6 +903,7 @@ impl ChanCore {
                 self.is_refreshing = false;
                 let is_private = self.is_tab_private(tabs, topo, tab_id);
                 let state = tabs.entry_or_default(tab_id, is_private);
+                state.manual_refresh_mut().clear();
                 match result {
                     Ok((report, threads, boards)) => {
                         state.complete_archive_scan(Ok((

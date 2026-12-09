@@ -359,8 +359,15 @@ pub fn ui_post_stream(
                 )));
             }
 
-            if ui_toolbar_refresh_button(right_ui, core.is_refreshing, &p).clicked() {
+            if ui_toolbar_refresh_button(right_ui, session.manual_refresh_wave(), &p).clicked() {
                 out_messages.push(Message::PostStream(PostStreamMessage::Refresh));
+            }
+
+            if let EguiPostStreamVariant::Container { .. } = variant {
+                let bg_wave = session.background_refresh_wave();
+                if bg_wave.is_active() {
+                    ui_toolbar_pill(right_ui, &bg_wave.auto_button_label("⏱ Auto"), &p);
+                }
             }
 
             if let EguiPostStreamVariant::Thread {

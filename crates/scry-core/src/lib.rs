@@ -11,6 +11,7 @@ pub mod bookmarks;
 pub mod keybind;
 pub mod palette;
 pub mod profile;
+pub mod refresh;
 pub mod rich_text;
 pub mod screenshot;
 pub mod tab;
@@ -122,6 +123,7 @@ pub use keybind::{
 pub use palette::{
     CustomColors, PluginThemeOverride, ThemePreset, parse_hex_rgba, resolve_theme_colors,
 };
+pub use refresh::{RefreshWave, TOOLBAR_REFRESH_BUTTON_MIN_WIDTH};
 pub use rich_text::{
     EntityTokenizeOptions, MarkdownLinkTarget, RawEntitySpan, RawEntityToken, RichTextSpan,
     RichTextStyle, decode_html_entities, normalize_match_ranges, parse_markdown_spans,

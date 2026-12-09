@@ -177,6 +177,23 @@ impl ChanCore {
         let auto_scroll_at_bottom = self.settings.auto_scroll_at_bottom;
         let auto_scroll_background_at_bottom = self.settings.auto_scroll_background_at_bottom;
 
+        let needs_remote_catchup = load.result.is_ok() && phase.needs_remote_catchup();
+        if is_auto_update {
+            let mut parent_opt = topo.tab_parent(tab_id);
+            while let Some(pid) = parent_opt {
+                if topo.is_container(pid)
+                    && let Some(p_state) = tabs.get_mut(pid)
+                {
+                    p_state.background_refresh_mut().mark_settled(1);
+                }
+                parent_opt = topo.tab_parent(pid);
+            }
+        } else if !needs_remote_catchup
+            && let Some(state) = tabs.get_mut(tab_id)
+        {
+            state.manual_refresh_mut().clear();
+        }
+
         match load.result {
             Ok(prepared) => {
                 let needs_remote_catchup = phase.needs_remote_catchup();

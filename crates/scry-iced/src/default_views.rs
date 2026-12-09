@@ -1137,7 +1137,10 @@ pub fn view_container_unified_feed<'a>(
     let collapsed_stub_reasons = ctx.collapsed_stub_reasons;
     let toolbar = toolbar_builder
         .push_button(sort_label, DefaultViewMessage::ToggleFeedSortOrder)
-        .push_button("↻ Refresh", DefaultViewMessage::RefreshUnifiedFeed(container_id))
+        .refresh_wave(
+            scry_core::RefreshWave::default(),
+            DefaultViewMessage::RefreshUnifiedFeed(container_id),
+        )
         .search_for_tab(
             container_id,
             "Filter (/regex/i)…",

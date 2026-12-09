@@ -637,15 +637,12 @@ pub(crate) fn ui_toolbar_disabled_button(ui: &mut Ui, label: &str, palette: &App
 
 pub(crate) fn ui_toolbar_refresh_button(
     ui: &mut Ui,
-    is_refreshing: bool,
+    wave: scry_core::RefreshWave,
     palette: &AppPalette,
 ) -> egui::Response {
-    let lbl = if is_refreshing {
-        "⏳ Refreshing"
-    } else {
-        "↻ Refresh"
-    };
-    ui_toolbar_toggle_button(ui, lbl, is_refreshing, palette)
+    let resp = scry_egui::ui_toolbar_refresh_button(ui, wave, palette);
+    record_toolbar_item_width(ui, resp.rect.width());
+    resp
 }
 
 pub(crate) fn ui_toolbar_filter_input(

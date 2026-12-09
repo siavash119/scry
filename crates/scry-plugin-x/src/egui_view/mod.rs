@@ -2775,12 +2775,11 @@ impl PluginView<XCore> for XEguiView {
                     emit(XMessage::ToggleComposerPanel);
                 }
 
-                let refresh_lbl = if tab_opt.is_some_and(|t| t.loading) {
-                    "⏳ Refreshing"
-                } else {
-                    "↻ Refresh"
-                };
-                let r_ref = ui.button(refresh_lbl);
+                let manual_wave = tab_opt.map_or_else(
+                    scry_core::RefreshWave::default,
+                    XTabSession::effective_manual_refresh_wave,
+                );
+                let r_ref = scry_egui::ui_toolbar_refresh_button(ui, manual_wave, &p);
                 record_w(&r_ref);
                 if r_ref.clicked() {
                     emit(XMessage::RefreshTab(tab_id));
@@ -2877,8 +2876,15 @@ impl PluginView<XCore> for XEguiView {
                     emit(XMessage::ToggleMediaOnly(container_id));
                 }
 
+                let bg_wave = tab_opt.map_or_else(
+                    scry_core::RefreshWave::default,
+                    XTabSession::effective_background_refresh_wave,
+                );
                 let auto_on = tab_opt.is_some_and(|t| t.auto_refresh);
-                let r_auto = ui.selectable_label(auto_on, "🔄 Auto");
+                let r_auto = ui.selectable_label(
+                    auto_on || bg_wave.is_active(),
+                    bg_wave.auto_button_label("🔄 Auto"),
+                );
                 record_w(&r_auto);
                 if r_auto.clicked() {
                     emit(XMessage::ToggleAutoRefresh(container_id));
@@ -2894,12 +2900,11 @@ impl PluginView<XCore> for XEguiView {
                 if r_comp.clicked() {
                     emit(XMessage::ToggleComposerPanel);
                 }
-                let refresh_lbl = if tab_opt.is_some_and(|t| t.loading) {
-                    "⏳ Refreshing"
-                } else {
-                    "↻ Refresh"
-                };
-                let r_ref = ui.button(refresh_lbl);
+                let manual_wave = tab_opt.map_or_else(
+                    scry_core::RefreshWave::default,
+                    XTabSession::effective_manual_refresh_wave,
+                );
+                let r_ref = scry_egui::ui_toolbar_refresh_button(ui, manual_wave, &p);
                 record_w(&r_ref);
                 if r_ref.clicked() {
                     emit(XMessage::RefreshTab(container_id));

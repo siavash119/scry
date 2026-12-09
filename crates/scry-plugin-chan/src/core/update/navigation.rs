@@ -679,6 +679,12 @@ impl ChanCore {
         tab_id: TabId,
     ) -> PluginTask<Message> {
         if let Some(tab_kind) = Self::tab_kind(topo, tab_id) {
+            if tabs
+                .get(tab_id)
+                .is_some_and(|s| s.manual_refresh_wave().is_active())
+            {
+                return PluginTask::none();
+            }
             let is_private = self.is_tab_private(tabs, topo, tab_id);
             let scoped_repo = self.scoped_repo_for_tab(tabs, topo, tab_id);
             match &tab_kind {
@@ -686,6 +692,9 @@ impl ChanCore {
                     board_code, page, ..
                 }) => {
                     self.is_refreshing = true;
+                    tabs.entry_or_default(tab_id, is_private)
+                        .manual_refresh_mut()
+                        .start_batch(1);
                     if let Some(state) = tabs.get_mut(tab_id) {
                         state.reset_scroll_and_focus();
                     }
@@ -707,6 +716,9 @@ impl ChanCore {
                     },
                 ) => {
                     self.is_refreshing = true;
+                    tabs.entry_or_default(tab_id, is_private)
+                        .manual_refresh_mut()
+                        .start_batch(1);
                     let site_id = self.route_site_id(route);
                     let clean_key = (
                         site_id,
@@ -738,6 +750,9 @@ impl ChanCore {
                 }
                 TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                     self.is_refreshing = true;
+                    tabs.entry_or_default(tab_id, is_private)
+                        .manual_refresh_mut()
+                        .start_batch(1);
                     if let Some(state) = tabs.get_mut(tab_id) {
                         state.reset_scroll_and_focus();
                     }
@@ -753,6 +768,9 @@ impl ChanCore {
                 }
                 TabKind::Container => {
                     self.is_refreshing = true;
+                    tabs.entry_or_default(tab_id, is_private)
+                        .manual_refresh_mut()
+                        .start_batch(1);
                     let children = Self::collect_child_threads(topo, tab_id);
                     for child in &children {
                         let child_priv = self.is_tab_private(tabs, topo, child.tab_id);
@@ -764,6 +782,9 @@ impl ChanCore {
                 }
                 TabKind::View(ChanRoute::Archive { board_code, site }) => {
                     self.is_refreshing = true;
+                    tabs.entry_or_default(tab_id, is_private)
+                        .manual_refresh_mut()
+                        .start_batch(1);
                     return fetch_archive_threads_filtered(
                         self.repo.maintenance(),
                         tab_id,

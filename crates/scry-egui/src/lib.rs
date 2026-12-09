@@ -77,6 +77,7 @@ pub use media::{
     open_native_media_player, record_tab_private_media, set_active_private_rendering_tab,
     should_push_down_expanded_media, trilinear_mipmap_texture_options,
 };
+pub use default_views::ui_toolbar_refresh_button;
 pub use media_grid::{
     CardMediaGrid, CardMediaGridResponse, CardMediaGridTile, CardMediaTileResponse,
 };

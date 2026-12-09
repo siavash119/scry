@@ -1847,6 +1847,9 @@ impl PluginCore for RedditCore {
         let mut out = PluginOutcome::none();
         match msg {
             RedditMessage::RefreshTab(tab_id) => {
+                if state.tab(tab_id).is_some_and(|s| s.loading) {
+                    return out;
+                }
                 let is_priv = state.is_tab_private(tab_id);
                 if let Some(route) = state.route(tab_id).cloned()
                     && let Some(task) =
