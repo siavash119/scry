@@ -1,7 +1,8 @@
 //! Shared app-wide `RollingCache` prune planner, 30-second throttle, and disk-usage inspector
-//! reused across `ChanPlugin`, `XPlugin`, and `RedditPlugin` (keeping physical `ThreadArchive`
-//! storage layouts distinct per ADR 0017).
+//! reused across all content plugins (keeping physical `ThreadArchive` storage layouts distinct
+//! per ADR 0017).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -110,36 +111,82 @@ impl RollingPruneThrottle {
 }
 
 /// Live disk usage breakdown across the shared app-wide `RollingCache` directory
-/// (`<rolling_cache_root>/{chan,x,reddit}/`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// (`<rolling_cache_root>/<plugin_id>/`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppRollingCacheStats {
-    pub chan_bytes: u64,
-    pub x_bytes: u64,
-    pub reddit_bytes: u64,
+    pub by_plugin: BTreeMap<String, u64>,
     pub other_bytes: u64,
 }
 
 impl AppRollingCacheStats {
-    pub fn total_bytes(self) -> u64 {
-        self.chan_bytes
-            .saturating_add(self.x_bytes)
-            .saturating_add(self.reddit_bytes)
-            .saturating_add(self.other_bytes)
+    /// Returns the cached byte count for a specific plugin ID, or `0` if absent.
+    pub fn plugin_bytes(&self, plugin_id: &str) -> u64 {
+        self.by_plugin.get(plugin_id).copied().unwrap_or(0)
     }
 
-    pub fn summary_line(self, max_size_mib: u32) -> String {
+    pub fn total_bytes(&self) -> u64 {
+        self.by_plugin
+            .values()
+            .fold(self.other_bytes, |acc, &bytes| acc.saturating_add(bytes))
+    }
+
+    pub fn summary_line(&self, max_size_mib: u32) -> String {
         let total = format_bytes_human(self.total_bytes());
         let budget = if max_size_mib == 0 {
             "Unlimited".to_string()
         } else {
             format!("{max_size_mib} MiB")
         };
-        format!(
-            "Total: {total} / {budget} (Chan: {} · X: {} · Reddit: {})",
-            format_bytes_human(self.chan_bytes),
-            format_bytes_human(self.x_bytes),
-            format_bytes_human(self.reddit_bytes),
-        )
+        let mut parts: Vec<String> = self
+            .by_plugin
+            .iter()
+            .map(|(plugin_id, &bytes)| {
+                format!(
+                    "{}: {}",
+                    format_plugin_display_name(plugin_id),
+                    format_bytes_human(bytes)
+                )
+            })
+            .collect();
+        if self.other_bytes > 0 {
+            parts.push(format!("Other: {}", format_bytes_human(self.other_bytes)));
+        }
+        if parts.is_empty() {
+            format!("Total: {total} / {budget}")
+        } else {
+            format!("Total: {total} / {budget} ({})", parts.join(" · "))
+        }
+    }
+}
+
+fn format_plugin_display_name(plugin_id: &str) -> String {
+    match plugin_id {
+        "chan" => "Chan".to_string(),
+        "x" => "X".to_string(),
+        "reddit" => "Reddit".to_string(),
+        "rss" => "RSS".to_string(),
+        other => {
+            let words: Vec<String> = other
+                .split(['_', '-'])
+                .filter(|part| !part.is_empty())
+                .map(|part| {
+                    let mut chars = part.chars();
+                    match chars.next() {
+                        Some(first) => {
+                            let mut titled = first.to_uppercase().to_string();
+                            titled.push_str(chars.as_str());
+                            titled
+                        }
+                        None => String::new(),
+                    }
+                })
+                .collect();
+            if words.is_empty() {
+                other.to_string()
+            } else {
+                words.join(" ")
+            }
+        }
     }
 }
 
@@ -179,13 +226,17 @@ pub fn inspect_app_rolling_cache(rolling_cache_root: &Path) -> AppRollingCacheSt
         return stats;
     };
     for entry in entries.flatten() {
-        let name = entry.file_name();
-        let bytes = dir_size_bytes(&entry.path());
-        match name.to_string_lossy().as_ref() {
-            "chan" => stats.chan_bytes = stats.chan_bytes.saturating_add(bytes),
-            "x" => stats.x_bytes = stats.x_bytes.saturating_add(bytes),
-            "reddit" => stats.reddit_bytes = stats.reddit_bytes.saturating_add(bytes),
-            _ => stats.other_bytes = stats.other_bytes.saturating_add(bytes),
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            let plugin_id = entry.file_name().to_string_lossy().into_owned();
+            let bytes = dir_size_bytes(&path);
+            let slot = stats.by_plugin.entry(plugin_id).or_insert(0);
+            *slot = slot.saturating_add(bytes);
+        } else if meta.is_file() {
+            stats.other_bytes = stats.other_bytes.saturating_add(meta.len());
         }
     }
     stats
@@ -366,18 +417,68 @@ mod tests {
         std::fs::create_dir_all(root.join("chan/4chan/g")).unwrap();
         std::fs::create_dir_all(root.join("x/media")).unwrap();
         std::fs::create_dir_all(root.join("reddit")).unwrap();
+        std::fs::create_dir_all(root.join("rss/feeds")).unwrap();
+        std::fs::create_dir_all(root.join("mastodon/cache")).unwrap();
         std::fs::write(root.join("chan/4chan/g/t.json"), vec![0u8; 500]).unwrap();
         std::fs::write(root.join("x/media/a.jpg"), vec![0u8; 300]).unwrap();
         std::fs::write(root.join("reddit/r.bin"), vec![0u8; 200]).unwrap();
+        std::fs::write(root.join("rss/feeds/item.xml"), vec![0u8; 400]).unwrap();
+        std::fs::write(root.join("mastodon/cache/m.json"), vec![0u8; 150]).unwrap();
+        std::fs::write(root.join("stray.tmp"), vec![0u8; 50]).unwrap();
 
         let stats = inspect_app_rolling_cache(&root);
-        assert_eq!(stats.chan_bytes, 500);
-        assert_eq!(stats.x_bytes, 300);
-        assert_eq!(stats.reddit_bytes, 200);
-        assert_eq!(stats.total_bytes(), 1000);
+        assert_eq!(stats.plugin_bytes("chan"), 500);
+        assert_eq!(stats.plugin_bytes("x"), 300);
+        assert_eq!(stats.plugin_bytes("reddit"), 200);
+        assert_eq!(stats.plugin_bytes("rss"), 400);
+        assert_eq!(stats.plugin_bytes("mastodon"), 150);
+        assert_eq!(stats.plugin_bytes("missing"), 0);
+        assert_eq!(stats.other_bytes, 50);
+        assert_eq!(
+            stats.by_plugin.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec!["chan", "mastodon", "reddit", "rss", "x"]
+        );
+        assert_eq!(stats.total_bytes(), 1600);
 
         let cleared = clear_app_rolling_cache(&root).unwrap();
-        assert_eq!(cleared, 1000);
-        assert_eq!(inspect_app_rolling_cache(&root).total_bytes(), 0);
+        assert_eq!(cleared, 1600);
+        let after = inspect_app_rolling_cache(&root);
+        assert_eq!(after.total_bytes(), 0);
+        assert!(after.by_plugin.is_empty());
+        assert_eq!(after.other_bytes, 0);
+    }
+
+    #[test]
+    fn summary_line_formats_builtin_unknown_and_other_buckets_dynamically() {
+        let empty = AppRollingCacheStats::default();
+        assert_eq!(empty.summary_line(512), "Total: 0 B / 512 MiB");
+        assert_eq!(empty.summary_line(0), "Total: 0 B / Unlimited");
+
+        let mut stats = AppRollingCacheStats::default();
+        stats.by_plugin.insert("chan".to_string(), 2 * 1024);
+        stats.by_plugin.insert("x".to_string(), 1024);
+        stats.by_plugin.insert("reddit".to_string(), 512);
+        stats.by_plugin.insert("rss".to_string(), 3 * 1024);
+        stats.by_plugin.insert("hacker_news".to_string(), 256);
+        stats.by_plugin.insert("lemmy-fed".to_string(), 128);
+        assert_eq!(
+            stats.summary_line(256),
+            "Total: 7 KiB / 256 MiB (Chan: 2 KiB · Hacker News: 256 B · Lemmy Fed: 128 B · Reddit: 512 B · RSS: 3 KiB · X: 1 KiB)"
+        );
+
+        stats.other_bytes = 64;
+        assert_eq!(
+            stats.summary_line(0),
+            "Total: 7 KiB / Unlimited (Chan: 2 KiB · Hacker News: 256 B · Lemmy Fed: 128 B · Reddit: 512 B · RSS: 3 KiB · X: 1 KiB · Other: 64 B)"
+        );
+
+        let only_other = AppRollingCacheStats {
+            by_plugin: BTreeMap::new(),
+            other_bytes: 128,
+        };
+        assert_eq!(
+            only_other.summary_line(100),
+            "Total: 128 B / 100 MiB (Other: 128 B)"
+        );
     }
 }

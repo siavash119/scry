@@ -2052,7 +2052,7 @@ impl SettingsController {
                 card_id: "scry_settings_archiving_cache_card".to_string(),
                 id_prefix: "global".to_string(),
                 title: "Archiving & Rolling Cache".to_string(),
-                subtitle: "Global defaults and shared app-wide RollingCache budget across Chan, X, and Reddit (Private tabs never write to disk).".to_string(),
+                subtitle: "Global defaults and shared app-wide RollingCache budget across all plugins (Private tabs never write to disk).".to_string(),
                 inherit_toggle: None,
                 active_settings: self.settings.archive,
                 max_age_draft: self.archive_drafts.max_age_days.clone(),
