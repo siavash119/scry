@@ -102,7 +102,6 @@ impl RedditIcedView {
         collapsed_xor.hash(&mut h);
         sess.revealed_sensitive.len().hash(&mut h);
         sess.revealed_stubs.len().hash(&mut h);
-        sess.downloaded_media.len().hash(&mut h);
         sess.stream.expanded_media.len().hash(&mut h);
         sess.stream.zoomed_media.len().hash(&mut h);
         sess.stream.selection.state_hash().hash(&mut h);

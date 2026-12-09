@@ -72,7 +72,6 @@ impl RssIcedView {
         sess.filter_query.hash(&mut h);
         sess.entries.len().hash(&mut h);
         sess.subscriptions.len().hash(&mut h);
-        sess.downloaded_media.len().hash(&mut h);
         let read_mask: u64 = sess.entries.iter().fold(0u64, |acc, e| {
             acc.rotate_left(1) ^ u64::from(e.is_read) ^ e.key
         });
