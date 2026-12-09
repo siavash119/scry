@@ -2854,6 +2854,7 @@ impl PluginCore for RedditCore {
                 route,
                 is_private,
             } => {
+                let saved_scroll_y = state.tab(tab_id).map_or(0.0, |s| s.stream.scroll_y);
                 let already_loaded = state.tab(tab_id).is_some_and(|s| {
                     s.route == route && (s.listing.is_some() || s.thread.is_some() || s.loading)
                 });
@@ -2862,6 +2863,12 @@ impl PluginCore for RedditCore {
                         self.load_route_for_tab(tab_id, &route, &mut state, is_private, false)
                 {
                     out.tasks = task;
+                } else if already_loaded && saved_scroll_y > 0.0 {
+                    out = out.with_scroll_intent(ScrollIntent {
+                        tab_id,
+                        scroller: scry_runtime::StreamScrollerKind::Primary,
+                        op: ScrollOp::ScrollToY(saved_scroll_y),
+                    });
                 }
             }
             PluginEvent::AllPrivateClosed => {

@@ -524,7 +524,7 @@ pub fn execute_scroll_intents_with_animation<M: MaybeSend + 'static>(
                     x: None,
                     y: Some(*y),
                 },
-                anim,
+                scroll_animation(false),
             ),
             ScrollOp::AlignItem {
                 item_key,
