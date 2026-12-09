@@ -15,6 +15,7 @@ pub mod rich_text;
 pub mod screenshot;
 pub mod tab;
 pub mod tab_store;
+pub mod tab_view_cache;
 pub mod universal_card;
 pub mod virtual_stream;
 pub mod workspace;
@@ -153,6 +154,7 @@ pub use tab::{
     sanitize_tab_title,
 };
 pub use tab_store::PluginTabStore;
+pub use tab_view_cache::TabViewCache;
 pub use workspace::{
     ClosedHistorySlice, HistoryDirection, HistoryPruneOp, SubtreeDropPos, TabModifyOp, TabStep,
     TreeArrange, WindowGeometry, WindowWorkspace, WorkspaceEffects, WorkspaceSession,

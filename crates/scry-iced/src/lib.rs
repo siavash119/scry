@@ -24,6 +24,7 @@ pub mod settings_form;
 pub mod settings_view;
 pub mod shell;
 pub mod sidebar;
+pub mod tab_view_cache;
 pub mod theme;
 pub mod toolbar;
 pub mod universal_card;
@@ -192,6 +193,7 @@ pub use sidebar::{
     sidebar_tab_row_id, sidebar_tabs_scrollable_id, sidebar_url_input_id,
     tab_rename_input_id, truncate_tab_title,
 };
+pub use tab_view_cache::RwLockTabViewCache;
 pub use theme::{
     AppPalette, CustomColorsExt, DARK_PALETTE, LIGHT_PALETTE, checkbox_style, color_to_hex,
     contrast_text_on_color, contrast_text_on_highlight, hex_to_color, palette_to_iced_theme,
