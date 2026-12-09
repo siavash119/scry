@@ -1057,12 +1057,12 @@ fn byte_offset_to_iced_position(text: &str, target_byte: usize) -> iced::widget:
 
 const MAX_HYDRATED_ICED_TABS: usize = 24;
 
-/// `TabId`-keyed Iced presentation cache store owning per-tab [`ChanTabViewCache`] instances and
-/// [`QuickReplyComposerCache`], pruned on tab close/stash/reset and purged on `PrivateTab` close / `AllPrivateClosed`.
+/// `TabId`-keyed Iced presentation cache store owning per-tab [`ChanTabViewCache`] instances via
+/// [`scry_core::TabViewCache`] and [`QuickReplyComposerCache`], stashed/pruned on tab close and
+/// purged on `PrivateTab` close / `AllPrivateClosed`.
 #[derive(Default)]
 pub struct ChanViewCaches {
-    tabs: HashMap<TabId, ChanTabViewCache>,
-    private_tabs: HashSet<TabId>,
+    tabs: scry_core::TabViewCache<ChanTabViewCache>,
     active_lru: std::collections::VecDeque<TabId>,
     pub default_tab: ChanTabViewCache,
     pub quick_reply_cache: QuickReplyComposerCache,
@@ -1074,30 +1074,27 @@ impl ChanViewCaches {
     }
 
     pub fn contains_tab(&self, tab_id: TabId) -> bool {
-        self.tabs.contains_key(&tab_id)
+        self.tabs.has_live(tab_id)
     }
 
     pub fn tabs_is_empty(&self) -> bool {
-        self.tabs.is_empty()
+        self.tabs.live_len() == 0
     }
 
     pub fn is_tab_tracked_private(&self, tab_id: TabId) -> bool {
-        self.private_tabs.contains(&tab_id)
+        self.tabs.is_private(tab_id)
     }
 
     pub fn get(&self, tab_id: TabId) -> Option<&ChanTabViewCache> {
-        self.tabs.get(&tab_id)
+        self.tabs.get(tab_id)
     }
 
     pub fn get_or_default(&self, tab_id: TabId) -> &ChanTabViewCache {
-        self.tabs.get(&tab_id).unwrap_or(&self.default_tab)
+        self.tabs.get(tab_id).unwrap_or(&self.default_tab)
     }
 
     pub fn entry_mut(&mut self, tab_id: TabId, is_private: bool) -> &mut ChanTabViewCache {
-        if is_private {
-            self.private_tabs.insert(tab_id);
-        }
-        self.tabs.entry(tab_id).or_default()
+        self.tabs.get_or_default(tab_id, is_private)
     }
 
     pub(crate) fn touch_lru_and_evict_excess(&mut self, active_id: TabId) {
@@ -1108,7 +1105,7 @@ impl ChanViewCaches {
         while self.active_lru.len() > MAX_HYDRATED_ICED_TABS {
             if let Some(evict_id) = self.active_lru.pop_front()
                 && evict_id != active_id
-                && let Some(cache) = self.tabs.get_mut(&evict_id)
+                && let Some(cache) = self.tabs.get_mut(evict_id)
             {
                 cache.evict_body_pool();
             }
@@ -1146,7 +1143,7 @@ impl ChanViewCaches {
         {
             let prev_draft_epoch = self
                 .tabs
-                .get(&act_id)
+                .get(act_id)
                 .map_or(0, |c| c.synced_revisions.draft_epoch);
             let is_priv = store.is_tab_private(act_id);
             let cache = self.entry_mut(act_id, is_priv);
@@ -1159,7 +1156,7 @@ impl ChanViewCaches {
             self.touch_lru_and_evict_excess(act_id);
         }
 
-        let warm_ids: Vec<TabId> = self.tabs.keys().copied().collect();
+        let warm_ids: Vec<TabId> = self.tabs.iter().map(|(id, _)| id).collect();
         for tid in warm_ids {
             if Some(tid) == active_tab {
                 continue;
@@ -1167,7 +1164,7 @@ impl ChanViewCaches {
             let Some(session) = store.get(tid) else {
                 continue;
             };
-            let Some(cache) = self.tabs.get_mut(&tid) else {
+            let Some(cache) = self.tabs.get_mut(tid) else {
                 continue;
             };
             if cache.body_pool_evicted {
@@ -1188,7 +1185,7 @@ impl ChanViewCaches {
     }
 
     pub fn reconcile_live_tabs(&mut self, store: &PluginTabStore<TabSession>) {
-        if self.tabs.is_empty() {
+        if self.tabs.live_len() == 0 {
             for (tab_id, session) in store.iter_live().take(MAX_HYDRATED_ICED_TABS) {
                 if session.revisions() != SessionRevisions::default()
                     || !session.nested_quotes().is_empty()
@@ -1216,39 +1213,37 @@ impl ChanViewCaches {
     }
 
     pub fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
-        self.tabs.remove(&tab_id);
+        let was_priv = self.tabs.is_private(tab_id) || is_private;
+        self.tabs.stash(tab_id, was_priv);
         self.active_lru.retain(|&id| id != tab_id);
-        let was_priv = self.private_tabs.remove(&tab_id) || is_private;
         if was_priv {
             self.clear_quick_reply_captcha_cache();
         }
     }
 
     pub fn on_tab_closed(&mut self, tab_id: TabId) {
-        self.tabs.remove(&tab_id);
+        self.tabs.remove(tab_id);
         self.active_lru.retain(|&id| id != tab_id);
-        self.private_tabs.remove(&tab_id);
         self.clear_quick_reply_captcha_cache();
     }
 
     pub fn on_tab_reset(&mut self, tab_id: TabId) {
-        self.tabs.remove(&tab_id);
+        let was_priv = self.tabs.is_private(tab_id);
+        self.tabs.reset(tab_id);
         self.active_lru.retain(|&id| id != tab_id);
-        if self.private_tabs.contains(&tab_id) {
+        if was_priv {
             self.clear_quick_reply_captcha_cache();
         }
     }
 
     pub fn on_prune_closed(&mut self, retained_ids: &HashSet<TabId>) {
-        self.tabs.retain(|id, _| retained_ids.contains(id));
-        self.active_lru.retain(|id| retained_ids.contains(id));
-        self.private_tabs.retain(|id| retained_ids.contains(id));
+        self.tabs.prune_closed(retained_ids);
+        self.active_lru.retain(|id| self.tabs.has_live(*id));
     }
 
     pub fn on_all_private_closed(&mut self) {
-        let priv_ids: Vec<TabId> = self.private_tabs.drain().collect();
-        for id in priv_ids {
-            self.tabs.remove(&id);
+        let purged = self.tabs.purge_all_private();
+        for (id, _) in purged {
             self.active_lru.retain(|&lid| lid != id);
         }
         self.clear_quick_reply_captcha_cache();

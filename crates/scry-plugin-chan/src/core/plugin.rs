@@ -11,7 +11,7 @@ use scry_runtime::{
     PluginHeaderAction, PluginHeaderContext, PluginInputEvent, PluginOutcome, PluginPanelAction,
     PluginRouteMeta, PluginSettingsSection, PluginSnapshot, PluginStateRef, PluginSubscriptions,
     PluginTask, PluginTimerSpec, PluginUpdateContext, PluginWakeupSpec, SearchStatus,
-    SettingsSectionSpec,
+    SettingsSectionSpec, StreamScrollerKind,
 };
 
 use crate::core::tasks::{
@@ -1331,6 +1331,27 @@ impl PluginCore for ChanCore {
                 out
             }
         }
+    }
+
+    fn tab_scroll_restore(
+        &self,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        tab_id: TabId,
+    ) -> Option<(StreamScrollerKind, f32)> {
+        let route = state.topology.route(tab_id)?;
+        let tab = state.tabs.get(tab_id)?;
+        let scroller = match route {
+            ChanRoute::Thread { .. } if tab.thread_data().is_some() => StreamScrollerKind::Thread,
+            ChanRoute::Board { .. } if tab.board_data().is_some() => StreamScrollerKind::Board,
+            ChanRoute::Catalog { .. } if tab.catalog_data().is_some() => {
+                StreamScrollerKind::Catalog
+            }
+            ChanRoute::Archive { .. } if tab.archive_threads().is_some() => {
+                StreamScrollerKind::Archive
+            }
+            _ => return None,
+        };
+        Some((scroller, tab.scroll_y()))
     }
 
     fn on_input(
