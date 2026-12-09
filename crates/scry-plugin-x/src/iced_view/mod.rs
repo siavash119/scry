@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 
 use scry_core::{
     CardWidthMode, MIN_NESTED_CARD_WIDTH_PX, NESTED_CARD_RAIL_INDENT_PX,
-    NESTED_CARD_RAIL_OVERHEAD_PX, NestedCardWidthTree, PluginTabStore, TabId,
+    NESTED_CARD_RAIL_OVERHEAD_PX, NestedCardWidthTree, PluginTabStore, TabId, TabViewCache,
     TimestampDisplayMode, child_nested_avail_width, clamp_stream_item_key,
     nested_card_rail_overhead, resolve_nested_tree_outer_widths,
 };
@@ -142,8 +142,7 @@ fn x_nested_media_tile_hscroll_id(tab_id: TabId, path_slice: &[u64], tile_idx: u
 
 #[derive(Debug, Default)]
 pub struct XIcedView {
-    controllers: HashMap<TabId, VirtualStreamController<XSubKey>>,
-    stashed_controllers: HashMap<TabId, (VirtualStreamController<XSubKey>, bool)>,
+    controllers: TabViewCache<VirtualStreamController<XSubKey>>,
     composer_buffers: XIcedComposerBuffers,
     smooth_wheel_scrolling: bool,
     smooth_keyboard_scrolling: bool,
@@ -158,22 +157,23 @@ impl XIcedView {
     }
 
     pub fn has_stashed_tab(&self, tab_id: TabId) -> bool {
-        self.stashed_controllers.contains_key(&tab_id)
+        self.controllers.has_stashed(tab_id)
     }
 
     pub fn has_live_tab(&self, tab_id: TabId) -> bool {
-        self.controllers.contains_key(&tab_id)
+        self.controllers.has_live(tab_id)
     }
 
     pub fn controller(&self, tab_id: TabId) -> Option<&VirtualStreamController<XSubKey>> {
-        self.controllers.get(&tab_id)
+        self.controllers.get(tab_id)
     }
 
-    fn ensure_controller_mut(&mut self, tab_id: TabId) -> &mut VirtualStreamController<XSubKey> {
-        let stashed = &mut self.stashed_controllers;
-        self.controllers
-            .entry(tab_id)
-            .or_insert_with(|| stashed.remove(&tab_id).map(|(c, _)| c).unwrap_or_default())
+    fn ensure_controller_mut(
+        &mut self,
+        tab_id: TabId,
+        is_private: bool,
+    ) -> &mut VirtualStreamController<XSubKey> {
+        self.controllers.get_or_default(tab_id, is_private)
     }
 
     fn resolve_projection(core: &XCore, tab: &XTabSession) -> XStreamProjection {
@@ -281,7 +281,7 @@ impl XIcedView {
         };
 
         let fallback_ctrl = VirtualStreamController::<XSubKey>::new();
-        let ctrl = self.controllers.get(&tab_id).unwrap_or(&fallback_ctrl);
+        let ctrl = self.controllers.get(tab_id).unwrap_or(&fallback_ctrl);
         let focused_idx = tab.stream.focused_idx.min(items.len() - 1);
 
         let mut config = VirtualStreamConfig::new(x_scroller_id(tab_id)).focused(Some(focused_idx));
@@ -547,8 +547,7 @@ impl XIcedView {
         pin_xor.hash(&mut h);
         tab.auto_refresh.hash(&mut h);
         core.settings.blur_sensitive_media.hash(&mut h);
-        tab.stream.expansion_state_hash().hash(&mut h);
-        tab.stream.selection.state_hash().hash(&mut h);
+        tab.stream.layout_geometry_hash().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
         tab.user_profile.is_some().hash(&mut h);
         tab.trend_locations.len().hash(&mut h);
@@ -2078,7 +2077,7 @@ impl PluginView<XCore> for XIcedView {
         let sw = self.smooth_wheel_scrolling;
         let sk = self.smooth_keyboard_scrolling;
         for (tid, tstate) in tabs.iter_live() {
-            let ctrl = self.ensure_controller_mut(tid);
+            let ctrl = self.ensure_controller_mut(tid, tabs.is_tab_private(tid));
             ctrl.set_smooth_scrolling(sw, sk);
             ctrl.stream.focused_idx = tstate.stream.focused_idx;
             ctrl.stream.sub_focus = tstate.stream.sub_focus;
@@ -2493,10 +2492,7 @@ impl PluginView<XCore> for XIcedView {
                 let scroller_id = x_scroller_id(tab_id);
                 let is_priv = state.is_tab_private(tab_id);
                 let est_heights = {
-                    let stashed = &mut self.stashed_controllers;
-                    let ctrl = self.controllers.entry(tab_id).or_insert_with(|| {
-                        stashed.remove(&tab_id).map(|(c, _)| c).unwrap_or_default()
-                    });
+                    let ctrl = self.controllers.get_or_default(tab_id, is_priv);
                     let Some(tab) = state.tab(tab_id) else {
                         return (None, Task::none());
                     };
@@ -2538,7 +2534,7 @@ impl PluginView<XCore> for XIcedView {
                         },
                     )
                 };
-                let ctrl = self.ensure_controller_mut(tab_id);
+                let ctrl = self.ensure_controller_mut(tab_id, is_priv);
                 let resolve_card = |idx: usize, sub: Option<&XSubKey>| {
                     if let Some(XSubKey::NestedPost { path, .. }) = sub
                         && path.len >= 2
@@ -2632,7 +2628,7 @@ impl PluginView<XCore> for XIcedView {
             };
             let items = core.projected_items_for_tab(tab);
             let item_keys: Vec<u64> = items.iter().map(XStreamItem::stream_key).collect();
-            let ctrl = self.ensure_controller_mut(tid);
+            let ctrl = self.ensure_controller_mut(tid, state.is_tab_private(tid));
             let is_scroll_by = matches!(intent.op, scry_runtime::ScrollOp::ScrollBy(_));
             ctrl.set_smooth_scrolling(smooth_w, smooth_k);
             ctrl.stream.focused_idx = tab.stream.focused_idx;
@@ -2810,10 +2806,15 @@ impl PluginView<XCore> for XIcedView {
         event: &scry_iced::PluginEvent<XRoute>,
         scroll_intents: &[ScrollIntent],
     ) -> Task<ViewEvent<XMessage, Self::ViewMessage>> {
-        if let scry_iced::PluginEvent::TabRestored { tab_id, .. }
-        | scry_iced::PluginEvent::TabActivated { tab_id, .. } = event
+        if let scry_iced::PluginEvent::TabRestored {
+            tab_id, is_private, ..
+        }
+        | scry_iced::PluginEvent::TabActivated {
+            tab_id, is_private, ..
+        } = event
         {
-            let ctrl = self.ensure_controller_mut(*tab_id);
+            let eff_priv = *is_private || state.is_tab_private(*tab_id);
+            let ctrl = self.ensure_controller_mut(*tab_id, eff_priv);
             if let Some(tab) = state.tab(*tab_id) {
                 ctrl.stream.focused_idx = tab.stream.focused_idx;
                 ctrl.stream.sub_focus = tab.stream.sub_focus;
@@ -2845,29 +2846,23 @@ impl PluginView<XCore> for XIcedView {
     }
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
-        if let Some(ctrl) = self.controllers.remove(&tab_id) {
-            self.stashed_controllers.insert(tab_id, (ctrl, is_private));
-        } else if let Some(entry) = self.stashed_controllers.get_mut(&tab_id) {
-            entry.1 |= is_private;
-        }
+        self.controllers.stash(tab_id, is_private);
     }
 
     fn on_tab_closed(&mut self, tab_id: TabId) {
-        self.controllers.remove(&tab_id);
-        self.stashed_controllers.remove(&tab_id);
+        self.controllers.remove(tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
-        self.controllers.remove(&tab_id);
+        self.controllers.reset(tab_id);
     }
 
     fn on_prune_closed(&mut self, retained_ids: &HashSet<TabId>) {
-        self.stashed_controllers
-            .retain(|tid, _| retained_ids.contains(tid));
+        self.controllers.prune_closed(retained_ids);
     }
 
     fn on_all_private_closed(&mut self) {
-        self.stashed_controllers.retain(|_, (_, is_priv)| !*is_priv);
+        self.controllers.purge_all_private();
         self.composer_buffers.private_content = text_editor::Content::new();
         self.composer_buffers.private_synced.clear();
     }
