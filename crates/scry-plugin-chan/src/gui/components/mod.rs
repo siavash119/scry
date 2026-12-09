@@ -75,7 +75,7 @@ impl<'a, 'h> ViewContext<'a, 'h> {
         );
         self.repo
             .peek_media(self.is_private, &f_ref)
-            .map(|p| self.media.resolve_handle(&p))
+            .map(|p| self.media.resolve_handle_nonblocking(&p))
     }
 
     /// Resolves a post's flag handle (`post.flag_ref()` / `post.country`) across multi-site stores.
@@ -90,7 +90,7 @@ impl<'a, 'h> ViewContext<'a, 'h> {
         })?;
         self.repo
             .peek_media(self.is_private, &f_ref)
-            .map(|p| self.media.resolve_handle(&p))
+            .map(|p| self.media.resolve_handle_nonblocking(&p))
     }
 
     /// Returns the maximum outer width in pixels for a post card inside an available stream width.

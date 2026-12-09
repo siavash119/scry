@@ -1889,6 +1889,13 @@ fn test_animated_gif_playback_across_virtual_stream_warm_downloaded_and_private_
     .expect("tiny-skia renderer");
     let mut tree = iced::advanced::widget::Tree::empty();
 
+    // Frame 1 enqueues non-blocking preview decode with exact placeholder bounds; Frame 2 draws decoded JPEG
+    let (thumb_100_f1, _) = sample_media_pixel(&mut app, &mut renderer, &mut tree, 100);
+    assert!((thumb_100_f1.width - 200.0).abs() < 2.0 && (thumb_100_f1.height - 129.0).abs() < 2.0);
+    assert!(
+        app.media_cache()
+            .wait_for_background_idle(std::time::Duration::from_secs(10))
+    );
     let (thumb_100, px_thumb) = sample_media_pixel(&mut app, &mut renderer, &mut tree, 100);
     assert!((thumb_100.width - 200.0).abs() < 2.0 && (thumb_100.height - 129.0).abs() < 2.0);
     assert!(px_thumb[2] > 180, "Initial thumbnail must render blue JPEG");

@@ -835,29 +835,39 @@ fn paint_sensitive_blurred_cell(
     let [r, g, b, _] = p.bg_surface.to_srgba_unmultiplied();
 
     // Paint a coarse 8x6 blurred color grid sampled from the preview buffer when present
-    if let Some(ref tk) = tile.thumbnail_key
-        && let Some(buf) = store.resolve_preview_buffer(tk)
-    {
-        let grid_rgba = blur_rgba_box(&buf, [r, g, b]);
-        if grid_rgba.len() == (BLUR_COLS as usize) * (BLUR_ROWS as usize) * 4 {
-            let cell_w = tile_rect.width() / (BLUR_COLS as f32);
-            let cell_h = tile_rect.height() / (BLUR_ROWS as f32);
-            for ry in 0..BLUR_ROWS {
-                for cx in 0..BLUR_COLS {
-                    let dst = ((ry * BLUR_COLS + cx) as usize) * 4;
-                    let c = Color32::from_rgb(
-                        grid_rgba[dst],
-                        grid_rgba[dst + 1],
-                        grid_rgba[dst + 2],
-                    );
-                    let sub_rect = Rect::from_min_size(
-                        Pos2::new(
-                            tile_rect.min.x + (cx as f32) * cell_w,
-                            tile_rect.min.y + (ry as f32) * cell_h,
-                        ),
-                        Vec2::new(cell_w + 0.5, cell_h + 0.5),
-                    );
-                    painter.rect_filled(sub_rect, CornerRadius::ZERO, c);
+    if let Some(ref tk) = tile.thumbnail_key {
+        let preview_buf = if for_screenshot || store.is_ephemeral_capture_scope() {
+            store.resolve_preview_buffer(tk)
+        } else if let Some((_, buf)) = store.peek_preview_buffer(tk) {
+            Some(buf)
+        } else {
+            store.enqueue_preview_decode(tk.clone());
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(32));
+            None
+        };
+        if let Some(buf) = preview_buf {
+            let grid_rgba = blur_rgba_box(&buf, [r, g, b]);
+            if grid_rgba.len() == (BLUR_COLS as usize) * (BLUR_ROWS as usize) * 4 {
+                let cell_w = tile_rect.width() / (BLUR_COLS as f32);
+                let cell_h = tile_rect.height() / (BLUR_ROWS as f32);
+                for ry in 0..BLUR_ROWS {
+                    for cx in 0..BLUR_COLS {
+                        let dst = ((ry * BLUR_COLS + cx) as usize) * 4;
+                        let c = Color32::from_rgb(
+                            grid_rgba[dst],
+                            grid_rgba[dst + 1],
+                            grid_rgba[dst + 2],
+                        );
+                        let sub_rect = Rect::from_min_size(
+                            Pos2::new(
+                                tile_rect.min.x + (cx as f32) * cell_w,
+                                tile_rect.min.y + (ry as f32) * cell_h,
+                            ),
+                            Vec2::new(cell_w + 0.5, cell_h + 0.5),
+                        );
+                        painter.rect_filled(sub_rect, CornerRadius::ZERO, c);
+                    }
                 }
             }
         }

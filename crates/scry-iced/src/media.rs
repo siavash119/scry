@@ -2392,7 +2392,7 @@ impl<Message> CardMedia<Message> {
         let media_inner: iced::Element<'a, Message> = match &self.kind {
             CardMediaKind::Video { badge_label } => {
                 let thumb_el: iced::Element<'a, Message> = if let Some(ref tk) = self.thumbnail_key {
-                    let handle = cache.resolve_handle(tk.clone());
+                    let handle = cache.resolve_handle_nonblocking(tk.clone());
                     image(handle)
                         .width(Length::Fixed(thumb_px_w))
                         .height(Length::Fixed(thumb_px_h))
@@ -2595,7 +2595,7 @@ impl<Message> CardMedia<Message> {
                     .then(|| self.on_toggle_zoom.clone())
                     .flatten();
                 if let Some(ref tk) = self.thumbnail_key {
-                    let handle = cache.resolve_handle(tk.clone());
+                    let handle = cache.resolve_handle_nonblocking(tk.clone());
                     if handle_pixel_dimensions(&handle).is_some() {
                         let thumb_img = image(handle)
                             .width(Length::Fixed(thumb_px_w))

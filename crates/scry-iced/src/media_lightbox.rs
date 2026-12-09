@@ -442,13 +442,13 @@ fn resolve_lightbox_handle(
         return Some(gif_handle);
     }
 
-    let primary = media.resolve_handle_ref(&item.media_key);
+    let primary = media.resolve_handle_ref_nonblocking(&item.media_key);
     if handle_pixel_dimensions(&primary).is_some() {
         return Some(primary);
     }
 
     if let Some(thumb_key) = &item.fallback_thumbnail {
-        let thumb = media.resolve_handle_ref(thumb_key);
+        let thumb = media.resolve_handle_ref_nonblocking(thumb_key);
         if handle_pixel_dimensions(&thumb).is_some() {
             return Some(thumb);
         }

@@ -199,7 +199,7 @@ impl CatalogView {
         let (tw, th, slot_h) = (metrics.thumb_w, metrics.thumb_h, metrics.slot_h);
 
         let media_inner: Element<'a, CatalogMessage> = if let Some(ref key) = thumb_key {
-            image(ctx.media.resolve_handle(key))
+            image(ctx.media.resolve_handle_nonblocking(key))
                 .width(Length::Fixed(tw))
                 .height(Length::Fixed(th))
                 .content_fit(ContentFit::Contain)
