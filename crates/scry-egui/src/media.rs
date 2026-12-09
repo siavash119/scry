@@ -9,10 +9,7 @@ use scry_core::{
     CardMediaSpec, ImageScalingMode, MediaExpansionMode, MediaKey, TabId, clamp_stream_item_key,
 };
 use scry_runtime::{MediaStore, SharedPrivateBytes};
-use egui::{
-    Align, CornerRadius, Frame, Id, Image, Layout, Margin, PointerButton, Pos2, Rect, RichText,
-    ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2,
-};
+use egui::{Align, CornerRadius, Frame, Id, Image, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2};
 
 pub use scry_core::{
     HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, MIN_SIDE_BY_SIDE_TEXT_WIDTH,
@@ -21,11 +18,11 @@ pub use scry_core::{
 };
 pub use scry_runtime::{ExternalMediaPlayer, open_native_media_player};
 
-use crate::theme::AppPalette;
-use crate::universal_card::{
-    active_hscroll_step_for, mark_card_pointer_consumed, mark_middle_reserved_for_autoscroll,
-    register_hscroll_media_region,
+use crate::expanded_media::{
+    ExpandedMediaKind, ExpandedMediaParams, MediaClickOutcome, classify_media_click,
+    show_expanded_media,
 };
+use crate::theme::AppPalette;
 
 /// Shared registry mapping each live `PrivateTab` [`TabId`] to the ephemeral [`MediaKey`]s it has
 /// loaded or rendered, enabling deterministic `ctx.forget_image` eviction when an individual
@@ -645,239 +642,44 @@ impl CardMedia {
                 out.rect = outer.response.rect;
             }
             CardMediaKind::AnimatedGif | CardMediaKind::StaticImage if is_expanded => {
-                let full_ready = self
-                    .full_key
-                    .as_ref()
-                    .is_some_and(|fk| store.is_media_available(fk.clone()));
-                let thumb_ready_key = self
-                    .thumbnail_key
-                    .as_ref()
-                    .filter(|tk| store.is_media_available((*tk).clone()));
-                let chosen_key = if full_ready {
-                    self.full_key.as_ref()
+                let expanded_kind = if matches!(self.kind, CardMediaKind::AnimatedGif) {
+                    ExpandedMediaKind::AnimatedGif
                 } else {
-                    thumb_ready_key
+                    ExpandedMediaKind::StaticImage
                 };
-                let is_thumb_fallback = !full_ready;
-                let is_static_full_ready =
-                    matches!(self.kind, CardMediaKind::StaticImage) && !is_thumb_fallback;
-                let is_oversized =
-                    is_static_full_ready && is_expanded_image_oversized(ow, oh, avail_w, avail_h);
-                let is_full_res = is_static_full_ready && self.expansion_mode.is_full_resolution();
-
-                let (disp_w, disp_h) = if is_full_res {
-                    ((ow.max(1)) as f32, (oh.max(1)) as f32)
-                } else {
-                    compute_fitted_expanded_image_dims(ow, oh, avail_w, avail_h)
-                };
-
-                let show_zoom_btn = (is_oversized || is_full_res) && !self.for_screenshot;
-                let can_shift_zoom = is_oversized || is_full_res;
-
-                if let Some(key) = chosen_key {
-                    if !self.for_screenshot
-                        && full_ready
-                        && self.full_key != self.thumbnail_key
-                    {
-                        store.mark_expanded_visible(effective_tid, key, Some((ow, oh)));
-                    }
-                    let uri = media_key_to_uri(key);
-                    let fallback_uri = if full_ready {
-                        thumb_ready_key.map(media_key_to_uri)
-                    } else {
-                        None
-                    };
-                    let use_gif_stream = matches!(self.kind, CardMediaKind::AnimatedGif) && full_ready;
-                    let mut img_resp_opt: Option<egui::Response> = None;
-                    let slot_rect = if is_full_res && disp_w > avail_w + 0.5 {
-                        out.hscroll_active = true;
-                        let offset_slot = media_hscroll_offset_slot(self.id_hash);
-                        let prev_x = ui
-                            .ctx()
-                            .data(|d| d.get_temp::<f32>(offset_slot))
-                            .unwrap_or(0.0);
-                        let mut hscroll = ScrollArea::horizontal()
-                            .id_salt(("scry_egui_media_hscroll", self.id_hash))
-                            .max_width(avail_w)
-                            .auto_shrink([false, true]);
-                        if let Some(dx_step) = active_hscroll_step_for(ui.ctx(), self.id_hash) {
-                            let max_x = (disp_w - avail_w).max(0.0);
-                            let next_x = (prev_x + dx_step).clamp(0.0, max_x);
-                            hscroll = hscroll.horizontal_scroll_offset(next_x);
-                            ui.ctx().input_mut(|i| i.smooth_scroll_delta.x = 0.0);
-                        }
-                        let sa_out = hscroll.show(ui, |ui| {
-                            let r = if use_gif_stream {
-                                render_streamed_gif_media(
-                                    ui,
-                                    media_hit_id,
-                                    store,
-                                    effective_tid,
-                                    key,
-                                    fallback_uri.as_deref(),
-                                    Vec2::new(disp_w, disp_h),
-                                    CornerRadius::ZERO,
-                                    tex_opts,
-                                    &p,
-                                    self.for_screenshot,
-                                )
-                            } else {
-                                render_exact_media_image_with_fallback(
-                                    ui,
-                                    media_hit_id,
-                                    &uri,
-                                    fallback_uri.as_deref(),
-                                    Vec2::new(disp_w, disp_h),
-                                    CornerRadius::ZERO,
-                                    tex_opts,
-                                    &p,
-                                )
-                            };
-                            img_resp_opt = Some(r);
-                        });
-                        let clamped_x = sa_out.state.clamped_offset().x.max(0.0);
-                        out.scroll_x = clamped_x;
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(offset_slot, clamped_x));
-                        register_hscroll_media_region(ui.ctx(), self.id_hash, sa_out.inner_rect);
-                        sa_out.inner_rect
-                    } else {
-                        let r = if use_gif_stream {
-                            render_streamed_gif_media(
-                                ui,
-                                media_hit_id,
-                                store,
-                                effective_tid,
-                                key,
-                                fallback_uri.as_deref(),
-                                Vec2::new(disp_w, disp_h),
-                                CornerRadius::same(4),
-                                tex_opts,
-                                &p,
-                                self.for_screenshot,
-                            )
-                        } else {
-                            render_exact_media_image_with_fallback(
-                                ui,
-                                media_hit_id,
-                                &uri,
-                                fallback_uri.as_deref(),
-                                Vec2::new(disp_w, disp_h),
-                                CornerRadius::same(4),
-                                tex_opts,
-                                &p,
-                            )
-                        };
-                        let rect = r.rect;
-                        img_resp_opt = Some(r);
-                        rect
-                    };
-
-                    out.rect = slot_rect;
-                    if is_full_res
-                        && ui.rect_contains_pointer(slot_rect)
-                        && ui.ctx().input(|i| {
-                            i.pointer.button_pressed(PointerButton::Middle)
-                                || i.pointer.button_down(PointerButton::Middle)
-                                || i.pointer.button_clicked(PointerButton::Middle)
-                        })
-                    {
-                        mark_middle_reserved_for_autoscroll(ui.ctx());
-                    }
-
-                    if is_thumb_fallback && !self.for_screenshot {
-                        let badge_rect = Rect::from_min_size(
-                            Pos2::new(slot_rect.min.x + 6.0, slot_rect.min.y + 6.0),
-                            Vec2::new(76.0, 20.0),
-                        );
-                        ui.painter_at(slot_rect).rect(
-                            badge_rect,
-                            CornerRadius::same(4),
-                            p.bg_surface,
-                            Stroke::new(1.0, p.border_color),
-                            egui::StrokeKind::Inside,
-                        );
-                        ui.painter_at(slot_rect).text(
-                            badge_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "⏳ Loading...",
-                            egui::FontId::proportional(10.0),
-                            p.text_secondary,
-                        );
-                    }
-
-                    if show_zoom_btn {
-                        let zoom_label = if is_full_res { "[Fit]" } else { "[1:1]" };
-                        let btn_size = Vec2::new(40.0, 22.0);
-                        let btn_min = Pos2::new(
-                            (slot_rect.max.x - btn_size.x - 6.0).max(slot_rect.min.x),
-                            slot_rect.min.y + 6.0,
-                        );
-                        let btn_rect = Rect::from_min_size(btn_min, btn_size);
-                        out.zoom_button_rect = Some(btn_rect);
-
-                        let mut overlay_ui = ui.new_child(
-                            UiBuilder::new()
-                                .id_salt(("scry_egui_media_zoom_btn", self.id_hash))
-                                .max_rect(btn_rect)
-                                .layout(Layout::centered_and_justified(
-                                    egui::Direction::LeftToRight,
-                                )),
-                        );
-                        let btn = egui::Button::new(
-                            RichText::new(zoom_label).size(11.0).color(p.text_primary),
-                        )
-                        .fill(p.bg_surface)
-                        .stroke(Stroke::new(1.0, p.border_color))
-                        .corner_radius(CornerRadius::same(4));
-                        let z_resp = overlay_ui.add(btn);
-                        if z_resp.clicked()
-                            || (ui.rect_contains_pointer(btn_rect)
-                                && ui
-                                    .ctx()
-                                    .input(|i| i.pointer.button_clicked(PointerButton::Primary)))
-                        {
-                            out.toggle_zoom_clicked = true;
-                            mark_card_pointer_consumed(ui.ctx());
-                        } else if z_resp.hovered()
-                            && ui.ctx().input(|i| {
-                                i.pointer.button_pressed(PointerButton::Primary)
-                                    || i.pointer.button_down(PointerButton::Primary)
-                            })
-                        {
-                            mark_card_pointer_consumed(ui.ctx());
-                        }
-                    }
-
-                    if !out.toggle_zoom_clicked
-                        && let Some(ref img_resp) = img_resp_opt
-                    {
-                        let pointer_on_zoom_btn = out.zoom_button_rect.is_some_and(|zr| {
-                            ui.ctx()
-                                .input(|i| i.pointer.interact_pos().is_some_and(|pt| zr.contains(pt)))
-                        });
-                        if !pointer_on_zoom_btn {
-                            handle_media_click_response(
-                                ui.ctx(),
-                                img_resp,
-                                shift_held,
-                                can_shift_zoom,
-                                &mut out,
-                            );
-                        }
-                    }
-                } else {
-                    let ph = render_media_placeholder(
-                        ui,
-                        media_hit_id,
-                        disp_w.min(avail_w),
-                        disp_h.min(avail_h),
-                        "📷 Loading...",
-                        &p,
-                    );
-                    out.rect = ph.rect;
-                    handle_media_click_response(ui.ctx(), &ph, shift_held, can_shift_zoom, &mut out);
-                }
+                let fit_dims = compute_fitted_expanded_image_dims(ow, oh, avail_w, avail_h);
+                let exp = show_expanded_media(
+                    ui,
+                    ExpandedMediaParams {
+                        id_hash: self.id_hash,
+                        hit_id: media_hit_id,
+                        hscroll_salt_prefix: "scry_egui_media_hscroll",
+                        zoom_btn_salt_prefix: "scry_egui_media_zoom_btn",
+                        tab_id: effective_tid,
+                        kind: expanded_kind,
+                        thumbnail_key: self.thumbnail_key.as_ref(),
+                        full_key: self.full_key.as_ref(),
+                        natural_dims: (ow, oh),
+                        avail_w,
+                        avail_h,
+                        fit_dims,
+                        placeholder_dims: None,
+                        is_full_resolution_requested: self.expansion_mode.is_full_resolution(),
+                        needs_horizontal_scroll: (ow.max(1) as f32) > avail_w + 0.5,
+                        min_hscroll_slot_height: None,
+                        show_fallback_loading_badge: true,
+                        shift_held,
+                        for_screenshot: self.for_screenshot,
+                    },
+                    store,
+                    &p,
+                );
+                out.rect = exp.rect;
+                out.zoom_button_rect = exp.zoom_button_rect;
+                out.hscroll_active = exp.hscroll_active;
+                out.scroll_x = exp.scroll_x;
+                out.toggle_zoom_clicked = exp.toggle_zoom_clicked;
+                apply_media_click_outcome(exp.click, &mut out);
             }
             CardMediaKind::AnimatedGif | CardMediaKind::StaticImage => {
                 let can_shift_zoom = matches!(self.kind, CardMediaKind::StaticImage);
@@ -1099,6 +901,15 @@ pub(crate) fn render_media_placeholder(
     resp
 }
 
+fn apply_media_click_outcome(outcome: MediaClickOutcome, out: &mut CardMediaResponse) {
+    match outcome {
+        MediaClickOutcome::None => {}
+        MediaClickOutcome::Primary => out.toggle_expand_clicked = true,
+        MediaClickOutcome::ShiftZoom => out.toggle_zoom_clicked = true,
+        MediaClickOutcome::Secondary => out.secondary_clicked = true,
+    }
+}
+
 fn handle_media_click_response(
     ctx: &egui::Context,
     resp: &egui::Response,
@@ -1106,36 +917,6 @@ fn handle_media_click_response(
     can_shift_zoom: bool,
     out: &mut CardMediaResponse,
 ) {
-    let was_dragged = ctx.input(|i| {
-        i.pointer
-            .press_origin()
-            .zip(i.pointer.interact_pos())
-            .is_some_and(|(orig, cur)| orig.distance(cur) > crate::rich_text::EGUI_RICH_CLICK_SLOP_PX)
-    });
-    let pointer_clicked_inside = resp.hovered()
-        && !was_dragged
-        && ctx.input(|i| i.pointer.button_clicked(PointerButton::Primary));
-    let pointer_secondary_clicked_inside =
-        resp.hovered() && ctx.input(|i| i.pointer.button_clicked(PointerButton::Secondary));
-
-    if resp.clicked() || pointer_clicked_inside {
-        mark_card_pointer_consumed(ctx);
-        if shift_held && can_shift_zoom {
-            out.toggle_zoom_clicked = true;
-        } else {
-            out.toggle_expand_clicked = true;
-        }
-    } else if resp.secondary_clicked() || pointer_secondary_clicked_inside {
-        mark_card_pointer_consumed(ctx);
-        out.secondary_clicked = true;
-    } else if resp.hovered()
-        && ctx.input(|i| {
-            i.pointer.button_pressed(PointerButton::Primary)
-                || i.pointer.button_released(PointerButton::Primary)
-                || i.pointer.button_pressed(PointerButton::Secondary)
-                || i.pointer.button_released(PointerButton::Secondary)
-        })
-    {
-        mark_card_pointer_consumed(ctx);
-    }
+    let outcome = classify_media_click(ctx, resp, shift_held, can_shift_zoom);
+    apply_media_click_outcome(outcome, out);
 }

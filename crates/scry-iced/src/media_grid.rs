@@ -7,16 +7,16 @@ use scry_core::{
     CardMediaTileLayout, CardMediaTileSpec, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT,
     HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, ImageScalingMode, MAX_CARD_MEDIA_GRID_TILES,
     MediaExpansionMode, MediaKey, clamp_stream_item_key, compute_card_media_grid_layout,
-    is_expanded_image_oversized,
 };
-use scry_runtime::DecodedRgbaBuffer;
-use iced::widget::{Id, Stack, button, column, container, image, row, scrollable, text};
+use iced::widget::{Id, Stack, column, container, image, row, text};
 use iced::{Alignment, Color, ContentFit, Element, Length, Widget};
 
-use crate::media::{
-    AspectFittedImage, MAX_SYNC_RGBA_PIXELS, MediaCache, MediaHorizontalAutoScroller,
-    MediaInteractiveArea, fallback_transparent_handle, handle_pixel_dimensions,
+pub use crate::expanded_media::blur_rgba_box;
+use crate::expanded_media::{
+    ExpandedMediaKind, ExpandedMediaParams, SensitiveBlurParams, build_expanded_media,
+    build_sensitive_blurred_tile, wrap_id, wrap_interactive,
 };
+use crate::media::{MediaCache, handle_pixel_dimensions};
 use crate::theme::AppPalette;
 
 /// Canonical widget [`Id`] for tile `tile_idx` (`0..4`) inside stream item `item_key`.
@@ -44,69 +44,6 @@ pub fn stream_media_tile_hscroll_id(item_key: u64, tile_idx: usize) -> Id {
         clamp_stream_item_key(item_key),
         tile_idx
     ))
-}
-
-const BLUR_DIM: u32 = 16;
-
-/// Downsamples `buf` into a `16×16` RGBA box-blurred buffer blended 50/50 against `bg_surface_rgba`.
-pub fn blur_rgba_box(buf: &DecodedRgbaBuffer, bg_surface_rgba: [u8; 4]) -> Vec<u8> {
-    let sw = buf.width.max(1);
-    let sh = buf.height.max(1);
-    let src = buf.rgba.as_ref();
-    let expected = (sw as usize).saturating_mul(sh as usize).saturating_mul(4);
-    if src.len() < expected {
-        return Vec::new();
-    }
-    let [sr, sg, sb, _] = bg_surface_rgba;
-    let mut out = vec![0u8; (BLUR_DIM as usize) * (BLUR_DIM as usize) * 4];
-    for by in 0..BLUR_DIM {
-        let y0 = ((by * sh) / BLUR_DIM).min(sh - 1);
-        let y1 = ((((by + 1) * sh) / BLUR_DIM).max(y0 + 1)).min(sh);
-        for bx in 0..BLUR_DIM {
-            let x0 = ((bx * sw) / BLUR_DIM).min(sw - 1);
-            let x1 = ((((bx + 1) * sw) / BLUR_DIM).max(x0 + 1)).min(sw);
-            let step_x = ((x1 - x0) / 4).max(1);
-            let step_y = ((y1 - y0) / 4).max(1);
-            let mut r_acc = 0u32;
-            let mut g_acc = 0u32;
-            let mut b_acc = 0u32;
-            let mut count = 0u32;
-            let mut sy = y0;
-            while sy < y1 {
-                let mut sx = x0;
-                while sx < x1 {
-                    let idx = ((sy as usize) * (sw as usize) + (sx as usize)) * 4;
-                    if idx + 3 < src.len() {
-                        r_acc += u32::from(src[idx]);
-                        g_acc += u32::from(src[idx + 1]);
-                        b_acc += u32::from(src[idx + 2]);
-                        count += 1;
-                    }
-                    sx = sx.saturating_add(step_x);
-                }
-                sy = sy.saturating_add(step_y);
-            }
-            let denom = count.max(1);
-            let dst = ((by * BLUR_DIM + bx) as usize) * 4;
-            out[dst] = (((r_acc / denom) as u8) / 2).saturating_add(sr / 2);
-            out[dst + 1] = (((g_acc / denom) as u8) / 2).saturating_add(sg / 2);
-            out[dst + 2] = (((b_acc / denom) as u8) / 2).saturating_add(sb / 2);
-            out[dst + 3] = 255;
-        }
-    }
-    out
-}
-
-fn downsample_blurred_rgba_16x16(
-    buf: &DecodedRgbaBuffer,
-    bg_surface_rgba: [u8; 4],
-) -> iced::widget::image::Handle {
-    let out = blur_rgba_box(buf, bg_surface_rgba);
-    if out.is_empty() {
-        fallback_transparent_handle()
-    } else {
-        iced::widget::image::Handle::from_rgba(BLUR_DIM, BLUR_DIM, out)
-    }
 }
 
 /// Builder for a single tile (`0..4`) inside [`CardMediaGrid`].
@@ -575,277 +512,63 @@ fn build_single_grid_tile<'a, Message: Clone + 'a>(
     for_screenshot: bool,
 ) -> Element<'a, Message> {
     let pal = *p;
-    let wrap_interactive = |content: Element<'a, Message>,
-                            reserve_middle: bool,
-                            press_msg: Option<Message>,
-                            shift_msg: Option<Message>,
-                            sec_msg: Option<Message>|
-     -> Element<'a, Message> {
-        if !reserve_middle && press_msg.is_none() && shift_msg.is_none() && sec_msg.is_none() {
-            return content;
-        }
-        MediaInteractiveArea {
-            child: content,
-            initial_modifiers,
-            reserve_middle_for_autoscroll: reserve_middle,
-            on_press: press_msg,
-            on_shift_press: shift_msg,
-            on_secondary_press: sec_msg,
-        }
-        .boxed()
-    };
-
-    let wrap_id = |el: Element<'a, Message>, tid: Option<Id>| -> Element<'a, Message> {
-        if let Some(id) = tid {
-            container(el).id(id).boxed()
-        } else {
-            el
-        }
-    };
 
     if tile.sensitive_blurred {
-        let base_blur: Element<'a, Message> = if let Some(ref tk) = tile.thumbnail_key
-            && let Some(buf) = cache.store().resolve_preview_buffer(tk)
-        {
-            let bh = downsample_blurred_rgba_16x16(&buf, pal.bg_surface.into_rgba8());
-            image(bh)
-                .width(Length::Fixed(slot.width))
-                .height(Length::Fixed(slot.height))
-                .content_fit(ContentFit::Cover)
-                .border_radius(4.0)
-                .boxed()
-        } else {
-            container(iced::widget::Space::new())
-                .width(Length::Fixed(slot.width))
-                .height(Length::Fixed(slot.height))
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(pal.bg_input.into()),
-                    border: iced::Border {
-                        color: pal.border_subtle,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                })
-                .boxed()
-        };
-
-        let scrim = container(
-            column![
-                text("👁 Sensitive Media")
-                    .size(12)
-                    .color(pal.text_primary)
-                    .wrapping(text::Wrapping::None),
-                text("Click to reveal")
-                    .size(11)
-                    .color(pal.text_secondary)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(3)
-            .align_x(Alignment::Center),
-        )
-        .width(Length::Fixed(slot.width))
-        .height(Length::Fixed(slot.height))
-        .center_x(Length::Fixed(slot.width))
-        .center_y(Length::Fixed(slot.height))
-        .style(move |_theme| iced::widget::container::Style {
-            background: Some(
-                Color {
-                    a: 0.84,
-                    ..pal.bg_surface
-                }
-                .into(),
-            ),
-            border: iced::Border {
-                color: if tile.is_sub_focused && !for_screenshot {
-                    pal.accent
-                } else {
-                    pal.border_color
-                },
-                width: if tile.is_sub_focused && !for_screenshot {
-                    2.0
-                } else {
-                    1.0
-                },
-                radius: 4.0.into(),
-            },
-            ..Default::default()
-        })
-        .boxed();
-
-        let stacked = Stack::with_children(vec![base_blur, scrim])
-            .width(Length::Fixed(slot.width))
-            .height(Length::Fixed(slot.height))
-            .boxed();
         let primary_msg = tile.on_reveal_sensitive.or(tile.on_press);
-        let interactive = wrap_interactive(
-            stacked,
-            false,
-            primary_msg,
-            None,
-            tile.on_secondary_press,
+        return build_sensitive_blurred_tile(
+            SensitiveBlurParams {
+                thumbnail_key: tile.thumbnail_key,
+                width: slot.width,
+                height: slot.height,
+                is_sub_focused: tile.is_sub_focused,
+                for_screenshot,
+                initial_modifiers,
+                tile_id: tile.tile_id,
+                on_press: primary_msg,
+                on_secondary_press: tile.on_secondary_press,
+            },
+            cache,
+            &pal,
         );
-        return wrap_id(interactive, tile.tile_id);
     }
 
     if slot.is_expanded_slot {
         let resolved_dims = tile.resolve_natural_dims(cache);
-        if !for_screenshot
-            && let Some(ref fk) = tile.full_key
-            && Some(fk) != tile.thumbnail_key.as_ref()
-        {
-            cache.store().mark_expanded_visible(None, fk, resolved_dims);
-        }
-        let (ow, oh) = resolved_dims.unwrap_or((320, 240));
-        let (handle, is_thumb_fallback) = if matches!(tile.kind, CardMediaTileKind::Gif)
-            && let Some(ref fk) = tile.full_key
-            && let Some(gif_h) = cache.gif_frame_handle(fk.clone())
-        {
-            (gif_h, false)
-        } else if matches!(tile.kind, CardMediaTileKind::Image)
-            && cache.is_progressive_async()
-            && let Some(ref fk) = tile.full_key
-        {
-            if let Some(full_h) = cache.peek_cached_handle(fk) {
-                (full_h, false)
-            } else if cache.store().is_media_available(fk.clone()) {
-                let preview_h = if let Some(ref tk) = tile.thumbnail_key {
-                    if let Some(th) = cache.peek_cached_handle(tk) {
-                        th
-                    } else if tk != fk
-                        && cache
-                            .store()
-                            .resolve_full_dimensions(tk)
-                            .is_some_and(|(w, h)| {
-                                u64::from(w).saturating_mul(u64::from(h))
-                                    <= u64::from(MAX_SYNC_RGBA_PIXELS)
-                            })
-                    {
-                        cache.resolve_handle_nonblocking(tk.clone())
-                    } else {
-                        fallback_transparent_handle()
-                    }
-                } else {
-                    fallback_transparent_handle()
-                };
-                (preview_h, false)
-            } else if let Some(ref tk) = tile.thumbnail_key {
-                (cache.resolve_handle_nonblocking(tk.clone()), true)
-            } else {
-                (fallback_transparent_handle(), true)
-            }
-        } else if let Some(ref fk) = tile.full_key {
-            let full_h = cache.resolve_handle(fk.clone());
-            if handle_pixel_dimensions(&full_h).is_some() {
-                (full_h, false)
-            } else if let Some(ref tk) = tile.thumbnail_key {
-                (cache.resolve_handle(tk.clone()), true)
-            } else {
-                (fallback_transparent_handle(), true)
-            }
-        } else if let Some(ref tk) = tile.thumbnail_key {
-            (cache.resolve_handle(tk.clone()), true)
+        let expanded_kind = if matches!(tile.kind, CardMediaTileKind::Gif) {
+            ExpandedMediaKind::AnimatedGif
         } else {
-            (fallback_transparent_handle(), true)
+            ExpandedMediaKind::StaticImage
         };
-
-        let is_static_full_ready =
-            matches!(tile.kind, CardMediaTileKind::Image) && !is_thumb_fallback;
-        let is_oversized =
-            is_static_full_ready && is_expanded_image_oversized(ow, oh, avail_w, avail_h);
-        let is_full_res = slot.is_full_resolution_slot && is_static_full_ready;
-
-        let mut img_widget = if is_full_res {
-            AspectFittedImage::new(handle, (ow.max(1)) as f32, None)
-                .one_to_one(true)
-                .natural_size(resolved_dims)
-                .thumbnail_fallback(false)
-        } else {
-            AspectFittedImage::new(handle, avail_w, Some(avail_h))
-                .natural_size(resolved_dims)
-                .thumbnail_fallback(is_thumb_fallback)
-        };
-        if is_static_full_ready && let Some(ref fk) = tile.full_key {
-            img_widget =
-                img_widget.media_source(cache, fk.clone(), scaling_mode, scale_factor);
-        }
-
-        let shift_zoom = (is_oversized || is_full_res)
-            .then(|| tile.on_toggle_zoom.clone())
-            .flatten();
-        let interactive_img = wrap_interactive(
-            img_widget.boxed(),
-            is_full_res,
-            tile.on_press,
-            shift_zoom,
-            tile.on_secondary_press,
+        let built = build_expanded_media(
+            ExpandedMediaParams {
+                kind: expanded_kind,
+                thumbnail_key: tile.thumbnail_key,
+                full_key: tile.full_key,
+                resolved_dims,
+                fallback_dims: (320, 240),
+                avail_w,
+                avail_h,
+                is_full_resolution_requested: slot.is_full_resolution_slot,
+                needs_horizontal_scroll: slot.needs_horizontal_scroll,
+                hscroll_width: Length::Fixed(slot.width),
+                overlay_width: Length::Fixed(slot.width),
+                overlay_height: Length::Fixed(slot.height),
+                zoom_button_id: tile.zoom_button_id,
+                hscroll_id: tile.hscroll_id,
+                scaling_mode,
+                scale_factor,
+                smooth_wheel_scrolling,
+                initial_modifiers,
+                for_screenshot,
+                sync_small_thumbnail_preview: false,
+                on_press: tile.on_press,
+                on_toggle_zoom: tile.on_toggle_zoom,
+                on_secondary_press: tile.on_secondary_press,
+            },
+            cache,
+            &pal,
         );
-
-        let base_media: Element<'a, Message> = if is_full_res && slot.needs_horizontal_scroll {
-            let mut hscroll = scrollable(interactive_img)
-                .smooth_scroll(smooth_wheel_scrolling)
-                .direction(iced::widget::scrollable::Direction::Horizontal(
-                    iced::widget::scrollable::Scrollbar::new()
-                        .width(8.0)
-                        .scroller_width(8.0)
-                        .spacing(4.0),
-                ))
-                .width(Length::Fixed(slot.width))
-                .height(Length::Shrink);
-            if let Some(hid) = tile.hscroll_id {
-                hscroll = hscroll.id(hid);
-            }
-            MediaHorizontalAutoScroller {
-                child: hscroll.boxed(),
-            }
-            .boxed()
-        } else {
-            interactive_img
-        };
-
-        let with_zoom = if !for_screenshot
-            && (is_oversized || is_full_res)
-            && let Some(zoom_msg) = tile.on_toggle_zoom
-        {
-            let zoom_label = if is_full_res { "[Fit]" } else { "[1:1]" };
-            let zoom_btn = button(
-                text(zoom_label)
-                    .size(11)
-                    .wrapping(text::Wrapping::None),
-            )
-            .padding([3, 7])
-            .style(move |_theme, status| {
-                let hovered = matches!(status, iced::widget::button::Status::Hovered);
-                iced::widget::button::Style {
-                    background: Some(if hovered { pal.accent } else { pal.bg_surface }.into()),
-                    text_color: pal.text_primary,
-                    border: iced::Border {
-                        color: if hovered { pal.accent } else { pal.border_color },
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                }
-            })
-            .on_press(zoom_msg);
-
-            let mut tight_btn = container(zoom_btn);
-            if let Some(zid) = tile.zoom_button_id {
-                tight_btn = tight_btn.id(zid);
-            }
-            let overlay = container(tight_btn)
-                .padding(6)
-                .width(Length::Fixed(slot.width))
-                .height(Length::Fixed(slot.height))
-                .align_x(iced::alignment::Horizontal::Right)
-                .align_y(iced::alignment::Vertical::Top)
-                .boxed();
-            Stack::with_children(vec![base_media, overlay]).boxed()
-        } else {
-            base_media
-        };
-
-        return wrap_id(with_zoom, tile.tile_id);
+        return wrap_id(built.element, tile.tile_id);
     }
 
     // Unexpanded tile (`1`, `1x2`, `1+2`, `2x2` thumbnail cell or unexpanded sibling)
@@ -938,6 +661,7 @@ fn build_single_grid_tile<'a, Message: Clone + 'a>(
         .flatten();
     let interactive = wrap_interactive(
         tile_visual,
+        initial_modifiers,
         false,
         tile.on_press,
         shift_zoom,
