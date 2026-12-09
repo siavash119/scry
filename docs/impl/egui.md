@@ -1,0 +1,37 @@
+# `eframe` / `egui` (`0.38`) Frontend Conventions (`crates/scry-egui`)
+
+For portable UI layout, card geometry, theme tokens, and `VirtualStream` contracts, see [`docs/spec/03-virtual-stream-and-ui.md`](../spec/03-virtual-stream-and-ui.md) and [`docs/spec/07-settings-and-persistence.md`](../spec/07-settings-and-persistence.md).
+
+---
+
+## 1. Panels, Viewports & Headless Tests
+
+- **`eframe::App::ui` & Panel Ordering:** Always place `egui::Panel::left`, `egui::Panel::top`, and `egui::Panel::bottom` **before** `egui::CentralPanel`.
+- **Multi-Window & Auxiliary Windows:** Host secondary browser windows, `SettingsWindow`, and detached `DockablePanel`s via `ctx.show_viewport_immediate`.
+- **Headless `ctx.run_ui` Tests:** Call `full_output.textures_delta.clear()` in headless test loops to avoid leaking synthetic texture deltas.
+- **UI Scale Parity:** Keep `ui_scale` synchronized with `ctx.set_pixels_per_point(...)` so `epaint` `Galley` hit-testing never drifts from rendered text.
+
+---
+
+## 2. Immediate-Mode Virtualization & Rich Text
+
+- **Vertical Streams (`VirtualStream`):** Wrap `egui_virtual_list::VirtualList` (configured with `.hide_on_resize(None)`) inside `EguiVirtualStreamState` + `MiddleClickAutoScroll`. Never render multi-item feeds via plain `ScrollArea::vertical()` loops.
+- **Multi-Column Grids (`VirtualGrid`):** Mount catalogs and galleries through `show_virtual_uniform_grid_rows` backed by `scry_core::UniformGridLayout`.
+- **Zero-Allocation Rich Text (`RichTextCache`):** Cache compiled `LayoutJob`s in `RichTextCache` keyed by `(TabId, item_key, revision, wrap_width)` and perform link hit-testing via `Galley` `CharIndex` rather than re-tokenizing per frame.
+
+---
+
+## 3. Media Loading, Mipmaps & Privacy
+
+- **Zero-HTTP Loader Rule:** `egui_extras` **MUST NEVER** enable the `http` or `all_loaders` Cargo features (enforced by `tests/workspace_hygiene_and_arch_guards.rs`).
+- **Custom `PrivateMediaBytesLoader`:** Map `MediaKey::Disk` to `file://` URIs and `MediaKey::Ephemeral` to `private://` URIs served from `MediaStore` in-memory `SharedPrivateBytes`.
+- **Trilinear Mipmaps:** Render images with `trilinear_mipmap_texture_options()` for crisp downscaling.
+- **Private Texture Purge:** Call `ctx.forget_image(uri)` for every `private://` URI on `PrivateTab` close and `AllPrivateClosed`.
+
+---
+
+## 4. Headless `wgpu` Offscreen Screenshots (`render_egui_offscreen_with_options`)
+
+- Available when `scry-egui` is built with the default `wgpu` feature (returns a clean capability diagnostic when built with `glow`-only or when no `wgpu` adapter is present).
+- Serialized globally via `HEADLESS_WGPU_LOCK` to prevent Mesa EGL multi-thread race conditions on Linux.
+- Vertically tiles tall captures across the GPU's `max_texture_dimension_2d` limit and stitches them into a single PNG.

@@ -867,5 +867,150 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
             "missing dedicated plugin spec docs/spec/*-plugin-{plugin_id}.md"
         );
     }
+
+    // Verify all 42 plugin-specific keybind action IDs are documented in docs/spec/04-*.md.
+    let plugin_specific_action_ids = [
+        // Chan (24)
+        "jump_to_new_posts",
+        "next_page",
+        "prev_page",
+        "navigate_next_you_reply",
+        "navigate_prev_you_reply",
+        "toggle_catalog",
+        "cycle_catalog_sort",
+        "toggle_gallery",
+        "toggle_video_playback",
+        "toggle_video_mute",
+        "toggle_quick_reply",
+        "toggle_post_you",
+        "toggle_post_preview",
+        "load_captcha",
+        "toggle_captcha_focus",
+        "qr_toggle_sage",
+        "qr_toggle_spoiler",
+        "qr_toggle_randomize_filename",
+        "qr_toggle_pin",
+        "qr_toggle_detach",
+        "refresh_all_threads",
+        "archive_cycle_board",
+        "archive_rescan",
+        "archive_toggle_full_media",
+        // X (14)
+        "activate_quoted_post",
+        "toggle_hide_reposts",
+        "toggle_hide_before_op",
+        "toggle_thread_mode",
+        "load_more_focal",
+        "load_more_selected",
+        "prev_subtab",
+        "next_subtab",
+        "toggle_location_picker",
+        "quote_focused_post",
+        "like_focused_post",
+        "bookmark_focused_post",
+        "repost_focused_post",
+        "toggle_composer_long_form",
+        // Reddit (1 — shares toggle_thread_mode)
+        // RSS (2)
+        "toggle_entry_read",
+        "toggle_unread_only",
+        // Notes (1)
+        "toggle_scratchpad",
+    ];
+    for action_id in plugin_specific_action_ids {
+        assert!(
+            keybinds_spec_text.contains(action_id),
+            "Plugin-specific keybind `{action_id}` is missing from docs/spec/04-keybindings-count-prefix-and-filters.md"
+        );
+    }
+
+    // Verify docs/impl/ suite completeness and bidirectional README link integrity.
+    let impl_dir = ws_root.join("docs/impl");
+    let impl_readme_path = impl_dir.join("README.md");
+    assert!(
+        impl_readme_path.is_file(),
+        "Rust implementation guide index must exist at docs/impl/README.md"
+    );
+    let impl_readme_src =
+        std::fs::read_to_string(&impl_readme_path).expect("read docs/impl/README.md");
+    let mut impl_files = Vec::new();
+    for entry in std::fs::read_dir(&impl_dir)
+        .expect("read docs/impl directory")
+        .flatten()
+    {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("md") {
+            impl_files.push(path);
+        }
+    }
+    impl_files.sort();
+    assert!(
+        impl_files.len() >= 5,
+        "docs/impl/ must contain README.md + 4 adapter guides, found {}",
+        impl_files.len()
+    );
+    // Verify every relative markdown link across all docs/impl/*.md files (including ../spec/*.md) exists.
+    for path in &impl_files {
+        let filename = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("utf-8 filename in docs/impl");
+        if filename != "README.md" {
+            assert!(
+                impl_readme_src.contains(filename),
+                "docs/impl/README.md must index `{filename}`"
+            );
+        }
+        let body = std::fs::read_to_string(path).expect("read docs/impl/*.md");
+        let mut impl_cursor = 0usize;
+        while let Some(rel_start) = body[impl_cursor..].find("](") {
+            let link_start = impl_cursor + rel_start + 2;
+            let Some(rel_end) = body[link_start..].find(')') else {
+                break;
+            };
+            let target = &body[link_start..link_start + rel_end];
+            impl_cursor = link_start + rel_end + 1;
+            if target.starts_with("http://")
+                || target.starts_with("https://")
+                || target.starts_with('#')
+            {
+                continue;
+            }
+            let path_part = target.split('#').next().unwrap_or(target);
+            if path_part.ends_with(".md") {
+                let resolved = impl_dir.join(path_part);
+                assert!(
+                    resolved.is_file(),
+                    "docs/impl/{filename} links to missing markdown file `{target}`"
+                );
+            }
+        }
+    }
+
+    // Verify no stale references to the 5 deleted legacy docs remain in root or spec/impl docs.
+    let deleted_legacy_docs = [
+        "ARCHITECTURE_AND_DATA_MODELS.md",
+        "UI_AND_VIEW_SPECIFICATIONS.md",
+        "KEYBINDINGS_AND_FILTERS.md",
+        "REBUILD_PLAN_AND_MILESTONES.md",
+        "scry-agent-bridge.md",
+    ];
+    let mut checked_paths: Vec<PathBuf> = ["AGENTS.md", "CODING_STANDARDS.md", "README.md"]
+        .into_iter()
+        .map(|p| ws_root.join(p))
+        .filter(|p| p.is_file())
+        .collect();
+    checked_paths.extend(spec_files.iter().cloned());
+    checked_paths.extend(impl_files.iter().cloned());
+    for doc_path in checked_paths {
+        let content = std::fs::read_to_string(&doc_path).expect("read doc for stale-link check");
+        for deleted in deleted_legacy_docs {
+            assert!(
+                !content.contains(deleted),
+                "{} still references deleted legacy doc `{deleted}`",
+                doc_path.display()
+            );
+        }
+    }
 }
 

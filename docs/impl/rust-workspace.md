@@ -1,0 +1,38 @@
+# Rust 12-Crate Workspace & Core Traits
+
+For portable architecture, profiles, and plugin lifecycle contracts, see [`docs/spec/01-architecture-and-profiles.md`](../spec/01-architecture-and-profiles.md).
+
+---
+
+## 1. Crate Dependency Map
+
+| Crate | Path | Dependencies / Role |
+|---|---|---|
+| `scry-core` | `crates/scry-core/` | Pure domain (`serde` + `serde_json` only; zero GUI/OS/network/SQLite). Owns `TabId`, `WindowWorkspace<W, R>`, `TabTree<R>`, `RouteHistory<R>`, `PluginTabStore<S>`, `VirtualStream<SubKey>`, `UniformGridLayout`, `InlineReplyTree`, `StreamJumpList<SubKey>`, `RefreshWave`, `UniversalCardSpec`, `RichTextSpan<Link>`, `TextMeasurer`, `CookieStore`, `RetentionPolicy`, `ShellSettings`, `SettingsBundle`, `ShellCommand`, `default_stream_keybind_specs()`, `CompiledScopedKeybinds`, `TestSandbox`. |
+| `scry-runtime` | `crates/scry-runtime/` | Toolkit-free runtime (zero `iced`, `egui`, `eframe`, `wgpu`, `tiny-skia`, `rfd`). Owns `ShellCore`, `RuntimeRouter`, `ShellProfile`, `PluginContext`, `PluginCore`, `PluginOutcome`, `SettingsController`, `SettingsSectionSpec<M>`, `AgentBridge`, `ipc`, `SharedCookieStore`, `EndpointRateLimiter`, `MediaStore`, `rolling_cache`, `archive_settings_ui`, `ScreenshotWorkerPool`, `ExternalMediaPlayer`, `CompiledTextMatcher`, `verified_io`. |
+| `scry-iced` | `crates/scry-iced/` | `iced` `0.15-dev` shell (`BrowserShell::run`, `BrowserShell::run_standalone`), `PluginView<C>`, `ViewPlugin<C, V>`, `ViewRouter`, `MediaCache`, `KeyedVirtualColumn`, `UniversalCard`, `tiny-skia` offscreen renderer. Zero `egui` deps. |
+| `scry-egui` | `crates/scry-egui/` | `eframe`/`egui` `0.38` shell (`default = ["wgpu"]`, optional `glow`), `PluginView<C>`, `ViewRouter`, `EguiVirtualStreamState`, `PrivateMediaBytesLoader`, `egui-wgpu` offscreen renderer. Zero `iced` deps; `egui_extras` never enables `http` or `all_loaders`. |
+| `scry-plugin-notes` | `crates/scry-plugin-notes/` | Feature-gated (`default = ["iced"]`, optional `egui`): `NotesCore` + `NotesIcedView` / `NotesEguiView`. |
+| `scry-plugin-chan` | `crates/scry-plugin-chan/` | Feature-gated (`default = ["iced"]`, optional `egui`/`egui-wgpu`): `ChanCore` (`ChanRepository`, `ArchiveStore`, `archive.db`) + `ChanIcedView` / `ChanEguiView`. |
+| `scry-plugin-x` | `crates/scry-plugin-x/` | Feature-gated (`default = ["iced"]`, optional `egui`): `XCore` (`XEndpoints`, `GraphQlOpsRegistry`, `XStore` two-tier `x_store.db`) + `XIcedView` / `XEguiView`. |
+| `scry-plugin-reddit` | `crates/scry-plugin-reddit/` | Feature-gated (`default = ["iced"]`, optional `egui`): `RedditCore` (`RedditStore`, `reddit_store.sqlite`) + `RedditIcedView` / `RedditEguiView`. |
+| `scry-plugin-rss` | `crates/scry-plugin-rss/` | Feature-gated (`default = ["iced"]`, optional `egui`): `RssCore` (`feed-rs`, `RssStore`, `rss_store.sqlite`) + `RssIcedView` / `RssEguiView`. |
+| `scry` (root) | `Cargo.toml`, `src/main.rs` | Multi-plugin launcher (`default = ["iced", "chan", "notes", "x", "reddit", "rss"]`, optional `egui`/`egui-glow`) using `ShellProfile::multi_plugin("scry", "scry")`. |
+| `scry-chan` | `crates/scry-chan/` | Standalone single-plugin launcher (`default = ["iced"]`, optional `egui`/`egui-glow`) via `scry_runtime::launch_standalone!`. |
+| `scry-x` | `crates/scry-x/` | Standalone single-plugin launcher (`default = ["iced"]`, optional `egui`/`egui-glow`) via `scry_runtime::launch_standalone!`. |
+
+---
+
+## 2. Feature-Flag & Headless Build Matrix
+
+- **Zero-GUI headless build:** `cargo test --no-default-features` compiles `scry`, `scry-runtime`, and all 5 `*Core` plugins with zero GUI crates, dispatching via `RuntimeRouter::run_headless` / `RuntimeRouter::run_headless_standalone`.
+- **Toolkit selection:** Root and standalone launchers resolve `--toolkit iced|egui` via `scry_runtime::resolve_process_launch_toolkit`, delegating to `scry_iced::BrowserShell` or `scry_egui::BrowserShell`.
+- **Automated boundary enforcement:** `ten_package_workspace_architecture_and_zero_panic_invariants` in `tests/workspace_hygiene_and_arch_guards.rs` verifies crate boundaries, cross-toolkit isolation, and zero `.unwrap()`/`.expect()` in production paths.
+
+---
+
+## 3. Key Rust Seam Patterns
+
+- **`PluginCore` vs. `PluginView<C>`:** All domain state, networking, SQLite I/O, `PluginAgentOps`, and declarative `SettingsSectionSpec<M>` live in `PluginCore` (`TabState: Default + Send + 'static`). Transient widget caches (`MeasuredLayoutCache`, `HydratedBodyPool`, `VirtualList`, `RichTextCache`) live strictly inside `PluginView<C>` keyed by `TabId` and are evicted on tab close, history prune (`on_prune_closed`), and `AllPrivateClosed`.
+- **`ShellCore` Reducer:** `ShellCore::{boot, dispatch, frame}` (and `sandboxed`/`settle` for deterministic tests) drives `WindowWorkspace`, `RuntimeRouter`, `SettingsController`, `MediaStore`, and `ScreenshotWorkerPool` without touching any GUI toolkit.
+- **Zero-copy media buffers:** `MediaStore` shares `Arc<[u8]>` (`SharedPrivateBytes`) and `DecodedRgbaBuffer` across workers and UI toolkits without duplicating image bytes.
