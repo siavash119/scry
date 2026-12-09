@@ -1,4 +1,11 @@
-#![cfg(feature = "egui")]
+#![cfg(all(
+    feature = "egui",
+    feature = "chan",
+    feature = "notes",
+    feature = "x",
+    feature = "reddit",
+    feature = "rss"
+))]
 
 use scry_core::{ContainerViewMode, MediaKey, ShellTabKind, TabTree, TestSandbox};
 use scry_egui::{
@@ -1158,4 +1165,402 @@ fn test_egui_keybindings_single_reset_banner_standalone_shared_scope_and_search_
         confirm_btn_count, 1,
         "Expected exactly 1 Reset All Keybindings confirmation button in egui, got {confirm_btn_count}: {texts:?}"
     );
+}
+
+#[test]
+fn test_egui_five_plugin_settings_rolling_cache_rss_breakdown_and_unified_feed() {
+    use scry_plugin_reddit::{
+        REDDIT_PLUGIN_ID, RedditComment, RedditCommentNode, RedditCommentSort, RedditCommentTree,
+        RedditMediaKind, RedditMessage, RedditPlugin, RedditRoute, RedditSubmission,
+    };
+    use scry_plugin_rss::{
+        RSS_PLUGIN_ID, RssEntry, RssFeed, RssMessage, RssPlugin, RssRoute, compute_entry_key,
+    };
+    use scry_plugin_x::client::XEndpoints;
+    use scry_plugin_x::client::conversation::ConversationFetchOutcome;
+    use scry_plugin_x::{
+        ConversationThreadData, X_PLUGIN_ID, XAuthor, XMessage, XPlugin, XPost,
+    };
+
+    let sandbox = TestSandbox::new("egui_five_plugin_settings_rolling_cache_and_feed");
+    let profile =
+        ShellProfile::sandboxed("scry", "scry", false, &sandbox).with_toolkit_id("egui");
+
+    // Seed shared RollingCache across all four content plugins (`chan`, `x`, `reddit`, `rss`)
+    let rolling_root = profile.effective_rolling_cache_root(&scry_core::ShellSettings::default());
+    for (plugin_id, bytes) in [
+        ("chan", 2048usize),
+        ("x", 1536usize),
+        ("reddit", 1024usize),
+        ("rss", 3072usize),
+    ] {
+        let dir = rolling_root.join(plugin_id);
+        std::fs::create_dir_all(&dir).expect("create rolling cache plugin dir");
+        std::fs::write(dir.join("cached.bin"), vec![0xABu8; bytes])
+            .expect("write rolling cache fixture");
+    }
+
+    let reddit_data_dir = profile.plugin_context(REDDIT_PLUGIN_ID).plugin_data_dir;
+    let mut router = ViewRouter::new();
+    router.register_plugin(ChanPlugin::new_plugin());
+    router.register_plugin(
+        XPlugin::new().with_endpoints(XEndpoints::with_loopback_base("http://127.0.0.1:9")),
+    );
+    router.register_plugin(RedditPlugin::with_base_url(
+        "http://127.0.0.1:9",
+        reddit_data_dir,
+    ));
+    router.register_plugin(RssPlugin::new());
+    router.register_plugin(NotesPlugin::new());
+
+    let mut shell = BrowserShell::new(profile, router);
+    for msg in [
+        scry_plugin_chan::model::settings::SettingsMessage::SiteApiBaseChanged(
+            "http://127.0.0.1:9".to_string(),
+        ),
+        scry_plugin_chan::model::settings::SettingsMessage::SiteImageBaseChanged(
+            "http://127.0.0.1:9".to_string(),
+        ),
+        scry_plugin_chan::model::settings::SettingsMessage::SiteStaticBaseChanged(
+            "http://127.0.0.1:9".to_string(),
+        ),
+        scry_plugin_chan::model::settings::SettingsMessage::SiteSysBaseChanged(
+            "http://127.0.0.1:9".to_string(),
+        ),
+        scry_plugin_chan::model::settings::SettingsMessage::SaveSiteConfig,
+    ] {
+        shell.send_plugin_message::<ChanPlugin>(
+            CHAN_PLUGIN_ID,
+            scry_plugin_chan::Message::Settings(msg),
+        );
+    }
+
+    let ctx = egui::Context::default();
+    let wide_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 4200.0));
+    let narrow_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 4200.0));
+    let raw_wide = || egui::RawInput {
+        screen_rect: Some(wide_screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+    let raw_narrow = || egui::RawInput {
+        screen_rect: Some(narrow_screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        let mut texts = Vec::new();
+        for clipped in shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                texts.push(t.galley.text().to_string());
+            } else if let egui::epaint::Shape::Vec(inner) = &clipped.shape {
+                for s in inner {
+                    if let egui::epaint::Shape::Text(t) = s {
+                        texts.push(t.galley.text().to_string());
+                    }
+                }
+            }
+        }
+        texts
+    }
+
+    // 1. Verify Global Archive & Retention settings (`privacy`) displays `RSS` alongside `Chan`, `Reddit`, `X`
+    shell.open_settings_tab(Some("privacy"));
+    let privacy_out = shell.run_headless_frame(&ctx, raw_wide());
+    let privacy_texts = collect_texts(&privacy_out.shapes);
+    for token in ["Chan:", "Reddit:", "RSS:", "X:"] {
+        assert!(
+            privacy_texts.iter().any(|t| t.contains(token)),
+            "Global Archive & Retention settings must render AppRollingCacheStats containing '{token}'; got: {privacy_texts:?}"
+        );
+    }
+
+    // 2. Render all RedditPlugin & RssPlugin settings sections at wide & narrow widths
+    for section_id in [
+        "reddit:reading",
+        "reddit:session",
+        "reddit:storage",
+        "reddit:filters",
+        "rss:general",
+        "rss:archiving",
+    ] {
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::SelectSection(section_id.to_string()),
+            false,
+        ));
+        let out_w = shell.run_headless_frame(&ctx, raw_wide());
+        assert!(
+            !out_w.shapes.is_empty(),
+            "section '{section_id}' must render at wide viewport"
+        );
+        let out_n = shell.run_headless_frame(&ctx, raw_narrow());
+        assert!(
+            !out_n.shapes.is_empty(),
+            "section '{section_id}' must render at narrow viewport"
+        );
+    }
+
+    // 3. Five-plugin UnifiedFeed container (`chan` + `x` + `reddit` + `rss` + `notes`)
+    let wid = shell.workspace().focused_id().expect("wid");
+    shell.execute_shell_command(Some(wid), ShellCommand::NewContainer);
+    let container_id = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("container_id");
+    shell.execute_shell_command(Some(wid), ShellCommand::CloseOverlay);
+
+    // 3a. Chan child
+    shell.submit_url("/g/thread/55100");
+    let chan_tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("chan_tid");
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        scry_plugin_chan::Message::prepared_thread(
+            &repo,
+            false,
+            chan_tid,
+            "g",
+            55_100,
+            false,
+            Ok(Thread::new(vec![Post {
+                no: 55_100,
+                time: 1_720_000_100,
+                name: "Anonymous".to_string(),
+                sub: Some("Chan Feed Item".to_string()),
+                com: Some("Chan item in 5-plugin egui UnifiedFeed".to_string()),
+                ..Default::default()
+            }])),
+        ),
+    );
+
+    // 3b. X child
+    shell.execute_shell_command(Some(wid), ShellCommand::SwitchParentTab);
+    shell.submit_url("https://x.com/rustlang/status/55200");
+    let x_tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("x_tid");
+    shell.send_plugin_message::<XPlugin>(
+        X_PLUGIN_ID,
+        XMessage::ConversationLoaded {
+            tab_id: x_tid,
+            status_id: 55_200,
+            result: Ok(Box::new(ConversationFetchOutcome {
+                thread: ConversationThreadData {
+                    focal_status_id: 55_200,
+                    ancestors: Vec::new(),
+                    focal_post: Some(XPost {
+                        status_id: 55_200,
+                        author: XAuthor {
+                            rest_id: "55200".to_string(),
+                            name: "Rust".to_string(),
+                            handle: "rustlang".to_string(),
+                            avatar_url: None,
+                            bio: String::new(),
+                            verified: false,
+                            protected: false,
+                        },
+                        text: "X item in 5-plugin egui UnifiedFeed".to_string(),
+                        is_note_tweet: false,
+                        created_at_unix: 1_720_000_200,
+                        created_at_display: "1m".to_string(),
+                        in_reply_to_status_id: None,
+                        in_reply_to_handle: None,
+                        in_reply_to_user_id: None,
+                        reposted_by: None,
+                        media: Vec::new(),
+                        quoted_post: None,
+                        poll: None,
+                        reply_count: 0,
+                        repost_count: 0,
+                        like_count: 0,
+                        bookmark_count: 0,
+                        view_count: None,
+                        liked: false,
+                        reposted: false,
+                        bookmarked: false,
+                        possibly_sensitive: false,
+                        is_tombstone: false,
+                        deleted: false,
+                    }),
+                    replies: Vec::new(),
+                    reply_cursors: Vec::new(),
+                    bottom_cursor: None,
+                },
+                auth_recovery: None,
+            })),
+        },
+    );
+
+    // 3c. Reddit child
+    shell.execute_shell_command(Some(wid), ShellCommand::SwitchParentTab);
+    shell.submit_url("https://www.reddit.com/r/rust/comments/ef55/feed/");
+    let reddit_tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("reddit_tid");
+    shell.send_plugin_message::<RedditPlugin>(
+        REDDIT_PLUGIN_ID,
+        RedditMessage::ThreadFetched {
+            tab_id: reddit_tid,
+            route: RedditRoute::Thread {
+                subreddit: "rust".to_string(),
+                submission_id: "ef55".to_string(),
+                slug: Some("feed".to_string()),
+                comment_id: None,
+                sort: Some(RedditCommentSort::Best),
+            },
+            result: Ok(Box::new(RedditCommentTree {
+                submission: RedditSubmission {
+                    id: "ef55".to_string(),
+                    fullname: "t3_ef55".to_string(),
+                    subreddit: "rust".to_string(),
+                    author: "ferris".to_string(),
+                    title: "Reddit item in 5-plugin egui UnifiedFeed".to_string(),
+                    selftext: "Reddit body".to_string(),
+                    permalink: "/r/rust/comments/ef55/feed/".to_string(),
+                    url: "https://www.reddit.com/r/rust/comments/ef55/feed/".to_string(),
+                    domain: "self.rust".to_string(),
+                    score: 10,
+                    num_comments: 1,
+                    created_utc: 1_720_000_300,
+                    flair_text: None,
+                    over_18: false,
+                    spoiler: false,
+                    stickied: false,
+                    locked: false,
+                    archived: false,
+                    media: RedditMediaKind::SelfText,
+                    crosspost: None,
+                },
+                roots: vec![RedditCommentNode::Comment {
+                    comment: RedditComment {
+                        id: "ef55_c1".to_string(),
+                        fullname: "t1_ef55_c1".to_string(),
+                        parent_id: "t3_ef55".to_string(),
+                        author: "alice".to_string(),
+                        body: "Reddit reply".to_string(),
+                        score: 3,
+                        created_utc: 1_720_000_310,
+                        depth: 0,
+                        is_submitter: false,
+                        stickied: false,
+                        distinguished: None,
+                        author_flair: None,
+                        permalink: "/r/rust/comments/ef55/feed/ef55_c1/".to_string(),
+                        inline_media: Vec::new(),
+                    },
+                    replies: Vec::new(),
+                }],
+            })),
+        },
+    );
+
+    // 3d. RSS child
+    shell.execute_shell_command(Some(wid), ShellCommand::SwitchParentTab);
+    let rss_url = "https://feeds.example.test/egui-unified.xml";
+    shell.submit_url(&format!("rss:{rss_url}"));
+    let rss_tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("rss_tid");
+    shell.send_plugin_message::<RssPlugin>(
+        RSS_PLUGIN_ID,
+        RssMessage::FeedFetched {
+            tab_id: rss_tid,
+            route: RssRoute::Feed {
+                url: rss_url.to_string(),
+            },
+            result: Box::new(Ok((
+                RssFeed {
+                    url: rss_url.to_string(),
+                    title: "Unified RSS".to_string(),
+                    site_url: None,
+                    description: None,
+                    icon_url: None,
+                    last_fetched_ts: Some(1_720_000_400),
+                    is_archived: false,
+                    is_full_media: false,
+                    etag: None,
+                    last_modified: None,
+                },
+                vec![RssEntry {
+                    key: compute_entry_key(rss_url, "u1"),
+                    feed_url: rss_url.to_string(),
+                    entry_id: "u1".to_string(),
+                    title: "RSS item in 5-plugin egui UnifiedFeed".to_string(),
+                    author: Some("RSS Author".to_string()),
+                    link: None,
+                    published_ts: Some(1_720_000_400),
+                    summary: "RSS summary".to_string(),
+                    content_text: "RSS body".to_string(),
+                    media_url: None,
+                    is_read: false,
+                }],
+            ))),
+        },
+    );
+
+    // 3e. Notes child
+    shell.execute_shell_command(Some(wid), ShellCommand::SwitchParentTab);
+    shell.submit_url("note:welcome");
+
+    // Focus container -> auto-resolves to UnifiedFeed across all 5 plugins!
+    shell.execute_shell_command(Some(wid), ShellCommand::SwitchParentTab);
+    assert_eq!(
+        shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(container_id)
+    );
+    let feed_out = shell.run_headless_frame(&ctx, raw_wide());
+    let feed_texts = collect_texts(&feed_out.shapes);
+    assert!(
+        feed_texts
+            .iter()
+            .any(|t| t.contains("Reddit item in 5-plugin egui UnifiedFeed")),
+        "5-plugin egui UnifiedFeed must render Reddit FeedItem"
+    );
+    assert!(
+        feed_texts
+            .iter()
+            .any(|t| t.contains("RSS item in 5-plugin egui UnifiedFeed")),
+        "5-plugin egui UnifiedFeed must render RSS FeedItem"
+    );
+
+    // Keyboard navigation (`j`, `G`, `g`) works smoothly on 5-plugin UnifiedFeed
+    let press_key = |shell: &mut BrowserShell, key: egui::Key, shift: bool| {
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(wide_screen),
+                predicted_dt: 0.016,
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers {
+                        shift,
+                        ..Default::default()
+                    },
+                }],
+                ..Default::default()
+            },
+        );
+    };
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(0));
+    press_key(&mut shell, egui::Key::J, false);
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(1));
+    press_key(&mut shell, egui::Key::G, true);
+    let bottom_idx = shell.unified_feed_focused_idx(container_id).unwrap_or(0);
+    assert!(bottom_idx >= 4, "expected >= 5 feed items, got bottom_idx={bottom_idx}");
+    press_key(&mut shell, egui::Key::G, false);
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(0));
 }
