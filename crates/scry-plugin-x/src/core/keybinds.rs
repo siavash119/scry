@@ -112,6 +112,7 @@ impl XCore {
         ctx: PluginUpdateContext,
         mut state: PluginStateRef<'_, XRoute, XTabSession>,
         action_id: &str,
+        count: Option<u32>,
     ) -> PluginOutcome<XRoute, XMessage> {
         if let Some(composer_out) = self.handle_composer_or_interaction_keybind(
             action_id,
@@ -127,9 +128,9 @@ impl XCore {
 
         if let Some(shared) = SharedStreamAction::from_action_id(action_id) {
             if let Some(nested_cmd) = shared.as_nested_stream_command() {
-                return self.handle_nested_stream_command(ctx, state, tab_id, nested_cmd);
+                return self.handle_nested_stream_command(ctx, state, tab_id, nested_cmd, count);
             }
-            return self.handle_shared_stream_action(ctx, state, tab_id, shared);
+            return self.handle_shared_stream_action(ctx, state, tab_id, shared, count);
         }
 
         self.handle_x_specific_keybind_action(ctx, state, tab_id, action_id)
@@ -141,6 +142,7 @@ impl XCore {
         mut state: PluginStateRef<'_, XRoute, XTabSession>,
         tab_id: TabId,
         nested_cmd: NestedStreamCommand,
+        count: Option<u32>,
     ) -> PluginOutcome<XRoute, XMessage> {
         let settings_snap = self.settings.clone();
         let mut activate_quoted: Option<(u64, u64, String)> = None;
@@ -168,9 +170,13 @@ impl XCore {
                 by_id: &proj.by_id,
                 backlinks: &proj.backlinks,
             };
-            let res = tab
-                .stream
-                .execute_inline_nested_command(nested_cmd, &item_keys, &adapter, 80.0);
+            let res = tab.stream.execute_inline_nested_command_with_count(
+                nested_cmd,
+                count,
+                &item_keys,
+                &adapter,
+                80.0,
+            );
             if res.expanded_children {
                 tab.bump_content_revision();
             }
@@ -358,6 +364,7 @@ impl XCore {
         mut state: PluginStateRef<'_, XRoute, XTabSession>,
         tab_id: TabId,
         action: SharedStreamAction,
+        count: Option<u32>,
     ) -> PluginOutcome<XRoute, XMessage> {
         match action {
             SharedStreamAction::Activate
@@ -482,12 +489,24 @@ impl XCore {
                 }
             }
             SharedStreamAction::ZoomMedia => {
-                if let Some((path, tile_idx)) = state.tab(tab_id).and_then(|t| {
+                if let Some((path, tile_idx)) = state.tab_mut(tab_id).and_then(|t| {
                     let Some(XSubKey::NestedPost { path, media_tile }) = t.stream.sub_focus else {
                         return None;
                     };
-                    let count = t.find_post(path.leaf_id()).map_or(1, |p| p.media.len());
-                    let ti = t.active_tile_for_nested_path(path, media_tile, count);
+                    let media_len = t.find_post(path.leaf_id()).map_or(1, |p| p.media.len());
+                    let ti = if let Some(n) = count {
+                        let target = (n as usize)
+                            .saturating_sub(1)
+                            .min(media_len.saturating_sub(1))
+                            .min(u8::MAX as usize) as u8;
+                        t.stream.sub_focus = Some(XSubKey::NestedPost {
+                            path,
+                            media_tile: Some(target),
+                        });
+                        target
+                    } else {
+                        t.active_tile_for_nested_path(path, media_tile, media_len)
+                    };
                     Some((path, ti))
                 }) {
                     return self.handle_nested_media_zoom_toggle(
@@ -497,12 +516,21 @@ impl XCore {
                         &mut state,
                     );
                 }
-                let target_opt = state.tab(tab_id).and_then(|t| {
+                let target_opt = state.tab_mut(tab_id).and_then(|t| {
                     let items = self.projected_items_for_tab(t);
                     let XStreamItem::Post { post, .. } = items.get(t.stream.focused_idx)? else {
                         return None;
                     };
-                    let tile_idx = t.active_tile_for_root_post(post.status_id, post.media.len());
+                    let tile_idx = if let Some(n) = count {
+                        let target = (n as usize)
+                            .saturating_sub(1)
+                            .min(post.media.len().saturating_sub(1))
+                            .min(u8::MAX as usize) as u8;
+                        t.stream.sub_focus = Some(XSubKey::MediaTile(target));
+                        target
+                    } else {
+                        t.active_tile_for_root_post(post.status_id, post.media.len())
+                    };
                     Some((post.status_id, tile_idx))
                 });
                 if let Some((status_id, tile_idx)) = target_opt {
@@ -512,6 +540,37 @@ impl XCore {
             }
             SharedStreamAction::OpenLightbox => {
                 let is_private = state.is_tab_private(tab_id);
+                if let Some(n) = count
+                    && let Some(t) = state.tab_mut(tab_id)
+                {
+                    if let Some(XSubKey::NestedPost { path, .. }) = t.stream.sub_focus {
+                        let media_len = t.find_post(path.leaf_id()).map_or(1, |p| p.media.len());
+                        let target = (n as usize)
+                            .saturating_sub(1)
+                            .min(media_len.saturating_sub(1))
+                            .min(u8::MAX as usize) as u8;
+                        t.stream.sub_focus = Some(XSubKey::NestedPost {
+                            path,
+                            media_tile: Some(target),
+                        });
+                    } else {
+                        let media_len = self
+                            .projected_items_for_tab(t)
+                            .get(t.stream.focused_idx)
+                            .and_then(|it| match it {
+                                XStreamItem::Post { post, .. } => Some(post.media.len()),
+                                _ => None,
+                            })
+                            .unwrap_or(0);
+                        if media_len > 0 {
+                            let target = (n as usize)
+                                .saturating_sub(1)
+                                .min(media_len.saturating_sub(1))
+                                .min(u8::MAX as usize) as u8;
+                            t.stream.sub_focus = Some(XSubKey::MediaTile(target));
+                        }
+                    }
+                }
                 let req_opt = state
                     .tab(tab_id)
                     .and_then(|t| self.build_lightbox_request(t, is_private));
@@ -521,11 +580,20 @@ impl XCore {
                     PluginOutcome::none()
                 }
             }
-            SharedStreamAction::PrevAttachment => {
-                self.cycle_focused_media_tile(tab_id, false, &mut state)
-            }
-            SharedStreamAction::NextAttachment => {
-                self.cycle_focused_media_tile(tab_id, true, &mut state)
+            SharedStreamAction::PrevAttachment | SharedStreamAction::NextAttachment => {
+                let forward = action == SharedStreamAction::NextAttachment;
+                let media_len = self
+                    .focused_post_in_tab(&state, tab_id)
+                    .map_or(0, |p| p.media.len());
+                if media_len <= 1 {
+                    return PluginOutcome::none();
+                }
+                let steps = (count.unwrap_or(1).max(1) as usize) % media_len;
+                let mut out = PluginOutcome::none();
+                for _ in 0..steps {
+                    out = self.cycle_focused_media_tile(tab_id, forward, &mut state);
+                }
+                out
             }
             SharedStreamAction::TogglePostMediaExpand => {
                 self.handle_toggle_post_media_expand(tab_id, &mut state)
@@ -555,14 +623,65 @@ impl XCore {
                 }
                 PluginOutcome::none()
             }
+            SharedStreamAction::CopyUrl => {
+                if let Some(post) = self.focused_post_in_tab(&state, tab_id) {
+                    let url = self.canonical_post_url(&post);
+                    if !url.is_empty() {
+                        return PluginOutcome::none().with_clipboard(ClipboardPayload::Text(url));
+                    }
+                } else if let Some(route) = state.route(tab_id) {
+                    let url = route.canonical_url();
+                    if !url.is_empty() {
+                        return PluginOutcome::none().with_clipboard(ClipboardPayload::Text(url));
+                    }
+                }
+                PluginOutcome::none()
+            }
+            SharedStreamAction::CopyMedia => {
+                if let Some((status_id, att_idx)) = self.focused_post_media_target(&state, tab_id)
+                    && let Some(post) = state.tab(tab_id).and_then(|t| t.find_post(status_id))
+                    && let Some(att) = post.media.get(att_idx).or_else(|| post.media.first())
+                {
+                    let media_url = att
+                        .full_urls
+                        .first()
+                        .map(|s| s.trim())
+                        .unwrap_or("");
+                    let url = if !media_url.is_empty() {
+                        media_url
+                    } else {
+                        att.thumb_url.trim()
+                    };
+                    if !url.is_empty() {
+                        return PluginOutcome::none()
+                            .with_clipboard(ClipboardPayload::Text(url.to_string()));
+                    }
+                }
+                PluginOutcome::none()
+            }
             SharedStreamAction::ToggleInlineExpand => {
-                if let Some((path, tile_idx)) = state.tab(tab_id).and_then(|t| {
+                if let Some((path, tile_idx)) = state.tab_mut(tab_id).and_then(|t| {
                     let Some(XSubKey::NestedPost { path, media_tile }) = t.stream.sub_focus else {
                         return None;
                     };
                     let post = t.find_post(path.leaf_id())?;
-                    let ti = t.active_tile_for_nested_path(path, media_tile, post.media.len());
-                    (!post.media.is_empty()).then_some((path, ti))
+                    if post.media.is_empty() {
+                        return None;
+                    }
+                    let ti = if let Some(n) = count {
+                        let target = (n as usize)
+                            .saturating_sub(1)
+                            .min(post.media.len().saturating_sub(1))
+                            .min(u8::MAX as usize) as u8;
+                        t.stream.sub_focus = Some(XSubKey::NestedPost {
+                            path,
+                            media_tile: Some(target),
+                        });
+                        target
+                    } else {
+                        t.active_tile_for_nested_path(path, media_tile, post.media.len())
+                    };
+                    Some((path, ti))
                 }) {
                     return self.handle_nested_media_tile_activation(
                         tab_id,
@@ -571,12 +690,23 @@ impl XCore {
                         &mut state,
                     );
                 }
-                let item_opt = state.tab(tab_id).and_then(|t| {
+                let item_opt = state.tab_mut(tab_id).and_then(|t| {
                     let items = self.projected_items_for_tab(t);
                     let it = items.get(t.stream.focused_idx)?.clone();
                     let tile_idx = match &it {
                         XStreamItem::Post { post, .. } => {
-                            t.active_tile_for_root_post(post.status_id, post.media.len())
+                            if let Some(n) = count
+                                && !post.media.is_empty()
+                            {
+                                let target = (n as usize)
+                                    .saturating_sub(1)
+                                    .min(post.media.len().saturating_sub(1))
+                                    .min(u8::MAX as usize) as u8;
+                                t.stream.sub_focus = Some(XSubKey::MediaTile(target));
+                                target
+                            } else {
+                                t.active_tile_for_root_post(post.status_id, post.media.len())
+                            }
                         }
                         _ => 0,
                     };
@@ -828,23 +958,33 @@ impl XCore {
                 }
                 PluginOutcome::none()
             }
-            ACTION_MEDIA_TILE_PREV => {
-                self.handle_shared_stream_action(ctx, state, tab_id, SharedStreamAction::PrevAttachment)
-            }
-            ACTION_MEDIA_TILE_NEXT => {
-                self.handle_shared_stream_action(ctx, state, tab_id, SharedStreamAction::NextAttachment)
-            }
+            ACTION_MEDIA_TILE_PREV => self.handle_shared_stream_action(
+                ctx,
+                state,
+                tab_id,
+                SharedStreamAction::PrevAttachment,
+                None,
+            ),
+            ACTION_MEDIA_TILE_NEXT => self.handle_shared_stream_action(
+                ctx,
+                state,
+                tab_id,
+                SharedStreamAction::NextAttachment,
+                None,
+            ),
             ACTION_OPEN_EXTERNAL_PLAYER => self.handle_shared_stream_action(
                 ctx,
                 state,
                 tab_id,
                 SharedStreamAction::OpenExternalMedia,
+                None,
             ),
             ACTION_TOGGLE_PIN_THREAD => self.handle_shared_stream_action(
                 ctx,
                 state,
                 tab_id,
                 SharedStreamAction::ToggleArchiveThread,
+                None,
             ),
             ACTION_ACTIVATE_QUOTED => {
                 let quoted_target = self.focused_post_in_tab(&state, tab_id).and_then(|p| {

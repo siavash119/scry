@@ -5116,7 +5116,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
     );
     assert_eq!(shell.active_url_input(), "m");
 
-    // Plain `f` while unfocused also selects all filter text across Thread/Catalog/Archive/Board:
+    // `Ctrl+f` while unfocused also selects all filter text across Thread/Catalog/Archive/Board:
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
         scry_plugin_chan::Message::Board(scry_plugin_chan::core::BoardMessage::FilterChanged(
@@ -5125,7 +5125,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
     );
     let _ = shell.update(ShellMessage::KeyPressed {
         window_id: Some(win1_id),
-        input: KeyPressInput::char("f", DomainKeyCode::KeyF),
+        input: KeyPressInput::char("f", DomainKeyCode::KeyF).with_ctrl(),
         is_input_focused: false,
     });
     let recorded = recorder.take();
@@ -5198,7 +5198,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
         let _ = recorder.take();
         let _ = shell.update(ShellMessage::KeyPressed {
             window_id: Some(win1_id),
-            input: KeyPressInput::char("f", DomainKeyCode::KeyF),
+            input: KeyPressInput::char("f", DomainKeyCode::KeyF).with_ctrl(),
             is_input_focused: false,
         });
         let rec = recorder.take();
@@ -5433,7 +5433,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
     let _ = recorder.take();
     let _ = shell.update(ShellMessage::KeyPressed {
         window_id: Some(win1_id),
-        input: KeyPressInput::char("f", DomainKeyCode::KeyF),
+        input: KeyPressInput::char("f", DomainKeyCode::KeyF).with_ctrl(),
         is_input_focused: false,
     });
     let recorded = recorder.take();

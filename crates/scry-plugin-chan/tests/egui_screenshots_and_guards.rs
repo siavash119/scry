@@ -876,9 +876,9 @@ fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clip
         &mut shell,
         &ctx,
         screen,
-        egui::Key::S,
+        egui::Key::P,
         egui::Modifiers::SHIFT,
-        Some("S"),
+        Some("P"),
     );
 
     let mut saved_pngs = Vec::new();
@@ -972,7 +972,7 @@ fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clip
         &mut shell,
         &ctx,
         screen,
-        egui::Key::S,
+        egui::Key::P,
         egui::Modifiers::SHIFT,
         None,
     );
@@ -1004,7 +1004,7 @@ fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clip
         shift: true,
         ..Default::default()
     };
-    send_key_and_drain(&mut shell, &ctx, screen, egui::Key::S, ctrl_shift, None);
+    send_key_and_drain(&mut shell, &ctx, screen, egui::Key::P, ctrl_shift, None);
 
     saved_pngs.clear();
     find_png_files(&shots_dir, &mut saved_pngs);
@@ -1040,7 +1040,7 @@ fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clip
             ..Default::default()
         },
     );
-    send_key_and_drain(&mut shell, &ctx, screen, egui::Key::S, ctrl_shift, None);
+    send_key_and_drain(&mut shell, &ctx, screen, egui::Key::P, ctrl_shift, None);
 
     saved_pngs.clear();
     find_png_files(&shots_dir, &mut saved_pngs);
@@ -1301,9 +1301,9 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
         &mut shell,
         &ctx,
         screen,
-        egui::Key::S,
+        egui::Key::P,
         egui::Modifiers::SHIFT,
-        Some("S"),
+        Some("P"),
     );
 
     // Zero PNG files may be written to disk for a PrivateTab!

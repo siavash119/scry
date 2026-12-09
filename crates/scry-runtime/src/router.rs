@@ -459,6 +459,9 @@ pub fn decode_plugin_event<C: PluginCore>(
         }
         PluginEvent::HeaderAction(act) => Some(PluginEvent::HeaderAction(act)),
         PluginEvent::KeybindAction(act) => Some(PluginEvent::KeybindAction(act)),
+        PluginEvent::CountedKeybindAction { action_id, count } => {
+            Some(PluginEvent::CountedKeybindAction { action_id, count })
+        }
         PluginEvent::WindowResized {
             active_tab,
             content_width,

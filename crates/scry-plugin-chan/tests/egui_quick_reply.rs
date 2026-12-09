@@ -1044,6 +1044,7 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
         screen,
         egui::Key::Y,
         egui::Modifiers {
+            alt: true,
             shift: true,
             ..Default::default()
         },

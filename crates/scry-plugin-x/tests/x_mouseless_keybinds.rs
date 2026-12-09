@@ -329,8 +329,9 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
     );
 
     // Media tile keybinds on focused post 902 (`possibly_sensitive == true`, 2 tiles):
-    // Press '1' -> reveals sensitive blur on tile 0; press '1' again -> expands tile 0 (Fit)!
+    // Press '1e' -> reveals sensitive blur on tile 0; press '1e' again -> expands tile 0 (Fit)!
     press_iced_key(&mut shell, KeyPressInput::char("1", DomainKeyCode::Digit1), false);
+    press_iced_key(&mut shell, KeyPressInput::char("e", DomainKeyCode::KeyE), false);
     assert!(
         shell
             .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
@@ -341,6 +342,7 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
             })
     );
     press_iced_key(&mut shell, KeyPressInput::char("1", DomainKeyCode::Digit1), false);
+    press_iced_key(&mut shell, KeyPressInput::char("e", DomainKeyCode::KeyE), false);
     shell.settle_plugin_tasks_async().await;
     assert_eq!(
         shell

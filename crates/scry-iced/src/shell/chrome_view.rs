@@ -619,6 +619,40 @@ impl BrowserShell {
             ));
         }
 
+        if let Some(count) = self.core.pending_count_prefix() {
+            let hud_bg = content_palette.bg_card;
+            let hud_border = content_palette.border_color;
+            let hud_fg = content_palette.accent;
+            let pill = container(
+                iced::widget::text(count.to_string())
+                    .size(13)
+                    .font(iced::Font::MONOSPACE)
+                    .style(move |_| iced::widget::text::Style {
+                        color: Some(hud_fg),
+                        selection: None,
+                    }),
+            )
+            .padding([4, 10])
+            .style(move |_| container::Style {
+                background: Some(hud_bg.into()),
+                border: iced::Border {
+                    color: hud_border,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            });
+            layers.push(
+                container(pill)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Right)
+                    .align_y(iced::alignment::Vertical::Bottom)
+                    .padding(14)
+                    .boxed(),
+            );
+        }
+
         self.media_cache.store().finish_surface_pass(surf_id);
         self.media_cache.sync_evictions();
         crate::media::wrap_iced_autoscroll_root(

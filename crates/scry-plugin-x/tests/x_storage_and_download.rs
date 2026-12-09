@@ -1991,13 +1991,13 @@ async fn unified_archive_inheritance_migration_shared_keybinds_and_unarchive_sem
         PluginTopology, PluginUpdateContext, ShellWorkspace,
     };
 
-    // 0. Verify canonical SharedKeybind defaults: Ctrl+Alt+a and Alt+Shift+a
+    // 0. Verify canonical SharedKeybind defaults: A and Alt+Shift+a
     let stream_specs = default_stream_keybind_specs();
     let toggle_spec = stream_specs
         .iter()
         .find(|s| s.action_id == STREAM_ACTION_TOGGLE_ARCHIVE_THREAD)
         .expect("toggle_archive_thread spec");
-    assert_eq!(toggle_spec.default_sequences, vec!["Ctrl+Alt+a"]);
+    assert_eq!(toggle_spec.default_sequences, vec!["A"]);
     let full_spec = stream_specs
         .iter()
         .find(|s| s.action_id == STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA)

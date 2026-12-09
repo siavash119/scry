@@ -1424,7 +1424,7 @@ fn rss_iced_offscreen_screenshot_and_private_tab_disk_suppression() {
     );
     let _ = shell.update(ShellMessage::KeyPressed {
         window_id: None,
-        input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+        input: KeyPressInput::char("P", DomainKeyCode::KeyP).with_shift(),
         is_input_focused: false,
     });
     assert!(shell.wait_for_pending_screenshots(std::time::Duration::from_secs(10)));
@@ -1449,7 +1449,7 @@ fn rss_iced_offscreen_screenshot_and_private_tab_disk_suppression() {
     );
     let _ = shell.update(ShellMessage::KeyPressed {
         window_id: None,
-        input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+        input: KeyPressInput::char("P", DomainKeyCode::KeyP).with_shift(),
         is_input_focused: false,
     });
     assert!(shell.wait_for_pending_screenshots(std::time::Duration::from_secs(10)));

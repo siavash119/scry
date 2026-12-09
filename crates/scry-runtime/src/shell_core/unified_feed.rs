@@ -329,6 +329,15 @@ where
         container_id: TabId,
         action_id: &str,
     ) -> HostEffects {
+        self.handle_unified_feed_stream_action_with_count_internal(container_id, action_id, None)
+    }
+
+    pub(super) fn handle_unified_feed_stream_action_with_count_internal(
+        &mut self,
+        container_id: TabId,
+        action_id: &str,
+        count: Option<u32>,
+    ) -> HostEffects {
         const fn uf_tile_sub(tile_idx: u8) -> Option<u8> {
             if tile_idx == 0 { None } else { Some(tile_idx) }
         }
@@ -471,7 +480,7 @@ where
             }
             let item_keys: Vec<u64> = feed_items.iter().map(FeedItem::stable_u64_key).collect();
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
-            let res = uf.execute_command(stream_cmd, &item_keys, 80.0);
+            let res = uf.execute_command_with_count(stream_cmd, count, &item_keys, 80.0);
             if let Some(y) = res.scroll_to_y {
                 fx.unified_feed_scroll_ops
                     .push((container_id, ScrollOp::ScrollToY(y)));
@@ -681,6 +690,53 @@ where
             return fx;
         }
 
+        if action == SharedStreamAction::CopyUrl {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items.get(uf.focused_idx)
+                && !item.target_url.trim().is_empty()
+            {
+                let payload = ClipboardPayload::Text(item.target_url.trim().to_string());
+                self.sandbox_clipboard = Some(payload.clone());
+                fx.clipboard_writes.push(payload);
+            }
+            return fx;
+        }
+
+        if action == SharedStreamAction::CopyMedia {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items.get(uf.focused_idx) {
+                let media_list = item.effective_media();
+                let tile_idx = uf
+                    .sub_focus
+                    .map(usize::from)
+                    .filter(|&i| i < media_list.len())
+                    .unwrap_or(0);
+                if let Some(att) = media_list.get(tile_idx) {
+                    let key_candidate = att.full_media.as_ref().or(att.thumbnail.as_ref());
+                    if let Some(path) = key_candidate
+                        .and_then(MediaKey::as_disk_path)
+                        .filter(|p| p.is_file())
+                    {
+                        let payload = ClipboardPayload::Files(vec![path.to_path_buf()]);
+                        self.sandbox_clipboard = Some(payload.clone());
+                        fx.clipboard_writes.push(payload);
+                    } else if let Some(ext_url) = att
+                        .external_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|u| !u.is_empty())
+                    {
+                        let payload = ClipboardPayload::Text(ext_url.to_string());
+                        self.sandbox_clipboard = Some(payload.clone());
+                        fx.clipboard_writes.push(payload);
+                    }
+                }
+            }
+            return fx;
+        }
+
         if matches!(
             action,
             SharedStreamAction::PrevAttachment | SharedStreamAction::NextAttachment
@@ -688,26 +744,21 @@ where
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
             if let Some(item) = feed_items.get(uf.focused_idx) {
-                let count = item.media_count().min(u8::MAX as usize);
-                if count > 0 {
+                let att_count = item.media_count().min(u8::MAX as usize);
+                if att_count > 0 {
                     let forward = action == SharedStreamAction::NextAttachment;
-                    let next_tile = match uf.sub_focus {
-                        Some(cur) if usize::from(cur) < count => {
-                            if forward {
-                                ((usize::from(cur) + 1) % count) as u8
-                            } else if cur == 0 {
-                                (count - 1) as u8
-                            } else {
-                                cur - 1
-                            }
-                        }
-                        _ => {
-                            if forward {
-                                if count > 1 { 1 } else { 0 }
-                            } else {
-                                (count - 1) as u8
-                            }
-                        }
+                    let steps = (count.unwrap_or(1).max(1) as usize) % att_count;
+                    let cur = uf
+                        .sub_focus
+                        .map(usize::from)
+                        .filter(|&i| i < att_count)
+                        .unwrap_or(0);
+                    let next_tile = if steps == 0 {
+                        cur as u8
+                    } else if forward {
+                        ((cur + steps) % att_count) as u8
+                    } else {
+                        ((cur + att_count - steps) % att_count) as u8
                     };
                     uf.sub_focus = Some(next_tile);
                 }
@@ -738,10 +789,18 @@ where
             if let Some(item) = feed_items.get(uf.focused_idx).filter(|it| it.has_media()) {
                 let item_key = item.stable_u64_key();
                 let media_list = item.effective_media();
-                let tile_idx = uf
-                    .sub_focus
-                    .filter(|&i| usize::from(i) < media_list.len())
-                    .unwrap_or(0);
+                let tile_idx = if let Some(n) = count {
+                    let target = (n as usize)
+                        .saturating_sub(1)
+                        .min(media_list.len().saturating_sub(1))
+                        .min(u8::MAX as usize) as u8;
+                    uf.sub_focus = Some(target);
+                    target
+                } else {
+                    uf.sub_focus
+                        .filter(|&i| usize::from(i) < media_list.len())
+                        .unwrap_or(0)
+                };
                 if let Some(att) = media_list.get(usize::from(tile_idx)) {
                     if att.sensitive_blurred
                         && !uf.is_sensitive_revealed(item_key, Some(&tile_idx))
@@ -881,7 +940,18 @@ where
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
             let focused_idx = uf.focused_idx;
-            let focused_tile = uf.sub_focus.map(usize::from).unwrap_or(0);
+            let focused_tile = if let Some(n) = count {
+                let media_len = feed_items
+                    .get(focused_idx)
+                    .map_or(0, |it| it.effective_media().len());
+                let target = (n as usize)
+                    .saturating_sub(1)
+                    .min(media_len.saturating_sub(1));
+                uf.sub_focus = Some(target.min(u8::MAX as usize) as u8);
+                target
+            } else {
+                uf.sub_focus.map(usize::from).unwrap_or(0)
+            };
             let mut lb_items = Vec::new();
             let mut initial_index = 0usize;
             for (item_i, item) in feed_items.iter().enumerate() {
@@ -956,10 +1026,18 @@ where
             if let Some(item) = feed_items.get(uf.focused_idx).filter(|it| it.has_media()) {
                 let item_key = item.stable_u64_key();
                 let media_list = item.effective_media();
-                let tile_idx = uf
-                    .sub_focus
-                    .filter(|&i| usize::from(i) < media_list.len())
-                    .unwrap_or(0);
+                let tile_idx = if let Some(n) = count {
+                    let target = (n as usize)
+                        .saturating_sub(1)
+                        .min(media_list.len().saturating_sub(1))
+                        .min(u8::MAX as usize) as u8;
+                    uf.sub_focus = Some(target);
+                    target
+                } else {
+                    uf.sub_focus
+                        .filter(|&i| usize::from(i) < media_list.len())
+                        .unwrap_or(0)
+                };
                 if media_list
                     .get(usize::from(tile_idx))
                     .is_some_and(|m| m.kind == scry_core::CardMediaTileKind::Video)

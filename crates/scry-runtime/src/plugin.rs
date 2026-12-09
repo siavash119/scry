@@ -508,6 +508,10 @@ pub enum PluginEvent<R> {
     },
     HeaderAction(String),
     KeybindAction(String),
+    CountedKeybindAction {
+        action_id: String,
+        count: u32,
+    },
     WindowResized {
         active_tab: Option<TabId>,
         content_width: f32,

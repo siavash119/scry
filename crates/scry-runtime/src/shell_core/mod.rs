@@ -771,6 +771,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     staged_save_screenshot_path: Option<PathBuf>,
     current_modifiers: KeyModifiers,
     key_seq_state: KeySequenceState,
+    count_prefix: scry_core::CountPrefix,
     sandbox_clipboard: Option<ClipboardPayload>,
     recorded_external_urls: Vec<String>,
     recorded_external_media: Vec<String>,
@@ -881,6 +882,7 @@ where
             staged_save_screenshot_path: None,
             current_modifiers: KeyModifiers::default(),
             key_seq_state: KeySequenceState::default(),
+            count_prefix: scry_core::CountPrefix::default(),
             sandbox_clipboard: None,
             recorded_external_urls: Vec::new(),
             recorded_external_media: Vec::new(),
@@ -1149,12 +1151,19 @@ where
     }
 
     pub fn has_pending_key_sequence(&self) -> bool {
-        self.settings.has_pending_key_sequence() || !self.key_seq_state.pending.is_empty()
+        self.settings.has_pending_key_sequence()
+            || !self.key_seq_state.pending.is_empty()
+            || !self.count_prefix.is_empty()
+    }
+
+    pub fn pending_count_prefix(&self) -> Option<u32> {
+        self.count_prefix.value()
     }
 
     pub fn clear_all_key_sequences(&mut self) {
         self.settings.clear_key_sequence();
         self.key_seq_state.clear();
+        self.count_prefix.clear();
     }
 
 
@@ -1640,6 +1649,7 @@ where
             },
             ShellAction::SelectTab { window_id, tab_id } => {
                 self.key_seq_state.clear();
+                self.count_prefix.clear();
                 self.settings.clear_key_sequence();
                 let wid = window_id
                     .filter(|w| self.workspace.contains_window(*w))

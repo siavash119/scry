@@ -6,8 +6,9 @@ pub use scry_core::{
 use scry_core::{
     KeybindScope, STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP,
     STREAM_ACTION_ARCHIVE_THREAD_FULL_MEDIA, STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM,
-    STREAM_ACTION_CLEAR_SELECTION, STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT,
-    STREAM_ACTION_DELETE_POST, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD,
+    STREAM_ACTION_CLEAR_SELECTION, STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_MEDIA,
+    STREAM_ACTION_COPY_TEXT, STREAM_ACTION_COPY_URL, STREAM_ACTION_DELETE_POST,
+    STREAM_ACTION_FOCUS_FILTER, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD,
     STREAM_ACTION_JUMP_TO_NESTED_POST, STREAM_ACTION_NEST_CHILD, STREAM_ACTION_NEST_PARENT,
     STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT, STREAM_ACTION_NEXT_NESTED,
     STREAM_ACTION_OPEN_BACKGROUND, STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_OPEN_EXTERNAL_MEDIA,
@@ -94,6 +95,7 @@ pub enum ChanCommand {
     CycleCatalogSort,
     CopyPostText,
     CopyPostMedia,
+    CopyPostUrl,
     QuoteSelectedPost,
     OpenQuickReply,
     ToggleQuickReply,
@@ -144,7 +146,6 @@ impl ChanCommand {
                 ChanCommand::ToggleGallery,
                 ChanCommand::ToggleVideoPlayback,
                 ChanCommand::ToggleVideoMute,
-                ChanCommand::CopyPostMedia,
             ],
         },
         KeybindSection {
@@ -167,9 +168,7 @@ impl ChanCommand {
         KeybindSection {
             title: "Filter, Archive & Refresh",
             commands: &[
-                ChanCommand::FocusFilterInput,
                 ChanCommand::RefreshAllThreads,
-                ChanCommand::OpenArchive,
                 ChanCommand::ArchiveCycleBoard,
                 ChanCommand::ArchiveRescan,
                 ChanCommand::ArchiveToggleFullMedia,
@@ -225,13 +224,13 @@ impl ChanCommand {
             ChanCommand::ScrollViewPageUp,
             ChanCommand::ScrollViewPageDown,
             ChanCommand::FocusFilterInput,
-            ChanCommand::OpenArchive,
             ChanCommand::ArchiveCycleBoard,
             ChanCommand::ArchiveRescan,
             ChanCommand::ArchiveToggleFullMedia,
             ChanCommand::CycleCatalogSort,
             ChanCommand::CopyPostText,
             ChanCommand::CopyPostMedia,
+            ChanCommand::CopyPostUrl,
             ChanCommand::QuoteSelectedPost,
             ChanCommand::OpenQuickReply,
             ChanCommand::ToggleQuickReply,
@@ -306,6 +305,9 @@ impl ChanCommand {
                 | ChanCommand::ToggleAutoUpdate
                 | ChanCommand::ToggleImagesOnly
                 | ChanCommand::CopyPostText
+                | ChanCommand::CopyPostMedia
+                | ChanCommand::CopyPostUrl
+                | ChanCommand::FocusFilterInput
                 | ChanCommand::DeleteSelectedPost
                 | ChanCommand::TogglePostSelection
                 | ChanCommand::ClearPostSelection
@@ -411,14 +413,15 @@ impl ChanCommand {
             ChanCommand::ScrollViewDown => STREAM_ACTION_SCROLL_DOWN,
             ChanCommand::ScrollViewPageUp => STREAM_ACTION_PAGE_UP,
             ChanCommand::ScrollViewPageDown => STREAM_ACTION_PAGE_DOWN,
-            ChanCommand::FocusFilterInput => "focus_filter_input",
+            ChanCommand::FocusFilterInput => STREAM_ACTION_FOCUS_FILTER,
             ChanCommand::OpenArchive => "open_archive",
             ChanCommand::ArchiveCycleBoard => "archive_cycle_board",
             ChanCommand::ArchiveRescan => "archive_rescan",
             ChanCommand::ArchiveToggleFullMedia => "archive_toggle_full_media",
             ChanCommand::CycleCatalogSort => "cycle_catalog_sort",
             ChanCommand::CopyPostText => STREAM_ACTION_COPY_TEXT,
-            ChanCommand::CopyPostMedia => "copy_post_media",
+            ChanCommand::CopyPostMedia => STREAM_ACTION_COPY_MEDIA,
+            ChanCommand::CopyPostUrl => STREAM_ACTION_COPY_URL,
             ChanCommand::QuoteSelectedPost => STREAM_ACTION_REPLY_POST,
             ChanCommand::OpenQuickReply => STREAM_ACTION_OPEN_COMPOSER,
             ChanCommand::ToggleQuickReply => "toggle_quick_reply",
@@ -507,6 +510,7 @@ impl ChanCommand {
             ChanCommand::CycleCatalogSort => "Cycle Catalog Sort Mode",
             ChanCommand::CopyPostText => "Copy Focused Post Text",
             ChanCommand::CopyPostMedia => "Copy Post Media (Original)",
+            ChanCommand::CopyPostUrl => "Copy Focused Post URL",
             ChanCommand::QuoteSelectedPost => "Reply / Quote Focused Post",
             ChanCommand::OpenQuickReply => "Open Composer / New Post",
             ChanCommand::ToggleQuickReply => "Toggle Quick Reply / New Thread",
@@ -607,14 +611,15 @@ impl ChanCommand {
             STREAM_ACTION_PAGE_DOWN | "scroll_view_page_down" => {
                 Some(ChanCommand::ScrollViewPageDown)
             }
-            "focus_filter_input" => Some(ChanCommand::FocusFilterInput),
+            STREAM_ACTION_FOCUS_FILTER => Some(ChanCommand::FocusFilterInput),
             "open_archive" => Some(ChanCommand::OpenArchive),
             "archive_cycle_board" => Some(ChanCommand::ArchiveCycleBoard),
             "archive_rescan" => Some(ChanCommand::ArchiveRescan),
             "archive_toggle_full_media" => Some(ChanCommand::ArchiveToggleFullMedia),
             "cycle_catalog_sort" => Some(ChanCommand::CycleCatalogSort),
             STREAM_ACTION_COPY_TEXT => Some(ChanCommand::CopyPostText),
-            "copy_post_media" => Some(ChanCommand::CopyPostMedia),
+            STREAM_ACTION_COPY_MEDIA => Some(ChanCommand::CopyPostMedia),
+            STREAM_ACTION_COPY_URL => Some(ChanCommand::CopyPostUrl),
             STREAM_ACTION_REPLY_POST | "quote_selected_post" => Some(ChanCommand::QuoteSelectedPost),
             STREAM_ACTION_OPEN_COMPOSER => Some(ChanCommand::OpenQuickReply),
             "toggle_quick_reply" => Some(ChanCommand::ToggleQuickReply),
@@ -721,14 +726,6 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("toggle_video_mute".to_string(), vec!["m".to_string()]);
     m.insert("next_page".to_string(), vec!["L".to_string()]);
     m.insert("prev_page".to_string(), vec!["H".to_string()]);
-    m.insert("copy_post_media".to_string(), vec!["p".to_string()]);
-    m.insert(
-        "focus_filter_input".to_string(),
-        vec!["f".to_string(), "Ctrl+f".to_string()],
-    );
-    // `Ctrl+Shift+a` is now owned globally by `ShellCommand::OpenArchive` (`scry://archive`);
-    // keep `open_archive` unbound by default so Chan's legacy archive view stays rebindable without colliding.
-    m.insert("open_archive".to_string(), Vec::new());
     m.insert("archive_cycle_board".to_string(), vec!["B".to_string()]);
     m.insert("archive_rescan".to_string(), vec!["Alt+r".to_string()]);
     m.insert(
@@ -754,7 +751,7 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     );
     m.insert("qr_toggle_pin".to_string(), vec!["Alt+i".to_string()]);
     m.insert("qr_toggle_detach".to_string(), vec!["Alt+d".to_string()]);
-    m.insert("toggle_post_you".to_string(), vec!["Y".to_string()]);
+    m.insert("toggle_post_you".to_string(), vec!["Alt+Shift+y".to_string()]);
     m.insert(
         "navigate_next_you_reply".to_string(),
         vec!["]".to_string()],
@@ -940,9 +937,9 @@ mod tests {
     }
 
     #[test]
-    fn test_all_48_shared_stream_actions_map_cleanly_in_app_command() {
+    fn test_all_57_shared_stream_actions_map_cleanly_in_app_command() {
         let shared = default_stream_keybind_specs();
-        assert_eq!(shared.len(), 54);
+        assert_eq!(shared.len(), 57);
         for spec in &shared {
             let cmd = ChanCommand::from_action_name(&spec.action_id).unwrap_or_else(|| {
                 panic!(
@@ -1039,7 +1036,7 @@ mod tests {
         );
         assert_eq!(
             match_chan_or_shared(
-                &KeyPressInput::char("p", DomainKeyCode::KeyP),
+                &KeyPressInput::char("Y", DomainKeyCode::KeyY).with_shift(),
                 false,
                 &empty,
                 &empty
@@ -1066,13 +1063,11 @@ mod tests {
     }
 
     #[test]
-    fn test_archive_thread_keybinds_ctrl_alt_a_and_alt_shift_a() {
+    fn test_archive_thread_keybinds_a_and_alt_shift_a() {
         let empty = HashMap::new();
-        let ctrl_alt_a = KeyPressInput::char("a", DomainKeyCode::KeyA)
-            .with_ctrl()
-            .with_alt();
+        let shift_a = KeyPressInput::char("A", DomainKeyCode::KeyA).with_shift();
         assert_eq!(
-            match_chan_or_shared(&ctrl_alt_a, false, &empty, &empty),
+            match_chan_or_shared(&shift_a, false, &empty, &empty),
             Some(ChanCommand::ToggleArchiveThread)
         );
         assert_eq!(
@@ -1169,7 +1164,7 @@ mod tests {
         );
         assert_eq!(
             match_chan_or_shared(
-                &KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+                &KeyPressInput::char("P", DomainKeyCode::KeyP).with_shift(),
                 false,
                 &empty,
                 &empty
@@ -1178,7 +1173,7 @@ mod tests {
         );
         assert_eq!(
             match_chan_or_shared(
-                &KeyPressInput::char("S", DomainKeyCode::KeyS)
+                &KeyPressInput::char("P", DomainKeyCode::KeyP)
                     .with_ctrl()
                     .with_shift(),
                 false,

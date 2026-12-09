@@ -495,7 +495,7 @@ fn test_stream_selection_and_shared_keybind_rebind_across_x_chan_and_unified_fee
 
     let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
         window_id: None,
-        input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+        input: KeyPressInput::char("P", DomainKeyCode::KeyP).with_shift(),
         is_input_focused: false,
     });
     assert!(shell.wait_for_pending_screenshots(Duration::from_secs(15)));
@@ -583,7 +583,7 @@ fn test_legacy_chan_migration_archive_relative_routing_and_private_tab_screensho
 
     let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
         window_id: None,
-        input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+        input: KeyPressInput::char("P", DomainKeyCode::KeyP).with_shift(),
         is_input_focused: false,
     });
     assert!(shell.wait_for_pending_screenshots(Duration::from_secs(15)));
@@ -625,7 +625,7 @@ fn test_legacy_chan_migration_archive_relative_routing_and_private_tab_screensho
 
     let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
         window_id: None,
-        input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+        input: KeyPressInput::char("P", DomainKeyCode::KeyP).with_shift(),
         is_input_focused: false,
     });
     assert!(shell.wait_for_pending_screenshots(Duration::from_secs(15)));
@@ -668,7 +668,7 @@ fn test_legacy_chan_migration_archive_relative_routing_and_private_tab_screensho
         .unwrap_or(0);
     let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
         window_id: None,
-        input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+        input: KeyPressInput::char("P", DomainKeyCode::KeyP).with_shift(),
         is_input_focused: false,
     });
     assert!(shell.wait_for_pending_screenshots(Duration::from_secs(15)));
@@ -692,7 +692,7 @@ fn test_legacy_chan_migration_archive_relative_routing_and_private_tab_screensho
     shell.stage_next_save_screenshot_path(Some(explicit_priv_out.clone()));
     let _ = shell.update(scry_iced::ShellMessage::KeyPressed {
         window_id: None,
-        input: KeyPressInput::char("S", DomainKeyCode::KeyS)
+        input: KeyPressInput::char("P", DomainKeyCode::KeyP)
             .with_alt()
             .with_shift(),
         is_input_focused: false,
@@ -761,8 +761,8 @@ fn test_egui_x_stream_screenshot_and_top_level_url_routed_screenshot_cli() {
         egui_shell.stage_next_save_screenshot_path(Some(custom_egui_out.clone()));
         let mut raw = egui::RawInput::default();
         raw.events.push(egui::Event::Key {
-            key: egui::Key::S,
-            physical_key: Some(egui::Key::S),
+            key: egui::Key::P,
+            physical_key: Some(egui::Key::P),
             pressed: true,
             repeat: false,
             modifiers: egui::Modifiers {
@@ -1070,11 +1070,11 @@ fn test_cross_plugin_stream_selection_and_offscreen_screenshots_for_chan_x_reddi
     let alt_shift_v = KeyPressInput::char("V", DomainKeyCode::KeyV)
         .with_alt()
         .with_shift();
-    let shift_s = KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift();
-    let ctrl_shift_s = KeyPressInput::char("S", DomainKeyCode::KeyS)
+    let shift_s = KeyPressInput::char("P", DomainKeyCode::KeyP).with_shift();
+    let ctrl_shift_s = KeyPressInput::char("P", DomainKeyCode::KeyP)
         .with_ctrl()
         .with_shift();
-    let alt_shift_s = KeyPressInput::char("S", DomainKeyCode::KeyS)
+    let alt_shift_s = KeyPressInput::char("P", DomainKeyCode::KeyP)
         .with_alt()
         .with_shift();
 
@@ -1490,7 +1490,7 @@ fn test_cross_plugin_stream_selection_and_offscreen_screenshots_for_chan_x_reddi
         );
         let egui_chan_png = egui_shots.join("egui_chan.png");
         egui_shell.stage_next_save_screenshot_path(Some(egui_chan_png.clone()));
-        send_egui_key(&mut egui_shell, egui::Key::S, true, true);
+        send_egui_key(&mut egui_shell, egui::Key::P, true, true);
         assert!(egui_shell.wait_for_pending_screenshots(Duration::from_secs(20)));
         let decoded = image::open(&egui_chan_png).expect("valid egui Chan PNG");
         assert!(decoded.width() >= 240 && decoded.height() > 30);
@@ -1523,7 +1523,7 @@ fn test_cross_plugin_stream_selection_and_offscreen_screenshots_for_chan_x_reddi
         );
         let egui_x_png = egui_shots.join("egui_x.png");
         egui_shell.stage_next_save_screenshot_path(Some(egui_x_png.clone()));
-        send_egui_key(&mut egui_shell, egui::Key::S, true, true);
+        send_egui_key(&mut egui_shell, egui::Key::P, true, true);
         assert!(egui_shell.wait_for_pending_screenshots(Duration::from_secs(20)));
         let decoded = image::open(&egui_x_png).expect("valid egui X PNG");
         assert!(decoded.width() >= 240 && decoded.height() > 30);
@@ -1559,7 +1559,7 @@ fn test_cross_plugin_stream_selection_and_offscreen_screenshots_for_chan_x_reddi
         );
         let egui_reddit_png = egui_shots.join("egui_reddit.png");
         egui_shell.stage_next_save_screenshot_path(Some(egui_reddit_png.clone()));
-        send_egui_key(&mut egui_shell, egui::Key::S, true, true);
+        send_egui_key(&mut egui_shell, egui::Key::P, true, true);
         assert!(egui_shell.wait_for_pending_screenshots(Duration::from_secs(20)));
         let decoded = image::open(&egui_reddit_png).expect("valid egui Reddit PNG");
         assert!(decoded.width() >= 240 && decoded.height() > 30);
@@ -1593,7 +1593,7 @@ fn test_cross_plugin_stream_selection_and_offscreen_screenshots_for_chan_x_reddi
         );
         let egui_rss_png = egui_shots.join("egui_rss.png");
         egui_shell.stage_next_save_screenshot_path(Some(egui_rss_png.clone()));
-        send_egui_key(&mut egui_shell, egui::Key::S, true, true);
+        send_egui_key(&mut egui_shell, egui::Key::P, true, true);
         assert!(egui_shell.wait_for_pending_screenshots(Duration::from_secs(20)));
         let decoded = image::open(&egui_rss_png).expect("valid egui RSS PNG");
         assert!(decoded.width() >= 240 && decoded.height() > 30);

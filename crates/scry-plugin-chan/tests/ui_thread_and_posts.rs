@@ -1779,7 +1779,6 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
 #[test]
 fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     use iced::keyboard::{Key, Modifiers, key::Code};
-    use scry_plugin_chan::gui::app::CHAN_PLUGIN_ID;
     use scry_plugin_chan::model::api::post::Post;
 
     let mut app = create_test_app();
@@ -1861,12 +1860,12 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         ),
     }
 
-    // 3. Return focus to root post 500 and press 'p' -> copies original media (2x2 PNG) to clipboard
+    // 3. Return focus to root post 500 and press 'Y' -> copies original media (2x2 PNG) to clipboard
     app.tab_mut(t_id).set_focused_nested_path(None);
     let _ = app.press_iced_key(
-        &Key::Character("p".into()),
-        &Code::KeyP,
-        &Modifiers::empty(),
+        &Key::Character("Y".into()),
+        &Code::KeyY,
+        &Modifiers::SHIFT,
         false,
     );
     match &app.chan().last_clipboard_payload {
@@ -1884,11 +1883,11 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         ),
     }
 
-    // 4. Reconfigure keybinds via SettingsController (SharedKeybind "copy_post_text" -> "Ctrl+y", ChanPlugin "copy_post_media" -> "Ctrl+p")
+    // 4. Reconfigure keybinds via SettingsController (SharedKeybind "copy_post_text" -> "Ctrl+y", "copy_post_media" -> "Ctrl+p")
     app.chan_mut().last_clipboard_payload = None;
-    let _ = app.apply_settings(|ctrl, router| {
+    let _ = app.apply_settings(|ctrl, _router| {
         ctrl.set_stream_keybind("copy_post_text", "Ctrl+y");
-        ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "copy_post_media", "Ctrl+p", router);
+        ctrl.set_stream_keybind("copy_post_media", "Ctrl+p");
         scry_iced::SettingsOutcome::none()
     });
 
@@ -8444,10 +8443,10 @@ fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png
             },
         ])));
 
-    // Press `Shift+S` (`ScreenshotSelectedPosts`) — returns immediately without blocking on tiny-skia!
+    // Press `Shift+P` (`ScreenshotSelectedPosts`) — returns immediately without blocking on tiny-skia!
     let _ = app.press_iced_key(
-        &iced::keyboard::Key::Character("S".into()),
-        &iced::keyboard::key::Code::KeyS,
+        &iced::keyboard::Key::Character("P".into()),
+        &iced::keyboard::key::Code::KeyP,
         &iced::keyboard::Modifiers::SHIFT,
         false,
     );
@@ -8736,10 +8735,10 @@ fn test_iced_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
             ..Default::default()
         }])));
 
-    // Trigger screenshot in PrivateTab (`Shift+S`)
+    // Trigger screenshot in PrivateTab (`Shift+P`)
     let _ = app.press_iced_key(
-        &iced::keyboard::Key::Character("S".into()),
-        &iced::keyboard::key::Code::KeyS,
+        &iced::keyboard::Key::Character("P".into()),
+        &iced::keyboard::key::Code::KeyP,
         &iced::keyboard::Modifiers::SHIFT,
         false,
     );

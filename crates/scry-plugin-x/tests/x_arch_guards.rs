@@ -171,10 +171,6 @@ fn x_plugin_zero_unwrap_zero_cross_toolkit_contamination_and_zero_keybind_collis
     }
 
     let expected_unique_actions = [
-        ("media_tile_1", "1", scry_core::KeybindScope::Tab),
-        ("media_tile_2", "2", scry_core::KeybindScope::Tab),
-        ("media_tile_3", "3", scry_core::KeybindScope::Tab),
-        ("media_tile_4", "4", scry_core::KeybindScope::Tab),
         ("activate_quoted_post", "Alt+q", scry_core::KeybindScope::Tab),
         ("toggle_hide_reposts", "H", scry_core::KeybindScope::Tab),
         ("toggle_hide_before_op", "B", scry_core::KeybindScope::Tab),

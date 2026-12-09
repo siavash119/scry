@@ -405,6 +405,7 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
             '2' => DomainKeyCode::Digit2,
             '3' => DomainKeyCode::Digit3,
             '4' => DomainKeyCode::Digit4,
+            'e' => DomainKeyCode::KeyE,
             'z' => DomainKeyCode::KeyZ,
             'v' => DomainKeyCode::KeyV,
             'o' => DomainKeyCode::KeyO,
@@ -422,6 +423,7 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
         });
     };
     press_char(&mut shell, '1', false);
+    press_char(&mut shell, 'e', false);
     shell.settle_plugin_tasks_async().await;
     {
         let tabs = shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("x tabs");
@@ -448,6 +450,7 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
     }
 
     press_char(&mut shell, '3', false);
+    press_char(&mut shell, 'e', false);
     shell.settle_plugin_tasks_async().await;
     assert!(
         shell

@@ -145,12 +145,10 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
     });
     assert_eq!(core.media_lightbox().zoom, MediaLightboxZoom::Fit);
 
-    // 4. Quick-Save disk image via `Alt+Shift+m` into saved_media_dir (off-thread via shell_tasks).
+    // 4. Quick-Save disk image via `S` into saved_media_dir (off-thread via shell_tasks).
     let _ = core.dispatch(ShellAction::KeyPressed {
         window_id: Some(win1),
-        input: KeyPressInput::char("m", DomainKeyCode::KeyM)
-            .with_alt()
-            .with_shift(),
+        input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
         is_input_focused: false,
     });
     let _ = core.settle().await;
@@ -161,11 +159,11 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
     let saved_disk = saved_dir.join("disk_pic.png");
     assert!(
         saved_disk.is_file(),
-        "Alt+Shift+m must Quick-Save disk image to saved_media_dir"
+        "S must Quick-Save disk image to saved_media_dir"
     );
     assert_eq!(std::fs::read(&saved_disk).expect("read saved"), TINY_PNG);
 
-    // 5. Step Next (`ArrowRight`) to ephemeral private image and Quick-Save via Alt+Shift+m.
+    // 5. Step Next (`ArrowRight`) to ephemeral private image and Quick-Save via S.
     let _ = core.dispatch(ShellAction::KeyPressed {
         window_id: Some(win1),
         input: KeyPressInput::named(DomainNamedKey::ArrowRight, DomainKeyCode::ArrowRight),
@@ -174,16 +172,14 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
     assert_eq!(core.media_lightbox().index, 1);
     let _ = core.dispatch(ShellAction::KeyPressed {
         window_id: Some(win1),
-        input: KeyPressInput::char("m", DomainKeyCode::KeyM)
-            .with_alt()
-            .with_shift(),
+        input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
         is_input_focused: false,
     });
     let _ = core.settle().await;
     let saved_priv = saved_dir.join("private_pic.png");
     assert!(
         saved_priv.is_file(),
-        "Alt+Shift+m must export ephemeral private image bytes to saved_media_dir"
+        "S must export ephemeral private image bytes to saved_media_dir"
     );
     assert_eq!(std::fs::read(&saved_priv).expect("read export"), TINY_PNG);
 
@@ -214,12 +210,12 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
         is_input_focused: false,
     });
     assert_eq!(core.media_lightbox().index, 0);
-    // Ctrl+Alt+m Save As in sandbox mode writes directly to default saved_media_dir path off-thread.
+    // Alt+Shift+s Save As in sandbox mode writes directly to default saved_media_dir path off-thread.
     let _ = core.dispatch(ShellAction::KeyPressed {
         window_id: Some(win1),
-        input: KeyPressInput::char("m", DomainKeyCode::KeyM)
-            .with_ctrl()
-            .with_alt(),
+        input: KeyPressInput::char("s", DomainKeyCode::KeyS)
+            .with_alt()
+            .with_shift(),
         is_input_focused: false,
     });
     let _ = core.settle().await;
@@ -228,7 +224,7 @@ async fn test_media_lightbox_navigation_zoom_saved_media_video_delegation_and_cl
             .status_message
             .as_deref()
             .is_some_and(|s| s.starts_with("Saved to ")),
-        "Ctrl+Alt+m must complete Save As in sandbox mode"
+        "Alt+Shift+s must complete Save As in sandbox mode"
     );
     let _ = core.dispatch(ShellAction::KeyPressed {
         window_id: Some(win1),

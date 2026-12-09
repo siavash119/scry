@@ -227,12 +227,12 @@ fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_a
     let shell_seqs = assert_no_internal_sequence_conflicts("Browser Shell", &shell_items);
     let shell_compiled = CompiledKeybinds::<ShellCommand>::default();
 
-    // 2. SharedKeybind (`default_stream_keybind_specs()` - 54 actions: 51 Tab + 3 AnyOpenPanel)
+    // 2. SharedKeybind (`default_stream_keybind_specs()` - 57 actions: 54 Tab + 3 AnyOpenPanel)
     let shared_specs = default_stream_keybind_specs();
     assert_eq!(
         shared_specs.len(),
-        54,
-        "SharedKeybind registry must contain all 54 universal stream, composer, archiving, saved-media & lightbox actions"
+        57,
+        "SharedKeybind registry must contain all 57 universal stream, composer, archiving, saved-media & lightbox actions"
     );
 
     let shared_tab_items: Vec<(String, Vec<String>)> = shared_specs
@@ -245,7 +245,7 @@ fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_a
         .filter(|s| matches!(s.scope, KeybindScope::AnyOpenPanel))
         .map(|s| (s.action_id.clone(), s.default_sequences.clone()))
         .collect();
-    assert_eq!(shared_tab_items.len(), 51);
+    assert_eq!(shared_tab_items.len(), 54);
     assert_eq!(shared_any_panel_items.len(), 3);
 
     let shared_tab_seqs =
@@ -3190,5 +3190,149 @@ async fn test_shared_keybind_rebind_and_dispatch_across_reddit_rss_and_five_plug
     assert_eq!(
         core.unified_feed_stream(container_id).map(|s| s.focused_idx),
         Some(0)
+    );
+}
+
+#[tokio::test]
+async fn test_count_prefix_end_to_end_groups_1_to_3_escape_cancel_and_design_b2_copy_url() {
+    let (_sandbox, mut core) =
+        ShellCore::sandboxed("count_prefix_e2e", build_all_plugins_router());
+    let _ = core.settle().await;
+    let wid = core.workspace().focused_id().expect("primary window");
+
+    // Open an RSS feed tab with 10 entries
+    let feed_url = "https://example.test/count_prefix_feed.xml";
+    let _ = core.dispatch(ShellAction::SubmitUrl {
+        window_id: Some(wid),
+        url: Some(format!("rss:{feed_url}")),
+    });
+    let rss_tid = core
+        .workspace()
+        .window(wid)
+        .and_then(|w| w.active_tab_id())
+        .expect("rss tab");
+    let feed = RssFeed {
+        url: feed_url.to_string(),
+        title: "Count Prefix Feed".to_string(),
+        site_url: None,
+        description: None,
+        icon_url: None,
+        last_fetched_ts: Some(1_750_002_000),
+        is_archived: false,
+        is_full_media: false,
+        etag: None,
+        last_modified: None,
+    };
+    let entries: Vec<RssEntry> = (0..10i64)
+        .map(|i| RssEntry {
+            key: compute_entry_key(feed_url, &format!("e{i}")),
+            feed_url: feed_url.to_string(),
+            entry_id: format!("e{i}"),
+            title: format!("Entry #{i}"),
+            author: Some("Author".to_string()),
+            link: Some(format!("https://example.test/post/{i}")),
+            published_ts: Some(1_750_002_000 + i),
+            summary: format!("Summary #{i}"),
+            content_text: format!("Body #{i}"),
+            media_url: None,
+            is_read: false,
+        })
+        .collect();
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        RSS_PLUGIN_ID,
+        RssMessage::FeedFetched {
+            tab_id: rss_tid,
+            route: RssRoute::Feed {
+                url: feed_url.to_string(),
+            },
+            result: Box::new(Ok((feed, entries))),
+        },
+    )));
+
+    // Pending count prefix HUD + Escape cancel
+    let fx_digit = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("4", DomainKeyCode::Digit4),
+        is_input_focused: false,
+    });
+    assert!(fx_digit.key_consumed);
+    assert_eq!(core.pending_count_prefix(), Some(4));
+    assert!(core.has_pending_key_sequence());
+
+    let fx_esc = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+        is_input_focused: false,
+    });
+    assert!(fx_esc.key_consumed);
+    assert_eq!(core.pending_count_prefix(), None);
+
+    // Group 1: `7G` jumps to 1-based item #7 (index 6)
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("7", DomainKeyCode::Digit7),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("G", DomainKeyCode::KeyG).with_shift(),
+        is_input_focused: false,
+    });
+    assert_eq!(core.pending_count_prefix(), None);
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<RssPlugin>(RSS_PLUGIN_ID)
+            .and_then(|t| t.get(rss_tid))
+            .map(|s| s.stream.focused_idx),
+        Some(6)
+    );
+
+    // Group 2: `3k` steps back 3 entries (6 -> 3), `2j` steps forward 2 entries (3 -> 5)
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("3", DomainKeyCode::Digit3),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("k", DomainKeyCode::KeyK),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<RssPlugin>(RSS_PLUGIN_ID)
+            .and_then(|t| t.get(rss_tid))
+            .map(|s| s.stream.focused_idx),
+        Some(3)
+    );
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("2", DomainKeyCode::Digit2),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<RssPlugin>(RSS_PLUGIN_ID)
+            .and_then(|t| t.get(rss_tid))
+            .map(|s| s.stream.focused_idx),
+        Some(5)
+    );
+
+    // Design B2: `Alt+y` copies canonical entry URL (`https://example.test/post/5`)
+    let fx_url = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("y", DomainKeyCode::KeyY).with_alt(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        fx_url.clipboard_writes.first(),
+        Some(&scry_runtime::ClipboardPayload::Text(
+            "https://example.test/post/5".to_string()
+        ))
     );
 }
