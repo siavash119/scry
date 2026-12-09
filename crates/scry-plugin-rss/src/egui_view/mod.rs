@@ -3,18 +3,20 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use egui::{Frame, Margin, RichText, Stroke};
 use scry_core::{CardMediaTileKind, CardPadding, CardWidthMode, TabId, TimestampDisplayMode};
 use scry_egui::{
-    AppPalette, CardMediaGrid, CardMediaGridTile, CardSlotRects, EguiViewContext,
-    EguiVirtualStreamState, IntoRegisteredPlugin, PluginSnapshot, PluginView,
-    RegisteredPluginBundle, UniversalCard, compute_egui_stream_geometry_key,
-    universal_card_colored_pill,
+    AppPalette, CardMediaGrid, CardMediaGridTile, CardSlotRects, CustomColorsExt, EguiViewContext,
+    EguiVirtualStreamState, IntoRegisteredPlugin, OffscreenRenderOptions,
+    OffscreenScreenshotRenderer, PluginSnapshot, PluginView, RegisteredPluginBundle,
+    RenderedScreenshot, UniversalCard, compute_egui_stream_geometry_key,
+    render_egui_offscreen_with_options, universal_card_colored_pill,
 };
-use scry_runtime::{MediaStore, ScrollIntent, format_post_timestamp};
+use scry_runtime::{MediaStore, ScrollIntent, SharedPrivateBytes, format_post_timestamp};
 
-use crate::core::{RssCore, RssMessage, RssTabSession};
+use crate::core::{RssCore, RssMessage, RssScreenshotJob, RssTabSession};
 use crate::model::{RssEntry, RssRoute};
 
 #[derive(Default)]
@@ -54,6 +56,7 @@ impl RssEguiView {
             acc.rotate_left(1) ^ u64::from(e.is_read) ^ e.key
         });
         read_mask.hash(&mut h);
+        sess.stream.selection.state_hash().hash(&mut h);
         timestamp_mode.hash(&mut h);
         h.finish()
     }
@@ -141,6 +144,7 @@ fn render_egui_rss_entry_card(
     timestamp_mode: TimestampDisplayMode,
     is_focused: bool,
     full_article: bool,
+    for_screenshot: bool,
     p: &AppPalette,
     emit: &mut dyn FnMut(RssMessage),
 ) -> CardSlotRects {
@@ -173,9 +177,16 @@ fn render_egui_rss_entry_card(
         .outer_width(Some(outer_w))
         .padding(RSS_CARD_PADDING)
         .font_scale(font_scale)
-        .focused(is_focused && !full_article)
+        .for_screenshot(for_screenshot)
         .background_override(Some(p.bg_card))
         .semantic_border(semantic_border);
+
+    if !for_screenshot {
+        card = card.focused(is_focused && !full_article);
+        if !full_article {
+            card = card.selectable(sess.stream.is_card_selected(entry.key));
+        }
+    }
 
     let is_read = entry.is_read;
     let author_opt = entry.author.clone();
@@ -251,79 +262,88 @@ fn render_egui_rss_entry_card(
         });
     }
 
-    let feed_url = entry.feed_url.clone();
-    let entry_id = entry.entry_id.clone();
-    let link_opt = entry.link.clone();
-    card = card.footer(move |ui| {
-        ui.horizontal_wrapped(|ui| {
-            if !full_article {
-                if ui
-                    .small_button(RichText::new("Read Article").size(badge_pt))
+    if !for_screenshot {
+        let feed_url = entry.feed_url.clone();
+        let entry_id = entry.entry_id.clone();
+        let link_opt = entry.link.clone();
+        card = card.footer(move |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if !full_article {
+                    if ui
+                        .small_button(RichText::new("Read Article").size(badge_pt))
+                        .clicked()
+                        && let Ok(mut q) = pending_ref.try_borrow_mut()
+                    {
+                        q.push(RssMessage::OpenArticle {
+                            tab_id,
+                            feed_url: feed_url.clone(),
+                            entry_id: entry_id.clone(),
+                        });
+                    }
+                } else if ui
+                    .small_button(RichText::new("Back to Feed").size(badge_pt))
                     .clicked()
                     && let Ok(mut q) = pending_ref.try_borrow_mut()
                 {
-                    q.push(RssMessage::OpenArticle {
+                    q.push(RssMessage::OpenFeed {
+                        tab_id,
+                        url: feed_url.clone(),
+                    });
+                }
+
+                if let Some(ref link) = link_opt
+                    && !link.trim().is_empty()
+                {
+                    let link_label = if full_article {
+                        "Open in Browser"
+                    } else {
+                        "Open Link"
+                    };
+                    if ui
+                        .small_button(RichText::new(link_label).size(badge_pt))
+                        .clicked()
+                        && let Ok(mut q) = pending_ref.try_borrow_mut()
+                    {
+                        q.push(RssMessage::OpenExternalUrl {
+                            tab_id,
+                            url: link.clone(),
+                        });
+                    }
+                }
+
+                let toggle_label = if is_read { "Mark Unread" } else { "Mark Read" };
+                if ui
+                    .small_button(RichText::new(toggle_label).size(badge_pt))
+                    .clicked()
+                    && let Ok(mut q) = pending_ref.try_borrow_mut()
+                {
+                    q.push(RssMessage::ToggleEntryRead {
                         tab_id,
                         feed_url: feed_url.clone(),
                         entry_id: entry_id.clone(),
                     });
                 }
-            } else if ui
-                .small_button(RichText::new("Back to Feed").size(badge_pt))
-                .clicked()
-                && let Ok(mut q) = pending_ref.try_borrow_mut()
-            {
-                q.push(RssMessage::OpenFeed {
-                    tab_id,
-                    url: feed_url.clone(),
-                });
-            }
-
-            if let Some(ref link) = link_opt
-                && !link.trim().is_empty()
-            {
-                let link_label = if full_article {
-                    "Open in Browser"
-                } else {
-                    "Open Link"
-                };
-                if ui
-                    .small_button(RichText::new(link_label).size(badge_pt))
-                    .clicked()
-                    && let Ok(mut q) = pending_ref.try_borrow_mut()
-                {
-                    q.push(RssMessage::OpenExternalUrl {
-                        tab_id,
-                        url: link.clone(),
-                    });
-                }
-            }
-
-            let toggle_label = if is_read { "Mark Unread" } else { "Mark Read" };
-            if ui
-                .small_button(RichText::new(toggle_label).size(badge_pt))
-                .clicked()
-                && let Ok(mut q) = pending_ref.try_borrow_mut()
-            {
-                q.push(RssMessage::ToggleEntryRead {
-                    tab_id,
-                    feed_url: feed_url.clone(),
-                    entry_id: entry_id.clone(),
-                });
-            }
+            });
         });
-    });
+    }
 
     let resp = card.show(ui);
     let emitted_inner = !pending_msgs.borrow().is_empty();
     for msg in pending_msgs.into_inner() {
         emit(msg);
     }
-    if !full_article && !emitted_inner && resp.clicked {
-        emit(RssMessage::FocusEntry {
-            tab_id,
-            index: vis_idx,
-        });
+    if !for_screenshot && !full_article {
+        if resp.selection_toggled {
+            emit(RssMessage::ToggleEntrySelection {
+                tab_id,
+                entry_key: entry.key,
+            });
+        } else if !emitted_inner && resp.clicked {
+            emit(RssMessage::FocusEntry {
+                tab_id,
+                index: vis_idx,
+            });
+        }
     }
 
     CardSlotRects {
@@ -398,6 +418,21 @@ impl PluginView<RssCore> for RssEguiView {
                             if ui.button("Mark All Read").clicked() {
                                 emit(RssMessage::MarkFeedAllRead(tab_id));
                             }
+                            if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
+                                let sel_n = sess.stream.selected_count();
+                                if ui
+                                    .selectable_label(
+                                        sess.stream.is_selected_only(),
+                                        format!("☑ Selected ({sel_n})"),
+                                    )
+                                    .clicked()
+                                {
+                                    emit(RssMessage::ToggleSelectedOnly(tab_id));
+                                }
+                                if ui.button("✕ Clear").clicked() {
+                                    emit(RssMessage::ClearEntrySelection(tab_id));
+                                }
+                            }
                             if !is_priv {
                                 if ui.button("Import OPML").clicked() {
                                     emit(RssMessage::RequestImportOpmlDialog);
@@ -416,6 +451,21 @@ impl PluginView<RssCore> for RssEguiView {
                             }
                             if ui.button("Mark All Read").clicked() {
                                 emit(RssMessage::MarkFeedAllRead(tab_id));
+                            }
+                            if sess.stream.selected_count() > 0 || sess.stream.is_selected_only() {
+                                let sel_n = sess.stream.selected_count();
+                                if ui
+                                    .selectable_label(
+                                        sess.stream.is_selected_only(),
+                                        format!("☑ Selected ({sel_n})"),
+                                    )
+                                    .clicked()
+                                {
+                                    emit(RssMessage::ToggleSelectedOnly(tab_id));
+                                }
+                                if ui.button("✕ Clear").clicked() {
+                                    emit(RssMessage::ClearEntrySelection(tab_id));
+                                }
                             }
                             if !is_priv && sess.feed.is_some() && ui.button("Subscribe").clicked() {
                                 emit(RssMessage::SubscribeCurrentFeed(tab_id));
@@ -570,6 +620,7 @@ impl PluginView<RssCore> for RssEguiView {
                                     ctx.timestamp_display_mode,
                                     false,
                                     true,
+                                    false,
                                     &p,
                                     emit,
                                 );
@@ -672,6 +723,7 @@ impl PluginView<RssCore> for RssEguiView {
                         ctx.timestamp_display_mode,
                         vis_idx == focused_idx,
                         false,
+                        false,
                         &p,
                         emit,
                     );
@@ -700,6 +752,15 @@ impl PluginView<RssCore> for RssEguiView {
                 viewport_height: new_h,
             });
         }
+    }
+
+    fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
+        Some(Arc::new(|payload, private_bytes| {
+            let job = payload
+                .downcast_ref::<RssScreenshotJob>()
+                .ok_or_else(|| "Invalid RssScreenshotJob payload".to_string())?;
+            render_rss_screenshot_job(job, private_bytes)
+        }))
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
@@ -731,4 +792,64 @@ impl PluginView<RssCore> for RssEguiView {
             self.last_viewport.remove(&tid);
         }
     }
+}
+
+/// Renders a toolkit-free [`RssScreenshotJob`] to a chrome-free PNG offscreen via `scry-egui`'s
+/// `wgpu` offscreen rasterizer.
+pub fn render_rss_screenshot_job(
+    job: &RssScreenshotJob,
+    private_bytes: &SharedPrivateBytes,
+) -> Result<RenderedScreenshot, String> {
+    if job.captured_entries.is_empty() {
+        return Err("No RSS entries to capture".to_string());
+    }
+    let palette = job.effective_theme.to_palette();
+    let media_store = MediaStore::with_shared_private_bytes(private_bytes.clone());
+    let scale = job.font_scale.clamp(0.5, 3.0);
+    let vp_w = job.render_width.max(240.0);
+    let width_mode = if job.full_article {
+        CardWidthMode::Expand
+    } else {
+        job.settings.card_width_mode
+    };
+    let max_card_w = job.settings.max_card_width as f32;
+    let stream_avail_w = (vp_w - 24.0).max(240.0);
+    let card_outer_w = rss_card_outer_width(width_mode, max_card_w, stream_avail_w);
+
+    let mut opts = OffscreenRenderOptions::new(
+        (job.render_width.round() as u32).clamp(240, 8192),
+        palette.bg_base,
+    );
+    opts.palette = Some(palette);
+    opts.crop_to_content_width = job.crop_to_content_width;
+
+    render_egui_offscreen_with_options(&opts, private_bytes.clone(), |ui| {
+        Frame::NONE
+            .fill(palette.bg_base)
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    let mut noop = |_msg: RssMessage| {};
+                    for (idx, entry) in job.captured_entries.iter().enumerate() {
+                        let _ = render_egui_rss_entry_card(
+                            ui,
+                            job.tab_id,
+                            idx,
+                            entry,
+                            &job.tab_state,
+                            &media_store,
+                            card_outer_w,
+                            scale,
+                            TimestampDisplayMode::SystemTime,
+                            false,
+                            job.full_article,
+                            true,
+                            &palette,
+                            &mut noop,
+                        );
+                    }
+                });
+            });
+    })
 }

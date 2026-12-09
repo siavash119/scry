@@ -918,3 +918,734 @@ fn test_headless_rss_egui_view_smoke() {
     view.on_tab_closed(1);
     view.on_prune_closed(&HashSet::new());
 }
+
+#[test]
+fn rss_stream_selection_on_subscriptions_and_feed_ignores_article() {
+    use scry_core::{
+        STREAM_ACTION_CLEAR_SELECTION, STREAM_ACTION_TOGGLE_SELECTED_ONLY,
+        STREAM_ACTION_TOGGLE_SELECTION,
+    };
+
+    let mut core = RssCore::new();
+    let mut tabs: PluginTabStore<RssTabSession> = PluginTabStore::new();
+    let workspace = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let feed_url = "https://feeds.example.test/selection.xml";
+    let (feed, entries) = sample_entries(feed_url);
+    assert_eq!(entries.len(), 2);
+
+    // 1. Feed stream: Alt+s marks focused card, Alt+Shift+v filters to selected only, Ctrl+Alt+s clears.
+    let feed_tab: TabId = 10;
+    let feed_route = RssRoute::Feed {
+        url: feed_url.to_string(),
+    };
+    {
+        let sess = tabs.entry_or_default(feed_tab, false);
+        sess.route = feed_route.clone();
+        sess.feed = Some(feed.clone());
+        sess.entries = entries.clone();
+    }
+
+    let dispatch = |core: &mut RssCore,
+                    tabs: &mut PluginTabStore<RssTabSession>,
+                    media: &mut MediaStore,
+                    tab_id: TabId,
+                    action: &str| {
+        let state = PluginStateRef {
+            tabs,
+            topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, Some(tab_id), &[]),
+            media,
+        };
+        let ctx = PluginUpdateContext {
+            active_tab: Some(tab_id),
+            is_private: false,
+            ..PluginUpdateContext::default()
+        };
+        core.on_event(ctx, state, PluginEvent::KeybindAction(action.to_string()))
+    };
+
+    // Focus entry 1 and mark it with Alt+s
+    dispatch(&mut core, &mut tabs, &mut media, feed_tab, STREAM_ACTION_NEXT);
+    assert_eq!(tabs.get(feed_tab).unwrap().stream.focused_idx, 1);
+    dispatch(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        feed_tab,
+        STREAM_ACTION_TOGGLE_SELECTION,
+    );
+    {
+        let sess = tabs.get(feed_tab).unwrap();
+        assert_eq!(sess.stream.selected_count(), 1);
+        assert!(sess.stream.is_card_selected(entries[1].key));
+        assert_eq!(sess.visible_entry_indices(), vec![0, 1]);
+    }
+
+    // Alt+Shift+v filters visible entries to only the marked card
+    dispatch(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        feed_tab,
+        STREAM_ACTION_TOGGLE_SELECTED_ONLY,
+    );
+    {
+        let sess = tabs.get(feed_tab).unwrap();
+        assert!(sess.stream.is_selected_only());
+        assert_eq!(sess.visible_entry_indices(), vec![1]);
+    }
+
+    // Ctrl+Alt+s clears selection and restores all visible entries
+    dispatch(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        feed_tab,
+        STREAM_ACTION_CLEAR_SELECTION,
+    );
+    {
+        let sess = tabs.get(feed_tab).unwrap();
+        assert_eq!(sess.stream.selected_count(), 0);
+        assert!(!sess.stream.is_selected_only());
+        assert_eq!(sess.visible_entry_indices(), vec![0, 1]);
+    }
+
+    // 2. Subscriptions stream also supports StreamSelection
+    let subs_tab: TabId = 11;
+    {
+        let sess = tabs.entry_or_default(subs_tab, false);
+        sess.route = RssRoute::Subscriptions;
+        sess.entries = entries.clone();
+    }
+    dispatch(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        subs_tab,
+        STREAM_ACTION_TOGGLE_SELECTION,
+    );
+    assert_eq!(tabs.get(subs_tab).unwrap().stream.selected_count(), 1);
+    dispatch(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        subs_tab,
+        STREAM_ACTION_TOGGLE_SELECTED_ONLY,
+    );
+    assert_eq!(
+        tabs.get(subs_tab).unwrap().visible_entry_indices(),
+        vec![0]
+    );
+
+    // 3. Article route ignores StreamSelection actions
+    let art_tab: TabId = 12;
+    let art_route = RssRoute::Article {
+        feed_url: feed_url.to_string(),
+        entry_id: entries[0].entry_id.clone(),
+    };
+    {
+        let sess = tabs.entry_or_default(art_tab, false);
+        sess.route = art_route;
+        sess.entries = vec![entries[0].clone()];
+    }
+    dispatch(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        art_tab,
+        STREAM_ACTION_TOGGLE_SELECTION,
+    );
+    assert_eq!(tabs.get(art_tab).unwrap().stream.selected_count(), 0);
+}
+
+#[test]
+fn rss_core_screenshot_keybinds_and_prepare_screenshot() {
+    use scry_core::{
+        CustomColors, STREAM_ACTION_SCREENSHOT_SAVE_AS, STREAM_ACTION_SCREENSHOT_SELECTED,
+        STREAM_ACTION_SCREENSHOT_STREAM, ScreenshotCaptureScope, ScreenshotFilenameConfig,
+    };
+    use scry_plugin_rss::RssScreenshotJob;
+    use scry_runtime::StreamScreenshotIntent;
+
+    let mut core = RssCore::new();
+    let mut tabs: PluginTabStore<RssTabSession> = PluginTabStore::new();
+    let workspace = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let feed_url = "https://feeds.example.test/rust.xml";
+    let (feed, entries) = sample_entries(feed_url);
+
+    let feed_tab: TabId = 20;
+    {
+        let sess = tabs.entry_or_default(feed_tab, false);
+        sess.route = RssRoute::Feed {
+            url: feed_url.to_string(),
+        };
+        sess.feed = Some(feed.clone());
+        sess.entries = entries.clone();
+        sess.stream.focused_idx = 1;
+    }
+
+    // 1. Keybind intents: S, Ctrl+Shift+s, Alt+Shift+s
+    for (action, expected) in [
+        (
+            STREAM_ACTION_SCREENSHOT_SELECTED,
+            StreamScreenshotIntent::Capture {
+                tab_id: feed_tab,
+                scope: ScreenshotCaptureScope::SelectedOrFocused,
+            },
+        ),
+        (
+            STREAM_ACTION_SCREENSHOT_STREAM,
+            StreamScreenshotIntent::Capture {
+                tab_id: feed_tab,
+                scope: ScreenshotCaptureScope::FullStream,
+            },
+        ),
+        (
+            STREAM_ACTION_SCREENSHOT_SAVE_AS,
+            StreamScreenshotIntent::SaveAs { tab_id: feed_tab },
+        ),
+    ] {
+        let out = core.on_event(
+            PluginUpdateContext {
+                active_tab: Some(feed_tab),
+                ..PluginUpdateContext::default()
+            },
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, Some(feed_tab), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(action.to_string()),
+        );
+        assert_eq!(out.stream_screenshot_intents, vec![expected]);
+    }
+
+    // 2. prepare_screenshot on Feed (focused, selected subset, full stream)
+    let prepared_focused = core
+        .prepare_screenshot(
+            PluginUpdateContext {
+                active_tab: Some(feed_tab),
+                ..PluginUpdateContext::default()
+            },
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, Some(feed_tab), &[]),
+                media: &mut media,
+            },
+            feed_tab,
+            ScreenshotCaptureScope::SelectedOrFocused,
+            Some(880),
+            CustomColors::default(),
+        )
+        .expect("prepare focused feed screenshot");
+    assert_eq!(prepared_focused.plugin_id, RSS_PLUGIN_ID);
+    assert!(!prepared_focused.is_private);
+    let job_focused = prepared_focused
+        .payload
+        .downcast_ref::<RssScreenshotJob>()
+        .expect("RssScreenshotJob payload");
+    assert_eq!(job_focused.captured_entries.len(), 1);
+    assert_eq!(job_focused.captured_entries[0].entry_id, entries[1].entry_id);
+    assert!(!job_focused.full_article);
+    assert_eq!(job_focused.render_width, 880.0);
+    let fname = ScreenshotFilenameConfig::default()
+        .format_filename_utc(&prepared_focused.metadata, 1_704_067_200);
+    assert!(
+        fname.contains("feed-sample-rust-feed") && fname.ends_with(".png"),
+        "unexpected default filename: {fname}"
+    );
+    let custom_cfg = ScreenshotFilenameConfig {
+        thread_template: "{plugin}-{site}-{collection}-{stream}-{target}".to_string(),
+        ..ScreenshotFilenameConfig::default()
+    };
+    let custom_fname = custom_cfg.format_filename_utc(&prepared_focused.metadata, 1_704_067_200);
+    assert!(
+        custom_fname.starts_with("rss-feeds-example-test-feed-sample-rust-feed-"),
+        "unexpected custom filename: {custom_fname}"
+    );
+
+    // Mark entry 0, then SelectedOrFocused should capture entry 0 (selection overrides focus)
+    tabs.get_mut(feed_tab)
+        .unwrap()
+        .stream
+        .toggle_card_selected(entries[0].key);
+    let prepared_selected = core
+        .prepare_screenshot(
+            PluginUpdateContext {
+                active_tab: Some(feed_tab),
+                ..PluginUpdateContext::default()
+            },
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, Some(feed_tab), &[]),
+                media: &mut media,
+            },
+            feed_tab,
+            ScreenshotCaptureScope::SelectedOrFocused,
+            None,
+            CustomColors::default(),
+        )
+        .expect("prepare selected feed screenshot");
+    let job_selected = prepared_selected
+        .payload
+        .downcast_ref::<RssScreenshotJob>()
+        .expect("RssScreenshotJob payload");
+    assert_eq!(job_selected.captured_entries.len(), 1);
+    assert_eq!(job_selected.captured_entries[0].entry_id, entries[0].entry_id);
+
+    // FullStream captures both visible entries
+    let prepared_full = core
+        .prepare_screenshot(
+            PluginUpdateContext {
+                active_tab: Some(feed_tab),
+                ..PluginUpdateContext::default()
+            },
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, Some(feed_tab), &[]),
+                media: &mut media,
+            },
+            feed_tab,
+            ScreenshotCaptureScope::FullStream,
+            None,
+            CustomColors::default(),
+        )
+        .expect("prepare full stream screenshot");
+    let job_full = prepared_full
+        .payload
+        .downcast_ref::<RssScreenshotJob>()
+        .expect("RssScreenshotJob payload");
+    assert_eq!(job_full.captured_entries.len(), 2);
+
+    // 3. Article route: both SelectedOrFocused and FullStream capture the full article card
+    let art_tab: TabId = 21;
+    {
+        let sess = tabs.entry_or_default(art_tab, true);
+        sess.route = RssRoute::Article {
+            feed_url: feed_url.to_string(),
+            entry_id: entries[0].entry_id.clone(),
+        };
+        sess.feed = Some(feed);
+        sess.entries = vec![entries[0].clone()];
+    }
+    for scope in [
+        ScreenshotCaptureScope::SelectedOrFocused,
+        ScreenshotCaptureScope::FullStream,
+    ] {
+        let prepared_art = core
+            .prepare_screenshot(
+                PluginUpdateContext {
+                    active_tab: Some(art_tab),
+                    is_private: true,
+                    ..PluginUpdateContext::default()
+                },
+                PluginStateRef {
+                    tabs: &mut tabs,
+                    topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, Some(art_tab), &[]),
+                    media: &mut media,
+                },
+                art_tab,
+                scope,
+                None,
+                CustomColors::default(),
+            )
+            .expect("prepare article screenshot");
+        assert!(prepared_art.is_private);
+        assert!(prepared_art.archive_screenshots_dir.is_none());
+        let job_art = prepared_art
+            .payload
+            .downcast_ref::<RssScreenshotJob>()
+            .expect("RssScreenshotJob payload");
+        assert!(job_art.full_article);
+        assert_eq!(job_art.captured_entries.len(), 1);
+    }
+}
+
+#[cfg(feature = "iced")]
+#[test]
+fn rss_iced_offscreen_screenshot_and_private_tab_disk_suppression() {
+    use scry_core::{
+        CustomColors, DomainKeyCode, KeyPressInput, ScreenshotCaptureScope, ShellCommand,
+    };
+    use scry_iced::{
+        BrowserShell, CustomColorsExt, PluginView, SharedPrivateBytes, ShellMessage,
+        SidebarMessage, ViewRouter,
+    };
+    use scry_plugin_rss::iced_view::RssIcedView;
+
+    let mut core = RssCore::new();
+    let view = RssIcedView::new();
+    let renderer = view
+        .render_screenshot()
+        .expect("RssIcedView should provide an OffscreenScreenshotRenderer");
+
+    let mut tabs: PluginTabStore<RssTabSession> = PluginTabStore::new();
+    let workspace = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let feed_url = "https://feeds.example.test/iced-shot.xml";
+    let (feed, entries) = sample_entries(feed_url);
+
+    let tab_id: TabId = 30;
+    {
+        let sess = tabs.entry_or_default(tab_id, false);
+        sess.route = RssRoute::Feed {
+            url: feed_url.to_string(),
+        };
+        sess.feed = Some(feed.clone());
+        sess.entries = entries.clone();
+    }
+
+    let prepared_one = core
+        .prepare_screenshot(
+            PluginUpdateContext {
+                active_tab: Some(tab_id),
+                ..PluginUpdateContext::default()
+            },
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, Some(tab_id), &[]),
+                media: &mut media,
+            },
+            tab_id,
+            ScreenshotCaptureScope::SelectedOrFocused,
+            Some(820),
+            CustomColors::default(),
+        )
+        .expect("prepare single card screenshot");
+
+    let prepared_all = core
+        .prepare_screenshot(
+            PluginUpdateContext {
+                active_tab: Some(tab_id),
+                ..PluginUpdateContext::default()
+            },
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, Some(tab_id), &[]),
+                media: &mut media,
+            },
+            tab_id,
+            ScreenshotCaptureScope::FullStream,
+            Some(820),
+            CustomColors::default(),
+        )
+        .expect("prepare full stream screenshot");
+
+    let priv_bytes = SharedPrivateBytes::default();
+    let fallback_pal = CustomColors::default().to_palette();
+    let shot_one = renderer(prepared_one.payload.as_ref(), &priv_bytes, fallback_pal)
+        .expect("render single RSS card PNG");
+    let shot_all = renderer(prepared_all.payload.as_ref(), &priv_bytes, fallback_pal)
+        .expect("render full RSS stream PNG");
+
+    assert!(shot_one.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(shot_all.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(shot_one.width > 0 && shot_one.height > 0);
+    assert!(
+        shot_all.height > shot_one.height,
+        "full stream ({}) should be taller than single card ({})",
+        shot_all.height,
+        shot_one.height
+    );
+
+    // Article route render
+    let art_tab: TabId = 31;
+    {
+        let sess = tabs.entry_or_default(art_tab, false);
+        sess.route = RssRoute::Article {
+            feed_url: feed_url.to_string(),
+            entry_id: entries[0].entry_id.clone(),
+        };
+        sess.feed = Some(feed.clone());
+        sess.entries = vec![entries[0].clone()];
+    }
+    let prepared_art = core
+        .prepare_screenshot(
+            PluginUpdateContext {
+                active_tab: Some(art_tab),
+                ..PluginUpdateContext::default()
+            },
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, Some(art_tab), &[]),
+                media: &mut media,
+            },
+            art_tab,
+            ScreenshotCaptureScope::SelectedOrFocused,
+            Some(820),
+            CustomColors::default(),
+        )
+        .expect("prepare article screenshot");
+    let shot_art = renderer(prepared_art.payload.as_ref(), &priv_bytes, fallback_pal)
+        .expect("render article PNG");
+    assert!(shot_art.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(shot_art.width > 0 && shot_art.height > 0);
+
+    // PrivateTab disk suppression via BrowserShell
+    let sandbox = TestSandbox::new("rss-iced-private-shot");
+    let profile = scry_iced::ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let mut router = ViewRouter::new();
+    router.register_plugin(RssCore::new());
+    let (mut shell, _) = BrowserShell::new(profile, router);
+
+    let open_url = |shell: &mut BrowserShell, url: &str| -> TabId {
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+            url.to_string(),
+        )));
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+        shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("active tab id")
+    };
+    let count_pngs = |dir: &std::path::Path| -> usize {
+        std::fs::read_dir(dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("png"))
+            .count()
+    };
+
+    let shots_dir = shell.settings_mut().effective_screenshots_directory();
+
+    let pub_tab = open_url(&mut shell, &format!("rss:{feed_url}"));
+    let _ = shell.send_plugin_message::<RssCore>(
+        RSS_PLUGIN_ID,
+        RssMessage::FeedFetched {
+            tab_id: pub_tab,
+            route: RssRoute::Feed {
+                url: feed_url.to_string(),
+            },
+            result: Box::new(Ok((feed.clone(), entries.clone()))),
+        },
+    );
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+        is_input_focused: false,
+    });
+    assert!(shell.wait_for_pending_screenshots(std::time::Duration::from_secs(10)));
+    assert_eq!(
+        count_pngs(&shots_dir),
+        1,
+        "public RSS tab screenshot should save 1 PNG to disk"
+    );
+
+    // Now open a PrivateTab and trigger screenshot: disk count must remain 1!
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewPrivateTab));
+    let priv_tab = open_url(&mut shell, &format!("rss:{feed_url}"));
+    let _ = shell.send_plugin_message::<RssCore>(
+        RSS_PLUGIN_ID,
+        RssMessage::FeedFetched {
+            tab_id: priv_tab,
+            route: RssRoute::Feed {
+                url: feed_url.to_string(),
+            },
+            result: Box::new(Ok((feed, entries))),
+        },
+    );
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("S", DomainKeyCode::KeyS).with_shift(),
+        is_input_focused: false,
+    });
+    assert!(shell.wait_for_pending_screenshots(std::time::Duration::from_secs(10)));
+    assert_eq!(
+        count_pngs(&shots_dir),
+        1,
+        "PrivateTab RSS screenshot must NOT write a PNG to disk"
+    );
+}
+
+#[cfg(feature = "egui")]
+#[test]
+fn rss_egui_offscreen_screenshot_and_selection_ui() {
+    use scry_core::{CustomColors, ScreenshotCaptureScope};
+    use scry_egui::PluginView;
+    use scry_plugin_rss::egui_view::RssEguiView;
+    use scry_runtime::SharedPrivateBytes;
+
+    let mut core = RssCore::new();
+    let view = RssEguiView::new();
+    let renderer = view
+        .render_screenshot()
+        .expect("RssEguiView should provide an OffscreenScreenshotRenderer");
+
+    let mut tabs: PluginTabStore<RssTabSession> = PluginTabStore::new();
+    let workspace = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let feed_url = "https://feeds.example.test/egui-shot.xml";
+    let (feed, entries) = sample_entries(feed_url);
+
+    let tab_id: TabId = 40;
+    {
+        let sess = tabs.entry_or_default(tab_id, false);
+        sess.route = RssRoute::Feed {
+            url: feed_url.to_string(),
+        };
+        sess.feed = Some(feed.clone());
+        sess.entries = entries.clone();
+    }
+
+    let prepared_one = core
+        .prepare_screenshot(
+            PluginUpdateContext {
+                active_tab: Some(tab_id),
+                ..PluginUpdateContext::default()
+            },
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, Some(tab_id), &[]),
+                media: &mut media,
+            },
+            tab_id,
+            ScreenshotCaptureScope::SelectedOrFocused,
+            Some(820),
+            CustomColors::default(),
+        )
+        .expect("prepare single card screenshot");
+
+    let prepared_all = core
+        .prepare_screenshot(
+            PluginUpdateContext {
+                active_tab: Some(tab_id),
+                ..PluginUpdateContext::default()
+            },
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&workspace, RSS_PLUGIN_ID, Some(tab_id), &[]),
+                media: &mut media,
+            },
+            tab_id,
+            ScreenshotCaptureScope::FullStream,
+            Some(820),
+            CustomColors::default(),
+        )
+        .expect("prepare full stream screenshot");
+
+    let priv_bytes = SharedPrivateBytes::default();
+    match renderer(prepared_one.payload.as_ref(), &priv_bytes) {
+        Ok(shot_one) => {
+            assert!(shot_one.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert!(shot_one.width > 0 && shot_one.height > 0);
+            let shot_all = renderer(prepared_all.payload.as_ref(), &priv_bytes)
+                .expect("render full RSS stream PNG via egui");
+            assert!(shot_all.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert!(
+                shot_all.height > shot_one.height,
+                "egui full stream ({}) should be taller than single card ({})",
+                shot_all.height,
+                shot_one.height
+            );
+        }
+        Err(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            assert!(
+                lower.contains("wgpu") || lower.contains("adapter") || lower.contains("gpu"),
+                "unexpected egui offscreen screenshot error: {msg}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn rss_cli_screenshot_and_top_level_dispatch() {
+    #[cfg(any(feature = "iced", feature = "egui"))]
+    use scry_runtime::RuntimeCliOutcome;
+    use scry_runtime::resolve_and_dispatch_cli;
+
+    let core = RssCore::new();
+    assert!(
+        core.cli_subcommands().iter().any(|c| c.name == "screenshot"),
+        "RssCore::cli_subcommands() must expose 'screenshot'"
+    );
+
+    let base_url = spawn_loopback_rss_server().await;
+    let feed_url = format!("{base_url}/rss.xml");
+    let sandbox = TestSandbox::new("rss-cli-screenshot");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
+    let mut router = RuntimeRouter::new();
+    router.register_plugin(RssCore::new());
+
+    let out_png = sandbox.root().join("rss_top_level.png");
+    let raw_args = vec![
+        "screenshot".to_string(),
+        format!("rss:{feed_url}"),
+        "--width".to_string(),
+        "800".to_string(),
+        "-o".to_string(),
+        out_png.display().to_string(),
+    ];
+
+    let res = tokio::task::spawn_blocking(move || {
+        resolve_and_dispatch_cli(&router, profile, &raw_args)
+    })
+    .await
+    .expect("spawn_blocking join");
+
+    #[cfg(feature = "iced")]
+    {
+        assert!(
+            matches!(res, Ok(RuntimeCliOutcome::SubcommandExecuted)),
+            "expected top-level `scry screenshot <rss-url>` to succeed under iced, got: {res:?}"
+        );
+        let bytes = std::fs::read(&out_png).expect("read rendered PNG");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // Also test `scry rss screenshot` on an Article route
+        let art_png = sandbox.root().join("rss_article.png");
+        let article_uri = RssRoute::Article {
+            feed_url: feed_url.clone(),
+            entry_id: "rss-item-1".to_string(),
+        }
+        .canonical_url();
+        let profile2 = ShellProfile::sandboxed("scry", "scry", false, sandbox.root());
+        let mut router2 = RuntimeRouter::new();
+        router2.register_plugin(RssCore::new());
+        let art_args = vec![
+            "rss".to_string(),
+            "screenshot".to_string(),
+            article_uri,
+            "-o".to_string(),
+            art_png.display().to_string(),
+        ];
+        let art_res = tokio::task::spawn_blocking(move || {
+            resolve_and_dispatch_cli(&router2, profile2, &art_args)
+        })
+        .await
+        .expect("spawn_blocking join");
+        assert!(
+            matches!(art_res, Ok(RuntimeCliOutcome::SubcommandExecuted)),
+            "expected `scry rss screenshot <article-uri>` to succeed, got: {art_res:?}"
+        );
+        let art_bytes = std::fs::read(&art_png).expect("read article PNG");
+        assert!(art_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[cfg(all(feature = "egui", not(feature = "iced")))]
+    {
+        match res {
+            Ok(RuntimeCliOutcome::SubcommandExecuted) => {
+                let bytes = std::fs::read(&out_png).expect("read egui rendered PNG");
+                assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            }
+            Err((1, ref msg)) if msg.is_empty() => {
+                // Expected when `scry-egui` is compiled without `wgpu` or no GPU adapter exists.
+                assert!(!out_png.exists());
+            }
+            other => panic!("unexpected egui-only CLI screenshot outcome: {other:?}"),
+        }
+    }
+
+    #[cfg(not(any(feature = "iced", feature = "egui")))]
+    {
+        assert!(
+            matches!(res, Err((1, ref msg)) if msg.is_empty()),
+            "expected plugin capability diagnostic Err((1, \"\")) without UI renderer features, got: {res:?}"
+        );
+        assert!(!out_png.exists());
+    }
+}
