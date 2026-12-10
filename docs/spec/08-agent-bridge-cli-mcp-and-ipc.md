@@ -51,7 +51,7 @@ Implements the Model Context Protocol over newline-delimited JSON-RPC 2.0 on `st
 |---|---|---|
 | `scry_search` | `{ **query**: string, plugin?: string, scope?: "archive" \| "live" \| "all", target?: string, limit?: integer }` | Search local archives and/or live feeds across plugins (or a single plugin/target). |
 | `scry_read` | `{ **url**: string, limit?: integer, offset?: integer, post_ids?: string[], media_only?: boolean, include_raw_html?: boolean }` | Fetch or read from archive the normalized thread/feed/note at `url`. |
-| `scry_archive_list` | `{ plugin?: string, query?: string, full_media_only?: boolean, limit?: integer, offset?: integer }` | List permanently archived threads/feeds from plugin SQLite indices. |
+| `scry_archive_list` | `{ plugin?: string, site?: string, container?: string, query?: string, full_media_only?: boolean, sort?: "newest" \| "oldest" \| "most_replies" \| "title_asc", limit?: integer, offset?: integer }` | List permanently archived threads/feeds/notes from plugin SQLite indices (including optional local `thumbnail_path`). |
 | `scry_archive_thread` | `{ **url**: string }` | Archive the target URL (`ThreadArchive`). |
 | `scry_save_media` | `{ **url**: string, post_id?: string, attachment_idx?: integer, output_path?: string }` | Save media attachments for `url` to disk and return saved file paths. |
 | `scry_tabs` | `{ active_only?: boolean }` | Query running GUI instance via IPC for open tabs (or active tab only). |

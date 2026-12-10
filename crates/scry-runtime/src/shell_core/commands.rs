@@ -1366,6 +1366,79 @@ where
                         fx.key_consumed = true;
                         return fx;
                     }
+                    (DomainKey::Character(c), false, false, false, false) if c == "s" => {
+                        fx.merge(self.handle_archive_explorer_action(
+                            eff_wid,
+                            crate::ArchiveExplorerAction::CycleSortOrder,
+                        ));
+                        self.count_prefix.clear();
+                        fx.key_consumed = true;
+                        return fx;
+                    }
+                    (DomainKey::Character(c), false, false, true, false)
+                        if c == "{" || c == "}" =>
+                    {
+                        let mut options: Vec<Option<String>> = vec![None];
+                        for site in &self.archive_explorer.available_sites {
+                            options.push(Some(site.clone()));
+                        }
+                        if options.len() > 1 {
+                            let cur = options
+                                .iter()
+                                .position(|opt| match (opt, &self.archive_explorer.site_filter) {
+                                    (None, None) => true,
+                                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                                    _ => false,
+                                })
+                                .unwrap_or(0);
+                            let next = if c == "}" {
+                                (cur + 1) % options.len()
+                            } else {
+                                (cur + options.len() - 1) % options.len()
+                            };
+                            fx.merge(self.handle_archive_explorer_action(
+                                eff_wid,
+                                crate::ArchiveExplorerAction::SetSiteFilter(options[next].clone()),
+                            ));
+                            self.count_prefix.clear();
+                            fx.key_consumed = true;
+                            return fx;
+                        }
+                    }
+                    (DomainKey::Character(c), false, true, false, false)
+                        if c == "[" || c == "]" =>
+                    {
+                        let mut options: Vec<Option<String>> = vec![None];
+                        for container in &self.archive_explorer.available_containers {
+                            options.push(Some(container.clone()));
+                        }
+                        if options.len() > 1 {
+                            let cur = options
+                                .iter()
+                                .position(|opt| {
+                                    match (opt, &self.archive_explorer.container_filter) {
+                                        (None, None) => true,
+                                        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                                        _ => false,
+                                    }
+                                })
+                                .unwrap_or(0);
+                            let next = if c == "]" {
+                                (cur + 1) % options.len()
+                            } else {
+                                (cur + options.len() - 1) % options.len()
+                            };
+                            fx.merge(self.handle_archive_explorer_action(
+                                eff_wid,
+                                crate::ArchiveExplorerAction::SetContainerFilter(
+                                    options[next].clone(),
+                                ),
+                            ));
+                            self.count_prefix.clear();
+                            fx.key_consumed = true;
+                            return fx;
+                        }
+                    }
                     (DomainKey::Character(c), false, true, false, false)
                         if c.eq_ignore_ascii_case("r") =>
                     {

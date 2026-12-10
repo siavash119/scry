@@ -46,7 +46,6 @@ pub enum ArchiveExplorerAction {
     SetQuery(String),
     ToggleFullMediaOnly,
     ToggleSearchBodies,
-    FocusEntry(usize),
     OpenEntry {
         url: String,
         background: bool,
@@ -174,6 +173,32 @@ impl ArchiveExplorerState {
         } else {
             self.entries.len()
         }
+    }
+
+    /// Shared estimated card height in logical pixels for virtualized archive lists.
+    pub fn estimated_card_height(&self, idx: usize) -> f32 {
+        if self.is_body_search_active() {
+            140.0
+        } else if self
+            .entries
+            .get(idx)
+            .is_some_and(|e| e.thumbnail_path.is_some())
+        {
+            116.0
+        } else {
+            104.0
+        }
+    }
+
+    /// Stable hash of the current list shape/ordering for virtual-stream layout caches.
+    pub fn stream_geometry_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.request_gen.hash(&mut h);
+        self.is_body_search_active().hash(&mut h);
+        self.active_item_count().hash(&mut h);
+        self.sort_order.label().hash(&mut h);
+        h.finish()
     }
 
     pub fn item_key_at(&self, idx: usize) -> Option<u64> {
@@ -446,12 +471,30 @@ where
                 if self.archive_explorer.full_media_only {
                     hits.retain(|h| h.is_full_media_archived);
                 }
+                if let Some(ref site) = self.archive_explorer.site_filter {
+                    let needle = site.trim().to_ascii_lowercase();
+                    if !needle.is_empty() {
+                        hits.retain(|h| {
+                            h.url.to_ascii_lowercase().contains(&needle)
+                                || h.source.to_ascii_lowercase().contains(&needle)
+                                || h.plugin_id.eq_ignore_ascii_case(&needle)
+                        });
+                    }
+                }
                 match self.archive_explorer.sort_order {
-                    ArchiveSortOrder::Newest | ArchiveSortOrder::MostReplies => {
+                    ArchiveSortOrder::Newest => {
                         hits.sort_by_key(|h| std::cmp::Reverse(h.timestamp_unix));
                     }
                     ArchiveSortOrder::Oldest => {
                         hits.sort_by_key(|h| h.timestamp_unix);
+                    }
+                    ArchiveSortOrder::MostReplies => {
+                        hits.sort_by_key(|h| {
+                            (
+                                std::cmp::Reverse(h.replies_count.unwrap_or(0)),
+                                std::cmp::Reverse(h.timestamp_unix),
+                            )
+                        });
                     }
                     ArchiveSortOrder::TitleAsc => {
                         hits.sort_by(|a, b| {
@@ -888,13 +931,6 @@ where
                 self.archive_explorer.focused_idx = 0;
                 self.archive_explorer.pending_delete = None;
                 self.spawn_archive_explorer_refresh()
-            }
-            ArchiveExplorerAction::FocusEntry(idx) => {
-                let len = self.archive_explorer.active_item_count();
-                if len > 0 {
-                    self.archive_explorer.focused_idx = idx.min(len - 1);
-                }
-                HostEffects::none()
             }
             ArchiveExplorerAction::SetQuery(q) => {
                 self.archive_explorer.query = q;
