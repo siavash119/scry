@@ -2,7 +2,7 @@ use scry_core::TabId;
 use scry_iced::{
     AppPalette, DockablePanelContent, IntoRegisteredPlugin, PageLayout, PluginSnapshot,
     PluginStateRef, PluginView, PluginViewContext, RegisteredPluginBundle,
-    Toolbar, ViewEvent, execute_scroll_intents_with_animation, text_input_style, toolbar_button,
+    Toolbar, ViewEvent, execute_scroll_intents_with_scroll_prefs, text_input_style, toolbar_button,
     toolbar_button_style, toolbar_pill,
 };
 use scry_runtime::{PluginUpdateContext, ScrollIntent};
@@ -63,7 +63,7 @@ fn scaled_note_button<'a, Message: 'a + Clone>(
 /// Iced [`PluginView`] implementation for [`NotesCore`], compiled only when the `"iced"` Cargo feature is enabled.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NotesIcedView {
-    smooth_keyboard_scrolling: bool,
+    scroll_prefs: scry_core::ScrollPrefs,
 }
 
 impl NotesIcedView {
@@ -305,7 +305,7 @@ impl PluginView<NotesCore> for NotesIcedView {
     }
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
-        self.smooth_keyboard_scrolling = settings.smooth_keyboard_scrolling;
+        self.scroll_prefs = settings.scroll_prefs();
     }
 
     fn on_core_outcome(
@@ -315,9 +315,9 @@ impl PluginView<NotesCore> for NotesIcedView {
         _state: PluginStateRef<'_, NotesRoute, NoteTabState>,
         scroll_intents: &[ScrollIntent],
     ) -> Task<ViewEvent<NotesMessage, ()>> {
-        execute_scroll_intents_with_animation(
+        execute_scroll_intents_with_scroll_prefs(
             scroll_intents,
-            self.smooth_keyboard_scrolling,
+            self.scroll_prefs,
             |_, _| Id::new(NOTES_SCROLLABLE_ID),
             |_, item_key, _, _| Id::from(format!("note_para_{item_key}")),
         )

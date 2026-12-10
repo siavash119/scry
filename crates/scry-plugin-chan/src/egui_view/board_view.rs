@@ -160,6 +160,7 @@ pub fn ui_board_view(
         known_max_y,
         auto_override_y,
     );
+    scroll_plan.focus_scroll_alignment = ctx.scroll.focus_alignment;
     for op in std::mem::take(&mut tab_cache.pending_board_ops) {
         let is_anim_op = matches!(
             op,

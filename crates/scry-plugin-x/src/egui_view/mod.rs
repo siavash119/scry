@@ -415,7 +415,7 @@ impl XEguiView {
 
         let rich_cache = self.ensure_rich_cache(tab_id, ctx.is_private);
         let vstate = self.ensure_stream_mut(tab_id, ctx.is_private);
-        vstate.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
+        vstate.set_scroll_prefs(ctx.scroll);
         vstate.ensure_geometry_keys(width_key, filter_key);
 
         let focused_idx = tab.stream.focused_idx.min(items.len() - 1);

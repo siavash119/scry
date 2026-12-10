@@ -19,9 +19,8 @@ use super::{BrowserShell, ShellMessage};
 
 impl BrowserShell {
     pub(super) fn sync_feed_ui_from_core(&mut self) {
-        let wheel = self.core.settings().smooth_wheel_scrolling;
-        let kb = self.core.settings().smooth_keyboard_scrolling;
-        self.empty_unified_feed.set_smooth_scrolling(wheel, kb);
+        let scroll_prefs = self.core.settings().scroll_prefs();
+        self.empty_unified_feed.set_scroll_prefs(scroll_prefs);
 
         let retained_closed = self.core.workspace().retained_closed_tab_ids();
         let priv_live = self.core.workspace().all_private_live_tab_ids();
@@ -47,7 +46,7 @@ impl BrowserShell {
         for (cid, core_stream) in core_live {
             let is_priv = priv_live.contains(&cid);
             let ctrl = self.feed_ui.activate_or_open(cid, is_priv, false);
-            ctrl.set_smooth_scrolling(wheel, kb);
+            ctrl.set_scroll_prefs(scroll_prefs);
             ctrl.stream.focused_idx = core_stream.focused_idx;
             ctrl.stream.sub_focus = core_stream.sub_focus;
             ctrl.stream.selection = core_stream.selection;
@@ -265,10 +264,9 @@ impl BrowserShell {
             return;
         };
         let _ = self.core.unified_feed_stream_mut(container_id, is_priv);
-        let wheel = self.core.settings().smooth_wheel_scrolling;
-        let kb = self.core.settings().smooth_keyboard_scrolling;
+        let scroll_prefs = self.core.settings().scroll_prefs();
         let ctrl = self.feed_ui.entry_or_default(container_id, is_priv);
-        ctrl.set_smooth_scrolling(wheel, kb);
+        ctrl.set_scroll_prefs(scroll_prefs);
         ctrl.hydrate_bodies(feed_items.len(), |idx| {
             feed_items
                 .get(idx)

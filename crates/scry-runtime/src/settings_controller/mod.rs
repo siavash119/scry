@@ -158,6 +158,7 @@ pub enum ShellSettingsMessage {
     SetUnifiedFeedFilterRulesText(String),
     ToggleSmoothWheelScrolling(bool),
     ToggleSmoothKeyboardScrolling(bool),
+    SetFocusScrollAlignment(scry_core::FocusScrollAlignment),
     ResetSmoothScrolling,
     SetPluginThemeOverride {
         plugin_id: String,
@@ -2033,6 +2034,7 @@ impl SettingsController {
             | ShellSettingsMessage::SetUnifiedFeedFilterRulesText(_)
             | ShellSettingsMessage::ToggleSmoothWheelScrolling(_)
             | ShellSettingsMessage::ToggleSmoothKeyboardScrolling(_)
+            | ShellSettingsMessage::SetFocusScrollAlignment(_)
             | ShellSettingsMessage::ResetSmoothScrolling
             | ShellSettingsMessage::SetPluginThemeOverride { .. }
             | ShellSettingsMessage::LoadPresetIntoPluginCustom { .. }

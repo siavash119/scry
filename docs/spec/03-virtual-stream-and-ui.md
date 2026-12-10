@@ -37,7 +37,11 @@ Streams (imageboard threads/catalogs, X timelines/conversations, Reddit listings
    - `stream_align_top` (`t`) / `stream_align_bottom` (`b`) align the focused card's top or bottom edge with the viewport edge.
    - `stream_top` (`g`) / `stream_bottom` (`G`) jump to the first/last item (or 1-based item index `count` when a `CountPrefix` is present).
 3. **Middle-Click Auto-Scroll:** Pressing middle mouse button in a stream anchors an origin indicator; moving the pointer vertically scrolls proportionally to distance from origin; clicking any button or pressing `Escape` exits auto-scroll.
-4. **Smooth Scrolling:** Controlled independently by `smooth_wheel_scrolling` and `smooth_keyboard_scrolling` (both default `false` for instant zero-latency response).
+4. **Smooth Scrolling & Focus Scroll Alignment:** Smooth scrolling is controlled independently by `smooth_wheel_scrolling` and `smooth_keyboard_scrolling` (both default `false` for instant zero-latency response). Keyboard `FocusStep` navigation (`j`/`k`, `h`/`l`, `[`/`]`, post-collapse advance) obeys global `focus_scroll_alignment` (`FocusScrollAlignment`, bundled in `ScrollPrefs`, configured in **Settings → Appearance → Scrolling**):
+   - **`NearestEdge`** *(default)*: No scroll if a short card is already fully visible; minimal scroll to the entering edge when off-screen; tall cards (`height > viewport - 2*inset`) align their top edge on downward steps and bottom edge on upward steps.
+   - **`TopWhenScrolling`**: No scroll if a short card is already fully visible; aligns the card's top edge to the viewport top (`inset`) whenever scrolling is needed (off-screen in either direction or taller than the viewport).
+   - **`AlwaysTop`**: Unconditionally aligns the focused card's top edge to the viewport top (`inset`) on every `FocusStep`.
+   - Explicit edge/jump commands (`t`/`b`, `g`/`G`, `Ctrl+O`/`Ctrl+I`) are unaffected.
 
 ---
 

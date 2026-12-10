@@ -42,8 +42,7 @@ pub enum RedditIcedViewMsg {
 
 #[derive(Default)]
 pub struct RedditIcedView {
-    smooth_keyboard_scrolling: bool,
-    smooth_wheel_scrolling: bool,
+    scroll_prefs: scry_core::ScrollPrefs,
     layout_caches: RwLockTabViewCache<Arc<RwLock<MeasuredLayoutCache>>>,
 }
 
@@ -1087,7 +1086,7 @@ impl PluginView<RedditCore> for RedditIcedView {
         let body = scry_iced::scroll_ops::autoscroll_scrollable(
             scrollable(list_col)
                 .id(reddit_scroller_id(tab_id))
-                .smooth_scroll(self.smooth_wheel_scrolling)
+                .smooth_scroll(self.scroll_prefs.smooth_wheel)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .on_scroll(move |vp| {
@@ -1105,8 +1104,7 @@ impl PluginView<RedditCore> for RedditIcedView {
     }
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
-        self.smooth_keyboard_scrolling = settings.smooth_keyboard_scrolling;
-        self.smooth_wheel_scrolling = settings.smooth_wheel_scrolling;
+        self.scroll_prefs = settings.scroll_prefs();
     }
 
     fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
@@ -1139,9 +1137,9 @@ impl PluginView<RedditCore> for RedditIcedView {
         if scroll_intents.is_empty() {
             return Task::none();
         }
-        scry_iced::scroll_ops::execute_scroll_intents_with_animation(
+        scry_iced::scroll_ops::execute_scroll_intents_with_scroll_prefs(
             scroll_intents,
-            self.smooth_keyboard_scrolling,
+            self.scroll_prefs,
             |tid, _| reddit_scroller_id(tid),
             |tid, item_key, _, _| reddit_card_id(tid, item_key),
         )

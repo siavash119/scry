@@ -21,6 +21,7 @@ On startup, Scry reads `<default_config_dir>/shell.json` (bootstrap). If `custom
 | `media_warm_budget_mib` | `integer` | `256` | Clamped `32..=2048` |
 | `smooth_wheel_scrolling` | `boolean` | `false` | Smooth mouse wheel animation |
 | `smooth_keyboard_scrolling` | `boolean` | `false` | Smooth keyboard scroll animation |
+| `focus_scroll_alignment` | `FocusScrollAlignment` | `"nearest_edge"` | Keyboard `FocusStep` viewport alignment (`nearest_edge`, `top_when_scrolling`, `always_top`) |
 | `plugin_themes` | `map<string, PluginThemeOverride>` | `{}` | `{ theme: string, custom_colors?: CustomColors }` |
 | `shell_keybinds` | `map<string, string[]>` | `{}` | Overrides `ShellCommand` defaults by `action_id` |
 | `stream_keybinds` | `map<string, string[]>` | `{}` | Overrides `SharedKeybind` defaults by `action_id` |

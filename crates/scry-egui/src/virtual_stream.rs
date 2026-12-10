@@ -16,7 +16,7 @@ use egui_virtual_list::VirtualList;
 
 use crate::scroll_ops::{
     DEFAULT_SCROLL_INSET, ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement,
-    compute_expanded_media_scroll_delta, compute_placement_scroll_delta,
+    compute_expanded_media_scroll_delta, compute_placement_scroll_delta_with_options,
     is_rect_substantially_visible_in_viewport,
 };
 use crate::theme::AppPalette;
@@ -471,6 +471,7 @@ pub struct EguiVirtualStreamState<SubKey = ()> {
     pub geometry_key: u64,
     pub width_geometry_key: u64,
     pub smooth_keyboard_scrolling: bool,
+    pub focus_scroll_alignment: scry_core::FocusScrollAlignment,
     pending_ops: Vec<ScrollOp>,
     pending_align: Option<PendingAlignOp>,
     pending_snap_bottom_passes: u8,
@@ -520,6 +521,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
             geometry_key: 0,
             width_geometry_key: 0,
             smooth_keyboard_scrolling: false,
+            focus_scroll_alignment: scry_core::FocusScrollAlignment::NearestEdge,
             pending_ops: Vec::new(),
             pending_align: None,
             pending_snap_bottom_passes: 0,
@@ -550,6 +552,15 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         if !enabled {
             self.smooth_target = None;
         }
+    }
+
+    pub fn set_focus_scroll_alignment(&mut self, alignment: scry_core::FocusScrollAlignment) {
+        self.focus_scroll_alignment = alignment;
+    }
+
+    pub fn set_scroll_prefs(&mut self, prefs: scry_core::ScrollPrefs) {
+        self.set_smooth_keyboard_scrolling(prefs.smooth_keyboard);
+        self.focus_scroll_alignment = prefs.focus_alignment;
     }
 
     /// Returns `true` while an animated focus/edge alignment scroll is actively interpolating
@@ -1032,32 +1043,51 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                     ScrollSlot::Media | ScrollSlot::MediaAttachment(_) => self
                         .resolve_media_slot_bounds(safe_key, &align.sub_path, align.slot, slots),
                 };
-                compute_placement_scroll_delta(
+                compute_placement_scroll_delta_with_options(
                     &WidgetPlacement {
                         card_screen_bounds: target_bounds,
                         viewport_screen_bounds: viewport_rect,
                     },
                     ScrollAlignmentMode::from(other),
+                    DEFAULT_SCROLL_INSET,
+                    self.focus_scroll_alignment,
                 )
             }
         }
     }
 
     fn estimate_unmounted_scroll_y(
+        &self,
         target_index: usize,
-        row_y: &[f32],
-        row_h: &[f32],
         est_list_h: f32,
         vertical_padding: f32,
         viewport_height: f32,
         mode: ScrollAlignMode,
     ) -> f32 {
         let pad = vertical_padding.max(0.0);
-        let top = pad + row_y.get(target_index).copied().unwrap_or(est_list_h);
-        let item_h = row_h.get(target_index).copied().unwrap_or(80.0).max(24.0);
+        let top = pad
+            + self
+                .cached_row_y
+                .get(target_index)
+                .copied()
+                .unwrap_or(est_list_h);
+        let item_h = self
+            .cached_row_h
+            .get(target_index)
+            .copied()
+            .unwrap_or(80.0)
+            .max(24.0);
         let vp_h = viewport_height.max(200.0);
 
         match mode {
+            ScrollAlignMode::FocusStep { .. }
+                if !matches!(
+                    self.focus_scroll_alignment,
+                    scry_core::FocusScrollAlignment::NearestEdge
+                ) =>
+            {
+                (top - DEFAULT_SCROLL_INSET).max(0.0)
+            }
             ScrollAlignMode::FocusStep { is_down: true }
                 if item_h <= vp_h - 2.0 * DEFAULT_SCROLL_INSET =>
             {
@@ -1418,10 +1448,8 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                                 .find(|&i| clamp_stream_item_key(key_at_index(i)) == safe_key);
                             if let Some(idx) = target_idx {
                                 requested_target_y = Some((
-                                    Self::estimate_unmounted_scroll_y(
+                                    self.estimate_unmounted_scroll_y(
                                         idx,
-                                        &self.cached_row_y,
-                                        &self.cached_row_h,
                                         est_list_h,
                                         vertical_padding,
                                         vp_h,
@@ -1537,10 +1565,8 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                     if let Some(idx) =
                         (0..item_count).find(|&i| clamp_stream_item_key(key_at_index(i)) == safe_key)
                     {
-                        let mut est_y = Self::estimate_unmounted_scroll_y(
+                        let mut est_y = self.estimate_unmounted_scroll_y(
                             idx,
-                            &self.cached_row_y,
-                            &self.cached_row_h,
                             est_list_h,
                             vertical_padding,
                             vp_h,
@@ -2053,5 +2079,43 @@ mod tests {
             !auto.is_active(),
             "Releasing middle mouse after hold-and-drag must clear auto-scroll immediately"
         );
+    }
+
+    #[test]
+    fn estimate_unmounted_scroll_y_obeys_focus_scroll_alignment_modes() {
+        let mut st = EguiVirtualStreamState::<()>::new();
+        // Row 0: short (80px at y=0), Row 1: tall (600px at y=100), Row 2: short (80px at y=720)
+        st.cached_row_y = vec![0.0, 100.0, 720.0];
+        st.cached_row_h = vec![80.0, 600.0, 80.0];
+        let est_h = 800.0;
+        let pad = 16.0;
+        let vp_h = 400.0;
+
+        // NearestEdge: FocusStep down onto short row 2 bottom-aligns; FocusStep up onto tall row 1 bottom-aligns
+        st.set_focus_scroll_alignment(scry_core::FocusScrollAlignment::NearestEdge);
+        assert_eq!(
+            st.estimate_unmounted_scroll_y(2, est_h, pad, vp_h, ScrollAlignMode::FocusStep { is_down: true }),
+            (pad + 720.0 + 80.0 - (vp_h - DEFAULT_SCROLL_INSET)).max(0.0)
+        );
+        assert_eq!(
+            st.estimate_unmounted_scroll_y(1, est_h, pad, vp_h, ScrollAlignMode::FocusStep { is_down: false }),
+            (pad + 100.0 + 600.0 - (vp_h - DEFAULT_SCROLL_INSET)).max(0.0)
+        );
+
+        // TopWhenScrolling & AlwaysTop: any unmounted FocusStep target top-aligns (short down & tall up)
+        for mode in [
+            scry_core::FocusScrollAlignment::TopWhenScrolling,
+            scry_core::FocusScrollAlignment::AlwaysTop,
+        ] {
+            st.set_focus_scroll_alignment(mode);
+            assert_eq!(
+                st.estimate_unmounted_scroll_y(2, est_h, pad, vp_h, ScrollAlignMode::FocusStep { is_down: true }),
+                (pad + 720.0 - DEFAULT_SCROLL_INSET).max(0.0)
+            );
+            assert_eq!(
+                st.estimate_unmounted_scroll_y(1, est_h, pad, vp_h, ScrollAlignMode::FocusStep { is_down: false }),
+                (pad + 100.0 - DEFAULT_SCROLL_INSET).max(0.0)
+            );
+        }
     }
 }

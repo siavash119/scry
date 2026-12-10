@@ -1072,7 +1072,7 @@ impl PluginView<RedditCore> for RedditEguiView {
             .last_viewport
             .unwrap_or((sess.stream.scroll_y, sess.stream.viewport_height));
         let vstate = &mut tab_cache.stream;
-        vstate.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
+        vstate.set_scroll_prefs(ctx.scroll);
         vstate.ensure_geometry_keys(width_key, filter_key);
         vstate.stream.expanded_media = sess.stream.expanded_media.clone();
         vstate.stream.zoomed_media = sess.stream.zoomed_media.clone();

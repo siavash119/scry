@@ -394,11 +394,49 @@ impl SidebarTabStyle {
     }
 }
 
-/// Smooth-scrolling preferences shared across mouse-wheel/scrollbar and keyboard/navigation paths.
+/// Policy governing how keyboard `FocusStep` navigation (`j`/`k`, `h`/`l`, `[`/`]`, post-collapse
+/// advance) aligns the newly focused stream item within the viewport.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FocusScrollAlignment {
+    /// Minimal scroll to keep the focused post in view; tall posts align to their entering edge
+    /// (top when stepping down with `j`, bottom when stepping up with `k`).
+    #[default]
+    NearestEdge,
+    /// Do not scroll if the post is already fully visible; whenever scrolling is needed (off-screen
+    /// in either direction or taller than the viewport), align the post's top to the viewport top.
+    TopWhenScrolling,
+    /// Unconditionally align the top of the focused post to the top of the viewport on every step.
+    AlwaysTop,
+}
+
+impl FocusScrollAlignment {
+    pub const ALL: [Self; 3] = [Self::NearestEdge, Self::TopWhenScrolling, Self::AlwaysTop];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::NearestEdge => "nearest_edge",
+            Self::TopWhenScrolling => "top_when_scrolling",
+            Self::AlwaysTop => "always_top",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NearestEdge => "Nearest Edge",
+            Self::TopWhenScrolling => "Top When Scrolling",
+            Self::AlwaysTop => "Always Top",
+        }
+    }
+}
+
+/// Scrolling preferences shared across mouse-wheel/scrollbar and keyboard/navigation paths.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScrollPrefs {
     pub smooth_wheel: bool,
     pub smooth_keyboard: bool,
+    #[serde(default)]
+    pub focus_alignment: FocusScrollAlignment,
 }
 
 /// Global browser shell configuration persisted at `<config_dir>/shell.json`.
@@ -803,6 +841,10 @@ pub struct ShellSettings {
     /// search steps animate smoothly instead of snapping immediately. Disabled (`false`) by default.
     #[serde(default)]
     pub smooth_keyboard_scrolling: bool,
+    /// How keyboard `FocusStep` navigation (`j`/`k`, `h`/`l`, `[`/`]`, post-collapse advance)
+    /// aligns the focused post in the viewport. Defaults to [`FocusScrollAlignment::NearestEdge`].
+    #[serde(default)]
+    pub focus_scroll_alignment: FocusScrollAlignment,
     #[serde(default)]
     pub plugin_themes: HashMap<String, PluginThemeOverride>,
     #[serde(default)]
@@ -922,6 +964,7 @@ impl Default for ShellSettings {
             media_warm_budget_mib: DEFAULT_MEDIA_WARM_BUDGET_MIB,
             smooth_wheel_scrolling: false,
             smooth_keyboard_scrolling: false,
+            focus_scroll_alignment: FocusScrollAlignment::default(),
             plugin_themes: HashMap::new(),
             shell_keybinds: HashMap::new(),
             stream_keybinds: HashMap::new(),
@@ -1390,11 +1433,13 @@ impl ShellSettings {
         self.post_font_size = DEFAULT_POST_FONT_SIZE_PT;
     }
 
-    /// Returns bundled [`ScrollPrefs`] reflecting `smooth_wheel_scrolling` and `smooth_keyboard_scrolling`.
+    /// Returns bundled [`ScrollPrefs`] reflecting `smooth_wheel_scrolling`,
+    /// `smooth_keyboard_scrolling`, and `focus_scroll_alignment`.
     pub const fn scroll_prefs(&self) -> ScrollPrefs {
         ScrollPrefs {
             smooth_wheel: self.smooth_wheel_scrolling,
             smooth_keyboard: self.smooth_keyboard_scrolling,
+            focus_alignment: self.focus_scroll_alignment,
         }
     }
 
@@ -2365,5 +2410,43 @@ mod tests {
         // Reserved scheme rejected in parser
         assert!(parse_short_protocols_text("https: = https://evil.example/").is_err());
         assert!(parse_short_protocols_text("broken line without equals").is_err());
+    }
+
+    #[test]
+    fn test_focus_scroll_alignment_defaults_serde_and_bundle_roundtrip() {
+        let def = ShellSettings::default();
+        assert_eq!(def.focus_scroll_alignment, FocusScrollAlignment::NearestEdge);
+        assert_eq!(
+            def.scroll_prefs().focus_alignment,
+            FocusScrollAlignment::NearestEdge
+        );
+
+        // Legacy shell.json without focus_scroll_alignment defaults to NearestEdge
+        let legacy: ShellSettings = serde_json::from_str("{}").expect("legacy shell.json");
+        assert_eq!(
+            legacy.focus_scroll_alignment,
+            FocusScrollAlignment::NearestEdge
+        );
+
+        for mode in FocusScrollAlignment::ALL {
+            let s = ShellSettings {
+                focus_scroll_alignment: mode,
+                ..ShellSettings::default()
+            };
+            let json = serde_json::to_string(&s).expect("serialize");
+            assert!(
+                json.contains(&format!("\"{}\"", mode.id())),
+                "expected snake_case id {} in {json}",
+                mode.id()
+            );
+            let loaded: ShellSettings = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(loaded.focus_scroll_alignment, mode);
+            assert_eq!(loaded.scroll_prefs().focus_alignment, mode);
+
+            let bundle = SettingsBundle::new(s.for_portable_export(), HashMap::new());
+            let b_json = serde_json::to_string(&bundle).expect("bundle json");
+            let imported: SettingsBundle = serde_json::from_str(&b_json).expect("bundle import");
+            assert_eq!(imported.shell.focus_scroll_alignment, mode);
+        }
     }
 }

@@ -621,6 +621,7 @@ impl PluginView<RssCore> for RssEguiView {
             let known_max_y = scry_egui::load_known_max_scroll_y(ui.ctx(), scroll_id);
             let cur_y = tab_cache.stream.stream.scroll_y;
             let mut scroll_plan = scry_egui::NonVirtualScrollPlan::new(cur_y, known_max_y, None);
+            scroll_plan.focus_scroll_alignment = ctx.scroll.focus_alignment;
             for op in &pending_ops {
                 scroll_plan.apply_op(op, smooth_kb);
             }
@@ -735,7 +736,7 @@ impl PluginView<RssCore> for RssEguiView {
             .unwrap_or((sess.stream.scroll_y, sess.stream.viewport_height));
 
         let vstate = &mut tab_cache.stream;
-        vstate.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
+        vstate.set_scroll_prefs(ctx.scroll);
         vstate.ensure_geometry_keys(width_key, filter_key);
         let total_items = visible_indices.len();
         vstate.stream.focused_idx = sess.stream.focused_idx.min(total_items.saturating_sub(1));

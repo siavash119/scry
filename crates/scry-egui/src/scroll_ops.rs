@@ -52,6 +52,22 @@ pub fn compute_placement_scroll_delta_with_inset(
     mode: ScrollAlignmentMode,
     inset: f32,
 ) -> Option<f32> {
+    compute_placement_scroll_delta_with_options(
+        placement,
+        mode,
+        inset,
+        scry_core::FocusScrollAlignment::NearestEdge,
+    )
+}
+
+/// Computes the signed vertical scroll delta (`+` = scroll down, `-` = scroll up) required to
+/// satisfy `mode` with `inset` and `focus_alignment`, returning `None` when already aligned.
+pub fn compute_placement_scroll_delta_with_options(
+    placement: &WidgetPlacement,
+    mode: ScrollAlignmentMode,
+    inset: f32,
+    focus_alignment: scry_core::FocusScrollAlignment,
+) -> Option<f32> {
     let eff_inset = inset.max(0.0);
     let card_top = placement.card_screen_bounds.min.y;
     let card_bottom = placement.card_screen_bounds.max.y;
@@ -61,29 +77,43 @@ pub fn compute_placement_scroll_delta_with_inset(
     let win_height = (win_bottom - win_top).max(0.0);
 
     match mode {
-        ScrollAlignmentMode::FocusStep { is_down } => {
-            if is_down {
-                if card_height > win_height {
+        ScrollAlignmentMode::FocusStep { is_down } => match focus_alignment {
+            scry_core::FocusScrollAlignment::AlwaysTop => {
+                let d = card_top - win_top;
+                (d.abs() > 1.0).then_some(d)
+            }
+            scry_core::FocusScrollAlignment::TopWhenScrolling => {
+                if card_height > win_height || card_top < win_top || card_bottom > win_bottom {
                     let d = card_top - win_top;
                     (d.abs() > 1.0).then_some(d)
-                } else if card_bottom > win_bottom {
-                    Some(card_bottom - win_bottom)
-                } else if card_top < win_top {
-                    Some(card_top - win_top)
                 } else {
                     None
                 }
-            } else if card_height > win_height {
-                let d = card_bottom - win_bottom;
-                (d.abs() > 1.0).then_some(d)
-            } else if card_top < win_top {
-                Some(card_top - win_top)
-            } else if card_bottom > win_bottom {
-                Some(card_bottom - win_bottom)
-            } else {
-                None
             }
-        }
+            scry_core::FocusScrollAlignment::NearestEdge => {
+                if is_down {
+                    if card_height > win_height {
+                        let d = card_top - win_top;
+                        (d.abs() > 1.0).then_some(d)
+                    } else if card_bottom > win_bottom {
+                        Some(card_bottom - win_bottom)
+                    } else if card_top < win_top {
+                        Some(card_top - win_top)
+                    } else {
+                        None
+                    }
+                } else if card_height > win_height {
+                    let d = card_bottom - win_bottom;
+                    (d.abs() > 1.0).then_some(d)
+                } else if card_top < win_top {
+                    Some(card_top - win_top)
+                } else if card_bottom > win_bottom {
+                    Some(card_bottom - win_bottom)
+                } else {
+                    None
+                }
+            }
+        },
         ScrollAlignmentMode::AlignEdge { align_top } => {
             let d = if align_top {
                 card_top - win_top
@@ -279,6 +309,7 @@ pub struct NonVirtualScrollPlan {
     pub smooth_delta_y: Option<f32>,
     pub snap_bottom: bool,
     pub has_programmatic_target: bool,
+    pub focus_scroll_alignment: scry_core::FocusScrollAlignment,
     align_item: Option<(u64, Option<Vec<u64>>, ScrollSlot, ScrollAlignMode)>,
     viewport_rect: Option<Rect>,
     pending_align_dy: Option<f32>,
@@ -301,6 +332,7 @@ impl NonVirtualScrollPlan {
             smooth_delta_y: None,
             snap_bottom: false,
             has_programmatic_target: false,
+            focus_scroll_alignment: scry_core::FocusScrollAlignment::NearestEdge,
             align_item: None,
             viewport_rect: None,
             pending_align_dy: None,
@@ -448,12 +480,14 @@ impl NonVirtualScrollPlan {
                             media_rect.unwrap_or(card_rect)
                         }
                     };
-                    compute_placement_scroll_delta(
+                    compute_placement_scroll_delta_with_options(
                         &WidgetPlacement {
                             card_screen_bounds: target_bounds,
                             viewport_screen_bounds: vp_rect,
                         },
                         other.into(),
+                        DEFAULT_SCROLL_INSET,
+                        self.focus_scroll_alignment,
                     )
                 }
             };
@@ -675,4 +709,121 @@ pub fn show_virtual_uniform_grid_rows(
         egui::vec2(avail_w, layout.total_height),
     ));
     rendered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scry_core::FocusScrollAlignment;
+
+    fn placement(card_y: f32, card_h: f32, vp_y: f32, vp_h: f32) -> WidgetPlacement {
+        WidgetPlacement {
+            card_screen_bounds: Rect::from_min_size(egui::pos2(0.0, card_y), egui::vec2(600.0, card_h)),
+            viewport_screen_bounds: Rect::from_min_size(egui::pos2(0.0, vp_y), egui::vec2(800.0, vp_h)),
+        }
+    }
+
+    #[test]
+    fn focus_scroll_alignment_modes_cover_visible_offscreen_and_tall_cards() {
+        // Viewport [100..500], inset 12 -> win_top = 112, win_bottom = 488, win_height = 376.
+        let visible_short = placement(200.0, 80.0, 100.0, 400.0);
+        let below_short = placement(460.0, 80.0, 100.0, 400.0);
+        let tall = placement(80.0, 500.0, 100.0, 400.0);
+
+        // 1. NearestEdge (default)
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &visible_short,
+                ScrollAlignmentMode::FocusStep { is_down: true },
+                DEFAULT_SCROLL_INSET,
+                FocusScrollAlignment::NearestEdge,
+            ),
+            None
+        );
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &below_short,
+                ScrollAlignmentMode::FocusStep { is_down: true },
+                DEFAULT_SCROLL_INSET,
+                FocusScrollAlignment::NearestEdge,
+            ),
+            Some(52.0) // 540 - 488
+        );
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &tall,
+                ScrollAlignmentMode::FocusStep { is_down: false },
+                DEFAULT_SCROLL_INSET,
+                FocusScrollAlignment::NearestEdge,
+            ),
+            Some(92.0) // 580 - 488 (bottom edge)
+        );
+
+        // 2. TopWhenScrolling: no scroll if already visible; top-align if offscreen OR tall
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &visible_short,
+                ScrollAlignmentMode::FocusStep { is_down: true },
+                DEFAULT_SCROLL_INSET,
+                FocusScrollAlignment::TopWhenScrolling,
+            ),
+            None
+        );
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &below_short,
+                ScrollAlignmentMode::FocusStep { is_down: true },
+                DEFAULT_SCROLL_INSET,
+                FocusScrollAlignment::TopWhenScrolling,
+            ),
+            Some(348.0) // 460 - 112 (top edge)
+        );
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &tall,
+                ScrollAlignmentMode::FocusStep { is_down: true },
+                DEFAULT_SCROLL_INSET,
+                FocusScrollAlignment::TopWhenScrolling,
+            ),
+            Some(-32.0) // 80 - 112 (top edge on downward j)
+        );
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &tall,
+                ScrollAlignmentMode::FocusStep { is_down: false },
+                DEFAULT_SCROLL_INSET,
+                FocusScrollAlignment::TopWhenScrolling,
+            ),
+            Some(-32.0) // 80 - 112 (top edge, even on upward k)
+        );
+
+        // 3. AlwaysTop: always aligns card top to win_top, even if short & already visible
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &visible_short,
+                ScrollAlignmentMode::FocusStep { is_down: true },
+                DEFAULT_SCROLL_INSET,
+                FocusScrollAlignment::AlwaysTop,
+            ),
+            Some(88.0) // 200 - 112
+        );
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &tall,
+                ScrollAlignmentMode::FocusStep { is_down: true },
+                DEFAULT_SCROLL_INSET,
+                FocusScrollAlignment::AlwaysTop,
+            ),
+            Some(-32.0) // 80 - 112
+        );
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &tall,
+                ScrollAlignmentMode::FocusStep { is_down: false },
+                DEFAULT_SCROLL_INSET,
+                FocusScrollAlignment::AlwaysTop,
+            ),
+            Some(-32.0) // 80 - 112
+        );
+    }
 }
