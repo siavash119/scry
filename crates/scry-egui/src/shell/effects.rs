@@ -123,12 +123,12 @@ impl BrowserShell {
                 .insert(owner_wid, matched_tid);
         }
 
-        let live_private_tabs = self.core.workspace().all_private_live_tab_ids();
+        let live_tabs = self.core.workspace().all_live_tab_ids();
         let per_tab_evicted = if let Ok(mut guard) = self.tab_private_media.write() {
             scry_runtime::evict_closed_tab_private_media(
                 &mut guard,
                 &fx.view_events,
-                &live_private_tabs,
+                &live_tabs,
                 self.core.media_store_mut(),
             )
         } else {

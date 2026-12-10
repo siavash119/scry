@@ -1145,9 +1145,16 @@ impl IcedViewTable {
                 }
                 Task::none()
             }
-            ViewLifecycleStep::TabClosed {
+            ViewLifecycleStep::TabClosed { tab_id } => {
+                for v in self.views.values_mut() {
+                    v.on_tab_closed(*tab_id);
+                }
+                Task::none()
+            }
+            ViewLifecycleStep::TabViewReset {
                 except_plugin_id,
                 tab_id,
+                ..
             } => {
                 for (pid, v) in &mut self.views {
                     if except_plugin_id.as_deref() != Some(pid.as_str()) {

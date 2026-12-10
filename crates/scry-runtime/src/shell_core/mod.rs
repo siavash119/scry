@@ -205,9 +205,19 @@ pub enum ViewLifecycleStep {
         except_plugin_id: String,
         tab_id: TabId,
     },
+    /// True tab disposal (e.g., closing a tab permanently or discarding from undo history).
     TabClosed {
+        tab_id: TabId,
+    },
+    /// Non-closing view reset emitted on tab activation, background open, or cross-plugin
+    /// navigation so non-owning plugins drop stale view state for `tab_id`.
+    /// `evict_media` is `true` only when `tab_id` previously belonged to a different plugin
+    /// (cross-plugin navigation), signalling that the previous plugin's ephemeral media on
+    /// `tab_id` should be purged.
+    TabViewReset {
         except_plugin_id: Option<String>,
         tab_id: TabId,
+        evict_media: bool,
     },
     PruneClosed,
     PurgeAllPrivate,

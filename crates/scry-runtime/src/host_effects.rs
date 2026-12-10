@@ -247,12 +247,16 @@ pub fn settings_picker_followup_action(
     }
 }
 
-/// Evicts unreferenced private [`MediaKey`]s owned by tabs stashed or closed in `view_events`
-/// from `media_store` and returns the set of evicted keys for frontend texture-cache invalidation.
+/// Evicts unreferenced ephemeral [`MediaKey`]s owned by tabs stashed (private), permanently
+/// closed, or reset across plugins in `view_events` from `media_store` and returns the set of
+/// evicted keys for frontend texture-cache invalidation.
+///
+/// `live_tabs` must contain *all* live tab IDs (both normal and private) because frontends track
+/// ephemeral media for normal tabs as well as private tabs.
 pub fn evict_closed_tab_private_media(
     tab_private_media: &mut HashMap<TabId, HashSet<MediaKey>>,
     view_events: &[ViewLifecycleStep],
-    live_private_tabs: &HashSet<TabId>,
+    live_tabs: &HashSet<TabId>,
     media_store: &mut MediaStore,
 ) -> HashSet<MediaKey> {
     let mut evicted: HashSet<MediaKey> = HashSet::new();
@@ -263,9 +267,14 @@ pub fn evict_closed_tab_private_media(
                 is_private: true,
                 ..
             }
-            | ViewLifecycleStep::TabClosed { tab_id, .. } => Some(*tab_id),
+            | ViewLifecycleStep::TabClosed { tab_id }
+            | ViewLifecycleStep::TabViewReset {
+                tab_id,
+                evict_media: true,
+                ..
+            } => Some(*tab_id),
             ViewLifecycleStep::PurgeAllPrivate => {
-                tab_private_media.clear();
+                tab_private_media.retain(|tid, _| live_tabs.contains(tid));
                 None
             }
             _ => None,
@@ -273,7 +282,7 @@ pub fn evict_closed_tab_private_media(
         if let Some(tab_id) = closed_tab
             && let Some(closed_keys) = tab_private_media.remove(&tab_id)
         {
-            tab_private_media.retain(|other_tid, _| live_private_tabs.contains(other_tid));
+            tab_private_media.retain(|other_tid, _| live_tabs.contains(other_tid));
             for key in closed_keys {
                 let still_used = tab_private_media.values().any(|set| set.contains(&key));
                 if !still_used {
@@ -676,10 +685,7 @@ mod tests {
         let live: HashSet<TabId> = [2].into_iter().collect();
         let evicted = evict_closed_tab_private_media(
             &mut tab_map,
-            &[ViewLifecycleStep::TabClosed {
-                tab_id: 1,
-                except_plugin_id: None,
-            }],
+            &[ViewLifecycleStep::TabClosed { tab_id: 1 }],
             &live,
             &mut media,
         );
@@ -688,5 +694,73 @@ mod tests {
         let pb = media.private_bytes().read().expect("private_bytes lock");
         assert!(pb.contains_key("shared"));
         assert!(!pb.contains_key("unique"));
+        drop(pb);
+
+        // 4. TabViewReset with evict_media=false (single-plugin OR mixed-container tab switch)
+        //    MUST NOT evict the active tab's ephemeral media; evict_media=true (cross-plugin
+        //    navigation) MUST evict unshared ephemeral media; PurgeAllPrivate preserves live tabs.
+        let reddit_thumb = MediaKey::Ephemeral("reddit_10_thumb_abc".to_string());
+        let container_thumb = MediaKey::Ephemeral("container_11_thumb_xyz".to_string());
+        {
+            let mut pb = media.private_bytes().write().expect("private_bytes lock");
+            pb.insert("reddit_10_thumb_abc".to_string(), Arc::from(&[9u8][..]));
+            pb.insert("container_11_thumb_xyz".to_string(), Arc::from(&[8u8][..]));
+        }
+        let mut live_tab_map: HashMap<TabId, HashSet<MediaKey>> = HashMap::new();
+        live_tab_map.insert(10, [reddit_thumb.clone()].into_iter().collect());
+        live_tab_map.insert(11, [container_thumb.clone()].into_iter().collect());
+        let live_normal: HashSet<TabId> = [10, 11].into_iter().collect();
+
+        let evicted_on_switch = evict_closed_tab_private_media(
+            &mut live_tab_map,
+            &[
+                ViewLifecycleStep::TabViewReset {
+                    tab_id: 10,
+                    except_plugin_id: Some("reddit".to_string()),
+                    evict_media: false,
+                },
+                ViewLifecycleStep::TabViewReset {
+                    tab_id: 11,
+                    except_plugin_id: None,
+                    evict_media: false,
+                },
+            ],
+            &live_normal,
+            &mut media,
+        );
+        assert!(
+            evicted_on_switch.is_empty(),
+            "TabViewReset with evict_media=false must never evict active tab or mixed-container media"
+        );
+        assert!(media.has_private_bytes(&reddit_thumb));
+        assert!(media.has_private_bytes(&container_thumb));
+
+        // PurgeAllPrivate when private tabs close must keep live normal tabs tracked.
+        let evicted_purge = evict_closed_tab_private_media(
+            &mut live_tab_map,
+            &[ViewLifecycleStep::PurgeAllPrivate],
+            &live_normal,
+            &mut media,
+        );
+        assert!(evicted_purge.is_empty());
+        assert!(live_tab_map.contains_key(&10));
+        assert!(live_tab_map.contains_key(&11));
+
+        // Cross-plugin navigation on tab 10 (evict_media=true) evicts tab 10's old media
+        // without disturbing tab 11.
+        let evicted_nav = evict_closed_tab_private_media(
+            &mut live_tab_map,
+            &[ViewLifecycleStep::TabViewReset {
+                tab_id: 10,
+                except_plugin_id: Some("x".to_string()),
+                evict_media: true,
+            }],
+            &live_normal,
+            &mut media,
+        );
+        assert!(evicted_nav.contains(&reddit_thumb));
+        assert!(!media.has_private_bytes(&reddit_thumb));
+        assert!(media.has_private_bytes(&container_thumb));
+        assert!(live_tab_map.contains_key(&11));
     }
 }
