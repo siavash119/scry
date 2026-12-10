@@ -2413,14 +2413,16 @@ async fn dual_frontend_nested_x_card_attachment_cycling_expand_zoom_alt_e_and_sc
             &mut shell,
             KeyPressInput::char("J", DomainKeyCode::KeyJ).with_shift(),
         );
-        // Step `J` into `[300, 200]` (first child is `in_reply_to` 200!) and press `}` -> MUST emit non-empty scroll Task!
+        // Step `J` into `[300, 200]` (first child is `in_reply_to` 200!) and press `}` while tiles
+        // are still collapsed -> must NOT jump the viewport until a tile is expanded!
         let next_att_task = press_input(
             &mut shell,
             KeyPressInput::char("}", DomainKeyCode::BracketRight).with_shift(),
         );
-        assert!(
-            next_att_task.units() > 0,
-            "Iced `}}` inside nested XCard [300, 200] must emit a non-empty scroll Task aligning tile 1"
+        assert_eq!(
+            next_att_task.units(),
+            0,
+            "Iced `}}` on collapsed thumbnails inside nested XCard [300, 200] must not emit an unwanted viewport scroll Task"
         );
         let expand_task = press_input(&mut shell, KeyPressInput::char("e", DomainKeyCode::KeyE));
         assert!(expand_task.units() > 0);
