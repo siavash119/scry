@@ -17,7 +17,7 @@ use scry_iced::{
     Toolbar, UniversalCard, ViewEvent, VirtualStreamConfig, VirtualStreamController,
     VirtualStreamMessage, VirtualStreamOutcome, VirtualStreamUpdateParams,
     build_iced_rich_text_spans, compute_universal_card_geometry,
-    execute_scroll_intents_with_animation, link_yielding_click_area,
+    execute_scroll_intents_with_scroll_prefs, link_yielding_click_area,
     render_element_to_rendered_screenshot, render_rich_text_spans, stream_media_tile_id,
     text_input_style, toolbar_toggle_button_style, universal_card_nested_rail, universal_card_pill,
     wrap_screenshot_card_column,
@@ -144,8 +144,7 @@ fn x_nested_media_tile_hscroll_id(tab_id: TabId, path_slice: &[u64], tile_idx: u
 pub struct XIcedView {
     controllers: TabViewCache<VirtualStreamController<XSubKey>>,
     composer_buffers: XIcedComposerBuffers,
-    smooth_wheel_scrolling: bool,
-    smooth_keyboard_scrolling: bool,
+    scroll_prefs: scry_core::ScrollPrefs,
     last_post_font_size: std::cell::Cell<Option<u16>>,
     last_timestamp_display_mode: std::cell::Cell<TimestampDisplayMode>,
     last_active_highlight_query: std::cell::RefCell<Option<String>>,
@@ -2074,11 +2073,10 @@ impl PluginView<XCore> for XIcedView {
         _media: &mut MediaCache,
     ) {
         self.composer_buffers.sync_from_core(core);
-        let sw = self.smooth_wheel_scrolling;
-        let sk = self.smooth_keyboard_scrolling;
+        let sp = self.scroll_prefs;
         for (tid, tstate) in tabs.iter_live() {
             let ctrl = self.ensure_controller_mut(tid, tabs.is_tab_private(tid));
-            ctrl.set_smooth_scrolling(sw, sk);
+            ctrl.set_scroll_prefs(sp);
             ctrl.stream.focused_idx = tstate.stream.focused_idx;
             ctrl.stream.sub_focus = tstate.stream.sub_focus;
             ctrl.stream.expanded_media = tstate.stream.expanded_media.clone();
@@ -2609,8 +2607,7 @@ impl PluginView<XCore> for XIcedView {
     }
 
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
-        self.smooth_wheel_scrolling = settings.smooth_wheel_scrolling;
-        self.smooth_keyboard_scrolling = settings.smooth_keyboard_scrolling;
+        self.scroll_prefs = settings.scroll_prefs();
     }
 
     fn on_core_outcome(
@@ -2625,8 +2622,7 @@ impl PluginView<XCore> for XIcedView {
         }
         let mut tasks = Vec::new();
         let mut fallback_intents = Vec::new();
-        let smooth_w = self.smooth_wheel_scrolling;
-        let smooth_k = self.smooth_keyboard_scrolling;
+        let scroll_prefs = self.scroll_prefs;
 
         for intent in scroll_intents {
             let tid = intent.tab_id;
@@ -2638,7 +2634,7 @@ impl PluginView<XCore> for XIcedView {
             let item_keys: Vec<u64> = items.iter().map(XStreamItem::stream_key).collect();
             let ctrl = self.ensure_controller_mut(tid, state.is_tab_private(tid));
             let is_scroll_by = matches!(intent.op, scry_runtime::ScrollOp::ScrollBy(_));
-            ctrl.set_smooth_scrolling(smooth_w, smooth_k);
+            ctrl.set_scroll_prefs(scroll_prefs);
             ctrl.stream.focused_idx = tab.stream.focused_idx;
             ctrl.stream.sub_focus = tab.stream.sub_focus;
             ctrl.stream.expanded_media = tab.stream.expanded_media.clone();
@@ -2763,9 +2759,9 @@ impl PluginView<XCore> for XIcedView {
         }
 
         if !fallback_intents.is_empty() {
-            tasks.push(execute_scroll_intents_with_animation(
+            tasks.push(execute_scroll_intents_with_scroll_prefs(
                 &fallback_intents,
-                self.smooth_keyboard_scrolling,
+                scroll_prefs,
                 |tid, _| x_scroller_id(tid),
                 |tid, item_key, sub_path, slot| match slot {
                     slot @ (scry_runtime::ScrollSlot::Media

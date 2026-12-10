@@ -423,7 +423,7 @@ pub fn ui_post_stream(
             &p,
             font_scale,
             ctx.timestamp_display_mode,
-            ctx.smooth_keyboard_scrolling,
+            ctx.scroll,
             out_messages,
         );
         return;
@@ -622,7 +622,7 @@ pub fn ui_post_stream(
         rich_comments,
         ..
     } = tab_cache;
-    post_stream.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
+    post_stream.set_scroll_prefs(ctx.scroll);
 
     let actual_vp_rect = post_stream.show_virtual_cards_estimated(
         ui,
@@ -770,9 +770,10 @@ fn render_gallery_mode_body(
     palette: &AppPalette,
     font_scale: f32,
     timestamp_display_mode: scry_core::TimestampDisplayMode,
-    smooth_keyboard_scrolling: bool,
+    scroll_prefs: scry_core::ScrollPrefs,
     out_messages: &mut Vec<Message>,
 ) {
+    let smooth_keyboard_scrolling = scroll_prefs.smooth_keyboard;
     reset_card_interaction_flags(ui.ctx());
     let p = *palette;
     let pre_rect = ui.available_rect_before_wrap();
@@ -797,6 +798,7 @@ fn render_gallery_mode_body(
         known_max_y,
         auto_override_y,
     );
+    scroll_plan.focus_scroll_alignment = scroll_prefs.focus_alignment;
     for op in std::mem::take(&mut tab_cache.pending_gallery_ops) {
         if matches!(
             op,

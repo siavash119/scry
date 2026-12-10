@@ -190,6 +190,10 @@ _Avoid_: ExportedFile, MediaDump, LocalCopy
 A lightweight in-window full-viewport image overlay over a `VirtualStream` supporting prev/next stepping across stream media, `Fit ↔ 1:1` zoom, and direct `SavedMedia` export while delegating video playback to an external media player.
 _Avoid_: FullscreenModal, MediaViewerPopup
 
+**FocusScrollAlignment**:
+The user-configurable scrolling policy governing how keyboard focus-step navigation aligns a newly focused stream item within the viewport: `NearestEdge` (minimal scroll to keep the item in view, aligning tall items to the entering edge), `TopWhenScrolling` (no scroll when already fully visible, aligning the item's top to the viewport top whenever scrolling is needed or the item is taller than the viewport), or `AlwaysTop` (unconditionally aligning the item's top to the viewport top on every step).
+_Avoid_: ClosestRelative, ScrollSnapMode, FocusJumpMode
+
 **AgentBridge**:
 The headless structured query, local-export, and local-IPC control interface (exposed via structured command-line output and an MCP server) allowing external scripts and AI agents to search, read, archive, screenshot, save media, and organize non-private tabs while keeping `PrivateTab`s strictly invisible and remote write actions opt-in.
 _Avoid_: BotApi, RemoteControlServer, AutomationHook

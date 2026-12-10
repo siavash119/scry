@@ -1266,7 +1266,7 @@ fn render_unified_feed(
     let mut play_external_media: Option<(String, bool)> = None;
 
     let mut mounted_media_rects: Vec<(u64, Vec<egui::Rect>)> = Vec::new();
-    uf_state.set_smooth_keyboard_scrolling(view_ctx.smooth_keyboard_scrolling);
+    uf_state.set_scroll_prefs(view_ctx.scroll);
 
     let card_render_ctx = UnifiedFeedCardRenderContext {
         container_id,

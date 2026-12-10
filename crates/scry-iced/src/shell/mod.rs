@@ -1694,12 +1694,11 @@ impl BrowserShell {
     }
 
     fn sync_smooth_scrolling_prefs(&mut self) {
-        let wheel = self.core.settings().smooth_wheel_scrolling;
-        let kb = self.core.settings().smooth_keyboard_scrolling;
+        let scroll_prefs = self.core.settings().scroll_prefs();
         self.views.sync_shell_settings(self.core.settings());
-        self.empty_unified_feed.set_smooth_scrolling(wheel, kb);
+        self.empty_unified_feed.set_scroll_prefs(scroll_prefs);
         for (_, ctrl) in self.feed_ui.iter_live_mut() {
-            ctrl.set_smooth_scrolling(wheel, kb);
+            ctrl.set_scroll_prefs(scroll_prefs);
         }
     }
 
@@ -2580,11 +2579,10 @@ impl BrowserShell {
                         Some(&self.media_cache),
                     )
                 };
-                let wheel = self.core.settings().smooth_wheel_scrolling;
-                let kb = self.core.settings().smooth_keyboard_scrolling;
+                let scroll_prefs = self.core.settings().scroll_prefs();
                 let (outcome, task, focused_source_tab, synced_stream) = {
                     let ctrl = self.feed_ui.entry_or_default(container_id, is_priv);
-                    ctrl.set_smooth_scrolling(wheel, kb);
+                    ctrl.set_scroll_prefs(scroll_prefs);
                     let card_id_fn =
                         |idx: usize, _: Option<&u8>| unified_feed_card_id(container_id, idx);
                     let media_id_fn = |idx: usize, ik: u64, sub: Option<&u8>| {

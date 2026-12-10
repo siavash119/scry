@@ -145,6 +145,7 @@ pub fn ui_catalog_view(
         known_max_y,
         auto_override_y,
     );
+    scroll_plan.focus_scroll_alignment = ctx.scroll.focus_alignment;
     for op in std::mem::take(&mut tab_cache.pending_catalog_ops) {
         scroll_plan.apply_op(&op, ctx.smooth_keyboard_scrolling);
     }

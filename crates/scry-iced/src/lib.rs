@@ -142,11 +142,13 @@ pub use scroll_ops::{
     ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement, autoscroll_scrollable,
     compute_collapse_scroll_delta, compute_expanded_media_scroll_delta,
     compute_expanded_media_scroll_delta_with_inset, compute_placement_scroll_delta,
-    compute_placement_scroll_delta_with_inset, execute_scroll_intents,
-    execute_scroll_intents_with_animation, find_bounds, find_expanded_media_bounds,
+    compute_placement_scroll_delta_with_inset, compute_placement_scroll_delta_with_options,
+    execute_scroll_intents, execute_scroll_intents_with_animation,
+    execute_scroll_intents_with_scroll_prefs, find_bounds, find_expanded_media_bounds,
     scroll_animation, scroll_by_offset_op, scroll_expanded_media_into_view,
     scroll_expanded_media_into_view_animated, scroll_into_view, scroll_into_view_animated,
     scroll_into_view_with_inset, scroll_into_view_with_inset_animated,
+    scroll_into_view_with_options,
 };
 pub use search_bar::{
     BOTTOM_SEARCH_INPUT_ID, SearchBar, SearchBarMessage, SearchStatus, TabSearchState,

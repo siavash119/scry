@@ -23,7 +23,7 @@ use iced::{Alignment, Element, Length, Padding, Rectangle, Size, Task, Widget};
 use crate::media::stream_media_id;
 use crate::scroll_ops::{
     ExpandedMediaPlacement, MaybeSend, ScrollAlignmentMode, WidgetPlacement,
-    compute_expanded_media_scroll_delta, compute_placement_scroll_delta, find_bounds,
+    compute_expanded_media_scroll_delta, compute_placement_scroll_delta_with_options, find_bounds,
     find_expanded_media_bounds,
 };
 use crate::selectable_text::{
@@ -1190,6 +1190,7 @@ pub struct VirtualStreamController<SubKey = (), T = String> {
     pub highlighter: Arc<dyn BodyLineHighlighter<T>>,
     pub smooth_wheel_scrolling: bool,
     pub smooth_keyboard_scrolling: bool,
+    pub focus_scroll_alignment: scry_core::FocusScrollAlignment,
 }
 
 impl<SubKey: std::fmt::Debug, T> std::fmt::Debug for VirtualStreamController<SubKey, T> {
@@ -1200,6 +1201,7 @@ impl<SubKey: std::fmt::Debug, T> std::fmt::Debug for VirtualStreamController<Sub
             .field("body_pool", &self.body_pool)
             .field("smooth_wheel_scrolling", &self.smooth_wheel_scrolling)
             .field("smooth_keyboard_scrolling", &self.smooth_keyboard_scrolling)
+            .field("focus_scroll_alignment", &self.focus_scroll_alignment)
             .finish()
     }
 }
@@ -1225,6 +1227,7 @@ impl<SubKey: Clone, T> Clone for VirtualStreamController<SubKey, T> {
             highlighter: Arc::clone(&self.highlighter),
             smooth_wheel_scrolling: self.smooth_wheel_scrolling,
             smooth_keyboard_scrolling: self.smooth_keyboard_scrolling,
+            focus_scroll_alignment: self.focus_scroll_alignment,
         }
     }
 }
@@ -1238,12 +1241,19 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
             highlighter: default_typed_url_highlighter(),
             smooth_wheel_scrolling: false,
             smooth_keyboard_scrolling: false,
+            focus_scroll_alignment: scry_core::FocusScrollAlignment::NearestEdge,
         }
     }
 
     pub fn set_smooth_scrolling(&mut self, wheel: bool, keyboard: bool) {
         self.smooth_wheel_scrolling = wheel;
         self.smooth_keyboard_scrolling = keyboard;
+    }
+
+    pub fn set_scroll_prefs(&mut self, prefs: scry_core::ScrollPrefs) {
+        self.smooth_wheel_scrolling = prefs.smooth_wheel;
+        self.smooth_keyboard_scrolling = prefs.smooth_keyboard;
+        self.focus_scroll_alignment = prefs.focus_alignment;
     }
 
     pub fn with_highlighter(mut self, highlighter: Arc<dyn BodyLineHighlighter<T>>) -> Self {
@@ -2047,7 +2057,12 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                 clear_realign,
             } => {
                 if let Some(placement) = placement
-                    && let Some(delta) = compute_placement_scroll_delta(&placement, mode)
+                    && let Some(delta) = compute_placement_scroll_delta_with_options(
+                        &placement,
+                        mode,
+                        crate::scroll_ops::DEFAULT_SCROLL_INSET,
+                        self.focus_scroll_alignment,
+                    )
                 {
                     if placement.viewport_screen_bounds.height > 0.0 {
                         self.stream.viewport_height = placement.viewport_screen_bounds.height;

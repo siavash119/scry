@@ -283,7 +283,7 @@ pub fn ui_archive_view(
                     rich_comments,
                     ..
                 } = tab_cache;
-                archive_stream.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
+                archive_stream.set_scroll_prefs(ctx.scroll);
 
                 let actual_vp = archive_stream.show_virtual_cards_estimated(
                     ui,

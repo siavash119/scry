@@ -139,6 +139,7 @@ impl PluginView<NotesCore> for NotesEguiView {
             .auto_shrink([false, false]);
         let cur_y = tab_cache.scroll_y;
         let mut scroll_plan = scry_egui::NonVirtualScrollPlan::new(cur_y, known_max_y, None);
+        scroll_plan.focus_scroll_alignment = ctx.scroll.focus_alignment;
         if let Some(ref op) = pending_op {
             scroll_plan.apply_op(op, smooth_kb);
         }

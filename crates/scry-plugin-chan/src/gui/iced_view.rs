@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use scry_core::{PluginTabStore, TabId};
 use scry_iced::scroll_ops::{
     ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement,
-    compute_expanded_media_scroll_delta, compute_placement_scroll_delta, find_bounds,
+    compute_expanded_media_scroll_delta, compute_placement_scroll_delta_with_options, find_bounds,
     find_expanded_media_bounds,
 };
 use scry_iced::{
@@ -195,6 +195,7 @@ pub struct ChanIcedView {
     pub view_caches: ChanViewCaches,
     smooth_wheel_scrolling: bool,
     smooth_keyboard_scrolling: bool,
+    focus_scroll_alignment: scry_core::FocusScrollAlignment,
     last_post_font_size: std::sync::atomic::AtomicU16,
 }
 
@@ -210,6 +211,7 @@ impl ChanIcedView {
             view_caches: ChanViewCaches::new(),
             smooth_wheel_scrolling: false,
             smooth_keyboard_scrolling: false,
+            focus_scroll_alignment: scry_core::FocusScrollAlignment::NearestEdge,
             last_post_font_size: std::sync::atomic::AtomicU16::new(
                 scry_core::DEFAULT_POST_FONT_SIZE_PT,
             ),
@@ -621,7 +623,12 @@ impl ChanIcedView {
         clear_realign: bool,
     ) -> Task<ChanIcedEvent> {
         if let Some(placement) = placement
-            && let Some(delta) = compute_placement_scroll_delta(&placement, mode)
+            && let Some(delta) = compute_placement_scroll_delta_with_options(
+                &placement,
+                mode,
+                scry_iced::DEFAULT_SCROLL_INSET,
+                self.focus_scroll_alignment,
+            )
         {
             if let Some(id) = topo.active_tab {
                 let is_private = core.is_tab_private(tabs, topo, id);
@@ -1003,6 +1010,7 @@ impl PluginView<ChanCore> for ChanIcedView {
     fn on_shell_settings_changed(&mut self, settings: &scry_core::ShellSettings) {
         self.smooth_wheel_scrolling = settings.smooth_wheel_scrolling;
         self.smooth_keyboard_scrolling = settings.smooth_keyboard_scrolling;
+        self.focus_scroll_alignment = settings.focus_scroll_alignment;
     }
 
     fn sync_before_view(

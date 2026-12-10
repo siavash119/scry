@@ -51,6 +51,22 @@ pub fn compute_placement_scroll_delta_with_inset(
     mode: ScrollAlignmentMode,
     inset: f32,
 ) -> Option<f32> {
+    compute_placement_scroll_delta_with_options(
+        placement,
+        mode,
+        inset,
+        scry_core::FocusScrollAlignment::NearestEdge,
+    )
+}
+
+/// Computes the signed vertical scroll delta (`+` = scroll down, `-` = scroll up) required to
+/// satisfy `mode` with `inset` and `focus_alignment`, returning `None` when already aligned.
+pub fn compute_placement_scroll_delta_with_options(
+    placement: &WidgetPlacement,
+    mode: ScrollAlignmentMode,
+    inset: f32,
+    focus_alignment: scry_core::FocusScrollAlignment,
+) -> Option<f32> {
     let eff_inset = inset.max(0.0);
     let card_top = placement.card_screen_bounds.y;
     let card_bottom = placement.card_screen_bounds.y + placement.card_screen_bounds.height;
@@ -61,29 +77,43 @@ pub fn compute_placement_scroll_delta_with_inset(
     let win_height = (win_bottom - win_top).max(0.0);
 
     match mode {
-        ScrollAlignmentMode::FocusStep { is_down } => {
-            if is_down {
-                if card_height > win_height {
+        ScrollAlignmentMode::FocusStep { is_down } => match focus_alignment {
+            scry_core::FocusScrollAlignment::AlwaysTop => {
+                let d = card_top - win_top;
+                (d.abs() > 1.0).then_some(d)
+            }
+            scry_core::FocusScrollAlignment::TopWhenScrolling => {
+                if card_height > win_height || card_top < win_top || card_bottom > win_bottom {
                     let d = card_top - win_top;
                     (d.abs() > 1.0).then_some(d)
-                } else if card_bottom > win_bottom {
-                    Some(card_bottom - win_bottom)
-                } else if card_top < win_top {
-                    Some(card_top - win_top)
                 } else {
                     None
                 }
-            } else if card_height > win_height {
-                let d = card_bottom - win_bottom;
-                (d.abs() > 1.0).then_some(d)
-            } else if card_top < win_top {
-                Some(card_top - win_top)
-            } else if card_bottom > win_bottom {
-                Some(card_bottom - win_bottom)
-            } else {
-                None
             }
-        }
+            scry_core::FocusScrollAlignment::NearestEdge => {
+                if is_down {
+                    if card_height > win_height {
+                        let d = card_top - win_top;
+                        (d.abs() > 1.0).then_some(d)
+                    } else if card_bottom > win_bottom {
+                        Some(card_bottom - win_bottom)
+                    } else if card_top < win_top {
+                        Some(card_top - win_top)
+                    } else {
+                        None
+                    }
+                } else if card_height > win_height {
+                    let d = card_bottom - win_bottom;
+                    (d.abs() > 1.0).then_some(d)
+                } else if card_top < win_top {
+                    Some(card_top - win_top)
+                } else if card_bottom > win_bottom {
+                    Some(card_bottom - win_bottom)
+                } else {
+                    None
+                }
+            }
+        },
         ScrollAlignmentMode::AlignEdge { align_top } => {
             let d = if align_top {
                 card_top - win_top
@@ -400,12 +430,33 @@ pub fn scroll_into_view_with_inset_animated<M: MaybeSend + 'static>(
     inset: f32,
     smooth: bool,
 ) -> Task<M> {
+    scroll_into_view_with_options(
+        scrollable_id,
+        target_id,
+        mode,
+        inset,
+        smooth,
+        scry_core::FocusScrollAlignment::NearestEdge,
+    )
+}
+
+/// Locates `target_id` inside `scrollable_id` and scrolls by the delta required to satisfy `mode`
+/// using `inset`, `smooth`, and `focus_alignment`.
+pub fn scroll_into_view_with_options<M: MaybeSend + 'static>(
+    scrollable_id: impl Into<Id>,
+    target_id: impl Into<Id>,
+    mode: ScrollAlignmentMode,
+    inset: f32,
+    smooth: bool,
+    focus_alignment: scry_core::FocusScrollAlignment,
+) -> Task<M> {
     let scroller = scrollable_id.into();
     let target = target_id.into();
     let anim = scroll_animation(smooth);
     iced::advanced::widget::operate(find_bounds(target)).then(move |placement| {
         if let Some(ref p) = placement
-            && let Some(delta) = compute_placement_scroll_delta_with_inset(p, mode, inset)
+            && let Some(delta) =
+                compute_placement_scroll_delta_with_options(p, mode, inset, focus_alignment)
         {
             scroll_by(scroller.clone(), AbsoluteOffset { x: 0.0, y: delta }, anim)
         } else {
@@ -505,9 +556,36 @@ pub fn execute_scroll_intents_with_animation<M: MaybeSend + 'static>(
         scry_runtime::ScrollSlot,
     ) -> Id,
 ) -> Task<M> {
+    execute_scroll_intents_with_scroll_prefs(
+        intents,
+        scry_core::ScrollPrefs {
+            smooth_wheel: false,
+            smooth_keyboard: smooth,
+            focus_alignment: scry_core::FocusScrollAlignment::NearestEdge,
+        },
+        scroller_id,
+        slot_id,
+    )
+}
+
+/// Translates toolkit-free [`scry_runtime::ScrollIntent`]s into Iced scrollable [`Task`]s using
+/// caller-supplied `scroller_id` and `slot_id` widget ID resolvers and bundled [`scry_core::ScrollPrefs`].
+pub fn execute_scroll_intents_with_scroll_prefs<M: MaybeSend + 'static>(
+    intents: &[scry_runtime::ScrollIntent],
+    scroll_prefs: scry_core::ScrollPrefs,
+    scroller_id: impl Fn(scry_core::TabId, &scry_runtime::StreamScrollerKind) -> Id,
+    slot_id: impl Fn(
+        scry_core::TabId,
+        u64,
+        Option<&[u64]>,
+        scry_runtime::ScrollSlot,
+    ) -> Id,
+) -> Task<M> {
     use scry_runtime::{ScrollAlignMode, ScrollOp, ScrollSlot};
     use iced::widget::operation::scrollable::{RelativeOffset, scroll_to, snap_to};
 
+    let smooth = scroll_prefs.smooth_keyboard;
+    let focus_alignment = scroll_prefs.focus_alignment;
     let anim = scroll_animation(smooth);
     let mut tasks = Vec::with_capacity(intents.len());
     for intent in intents {
@@ -555,11 +633,13 @@ pub fn execute_scroll_intents_with_animation<M: MaybeSend + 'static>(
                             smooth,
                         )
                     }
-                    ScrollAlignMode::FocusStep { is_down } => scroll_into_view_animated(
+                    ScrollAlignMode::FocusStep { is_down } => scroll_into_view_with_options(
                         scroller,
                         target,
                         ScrollAlignmentMode::FocusStep { is_down: *is_down },
+                        DEFAULT_SCROLL_INSET,
                         smooth,
+                        focus_alignment,
                     ),
                     ScrollAlignMode::AlignEdge { align_top } => scroll_into_view_animated(
                         scroller,
@@ -1193,6 +1273,72 @@ mod tests {
         assert_eq!(
             compute_placement_scroll_delta(&tall, ScrollAlignmentMode::FocusStep { is_down: false }),
             Some(92.0)
+        );
+        // TopWhenScrolling and AlwaysTop modes on visible short, off-screen short, and tall cards:
+        let visible_short = placement(200.0, 80.0, 100.0, 400.0);
+        let below_short = placement(460.0, 80.0, 100.0, 400.0);
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &visible_short,
+                ScrollAlignmentMode::FocusStep { is_down: true },
+                DEFAULT_SCROLL_INSET,
+                scry_core::FocusScrollAlignment::TopWhenScrolling,
+            ),
+            None
+        );
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &below_short,
+                ScrollAlignmentMode::FocusStep { is_down: true },
+                DEFAULT_SCROLL_INSET,
+                scry_core::FocusScrollAlignment::TopWhenScrolling,
+            ),
+            Some(348.0)
+        );
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &tall,
+                ScrollAlignmentMode::FocusStep { is_down: true },
+                DEFAULT_SCROLL_INSET,
+                scry_core::FocusScrollAlignment::TopWhenScrolling,
+            ),
+            Some(-32.0)
+        );
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &tall,
+                ScrollAlignmentMode::FocusStep { is_down: false },
+                DEFAULT_SCROLL_INSET,
+                scry_core::FocusScrollAlignment::TopWhenScrolling,
+            ),
+            Some(-32.0)
+        );
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &visible_short,
+                ScrollAlignmentMode::FocusStep { is_down: true },
+                DEFAULT_SCROLL_INSET,
+                scry_core::FocusScrollAlignment::AlwaysTop,
+            ),
+            Some(88.0)
+        );
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &tall,
+                ScrollAlignmentMode::FocusStep { is_down: true },
+                DEFAULT_SCROLL_INSET,
+                scry_core::FocusScrollAlignment::AlwaysTop,
+            ),
+            Some(-32.0)
+        );
+        assert_eq!(
+            compute_placement_scroll_delta_with_options(
+                &tall,
+                ScrollAlignmentMode::FocusStep { is_down: false },
+                DEFAULT_SCROLL_INSET,
+                scry_core::FocusScrollAlignment::AlwaysTop,
+            ),
+            Some(-32.0)
         );
         assert_eq!(
             compute_placement_scroll_delta(&tall, ScrollAlignmentMode::ExpandedMedia),

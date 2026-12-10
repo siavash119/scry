@@ -304,6 +304,11 @@ impl SettingsController {
         self.persist_shell_settings();
     }
 
+    pub fn set_focus_scroll_alignment(&mut self, alignment: scry_core::FocusScrollAlignment) {
+        self.settings.focus_scroll_alignment = alignment;
+        self.persist_shell_settings();
+    }
+
 
     pub fn step_ui_scale(&mut self, delta: f32) -> f32 {
         let next = self.settings.step_ui_scale(delta);
@@ -785,9 +790,14 @@ impl SettingsController {
                 self.set_smooth_keyboard_scrolling(enabled);
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::SetFocusScrollAlignment(alignment) => {
+                self.set_focus_scroll_alignment(alignment);
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::ResetSmoothScrolling => {
                 self.settings.smooth_wheel_scrolling = false;
                 self.settings.smooth_keyboard_scrolling = false;
+                self.settings.focus_scroll_alignment = scry_core::FocusScrollAlignment::default();
                 self.persist_shell_settings();
                 SettingsOutcome::none()
             }
@@ -1650,9 +1660,31 @@ impl SettingsController {
         cards.push(timestamps_card);
 
         // 4. Smooth Scrolling
+        let focus_align_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> =
+            scry_core::FocusScrollAlignment::ALL
+                .iter()
+                .map(|&mode| {
+                    SettingsChoiceOption::new(
+                        format!("scry_settings_focus_scroll_alignment_{}", mode.id()),
+                        mode.label(),
+                        self.settings.focus_scroll_alignment == mode,
+                        ShellSettingsMessage::SetFocusScrollAlignment(mode),
+                    )
+                })
+                .collect();
         let mut smooth_card = SettingsCardSpec::new(
-            "Smooth Scrolling",
+            "Scrolling",
             vec![
+                SettingsControlSpec::SegmentedChoices {
+                    label: Some("Focus scroll alignment".to_string()),
+                    description: Some(
+                        "Nearest Edge keeps minimal scroll (entering edge for tall posts); Top When Scrolling aligns the post top whenever scrolling is needed; Always Top aligns every keyboard focus step to the viewport top."
+                            .to_string(),
+                    ),
+                    options: focus_align_opts,
+                    reset: None,
+                    trailing_badges: Vec::new(),
+                },
                 SettingsControlSpec::toggle_with_id(
                     "scry_settings_smooth_wheel_scrolling",
                     "Mouse wheel & scrollbar",
@@ -1676,9 +1708,12 @@ impl SettingsController {
             ],
         )
         .with_subtitle(
-            "Interpolate scroll movements across frames instead of jumping immediately. Disabled by default for instant response.",
+            "Control keyboard focus alignment and whether scroll movements interpolate across frames.",
         );
-        if self.settings.smooth_wheel_scrolling || self.settings.smooth_keyboard_scrolling {
+        if self.settings.smooth_wheel_scrolling
+            || self.settings.smooth_keyboard_scrolling
+            || self.settings.focus_scroll_alignment != scry_core::FocusScrollAlignment::default()
+        {
             smooth_card =
                 smooth_card.with_reset("Reset", ShellSettingsMessage::ResetSmoothScrolling);
         }
@@ -2453,6 +2488,47 @@ mod tests {
         assert_eq!(
             core.settings().shell_settings().unified_feed_max_card_width,
             1040
+        );
+
+        // 6. Focus scroll alignment segmented control updates live, exposes Reset, and resets to NearestEdge
+        let _ = core.dispatch(crate::ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::SetFocusScrollAlignment(
+                scry_core::FocusScrollAlignment::AlwaysTop,
+            ),
+            false,
+        )));
+        assert_eq!(
+            core.settings().shell_settings().focus_scroll_alignment,
+            scry_core::FocusScrollAlignment::AlwaysTop
+        );
+        assert_eq!(
+            core.settings().shell_settings().scroll_prefs().focus_alignment,
+            scry_core::FocusScrollAlignment::AlwaysTop
+        );
+        let app_scroll = core
+            .settings()
+            .global_section_spec("appearance", core.router());
+        let scrolling_card = app_scroll
+            .cards
+            .iter()
+            .find(|c| c.title == "Scrolling")
+            .expect("Scrolling card in Appearance");
+        assert!(scrolling_card.reset_action.is_some());
+        assert!(scrolling_card.controls.iter().any(|c| matches!(
+            c,
+            SettingsControlSpec::SegmentedChoices { label: Some(l), options, .. }
+                if l == "Focus scroll alignment"
+                    && options.len() == 3
+                    && options.iter().any(|o| o.label == "Always Top" && o.is_active)
+        )));
+
+        let _ = core.dispatch(crate::ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::ResetSmoothScrolling,
+            false,
+        )));
+        assert_eq!(
+            core.settings().shell_settings().focus_scroll_alignment,
+            scry_core::FocusScrollAlignment::NearestEdge
         );
     }
 }
