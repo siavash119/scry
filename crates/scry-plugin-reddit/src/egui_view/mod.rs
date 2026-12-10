@@ -896,9 +896,12 @@ impl PluginView<RedditCore> for RedditEguiView {
                             let thread_mode = sess.effective_thread_view_mode(&core.settings);
                             let is_flat = thread_mode == crate::model::RedditThreadViewMode::Flat;
                             if ui
-                                .selectable_label(
-                                    is_flat,
-                                    if is_flat { "≡ Flat" } else { "↳ Threaded" },
+                                .add_sized(
+                                    egui::vec2(92.0, 20.0),
+                                    egui::Button::selectable(
+                                        is_flat,
+                                        if is_flat { "≡ Flat" } else { "↳ Threaded" },
+                                    ),
                                 )
                                 .clicked()
                             {

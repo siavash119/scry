@@ -3087,8 +3087,9 @@ impl<SubKey> VirtualStream<SubKey> {
                             nav.next_sibling_idx
                         }
                     } else {
-                        nav.prev_sibling_idx
-                            .or_else(|| (nav.parent_idx == Some(0)).then_some(0))
+                        nav.prev_sibling_idx.or_else(|| {
+                            (cur > 0 && matches!(nav.parent_idx, None | Some(0))).then_some(0)
+                        })
                     };
                     if let Some(idx) = target.filter(|&i| i < len) {
                         self.focused_idx = idx;
@@ -4421,6 +4422,107 @@ mod tests {
         assert!(back.handled && back.jump_restored);
         assert_eq!(stream.focused_idx, 1);
         assert_eq!(back.scroll_to_y, Some(120.0));
+    }
+
+    #[test]
+    fn test_execute_flat_nested_command_prev_returns_to_op_when_top_level_parent_is_none() {
+        struct RedditStyleTree;
+        impl FlatNestedTree for RedditStyleTree {
+            fn neighbors(&self, idx: usize) -> Option<FlatTreeNeighbors> {
+                match idx {
+                    // OP (0) -> first top-level comment (1)
+                    0 => Some(FlatTreeNeighbors {
+                        parent_idx: None,
+                        first_child_idx: Some(1),
+                        prev_sibling_idx: None,
+                        next_sibling_idx: None,
+                    }),
+                    // First top-level comment (1): parent_idx is None so `h` does not jump to OP
+                    1 => Some(FlatTreeNeighbors {
+                        parent_idx: None,
+                        first_child_idx: Some(2),
+                        prev_sibling_idx: None,
+                        next_sibling_idx: Some(3),
+                    }),
+                    // First child reply (2) under comment (1)
+                    2 => Some(FlatTreeNeighbors {
+                        parent_idx: Some(1),
+                        first_child_idx: None,
+                        prev_sibling_idx: None,
+                        next_sibling_idx: None,
+                    }),
+                    // Second top-level comment (3)
+                    3 => Some(FlatTreeNeighbors {
+                        parent_idx: None,
+                        first_child_idx: None,
+                        prev_sibling_idx: Some(1),
+                        next_sibling_idx: None,
+                    }),
+                    _ => None,
+                }
+            }
+
+            fn last_top_level_idx(&self) -> Option<usize> {
+                Some(3)
+            }
+        }
+
+        let keys = [0u64, 1, 2, 3];
+        let mut stream = VirtualStream::<String>::new();
+        assert_eq!(stream.focused_idx, 0);
+
+        // j from OP -> first top-level comment (1)
+        let down = stream.execute_flat_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::Next),
+            &keys,
+            &RedditStyleTree,
+            80.0,
+        );
+        assert!(down.changed);
+        assert_eq!(stream.focused_idx, 1);
+
+        // h on top-level comment (1) must NOT jump to OP
+        let left = stream.execute_flat_nested_command(
+            NestedStreamCommand::NestParent,
+            &keys,
+            &RedditStyleTree,
+            80.0,
+        );
+        assert!(!left.changed);
+        assert_eq!(stream.focused_idx, 1);
+
+        // k on first top-level comment (1) MUST return to OP (0)
+        let up = stream.execute_flat_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::Prev),
+            &keys,
+            &RedditStyleTree,
+            80.0,
+        );
+        assert!(up.changed, "k from first top-level comment must return to OP");
+        assert_eq!(stream.focused_idx, 0);
+
+        // j -> 1, l -> 2, then k on first child (2) must stay on (2) and NOT jump to OP
+        let _ = stream.execute_flat_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::Next),
+            &keys,
+            &RedditStyleTree,
+            80.0,
+        );
+        let _ = stream.execute_flat_nested_command(
+            NestedStreamCommand::NestChild,
+            &keys,
+            &RedditStyleTree,
+            80.0,
+        );
+        assert_eq!(stream.focused_idx, 2);
+        let child_up = stream.execute_flat_nested_command(
+            NestedStreamCommand::Stream(StreamCommand::Prev),
+            &keys,
+            &RedditStyleTree,
+            80.0,
+        );
+        assert!(!child_up.changed);
+        assert_eq!(stream.focused_idx, 2);
     }
 
     #[test]

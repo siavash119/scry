@@ -73,13 +73,17 @@ impl SearchBar {
             format!("0/{}", match_count)
         };
 
-        let indicator = text(indicator_str).size(12).color(
-            if match_count == 0 && !query.trim().is_empty() {
-                p.danger
-            } else {
-                p.text_secondary
-            },
-        );
+        let indicator = container(
+            text(indicator_str).size(12).color(
+                if match_count == 0 && !query.trim().is_empty() {
+                    p.danger
+                } else {
+                    p.text_secondary
+                },
+            ),
+        )
+        .width(Length::Fixed(82.0))
+        .align_x(iced::alignment::Horizontal::Center);
 
         let prev_btn = button(text("▲").size(11))
             .on_press(SearchBarMessage::Prev)
@@ -113,11 +117,18 @@ impl SearchBar {
             "Highlight [OFF]"
         };
 
-        let highlight_btn = button(text(highlight_label).size(11).color(if highlight_enabled {
-            crate::theme::contrast_text_on_highlight(&p)
-        } else {
-            p.text_primary
-        }))
+        let highlight_btn = button(
+            text(highlight_label)
+                .size(11)
+                .width(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Center)
+                .color(if highlight_enabled {
+                    crate::theme::contrast_text_on_highlight(&p)
+                } else {
+                    p.text_primary
+                }),
+        )
+        .width(Length::Fixed(98.0))
         .on_press(SearchBarMessage::ToggleHighlight)
         .padding([3, 8])
         .style(move |_theme, _status| iced::widget::button::Style {

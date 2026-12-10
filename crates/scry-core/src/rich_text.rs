@@ -733,7 +733,7 @@ pub fn parse_markdown_spans<Link, F>(
 where
     F: FnMut(MarkdownLinkTarget<'_>) -> Option<Link>,
 {
-    let normalized = raw.replace("\r\n", "\n");
+    let normalized = raw.replace("\r\n", "\n").replace('\u{FFFC}', "");
     let mut out: Vec<RichTextSpan<Link>> = Vec::new();
     let mut in_code_fence = false;
     let mut code_buf = String::new();
@@ -816,9 +816,40 @@ fn push_md_text<Link>(
     if text.is_empty() {
         return;
     }
+    if let Some(last) = out.last_mut()
+        && last.style == style
+        && last.bold == bold
+        && !last.underline
+        && !last.highlight
+        && last.link.is_none()
+        && !last.text.ends_with('\n')
+    {
+        last.text.push_str(text);
+        return;
+    }
     let mut span = RichTextSpan::styled(text, style);
     span.bold = bold;
     out.push(span);
+}
+
+fn unescape_markdown_punctuation(input: &str) -> std::borrow::Cow<'_, str> {
+    if !input.contains('\\') {
+        return std::borrow::Cow::Borrowed(input);
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\'
+            && let Some(&next) = chars.peek()
+            && next.is_ascii_punctuation()
+        {
+            out.push(next);
+            let _ = chars.next();
+        } else {
+            out.push(ch);
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 fn parse_markdown_inline<Link, F>(
@@ -837,6 +868,25 @@ fn parse_markdown_inline<Link, F>(
     while let Some(rem) = input.get(idx..) {
         if rem.is_empty() {
             break;
+        }
+
+        // 0. CommonMark backslash escape: `\p` where `p` is ASCII punctuation renders as
+        // literal `p` without triggering Markdown syntax (inline/fenced code is unaffected).
+        if let Some(after_slash) = rem.strip_prefix('\\')
+            && let Some(escaped) = after_slash.chars().next()
+            && escaped.is_ascii_punctuation()
+        {
+            if let Some(prefix) = input.get(text_start..idx) {
+                push_md_text(out, prefix, base_style, base_bold);
+            }
+            let escaped_len = escaped.len_utf8();
+            if let Some(lit) = after_slash.get(..escaped_len) {
+                push_md_text(out, lit, base_style, base_bold);
+            }
+            idx += 1 + escaped_len;
+            text_start = idx;
+            prev_ch = Some(escaped);
+            continue;
         }
 
         // 1. Spoiler: >!hidden text!<
@@ -886,7 +936,8 @@ fn parse_markdown_inline<Link, F>(
                 push_md_text(out, prefix, base_style, base_bold);
             }
             if let Some(inner) = after_stars.get(..close_rel) {
-                push_md_text(out, inner, base_style, true);
+                let unescaped = unescape_markdown_punctuation(inner);
+                push_md_text(out, &unescaped, base_style, true);
             }
             idx += 2 + close_rel + 2;
             text_start = idx;
@@ -903,7 +954,8 @@ fn parse_markdown_inline<Link, F>(
                 push_md_text(out, prefix, base_style, base_bold);
             }
             if let Some(inner) = after_tildes.get(..close_rel) {
-                push_md_text(out, inner, RichTextStyle::Muted, base_bold);
+                let unescaped = unescape_markdown_punctuation(inner);
+                push_md_text(out, &unescaped, RichTextStyle::Muted, base_bold);
             }
             idx += 2 + close_rel + 2;
             text_start = idx;
@@ -922,7 +974,8 @@ fn parse_markdown_inline<Link, F>(
                 push_md_text(out, prefix, base_style, base_bold);
             }
             if let Some(inner) = after_star.get(..close_rel) {
-                push_md_text(out, inner, base_style, base_bold);
+                let unescaped = unescape_markdown_punctuation(inner);
+                push_md_text(out, &unescaped, base_style, base_bold);
             }
             idx += 1 + close_rel + 1;
             text_start = idx;
@@ -939,15 +992,16 @@ fn parse_markdown_inline<Link, F>(
             let label = after_bracket.get(..mid_rel).unwrap_or("");
             let url = after_mid.get(..close_rel).unwrap_or("").trim();
             if !label.is_empty() && !url.is_empty() {
+                let label_unescaped = unescape_markdown_punctuation(label);
                 if let Some(prefix) = input.get(text_start..idx) {
                     push_md_text(out, prefix, base_style, base_bold);
                 }
                 if let Some(target) = resolve_link(MarkdownLinkTarget::Url(url)) {
-                    let mut span = RichTextSpan::link(label, target);
+                    let mut span = RichTextSpan::link(label_unescaped.into_owned(), target);
                     span.bold = base_bold;
                     out.push(span);
                 } else {
-                    push_md_text(out, label, base_style, base_bold);
+                    push_md_text(out, &label_unescaped, base_style, base_bold);
                 }
                 idx += 1 + mid_rel + 2 + close_rel + 1;
                 text_start = idx;
@@ -1239,5 +1293,44 @@ mod tests {
         assert!(spans.iter().any(|s| {
             s.text == "fn main() {}" && s.style == RichTextStyle::BlockCode
         }));
+    }
+
+    #[test]
+    fn parse_markdown_spans_unescapes_commonmark_backslashes_and_strips_object_replacement_char() {
+        let md = concat!(
+            "\\> quoted lookalike from Fancy Pants editor\n",
+            "\\*not italic\\*, \\*\\*not bold\\*\\*, \\`not code\\`, \\\\literal backslash\n",
+            "Windows path C:\\Users\\demo stays intact and `a\\>b` code keeps backslash\n",
+            "Copy-pasted text with \u{FFFC} object replacement char"
+        );
+        let spans = parse_markdown_spans(md, |_| Option::<SampleLink>::None);
+        let joined: String = spans.iter().map(|s| s.text.as_str()).collect();
+
+        assert!(
+            joined.starts_with("> quoted lookalike"),
+            "escaped \\> at line start must render literal '>' without backslash, got: {joined:?}"
+        );
+        assert!(
+            !spans.iter().any(|s| s.style == RichTextStyle::Quote),
+            "escaped \\> at line start must not be styled as a blockquote"
+        );
+        assert!(
+            joined.contains("*not italic*, **not bold**, `not code`, \\literal backslash"),
+            "CommonMark ASCII punctuation backslash escapes must unescape cleanly, got: {joined:?}"
+        );
+        assert!(
+            joined.contains("C:\\Users\\demo"),
+            "non-punctuation backslashes must be preserved, got: {joined:?}"
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.style == RichTextStyle::InlineCode && s.text == "a\\>b"),
+            "inline code must preserve backslashes verbatim, got: {spans:?}"
+        );
+        assert!(
+            !joined.contains('\u{FFFC}'),
+            "U+FFFC Object Replacement Character must be stripped, got: {joined:?}"
+        );
     }
 }

@@ -3,10 +3,15 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{button, row, text};
-use iced::{Alignment, Element, Widget};
+use iced::{Alignment, Element, Length, Widget};
 use scry_core::{FullMediaButtonState, ThreadArchiveState};
 
 use crate::theme::AppPalette;
+
+/// Fixed width for `💾 Archive` / `💾 Archived` so toggling never shifts adjacent toolbar controls.
+pub const ARCHIVE_BUTTON_WIDTH: f32 = 92.0;
+/// Fixed width for `⬇ Archive Full` / `⬇ Archiving…` / `✓ Full Media` so state changes never shift siblings.
+pub const ARCHIVE_FULL_BUTTON_WIDTH: f32 = 112.0;
 
 /// Renders the canonical `💾 Archive` / `💾 Archived` + `⬇ Archive Full` / `⬇ Archiving…` /
 /// `✓ Full Media` toolbar button pair from a [`ThreadArchiveState`].
@@ -28,8 +33,11 @@ pub fn view_archive_toolbar_controls<'a, M: Clone + 'a>(
     let archive_btn = button(
         text(state.archive_button_label())
             .size(12)
+            .width(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
             .wrapping(Wrapping::None),
     )
+    .width(Length::Fixed(ARCHIVE_BUTTON_WIDTH))
     .on_press(on_toggle_archive)
     .padding([4, 8])
     .style(move |_theme, status| {
@@ -68,8 +76,11 @@ pub fn view_archive_toolbar_controls<'a, M: Clone + 'a>(
     let mut full_btn = button(
         text(full_state.label())
             .size(12)
+            .width(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
             .wrapping(Wrapping::None),
     )
+    .width(Length::Fixed(ARCHIVE_FULL_BUTTON_WIDTH))
     .padding([4, 8])
     .style(move |_theme, status| {
         let hovered = full_state.is_enabled()

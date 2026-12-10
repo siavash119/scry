@@ -831,12 +831,17 @@ pub fn view_docked_panel<'a, M: Clone + 'a>(
 
     if allow_pin {
         let is_pinned = effective_state.pinned_tab_id.is_some();
-        controls_row = controls_row.push(toolbar_toggle_button(
-            if is_pinned { "📌 Pinned" } else { "📌 Pin" },
-            is_pinned,
-            &p,
-            on_action(DockablePanelAction::TogglePin),
-        ));
+        controls_row = controls_row.push(
+            container(toolbar_toggle_button(
+                if is_pinned { "📌 Pinned" } else { "📌 Pin" },
+                is_pinned,
+                &p,
+                on_action(DockablePanelAction::TogglePin),
+            ))
+            .width(Length::Fixed(80.0))
+            .align_x(iced::alignment::Horizontal::Center)
+            .boxed(),
+        );
     }
 
     controls_row = controls_row.push(toolbar_button(
@@ -969,12 +974,17 @@ pub fn view_detached_panel<'a, M: Clone + 'a>(
 
     if allow_pin {
         let is_pinned = state.pinned_tab_id.is_some();
-        controls_row = controls_row.push(toolbar_toggle_button(
-            if is_pinned { "📌 Pinned" } else { "📌 Pin" },
-            is_pinned,
-            &p,
-            on_action(DockablePanelAction::TogglePin),
-        ));
+        controls_row = controls_row.push(
+            container(toolbar_toggle_button(
+                if is_pinned { "📌 Pinned" } else { "📌 Pin" },
+                is_pinned,
+                &p,
+                on_action(DockablePanelAction::TogglePin),
+            ))
+            .width(Length::Fixed(80.0))
+            .align_x(iced::alignment::Horizontal::Center)
+            .boxed(),
+        );
     }
 
     controls_row = controls_row.push(toolbar_toggle_button(

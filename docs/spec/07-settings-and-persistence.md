@@ -168,3 +168,4 @@ Content plugins follow a unified section order: (1) `Reading`, (2) `Session & Au
 - **`reddit` (4 sections):** `reddit:reading`, `reddit:session`, `reddit:storage`, `reddit:filters`.
 - **`rss` (2 sections):** `rss:general`, `rss:archiving`.
 - **`notes` (1 section):** `notes:general`.
+- **Zero-Shift Settings Controls:** Settings toggles (`Enabled` ↔ `Disabled`) occupy a fixed `88px` track, stepper value pills reserve at least `88px` (expanding smoothly for longer strings without wrapping/clipping), standard `"Reset"` chips reserve a `56px` slot in side-by-side rows so toggling between default and custom values does not shift adjacent controls, and the Settings search clear (`×`) button reserves a `26px` slot.

@@ -6,6 +6,11 @@ use scry_core::{FullMediaButtonState, ThreadArchiveState};
 
 use crate::theme::AppPalette;
 
+/// Fixed width for `💾 Archive` / `💾 Archived` so toggling never shifts adjacent toolbar controls.
+pub const ARCHIVE_BUTTON_WIDTH: f32 = 92.0;
+/// Fixed width for `⬇ Archive Full` / `⬇ Archiving…` / `✓ Full Media` so state changes never shift siblings.
+pub const ARCHIVE_FULL_BUTTON_WIDTH: f32 = 112.0;
+
 /// Action emitted by [`ui_archive_toolbar_controls`] when clicked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveToolbarAction {
@@ -53,6 +58,7 @@ pub fn ui_archive_toolbar_controls(
             .size(12.0)
             .color(archive_fg),
     )
+    .min_size(egui::vec2(ARCHIVE_BUTTON_WIDTH, 0.0))
     .fill(archive_fill)
     .stroke(archive_stroke)
     .corner_radius(CornerRadius::same(4));
@@ -71,6 +77,7 @@ pub fn ui_archive_toolbar_controls(
     };
     let full_stroke = Stroke::new(1.0, if is_complete { p.accent } else { p.border_color });
     let full_btn = egui::Button::new(RichText::new(full_state.label()).size(12.0).color(full_fg))
+        .min_size(egui::vec2(ARCHIVE_FULL_BUTTON_WIDTH, 0.0))
         .fill(p.bg_card)
         .stroke(full_stroke)
         .corner_radius(CornerRadius::same(4));

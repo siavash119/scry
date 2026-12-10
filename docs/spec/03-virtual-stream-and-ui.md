@@ -168,3 +168,4 @@ A `"Container"` tab (or parent tab with children) supports four view modes (pers
   - `ui_font_size`: `9–24` (default `13`).
   - `tab_font_size`: `9–22` (default `12`).
   - `post_font_size`: `9–28` (default `13`).
+- **Zero-Shift Control Sizing:** Interactive stateful controls reserve fixed/minimum widths across state transitions so clicking or toggling never shifts sibling controls: Refresh button, Archive (`92px`) and Archive Full (`112px`) toolbar controls, DockablePanel Pin (`78–80px`), Find-in-Page match counter (`82px`) and Highlight toggle (`98px`), UnifiedFeed Sort (`92px`), Reddit thread mode (`92px`), X footer Archive chip (`86px`), and RSS Read/Unread badge (`58px * font_scale`).

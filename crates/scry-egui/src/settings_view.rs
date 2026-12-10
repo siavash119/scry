@@ -388,11 +388,18 @@ pub fn ui_settings_toggle_row_enabled(
     let mut val = is_checked;
     let state_label = if val { "Enabled" } else { "Disabled" };
     let changed = ui_settings_row(ui, label, description, detail_width, palette, |ui| {
-        ui.add_enabled(
-            enabled,
-            egui::Checkbox::new(&mut val, RichText::new(state_label).size(12.0)),
+        ui.allocate_ui_with_layout(
+            egui::vec2(88.0, 20.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.add_enabled(
+                    enabled,
+                    egui::Checkbox::new(&mut val, RichText::new(state_label).size(12.0)),
+                )
+                .changed()
+            },
         )
-        .changed()
+        .inner
     });
     (enabled && changed).then_some(val)
 }
@@ -573,11 +580,17 @@ pub fn ui_settings_surface(
                             plugin_name: pname.clone(),
                         });
                     }
-                    if !search_state.query.is_empty()
-                        && ui_settings_button(ui, "×", &p).clicked()
-                    {
-                        shell_msgs.push(ShellSettingsMessage::ClearSettingsSearch);
-                    }
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(26.0, 22.0),
+                        Layout::centered_and_justified(egui::Direction::LeftToRight),
+                        |ui| {
+                            if !search_state.query.is_empty()
+                                && ui_settings_button(ui, "×", &p).clicked()
+                            {
+                                shell_msgs.push(ShellSettingsMessage::ClearSettingsSearch);
+                            }
+                        },
+                    );
                     let mut search_draft = search_state.query.clone();
                     let search_w = if use_top_nav { 140.0 } else { 190.0 };
                     let search_id = egui::Id::unique(("scry_settings_search_input", from_window));
@@ -1107,6 +1120,38 @@ pub fn ui_settings_button_spec<M: Clone>(
 /// [`SettingsControlSpec<M>`] variants (`Toggle`, `Stepper`, `TextInput`, `InputRow`,
 /// `SegmentedChoices`, `PathRow`, `TextArea`, `StatusBadges`, `InfoCallout`, `ButtonRow`,
 /// `ColorHexRow`, `SectionHeader`, and `KeybindCaptureRow`).
+/// Minimum width for stepper value pills (`"Unlimited"`, `"1200 ms"`, `"100 MiB"`, `"16 levels"`).
+const SETTINGS_STEPPER_VALUE_MIN_WIDTH: f32 = 88.0;
+/// Fixed slot width reserved for standard `"Reset"` chips so toggling default ↔ custom never shifts controls.
+const SETTINGS_RESET_SLOT_WIDTH: f32 = 56.0;
+
+fn ui_settings_reset_slot<M: Clone>(
+    ui: &mut egui::Ui,
+    reset: &Option<scry_runtime::SettingsButtonSpec<M>>,
+    reserve_when_none: bool,
+    p: &AppPalette,
+    out_msgs: &mut Vec<M>,
+) {
+    match reset {
+        Some(rst) if rst.label == "Reset" => {
+            ui.allocate_ui_with_layout(
+                egui::vec2(SETTINGS_RESET_SLOT_WIDTH, 22.0),
+                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                |ui| {
+                    ui_settings_button_spec(ui, rst, p, out_msgs);
+                },
+            );
+        }
+        Some(rst) => {
+            ui_settings_button_spec(ui, rst, p, out_msgs);
+        }
+        None if reserve_when_none => {
+            ui.add_space(SETTINGS_RESET_SLOT_WIDTH);
+        }
+        None => {}
+    }
+}
+
 pub fn render_settings_section_spec<M: Clone>(
     ui: &mut egui::Ui,
     spec: &scry_runtime::SettingsSectionSpec<M>,
@@ -1174,7 +1219,18 @@ pub fn render_settings_section_spec<M: Clone>(
                         } => {
                             let render_stepper =
                                 |ui: &mut egui::Ui, out_msgs: &mut Vec<M>| {
-                                    ui_settings_pill(ui, value_display, p);
+                                    let val_w = ((value_display.chars().count() as f32) * 7.2
+                                        + 22.0)
+                                        .max(SETTINGS_STEPPER_VALUE_MIN_WIDTH);
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(val_w, 22.0),
+                                        egui::Layout::centered_and_justified(
+                                            egui::Direction::LeftToRight,
+                                        ),
+                                        |ui| {
+                                            ui_settings_pill(ui, value_display, p);
+                                        },
+                                    );
                                     if let Some(inp) = inline_input {
                                         let mut draft = inp.value.clone();
                                         let resp = ui.add(
@@ -1210,9 +1266,13 @@ pub fn render_settings_section_spec<M: Clone>(
                                     for chip in extra_chips {
                                         ui_settings_button_spec(ui, chip, p, out_msgs);
                                     }
-                                    if let Some(rst) = reset {
-                                        ui_settings_button_spec(ui, rst, p, out_msgs);
-                                    }
+                                    ui_settings_reset_slot(
+                                        ui,
+                                        reset,
+                                        detail_width >= SETTINGS_ROW_STACK_BREAKPOINT,
+                                        p,
+                                        out_msgs,
+                                    );
                                 };
 
                             if detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
@@ -1296,9 +1356,13 @@ pub fn render_settings_section_spec<M: Clone>(
                                 if let Some(tb) = trailing_button {
                                     ui_settings_button_spec(ui, tb, p, out_msgs);
                                 }
-                                if let Some(rst) = reset {
-                                    ui_settings_button_spec(ui, rst, p, out_msgs);
-                                }
+                                ui_settings_reset_slot(
+                                    ui,
+                                    reset,
+                                    detail_width >= SETTINGS_ROW_STACK_BREAKPOINT,
+                                    p,
+                                    out_msgs,
+                                );
                             };
 
                             if stack {
@@ -1489,9 +1553,13 @@ pub fn render_settings_section_spec<M: Clone>(
                                         out_msgs.push(opt.on_select.clone());
                                     }
                                 }
-                                if let Some(rst) = reset {
-                                    ui_settings_button_spec(ui, rst, p, out_msgs);
-                                }
+                                ui_settings_reset_slot(
+                                    ui,
+                                    reset,
+                                    detail_width >= SETTINGS_ROW_STACK_BREAKPOINT,
+                                    p,
+                                    out_msgs,
+                                );
                                 for b in trailing_badges {
                                     ui_settings_badge_spec(ui, b, p);
                                 }
@@ -1790,9 +1858,13 @@ pub fn render_settings_section_spec<M: Clone>(
                                         SettingsBadgeSpec::new("Invalid hex", SettingsTone::Danger);
                                     ui_settings_badge_spec(ui, &inv, p);
                                 }
-                                if let Some(rst) = reset {
-                                    ui_settings_button_spec(ui, rst, p, out_msgs);
-                                }
+                                ui_settings_reset_slot(
+                                    ui,
+                                    reset,
+                                    detail_width >= SETTINGS_ROW_STACK_BREAKPOINT,
+                                    p,
+                                    out_msgs,
+                                );
                             };
 
                             ui_settings_row(

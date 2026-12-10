@@ -4441,6 +4441,163 @@ fn test_reddit_h_keybind_on_top_level_comment_stays_on_comment_and_does_not_jump
 }
 
 #[test]
+fn test_reddit_threaded_j_then_k_returns_to_op_and_markdown_unescapes_and_strips_fffc() {
+    use scry_core::{
+        PluginTabStore, STREAM_ACTION_NEST_PARENT, STREAM_ACTION_NEXT, STREAM_ACTION_PREV, TabId,
+    };
+    use scry_plugin_reddit::{
+        RedditComment, RedditCommentNode, RedditCommentTree, RedditMediaKind, RedditSubmission,
+    };
+    use scry_runtime::{
+        MediaStore, PluginCore, PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext,
+        ScrollOp, ShellWorkspace,
+    };
+
+    let mut core = RedditCore::new();
+    let tab_id: TabId = 77;
+    let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+    let sess = tabs.entry_or_default(tab_id, false);
+    sess.thread = Some(RedditCommentTree {
+        submission: RedditSubmission {
+            id: "1ygvism".to_string(),
+            fullname: "t3_1ygvism".to_string(),
+            subreddit: "nottheonion".to_string(),
+            author: "op".to_string(),
+            title: "OP title".to_string(),
+            selftext: String::new(),
+            permalink: "/r/nottheonion/comments/1ygvism/".to_string(),
+            url: "https://www.reddit.com/r/nottheonion/comments/1ygvism/".to_string(),
+            domain: "self.nottheonion".to_string(),
+            score: 100,
+            num_comments: 2,
+            created_utc: 1_700_000_000,
+            flair_text: None,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            media: RedditMediaKind::SelfText,
+            crosspost: None,
+        },
+        roots: vec![RedditCommentNode::Comment {
+            comment: RedditComment {
+                id: "c1".to_string(),
+                fullname: "t1_c1".to_string(),
+                parent_id: "t3_1ygvism".to_string(),
+                author: "Mesoscales92".to_string(),
+                body: "\\> Quoted lead-in with \u{FFFC} stray object marker".to_string(),
+                score: 50,
+                created_utc: 1_700_000_010,
+                depth: 0,
+                is_submitter: false,
+                distinguished: None,
+                stickied: false,
+                author_flair: None,
+                permalink: String::new(),
+                inline_media: Vec::new(),
+            },
+            replies: vec![RedditCommentNode::Comment {
+                comment: RedditComment {
+                    id: "c2".to_string(),
+                    fullname: "t1_c2".to_string(),
+                    parent_id: "t1_c1".to_string(),
+                    author: "replier".to_string(),
+                    body: "Child reply".to_string(),
+                    score: 10,
+                    created_utc: 1_700_000_020,
+                    depth: 1,
+                    is_submitter: false,
+                    distinguished: None,
+                    stickied: false,
+                    author_flair: None,
+                    permalink: String::new(),
+                    inline_media: Vec::new(),
+                },
+                replies: Vec::new(),
+            }],
+        }],
+    });
+    sess.stream.focused_idx = 0;
+
+    // Verify comment card body renders literal '>' (no leading '\') and strips U+FFFC
+    let cards = sess.project_cards(&core.settings, scry_core::TimestampDisplayMode::SystemTime);
+    let c1_text: String = cards[1]
+        .1
+        .body_spans
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert!(
+        c1_text.starts_with("> Quoted lead-in"),
+        "expected literal '>' without leading backslash, got: {c1_text:?}"
+    );
+    assert!(
+        !c1_text.contains('\u{FFFC}'),
+        "expected U+FFFC to be stripped, got: {c1_text:?}"
+    );
+
+    let workspace = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let ctx = PluginUpdateContext {
+        active_tab: Some(tab_id),
+        ..Default::default()
+    };
+
+    // j from OP (0) -> first top-level comment (1)
+    let out_j = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_NEXT.to_string()),
+    );
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(1));
+    assert!(matches!(
+        out_j.scroll_intents.first().map(|i| &i.op),
+        Some(ScrollOp::AlignItem { item_key: 1, .. })
+    ));
+
+    // h on top-level comment (1) must NOT jump to OP
+    let _ = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_NEST_PARENT.to_string()),
+    );
+    assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(1));
+
+    // k on first top-level comment (1) MUST return to OP (0) with a scroll intent to item 0
+    let out_k = core.on_event(
+        ctx,
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&workspace, "reddit", Some(tab_id), &[]),
+            media: &mut media,
+        },
+        PluginEvent::KeybindAction(STREAM_ACTION_PREV.to_string()),
+    );
+    assert_eq!(
+        tabs.get(tab_id).map(|s| s.stream.focused_idx),
+        Some(0),
+        "k after j from OP must return focus to OP (0)"
+    );
+    assert!(
+        matches!(
+            out_k.scroll_intents.first().map(|i| &i.op),
+            Some(ScrollOp::AlignItem { item_key: 0, .. })
+        ),
+        "k returning to OP must emit AlignItem(0) ScrollIntent, got: {:?}",
+        out_k.scroll_intents
+    );
+}
+
+#[test]
 fn test_reddit_fetch_media_bytes_uses_reddit_browser_ua_and_image_accept_referer_headers() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

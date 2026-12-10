@@ -488,15 +488,20 @@ pub fn render_iced_post_footer<'a>(
         } else {
             "💾 Archive"
         };
-        items.push(compact_action_chip(
-            pin_lbl.to_string(),
-            is_post_pinned.then_some(p.accent_green),
-            p,
-            XMessage::TogglePinPost {
-                tab_id,
-                status_id: post.status_id,
-            },
-        ));
+        items.push(
+            container(compact_action_chip(
+                pin_lbl.to_string(),
+                is_post_pinned.then_some(p.accent_green),
+                p,
+                XMessage::TogglePinPost {
+                    tab_id,
+                    status_id: post.status_id,
+                },
+            ))
+            .width(Length::Fixed(86.0))
+            .align_x(iced::alignment::Horizontal::Center)
+            .boxed(),
+        );
     }
     items.push(compact_action_chip(
         "↗ Web".to_string(),

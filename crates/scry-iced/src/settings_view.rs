@@ -166,14 +166,21 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
         .style(move |_theme, status| text_input_style(&p, status))
         .on_input(move |q| map_shell_msg(ShellSettingsMessage::SetSettingsSearchQuery(q)))
         .on_submit(map_shell_msg(ShellSettingsMessage::ShowSettingsSearchResults));
-    let mut search_group = row![search_input].spacing(4).align_y(Alignment::Center);
-    if !ctx.search_query.is_empty() {
-        search_group = search_group.push(toolbar_button(
+    let clear_slot: Element<'a, M> = if !ctx.search_query.is_empty() {
+        container(toolbar_button(
             "×",
             &p,
             map_shell_msg(ShellSettingsMessage::ClearSettingsSearch),
-        ));
-    }
+        ))
+        .width(Length::Fixed(26.0))
+        .align_x(iced::alignment::Horizontal::Center)
+        .boxed()
+    } else {
+        Space::new().width(Length::Fixed(26.0)).boxed()
+    };
+    let search_group = row![search_input, clear_slot]
+        .spacing(4)
+        .align_y(Alignment::Center);
     tb = tb.push_right(search_group.boxed());
 
     if let Some((pid, pname)) = ctx.active_plugin {
