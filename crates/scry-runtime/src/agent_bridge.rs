@@ -381,8 +381,6 @@ pub enum ArchiveSortOrder {
 }
 
 impl ArchiveSortOrder {
-    pub const ALL: [Self; 4] = [Self::Newest, Self::Oldest, Self::MostReplies, Self::TitleAsc];
-
     pub const fn label(self) -> &'static str {
         match self {
             Self::Newest => "Newest",
@@ -1466,9 +1464,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "plugin": { "type": "string", "description": "Optional plugin filter: chan, x, reddit, notes." },
-                    "query": { "type": "string", "description": "Optional substring filter over titles/authors/containers." },
+                    "plugin": { "type": "string", "description": "Optional plugin filter: chan, x, reddit, rss, notes." },
+                    "site": { "type": "string", "description": "Optional site filter (e.g. 4chan, 8chan.moe, reddit.com, x.com)." },
+                    "container": { "type": "string", "description": "Optional board/subreddit/container filter (e.g. pol, g, r/rust)." },
+                    "query": { "type": "string", "description": "Optional substring filter over titles/authors/sites/containers/IDs." },
                     "full_media_only": { "type": "boolean", "default": false },
+                    "sort": { "type": "string", "enum": ["newest", "oldest", "most_replies", "title_asc"], "default": "newest" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 },
                     "offset": { "type": "integer", "minimum": 0, "default": 0 }
                 }

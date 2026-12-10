@@ -1,7 +1,5 @@
 //! Native `egui` view for the unified cross-plugin Archive Explorer (`scry://archive`).
 
-use std::hash::{Hash, Hasher};
-
 use egui::{CornerRadius, Frame, Id, Margin, RichText, ScrollArea, Stroke, TextEdit, Ui};
 use scry_core::MediaKey;
 use scry_runtime::{
@@ -145,7 +143,7 @@ pub fn show_archive_explorer_with_stream(
                         &p,
                     );
                 } else {
-                    let items_state_key = archive_items_state_key(state);
+                    let items_state_key = state.stream_geometry_key();
                     let width_bucket = (ui.available_width() / 16.0).round() as u64;
                     let est_config_key = (width_bucket << 1) | 1;
                     stream.show_virtual_cards_estimated(
@@ -155,7 +153,7 @@ pub fn show_archive_explorer_with_stream(
                         items_state_key,
                         state.body_hits.len(),
                         |idx| state.item_key_at(idx).unwrap_or(idx as u64 + 1),
-                        |_, _| 140.0,
+                        |idx, _| state.estimated_card_height(idx),
                         0.0,
                         4.0,
                         8.0,
@@ -195,7 +193,7 @@ pub fn show_archive_explorer_with_stream(
                 };
                 ui_empty_scroll_box(ui, "scry_archive_explorer_scroll", message, &p);
             } else {
-                let items_state_key = archive_items_state_key(state);
+                let items_state_key = state.stream_geometry_key();
                 let width_bucket = (ui.available_width() / 16.0).round() as u64;
                 let est_config_key = width_bucket << 1;
                 stream.show_virtual_cards_estimated(
@@ -205,17 +203,7 @@ pub fn show_archive_explorer_with_stream(
                     items_state_key,
                     state.entries.len(),
                     |idx| state.item_key_at(idx).unwrap_or(idx as u64 + 1),
-                    |idx, _| {
-                        if state
-                            .entries
-                            .get(idx)
-                            .is_some_and(|e| e.thumbnail_path.is_some())
-                        {
-                            116.0
-                        } else {
-                            104.0
-                        }
-                    },
+                    |idx, _| state.estimated_card_height(idx),
                     0.0,
                     4.0,
                     8.0,
@@ -250,15 +238,6 @@ pub fn show_archive_explorer_with_stream(
         });
 
     action
-}
-
-fn archive_items_state_key(state: &ArchiveExplorerState) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    state.request_gen.hash(&mut h);
-    state.is_body_search_active().hash(&mut h);
-    state.active_item_count().hash(&mut h);
-    state.sort_order.label().hash(&mut h);
-    h.finish()
 }
 
 fn ui_header_bar(

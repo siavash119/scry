@@ -2198,23 +2198,8 @@ impl BrowserShell {
             }
             ShellMessage::ArchiveExplorerStream(message) => {
                 let len = self.core.archive_explorer().active_item_count();
-                let body_active = self.core.archive_explorer().is_body_search_active();
                 let est_heights: Vec<f32> = (0..len)
-                    .map(|idx| {
-                        if body_active {
-                            140.0
-                        } else if self
-                            .core
-                            .archive_explorer()
-                            .entries
-                            .get(idx)
-                            .is_some_and(|e| e.thumbnail_path.is_some())
-                        {
-                            116.0
-                        } else {
-                            104.0
-                        }
-                    })
+                    .map(|idx| self.core.archive_explorer().estimated_card_height(idx))
                     .collect();
                 let card_id_fn = |idx: usize, _: Option<&()>| {
                     crate::archive_explorer::archive_explorer_card_id(idx)

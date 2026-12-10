@@ -338,12 +338,11 @@ pub(crate) fn agent_list_archives(
             })
     });
 
-    let sliced: Vec<ArchivedThreadRecord> =
-        if query.is_some() || opts.full_media_only || site_filter.is_some() {
-            iter.skip(opts.offset).take(opts.limit).collect()
-        } else {
-            iter.collect()
-        };
+    let sliced: Vec<ArchivedThreadRecord> = if query.is_some() || opts.full_media_only {
+        iter.skip(opts.offset).take(opts.limit).collect()
+    } else {
+        iter.collect()
+    };
 
     let entries = sliced
         .into_iter()

@@ -1,6 +1,5 @@
 //! Native Iced view for the unified cross-plugin Archive Explorer (`scry://archive`).
 
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use iced::widget::text::Wrapping;
@@ -137,12 +136,7 @@ pub fn view_archive_explorer_virtualized<'a, Message: 'static + Clone>(
     } else if !body_active && total_items == 0 {
         build_empty_state(state, &palette).map(on_action).boxed()
     } else {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        state.request_gen.hash(&mut h);
-        body_active.hash(&mut h);
-        total_items.hash(&mut h);
-        state.sort_order.label().hash(&mut h);
-        let geometry_key = h.finish();
+        let geometry_key = state.stream_geometry_key();
 
         let measured_cache = Arc::clone(&stream_ctrl.measured_cache);
         let mut vcol = KeyedVirtualColumn::new(Arc::clone(&measured_cache), geometry_key)
@@ -164,20 +158,7 @@ pub fn view_archive_explorer_virtualized<'a, Message: 'static + Clone>(
                 viewport_height_override: (viewport_height > 0.0).then_some(viewport_height),
             },
             |idx| state.item_key_at(idx).unwrap_or(idx as u64 + 1),
-            |idx, _exact| {
-                let est_h = if body_active {
-                    140.0
-                } else if state
-                    .entries
-                    .get(idx)
-                    .is_some_and(|e| e.thumbnail_path.is_some())
-                {
-                    116.0
-                } else {
-                    104.0
-                };
-                (800.0, est_h)
-            },
+            |idx, _exact| (800.0, state.estimated_card_height(idx)),
             |idx, _| {
                 let is_focused = idx == state.focused_idx;
                 let card_el = if body_active {
