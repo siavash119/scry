@@ -4579,3 +4579,206 @@ fn test_reddit_nested_comment_parent_widening_and_readable_width_floor() {
         "readable nested comment width floor must prevent squeezing below 360px at 1.0x"
     );
 }
+
+#[test]
+fn test_reddit_tab_activated_rehydrates_evicted_media_and_prunes_stale_keys() {
+    use scry_core::{EphemeralMediaRole, PluginTabStore, TabId};
+    use scry_plugin_reddit::core::reddit_media_key;
+    use scry_plugin_reddit::{REDDIT_PLUGIN_ID, RedditMessage};
+    use scry_runtime::{
+        MediaStore, PluginCore, PluginEvent, PluginStateRef, PluginTopology, PluginUpdateContext,
+        ShellWorkspace,
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local mock");
+        let addr = listener.local_addr().expect("local addr");
+        let png_bytes: &'static [u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE,
+        ];
+        let _server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    png_bytes.len()
+                );
+                let _ = stream.write_all(header.as_bytes()).await;
+                let _ = stream.write_all(png_bytes).await;
+            }
+        });
+
+        let unique_dir = std::env::temp_dir().join(format!(
+            "scry-reddit-rehydrate-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&unique_dir);
+        let mut core = RedditCore::with_base_url(format!("http://{addr}"), unique_dir.clone());
+        let ws = ShellWorkspace::new();
+        let mut tabs: PluginTabStore<RedditTabSession> = PluginTabStore::new();
+        let mut media = MediaStore::new();
+
+        let tab_a: TabId = 501;
+        let thumb_url = format!("http://{addr}/thumb.png");
+        let full_url = format!("http://{addr}/full.png");
+        let route_a = RedditRoute::Thread {
+            subreddit: "rust".to_string(),
+            submission_id: "evict1".to_string(),
+            slug: None,
+            comment_id: None,
+            sort: None,
+        };
+
+        let thumb_key = reddit_media_key(tab_a, false, &thumb_url);
+        let full_key = reddit_media_key(tab_a, true, &full_url);
+        media.store_ephemeral_bytes(tab_a, EphemeralMediaRole::Thumbnail, false, &thumb_key, png_bytes);
+        media.store_ephemeral_bytes(tab_a, EphemeralMediaRole::FullOriginal, false, &full_key, png_bytes);
+
+        {
+            let sess = tabs.entry_or_default(tab_a, false);
+            sess.route = route_a.clone();
+            sess.thread = Some(RedditCommentTree {
+                submission: RedditSubmission {
+                    id: "evict1".to_string(),
+                    fullname: "t3_evict1".to_string(),
+                    subreddit: "rust".to_string(),
+                    author: "op".to_string(),
+                    title: "Eviction Test".to_string(),
+                    selftext: String::new(),
+                    permalink: "/r/rust/comments/evict1/".to_string(),
+                    url: full_url.clone(),
+                    domain: "i.redd.it".to_string(),
+                    score: 10,
+                    num_comments: 0,
+                    created_utc: 1_700_000_000,
+                    flair_text: None,
+                    over_18: false,
+                    spoiler: false,
+                    stickied: false,
+                    locked: false,
+                    archived: false,
+                    media: RedditMediaKind::Image {
+                        url: full_url.clone(),
+                        thumb_url: Some(thumb_url.clone()),
+                        width: Some(100),
+                        height: Some(100),
+                    },
+                    crosspost: None,
+                },
+                roots: Vec::new(),
+            });
+            sess.downloaded_media.insert(thumb_url.clone(), thumb_key.clone());
+            sess.downloaded_media.insert(full_url.clone(), full_key.clone());
+            sess.stream
+                .set_media_expansion_mode(0, None, scry_core::MediaExpansionMode::Fit);
+        }
+
+        // Simulate MediaStore eviction of Tab A's ephemeral bytes (e.g. stash/budget sweep)
+        let _ = media.purge_tab_ephemeral(tab_a);
+        assert!(!media.has_private_bytes(&thumb_key));
+        assert!(!media.has_private_bytes(&full_key));
+
+        // Switching back to Tab A (`TabActivated`) MUST prune stale keys and rehydrate both!
+        let out = core.on_event(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, REDDIT_PLUGIN_ID, Some(tab_a), &[]),
+                media: &mut media,
+            },
+            PluginEvent::TabActivated {
+                tab_id: tab_a,
+                route: route_a.clone(),
+                is_private: false,
+            },
+        );
+        for m in out.tasks.collect_all().await {
+            let _ = core.update(
+                PluginUpdateContext::default(),
+                PluginStateRef {
+                    tabs: &mut tabs,
+                    topology: PluginTopology::new(&ws, REDDIT_PLUGIN_ID, Some(tab_a), &[]),
+                    media: &mut media,
+                },
+                m,
+            );
+        }
+
+        let tk = tabs
+            .get(tab_a)
+            .and_then(|s| s.media_key_for_url(&thumb_url))
+            .expect("thumb_key rehydrated");
+        let fk = tabs
+            .get(tab_a)
+            .and_then(|s| s.media_key_for_url(&full_url))
+            .expect("full_key rehydrated");
+        assert!(
+            media.has_private_bytes(&tk),
+            "TabActivated must rehydrate evicted Reddit thumbnail media"
+        );
+        assert!(
+            media.has_private_bytes(&fk),
+            "TabActivated must rehydrate evicted Reddit expanded original media"
+        );
+
+        // Also verify ActivateMediaTile re-downloads if an expanded original was evicted
+        let _ = media.purge_tab_ephemeral_originals(tab_a);
+        assert!(!media.has_private_bytes(&fk));
+        let out_click = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, REDDIT_PLUGIN_ID, Some(tab_a), &[]),
+                media: &mut media,
+            },
+            RedditMessage::ActivateMediaTile {
+                tab_id: tab_a,
+                item_key: 0,
+                full_url: full_url.clone(),
+                is_video: false,
+            },
+        );
+        // First click collapses, second click re-expands and must re-download evicted original
+        let _ = out_click.tasks.collect_all().await;
+        let out_click2 = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, REDDIT_PLUGIN_ID, Some(tab_a), &[]),
+                media: &mut media,
+            },
+            RedditMessage::ActivateMediaTile {
+                tab_id: tab_a,
+                item_key: 0,
+                full_url: full_url.clone(),
+                is_video: false,
+            },
+        );
+        for m in out_click2.tasks.collect_all().await {
+            let _ = core.update(
+                PluginUpdateContext::default(),
+                PluginStateRef {
+                    tabs: &mut tabs,
+                    topology: PluginTopology::new(&ws, REDDIT_PLUGIN_ID, Some(tab_a), &[]),
+                    media: &mut media,
+                },
+                m,
+            );
+        }
+        assert!(
+            media.has_private_bytes(&fk),
+            "Re-expanding a previously evicted Reddit image must re-download its bytes"
+        );
+    });
+}

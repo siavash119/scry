@@ -2419,6 +2419,7 @@ impl<Message> CardMedia<Message> {
                 };
                 let built = build_expanded_media(
                     ExpandedMediaParams {
+                        tab_id: None,
                         kind: expanded_kind,
                         thumbnail_key: self.thumbnail_key,
                         full_key: self.full_key,

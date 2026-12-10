@@ -283,7 +283,9 @@ impl RedditCore {
                 }
             }
             SharedStreamAction::ToggleAllMediaExpand => {
+                let media_ref = state.media.shallow_static_clone();
                 if let Some(sess) = state.tab_mut(tab_id) {
+                    Self::prune_evicted_downloaded_media(sess, &media_ref);
                     let cards =
                         sess.project_cards(&self.settings, TimestampDisplayMode::SystemTime);
                     let any_collapsed = cards.iter().enumerate().any(|(idx, (_, spec))| {
@@ -307,9 +309,12 @@ impl RedditCore {
                                         .full_key
                                         .clone()
                                         .unwrap_or_else(|| tile.thumb_key.clone());
-                                    if !url.is_empty() && !sess.downloaded_media.contains_key(&url)
-                                    {
-                                        to_download.push(url);
+                                    if !url.is_empty() {
+                                        if let Some(k) = sess.downloaded_media.get(&url) {
+                                            media_ref.pin_tab_expanded(tab_id, k);
+                                        } else {
+                                            to_download.push(url);
+                                        }
                                     }
                                 }
                             }
