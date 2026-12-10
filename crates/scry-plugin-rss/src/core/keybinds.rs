@@ -1,8 +1,8 @@
 //! Keybind dispatch (`PluginEvent::KeybindAction`) for [`super::RssCore`].
 
 use scry_core::{
-    CardMediaTileKind, MediaKey, NestedStreamCommand, NestedStreamOutcome, ScreenshotCaptureScope,
-    SharedStreamAction, StreamCommand,
+    CardMediaTileKind, MediaKey, NavAction, NestedStreamCommand, NestedStreamOutcome,
+    ScreenshotCaptureScope, SharedStreamAction, StreamCommand,
 };
 use scry_runtime::plugin::{PluginCore, PluginOutcome, PluginStateRef, PluginUpdateContext};
 use scry_runtime::{
@@ -51,6 +51,33 @@ impl RssCore {
             return self.update(ctx, state, RssMessage::ToggleUnreadOnly(tab_id));
         }
 
+        if action_id == "mark_all_read" {
+            return self.update(ctx, state, RssMessage::MarkFeedAllRead(tab_id));
+        }
+
+        if action_id == "toggle_subscribe" {
+            if let Some(RssRoute::Feed { url }) = state.tab(tab_id).map(|s| s.route.clone()) {
+                let is_sub = self
+                    .store
+                    .list_subscriptions()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|s| s.feed_url == url);
+                if is_sub {
+                    return self.update(
+                        ctx,
+                        state,
+                        RssMessage::UnsubscribeFeed {
+                            tab_id,
+                            feed_url: url,
+                        },
+                    );
+                }
+                return self.update(ctx, state, RssMessage::SubscribeCurrentFeed(tab_id));
+            }
+            return out;
+        }
+
         let Some(action) = SharedStreamAction::from_action_id(action_id) else {
             return out;
         };
@@ -71,6 +98,96 @@ impl RssCore {
                     && !self.is_sandboxed
                 {
                     let _ = open_local_folder(&target);
+                }
+            }
+            SharedStreamAction::FocusFilter => {
+                return PluginOutcome::none()
+                    .with_focus_target(scry_runtime::FocusTarget::FilterPostsInput(tab_id));
+            }
+            SharedStreamAction::OpenBackground
+            | SharedStreamAction::OpenPrivate
+            | SharedStreamAction::OpenPrivateBackground => {
+                let target = state
+                    .tab(tab_id)
+                    .and_then(|sess| sess.focused_entry())
+                    .map(|e| RssRoute::Article {
+                        feed_url: e.feed_url.clone(),
+                        entry_id: e.entry_id.clone(),
+                    });
+                if let Some(route) = target {
+                    let meta = self.route_meta(&route);
+                    let in_background = matches!(
+                        action,
+                        SharedStreamAction::OpenBackground
+                            | SharedStreamAction::OpenPrivateBackground
+                    );
+                    let force_private = matches!(
+                        action,
+                        SharedStreamAction::OpenPrivate | SharedStreamAction::OpenPrivateBackground
+                    );
+                    let nav = if in_background {
+                        NavAction::OpenBackground {
+                            title: meta.default_title,
+                            route,
+                        }
+                    } else {
+                        NavAction::OpenNew {
+                            title: meta.default_title,
+                            route,
+                        }
+                    };
+                    return if force_private {
+                        PluginOutcome::none().with_private_nav(Some(tab_id), nav)
+                    } else {
+                        PluginOutcome::none().with_nav(Some(tab_id), nav)
+                    };
+                }
+            }
+            SharedStreamAction::SaveFocusedMedia | SharedStreamAction::SaveFocusedMediaAs => {
+                let save_as = action == SharedStreamAction::SaveFocusedMediaAs;
+                let ua = self.effective_user_agent();
+                let req_opt = state.tab(tab_id).and_then(|sess| {
+                    let entry = sess.focused_entry()?;
+                    let media_url = entry.media_url.clone()?;
+                    if media_url.trim().is_empty() {
+                        return None;
+                    }
+                    let cached_key = sess.media_key_for_url(&media_url);
+                    let disk_candidates: Vec<std::path::PathBuf> = cached_key
+                        .as_ref()
+                        .and_then(MediaKey::as_disk_path)
+                        .filter(|p| p.is_file())
+                        .map(|p| vec![p.to_path_buf()])
+                        .unwrap_or_default();
+                    let suggested_filename = sanitize_saved_media_filename(
+                        media_url
+                            .rsplit('/')
+                            .next()
+                            .and_then(|s| s.split('?').next())
+                            .unwrap_or("media.jpg"),
+                    );
+                    let client = self.client.clone();
+                    let fetch_url = media_url.clone();
+                    let ua_for_task = ua.clone();
+                    let remote_fetcher = Some(LightboxOriginalFetcher::new(move || {
+                        let client = client.clone();
+                        let url = fetch_url.clone();
+                        let ua = ua_for_task.clone();
+                        async move { client.fetch_media_bytes(&url, &ua).await }
+                    }));
+                    Some(scry_runtime::SavedMediaExportRequest {
+                        tab_id: Some(tab_id),
+                        cached_key,
+                        fallback_key: None,
+                        disk_candidates,
+                        remote_fetcher,
+                        suggested_filename,
+                        save_as,
+                        from_lightbox: false,
+                    })
+                });
+                if let Some(req) = req_opt {
+                    return PluginOutcome::none().with_saved_media_export(req);
                 }
             }
             SharedStreamAction::Activate => {

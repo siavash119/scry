@@ -693,7 +693,7 @@ impl RedditTabSession {
             }
             None
         }
-        walk(&roots, Some(0), target_item_key)
+        walk(&roots, None, target_item_key)
     }
 
     /// Finds the top-level (`depth == 0`) ancestor comment ID containing `target_item_key` in the
@@ -1537,7 +1537,13 @@ impl RedditCore {
             let client = self.client.clone();
             let ua_clone = ua.clone();
             tasks.push(PluginTask::future(async move {
-                let bytes = client.fetch_media_bytes(&url, &ua_clone).await.ok();
+                let bytes = match client.fetch_media_bytes(&url, &ua_clone).await {
+                    Ok(b) => Some(b),
+                    Err(err) => {
+                        tracing::warn!(url = %url, is_orig, "reddit media fetch failed: {err}");
+                        None
+                    }
+                };
                 RedditMessage::MediaFetched {
                     tab_id,
                     key,
@@ -1826,12 +1832,44 @@ impl PluginCore for RedditCore {
     }
 
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
-        vec![PluginKeybindSpec::tab(
-            "toggle_thread_mode",
-            "Toggle Threaded / Flat Chronological View",
-            ["v"],
-            Some("Reddit"),
-        )]
+        vec![
+            PluginKeybindSpec::tab(
+                "toggle_thread_mode",
+                "Toggle Threaded / Flat Chronological View",
+                ["v"],
+                Some("Reddit"),
+            ),
+            PluginKeybindSpec::tab(
+                "cycle_sort",
+                "Cycle Listing / Comment / Search Sort",
+                ["s"],
+                Some("Reddit"),
+            ),
+            PluginKeybindSpec::tab(
+                "cycle_time_range",
+                "Cycle Time Range (Hour / Day / Week / Month / Year / All)",
+                ["p"],
+                Some("Reddit"),
+            ),
+            PluginKeybindSpec::tab(
+                "prev_subtab",
+                "Previous User Profile Tab",
+                ["["],
+                Some("Reddit"),
+            ),
+            PluginKeybindSpec::tab(
+                "next_subtab",
+                "Next User Profile Tab",
+                ["]"],
+                Some("Reddit"),
+            ),
+            PluginKeybindSpec::tab(
+                "load_more_listing",
+                "Load More Listing Items",
+                ["m"],
+                Some("Reddit"),
+            ),
+        ]
     }
 
     fn supports_shared_stream_keybinds(&self) -> bool {

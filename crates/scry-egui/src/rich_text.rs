@@ -231,10 +231,10 @@ pub fn build_rich_text_layout_job<Link: Clone + PartialEq>(
             RichTextStyle::Danger => (font_id.clone(), palette.danger, Color32::TRANSPARENT),
             RichTextStyle::Callout => (font_id.clone(), palette.accent_orange, palette.bg_input),
             RichTextStyle::Spoiler { revealed: false } => {
-                (font_id.clone(), palette.text_muted, palette.bg_input)
+                (font_id.clone(), palette.border_color, palette.border_color)
             }
             RichTextStyle::Spoiler { revealed: true } => {
-                (font_id.clone(), default_text_color, palette.bg_input)
+                (font_id.clone(), palette.text_primary, palette.bg_card_hover)
             }
             RichTextStyle::InlineCode | RichTextStyle::BlockCode => {
                 (mono_font_id.clone(), code_col, palette.bg_input)
@@ -394,7 +394,34 @@ where
         build_fresh()
     };
 
-    let galley = ui.fonts_mut(|f| f.layout_job((*cached.job).clone()));
+    let has_hidden_spoiler = !for_screenshot
+        && cached.job.sections.iter().any(|s| {
+            s.format.background != Color32::TRANSPARENT && s.format.color == s.format.background
+        });
+    let prev_rect_id = widget_id.with("scry_spoiler_rect");
+    let spoiler_hovered = has_hidden_spoiler
+        && ui.ctx().pointer_hover_pos().is_some_and(|pos| {
+            ui.ctx()
+                .data(|d| d.get_temp::<Rect>(prev_rect_id))
+                .is_some_and(|r| r.expand(2.0).contains(pos))
+        });
+
+    let effective_job = if spoiler_hovered {
+        let mut revealed = (*cached.job).clone();
+        for sec in &mut revealed.sections {
+            if sec.format.background != Color32::TRANSPARENT
+                && sec.format.color == sec.format.background
+            {
+                sec.format.color = palette.text_primary;
+                sec.format.background = palette.bg_card_hover;
+            }
+        }
+        revealed
+    } else {
+        (*cached.job).clone()
+    };
+
+    let galley = ui.fonts_mut(|f| f.layout_job(effective_job));
 
     if for_screenshot {
         let response = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(false));
@@ -420,6 +447,10 @@ where
             ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true))
         })
         .inner;
+    if has_hidden_spoiler {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(prev_rect_id, response.rect));
+    }
 
     if let Some(cid) = inspection_id {
         ui.ctx().data_mut(|d| {

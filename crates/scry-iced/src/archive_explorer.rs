@@ -123,6 +123,11 @@ fn build_header_bar<'a>(
     toolbar.view()
 }
 
+/// Stable widget ID for the `scry://archive` search input so `Ctrl+f` / `/` can focus it.
+pub fn archive_search_input_id() -> iced::widget::Id {
+    iced::widget::Id::new("scry_archive_explorer_search")
+}
+
 fn build_search_bar<'a>(
     state: &'a ArchiveExplorerState,
     palette: &AppPalette,
@@ -134,6 +139,7 @@ fn build_search_bar<'a>(
         "Search archived threads..."
     };
     let input = text_input(placeholder, &state.query)
+        .id(archive_search_input_id())
         .on_input(ArchiveExplorerAction::SetQuery)
         .padding([8, 10])
         .width(Length::Fill)

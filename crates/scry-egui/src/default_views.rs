@@ -1053,9 +1053,14 @@ fn render_unified_feed(
                 }
                 let flt_resp = ui.add(
                     egui::TextEdit::singleline(&mut filter_buf)
+                        .id(egui::Id::unique(("scry_uf_filter", container_id)))
                         .hint_text("Filter (/regex/i)…")
                         .desired_width(160.0),
                 );
+                if shell.pending_focus_unified_feed_filter == Some(container_id) {
+                    shell.pending_focus_unified_feed_filter = None;
+                    flt_resp.request_focus();
+                }
                 if flt_resp.changed() {
                     filter_changed = Some(filter_buf);
                 }

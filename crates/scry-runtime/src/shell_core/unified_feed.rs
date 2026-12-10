@@ -628,11 +628,20 @@ where
             if let Some(item) = feed_items.get(uf.focused_idx) {
                 let is_sandboxed = self.settings.profile().is_sandboxed;
                 let media_list = item.effective_media();
-                let active_idx = uf
-                    .sub_focus
-                    .map(usize::from)
-                    .filter(|&i| i < media_list.len())
-                    .unwrap_or(0);
+                let active_idx = if let Some(n) = count
+                    && !media_list.is_empty()
+                {
+                    let target = (n as usize)
+                        .saturating_sub(1)
+                        .min(media_list.len().saturating_sub(1));
+                    uf.sub_focus = Some(target.min(u8::MAX as usize) as u8);
+                    target
+                } else {
+                    uf.sub_focus
+                        .map(usize::from)
+                        .filter(|&i| i < media_list.len())
+                        .unwrap_or(0)
+                };
                 let chosen = media_list.get(active_idx);
                 let key_candidate = chosen
                     .and_then(|m| m.full_media.as_ref().or(m.thumbnail.as_ref()))
@@ -1017,6 +1026,12 @@ where
                 };
                 fx.merge(self.open_media_lightbox_internal(Some(wid), req));
             }
+            return fx;
+        }
+
+        if action == SharedStreamAction::FocusFilter {
+            fx.focus_requests
+                .push(crate::ShellFocusRequest::FilterPostsInput(container_id));
             return fx;
         }
 

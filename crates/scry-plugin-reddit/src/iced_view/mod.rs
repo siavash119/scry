@@ -8,10 +8,9 @@ use std::sync::{Arc, RwLock};
 use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Task, Widget};
 use scry_core::{
-    CardMediaTileKind, CardPadding, CardWidthMode, MIN_NESTED_CARD_WIDTH_PX,
-    NESTED_CARD_RAIL_INDENT_PX, NestedCardWidthTree, TabId, TimestampDisplayMode,
-    child_nested_avail_width, compute_nested_card_outer_width, nested_card_rail_overhead,
-    resolve_nested_tree_outer_widths,
+    CardMediaTileKind, CardPadding, CardWidthMode, NESTED_CARD_RAIL_INDENT_PX,
+    NestedCardWidthTree, TabId, TimestampDisplayMode, child_nested_avail_width,
+    compute_nested_card_outer_width, nested_card_rail_overhead, resolve_nested_tree_outer_widths,
 };
 use scry_iced::{
     AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CoreUpdateContext,
@@ -28,6 +27,7 @@ use scry_runtime::ScrollIntent;
 
 use crate::core::card_spec::{
     RedditCardSpec, RedditCardTone, RedditHeaderItem, RedditMediaGrid, RedditNestedCardNode,
+    effective_reddit_nested_root_max_width, min_readable_nested_comment_width_px,
 };
 use crate::core::{RedditCore, RedditMessage, RedditScreenshotJob, RedditTabSession};
 use crate::model::route::{
@@ -140,13 +140,16 @@ fn reddit_card_outer_width(spec: &RedditCardSpec, stream_avail_w: f32, font_scal
 fn resolve_reddit_nested_widths(
     root: &RedditNestedCardNode,
     stream_avail_w: f32,
+    max_visual_depth: u16,
     font_scale: f32,
 ) -> NestedCardWidthTree {
     let rail_overhead = nested_card_rail_overhead(ROOT_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
+    let effective_max_w =
+        effective_reddit_nested_root_max_width(root, max_visual_depth, rail_overhead, stream_avail_w);
     resolve_nested_tree_outer_widths(
         root,
         root.spec.width_mode,
-        root.spec.max_width_px,
+        effective_max_w,
         stream_avail_w,
         rail_overhead,
         &|n: &RedditNestedCardNode| n.children.as_slice(),
@@ -565,7 +568,12 @@ fn render_reddit_nested_node<'a>(
     let pal = *p;
     let font_scale = scry_core::post_font_scale(ctx.post_font_size);
     let computed_tree = if width_tree.is_none() {
-        Some(resolve_reddit_nested_widths(&node, avail_width, font_scale))
+        Some(resolve_reddit_nested_widths(
+            &node,
+            avail_width,
+            max_visual_depth.saturating_sub(visual_depth),
+            font_scale,
+        ))
     } else {
         None
     };
@@ -603,8 +611,9 @@ fn render_reddit_nested_node<'a>(
     };
 
     let rail_overhead = nested_card_rail_overhead(padding, NESTED_CARD_RAIL_INDENT_PX);
+    let min_readable_w = min_readable_nested_comment_width_px(font_scale);
     let can_indent_children = visual_depth < max_visual_depth
-        && (outer_w - rail_overhead) >= MIN_NESTED_CARD_WIDTH_PX;
+        && (outer_w - rail_overhead) >= min_readable_w;
 
     let mut card = build_reddit_universal_card(
         tab_id,
@@ -665,7 +674,7 @@ fn render_reddit_nested_node<'a>(
                 media_cache,
                 visual_depth,
                 max_visual_depth,
-                avail_width,
+                outer_w,
                 for_screenshot,
                 ctx,
                 &pal,
@@ -924,8 +933,13 @@ impl PluginView<RedditCore> for RedditIcedView {
                             }
                         } else if let Some(Some(root)) = slots.1.get(idx - 1) {
                             return (
-                                resolve_reddit_nested_widths(root, stream_avail_w, font_scale)
-                                    .outer_width,
+                                resolve_reddit_nested_widths(
+                                    root,
+                                    stream_avail_w,
+                                    max_visual_depth,
+                                    font_scale,
+                                )
+                                .outer_width,
                                 root.estimate_subtree_height_px(
                                     stream_avail_w,
                                     max_visual_depth,

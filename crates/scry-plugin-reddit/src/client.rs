@@ -5,7 +5,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reqwest::header::{COOKIE, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER, USER_AGENT};
+use reqwest::header::{
+    ACCEPT, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, REFERER, RETRY_AFTER, USER_AGENT,
+};
 use scry_core::{AuthRecoveryState, CookieDomainSpec};
 use scry_runtime::cookies::SharedCookieStore;
 use scry_runtime::http::{
@@ -559,13 +561,35 @@ impl RedditClient {
             .acquire_media_permit("reddit:media", RequestPriority::Background)
             .await;
         let specs = reddit_cookie_domain_specs();
+        // Reuse the imported `reddit.com` browser User-Agent on Reddit CDN/media hosts
+        // (`i.redd.it`, `preview.redd.it`, `*.redditmedia.com`, etc.) as well as direct URLs,
+        // so media fetches do not fall back to the bare default desktop-reader UA.
         let resolved_ua = self.cookies.read(|store| {
-            store.user_agent_for_url_in_context(url, user_agent, false, &specs)
+            let direct = store.user_agent_for_url_in_context(url, user_agent, false, &specs);
+            if direct != user_agent {
+                direct
+            } else {
+                store.user_agent_for_url_in_context(
+                    DEFAULT_REDDIT_BASE_URL,
+                    user_agent,
+                    false,
+                    &specs,
+                )
+            }
         });
         let mut headers = HeaderMap::new();
         if let Ok(ua_val) = HeaderValue::from_str(&resolved_ua) {
             headers.insert(USER_AGENT, ua_val);
         }
+        // Request formats decoded by `image` (`webp`, `png`, `jpeg`, `gif`) without advertising
+        // `image/avif` so Reddit/external CDNs do not serve unsupported AVIF payloads.
+        headers.insert(
+            ACCEPT,
+            HeaderValue::from_static(
+                "image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8,*/*;q=0.5",
+            ),
+        );
+        headers.insert(REFERER, HeaderValue::from_static("https://www.reddit.com/"));
         let resp = self
             .http
             .get(url)

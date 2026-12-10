@@ -28,7 +28,9 @@ pub const ACTION_QUOTE_FOCUSED: &str = "quote_focused_post";
 pub const ACTION_LIKE_FOCUSED: &str = "like_focused_post";
 pub const ACTION_BOOKMARK_FOCUSED: &str = "bookmark_focused_post";
 pub const ACTION_REPOST_FOCUSED: &str = "repost_focused_post";
+pub const ACTION_TOGGLE_PIN_POST: &str = "toggle_pin_post";
 pub const ACTION_TOGGLE_LONG_FORM: &str = "toggle_composer_long_form";
+pub const ACTION_RESET_COMPOSER_TO_NEW_POST: &str = "reset_composer_to_new_post";
 
 #[derive(Debug, Clone, Default)]
 pub struct XComposerLane {
@@ -73,11 +75,25 @@ pub fn composer_keybind_specs() -> Vec<PluginKeybindSpec> {
             ["R"],
             POST_ACTIONS_CAT,
         ),
+        PluginKeybindSpec::tab(
+            ACTION_TOGGLE_PIN_POST,
+            "Pin / Archive Focused X Post",
+            ["p"],
+            POST_ACTIONS_CAT,
+        ),
         PluginKeybindSpec::panel(
             X_COMPOSER_PANEL_KEY,
             ACTION_TOGGLE_LONG_FORM,
             "Toggle Composer Long-Form Mode",
             ["Alt+m"],
+            true,
+            PANEL_CAT,
+        ),
+        PluginKeybindSpec::panel(
+            X_COMPOSER_PANEL_KEY,
+            ACTION_RESET_COMPOSER_TO_NEW_POST,
+            "Switch Composer to Standalone New Post",
+            ["Alt+Shift+n"],
             true,
             PANEL_CAT,
         ),
@@ -375,6 +391,18 @@ impl XCore {
                     XMessage::ComposerToggleLongForm {
                         is_private: is_priv,
                         enabled: next_lf,
+                    },
+                )
+            }
+            ACTION_RESET_COMPOSER_TO_NEW_POST => {
+                if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
+                    return None;
+                }
+                self.handle_composer_message(
+                    is_priv,
+                    state,
+                    XMessage::ResetComposerTargetToNew {
+                        is_private: is_priv,
                     },
                 )
             }

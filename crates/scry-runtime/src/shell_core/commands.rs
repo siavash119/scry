@@ -392,14 +392,19 @@ where
             }
             ShellCommand::OpenSearch => {
                 if let Some(wid) = eff_wid {
-                    let is_settings_tab = self
+                    let active_route = self
                         .workspace
                         .window(wid)
                         .and_then(|w| w.active_tab())
-                        .is_some_and(|t| matches!(&t.kind, ShellTabKind::View(r) if r.is_settings()));
-                    if is_settings_tab {
+                        .and_then(|t| match &t.kind {
+                            ShellTabKind::View(r) => Some(r),
+                            _ => None,
+                        });
+                    if active_route.is_some_and(|r| r.is_settings()) {
                         fx.focus_requests
                             .push(ShellFocusRequest::SettingsSearchInput { is_window: false });
+                    } else if active_route.is_some_and(|r| r.is_archive()) {
+                        fx.focus_requests.push(ShellFocusRequest::ArchiveSearchInput);
                     } else {
                         let ch = self.chrome.entry(wid).or_default();
                         ch.is_search_open = true;
@@ -592,6 +597,15 @@ where
                 return self.close_search_internal(wid);
             }
         }
+        let is_archive_tab = target_wid
+            .and_then(|w| self.workspace.window(w))
+            .or_else(|| self.workspace.focused_window())
+            .and_then(|w| w.active_tab())
+            .is_some_and(|t| matches!(&t.kind, ShellTabKind::View(r) if r.is_archive()));
+        if is_archive_tab && self.archive_explorer.pending_delete.is_some() {
+            self.archive_explorer.pending_delete = None;
+            return HostEffects::none();
+        }
         let is_settings_tab = target_wid
             .and_then(|w| self.workspace.window(w))
             .or_else(|| self.workspace.focused_window())
@@ -755,6 +769,42 @@ where
                         if id == STREAM_ACTION_SAVE_FOCUSED_MEDIA_AS =>
                     {
                         Some(MediaLightboxAction::SaveAs)
+                    }
+                    SequenceMatchOutcome::Matched(ref id)
+                        if id == scry_core::STREAM_ACTION_OPEN_LIGHTBOX =>
+                    {
+                        Some(MediaLightboxAction::Close)
+                    }
+                    SequenceMatchOutcome::Matched(ref id)
+                        if id == scry_core::STREAM_ACTION_COPY_URL =>
+                    {
+                        if let Some(url) = self
+                            .media_lightbox
+                            .current_item()
+                            .and_then(|it| it.external_url.clone())
+                        {
+                            fx.clipboard_writes.push(crate::ClipboardPayload::Text(url));
+                        }
+                        None
+                    }
+                    SequenceMatchOutcome::Matched(ref id)
+                        if id == scry_core::STREAM_ACTION_COPY_MEDIA =>
+                    {
+                        if let Some(item) = self.media_lightbox.current_item() {
+                            match &item.media_key {
+                                scry_core::MediaKey::Disk(p) => {
+                                    fx.clipboard_writes
+                                        .push(crate::ClipboardPayload::Files(vec![p.clone()]));
+                                }
+                                scry_core::MediaKey::Ephemeral(_) => {
+                                    if let Some(url) = item.external_url.clone() {
+                                        fx.clipboard_writes
+                                            .push(crate::ClipboardPayload::Text(url));
+                                    }
+                                }
+                            }
+                        }
+                        None
                     }
                     _ => match &input.key {
                         DomainKey::Named(DomainNamedKey::Escape) => {
@@ -1274,6 +1324,119 @@ where
                     return fx;
                 }
                 SequenceMatchOutcome::None => {}
+            }
+        }
+
+        if !is_input_focused && !has_modal {
+            let mods = input.modifiers();
+            if active_is_archive {
+                match (&input.key, mods.ctrl, mods.alt, mods.shift, mods.command()) {
+                    (DomainKey::Character(c), false, false, false, false)
+                        if c == "[" || c == "]" =>
+                    {
+                        let mut options: Vec<Option<String>> = vec![None];
+                        for (pid, _, _) in &self.archive_explorer.available_plugins {
+                            options.push(Some(pid.clone()));
+                        }
+                        if options.len() > 1 {
+                            let cur = options
+                                .iter()
+                                .position(|opt| opt == &self.archive_explorer.plugin_filter)
+                                .unwrap_or(0);
+                            let next = if c == "]" {
+                                (cur + 1) % options.len()
+                            } else {
+                                (cur + options.len() - 1) % options.len()
+                            };
+                            fx.merge(self.handle_archive_explorer_action(
+                                eff_wid,
+                                crate::ArchiveExplorerAction::SetPluginFilter(options[next].clone()),
+                            ));
+                            self.count_prefix.clear();
+                            fx.key_consumed = true;
+                            return fx;
+                        }
+                    }
+                    (DomainKey::Character(c), false, false, false, false) if c == "v" => {
+                        fx.merge(self.handle_archive_explorer_action(
+                            eff_wid,
+                            crate::ArchiveExplorerAction::ToggleSearchBodies,
+                        ));
+                        self.count_prefix.clear();
+                        fx.key_consumed = true;
+                        return fx;
+                    }
+                    (DomainKey::Character(c), false, true, false, false)
+                        if c.eq_ignore_ascii_case("r") =>
+                    {
+                        let targets: Vec<String> = if let Some(pid) =
+                            self.archive_explorer.plugin_filter.clone()
+                        {
+                            vec![pid]
+                        } else {
+                            self.archive_explorer
+                                .available_plugins
+                                .iter()
+                                .map(|(pid, _, _)| pid.clone())
+                                .collect()
+                        };
+                        for pid in targets {
+                            fx.merge(self.handle_archive_explorer_action(
+                                eff_wid,
+                                crate::ArchiveExplorerAction::RescanPlugin {
+                                    plugin_id: pid,
+                                    clean_rebuild: false,
+                                },
+                            ));
+                        }
+                        self.count_prefix.clear();
+                        fx.key_consumed = true;
+                        return fx;
+                    }
+                    _ => {}
+                }
+            } else if let Some(wid) = eff_wid
+                && let Some((container_id, current_mode)) = self
+                    .workspace
+                    .window(wid)
+                    .and_then(|w| w.active_tab())
+                    .filter(|t| matches!(t.kind, ShellTabKind::Container))
+                    .map(|t| (t.id, t.container_view_mode))
+            {
+                match (&input.key, mods.ctrl, mods.alt, mods.shift, mods.command()) {
+                    (DomainKey::Character(c), false, false, false, false) if c == "v" => {
+                        let next_mode = match current_mode {
+                            scry_core::ContainerViewMode::Auto => {
+                                scry_core::ContainerViewMode::PluginMerged
+                            }
+                            scry_core::ContainerViewMode::PluginMerged => {
+                                scry_core::ContainerViewMode::UnifiedFeed
+                            }
+                            scry_core::ContainerViewMode::UnifiedFeed => {
+                                scry_core::ContainerViewMode::FolderOverview
+                            }
+                            scry_core::ContainerViewMode::FolderOverview => {
+                                scry_core::ContainerViewMode::Auto
+                            }
+                        };
+                        fx.merge(self.dispatch(crate::ShellAction::SetContainerViewMode {
+                            container_id,
+                            mode: next_mode,
+                        }));
+                        self.count_prefix.clear();
+                        fx.key_consumed = true;
+                        return fx;
+                    }
+                    (DomainKey::Character(c), false, false, false, false)
+                        if c == "s" && self.active_unified_feed_container(eff_wid).is_some() =>
+                    {
+                        let _ = self.settings.toggle_feed_sort_order();
+                        self.count_prefix.clear();
+                        fx.key_consumed = true;
+                        return fx;
+                    }
+                    _ => {}
+                }
             }
         }
 

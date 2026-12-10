@@ -117,10 +117,11 @@ impl ChanCore {
                     }
                     return PluginTask::batch(tasks);
                 }
-                // Group 3: 1-based direct attachment targeting (`[count]e` / `[count]z` / `[count]Z`)
+                // Group 3: 1-based direct attachment targeting (`[count]e` / `[count]z` / `[count]Z` / `[count]O`)
                 ChanCommand::ToggleInlineExpand
                 | ChanCommand::ToggleMediaZoom
-                | ChanCommand::OpenLightbox => {
+                | ChanCommand::OpenLightbox
+                | ChanCommand::OpenImageExternal => {
                     if let (Some(id), Some(ref tab_kind)) = (active_id, active_kind.as_ref()) {
                         let is_priv = self.is_tab_private(tabs, topo, id);
                         let state = tabs.entry_or_default(id, is_priv);

@@ -146,10 +146,10 @@ A `"Container"` tab (or parent tab with children) supports four view modes (pers
 | `bg_surface` | `#171922` | `#ffffff` | Sidebar, top toolbars, modal surfaces, sensitive-media blur tint |
 | `bg_card` | `#1f222e` | `#eef0f6` | Even-indexed post cards, catalog cards, standard toolbar buttons |
 | `bg_card_alt` | `#1a1c27` | `#e4e7f0` | Odd-indexed post cards |
-| `bg_card_hover` | `#272a39` | `#dce0eb` | Hovered buttons, cards, and interactive rows |
-| `bg_input` | `#13141c` | `#e6e9f2` | Text inputs, pill badges, disabled buttons, inline/block code, spoilers, even nested replies / quoted cards |
+| `bg_card_hover` | `#272a39` | `#dce0eb` | Hovered buttons, cards, interactive rows, and hovered (revealed) spoiler spans |
+| `bg_input` | `#13141c` | `#e6e9f2` | Text inputs, pill badges, disabled buttons, inline/block code, even nested replies / quoted cards |
 | `bg_input_alt` | `#171923` | `#dce0eb` | Odd-indexed nested replies |
-| `border_color` | `#2b2f40` | `#c8cede` | Standard card, button, and toolbar dividers (`1px`) |
+| `border_color` | `#2b2f40` | `#c8cede` | Standard card, button, and toolbar dividers (`1px`), unhovered redacted spoiler bars (revealed on pointer hover with `text_primary` on `bg_card_hover`) |
 | `border_subtle` | `#212534` | `#d8ddeb` | Unfocused text inputs, disabled borders, nested reply borders |
 | `accent` | `#4c72d6` | `#2f56b8` | Active tab indicator, focused card border, active toggles, quote/entity links |
 | `accent_hover` | `#5d83e7` | `#244496` | Hovered active toggle buttons and primary actions |

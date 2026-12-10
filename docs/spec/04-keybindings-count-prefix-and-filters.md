@@ -36,8 +36,8 @@ Three groups of actions consume an optional numeric `CountPrefix` (`N`):
 - **Group 2 — Absolute Indexing:**
   - `[N]g` (`stream_top`) / `[N]G` (`stream_bottom`): Jump directly to 1-based stream item `#N` (clamped to `1..=len`). Without a prefix, `g` jumps to item `1` and `G` jumps to item `len`.
 - **Group 3 — Attachment Indexing:**
-  - `[N]e` (`toggle_inline_expand`), `[N]z` (`stream_zoom_media`), `[N]Z` (`stream_open_lightbox`): Target the 1-based `N`-th media attachment on the focused card (clamped to `1..=attachments.len()`).
-  - `[N]}` / `[N]{`: Advance/retreat focused attachment by `N`.
+  - `[N]e` (`toggle_inline_expand`), `[N]z` (`stream_zoom_media`), `[N]Z` (`stream_open_lightbox`), `[N]O` (`open_external_media`): Target the 1-based `N`-th media attachment on the focused card (clamped to `1..=attachments.len()`).
+  - `[N]}` / `[N]{`: Advance/retreat focused attachment by `N` without scrolling the viewport unless cycling between already-expanded images.
 
 ---
 
@@ -154,7 +154,7 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | 56 | `save_focused_media_as` | Save Focused Media As… | Tab | `Alt+Shift+s` |
 | 57 | `open_file_explorer` | Open Archive / Cache Folder in File Manager | Tab | `Ctrl+e` |
 
-### Plugin-Specific Keybinds (42 Actions Across 5 Plugins, Collision-Free with Shell & Shared)
+### Plugin-Specific Keybinds (51 Actions Across 5 Plugins, Collision-Free with Shell & Shared)
 
 #### `chan` Plugin (24 Actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |
@@ -184,7 +184,7 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | Filter, Archive & Refresh | `archive_rescan` | Tab | `Alt+r` | Rescan local archive |
 | Filter, Archive & Refresh | `archive_toggle_full_media` | Tab | `F` | Toggle `Full Media` archive filter |
 
-#### `x` Plugin (14 Actions)
+#### `x` Plugin (16 Actions)
 | Section | Action ID | Scope | Default Sequences | Behavior |
 |---|---|---|---|---|
 | X Stream & Media | `activate_quoted_post` | Tab | `Alt+q` | Jump inline to quoted post (recording `StreamJumpList`) or open child conversation tab |
@@ -193,30 +193,44 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | X Stream & Media | `toggle_thread_mode` | Tab | `v` | Toggle `ConversationThread` between `Nested` and `Flat` chronological mode |
 | X Stream & Media | `load_more_focal` | Tab | `m` | Load more posts for focal thread/timeline |
 | X Stream & Media | `load_more_selected` | Tab | `M` | Load more replies for focused root/nested post |
-| X Stream & Media | `prev_subtab` | Tab | `[` | Previous route sub-tab (`For You`/`Following`, `Posts`/`Replies`/`Media`/`Likes`, etc.) |
+| X Stream & Media | `prev_subtab` | Tab | `[` | Previous route sub-tab (`For You`/`Following`, `Posts`/`Replies`/`Media`, `Top`/`Latest`/`Media`, `Trends`/`Explore`) |
 | X Stream & Media | `next_subtab` | Tab | `]` | Next route sub-tab |
-| X Stream & Media | `toggle_location_picker` | Tab | `L` | Open/close searchable 467-WOEID location picker on Trends tabs |
+| X Stream & Media | `toggle_location_picker` | Tab | `L` | Open/close searchable 467-WOEID location picker on Regional Trends tabs (auto-focusing filter input) |
 | X Post Actions | `quote_focused_post` | Tab | `Q` | Open `"x_composer"` targeting Quote of focused post |
 | X Post Actions | `like_focused_post` | Tab | `f` | Optimistically like/unlike focused post |
 | X Post Actions | `bookmark_focused_post` | Tab | `s` | Optimistically bookmark/unbookmark focused post |
 | X Post Actions | `repost_focused_post` | Tab | `R` | Open inline Repost/Quote confirmation bar (or unrepost) |
+| X Post Actions | `toggle_pin_post` | Tab | `p` | Pin / archive focused individual X post |
 | X Composer Panel | `toggle_composer_long_form` | Panel(`x_composer`, input-allowed) | `Alt+m` | Toggle 280-char standard vs. 25,000-char long-form mode |
+| X Composer Panel | `reset_composer_to_new_post` | Panel(`x_composer`, input-allowed) | `Alt+Shift+n` | Reset an open Reply/Quote composer target back to a standalone New Post |
 
-#### `reddit` Plugin (1 Action)
+#### `reddit` Plugin (6 Actions)
 | Action ID | Scope | Default Sequences | Behavior |
 |---|---|---|---|
 | `toggle_thread_mode` | Tab | `v` | Toggle `RedditCommentTree` between `Threaded` and `Flat` chronological view |
+| `cycle_sort` | Tab | `s` | Cycle Subreddit (`Hot`/`New`/`Top`/`Rising`), Thread (`Best`/`Top`/`New`/`Controversial`/`Old`/`QA`), or Search sort |
+| `cycle_time_range` | Tab | `p` | Cycle time range (`Hour`/`Day`/`Week`/`Month`/`Year`/`All`) on listings, profiles, and search |
+| `prev_subtab` | Tab | `[` | Previous User profile tab (`Overview`/`Submitted`/`Comments`) |
+| `next_subtab` | Tab | `]` | Next User profile tab |
+| `load_more_listing` | Tab | `m` | Load next listing page |
 
-#### `rss` Plugin (2 Actions)
+#### `rss` Plugin (4 Actions)
 | Action ID | Scope | Default Sequences | Behavior |
 |---|---|---|---|
 | `toggle_entry_read` | Tab | `m` | Toggle read/unread state on focused feed entry |
 | `toggle_unread_only` | Tab | `U` | Toggle unread-only filter on active feed or Subscriptions tab |
+| `mark_all_read` | Tab | `R` | Mark all entries in active feed/subscriptions read |
+| `toggle_subscribe` | Tab | `s` | Subscribe / unsubscribe current feed |
 
 #### `notes` Plugin (1 Action)
 | Action ID | Scope | Default Sequences | Behavior |
 |---|---|---|---|
 | `toggle_scratchpad` | Panel(`quick_note`, input-allowed) | `Alt+n` | Toggle `"quick_note"` scratchpad panel |
+
+### Built-In Surface Shortcuts (`ArchiveExplorer`, `Container`, & `MediaLightbox`)
+- **`ArchiveExplorer` (`scry://archive`):** Supports `SharedKeybind`s (`j`/`k`/`g`/`G`/`ArrowUp`/`ArrowDown`/`PageUp`/`PageDown`, `Ctrl+f` & `/` focus search, `i` Full Media Only, `Ctrl+e` Open Folder, `Enter`/`o` open or confirm pending delete, `Alt+o`/`Ctrl+Alt+o`/`Alt+Shift+o`, `D` request delete, `Escape` cancel pending delete, `Alt+y` copy URL, `w` open in browser, `r` refresh) plus `[` / `]` (cycle plugin filter), `v` (toggle `Search Bodies`), and `Alt+r` (rescan archive).
+- **`Container` / `UnifiedFeed`:** Supports `SharedKeybind`s (including `Ctrl+f` filter focus) plus `v` (cycle `ContainerViewMode` when not claimed by a merged plugin) and `s` (toggle `UnifiedFeed` Newest/Oldest sort).
+- **`MediaLightbox`:** `Escape` or `Z` closes; `Y` copies media; `Alt+y` copies URL; `S`/`Alt+Shift+s` saves media.
 
 ---
 

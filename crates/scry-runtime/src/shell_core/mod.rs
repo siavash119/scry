@@ -178,6 +178,7 @@ pub enum ShellFocusRequest {
     SettingsSearchInput {
         is_window: bool,
     },
+    ArchiveSearchInput,
     TabRenameInput(RuntimeWindowId),
     FilterPostsInput(TabId),
     PluginInput {

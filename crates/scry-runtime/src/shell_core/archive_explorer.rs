@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::ClipboardPayload;
 use crate::agent_bridge::{
     AgentArchiveEntry, AgentArchiveListOptions, AgentSearchHit, AgentSearchOptions,
     AgentSearchScope, ArchiveExportFormat,
@@ -10,7 +11,7 @@ use crate::profile::open_local_folder;
 use crate::route::PluginRoute;
 use crate::router::RuntimeRouter;
 use crate::settings_controller::{SettingsPickerKind, SettingsPluginHost};
-use crate::shell_core::{HostEffects, ShellCore};
+use crate::shell_core::{HostEffects, ShellCore, ShellFocusRequest};
 use crate::workspace::RuntimeWindowId;
 use scry_core::NavAction;
 
@@ -465,16 +466,33 @@ where
         };
         let repeats = count.unwrap_or(1).max(1) as usize;
         match action {
-            SharedStreamAction::Next => {
+            SharedStreamAction::Next | SharedStreamAction::ScrollDown => {
                 if len > 0 {
                     self.archive_explorer.focused_idx =
                         self.archive_explorer.focused_idx.saturating_add(repeats).min(len - 1);
                 }
                 HostEffects::none()
             }
-            SharedStreamAction::Prev => {
+            SharedStreamAction::Prev | SharedStreamAction::ScrollUp => {
                 self.archive_explorer.focused_idx =
                     self.archive_explorer.focused_idx.saturating_sub(repeats);
+                HostEffects::none()
+            }
+            SharedStreamAction::PageDown => {
+                if len > 0 {
+                    self.archive_explorer.focused_idx = self
+                        .archive_explorer
+                        .focused_idx
+                        .saturating_add(repeats.saturating_mul(5))
+                        .min(len - 1);
+                }
+                HostEffects::none()
+            }
+            SharedStreamAction::PageUp => {
+                self.archive_explorer.focused_idx = self
+                    .archive_explorer
+                    .focused_idx
+                    .saturating_sub(repeats.saturating_mul(5));
                 HostEffects::none()
             }
             SharedStreamAction::Top | SharedStreamAction::Bottom if count.is_some() => {
@@ -494,7 +512,33 @@ where
                 }
                 HostEffects::none()
             }
-            SharedStreamAction::Activate | SharedStreamAction::OpenBackground => {
+            SharedStreamAction::FocusFilter => {
+                let mut fx = HostEffects::none();
+                fx.focus_requests.push(ShellFocusRequest::ArchiveSearchInput);
+                fx
+            }
+            SharedStreamAction::ToggleMediaOnly => self.handle_archive_explorer_action(
+                window_id,
+                ArchiveExplorerAction::ToggleFullMediaOnly,
+            ),
+            SharedStreamAction::OpenFileExplorer => {
+                if !body_active
+                    && let Some(entry) = self
+                        .archive_explorer
+                        .entries
+                        .get(self.archive_explorer.focused_idx)
+                        .cloned()
+                    && let Some(path) = entry.folder_path
+                {
+                    self.handle_archive_explorer_action(
+                        window_id,
+                        ArchiveExplorerAction::OpenFolder(path),
+                    )
+                } else {
+                    HostEffects::none()
+                }
+            }
+            SharedStreamAction::CopyUrl => {
                 let target_url = if body_active {
                     self.archive_explorer
                         .body_hits
@@ -507,13 +551,93 @@ where
                         .map(|e| e.url.clone())
                 };
                 if let Some(url) = target_url {
-                    self.handle_archive_explorer_action(
+                    let mut fx = HostEffects::none();
+                    fx.clipboard_writes.push(ClipboardPayload::Text(url));
+                    self.archive_explorer.status_message = Some("Copied URL to clipboard".to_string());
+                    fx
+                } else {
+                    HostEffects::none()
+                }
+            }
+            SharedStreamAction::OpenInBrowser => {
+                let target_url = if body_active {
+                    self.archive_explorer
+                        .body_hits
+                        .get(self.archive_explorer.focused_idx)
+                        .map(|h| h.url.clone())
+                } else {
+                    self.archive_explorer
+                        .entries
+                        .get(self.archive_explorer.focused_idx)
+                        .map(|e| e.url.clone())
+                };
+                if let Some(url) = target_url
+                    && !self.settings.profile().is_sandboxed
+                {
+                    let _ = crate::launch_external_url(
+                        &url,
+                        self.settings.shell_settings().fallback_browser_command.as_deref(),
+                    );
+                }
+                HostEffects::none()
+            }
+            SharedStreamAction::Activate
+            | SharedStreamAction::OpenBackground
+            | SharedStreamAction::OpenPrivate
+            | SharedStreamAction::OpenPrivateBackground => {
+                if action == SharedStreamAction::Activate
+                    && self.archive_explorer.pending_delete.is_some()
+                {
+                    return self.handle_archive_explorer_action(
                         window_id,
-                        ArchiveExplorerAction::OpenEntry {
-                            url,
-                            background: action == SharedStreamAction::OpenBackground,
-                        },
-                    )
+                        ArchiveExplorerAction::ConfirmDelete,
+                    );
+                }
+                let target_url = if body_active {
+                    self.archive_explorer
+                        .body_hits
+                        .get(self.archive_explorer.focused_idx)
+                        .map(|h| h.url.clone())
+                } else {
+                    self.archive_explorer
+                        .entries
+                        .get(self.archive_explorer.focused_idx)
+                        .map(|e| e.url.clone())
+                };
+                if let Some(url) = target_url {
+                    match action {
+                        SharedStreamAction::OpenPrivate
+                        | SharedStreamAction::OpenPrivateBackground => {
+                            let bg = action == SharedStreamAction::OpenPrivateBackground;
+                            let mut fx = HostEffects::none();
+                            let mut ws_fx = scry_core::WorkspaceEffects::default();
+                            let target_wid = window_id
+                                .or_else(|| self.workspace.focused_id())
+                                .or_else(|| self.workspace.window_ids().first().copied());
+                            let Some(wid) = target_wid else {
+                                return fx;
+                            };
+                            let active_id = self
+                                .workspace
+                                .window(wid)
+                                .and_then(|w| w.tab_tree().active_tab_id);
+                            if let Some(parsed_nav) =
+                                self.resolve_url_to_nav(&url, None, true, false, &mut fx)
+                            {
+                                let nav = Self::with_nav_focus(parsed_nav, !bg);
+                                ws_fx.merge(self.exec_nav_in_window(wid, active_id, nav));
+                            }
+                            fx.merge(self.commit_workspace_effects(ws_fx));
+                            fx
+                        }
+                        _ => self.handle_archive_explorer_action(
+                            window_id,
+                            ArchiveExplorerAction::OpenEntry {
+                                url,
+                                background: action == SharedStreamAction::OpenBackground,
+                            },
+                        ),
+                    }
                 } else {
                     HostEffects::none()
                 }

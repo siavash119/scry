@@ -889,6 +889,18 @@ impl PluginCore for RssCore {
                 ["U"],
                 Some("RSS"),
             ),
+            PluginKeybindSpec::tab(
+                "mark_all_read",
+                "Mark All Feed Entries Read",
+                ["R"],
+                Some("RSS"),
+            ),
+            PluginKeybindSpec::tab(
+                "toggle_subscribe",
+                "Subscribe / Unsubscribe Current Feed",
+                ["s"],
+                Some("RSS"),
+            ),
         ]
     }
 

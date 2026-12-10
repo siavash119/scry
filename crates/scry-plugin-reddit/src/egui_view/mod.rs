@@ -23,6 +23,7 @@ use scry_runtime::{MediaStore, ScrollIntent, SharedPrivateBytes};
 
 use crate::core::card_spec::{
     RedditCardSpec, RedditCardTone, RedditHeaderItem, RedditMediaGrid, RedditNestedCardNode,
+    effective_reddit_nested_root_max_width, min_readable_nested_comment_width_px,
 };
 use crate::core::{RedditCore, RedditMessage, RedditScreenshotJob, RedditTabSession};
 use crate::model::route::{
@@ -233,13 +234,16 @@ fn egui_reddit_card_outer_width(spec: &RedditCardSpec, stream_avail_w: f32, font
 fn resolve_egui_reddit_nested_widths(
     root: &RedditNestedCardNode,
     stream_avail_w: f32,
+    max_visual_depth: u16,
     font_scale: f32,
 ) -> NestedCardWidthTree {
     let rail_overhead = nested_card_rail_overhead(ROOT_CARD_PADDING, NESTED_CARD_RAIL_INDENT_PX);
+    let effective_max_w =
+        effective_reddit_nested_root_max_width(root, max_visual_depth, rail_overhead, stream_avail_w);
     resolve_nested_tree_outer_widths(
         root,
         root.spec.width_mode,
-        root.spec.max_width_px,
+        effective_max_w,
         stream_avail_w,
         rail_overhead,
         &|n: &RedditNestedCardNode| n.children.as_slice(),
@@ -601,7 +605,12 @@ fn render_egui_nested_node(
 
     let avail_w = ui.available_width().max(MIN_NESTED_CARD_WIDTH_PX);
     let computed_tree = if width_tree.is_none() {
-        Some(resolve_egui_reddit_nested_widths(node, avail_w, font_scale))
+        Some(resolve_egui_reddit_nested_widths(
+            node,
+            avail_w,
+            max_visual_depth.saturating_sub(visual_depth),
+            font_scale,
+        ))
     } else {
         None
     };
@@ -639,8 +648,9 @@ fn render_egui_nested_node(
     };
 
     let rail_overhead = nested_card_rail_overhead(padding, NESTED_CARD_RAIL_INDENT_PX);
+    let min_readable_w = min_readable_nested_comment_width_px(font_scale);
     let can_indent_children = visual_depth < max_visual_depth
-        && (outer_w - rail_overhead) >= MIN_NESTED_CARD_WIDTH_PX;
+        && (outer_w - rail_overhead) >= min_readable_w;
 
     let pending_msgs: RefCell<Vec<RedditMessage>> = RefCell::new(Vec::new());
     let pending_ref = &pending_msgs;
