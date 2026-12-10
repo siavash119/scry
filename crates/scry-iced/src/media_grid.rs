@@ -253,6 +253,7 @@ pub struct BuiltCardMediaGrid<'a, Message> {
 #[derive(Debug, Clone)]
 pub struct CardMediaGrid<Message> {
     grid_id: Option<Id>,
+    tab_id: Option<scry_core::TabId>,
     tiles: Vec<CardMediaGridTile<Message>>,
     max_inner_width: f32,
     max_grid_height: f32,
@@ -276,6 +277,7 @@ impl<Message> CardMediaGrid<Message> {
     pub fn new() -> Self {
         Self {
             grid_id: None,
+            tab_id: None,
             tiles: Vec::new(),
             max_inner_width: 700.0,
             max_grid_height: DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT,
@@ -299,6 +301,11 @@ impl<Message> CardMediaGrid<Message> {
 
     pub fn id(mut self, id: impl Into<Id>) -> Self {
         self.grid_id = Some(id.into());
+        self
+    }
+
+    pub fn tab_id(mut self, tab_id: Option<scry_core::TabId>) -> Self {
+        self.tab_id = tab_id;
         self
     }
 
@@ -425,6 +432,7 @@ impl<Message> CardMediaGrid<Message> {
                 smooth_scroll,
                 initial_mods,
                 for_screenshot,
+                self.tab_id,
             ));
         }
 
@@ -510,6 +518,7 @@ fn build_single_grid_tile<'a, Message: Clone + 'a>(
     smooth_wheel_scrolling: bool,
     initial_modifiers: iced::keyboard::Modifiers,
     for_screenshot: bool,
+    tab_id: Option<scry_core::TabId>,
 ) -> Element<'a, Message> {
     let pal = *p;
 
@@ -541,6 +550,7 @@ fn build_single_grid_tile<'a, Message: Clone + 'a>(
         };
         let built = build_expanded_media(
             ExpandedMediaParams {
+                tab_id,
                 kind: expanded_kind,
                 thumbnail_key: tile.thumbnail_key,
                 full_key: tile.full_key,

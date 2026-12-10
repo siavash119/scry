@@ -250,6 +250,7 @@ pub(crate) enum ExpandedMediaKind {
 /// Parameters for building an expanded static image or animated GIF slot shared by
 /// [`crate::media::CardMedia`] and [`crate::media_grid::CardMediaGrid`].
 pub(crate) struct ExpandedMediaParams<Message> {
+    pub tab_id: Option<scry_core::TabId>,
     pub kind: ExpandedMediaKind,
     pub thumbnail_key: Option<MediaKey>,
     pub full_key: Option<MediaKey>,
@@ -297,7 +298,7 @@ pub(crate) fn build_expanded_media<'a, Message: Clone + 'a>(
     {
         cache
             .store()
-            .mark_expanded_visible(None, fk, params.resolved_dims);
+            .mark_expanded_visible(params.tab_id, fk, params.resolved_dims);
     }
 
     let (ow, oh) = params.resolved_dims.unwrap_or(params.fallback_dims);

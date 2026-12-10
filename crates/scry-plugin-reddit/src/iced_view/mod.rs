@@ -243,6 +243,7 @@ fn render_iced_reddit_media_grid<'a>(
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<RedditMessage, RedditIcedViewMsg>> {
     let mut card_grid = CardMediaGrid::for_item(item_key)
+        .tab_id(Some(tab_id))
         .layout_bounds(inner_w.max(220.0), 520.0)
         .after_body(true)
         .view_context(ctx);

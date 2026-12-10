@@ -788,16 +788,25 @@ impl ResidencyState {
         evicted_ephemeral_originals: &mut Vec<String>,
         emit_adapter_eviction: bool,
     ) {
+        let prev_tiled_len = self.tiled_renders.len();
         self.tiled_renders.retain(|(k, _, _), _| k != key);
+        let removed_tiled = self.tiled_renders.len() != prev_tiled_len;
+        let prev_transient_len = self.transient_sources.len();
         self.transient_sources.retain(|(k, _, _)| k != key);
-        self.gifs.remove(key);
-        self.private_gif_keys.remove(key);
-        self.gif_streams.remove(key);
+        let removed_transient = self.transient_sources.len() != prev_transient_len;
+        let removed_gif = self.gifs.remove(key).is_some()
+            | self.private_gif_keys.remove(key)
+            | self.gif_streams.remove(key).is_some();
         self.pinned_keys.remove(key);
         self.viewport_visible_this_frame.remove(key);
+        let mut kept_compressed_only = false;
+        let mut had_decoded_payload = removed_tiled || removed_transient || removed_gif;
         if let Some(rec) = self.records.remove(key) {
             if rec.last_seq != 0 {
                 self.order.remove(&rec.last_seq);
+            }
+            if rec.effective_bytes() > rec.ephemeral_orig_bytes {
+                had_decoded_payload = true;
             }
             let still_expanded_in_live_tab =
                 self.tab_expanded_keys.values().any(|keys| keys.contains(key));
@@ -818,9 +827,10 @@ impl ResidencyState {
                     self.order.insert(kept.last_seq, key.clone());
                 }
                 self.records.insert(key.clone(), kept);
+                kept_compressed_only = true;
             }
         }
-        if emit_adapter_eviction {
+        if emit_adapter_eviction && (!kept_compressed_only || had_decoded_payload) {
             self.evicted_keys.insert(key.clone());
         }
     }
@@ -830,6 +840,14 @@ impl ResidencyState {
             .iter()
             .filter(|(k, _)| !self.is_key_pinned(k))
             .fold(0usize, |acc, (_, r)| acc.saturating_add(r.effective_bytes()))
+    }
+
+    fn is_live_expanded_compressed_only(&self, key: &MediaKey) -> bool {
+        self.records.get(key).is_some_and(|rec| {
+            rec.ephemeral_orig_bytes > 0
+                && rec.effective_bytes() == rec.ephemeral_orig_bytes
+                && self.tab_expanded_keys.values().any(|keys| keys.contains(key))
+        })
     }
 
     fn enforce_budgets(&mut self) -> Vec<String> {
@@ -873,7 +891,7 @@ impl ResidencyState {
         let candidate_keys: Vec<MediaKey> = self
             .order
             .values()
-            .filter(|k| !self.is_key_pinned(k))
+            .filter(|k| !self.is_key_pinned(k) && !self.is_live_expanded_compressed_only(k))
             .cloned()
             .collect();
 
@@ -2039,7 +2057,14 @@ impl MediaStore {
                 res.viewport_visible_this_frame.insert(key.clone());
             }
             res.pinned_keys.insert(key.clone());
-            if let Some(tid) = tab_id {
+            let effective_tab_id = tab_id.or_else(|| {
+                if res.active_tabs.len() == 1 {
+                    res.active_tabs.iter().next().copied()
+                } else {
+                    None
+                }
+            });
+            if let Some(tid) = effective_tab_id {
                 res.tab_expanded_keys
                     .entry(tid)
                     .or_default()
@@ -2449,8 +2474,9 @@ impl MediaStore {
         let mut evicted_origs = Vec::new();
         if let Ok(mut ep) = s.epochs.write() {
             ep.bump_key(key);
+            let mut had_existing = false;
             if let Ok(mut guard) = s.private_bytes.write() {
-                guard.insert(ephemeral_key.to_string(), shared_bytes);
+                had_existing = guard.insert(ephemeral_key.to_string(), shared_bytes).is_some();
             }
             if let Ok(mut scopes) = s.ephemeral_scopes.write() {
                 scopes.register(
@@ -2462,7 +2488,10 @@ impl MediaStore {
                     },
                 );
             }
-            s.evict_key_caches_under_epoch_write(key, false);
+            s.evict_key_caches_under_epoch_write(key, had_existing);
+            if had_existing && let Ok(mut res) = s.residency.lock() {
+                res.evicted_keys.insert(key.clone());
+            }
             if !is_private
                 && role == EphemeralMediaRole::FullOriginal
                 && let Ok(mut res) = s.residency.lock()
@@ -2558,6 +2587,15 @@ impl MediaStore {
 
     pub fn has_private_bytes(&self, key: &MediaKey) -> bool {
         self.owner.shared.has_private_bytes(key)
+    }
+
+    /// Returns `true` if `key` is currently resident and readable (`path.is_file()` for disk keys,
+    /// or RAM bytes present in `private_bytes` for ephemeral keys).
+    pub fn is_key_resident(&self, key: &MediaKey) -> bool {
+        match key {
+            MediaKey::Disk(path) => path.is_file(),
+            MediaKey::Ephemeral(_) => self.has_private_bytes(key),
+        }
     }
 
     pub fn invalidate_key(&self, key: impl Into<MediaKey>) {
@@ -3996,5 +4034,57 @@ mod tests {
         let pruned_history = store.prune_closed_ephemeral_tabs(&HashSet::new());
         assert!(pruned_history.contains(&thumb_k));
         assert!(!store.has_private_bytes(&thumb_k));
+    }
+
+    #[test]
+    fn test_media_store_no_repeat_eviction_churn_and_overwrite_emits_adapter_invalidation() {
+        let store = MediaStore::new();
+        store.set_residency_config(MediaResidencyConfig {
+            policy: MediaResidencyPolicy::EvictOnCollapse,
+            pin_scope: MediaPinScope::ViewportVisible,
+            warm_budget_bytes: 0,
+            thumbnail_budget_bytes: 4 * 1024 * 1024,
+        });
+
+        let orig_k = MediaKey::ephemeral("churn_tab1_orig");
+        let bytes_v1 = encode_solid_png(16, 16, [255, 0, 0, 255]);
+        let bytes_v2 = encode_solid_png(16, 16, [0, 255, 0, 255]);
+
+        store.set_active_tabs(HashSet::from([1]));
+        store.store_ephemeral_bytes(1, EphemeralMediaRole::FullOriginal, false, &orig_k, bytes_v1);
+        store.mark_expanded_visible(Some(1), &orig_k, Some((16, 16)));
+        store.finish_surface_pass(1);
+        let _ = store.drain_evicted_keys();
+        assert!(store.is_key_resident(&orig_k));
+
+        // Switch away to Tab 2: first surface pass evicts decoded GPU/tiled payload ONCE,
+        // while keeping compressed bytes resident for live Tab 1.
+        store.set_active_tabs(HashSet::from([2]));
+        store.finish_surface_pass(1);
+        let first_evicted = store.drain_evicted_keys();
+        assert!(
+            first_evicted.contains(&orig_k),
+            "first pass after tab switch must evict GPU/decoded payload once"
+        );
+        assert!(
+            store.is_key_resident(&orig_k),
+            "compressed ephemeral bytes stay resident while Tab 1 is still live"
+        );
+
+        // Subsequent frames on Tab 2 must NOT re-emit orig_k into evicted_keys!
+        store.finish_surface_pass(1);
+        let second_evicted = store.drain_evicted_keys();
+        assert!(
+            !second_evicted.contains(&orig_k),
+            "subsequent frames while inactive must not thrash evicted_keys every frame"
+        );
+
+        // Overwriting an existing ephemeral key must emit adapter invalidation so egui calls forget_image!
+        store.store_ephemeral_bytes(1, EphemeralMediaRole::FullOriginal, false, &orig_k, bytes_v2);
+        let overwrite_evicted = store.drain_evicted_keys();
+        assert!(
+            overwrite_evicted.contains(&orig_k),
+            "overwriting an existing ephemeral key must emit adapter eviction so egui drops stale texture"
+        );
     }
 }

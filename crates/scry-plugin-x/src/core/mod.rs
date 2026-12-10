@@ -2404,16 +2404,59 @@ impl XCore {
         existing_orig_key: Option<&MediaKey>,
         is_expanded: bool,
     ) -> bool {
-        let orig_valid =
-            existing_orig_key.is_some_and(|k| !k.is_ephemeral() || media.has_private_bytes(k));
+        let orig_valid = existing_orig_key.is_some_and(|k| media.is_key_resident(k));
         if let Some(ok) = existing_orig_key {
             if is_expanded {
-                media.pin_tab_expanded(tab_id, ok);
+                if orig_valid {
+                    media.pin_tab_expanded(tab_id, ok);
+                }
             } else {
                 media.notify_media_collapsed(Some(tab_id), ok);
             }
         }
         is_expanded && !orig_valid
+    }
+
+    fn rehydrate_evicted_tab_media(
+        &self,
+        tab_id: TabId,
+        is_priv: bool,
+        state: &mut PluginStateRef<'_, XRoute, XTabSession>,
+    ) -> PluginTask<XMessage> {
+        let media_ref = state.media.shallow_static_clone();
+        let (thumb_atts, existing_thumbs, pinned, persist) = {
+            let Some(tab) = state.tab_mut(tab_id) else {
+                return PluginTask::none();
+            };
+            tab.media_thumbs.retain(|_, k| media_ref.is_key_resident(k));
+            tab.media_origs.retain(|_, k| media_ref.is_key_resident(k));
+            let pinned = tab.is_archived();
+            let persist =
+                pinned || self.effective_archive_settings().retention_policy.persists_unpinned();
+            let mut atts = Vec::new();
+            for post in tab.collect_all_posts() {
+                for att in &post.media {
+                    if !att.thumb_url.is_empty() && !tab.media_thumbs.contains_key(&att.media_id) {
+                        atts.push((post.status_id, att.clone()));
+                    }
+                }
+            }
+            (atts, tab.media_thumbs.clone(), pinned, persist)
+        };
+        let thumb_task = if thumb_atts.is_empty() {
+            PluginTask::none()
+        } else {
+            self.spawn_thumbnail_downloads_for_attachments(
+                tab_id,
+                thumb_atts,
+                &existing_thumbs,
+                persist,
+                pinned,
+                is_priv,
+            )
+        };
+        let orig_task = self.rehydrate_evicted_expanded_originals(tab_id, is_priv, state);
+        PluginTask::batch(vec![thumb_task, orig_task])
     }
 
     fn rehydrate_evicted_expanded_originals(
@@ -3184,6 +3227,7 @@ impl XCore {
     ) -> PluginOutcome<XRoute, XMessage> {
         let is_priv = state.is_tab_private(tab_id);
         let settings_snap = self.settings.clone();
+        let media_ref = state.media.shallow_static_clone();
         let Some(tab) = state.tab_mut(tab_id) else {
             return PluginOutcome::none();
         };
@@ -3248,7 +3292,10 @@ impl XCore {
                     );
                 }
                 if matches!(post.media[next_tile].kind, XMediaKind::Image)
-                    && !tab.media_origs.contains_key(&post.media[next_tile].media_id)
+                    && !tab
+                        .media_origs
+                        .get(&post.media[next_tile].media_id)
+                        .is_some_and(|k| media_ref.is_key_resident(k))
                 {
                     need_orig_att = Some((leaf_sid, post.media[next_tile].clone()));
                 }
@@ -3319,7 +3366,10 @@ impl XCore {
                 );
             }
             if matches!(post.media[next_tile].kind, XMediaKind::Image)
-                && !tab.media_origs.contains_key(&post.media[next_tile].media_id)
+                && !tab
+                    .media_origs
+                    .get(&post.media[next_tile].media_id)
+                    .is_some_and(|k| media_ref.is_key_resident(k))
             {
                 need_orig_att = Some((post.status_id, post.media[next_tile].clone()));
             }
@@ -4321,10 +4371,14 @@ impl PluginCore for XCore {
                         }
                         let persist_to_disk = eff_archive.retention_policy.persists_unpinned();
                         let pinned = eff_archive.retention_policy.pins_all_ingested();
+                        let resident_thumbs: HashMap<String, MediaKey> = existing_thumbs
+                            .into_iter()
+                            .filter(|(_, k)| state.media.is_key_resident(k))
+                            .collect();
                         let thumb_task = self.spawn_thumbnail_downloads_for_attachments(
                             tab_id,
                             attachments,
-                            &existing_thumbs,
+                            &resident_thumbs,
                             persist_to_disk,
                             pinned,
                             is_priv,
@@ -4857,6 +4911,9 @@ impl PluginCore for XCore {
             } => {
                 let real_private_tab = state.is_tab_private(tab_id);
                 let key = if is_private {
+                    let Some(raw_bytes) = bytes.filter(|b| !b.is_empty()) else {
+                        return PluginOutcome::none();
+                    };
                     let kind_tag = if is_orig { "orig" } else { "thumb" };
                     let role = if is_orig {
                         scry_core::EphemeralMediaRole::FullOriginal
@@ -4864,14 +4921,15 @@ impl PluginCore for XCore {
                         scry_core::EphemeralMediaRole::Thumbnail
                     };
                     let eph = MediaKey::ephemeral(format!("x_{tab_id}_{kind_tag}_{media_id}"));
-                    if let Some(raw_bytes) = bytes {
-                        state.media.store_ephemeral_bytes(
-                            tab_id,
-                            role,
-                            real_private_tab,
-                            &eph,
-                            raw_bytes,
-                        );
+                    state.media.store_ephemeral_bytes(
+                        tab_id,
+                        role,
+                        real_private_tab,
+                        &eph,
+                        raw_bytes,
+                    );
+                    if is_orig {
+                        state.media.pin_tab_expanded(tab_id, &eph);
                     }
                     eph
                 } else if let Some(p) = disk_path {
@@ -6563,6 +6621,7 @@ impl PluginCore for XCore {
                     .topology
                     .tab_badge(tab_id)
                     .is_some_and(|b| b.primary_count > 0 || b.highlight_count > 0);
+                let eff_priv = is_private || state.is_tab_private(tab_id);
                 let tab = state.tab_or_default(tab_id, is_private);
                 let had_unread = !tab.unread_status_ids.is_empty()
                     || !tab.highlighted_status_ids.is_empty()
@@ -6576,9 +6635,16 @@ impl PluginCore for XCore {
                 if had_unread {
                     out = out.with_badge(tab_id, TabBadge::default());
                 }
+                let mut need_rehydrate = false;
                 if !tab.has_loaded_content() && !tab.loading {
                     tab.set_display_mode(default_mode);
                     let task = self.spawn_route_load(tab_id, &route, is_private, tab);
+                    out = out.with_task(task);
+                } else if !tab.loading {
+                    need_rehydrate = true;
+                }
+                if need_rehydrate {
+                    let task = self.rehydrate_evicted_tab_media(tab_id, eff_priv, &mut state);
                     out = out.with_task(task);
                 }
                 out
@@ -6602,7 +6668,7 @@ impl PluginCore for XCore {
                     return PluginOutcome::from_task(task);
                 }
                 PluginOutcome::from_task(
-                    self.rehydrate_evicted_expanded_originals(tab_id, eff_priv, &mut state),
+                    self.rehydrate_evicted_tab_media(tab_id, eff_priv, &mut state),
                 )
             }
             PluginEvent::AllPrivateClosed => {
@@ -8140,5 +8206,102 @@ mod tests {
         let _ = dispatch(&mut core, &mut tabs, &mut media, STREAM_ACTION_PREV);
         assert_eq!(tabs.get(tab_id).map(|t| t.stream.focused_idx), Some(4));
         assert_eq!(tabs.get(tab_id).and_then(|t| t.stream.sub_focus), None);
+    }
+
+    #[test]
+    fn test_x_media_fetched_none_does_not_poison_and_tab_activated_prunes_evicted_keys() {
+        use scry_runtime::{MediaStore, PluginTopology, ShellWorkspace};
+
+        let mut core = XCore::new();
+        let ws = ShellWorkspace::new();
+        let mut tabs: PluginTabStore<XTabSession> = PluginTabStore::new();
+        let mut media = MediaStore::new();
+        let tab_id: TabId = 77;
+        let _ = tabs.entry_or_default(tab_id, true);
+        let route = XRoute::HomeTimeline {
+            mode: HomeTimelineMode::Following,
+        };
+
+        // 1. MediaFetched with is_private=true and bytes=None must NOT insert dangling keys.
+        let _ = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tab_id), &[]),
+                media: &mut media,
+            },
+            XMessage::MediaFetched {
+                tab_id,
+                media_id: "m_none".to_string(),
+                is_orig: true,
+                is_private: true,
+                disk_path: None,
+                bytes: None,
+            },
+        );
+        assert!(
+            tabs.get(tab_id)
+                .is_none_or(|t| !t.media_origs.contains_key("m_none")),
+            "MediaFetched with bytes=None must not poison media_origs with a dangling ephemeral key"
+        );
+
+        // 2. MediaFetched with bytes=Some inserts key AND pins expanded original; after eviction,
+        //    TabActivated prunes the stale key so it can be re-downloaded.
+        let _ = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tab_id), &[]),
+                media: &mut media,
+            },
+            XMessage::MediaFetched {
+                tab_id,
+                media_id: "m_ok".to_string(),
+                is_orig: true,
+                is_private: true,
+                disk_path: None,
+                bytes: Some(vec![0x89, b'P', b'N', b'G']),
+            },
+        );
+        let key = tabs
+            .get(tab_id)
+            .and_then(|t| t.media_origs.get("m_ok"))
+            .cloned()
+            .expect("media_origs must contain m_ok");
+        assert!(media.is_key_resident(&key));
+
+        // Seed loaded content so TabActivated takes the already-loaded rehydration branch.
+        if let Some(tab) = tabs.get_mut(tab_id) {
+            tab.timeline = Some(TimelineData {
+                posts: vec![XPost {
+                    status_id: 999,
+                    author: XAuthor::default(),
+                    text: "post".to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+        let _ = media.purge_tab_ephemeral(tab_id);
+        assert!(!media.is_key_resident(&key));
+
+        let _ = core.on_event(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tab_id), &[]),
+                media: &mut media,
+            },
+            PluginEvent::TabActivated {
+                tab_id,
+                route,
+                is_private: true,
+            },
+        );
+        assert!(
+            tabs.get(tab_id)
+                .is_none_or(|t| !t.media_origs.contains_key("m_ok")),
+            "TabActivated must prune evicted ephemeral keys from XTabSession::media_origs"
+        );
     }
 }

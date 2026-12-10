@@ -388,6 +388,7 @@ impl PluginView<RssCore> for RssEguiView {
             .stroke(Stroke::new(1.0, p.border_subtle))
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(title)

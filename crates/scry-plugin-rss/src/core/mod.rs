@@ -161,7 +161,6 @@ pub struct RssTabSession {
     pub search_matches: Vec<usize>,
     pub search_cursor: Option<usize>,
     pub downloaded_media: HashMap<String, MediaKey>,
-    pub inflight_media: HashSet<String>,
     pub stream: VirtualStream<String>,
 }
 
@@ -209,7 +208,6 @@ impl RssTabSession {
             search_matches: Vec::new(),
             search_cursor: None,
             downloaded_media: HashMap::new(),
-            inflight_media: HashSet::new(),
             stream: VirtualStream::new(),
         }
     }
@@ -506,6 +504,26 @@ impl RssCore {
         })
     }
 
+    fn seed_persisted_entry_media(&self, sess: &mut RssTabSession, entries: &[RssEntry]) {
+        for entry in entries {
+            let Some(murl) = entry.media_url.as_deref() else {
+                continue;
+            };
+            let perm = self.store.media_path_for_url(murl);
+            if perm.is_file() {
+                sess.downloaded_media
+                    .insert(murl.to_string(), scry_core::MediaKey::Disk(perm));
+                sess.archived_media_urls.insert(murl.to_string());
+            } else {
+                let rolling = self.store.rolling_media_path_for_url(murl);
+                if rolling.is_file() {
+                    sess.downloaded_media
+                        .insert(murl.to_string(), scry_core::MediaKey::Disk(rolling));
+                }
+            }
+        }
+    }
+
     fn load_route_for_tab(
         &self,
         tab_id: TabId,
@@ -545,16 +563,7 @@ impl RssCore {
                     };
                     sess.last_refreshed_unix = feed.last_fetched_ts;
                     sess.feed = Some(feed);
-                    for entry in &entries {
-                        if let Some(murl) = entry.media_url.as_deref()
-                            && self.store.has_persisted_media(murl)
-                        {
-                            let path = self.store.media_path_for_url(murl);
-                            sess.downloaded_media
-                                .insert(murl.to_string(), scry_core::MediaKey::Disk(path));
-                            sess.archived_media_urls.insert(murl.to_string());
-                        }
-                    }
+                    self.seed_persisted_entry_media(sess, &entries);
                     sess.entries = entries;
                     sess.loading = false;
                     return PluginTask::none();
@@ -572,16 +581,7 @@ impl RssCore {
                         .collect();
                     sess.feed = Some(feed);
                     if !filtered.is_empty() {
-                        for entry in &filtered {
-                            if let Some(murl) = entry.media_url.as_deref()
-                                && self.store.has_persisted_media(murl)
-                            {
-                                let path = self.store.media_path_for_url(murl);
-                                sess.downloaded_media
-                                    .insert(murl.to_string(), scry_core::MediaKey::Disk(path));
-                                sess.archived_media_urls.insert(murl.to_string());
-                            }
-                        }
+                        self.seed_persisted_entry_media(sess, &filtered);
                         sess.entries = filtered;
                         sess.loading = false;
                         return PluginTask::none();
