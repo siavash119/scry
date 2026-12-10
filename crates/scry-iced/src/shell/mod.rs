@@ -79,6 +79,7 @@ pub enum ShellMessage {
     SearchBar(SearchBarMessage),
     DefaultView(DefaultViewMessage),
     ArchiveExplorer(Option<iced::window::Id>, ArchiveExplorerAction),
+    ArchiveExplorerStream(crate::virtual_stream::VirtualStreamMessage<()>),
     QuickSwitcher(Option<iced::window::Id>, QuickSwitcherAction),
     MediaLightbox(MediaLightboxAction),
     ShellAction(DeferredShellAction),
@@ -195,6 +196,7 @@ pub struct BrowserShell {
     pub(crate) last_scrolled_sidebar_tabs: HashMap<RuntimeWindowId, TabId>,
     pub(crate) current_modifiers: iced::keyboard::Modifiers,
     pub(crate) feed_ui: PluginTabStore<VirtualStreamController<u8>>,
+    pub(crate) archive_stream: VirtualStreamController<()>,
     pub(crate) empty_unified_feed: VirtualStreamController<u8>,
     pub(crate) last_clipboard_content: Option<iced::clipboard::Content>,
     pub(crate) captured_plugin_tasks: Option<Vec<scry_runtime::PluginTask<RouterMessage>>>,
@@ -371,6 +373,7 @@ impl BrowserShell {
             last_scrolled_sidebar_tabs: HashMap::new(),
             current_modifiers: iced::keyboard::Modifiers::empty(),
             feed_ui: PluginTabStore::new(),
+            archive_stream: VirtualStreamController::new(),
             empty_unified_feed: VirtualStreamController::new(),
             last_clipboard_content: None,
             captured_plugin_tasks: None,
@@ -1349,6 +1352,28 @@ impl BrowserShell {
             tasks.push(self.execute_unified_feed_scroll_op(cid, op));
         }
 
+        self.archive_stream
+            .set_scroll_prefs(self.core.settings().scroll_prefs());
+        self.archive_stream.stream.focused_idx = self.core.archive_explorer().focused_idx;
+        for op in fx.archive_scroll_ops {
+            tasks.push(self.execute_archive_scroll_op(op));
+        }
+        if !self.core.archive_explorer().loaded_once && !self.core.archive_explorer().is_loading {
+            let has_active_archive = self.core.workspace().window_ids().iter().any(|wid| {
+                self.core
+                    .workspace()
+                    .window(*wid)
+                    .and_then(|w| w.active_tab())
+                    .is_some_and(|t| matches!(&t.kind, ShellTabKind::View(r) if r.is_archive()))
+            });
+            if has_active_archive {
+                tasks.push(self.dispatch_core(ShellAction::ArchiveExplorer {
+                    window_id: None,
+                    action: ArchiveExplorerAction::Refresh,
+                }));
+            }
+        }
+
         // 7. Focus requests
         for freq in fx.focus_requests {
             match freq {
@@ -2170,6 +2195,46 @@ impl BrowserShell {
                     window_id: self.to_runtime_wid_opt(wid),
                     action,
                 })
+            }
+            ShellMessage::ArchiveExplorerStream(message) => {
+                let len = self.core.archive_explorer().active_item_count();
+                let body_active = self.core.archive_explorer().is_body_search_active();
+                let est_heights: Vec<f32> = (0..len)
+                    .map(|idx| {
+                        if body_active {
+                            140.0
+                        } else if self
+                            .core
+                            .archive_explorer()
+                            .entries
+                            .get(idx)
+                            .is_some_and(|e| e.thumbnail_path.is_some())
+                        {
+                            116.0
+                        } else {
+                            104.0
+                        }
+                    })
+                    .collect();
+                let card_id_fn = |idx: usize, _: Option<&()>| {
+                    crate::archive_explorer::archive_explorer_card_id(idx)
+                };
+                let (_, task) = self.archive_stream.update_with_bodies(
+                    message,
+                    crate::virtual_stream::VirtualStreamUpdateParams::new(
+                        crate::archive_explorer::archive_explorer_scroller_id(),
+                        &est_heights,
+                        &card_id_fn,
+                    ),
+                    |idx| {
+                        self.core
+                            .archive_explorer()
+                            .item_key_at(idx)
+                            .map(|k| (k, std::borrow::Cow::Borrowed("")))
+                    },
+                    ShellMessage::ArchiveExplorerStream,
+                );
+                task
             }
             ShellMessage::QuickSwitcher(wid, action) => {
                 self.dispatch_core(ShellAction::QuickSwitcher {

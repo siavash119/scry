@@ -1,28 +1,56 @@
 //! Native Iced view for the unified cross-plugin Archive Explorer (`scry://archive`).
 
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
 use iced::widget::text::Wrapping;
-use iced::widget::{column, container, row, scrollable, text, text_input};
+use iced::widget::{Space, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Border, Element, Length, Padding, Widget};
+use scry_core::MediaKey;
 use scry_runtime::{
     AgentArchiveEntry, AgentSearchHit, ArchiveExplorerAction, ArchiveExplorerState,
-    ArchiveExportFormat, PendingArchiveDelete,
+    ArchiveExportFormat, PendingArchiveDelete, archive_entry_display_title,
 };
 
+use crate::media::{CardMedia, MediaCache};
+use crate::scroll_ops::autoscroll_scrollable;
 use crate::settings_form::settings_danger_button;
 use crate::theme::{AppPalette, text_input_style};
-use crate::toolbar::{Toolbar, toolbar_button, toolbar_pill, toolbar_toggle_button};
+use crate::toolbar::{
+    Toolbar, toolbar_button, toolbar_pill, toolbar_refresh_button, toolbar_toggle_button,
+};
+use crate::virtual_stream::{
+    KeyedVirtualColumn, StreamScrollFilter, VirtualSliceMountSpec, VirtualStreamController,
+    VirtualStreamMessage, mount_virtual_stream_slice, should_emit_stream_scroll,
+};
 
-/// Renders the unified `scry://archive` Explorer view for the Iced frontend.
+/// Stable scrollable ID for the unified `scry://archive` list.
+pub fn archive_explorer_scroller_id() -> iced::widget::Id {
+    iced::widget::Id::new("scry_archive_explorer_scroll")
+}
+
+/// Stable widget ID for an individual `scry://archive` card at `idx`.
+pub fn archive_explorer_card_id(idx: usize) -> iced::widget::Id {
+    iced::widget::Id::from(format!("scry_archive_card_{idx}"))
+}
+
+/// Renders the unified `scry://archive` Explorer view for the Iced frontend (standalone/test entry).
 pub fn view_archive_explorer<'a>(
     state: &'a ArchiveExplorerState,
     palette: AppPalette,
 ) -> Element<'a, ArchiveExplorerAction> {
     let header = build_header_bar(state, &palette);
+    let facet_bar = build_facet_filter_bar(state, &palette);
     let search_bar = build_search_bar(state, &palette);
 
-    let mut page = column![header, search_bar]
+    let mut page = column![header]
         .width(Length::Fill)
         .height(Length::Fill);
+
+    if let Some(facets) = facet_bar {
+        page = page.push(facets);
+    }
+    page = page.push(search_bar);
 
     if let Some(status) = state
         .status_message
@@ -46,9 +74,159 @@ pub fn view_archive_explorer<'a>(
     } else if state.entries.is_empty() {
         build_empty_state(state, &palette)
     } else {
-        build_entries_list(&state.entries, state.focused_idx, &palette)
+        build_entries_list(&state.entries, state.focused_idx, None, &palette)
     };
     page = page.push(body);
+
+    container(page)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_theme| container::Style {
+            background: Some(palette.bg_base.into()),
+            ..Default::default()
+        })
+        .boxed()
+}
+
+/// Renders the unified `scry://archive` Explorer backed by [`VirtualStreamController`] and
+/// [`MediaCache`] for full virtualization, OP thumbnails, and `FocusScrollAlignment` scrolling.
+#[allow(clippy::too_many_arguments)]
+pub fn view_archive_explorer_virtualized<'a, Message: 'static + Clone>(
+    state: &'a ArchiveExplorerState,
+    stream_ctrl: &'a VirtualStreamController<()>,
+    media_cache: &'a MediaCache,
+    palette: AppPalette,
+    viewport_height: f32,
+    smooth_wheel: bool,
+    on_action: impl Fn(ArchiveExplorerAction) -> Message + Copy + 'a,
+    on_stream: impl Fn(VirtualStreamMessage<()>) -> Message + Copy + 'a,
+) -> Element<'a, Message> {
+    let header = build_header_bar(state, &palette).map(on_action).boxed();
+    let facet_bar = build_facet_filter_bar(state, &palette).map(|el| el.map(on_action).boxed());
+    let search_bar = build_search_bar(state, &palette).map(on_action).boxed();
+
+    let mut page_children: Vec<Element<'a, Message>> = vec![header];
+    if let Some(facets) = facet_bar {
+        page_children.push(facets);
+    }
+    page_children.push(search_bar);
+
+    if let Some(status) = state
+        .status_message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        page_children.push(build_status_banner(status, &palette).map(on_action).boxed());
+    }
+
+    if let Some(pending) = state.pending_delete.as_ref() {
+        page_children.push(
+            build_delete_confirmation_banner(pending, &palette)
+                .map(on_action)
+                .boxed(),
+        );
+    }
+
+    let body_active = state.is_body_search_active();
+    let total_items = state.active_item_count();
+    let body: Element<'a, Message> = if body_active && total_items == 0 {
+        build_body_hits_empty_state(state, &palette)
+            .map(on_action)
+            .boxed()
+    } else if !body_active && total_items == 0 {
+        build_empty_state(state, &palette).map(on_action).boxed()
+    } else {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        state.request_gen.hash(&mut h);
+        body_active.hash(&mut h);
+        total_items.hash(&mut h);
+        state.sort_order.label().hash(&mut h);
+        let geometry_key = h.finish();
+
+        let measured_cache = Arc::clone(&stream_ctrl.measured_cache);
+        let mut vcol = KeyedVirtualColumn::new(Arc::clone(&measured_cache), geometry_key)
+            .spacing(10.0)
+            .padding(0.0)
+            .cache_item_layouts(false);
+
+        mount_virtual_stream_slice(
+            &mut vcol,
+            VirtualSliceMountSpec {
+                stream: &stream_ctrl.stream,
+                cache: &measured_cache,
+                geometry_key,
+                len: total_items,
+                focused_vis_idx: Some(state.focused_idx.min(total_items.saturating_sub(1))),
+                spacing: 10.0,
+                unvirtualized: total_items <= 20,
+                skip_premeasure_below_threshold: false,
+                viewport_height_override: (viewport_height > 0.0).then_some(viewport_height),
+            },
+            |idx| state.item_key_at(idx).unwrap_or(idx as u64 + 1),
+            |idx, _exact| {
+                let est_h = if body_active {
+                    140.0
+                } else if state
+                    .entries
+                    .get(idx)
+                    .is_some_and(|e| e.thumbnail_path.is_some())
+                {
+                    116.0
+                } else {
+                    104.0
+                };
+                (800.0, est_h)
+            },
+            |idx, _| {
+                let is_focused = idx == state.focused_idx;
+                let card_el = if body_active {
+                    state
+                        .body_hits
+                        .get(idx)
+                        .map(|hit| build_body_hit_card(hit, idx, is_focused, &palette))
+                } else {
+                    state.entries.get(idx).map(|entry| {
+                        build_entry_card(entry, idx, is_focused, Some(media_cache), &palette)
+                    })
+                };
+                card_el
+                    .map(|el| el.map(on_action).boxed())
+                    .unwrap_or_else(|| {
+                        Space::new()
+                            .width(Length::Fill)
+                            .height(Length::Fixed(1.0))
+                            .boxed()
+                    })
+            },
+        );
+
+        let list_wrap = container(vcol.into_element())
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 4.0,
+                right: 16.0,
+                bottom: 16.0,
+                left: 16.0,
+            });
+        let scroll_filter = StreamScrollFilter::from_stream(&stream_ctrl.stream);
+        autoscroll_scrollable(
+            scrollable(list_wrap)
+                .id(archive_explorer_scroller_id())
+                .smooth_scroll(smooth_wheel)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .on_scroll(move |vp| {
+                    should_emit_stream_scroll(scroll_filter, vp)
+                        .then_some(on_stream(VirtualStreamMessage::Scrolled(vp.viewport)))
+                }),
+        )
+    };
+
+    page_children.push(body);
+    let page = iced::widget::Column::with_children(page_children)
+        .width(Length::Fill)
+        .height(Length::Fill);
 
     container(page)
         .width(Length::Fill)
@@ -64,6 +242,7 @@ fn build_header_bar<'a>(
     state: &'a ArchiveExplorerState,
     palette: &AppPalette,
 ) -> Element<'a, ArchiveExplorerAction> {
+    let p = *palette;
     let count_pill = if state.is_body_search_active() {
         format!("{} matches", state.body_hits.len())
     } else {
@@ -79,17 +258,27 @@ fn build_header_bar<'a>(
             ArchiveExplorerAction::SetPluginFilter(None),
         ));
 
-    for (id, display_name, _) in &state.available_plugins {
-        let is_active = state.plugin_filter.as_deref() == Some(id.as_str());
+    for plugin in &state.available_plugins {
+        let is_active = state.plugin_filter.as_deref() == Some(plugin.id.as_str());
         toolbar = toolbar.push_left(toolbar_toggle_button(
-            display_name.as_str(),
+            plugin.display_name.as_str(),
             is_active,
             palette,
-            ArchiveExplorerAction::SetPluginFilter(Some(id.clone())),
+            ArchiveExplorerAction::SetPluginFilter(Some(plugin.id.clone())),
         ));
     }
 
+    let sort_label = format!("Sort: {}", state.sort_order.label());
+    let sort_btn = container(toolbar_button(
+        sort_label,
+        &p,
+        ArchiveExplorerAction::CycleSortOrder,
+    ))
+    .width(Length::Fixed(124.0))
+    .boxed();
+
     toolbar = toolbar
+        .push_right(sort_btn)
         .push_toggle_button(
             scry_runtime::ARCHIVE_EXPLORER_SEARCH_BODIES_LABEL,
             state.search_bodies,
@@ -100,7 +289,11 @@ fn build_header_bar<'a>(
             state.full_media_only,
             ArchiveExplorerAction::ToggleFullMediaOnly,
         )
-        .push_right_button("Refresh", ArchiveExplorerAction::Refresh);
+        .push_right(toolbar_refresh_button(
+            state.is_loading,
+            palette,
+            ArchiveExplorerAction::Refresh,
+        ));
 
     if let Some(pid) = state.active_rescan_plugin() {
         toolbar = toolbar
@@ -121,6 +314,116 @@ fn build_header_bar<'a>(
     }
 
     toolbar.view()
+}
+
+fn build_facet_filter_bar<'a>(
+    state: &'a ArchiveExplorerState,
+    palette: &AppPalette,
+) -> Option<Element<'a, ArchiveExplorerAction>> {
+    let show_sites = state.available_sites.len() > 1 || state.site_filter.is_some();
+    let show_containers =
+        state.available_containers.len() > 1 || state.container_filter.is_some();
+    if !show_sites && !show_containers {
+        return None;
+    }
+
+    let p = *palette;
+    let mut children: Vec<Element<'a, ArchiveExplorerAction>> = Vec::new();
+
+    if show_sites {
+        children.push(
+            text("Site:")
+                .size(11.5)
+                .wrapping(Wrapping::None)
+                .color(p.text_muted)
+                .boxed(),
+        );
+        children.push(toolbar_toggle_button(
+            "All Sites",
+            state.site_filter.is_none(),
+            palette,
+            ArchiveExplorerAction::SetSiteFilter(None),
+        ));
+        for site in &state.available_sites {
+            let active = state
+                .site_filter
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(site));
+            children.push(toolbar_toggle_button(
+                site.as_str(),
+                active,
+                palette,
+                ArchiveExplorerAction::SetSiteFilter(Some(site.clone())),
+            ));
+        }
+        if show_containers {
+            children.push(Space::new().width(Length::Fixed(8.0)).boxed());
+        }
+    }
+
+    if show_containers {
+        let label = if state.plugin_filter.as_deref() == Some("chan")
+            || state
+                .site_filter
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("4chan"))
+        {
+            "Board:"
+        } else {
+            "Board / Container:"
+        };
+        children.push(
+            text(label)
+                .size(11.5)
+                .wrapping(Wrapping::None)
+                .color(p.text_muted)
+                .boxed(),
+        );
+        children.push(toolbar_toggle_button(
+            "All",
+            state.container_filter.is_none(),
+            palette,
+            ArchiveExplorerAction::SetContainerFilter(None),
+        ));
+        for container_code in &state.available_containers {
+            let active = state
+                .container_filter
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(container_code));
+            let display = if !container_code.contains('/') && !container_code.starts_with('@') {
+                format!("/{container_code}/")
+            } else {
+                container_code.clone()
+            };
+            children.push(toolbar_toggle_button(
+                display,
+                active,
+                palette,
+                ArchiveExplorerAction::SetContainerFilter(Some(container_code.clone())),
+            ));
+        }
+    }
+    let items = iced::widget::Row::with_children(children)
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+    Some(
+        container(
+            scrollable(items)
+                .direction(scrollable::Direction::Horizontal(
+                    scrollable::Scrollbar::new().width(0).scroller_width(0),
+                ))
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 8.0,
+            right: 16.0,
+            bottom: 0.0,
+            left: 16.0,
+        })
+        .boxed(),
+    )
 }
 
 /// Stable widget ID for the `scry://archive` search input so `Ctrl+f` / `/` can focus it.
@@ -190,7 +493,10 @@ fn build_delete_confirmation_banner<'a>(
     } else {
         pending.title.as_str()
     };
-    let prompt = format!("Delete archived thread \"{label_title}\"?");
+    let prompt = format!(
+        "Delete archived thread \"{label_title}\" ({}/{})?",
+        pending.site, pending.container
+    );
 
     let banner = container(
         row![
@@ -229,9 +535,7 @@ fn build_empty_state<'a>(
     palette: &AppPalette,
 ) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
-    let has_filters = !state.query.trim().is_empty()
-        || state.plugin_filter.is_some()
-        || state.full_media_only;
+    let has_filters = state.has_active_filters();
     let msg = if has_filters {
         scry_runtime::ARCHIVE_EXPLORER_EMPTY_FILTERED
     } else {
@@ -255,6 +559,7 @@ fn build_empty_state<'a>(
 fn build_entries_list<'a>(
     entries: &'a [AgentArchiveEntry],
     focused_idx: usize,
+    media_cache: Option<&'a MediaCache>,
     palette: &AppPalette,
 ) -> Element<'a, ArchiveExplorerAction> {
     let mut list = column![]
@@ -267,131 +572,102 @@ fn build_entries_list<'a>(
             left: 16.0,
         });
     for (idx, entry) in entries.iter().enumerate() {
-        list = list.push(build_entry_card(entry, idx == focused_idx, palette));
+        list = list.push(build_entry_card(
+            entry,
+            idx,
+            idx == focused_idx,
+            media_cache,
+            palette,
+        ));
     }
 
     scrollable(list)
+        .id(archive_explorer_scroller_id())
         .auto_scroll(true)
         .width(Length::Fill)
         .height(Length::Fill)
         .boxed()
 }
 
-fn build_entry_card<'a>(
-    entry: &'a AgentArchiveEntry,
-    is_focused: bool,
-    palette: &AppPalette,
-) -> Element<'a, ArchiveExplorerAction> {
+fn build_full_media_badge<'a>(palette: &AppPalette) -> Element<'a, ArchiveExplorerAction> {
     let p = *palette;
-    let scope_label = scry_runtime::format_archive_entry_scope(entry);
-    let title_str = entry_display_title(entry);
-    let metadata_str = scry_runtime::format_archive_entry_metadata(entry);
+    container(
+        text("Full Media")
+            .size(11)
+            .wrapping(Wrapping::None)
+            .color(p.accent_green),
+    )
+    .padding([3, 8])
+    .style(move |_theme| container::Style {
+        background: Some(p.bg_input.into()),
+        border: Border {
+            color: p.accent_green,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..Default::default()
+    })
+    .boxed()
+}
 
-    let mut badge_row = row![toolbar_pill(scope_label, &p)]
-        .spacing(6)
-        .align_y(Alignment::Center);
-
-    if entry.is_full_media_archived {
-        let full_media_badge = container(
-            text("Full Media")
-                .size(11)
-                .wrapping(Wrapping::None)
-                .color(p.accent_green),
-        )
-        .padding([3, 8])
-        .style(move |_theme| container::Style {
-            background: Some(p.bg_input.into()),
-            border: Border {
-                color: p.accent_green,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..Default::default()
-        });
-        badge_row = badge_row.push(full_media_badge.boxed());
-    }
-
-    let mut actions_row = row![
+fn build_open_export_buttons<'a>(
+    url: &str,
+    title: &str,
+    palette: &AppPalette,
+) -> Vec<Element<'a, ArchiveExplorerAction>> {
+    vec![
         toolbar_button(
             "Open",
-            &p,
+            palette,
             ArchiveExplorerAction::OpenEntry {
-                url: entry.url.clone(),
+                url: url.to_string(),
                 background: false,
             },
         ),
         toolbar_button(
             "Open in Background",
-            &p,
+            palette,
             ArchiveExplorerAction::OpenEntry {
-                url: entry.url.clone(),
+                url: url.to_string(),
                 background: true,
             },
         ),
         toolbar_button(
             scry_runtime::ARCHIVE_EXPLORER_EXPORT_MD_LABEL,
-            &p,
+            palette,
             ArchiveExplorerAction::ExportEntry {
-                url: entry.url.clone(),
-                title: title_str.to_string(),
+                url: url.to_string(),
+                title: title.to_string(),
                 format: ArchiveExportFormat::Markdown,
             },
         ),
         toolbar_button(
             scry_runtime::ARCHIVE_EXPLORER_EXPORT_JSON_LABEL,
-            &p,
+            palette,
             ArchiveExplorerAction::ExportEntry {
-                url: entry.url.clone(),
-                title: title_str.to_string(),
+                url: url.to_string(),
+                title: title.to_string(),
                 format: ArchiveExportFormat::Json,
             },
         ),
     ]
-    .spacing(6)
-    .align_y(Alignment::Center);
+}
 
-    if let Some(folder) = entry.folder_path.as_ref() {
-        actions_row = actions_row.push(toolbar_button(
-            "Open Folder",
-            &p,
-            ArchiveExplorerAction::OpenFolder(folder.clone()),
-        ));
-    }
-
-    actions_row = actions_row.push(settings_danger_button(
-        "Delete",
-        &p,
-        ArchiveExplorerAction::RequestDelete {
-            plugin_id: entry.plugin_id.clone(),
-            site: entry.site.clone(),
-            container: entry.container.clone(),
-            thread_id: entry.thread_id.clone(),
-            title: title_str.to_string(),
-        },
-    ));
-
-    let card_content = column![
-        badge_row,
-        text(title_str)
-            .size(14)
-            .wrapping(Wrapping::WordOrGlyph)
-            .color(p.text_primary),
-        text(metadata_str)
-            .size(12)
-            .wrapping(Wrapping::WordOrGlyph)
-            .color(p.text_secondary),
-        actions_row,
-    ]
-    .spacing(6)
-    .width(Length::Fill);
-
+fn wrap_archive_card<'a>(
+    content: Element<'a, ArchiveExplorerAction>,
+    idx: usize,
+    is_focused: bool,
+    palette: &AppPalette,
+) -> Element<'a, ArchiveExplorerAction> {
+    let p = *palette;
     let border_color = if is_focused {
         p.accent
     } else {
         p.border_color
     };
     let border_width = if is_focused { 1.5 } else { 1.0 };
-    container(card_content)
+    container(content)
+        .id(archive_explorer_card_id(idx))
         .width(Length::Fill)
         .padding(12)
         .style(move |_theme| container::Style {
@@ -406,15 +682,97 @@ fn build_entry_card<'a>(
         .boxed()
 }
 
-fn entry_display_title(entry: &AgentArchiveEntry) -> &str {
-    let trimmed = entry.title.trim();
-    if !trimmed.is_empty() {
-        trimmed
-    } else if !entry.url.trim().is_empty() {
-        entry.url.trim()
-    } else {
-        entry.thread_id.as_str()
+fn build_entry_card<'a>(
+    entry: &'a AgentArchiveEntry,
+    idx: usize,
+    is_focused: bool,
+    media_cache: Option<&'a MediaCache>,
+    palette: &AppPalette,
+) -> Element<'a, ArchiveExplorerAction> {
+    let p = *palette;
+    let scope_label = scry_runtime::format_archive_entry_scope(entry);
+    let title_str = archive_entry_display_title(entry);
+    let metadata_str = scry_runtime::format_archive_entry_metadata(entry);
+
+    let mut badge_row = row![toolbar_pill(scope_label, &p)]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+    if entry.is_full_media_archived {
+        badge_row = badge_row.push(build_full_media_badge(&p));
     }
+
+    let mut action_btns = build_open_export_buttons(&entry.url, title_str, &p);
+
+    if let Some(folder) = entry.folder_path.as_ref() {
+        action_btns.push(toolbar_button(
+            "Open Folder",
+            &p,
+            ArchiveExplorerAction::OpenFolder(folder.clone()),
+        ));
+    }
+
+    action_btns.push(settings_danger_button(
+        "Delete",
+        &p,
+        ArchiveExplorerAction::RequestDelete {
+            plugin_id: entry.plugin_id.clone(),
+            site: entry.site.clone(),
+            container: entry.container.clone(),
+            thread_id: entry.thread_id.clone(),
+            title: title_str.to_string(),
+        },
+    ));
+    let actions_row = iced::widget::Row::with_children(action_btns)
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+    let text_col = column![
+        badge_row,
+        text(title_str)
+            .size(14)
+            .wrapping(Wrapping::WordOrGlyph)
+            .color(p.text_primary),
+        text(metadata_str)
+            .size(12)
+            .wrapping(Wrapping::WordOrGlyph)
+            .color(p.text_secondary),
+        actions_row,
+    ]
+    .spacing(6)
+    .width(Length::Fill);
+
+    let card_body: Element<'a, ArchiveExplorerAction> = if let (Some(thumb_path), Some(cache)) =
+        (entry.thumbnail_path.as_deref(), media_cache)
+    {
+        let thumb_built = CardMedia::new()
+            .thumbnail(MediaKey::disk(thumb_path))
+            .max_thumbnail_box(96.0)
+            .build(cache, &p);
+        let thumb_box = container(thumb_built.element)
+            .width(Length::Fixed(96.0))
+            .height(Length::Fixed(72.0))
+            .center_x(Length::Fixed(96.0))
+            .center_y(Length::Fixed(72.0))
+            .style(move |_theme| container::Style {
+                background: Some(p.bg_surface.into()),
+                border: Border {
+                    color: p.border_subtle,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            });
+        row![thumb_box, text_col]
+            .spacing(12)
+            .align_y(Alignment::Start)
+            .width(Length::Fill)
+            .boxed()
+    } else {
+        text_col.boxed()
+    };
+
+    wrap_archive_card(card_body, idx, is_focused, &p)
 }
 
 fn hit_display_title(hit: &AgentSearchHit) -> &str {
@@ -466,10 +824,11 @@ fn build_body_hits_list<'a>(
             left: 16.0,
         });
     for (idx, hit) in hits.iter().enumerate() {
-        list = list.push(build_body_hit_card(hit, idx == focused_idx, palette));
+        list = list.push(build_body_hit_card(hit, idx, idx == focused_idx, palette));
     }
 
     scrollable(list)
+        .id(archive_explorer_scroller_id())
         .auto_scroll(true)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -478,6 +837,7 @@ fn build_body_hits_list<'a>(
 
 fn build_body_hit_card<'a>(
     hit: &'a AgentSearchHit,
+    idx: usize,
     is_focused: bool,
     palette: &AppPalette,
 ) -> Element<'a, ArchiveExplorerAction> {
@@ -490,23 +850,7 @@ fn build_body_hit_card<'a>(
         .align_y(Alignment::Center);
 
     if hit.is_full_media_archived {
-        let full_media_badge = container(
-            text("Full Media")
-                .size(11)
-                .wrapping(Wrapping::None)
-                .color(p.accent_green),
-        )
-        .padding([3, 8])
-        .style(move |_theme| container::Style {
-            background: Some(p.bg_input.into()),
-            border: Border {
-                color: p.accent_green,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..Default::default()
-        });
-        badge_row = badge_row.push(full_media_badge.boxed());
+        badge_row = badge_row.push(build_full_media_badge(&p));
     }
 
     let mut card_content = column![
@@ -545,66 +889,14 @@ fn build_body_hit_card<'a>(
         );
     }
 
-    let actions_row = row![
-        toolbar_button(
-            "Open",
-            &p,
-            ArchiveExplorerAction::OpenEntry {
-                url: hit.url.clone(),
-                background: false,
-            },
-        ),
-        toolbar_button(
-            "Open in Background",
-            &p,
-            ArchiveExplorerAction::OpenEntry {
-                url: hit.url.clone(),
-                background: true,
-            },
-        ),
-        toolbar_button(
-            scry_runtime::ARCHIVE_EXPLORER_EXPORT_MD_LABEL,
-            &p,
-            ArchiveExplorerAction::ExportEntry {
-                url: hit.url.clone(),
-                title: title_str.to_string(),
-                format: ArchiveExportFormat::Markdown,
-            },
-        ),
-        toolbar_button(
-            scry_runtime::ARCHIVE_EXPLORER_EXPORT_JSON_LABEL,
-            &p,
-            ArchiveExplorerAction::ExportEntry {
-                url: hit.url.clone(),
-                title: title_str.to_string(),
-                format: ArchiveExportFormat::Json,
-            },
-        ),
-    ]
+    let actions_row = iced::widget::Row::with_children(build_open_export_buttons(
+        &hit.url, title_str, &p,
+    ))
     .spacing(6)
     .align_y(Alignment::Center);
-
     card_content = card_content.push(actions_row.boxed());
 
-    let border_color = if is_focused {
-        p.accent
-    } else {
-        p.border_color
-    };
-    let border_width = if is_focused { 1.5 } else { 1.0 };
-    container(card_content)
-        .width(Length::Fill)
-        .padding(12)
-        .style(move |_theme| container::Style {
-            background: Some(p.bg_card.into()),
-            border: Border {
-                color: border_color,
-                width: border_width,
-                radius: 6.0.into(),
-            },
-            ..Default::default()
-        })
-        .boxed()
+    wrap_archive_card(card_content.boxed(), idx, is_focused, &p)
 }
 
 #[cfg(test)]
@@ -627,6 +919,7 @@ mod tests {
             replies_count: 42,
             is_full_media_archived: full_media,
             folder_path: with_folder.then(|| PathBuf::from("/tmp/archive/g/123456")),
+            thumbnail_path: None,
         }
     }
 
@@ -638,7 +931,10 @@ mod tests {
             "4chan / g"
         );
         assert!(scry_runtime::format_archive_entry_metadata(&entry).contains("42 replies"));
-        assert_eq!(entry_display_title(&entry), "Rust desktop GUI discussion");
+        assert_eq!(
+            archive_entry_display_title(&entry),
+            "Rust desktop GUI discussion"
+        );
 
         let mut minimal = sample_entry(false, false);
         minimal.site = "chan".to_string();
@@ -651,7 +947,7 @@ mod tests {
         );
         assert!(scry_runtime::format_archive_entry_metadata(&minimal).contains("1 reply"));
         assert_eq!(
-            entry_display_title(&minimal),
+            archive_entry_display_title(&minimal),
             "https://boards.4chan.org/g/thread/123456"
         );
     }
@@ -668,8 +964,16 @@ mod tests {
             entries: vec![sample_entry(true, true), sample_entry(false, false)],
             focused_idx: 0,
             available_plugins: vec![
-                ("chan".to_string(), "Chan".to_string(), true),
-                ("x".to_string(), "X".to_string(), false),
+                scry_runtime::ArchivePluginEntry {
+                    id: "chan".to_string(),
+                    display_name: "Chan".to_string(),
+                    can_rescan: true,
+                },
+                scry_runtime::ArchivePluginEntry {
+                    id: "x".to_string(),
+                    display_name: "X".to_string(),
+                    can_rescan: false,
+                },
             ],
             pending_delete: Some(PendingArchiveDelete {
                 plugin_id: "chan".to_string(),

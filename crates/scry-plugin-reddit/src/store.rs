@@ -973,6 +973,7 @@ impl RedditStore {
             replies_count,
             is_full_media_archived,
             folder_path: Some(self.root_dir.clone()),
+            thumbnail_path: None,
         }
     }
 }

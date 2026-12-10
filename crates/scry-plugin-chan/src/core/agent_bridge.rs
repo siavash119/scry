@@ -300,27 +300,50 @@ pub(crate) fn agent_list_archives(
         .as_deref()
         .map(str::trim)
         .filter(|q| !q.is_empty());
+    let site_filter = opts
+        .site
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let board_filter = opts
+        .container
+        .as_deref()
+        .map(|b| b.trim().trim_matches('/'))
+        .filter(|b| !b.is_empty());
 
     let records = if let Some(q) = query {
-        db.search_threads(q, None, Some(ARCHIVE_QUERY_SCAN_CAP))
+        db.search_threads(q, board_filter, Some(ARCHIVE_QUERY_SCAN_CAP))
             .map_err(|e| format!("Failed to search Chan archive database: {e}"))?
     } else if opts.full_media_only {
-        db.list_threads_filtered(None, None, Some(ARCHIVE_QUERY_SCAN_CAP), Some(0))
-            .map_err(|e| format!("Failed to list Chan archive database: {e}"))?
+        db.list_threads_filtered(
+            site_filter,
+            board_filter,
+            Some(ARCHIVE_QUERY_SCAN_CAP),
+            Some(0),
+        )
+        .map_err(|e| format!("Failed to list Chan archive database: {e}"))?
     } else {
-        db.list_threads_filtered(None, None, Some(opts.limit), Some(opts.offset))
+        db.list_threads_filtered(site_filter, board_filter, Some(opts.limit), Some(opts.offset))
             .map_err(|e| format!("Failed to list Chan archive database: {e}"))?
     };
 
-    let iter = records
-        .into_iter()
-        .filter(|rec| !opts.full_media_only || rec.is_fully_archived);
+    let iter = records.into_iter().filter(|rec| {
+        (!opts.full_media_only || rec.is_fully_archived)
+            && site_filter
+                .is_none_or(|want| rec.effective_site().eq_ignore_ascii_case(want))
+            && board_filter.is_none_or(|want| {
+                rec.board
+                    .trim_matches('/')
+                    .eq_ignore_ascii_case(want)
+            })
+    });
 
-    let sliced: Vec<ArchivedThreadRecord> = if query.is_some() || opts.full_media_only {
-        iter.skip(opts.offset).take(opts.limit).collect()
-    } else {
-        iter.collect()
-    };
+    let sliced: Vec<ArchivedThreadRecord> =
+        if query.is_some() || opts.full_media_only || site_filter.is_some() {
+            iter.skip(opts.offset).take(opts.limit).collect()
+        } else {
+            iter.collect()
+        };
 
     let entries = sliced
         .into_iter()
@@ -333,6 +356,15 @@ pub(crate) fn agent_list_archives(
                     settings.storage_directory.join(p)
                 }
             });
+            let thumbnail_path = if rec.op_media_tim.is_some() || rec.has_thumbnail {
+                let site_id = SiteId::parse(rec.effective_site())
+                    .unwrap_or_else(|| settings.site_registry.default_site.clone());
+                let site_store = build_archive_store(&settings, site_id);
+                let op_post = rec.to_op_post();
+                site_store.resolve_thread_thumbnail(&rec.board, rec.thread_no, &op_post)
+            } else {
+                None
+            };
             AgentArchiveEntry {
                 plugin_id: CHAN_PLUGIN_ID.to_string(),
                 site: rec.effective_site().to_string(),
@@ -345,6 +377,7 @@ pub(crate) fn agent_list_archives(
                 replies_count: u64::from(rec.replies_count),
                 is_full_media_archived: rec.is_fully_archived,
                 folder_path,
+                thumbnail_path,
             }
         })
         .collect();
@@ -842,6 +875,7 @@ pub(crate) fn agent_archive_thread(
         replies_count: summary.post_count.saturating_sub(1) as u64,
         is_full_media_archived: true,
         folder_path: Some(summary.archive_dir),
+        thumbnail_path: None,
     })
 }
 

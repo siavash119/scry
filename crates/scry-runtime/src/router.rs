@@ -2142,7 +2142,7 @@ impl RuntimeRouter {
         &self,
         profile: &ShellProfile,
         shell_settings: &ShellSettings,
-    ) -> Vec<(String, String, bool)> {
+    ) -> Vec<crate::shell_core::ArchivePluginEntry> {
         let reg_ids = self.registered_ids();
         let ordered = shell_settings.effective_plugin_order(&reg_ids);
         let mut out = Vec::new();
@@ -2151,13 +2151,14 @@ impl RuntimeRouter {
                 continue;
             }
             if let Some(slot) = self.entries.iter().find(|e| e.plugin.id() == pid) {
-                out.push((
-                    pid,
-                    slot.plugin.short_display_name().to_string(),
-                    slot.plugin
+                out.push(crate::shell_core::ArchivePluginEntry {
+                    id: pid,
+                    display_name: slot.plugin.short_display_name().to_string(),
+                    can_rescan: slot
+                        .plugin
                         .agent_ops()
                         .is_some_and(|ops| ops.supports_archive_rescan()),
-                ));
+                });
             }
         }
         out

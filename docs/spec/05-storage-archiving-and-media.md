@@ -114,8 +114,9 @@ Each thread/feed tab reports one of:
 - Open File Explorer (`Ctrl+e`) opens the active thread's archive or rolling cache folder in the OS file manager.
 
 ### `ArchiveExplorer` (`scry://archive`, `Ctrl+Shift+a`)
-- Unified cross-plugin offline browser listing all permanently archived threads/feeds (`ThreadArchive` and `FullMediaArchive`) across `chan`, `x`, `reddit`, and `rss`.
-- Supports filtering by plugin ID, full-text search query, full-media-only filter, sorting by archived/updated timestamp, opening directly in a tab (even 100% offline), upgrading to `FullMediaArchive`, or unarchiving/deleting.
+- Unified cross-plugin offline browser listing all permanently archived threads/feeds/notes (`ThreadArchive` and `FullMediaArchive`) across `chan`, `x`, `reddit`, `rss`, and `notes`.
+- Uses virtualized scrolling (`VirtualStream`) with `FocusScrollAlignment` support (`j`/`k`/`g`/`G`/`PageUp`/`PageDown`/`t`/`b`) and renders OP/header thumbnails from local disk when available.
+- Supports filtering by plugin ID, site (e.g. `4chan`), board/container (e.g. `/pol/`), text query (matching title, author, site, container, or ID), optional body search (`v` / `Search Bodies`), full-media-only filter, sorting (`Newest`, `Oldest`, `Most Replies`, `Title A–Z`), opening directly in a tab (even 100% offline), Markdown/JSON export, `Rescan` / `Rebuild DB` for plugins supporting disk rescan, or two-step delete.
 
 ---
 

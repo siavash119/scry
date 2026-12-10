@@ -7,7 +7,7 @@
 
 use crate::profile::{ArchiveSettings, RetentionPolicy};
 
-/// Action emitted when the user triggers 1-click Archive / Unarchive (`Ctrl+Alt+a` or toolbar).
+/// Action emitted when the user triggers 1-click Archive / Unarchive (`A` or toolbar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveToggleEffect {
     /// Persist thread into permanent `ThreadArchive`; when `download_full_media` is `true`,
@@ -107,7 +107,7 @@ impl ThreadArchiveState {
         }
     }
 
-    /// Handles 1-click `ToggleArchiveThread` (`Ctrl+Alt+a` / `💾 Archive` button).
+    /// Handles 1-click `ToggleArchiveThread` (`A` / `💾 Archive` button).
     /// Returns `None` in `PrivateTab`s (strict zero-disk-write invariant).
     pub fn toggle_archive(
         &mut self,

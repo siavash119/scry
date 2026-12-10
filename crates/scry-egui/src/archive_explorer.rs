@@ -1,12 +1,16 @@
 //! Native `egui` view for the unified cross-plugin Archive Explorer (`scry://archive`).
 
+use std::hash::{Hash, Hasher};
+
 use egui::{CornerRadius, Frame, Id, Margin, RichText, ScrollArea, Stroke, TextEdit, Ui};
+use scry_core::MediaKey;
 use scry_runtime::{
     AgentArchiveEntry, AgentSearchHit, ArchiveExplorerAction, ArchiveExplorerState,
-    ArchiveExportFormat,
+    ArchiveExportFormat, archive_entry_display_title,
 };
 
 use crate::theme::{AppPalette, contrast_text_on_color};
+use crate::virtual_stream::{CardSlotRects, EguiVirtualStreamState};
 
 /// Renders the unified `scry://archive` Explorer surface and returns any interactive
 /// [`ArchiveExplorerAction`] triggered during this frame.
@@ -24,6 +28,21 @@ pub fn show_archive_explorer_with_focus(
     palette: &AppPalette,
     focus_search: bool,
 ) -> Option<ArchiveExplorerAction> {
+    let mut ephemeral = EguiVirtualStreamState::new();
+    ephemeral.stream.focused_idx = state.focused_idx;
+    show_archive_explorer_with_stream(ui, state, &mut ephemeral, palette, focus_search)
+}
+
+/// Renders the unified `scry://archive` Explorer surface backed by a persistent
+/// [`EguiVirtualStreamState`] for virtualization, `MiddleClickAutoScroll`, and
+/// `FocusScrollAlignment`-aware keyboard scroll ops.
+pub fn show_archive_explorer_with_stream(
+    ui: &mut Ui,
+    state: &ArchiveExplorerState,
+    stream: &mut EguiVirtualStreamState<()>,
+    palette: &AppPalette,
+    focus_search: bool,
+) -> Option<ArchiveExplorerAction> {
     let p = *palette;
     let mut action: Option<ArchiveExplorerAction> = None;
 
@@ -34,15 +53,18 @@ pub fn show_archive_explorer_with_focus(
             ui.set_min_size(ui.available_size());
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
 
-            // Header bar: Title + count pill + plugin filters + full media toggle + actions.
+            // Header bar: Title + count pill + plugin filters + sort + full media toggle + actions.
             ui_header_bar(ui, state, &p, &mut action);
+
+            // Site / Board-Container sub-filter bar (when facets are available).
+            ui_facet_filter_bar(ui, state, &p, &mut action);
 
             // Search input row.
             let mut query_buf = state.query.clone();
             let hint_text = if state.search_bodies {
                 "Search archived post and article bodies..."
             } else {
-                "Search archives by title, author, container, or ID…"
+                "Search archives by title, author, site, board/container, or ID…"
             };
             let search_resp = ui.add(
                 TextEdit::singleline(&mut query_buf)
@@ -75,6 +97,11 @@ pub fn show_archive_explorer_with_focus(
 
             // Two-step delete confirmation banner.
             if let Some(pending) = &state.pending_delete {
+                let label_title = if pending.title.trim().is_empty() {
+                    pending.thread_id.as_str()
+                } else {
+                    pending.title.as_str()
+                };
                 Frame::NONE
                     .fill(p.bg_card)
                     .stroke(Stroke::new(1.5, p.danger))
@@ -85,11 +112,8 @@ pub fn show_archive_explorer_with_focus(
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
                                 RichText::new(format!(
-                                    "Permanently delete archived entry \"{}\" ({}/{}/{})?",
-                                    pending.title,
-                                    pending.plugin_id,
-                                    pending.site,
-                                    pending.container,
+                                    "Delete archived thread \"{label_title}\" ({}/{})?",
+                                    pending.site, pending.container,
                                 ))
                                 .size(12.5)
                                 .strong()
@@ -107,85 +131,134 @@ pub fn show_archive_explorer_with_focus(
             }
 
             // Virtualized scrollable body-hit list, entry list, or empty state.
-            if state.is_body_search_active() {
+            let body_active = state.is_body_search_active();
+            if body_active {
                 if state.body_hits.is_empty() {
-                    ScrollArea::vertical()
-                        .id_salt("scry_archive_explorer_body_hits_scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui_body_hits_empty_state(ui, state, &p);
-                        });
+                    ui_empty_scroll_box(
+                        ui,
+                        "scry_archive_explorer_body_hits_scroll",
+                        if state.is_loading {
+                            "Searching archived post and article bodies..."
+                        } else {
+                            scry_runtime::ARCHIVE_EXPLORER_EMPTY_BODY_SEARCH
+                        },
+                        &p,
+                    );
                 } else {
-                    ScrollArea::vertical()
-                        .id_salt("scry_archive_explorer_body_hits_scroll")
-                        .auto_shrink([false, false])
-                        .show_rows(ui, 136.0, state.body_hits.len(), |ui, row_range| {
-                            ui.spacing_mut().item_spacing.y = 8.0;
-                            for idx in row_range {
-                                if let Some(hit) = state.body_hits.get(idx) {
-                                    ui.push_id(
-                                        (
-                                            "archive_body_hit",
-                                            idx,
-                                            &hit.plugin_id,
-                                            &hit.source,
-                                            &hit.url,
-                                        ),
-                                        |ui| {
-                                            ui_body_hit_card(
-                                                ui,
-                                                hit,
-                                                idx == state.focused_idx,
-                                                &p,
-                                                &mut action,
-                                            );
-                                        },
-                                    );
-                                }
-                            }
-                        });
-                }
-            } else if state.entries.is_empty() {
-                ScrollArea::vertical()
-                    .id_salt("scry_archive_explorer_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui_empty_state(ui, state, &p);
-                    });
-            } else {
-                ScrollArea::vertical()
-                    .id_salt("scry_archive_explorer_scroll")
-                    .auto_shrink([false, false])
-                    .show_rows(ui, 108.0, state.entries.len(), |ui, row_range| {
-                        ui.spacing_mut().item_spacing.y = 8.0;
-                        for idx in row_range {
-                            if let Some(entry) = state.entries.get(idx) {
-                                ui.push_id(
-                                    (
-                                        "archive_entry",
-                                        idx,
-                                        &entry.plugin_id,
-                                        &entry.site,
-                                        &entry.container,
-                                        &entry.thread_id,
-                                    ),
-                                    |ui| {
-                                        ui_archive_entry_card(
+                    let items_state_key = archive_items_state_key(state);
+                    let width_bucket = (ui.available_width() / 16.0).round() as u64;
+                    let est_config_key = (width_bucket << 1) | 1;
+                    stream.show_virtual_cards_estimated(
+                        ui,
+                        "scry_archive_explorer_body_hits_scroll",
+                        est_config_key,
+                        items_state_key,
+                        state.body_hits.len(),
+                        |idx| state.item_key_at(idx).unwrap_or(idx as u64 + 1),
+                        |_, _| 140.0,
+                        0.0,
+                        4.0,
+                        8.0,
+                        &p,
+                        |ui, idx| {
+                            let key = state.item_key_at(idx).unwrap_or(idx as u64 + 1);
+                            let card_rect = ui
+                                .push_id(("archive_body_hit", key), |ui| {
+                                    if let Some(hit) = state.body_hits.get(idx) {
+                                        ui_body_hit_card(
                                             ui,
-                                            entry,
+                                            hit,
                                             idx == state.focused_idx,
                                             &p,
                                             &mut action,
                                         );
-                                    },
-                                );
-                            }
+                                    }
+                                })
+                                .response
+                                .rect;
+                            (
+                                key,
+                                CardSlotRects {
+                                    card_rect,
+                                    body_rect: card_rect,
+                                    media_rect: None,
+                                },
+                            )
+                        },
+                    );
+                }
+            } else if state.entries.is_empty() {
+                let message = if state.has_active_filters() {
+                    scry_runtime::ARCHIVE_EXPLORER_EMPTY_FILTERED
+                } else {
+                    scry_runtime::ARCHIVE_EXPLORER_EMPTY_ALL
+                };
+                ui_empty_scroll_box(ui, "scry_archive_explorer_scroll", message, &p);
+            } else {
+                let items_state_key = archive_items_state_key(state);
+                let width_bucket = (ui.available_width() / 16.0).round() as u64;
+                let est_config_key = width_bucket << 1;
+                stream.show_virtual_cards_estimated(
+                    ui,
+                    "scry_archive_explorer_scroll",
+                    est_config_key,
+                    items_state_key,
+                    state.entries.len(),
+                    |idx| state.item_key_at(idx).unwrap_or(idx as u64 + 1),
+                    |idx, _| {
+                        if state
+                            .entries
+                            .get(idx)
+                            .is_some_and(|e| e.thumbnail_path.is_some())
+                        {
+                            116.0
+                        } else {
+                            104.0
                         }
-                    });
+                    },
+                    0.0,
+                    4.0,
+                    8.0,
+                    &p,
+                    |ui, idx| {
+                        let key = state.item_key_at(idx).unwrap_or(idx as u64 + 1);
+                        let card_rect = ui
+                            .push_id(("archive_entry", key), |ui| {
+                                if let Some(entry) = state.entries.get(idx) {
+                                    ui_archive_entry_card(
+                                        ui,
+                                        entry,
+                                        idx == state.focused_idx,
+                                        &p,
+                                        &mut action,
+                                    );
+                                }
+                            })
+                            .response
+                            .rect;
+                        (
+                                key,
+                                CardSlotRects {
+                                    card_rect,
+                                    body_rect: card_rect,
+                                    media_rect: None,
+                                },
+                            )
+                    },
+                );
             }
         });
 
     action
+}
+
+fn archive_items_state_key(state: &ArchiveExplorerState) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    state.request_gen.hash(&mut h);
+    state.is_body_search_active().hash(&mut h);
+    state.active_item_count().hash(&mut h);
+    state.sort_order.label().hash(&mut h);
+    h.finish()
 }
 
 fn ui_header_bar(
@@ -218,14 +291,34 @@ fn ui_header_bar(
         if toggle_pill_button(ui, "All", all_active, p).clicked() && action.is_none() {
             *action = Some(ArchiveExplorerAction::SetPluginFilter(None));
         }
-        for (id, display_name, _) in &state.available_plugins {
-            let active = state.plugin_filter.as_deref() == Some(id.as_str());
-            if toggle_pill_button(ui, display_name, active, p).clicked() && action.is_none() {
-                *action = Some(ArchiveExplorerAction::SetPluginFilter(Some(id.clone())));
+        for plugin in &state.available_plugins {
+            let active = state.plugin_filter.as_deref() == Some(plugin.id.as_str());
+            if toggle_pill_button(ui, &plugin.display_name, active, p).clicked()
+                && action.is_none()
+            {
+                *action = Some(ArchiveExplorerAction::SetPluginFilter(Some(
+                    plugin.id.clone(),
+                )));
             }
         }
 
         ui.add_space(4.0);
+
+        // Sort cycle button (fixed min-width to prevent horizontal shift).
+        let sort_label = format!("Sort: {}", state.sort_order.label());
+        if ui
+            .add(
+                egui::Button::new(RichText::new(sort_label).size(12.0).color(p.text_secondary))
+                    .min_size(egui::vec2(120.0, 0.0))
+                    .fill(p.bg_surface)
+                    .stroke(Stroke::new(1.0, p.border_color))
+                    .corner_radius(CornerRadius::same(4)),
+            )
+            .clicked()
+            && action.is_none()
+        {
+            *action = Some(ArchiveExplorerAction::CycleSortOrder);
+        }
 
         if toggle_pill_button(
             ui,
@@ -245,7 +338,21 @@ fn ui_header_bar(
             *action = Some(ArchiveExplorerAction::ToggleFullMediaOnly);
         }
 
-        if secondary_button(ui, "Refresh", p).clicked() && action.is_none() {
+        let refresh_label =
+            scry_core::RefreshWave::from_active(state.is_loading).refresh_button_label();
+        let refresh_resp = ui.add_enabled(
+            !state.is_loading,
+            egui::Button::new(
+                RichText::new(refresh_label)
+                    .size(12.0)
+                    .color(p.text_secondary),
+            )
+            .min_size(egui::vec2(scry_core::TOOLBAR_REFRESH_BUTTON_MIN_WIDTH, 0.0))
+            .fill(p.bg_surface)
+            .stroke(Stroke::new(1.0, p.border_color))
+            .corner_radius(CornerRadius::same(4)),
+        );
+        if refresh_resp.clicked() && action.is_none() {
             *action = Some(ArchiveExplorerAction::Refresh);
         }
 
@@ -266,26 +373,134 @@ fn ui_header_bar(
     });
 }
 
-fn ui_empty_state(ui: &mut Ui, state: &ArchiveExplorerState, p: &AppPalette) {
-    let has_filter =
-        state.plugin_filter.is_some() || !state.query.trim().is_empty() || state.full_media_only;
-    let message = if has_filter {
-        scry_runtime::ARCHIVE_EXPLORER_EMPTY_FILTERED
-    } else {
-        scry_runtime::ARCHIVE_EXPLORER_EMPTY_ALL
-    };
+fn ui_facet_filter_bar(
+    ui: &mut Ui,
+    state: &ArchiveExplorerState,
+    p: &AppPalette,
+    action: &mut Option<ArchiveExplorerAction>,
+) {
+    let show_sites = state.available_sites.len() > 1 || state.site_filter.is_some();
+    let show_containers =
+        state.available_containers.len() > 1 || state.container_filter.is_some();
+    if !show_sites && !show_containers {
+        return;
+    }
 
-    Frame::NONE
-        .fill(p.bg_surface)
-        .stroke(Stroke::new(1.0, p.border_subtle))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(24, 28))
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+
+        if show_sites {
+            ui.label(RichText::new("Site:").size(11.5).color(p.text_muted));
+            let all_sites = state.site_filter.is_none();
+            if toggle_pill_button(ui, "All Sites", all_sites, p).clicked() && action.is_none() {
+                *action = Some(ArchiveExplorerAction::SetSiteFilter(None));
+            }
+            for site in &state.available_sites {
+                let active = state
+                    .site_filter
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(site));
+                if toggle_pill_button(ui, site, active, p).clicked() && action.is_none() {
+                    *action = Some(ArchiveExplorerAction::SetSiteFilter(Some(site.clone())));
+                }
+            }
+            if show_containers {
+                ui.add_space(6.0);
+            }
+        }
+
+        if show_containers {
+            let label = if state.plugin_filter.as_deref() == Some("chan")
+                || state
+                    .site_filter
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("4chan"))
+            {
+                "Board:"
+            } else {
+                "Board / Container:"
+            };
+            ui.label(RichText::new(label).size(11.5).color(p.text_muted));
+            let all_containers = state.container_filter.is_none();
+            if toggle_pill_button(ui, "All", all_containers, p).clicked() && action.is_none() {
+                *action = Some(ArchiveExplorerAction::SetContainerFilter(None));
+            }
+            for container in &state.available_containers {
+                let active = state
+                    .container_filter
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(container));
+                let display = if !container.contains('/') && !container.starts_with('@') {
+                    format!("/{container}/")
+                } else {
+                    container.clone()
+                };
+                if toggle_pill_button(ui, &display, active, p).clicked() && action.is_none() {
+                    *action = Some(ArchiveExplorerAction::SetContainerFilter(Some(
+                        container.clone(),
+                    )));
+                }
+            }
+        }
+    });
+}
+
+fn ui_empty_scroll_box(ui: &mut Ui, id_salt: &str, message: &str, p: &AppPalette) {
+    ScrollArea::vertical()
+        .id_salt(id_salt)
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new(message).size(13.5).color(p.text_secondary));
-            });
+            Frame::NONE
+                .fill(p.bg_surface)
+                .stroke(Stroke::new(1.0, p.border_subtle))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(24, 28))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new(message).size(13.5).color(p.text_secondary));
+                    });
+                });
         });
+}
+
+fn ui_common_open_export_buttons(
+    ui: &mut Ui,
+    url: &str,
+    title: &str,
+    p: &AppPalette,
+    action: &mut Option<ArchiveExplorerAction>,
+) {
+    if accent_button(ui, "Open", p).clicked() && action.is_none() {
+        *action = Some(ArchiveExplorerAction::OpenEntry {
+            url: url.to_string(),
+            background: false,
+        });
+    }
+    if secondary_button(ui, "Open in Background", p).clicked() && action.is_none() {
+        *action = Some(ArchiveExplorerAction::OpenEntry {
+            url: url.to_string(),
+            background: true,
+        });
+    }
+    if secondary_button(ui, scry_runtime::ARCHIVE_EXPLORER_EXPORT_MD_LABEL, p).clicked()
+        && action.is_none()
+    {
+        *action = Some(ArchiveExplorerAction::ExportEntry {
+            url: url.to_string(),
+            title: title.to_string(),
+            format: ArchiveExportFormat::Markdown,
+        });
+    }
+    if secondary_button(ui, scry_runtime::ARCHIVE_EXPLORER_EXPORT_JSON_LABEL, p).clicked()
+        && action.is_none()
+    {
+        *action = Some(ArchiveExplorerAction::ExportEntry {
+            url: url.to_string(),
+            title: title.to_string(),
+            format: ArchiveExportFormat::Json,
+        });
+    }
 }
 
 fn ui_archive_entry_card(
@@ -307,103 +522,69 @@ fn ui_archive_entry_card(
         .inner_margin(Margin::symmetric(14, 11))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-
-            // Top badge row: plugin/site/container pill + optional Full Media badge.
-            ui.horizontal_wrapped(|ui| {
-                let scope_label = scry_runtime::format_archive_entry_scope(entry);
-                ui_pill(ui, &scope_label, p.bg_input, p.border_subtle, p.text_secondary);
-
-                if entry.is_full_media_archived {
-                    ui_pill(ui, "Full Media", p.bg_surface, p.accent_green, p.accent_green);
+            ui.horizontal_top(|ui| {
+                if let Some(thumb_path) = entry.thumbnail_path.as_deref() {
+                    let uri = crate::media::media_key_to_uri(&MediaKey::disk(thumb_path));
+                    Frame::NONE
+                        .fill(p.bg_surface)
+                        .stroke(Stroke::new(1.0, p.border_subtle))
+                        .corner_radius(CornerRadius::same(4))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Image::new(uri)
+                                    .fit_to_exact_size(egui::vec2(96.0, 72.0))
+                                    .corner_radius(CornerRadius::same(4)),
+                            );
+                        });
+                    ui.add_space(6.0);
                 }
-            });
 
-            // Entry title.
-            let title_text = if entry.title.trim().is_empty() {
-                entry.url.as_str()
-            } else {
-                entry.title.as_str()
-            };
-            ui.label(
-                RichText::new(title_text)
-                    .size(14.5)
-                    .strong()
-                    .color(p.text_primary),
-            );
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
 
-            // Author + reply count metadata.
-            let meta_text = scry_runtime::format_archive_entry_metadata(entry);
-            ui.label(RichText::new(meta_text).size(12.0).color(p.text_muted));
+                    // Top badge row: plugin/site/container pill + optional Full Media badge.
+                    ui.horizontal_wrapped(|ui| {
+                        let scope_label = scry_runtime::format_archive_entry_scope(entry);
+                        ui_pill(ui, &scope_label, p.bg_input, p.border_subtle, p.text_secondary);
 
-            // Action buttons row.
-            ui.horizontal_wrapped(|ui| {
-                if accent_button(ui, "Open", p).clicked() && action.is_none() {
-                    *action = Some(ArchiveExplorerAction::OpenEntry {
-                        url: entry.url.clone(),
-                        background: false,
+                        if entry.is_full_media_archived {
+                            ui_pill(ui, "Full Media", p.bg_surface, p.accent_green, p.accent_green);
+                        }
                     });
-                }
-                if secondary_button(ui, "Open in Background", p).clicked() && action.is_none() {
-                    *action = Some(ArchiveExplorerAction::OpenEntry {
-                        url: entry.url.clone(),
-                        background: true,
-                    });
-                }
-                if secondary_button(ui, scry_runtime::ARCHIVE_EXPLORER_EXPORT_MD_LABEL, p).clicked()
-                    && action.is_none()
-                {
-                    *action = Some(ArchiveExplorerAction::ExportEntry {
-                        url: entry.url.clone(),
-                        title: title_text.to_string(),
-                        format: ArchiveExportFormat::Markdown,
-                    });
-                }
-                if secondary_button(ui, scry_runtime::ARCHIVE_EXPLORER_EXPORT_JSON_LABEL, p)
-                    .clicked()
-                    && action.is_none()
-                {
-                    *action = Some(ArchiveExplorerAction::ExportEntry {
-                        url: entry.url.clone(),
-                        title: title_text.to_string(),
-                        format: ArchiveExportFormat::Json,
-                    });
-                }
-                if let Some(folder_path) = &entry.folder_path
-                    && secondary_button(ui, "Open Folder", p).clicked()
-                    && action.is_none()
-                {
-                    *action = Some(ArchiveExplorerAction::OpenFolder(folder_path.clone()));
-                }
-                if subtle_danger_button(ui, "Delete", p).clicked() && action.is_none() {
-                    *action = Some(ArchiveExplorerAction::RequestDelete {
-                        plugin_id: entry.plugin_id.clone(),
-                        site: entry.site.clone(),
-                        container: entry.container.clone(),
-                        thread_id: entry.thread_id.clone(),
-                        title: entry.title.clone(),
-                    });
-                }
-            });
-        });
-}
 
-fn ui_body_hits_empty_state(ui: &mut Ui, state: &ArchiveExplorerState, p: &AppPalette) {
-    let message = if state.is_loading {
-        "Searching archived post and article bodies..."
-    } else {
-        scry_runtime::ARCHIVE_EXPLORER_EMPTY_BODY_SEARCH
-    };
+                    // Entry title (canonical fallback: title -> url -> thread_id).
+                    let title_text = archive_entry_display_title(entry);
+                    ui.label(
+                        RichText::new(title_text)
+                            .size(14.5)
+                            .strong()
+                            .color(p.text_primary),
+                    );
 
-    Frame::NONE
-        .fill(p.bg_surface)
-        .stroke(Stroke::new(1.0, p.border_subtle))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(24, 28))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new(message).size(13.5).color(p.text_secondary));
+                    // Author + reply count metadata.
+                    let meta_text = scry_runtime::format_archive_entry_metadata(entry);
+                    ui.label(RichText::new(meta_text).size(12.0).color(p.text_muted));
+
+                    // Action buttons row.
+                    ui.horizontal_wrapped(|ui| {
+                        ui_common_open_export_buttons(ui, &entry.url, title_text, p, action);
+                        if let Some(folder_path) = &entry.folder_path
+                            && secondary_button(ui, "Open Folder", p).clicked()
+                            && action.is_none()
+                        {
+                            *action = Some(ArchiveExplorerAction::OpenFolder(folder_path.clone()));
+                        }
+                        if subtle_danger_button(ui, "Delete", p).clicked() && action.is_none() {
+                            *action = Some(ArchiveExplorerAction::RequestDelete {
+                                plugin_id: entry.plugin_id.clone(),
+                                site: entry.site.clone(),
+                                container: entry.container.clone(),
+                                thread_id: entry.thread_id.clone(),
+                                title: title_text.to_string(),
+                            });
+                        }
+                    });
+                });
             });
         });
 }
@@ -470,32 +651,7 @@ fn ui_body_hit_card(
 
             // Action buttons row.
             ui.horizontal_wrapped(|ui| {
-                if accent_button(ui, "Open", p).clicked() && action.is_none() {
-                    *action = Some(ArchiveExplorerAction::OpenEntry {
-                        url: hit.url.clone(),
-                        background: false,
-                    });
-                }
-                if secondary_button(ui, "Open in Background", p).clicked() && action.is_none() {
-                    *action = Some(ArchiveExplorerAction::OpenEntry {
-                        url: hit.url.clone(),
-                        background: true,
-                    });
-                }
-                if secondary_button(ui, scry_runtime::ARCHIVE_EXPLORER_EXPORT_MD_LABEL, p).clicked() && action.is_none() {
-                    *action = Some(ArchiveExplorerAction::ExportEntry {
-                        url: hit.url.clone(),
-                        title: title_text.to_string(),
-                        format: ArchiveExportFormat::Markdown,
-                    });
-                }
-                if secondary_button(ui, scry_runtime::ARCHIVE_EXPLORER_EXPORT_JSON_LABEL, p).clicked() && action.is_none() {
-                    *action = Some(ArchiveExplorerAction::ExportEntry {
-                        url: hit.url.clone(),
-                        title: title_text.to_string(),
-                        format: ArchiveExportFormat::Json,
-                    });
-                }
+                ui_common_open_export_buttons(ui, &hit.url, title_text, p, action);
             });
         });
 }
@@ -593,6 +749,7 @@ mod tests {
             replies_count: 42,
             is_full_media_archived: true,
             folder_path: Some(PathBuf::from("/tmp/archive/g/12345")),
+            thumbnail_path: None,
         }
     }
 
@@ -626,8 +783,16 @@ mod tests {
             entries: vec![sample_entry()],
             focused_idx: 0,
             available_plugins: vec![
-                ("chan".to_string(), "Chan".to_string(), true),
-                ("x".to_string(), "X".to_string(), false),
+                scry_runtime::ArchivePluginEntry {
+                    id: "chan".to_string(),
+                    display_name: "Chan".to_string(),
+                    can_rescan: true,
+                },
+                scry_runtime::ArchivePluginEntry {
+                    id: "x".to_string(),
+                    display_name: "X".to_string(),
+                    can_rescan: false,
+                },
             ],
             pending_delete: Some(PendingArchiveDelete {
                 plugin_id: "chan".to_string(),

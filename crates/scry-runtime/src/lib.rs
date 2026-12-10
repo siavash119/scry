@@ -79,6 +79,7 @@ pub use agent_bridge::{
     ARCHIVE_EXPLORER_EMPTY_FILTERED, ARCHIVE_EXPLORER_EXPORT_JSON_LABEL,
     ARCHIVE_EXPLORER_EXPORT_MD_LABEL, ARCHIVE_EXPLORER_SEARCH_BODIES_LABEL, AgentArchiveEntry,
     AgentArchiveListOptions, AgentDocument, AgentFetchOptions, AgentIpcOpenResponse,
+    ArchiveSortOrder,
     AgentIpcTabsResponse, AgentMediaItem, AgentPost, AgentSaveMediaResult, AgentSearchHit,
     AgentSearchOptions, AgentSearchScope, AgentTabInfo, ArchiveExportFormat, IpcRpcRequest,
     IpcRpcResponse, execute_agent_cli_subcommand, format_agent_document_export,
@@ -164,7 +165,8 @@ pub use settings_spec::{
     should_stack_choice_or_button_row,
 };
 pub use shell_core::{
-    ActiveModal, ActiveSurface, ArchiveExplorerAction, ArchiveExplorerState, DesktopNotificationRecord,
+    ActiveModal, ActiveSurface, ArchiveExplorerAction, ArchiveExplorerState, ArchivePluginEntry,
+    DesktopNotificationRecord,
     HostCapabilities, HostEffects, LightboxOriginalFetcher, LogicalPanelId, LogicalPanelState,
     LogicalPanelUiAction, MediaBytesFetcher, MediaLightboxAction, MediaLightboxItem,
     MediaLightboxRequest, MediaLightboxState, MediaLightboxZoom, PanelFrame, PendingArchiveDelete,
@@ -172,7 +174,8 @@ pub use shell_core::{
     SettingsWindowFrame, ShellAction,
     ShellAsyncFuture, ShellBoot, ShellCore, ShellFocusRequest,
     ShellFrame, ViewLifecycleStep, WindowFrame, apply_plugin_outcome_core_mutations,
-    apply_settings_tab_section_update, format_archive_entry_metadata, format_archive_entry_scope,
+    apply_settings_tab_section_update, archive_entry_display_title, format_archive_entry_metadata,
+    format_archive_entry_scope,
     resolve_container_view_mode, resolve_target_window,
 };
 pub use text_matcher::{

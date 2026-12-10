@@ -1335,8 +1335,8 @@ where
                         if c == "[" || c == "]" =>
                     {
                         let mut options: Vec<Option<String>> = vec![None];
-                        for (pid, _, _) in &self.archive_explorer.available_plugins {
-                            options.push(Some(pid.clone()));
+                        for p in &self.archive_explorer.available_plugins {
+                            options.push(Some(p.id.clone()));
                         }
                         if options.len() > 1 {
                             let cur = options
@@ -1370,14 +1370,20 @@ where
                         if c.eq_ignore_ascii_case("r") =>
                     {
                         let targets: Vec<String> = if let Some(pid) =
-                            self.archive_explorer.plugin_filter.clone()
+                            self.archive_explorer.plugin_filter.as_deref()
                         {
-                            vec![pid]
+                            self.archive_explorer
+                                .available_plugins
+                                .iter()
+                                .filter(|p| p.id == pid && p.can_rescan)
+                                .map(|p| p.id.clone())
+                                .collect()
                         } else {
                             self.archive_explorer
                                 .available_plugins
                                 .iter()
-                                .map(|(pid, _, _)| pid.clone())
+                                .filter(|p| p.can_rescan)
+                                .map(|p| p.id.clone())
                                 .collect()
                         };
                         for pid in targets {

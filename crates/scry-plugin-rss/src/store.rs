@@ -515,6 +515,7 @@ impl RssStore {
                         replies_count: entry_count.max(0) as u64,
                         is_full_media_archived: is_full_media,
                         folder_path: Some(self.root_dir.clone()),
+                        thumbnail_path: None,
                     })
                 },
             )

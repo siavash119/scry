@@ -5,15 +5,24 @@ use std::path::PathBuf;
 use crate::ClipboardPayload;
 use crate::agent_bridge::{
     AgentArchiveEntry, AgentArchiveListOptions, AgentSearchHit, AgentSearchOptions,
-    AgentSearchScope, ArchiveExportFormat,
+    AgentSearchScope, ArchiveExportFormat, ArchiveSortOrder,
 };
 use crate::profile::open_local_folder;
 use crate::route::PluginRoute;
 use crate::router::RuntimeRouter;
+use crate::plugin::{ScrollAlignMode, ScrollOp, ScrollSlot};
 use crate::settings_controller::{SettingsPickerKind, SettingsPluginHost};
 use crate::shell_core::{HostEffects, ShellCore, ShellFocusRequest};
 use crate::workspace::RuntimeWindowId;
 use scry_core::NavAction;
+
+/// Enabled plugin metadata shown in the `scry://archive` filter bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchivePluginEntry {
+    pub id: String,
+    pub display_name: String,
+    pub can_rescan: bool,
+}
 
 /// Pending two-step deletion confirmation target inside `scry://archive`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,9 +39,14 @@ pub struct PendingArchiveDelete {
 pub enum ArchiveExplorerAction {
     Refresh,
     SetPluginFilter(Option<String>),
+    SetSiteFilter(Option<String>),
+    SetContainerFilter(Option<String>),
+    SetSortOrder(ArchiveSortOrder),
+    CycleSortOrder,
     SetQuery(String),
     ToggleFullMediaOnly,
     ToggleSearchBodies,
+    FocusEntry(usize),
     OpenEntry {
         url: String,
         background: bool,
@@ -62,13 +76,18 @@ pub enum ArchiveExplorerAction {
 #[derive(Debug, Clone, Default)]
 pub struct ArchiveExplorerState {
     pub plugin_filter: Option<String>,
+    pub site_filter: Option<String>,
+    pub container_filter: Option<String>,
+    pub sort_order: ArchiveSortOrder,
     pub query: String,
     pub full_media_only: bool,
     pub search_bodies: bool,
     pub entries: Vec<AgentArchiveEntry>,
     pub body_hits: Vec<AgentSearchHit>,
     pub focused_idx: usize,
-    pub available_plugins: Vec<(String, String, bool)>,
+    pub available_plugins: Vec<ArchivePluginEntry>,
+    pub available_sites: Vec<String>,
+    pub available_containers: Vec<String>,
     pub pending_delete: Option<PendingArchiveDelete>,
     pub status_message: Option<String>,
     pub loaded_once: bool,
@@ -149,25 +168,140 @@ impl ArchiveExplorerState {
         self.search_bodies && !self.query.trim().is_empty()
     }
 
+    pub fn active_item_count(&self) -> usize {
+        if self.is_body_search_active() {
+            self.body_hits.len()
+        } else {
+            self.entries.len()
+        }
+    }
+
+    pub fn item_key_at(&self, idx: usize) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        if self.is_body_search_active() {
+            let hit = self.body_hits.get(idx)?;
+            "hit".hash(&mut h);
+            hit.plugin_id.hash(&mut h);
+            hit.source.hash(&mut h);
+            hit.url.hash(&mut h);
+        } else {
+            let entry = self.entries.get(idx)?;
+            "entry".hash(&mut h);
+            entry.plugin_id.hash(&mut h);
+            entry.site.hash(&mut h);
+            entry.container.hash(&mut h);
+            entry.thread_id.hash(&mut h);
+        }
+        Some(scry_core::clamp_stream_item_key(h.finish()))
+    }
+
+    pub fn focused_url(&self) -> Option<String> {
+        if self.is_body_search_active() {
+            self.body_hits.get(self.focused_idx).map(|h| h.url.clone())
+        } else {
+            self.entries.get(self.focused_idx).map(|e| e.url.clone())
+        }
+    }
+
+    pub fn has_active_filters(&self) -> bool {
+        self.plugin_filter.is_some()
+            || self.site_filter.is_some()
+            || self.container_filter.is_some()
+            || !self.query.trim().is_empty()
+            || self.full_media_only
+    }
+
     pub fn active_rescan_plugin(&self) -> Option<&str> {
         if let Some(ref pid) = self.plugin_filter {
             self.available_plugins
                 .iter()
-                .find(|(id, _, can)| id == pid && *can)
-                .map(|(id, _, _)| id.as_str())
+                .find(|p| p.id == *pid && p.can_rescan)
+                .map(|p| p.id.as_str())
         } else {
             self.available_plugins
                 .iter()
-                .find(|(_, _, can)| *can)
-                .map(|(id, _, _)| id.as_str())
+                .find(|p| p.can_rescan)
+                .map(|p| p.id.as_str())
         }
     }
+
+    fn update_facets_from_entries(&mut self) {
+        if self.site_filter.is_none() {
+            let mut sites: Vec<String> = self
+                .entries
+                .iter()
+                .map(|e| e.site.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            sites.sort_by_key(|a| a.to_ascii_lowercase());
+            sites.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+            self.available_sites = sites;
+        } else if let Some(ref active) = self.site_filter
+            && !self
+                .available_sites
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(active))
+        {
+            self.available_sites.push(active.clone());
+            self.available_sites
+                .sort_by_key(|a| a.to_ascii_lowercase());
+        }
+
+        if self.container_filter.is_none() {
+            let mut containers: Vec<String> = self
+                .entries
+                .iter()
+                .map(|e| e.container.trim().trim_matches('/').to_string())
+                .filter(|c| !c.is_empty())
+                .collect();
+            containers.sort_by_key(|a| a.to_ascii_lowercase());
+            containers.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+            self.available_containers = containers;
+        } else if let Some(ref active) = self.container_filter
+            && !self
+                .available_containers
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(active))
+        {
+            self.available_containers.push(active.clone());
+            self.available_containers
+                .sort_by_key(|a| a.to_ascii_lowercase());
+        }
+    }
+}
+
+/// Canonical display title fallback (`title -> url -> thread_id`) shared by Iced and egui.
+pub fn archive_entry_display_title(entry: &AgentArchiveEntry) -> &str {
+    let title = entry.title.trim();
+    if !title.is_empty() {
+        return title;
+    }
+    let url = entry.url.trim();
+    if !url.is_empty() {
+        return url;
+    }
+    entry.thread_id.as_str()
 }
 
 impl<R> ShellCore<R>
 where
     R: AsRef<RuntimeRouter> + AsMut<RuntimeRouter> + SettingsPluginHost,
 {
+    fn resolve_archive_target_window_and_tab(
+        &self,
+        window_id: Option<RuntimeWindowId>,
+    ) -> Option<(RuntimeWindowId, Option<scry_core::TabId>)> {
+        let wid = window_id
+            .or_else(|| self.workspace.focused_id())
+            .or_else(|| self.workspace.window_ids().first().copied())?;
+        let active_id = self
+            .workspace
+            .window(wid)
+            .and_then(|w| w.tab_tree().active_tab_id);
+        Some((wid, active_id))
+    }
+
     /// Opens or focuses the unified `scry://archive` system tab and refreshes its listing.
     pub(super) fn open_archive_tab_internal(
         &mut self,
@@ -176,20 +310,19 @@ where
     ) -> HostEffects {
         if let Some(ref plug) = plugin_filter {
             let clean = plug.trim().to_ascii_lowercase();
-            self.archive_explorer.plugin_filter =
-                (!clean.is_empty() && clean != "all").then_some(clean);
+            let next = (!clean.is_empty() && clean != "all").then_some(clean);
+            if next != self.archive_explorer.plugin_filter {
+                self.archive_explorer.plugin_filter = next;
+                self.archive_explorer.site_filter = None;
+                self.archive_explorer.container_filter = None;
+                self.archive_explorer.available_sites.clear();
+                self.archive_explorer.available_containers.clear();
+            }
         }
         let route = PluginRoute::archive(self.archive_explorer.plugin_filter.as_deref());
-        let wid = window_id
-            .or_else(|| self.workspace.focused_id())
-            .or_else(|| self.workspace.window_ids().first().copied());
-        let Some(wid) = wid else {
+        let Some((wid, active_id)) = self.resolve_archive_target_window_and_tab(window_id) else {
             return HostEffects::none();
         };
-        let active_id = self
-            .workspace
-            .window(wid)
-            .and_then(|w| w.tab_tree().active_tab_id);
         let ws_fx = self.exec_nav_in_window(
             wid,
             active_id,
@@ -224,7 +357,7 @@ where
                 query: self.archive_explorer.query.trim().to_string(),
                 scope: AgentSearchScope::Archive,
                 plugin: self.archive_explorer.plugin_filter.clone(),
-                target: None,
+                target: self.archive_explorer.container_filter.clone(),
                 limit: 200,
             };
             let fut = self.router.as_ref().spawn_search_archives_task(
@@ -245,8 +378,11 @@ where
         let query = self.archive_explorer.query.trim();
         let opts = AgentArchiveListOptions {
             plugin: self.archive_explorer.plugin_filter.clone(),
+            site: self.archive_explorer.site_filter.clone(),
+            container: self.archive_explorer.container_filter.clone(),
             query: (!query.is_empty()).then(|| query.to_string()),
             full_media_only: self.archive_explorer.full_media_only,
+            sort: self.archive_explorer.sort_order,
             limit: 500,
             offset: 0,
         };
@@ -276,6 +412,7 @@ where
         match result {
             Ok(entries) => {
                 self.archive_explorer.entries = entries;
+                self.archive_explorer.update_facets_from_entries();
                 if self.archive_explorer.entries.is_empty() {
                     self.archive_explorer.focused_idx = 0;
                 } else {
@@ -308,6 +445,22 @@ where
             Ok(mut hits) => {
                 if self.archive_explorer.full_media_only {
                     hits.retain(|h| h.is_full_media_archived);
+                }
+                match self.archive_explorer.sort_order {
+                    ArchiveSortOrder::Newest | ArchiveSortOrder::MostReplies => {
+                        hits.sort_by_key(|h| std::cmp::Reverse(h.timestamp_unix));
+                    }
+                    ArchiveSortOrder::Oldest => {
+                        hits.sort_by_key(|h| h.timestamp_unix);
+                    }
+                    ArchiveSortOrder::TitleAsc => {
+                        hits.sort_by(|a, b| {
+                            a.title
+                                .to_ascii_lowercase()
+                                .cmp(&b.title.to_ascii_lowercase())
+                                .then_with(|| b.timestamp_unix.cmp(&a.timestamp_unix))
+                        });
+                    }
                 }
                 self.archive_explorer.body_hits = hits;
                 self.archive_explorer.focused_idx = if self.archive_explorer.body_hits.is_empty() {
@@ -405,48 +558,7 @@ where
         }
     }
 
-    /// Synchronously refreshes the `ArchiveExplorerState` entries from all enabled plugins'
-    /// local SQLite/disk archives via `RuntimeRouter::agent_list_archives`.
-    pub fn refresh_archive_explorer_entries(&mut self) {
-        let profile = self.settings.profile().clone();
-        let shell_settings = (*self.settings).clone();
-        self.archive_explorer.available_plugins = self
-            .router
-            .as_ref()
-            .archive_explorer_plugins(&profile, &shell_settings);
-        let query = self.archive_explorer.query.trim();
-        let opts = AgentArchiveListOptions {
-            plugin: self.archive_explorer.plugin_filter.clone(),
-            query: (!query.is_empty()).then(|| query.to_string()),
-            full_media_only: self.archive_explorer.full_media_only,
-            limit: 500,
-            offset: 0,
-        };
-        match self
-            .router
-            .as_ref()
-            .agent_list_archives(&profile, &shell_settings, &opts)
-        {
-            Ok(entries) => {
-                self.archive_explorer.entries = entries;
-                if self.archive_explorer.entries.is_empty() {
-                    self.archive_explorer.focused_idx = 0;
-                } else {
-                    self.archive_explorer.focused_idx = self
-                        .archive_explorer
-                        .focused_idx
-                        .min(self.archive_explorer.entries.len() - 1);
-                }
-                self.archive_explorer.loaded_once = true;
-            }
-            Err(err) => {
-                self.archive_explorer.status_message = Some(err);
-                self.archive_explorer.loaded_once = true;
-            }
-        }
-    }
-
-    /// Handles `SharedKeybind` stream actions (`j`/`k`/`g`/`G`/`Enter`/`o`/`Alt+o`/`D`/`r`)
+    /// Handles `SharedKeybind` stream actions (`j`/`k`/`g`/`G`/`t`/`b`/`Enter`/`o`/`Alt+o`/`D`/`r`)
     /// with an optional Vim-style `CountPrefix` when the active tab is `scry://archive`.
     pub(super) fn handle_archive_explorer_stream_action_with_count(
         &mut self,
@@ -459,24 +571,48 @@ where
             return HostEffects::none();
         };
         let body_active = self.archive_explorer.is_body_search_active();
-        let len = if body_active {
-            self.archive_explorer.body_hits.len()
-        } else {
-            self.archive_explorer.entries.len()
-        };
+        let len = self.archive_explorer.active_item_count();
         let repeats = count.unwrap_or(1).max(1) as usize;
+        let mut fx = HostEffects::none();
         match action {
             SharedStreamAction::Next | SharedStreamAction::ScrollDown => {
                 if len > 0 {
-                    self.archive_explorer.focused_idx =
-                        self.archive_explorer.focused_idx.saturating_add(repeats).min(len - 1);
+                    self.archive_explorer.focused_idx = self
+                        .archive_explorer
+                        .focused_idx
+                        .saturating_add(repeats)
+                        .min(len - 1);
+                    if let Some(item_key) =
+                        self.archive_explorer.item_key_at(self.archive_explorer.focused_idx)
+                    {
+                        fx.archive_scroll_ops.push(ScrollOp::AlignItem {
+                            item_key,
+                            sub_path: None,
+                            slot: ScrollSlot::Card,
+                            mode: ScrollAlignMode::FocusStep { is_down: true },
+                        });
+                    }
                 }
-                HostEffects::none()
+                fx
             }
             SharedStreamAction::Prev | SharedStreamAction::ScrollUp => {
-                self.archive_explorer.focused_idx =
-                    self.archive_explorer.focused_idx.saturating_sub(repeats);
-                HostEffects::none()
+                if len > 0 {
+                    self.archive_explorer.focused_idx = self
+                        .archive_explorer
+                        .focused_idx
+                        .saturating_sub(repeats);
+                    if let Some(item_key) =
+                        self.archive_explorer.item_key_at(self.archive_explorer.focused_idx)
+                    {
+                        fx.archive_scroll_ops.push(ScrollOp::AlignItem {
+                            item_key,
+                            sub_path: None,
+                            slot: ScrollSlot::Card,
+                            mode: ScrollAlignMode::FocusStep { is_down: false },
+                        });
+                    }
+                }
+                fx
             }
             SharedStreamAction::PageDown => {
                 if len > 0 {
@@ -485,35 +621,102 @@ where
                         .focused_idx
                         .saturating_add(repeats.saturating_mul(5))
                         .min(len - 1);
+                    if let Some(item_key) =
+                        self.archive_explorer.item_key_at(self.archive_explorer.focused_idx)
+                    {
+                        fx.archive_scroll_ops.push(ScrollOp::AlignItem {
+                            item_key,
+                            sub_path: None,
+                            slot: ScrollSlot::Card,
+                            mode: ScrollAlignMode::FocusStep { is_down: true },
+                        });
+                    }
                 }
-                HostEffects::none()
+                fx
             }
             SharedStreamAction::PageUp => {
-                self.archive_explorer.focused_idx = self
-                    .archive_explorer
-                    .focused_idx
-                    .saturating_sub(repeats.saturating_mul(5));
-                HostEffects::none()
+                if len > 0 {
+                    self.archive_explorer.focused_idx = self
+                        .archive_explorer
+                        .focused_idx
+                        .saturating_sub(repeats.saturating_mul(5));
+                    if let Some(item_key) =
+                        self.archive_explorer.item_key_at(self.archive_explorer.focused_idx)
+                    {
+                        fx.archive_scroll_ops.push(ScrollOp::AlignItem {
+                            item_key,
+                            sub_path: None,
+                            slot: ScrollSlot::Card,
+                            mode: ScrollAlignMode::FocusStep { is_down: false },
+                        });
+                    }
+                }
+                fx
             }
             SharedStreamAction::Top | SharedStreamAction::Bottom if count.is_some() => {
                 if len > 0 {
-                    self.archive_explorer.focused_idx =
-                        repeats.saturating_sub(1).min(len - 1);
+                    let prev = self.archive_explorer.focused_idx;
+                    self.archive_explorer.focused_idx = repeats.saturating_sub(1).min(len - 1);
+                    if let Some(item_key) =
+                        self.archive_explorer.item_key_at(self.archive_explorer.focused_idx)
+                    {
+                        fx.archive_scroll_ops.push(ScrollOp::AlignItem {
+                            item_key,
+                            sub_path: None,
+                            slot: ScrollSlot::Card,
+                            mode: ScrollAlignMode::FocusStep {
+                                is_down: self.archive_explorer.focused_idx >= prev,
+                            },
+                        });
+                    }
                 }
-                HostEffects::none()
+                fx
             }
             SharedStreamAction::Top => {
                 self.archive_explorer.focused_idx = 0;
-                HostEffects::none()
+                if len > 0 {
+                    fx.archive_scroll_ops.push(ScrollOp::SnapTop);
+                }
+                fx
             }
             SharedStreamAction::Bottom => {
                 if len > 0 {
                     self.archive_explorer.focused_idx = len - 1;
+                    fx.archive_scroll_ops.push(ScrollOp::SnapBottom);
                 }
-                HostEffects::none()
+                fx
+            }
+            SharedStreamAction::AlignTop => {
+                if len > 0
+                    && let Some(item_key) = self
+                        .archive_explorer
+                        .item_key_at(self.archive_explorer.focused_idx.min(len - 1))
+                {
+                    fx.archive_scroll_ops.push(ScrollOp::AlignItem {
+                        item_key,
+                        sub_path: None,
+                        slot: ScrollSlot::Card,
+                        mode: ScrollAlignMode::AlignEdge { align_top: true },
+                    });
+                }
+                fx
+            }
+            SharedStreamAction::AlignBottom => {
+                if len > 0
+                    && let Some(item_key) = self
+                        .archive_explorer
+                        .item_key_at(self.archive_explorer.focused_idx.min(len - 1))
+                {
+                    fx.archive_scroll_ops.push(ScrollOp::AlignItem {
+                        item_key,
+                        sub_path: None,
+                        slot: ScrollSlot::Card,
+                        mode: ScrollAlignMode::AlignEdge { align_top: false },
+                    });
+                }
+                fx
             }
             SharedStreamAction::FocusFilter => {
-                let mut fx = HostEffects::none();
                 fx.focus_requests.push(ShellFocusRequest::ArchiveSearchInput);
                 fx
             }
@@ -539,39 +742,15 @@ where
                 }
             }
             SharedStreamAction::CopyUrl => {
-                let target_url = if body_active {
-                    self.archive_explorer
-                        .body_hits
-                        .get(self.archive_explorer.focused_idx)
-                        .map(|h| h.url.clone())
-                } else {
-                    self.archive_explorer
-                        .entries
-                        .get(self.archive_explorer.focused_idx)
-                        .map(|e| e.url.clone())
-                };
-                if let Some(url) = target_url {
-                    let mut fx = HostEffects::none();
+                if let Some(url) = self.archive_explorer.focused_url() {
                     fx.clipboard_writes.push(ClipboardPayload::Text(url));
-                    self.archive_explorer.status_message = Some("Copied URL to clipboard".to_string());
-                    fx
-                } else {
-                    HostEffects::none()
+                    self.archive_explorer.status_message =
+                        Some("Copied URL to clipboard".to_string());
                 }
+                fx
             }
             SharedStreamAction::OpenInBrowser => {
-                let target_url = if body_active {
-                    self.archive_explorer
-                        .body_hits
-                        .get(self.archive_explorer.focused_idx)
-                        .map(|h| h.url.clone())
-                } else {
-                    self.archive_explorer
-                        .entries
-                        .get(self.archive_explorer.focused_idx)
-                        .map(|e| e.url.clone())
-                };
-                if let Some(url) = target_url
+                if let Some(url) = self.archive_explorer.focused_url()
                     && !self.settings.profile().is_sandboxed
                 {
                     let _ = crate::launch_external_url(
@@ -593,34 +772,17 @@ where
                         ArchiveExplorerAction::ConfirmDelete,
                     );
                 }
-                let target_url = if body_active {
-                    self.archive_explorer
-                        .body_hits
-                        .get(self.archive_explorer.focused_idx)
-                        .map(|h| h.url.clone())
-                } else {
-                    self.archive_explorer
-                        .entries
-                        .get(self.archive_explorer.focused_idx)
-                        .map(|e| e.url.clone())
-                };
-                if let Some(url) = target_url {
+                if let Some(url) = self.archive_explorer.focused_url() {
                     match action {
                         SharedStreamAction::OpenPrivate
                         | SharedStreamAction::OpenPrivateBackground => {
                             let bg = action == SharedStreamAction::OpenPrivateBackground;
-                            let mut fx = HostEffects::none();
                             let mut ws_fx = scry_core::WorkspaceEffects::default();
-                            let target_wid = window_id
-                                .or_else(|| self.workspace.focused_id())
-                                .or_else(|| self.workspace.window_ids().first().copied());
-                            let Some(wid) = target_wid else {
+                            let Some((wid, active_id)) =
+                                self.resolve_archive_target_window_and_tab(window_id)
+                            else {
                                 return fx;
                             };
-                            let active_id = self
-                                .workspace
-                                .window(wid)
-                                .and_then(|w| w.tab_tree().active_tab_id);
                             if let Some(parsed_nav) =
                                 self.resolve_url_to_nav(&url, None, true, false, &mut fx)
                             {
@@ -650,6 +812,7 @@ where
                         .get(self.archive_explorer.focused_idx)
                         .cloned()
                 {
+                    let title = archive_entry_display_title(&entry).to_string();
                     self.handle_archive_explorer_action(
                         window_id,
                         ArchiveExplorerAction::RequestDelete {
@@ -657,7 +820,7 @@ where
                             site: entry.site,
                             container: entry.container,
                             thread_id: entry.thread_id,
-                            title: entry.title,
+                            title,
                         },
                     )
                 } else {
@@ -687,9 +850,51 @@ where
                 self.archive_explorer.plugin_filter = filter
                     .map(|s| s.trim().to_ascii_lowercase())
                     .filter(|s| !s.is_empty() && s != "all");
+                self.archive_explorer.site_filter = None;
+                self.archive_explorer.container_filter = None;
+                self.archive_explorer.available_sites.clear();
+                self.archive_explorer.available_containers.clear();
+                self.archive_explorer.focused_idx = 0;
                 self.archive_explorer.pending_delete = None;
                 self.archive_explorer.status_message = None;
                 self.spawn_archive_explorer_refresh()
+            }
+            ArchiveExplorerAction::SetSiteFilter(site) => {
+                self.archive_explorer.site_filter = site
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+                self.archive_explorer.container_filter = None;
+                self.archive_explorer.available_containers.clear();
+                self.archive_explorer.focused_idx = 0;
+                self.archive_explorer.pending_delete = None;
+                self.spawn_archive_explorer_refresh()
+            }
+            ArchiveExplorerAction::SetContainerFilter(container) => {
+                self.archive_explorer.container_filter = container
+                    .map(|s| s.trim().trim_matches('/').to_string())
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+                self.archive_explorer.focused_idx = 0;
+                self.archive_explorer.pending_delete = None;
+                self.spawn_archive_explorer_refresh()
+            }
+            ArchiveExplorerAction::SetSortOrder(order) => {
+                self.archive_explorer.sort_order = order;
+                self.archive_explorer.focused_idx = 0;
+                self.archive_explorer.pending_delete = None;
+                self.spawn_archive_explorer_refresh()
+            }
+            ArchiveExplorerAction::CycleSortOrder => {
+                self.archive_explorer.sort_order = self.archive_explorer.sort_order.next();
+                self.archive_explorer.focused_idx = 0;
+                self.archive_explorer.pending_delete = None;
+                self.spawn_archive_explorer_refresh()
+            }
+            ArchiveExplorerAction::FocusEntry(idx) => {
+                let len = self.archive_explorer.active_item_count();
+                if len > 0 {
+                    self.archive_explorer.focused_idx = idx.min(len - 1);
+                }
+                HostEffects::none()
             }
             ArchiveExplorerAction::SetQuery(q) => {
                 self.archive_explorer.query = q;
@@ -730,16 +935,10 @@ where
             ArchiveExplorerAction::OpenEntry { url, background } => {
                 let mut fx = HostEffects::none();
                 let mut ws_fx = scry_core::WorkspaceEffects::default();
-                let target_wid = window_id
-                    .or_else(|| self.workspace.focused_id())
-                    .or_else(|| self.workspace.window_ids().first().copied());
-                let Some(wid) = target_wid else {
+                let Some((wid, active_id)) = self.resolve_archive_target_window_and_tab(window_id)
+                else {
                     return fx;
                 };
-                let active_id = self
-                    .workspace
-                    .window(wid)
-                    .and_then(|w| w.tab_tree().active_tab_id);
                 if let Some(parsed_nav) =
                     self.resolve_url_to_nav(&url, None, false, false, &mut fx)
                 {

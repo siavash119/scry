@@ -340,12 +340,16 @@ impl BrowserShell {
                                 ShellMessage::Plugin,
                             )
                         } else if route.is_archive() {
-                            crate::archive_explorer::view_archive_explorer(
+                            crate::archive_explorer::view_archive_explorer_virtualized(
                                 self.core.archive_explorer(),
+                                &self.archive_stream,
+                                &self.media_cache,
                                 content_palette,
+                                view_ctx.window_size.height,
+                                self.core.settings().smooth_wheel_scrolling,
+                                move |a| ShellMessage::ArchiveExplorer(window_id, a),
+                                ShellMessage::ArchiveExplorerStream,
                             )
-                            .map(move |a| ShellMessage::ArchiveExplorer(window_id, a))
-                            .boxed()
                         } else if let Some(unclaimed_url) = route.unclaimed_url() {
                             let model = self.core.unclaimed_url_view_model(unclaimed_url);
                             view_unclaimed_url_tab_from_model(&model, &p)

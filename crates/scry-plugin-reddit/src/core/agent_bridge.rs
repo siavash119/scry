@@ -413,6 +413,7 @@ impl PluginAgentOps for RedditAgentOps {
             replies_count: tree.submission.num_comments as u64,
             is_full_media_archived: false,
             folder_path: Some(store.root_dir().to_path_buf()),
+            thumbnail_path: None,
         })
     }
 

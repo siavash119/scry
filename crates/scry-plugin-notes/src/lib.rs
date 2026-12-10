@@ -1190,6 +1190,7 @@ impl scry_runtime::PluginAgentOps for NotesAgentOps {
                 replies_count: doc.paragraphs.len() as u64,
                 is_full_media_archived: true,
                 folder_path: Some(ctx.plugin_data_dir.clone()),
+                thumbnail_path: None,
             })
             .collect();
         entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp_unix));
