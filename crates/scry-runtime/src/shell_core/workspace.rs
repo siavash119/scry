@@ -1375,10 +1375,7 @@ where
             for ch in self.chrome.values_mut() {
                 ch.clear_tab_ephemeral(*tid);
             }
-            fx.view_events.push(ViewLifecycleStep::TabClosed {
-                except_plugin_id: None,
-                tab_id: *tid,
-            });
+            fx.view_events.push(ViewLifecycleStep::TabClosed { tab_id: *tid });
         }
         for (wid, tid, _, is_priv) in &ws_fx.restored_tabs {
             if self
@@ -1406,9 +1403,18 @@ where
             }
         }
         for (_, tid, route, _) in &ws_fx.background_opened_tabs {
-            fx.view_events.push(ViewLifecycleStep::TabClosed {
+            let had_other_owner = self
+                .router
+                .as_ref()
+                .any_other_plugin_has_live_tab(Some(&route.plugin_id), *tid);
+            if had_other_owner {
+                let purged = self.media.purge_tab_ephemeral(*tid);
+                fx.purged_private_media_keys.extend(purged);
+            }
+            fx.view_events.push(ViewLifecycleStep::TabViewReset {
                 except_plugin_id: Some(route.plugin_id.clone()),
                 tab_id: *tid,
+                evict_media: had_other_owner,
             });
         }
         for (wid, tid, kind, _) in &ws_fx.activated_tabs {
@@ -1421,9 +1427,18 @@ where
                     .map(|(pid, _)| pid.to_string()),
                 ShellTabKind::Blank => None,
             };
-            fx.view_events.push(ViewLifecycleStep::TabClosed {
+            let had_other_owner = self
+                .router
+                .as_ref()
+                .any_other_plugin_has_live_tab(keep_pid.as_deref(), *tid);
+            if had_other_owner {
+                let purged = self.media.purge_tab_ephemeral(*tid);
+                fx.purged_private_media_keys.extend(purged);
+            }
+            fx.view_events.push(ViewLifecycleStep::TabViewReset {
                 except_plugin_id: keep_pid,
                 tab_id: *tid,
+                evict_media: had_other_owner,
             });
         }
         let live_tab_ids = self.workspace.all_live_tab_ids();

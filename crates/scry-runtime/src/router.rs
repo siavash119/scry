@@ -1620,6 +1620,18 @@ impl RuntimeRouter {
             .is_some_and(|e| e.plugin.has_live_tab(tab_id))
     }
 
+    /// Returns `true` if any plugin other than `except_plugin_id` currently owns a live tab
+    /// state for `tab_id` (e.g., before cross-plugin navigation replaces it).
+    pub fn any_other_plugin_has_live_tab(
+        &self,
+        except_plugin_id: Option<&str>,
+        tab_id: TabId,
+    ) -> bool {
+        self.entries
+            .iter()
+            .any(|e| except_plugin_id != Some(e.plugin.id()) && e.plugin.has_live_tab(tab_id))
+    }
+
     pub fn take_plugin_mutated_tabs(&mut self, plugin_id: &str) -> HashSet<TabId> {
         self.entries
             .iter_mut()
