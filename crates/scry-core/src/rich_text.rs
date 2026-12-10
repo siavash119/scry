@@ -594,6 +594,11 @@ pub fn decode_html_entities(input: &str) -> String {
 
             for _ in 0..12 {
                 if let Some(&next_ch) = chars.peek() {
+                    if next_ch == '&' {
+                        // Do not consume a subsequent `&` so the outer loop can decode
+                        // a valid entity immediately following a stray `&` (e.g. `&&amp;`).
+                        break;
+                    }
                     chars.next();
                     if next_ch == ';' {
                         matched = true;
@@ -832,6 +837,54 @@ fn push_md_text<Link>(
     out.push(span);
 }
 
+fn find_markdown_link_label_end(after_bracket: &str) -> Option<usize> {
+    let mut chars = after_bracket.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                // Skip escaped punctuation inside label (e.g. `\[` or `\]`).
+                if chars.peek().is_some_and(|(_, next)| next.is_ascii_punctuation()) {
+                    let _ = chars.next();
+                }
+            }
+            '[' => return None,
+            ']' => {
+                if after_bracket.get(idx + 1..)?.starts_with('(') {
+                    return Some(idx);
+                }
+                return None;
+            }
+            '\n' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn find_markdown_link_url_end(after_mid: &str) -> Option<usize> {
+    let mut paren_depth = 0usize;
+    let mut chars = after_mid.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                if chars.peek().is_some_and(|(_, next)| next.is_ascii_punctuation()) {
+                    let _ = chars.next();
+                }
+            }
+            '(' => paren_depth += 1,
+            ')' => {
+                if paren_depth == 0 {
+                    return Some(idx);
+                }
+                paren_depth -= 1;
+            }
+            '\n' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 fn unescape_markdown_punctuation(input: &str) -> std::borrow::Cow<'_, str> {
     if !input.contains('\\') {
         return std::borrow::Cow::Borrowed(input);
@@ -983,11 +1036,11 @@ fn parse_markdown_inline<Link, F>(
             continue;
         }
 
-        // 4. Markdown link: [label](url)
+        // 4. Markdown link: [label](url) (rejecting nested/stray brackets and balancing parens in URL)
         if let Some(after_bracket) = rem.strip_prefix('[')
-            && let Some(mid_rel) = after_bracket.find("](")
+            && let Some(mid_rel) = find_markdown_link_label_end(after_bracket)
             && let Some(after_mid) = after_bracket.get(mid_rel + 2..)
-            && let Some(close_rel) = after_mid.find(')')
+            && let Some(close_rel) = find_markdown_link_url_end(after_mid)
         {
             let label = after_bracket.get(..mid_rel).unwrap_or("");
             let url = after_mid.get(..close_rel).unwrap_or("").trim();
@@ -1332,5 +1385,35 @@ mod tests {
             !joined.contains('\u{FFFC}'),
             "U+FFFC Object Replacement Character must be stripped, got: {joined:?}"
         );
+    }
+
+    #[test]
+    fn decode_html_entities_preserves_valid_entity_after_stray_ampersand_and_md_links_balance_parens() {
+        assert_eq!(decode_html_entities("&&amp; a&b&lt;c"), "&& a&b<c");
+
+        let md = "See [Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)) and [note] then [docs](https://rust-lang.org).";
+        let spans = parse_markdown_spans(md, |t| match t {
+            MarkdownLinkTarget::Url(u) => Some(SampleLink::Url(u.to_string())),
+            _ => None,
+        });
+        assert!(
+            spans.iter().any(|s| {
+                s.text == "Rust"
+                    && s.link
+                        == Some(SampleLink::Url(
+                            "https://en.wikipedia.org/wiki/Rust_(programming_language)".to_string(),
+                        ))
+            }),
+            "balanced parens in Markdown link URL must not truncate: {spans:?}"
+        );
+        assert!(
+            spans.iter().any(|s| {
+                s.text == "docs"
+                    && s.link == Some(SampleLink::Url("https://rust-lang.org".to_string()))
+            }),
+            "preceding stray [note] must not be swallowed into later [docs](url) label: {spans:?}"
+        );
+        let joined: String = spans.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(joined, "See Rust and [note] then docs.");
     }
 }

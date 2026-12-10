@@ -25,6 +25,22 @@ pub fn view_media_lightbox<'a>(
     theme: AppPalette,
     on_action: impl Fn(MediaLightboxAction) -> ShellMessage + Copy + 'a,
 ) -> Element<'a, ShellMessage> {
+    view_media_lightbox_with_modifiers(
+        state,
+        media,
+        theme,
+        iced::keyboard::Modifiers::default(),
+        on_action,
+    )
+}
+
+pub fn view_media_lightbox_with_modifiers<'a>(
+    state: &'a MediaLightboxState,
+    media: &'a MediaCache,
+    theme: AppPalette,
+    modifiers: iced::keyboard::Modifiers,
+    on_action: impl Fn(MediaLightboxAction) -> ShellMessage + Copy + 'a,
+) -> Element<'a, ShellMessage> {
     let p = theme;
 
     let backdrop = mouse_area(
@@ -40,7 +56,32 @@ pub fn view_media_lightbox<'a>(
     .boxed();
 
     let top_bar = opaque(build_top_bar(state, &p, on_action)).boxed();
-    let viewport = build_viewport(state, media, &p, on_action);
+    let is_fit_mode = matches!(state.zoom, scry_runtime::MediaLightboxZoom::Fit);
+    let current_image = state
+        .current_item()
+        .filter(|item| !matches!(item.kind, CardMediaTileKind::Video));
+    let fit_image_dims = if is_fit_mode {
+        current_image.and_then(|item| {
+            let handle = resolve_lightbox_handle(item, media)?;
+            resolve_natural_dimensions(item, media, &handle)
+        })
+    } else {
+        None
+    };
+    let raw_viewport = build_viewport(state, media, &p, on_action);
+    let viewport = if current_image.is_some() {
+        LightboxWheelZoom {
+            child: raw_viewport,
+            zoom_without_modifier: is_fit_mode,
+            modifiers,
+            fit_image_dims,
+            on_zoom_in: on_action(MediaLightboxAction::ZoomIn),
+            on_zoom_out: on_action(MediaLightboxAction::ZoomOut),
+        }
+        .boxed()
+    } else {
+        raw_viewport
+    };
 
     let mut layout_col = column![top_bar, viewport]
         .spacing(0)
@@ -276,6 +317,8 @@ fn build_viewport<'a>(
     }
 
     // Fit mode (or fallback when natural dimensions are unknown).
+    // Clicks inside the aspect-fitted image bounds are captured by `LightboxWheelZoom`,
+    // while clicks on the dark letterboxed margin fall through to `backdrop` to dismiss.
     let fitted = image(handle)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -287,10 +330,10 @@ fn build_viewport<'a>(
         .align_x(Horizontal::Center)
         .align_y(Vertical::Center)
         .padding(Padding {
-            top: 16.0,
-            right: 24.0,
-            bottom: 16.0,
-            left: 24.0,
+            top: FIT_VIEWPORT_PAD_Y,
+            right: FIT_VIEWPORT_PAD_X,
+            bottom: FIT_VIEWPORT_PAD_Y,
+            left: FIT_VIEWPORT_PAD_X,
         })
         .boxed()
 }
@@ -466,6 +509,195 @@ fn resolve_natural_dimensions(
         .resolve_full_dimensions(item.media_key.clone())
         .or(item.natural_dims)
         .or_else(|| handle_pixel_dimensions(handle))
+}
+
+struct LightboxWheelZoom<'a, Message> {
+    child: Element<'a, Message>,
+    zoom_without_modifier: bool,
+    modifiers: iced::keyboard::Modifiers,
+    fit_image_dims: Option<(u32, u32)>,
+    on_zoom_in: Message,
+    on_zoom_out: Message,
+}
+
+const FIT_VIEWPORT_PAD_X: f32 = 24.0;
+const FIT_VIEWPORT_PAD_Y: f32 = 16.0;
+
+fn fit_contained_image_bounds(
+    viewport_bounds: iced::Rectangle,
+    natural_dims: (u32, u32),
+) -> iced::Rectangle {
+    let avail_w = (viewport_bounds.width - 2.0 * FIT_VIEWPORT_PAD_X).max(1.0);
+    let avail_h = (viewport_bounds.height - 2.0 * FIT_VIEWPORT_PAD_Y).max(1.0);
+    let nat_w = natural_dims.0.max(1) as f32;
+    let nat_h = natural_dims.1.max(1) as f32;
+    let scale = (avail_w / nat_w).min(avail_h / nat_h);
+    let draw_w = nat_w * scale;
+    let draw_h = nat_h * scale;
+    let x = viewport_bounds.x + FIT_VIEWPORT_PAD_X + (avail_w - draw_w) * 0.5;
+    let y = viewport_bounds.y + FIT_VIEWPORT_PAD_Y + (avail_h - draw_h) * 0.5;
+    iced::Rectangle {
+        x,
+        y,
+        width: draw_w,
+        height: draw_h,
+    }
+}
+
+impl<'a, Message> iced::advanced::widget::Meta for LightboxWheelZoom<'a, Message> {}
+
+impl<'a, Message: Clone + 'a> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for LightboxWheelZoom<'a, Message>
+{
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.child));
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        self.child.size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        iced::advanced::Widget::layout(&mut self.child, &mut tree.children[0], renderer, limits);
+        tree.size = tree.children[0].size;
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        iced::advanced::Widget::operate(
+            &mut self.child,
+            &mut tree.children[0],
+            layout,
+            viewport,
+            renderer,
+            operation,
+        );
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        if let iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) =
+            event
+            && let Some(dims) = self.fit_image_dims
+            && let Some(pos) = cursor.position()
+            && fit_contained_image_bounds(layout.bounds(), dims).contains(pos)
+        {
+            // Swallow left-clicks on the fitted image itself so they do not fall through
+            // to the backdrop `mouse_area` and close the lightbox; clicks in the letterbox
+            // margin outside the image bounds still dismiss cleanly.
+            shell.capture_event();
+            return;
+        }
+        if let iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta }) = event
+            && cursor.is_over(layout.bounds())
+            && (self.zoom_without_modifier
+                || self.modifiers.command()
+                || self.modifiers.control())
+        {
+            let dy = match delta {
+                iced::mouse::ScrollDelta::Lines { y, .. } => *y,
+                iced::mouse::ScrollDelta::Pixels { y, .. } => *y,
+            };
+            if dy > 0.0 {
+                shell.publish(self.on_zoom_in.clone());
+                shell.capture_event();
+                return;
+            } else if dy < 0.0 {
+                shell.publish(self.on_zoom_out.clone());
+                shell.capture_event();
+                return;
+            }
+        }
+        iced::advanced::Widget::update(
+            &mut self.child,
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        iced::advanced::Widget::mouse_interaction(
+            &self.child,
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        iced::advanced::Widget::draw(
+            &self.child,
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: iced::Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        iced::advanced::Widget::overlay(
+            &mut self.child,
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+            window,
+        )
+    }
 }
 
 #[cfg(test)]

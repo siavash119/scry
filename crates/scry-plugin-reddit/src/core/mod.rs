@@ -3030,6 +3030,19 @@ impl PluginCore for RedditCore {
             .map(|s| (scry_runtime::StreamScrollerKind::Primary, s.stream.scroll_y))
     }
 
+    fn tab_refresh_wave(
+        &self,
+        tab_id: TabId,
+        snapshot: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> scry_core::RefreshWave {
+        snapshot
+            .tabs
+            .get(tab_id)
+            .map_or_else(scry_core::RefreshWave::default, |s| {
+                scry_core::RefreshWave::from_active(s.loading)
+            })
+    }
+
     fn on_event(
         &mut self,
         ctx: PluginUpdateContext,

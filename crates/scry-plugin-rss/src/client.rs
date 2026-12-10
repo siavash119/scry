@@ -264,16 +264,30 @@ impl RssClient {
             .http
             .get(url)
             .header(USER_AGENT, user_agent)
+            .header(ACCEPT, scry_runtime::http::IMAGE_ACCEPT_HEADER)
             .send()
             .await
             .map_err(|e| format!("Failed to fetch RSS media {url}: {e}"))?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {} fetching RSS media {url}", resp.status()));
         }
-        resp.bytes()
+        let is_html_ct = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| {
+                let lower = ct.to_ascii_lowercase();
+                lower.starts_with("text/html") || lower.starts_with("application/xhtml")
+            });
+        let bytes = resp
+            .bytes()
             .await
             .map(|b| b.to_vec())
-            .map_err(|e| format!("Failed to read RSS media body {url}: {e}"))
+            .map_err(|e| format!("Failed to read RSS media body {url}: {e}"))?;
+        if is_html_ct || looks_like_html(&bytes) {
+            return Err(format!("Rejected HTML response for RSS media {url}"));
+        }
+        Ok(bytes)
     }
 }
 
@@ -563,6 +577,16 @@ pub fn html_to_plain_text(html: &str) -> String {
     while i < len {
         if bytes[i] == b'<' {
             let tag_start = i + 1;
+            let starts_tag_like = tag_start < len
+                && (bytes[tag_start].is_ascii_alphabetic()
+                    || matches!(bytes[tag_start], b'/' | b'!' | b'?'));
+            if !starts_tag_like {
+                if skip_tag.is_none() {
+                    out.push('<');
+                }
+                i += 1;
+                continue;
+            }
             let mut j = tag_start;
             let mut in_quote: Option<u8> = None;
             while j < len {
@@ -579,6 +603,12 @@ pub fn html_to_plain_text(html: &str) -> String {
                 j += 1;
             }
             if j >= len {
+                // No closing `>` exists anywhere in the remainder; emit tail verbatim in O(N).
+                if skip_tag.is_none()
+                    && let Some(tail) = html.get(i..)
+                {
+                    out.push_str(tail);
+                }
                 break;
             }
             let tag_end = j;
@@ -850,5 +880,58 @@ mod tests {
             other => panic!("expected Network error from blocked redirect, got {other:?}"),
         }
         let _ = server.await;
+    }
+
+    #[test]
+    fn html_to_plain_text_preserves_plain_text_less_than_comparisons_and_unclosed_angle() {
+        assert_eq!(
+            html_to_plain_text("a < b && c > d"),
+            "a < b && c > d"
+        );
+        assert_eq!(
+            html_to_plain_text("Price < 10 dollars and <b>bold</b>"),
+            "Price < 10 dollars and bold"
+        );
+        assert_eq!(
+            html_to_plain_text("unclosed <tag without end keeps text"),
+            "unclosed <tag without end keeps text"
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_media_bytes_sends_image_accept_and_rejects_html_200() {
+        let client = RssClient::new(50, true);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        let server = tokio::spawn(async move {
+            let mut captured = String::new();
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                if let Ok(n) = sock.read(&mut buf).await {
+                    captured = String::from_utf8_lossy(&buf[..n]).to_string();
+                }
+                let body = "<!DOCTYPE html><html><body>blocked</body></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+            captured
+        });
+
+        let url = format!("http://{addr}/img.png");
+        let err = client
+            .fetch_media_bytes(&url, "scry-test")
+            .await
+            .expect_err("HTML 200 media response must be rejected");
+        assert!(err.contains("Rejected HTML response"), "unexpected err: {err}");
+        let req = server.await.expect("server join");
+        assert!(
+            req.to_ascii_lowercase().contains("accept: image/webp,image/png"),
+            "expected image Accept header, got: {req}"
+        );
     }
 }

@@ -1013,12 +1013,14 @@ fn render_unified_feed(
     } else {
         format!("📁 {folder_title}")
     };
+    let refresh_wave = shell.core.unified_feed_refresh_wave(container_id);
     Frame::NONE
         .fill(p.bg_surface)
         .stroke(Stroke::new(1.0, p.border_subtle))
         .inner_margin(Margin::symmetric(12, 6))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(title_str)
                         .size(title_pt + 1.0)
@@ -1055,7 +1057,7 @@ fn render_unified_feed(
                 {
                     toggle_sort = true;
                 }
-                if ui_toolbar_refresh_button(ui, scry_core::RefreshWave::default(), &p).clicked() {
+                if ui_toolbar_refresh_button(ui, refresh_wave, &p).clicked() {
                     refresh_clicked = true;
                 }
                 let flt_resp = ui.add(
@@ -1071,11 +1073,9 @@ fn render_unified_feed(
                 if flt_resp.changed() {
                     filter_changed = Some(filter_buf);
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("+ New Child Tab").clicked() {
-                        add_child = true;
-                    }
-                });
+                if ui.small_button("+ New Child Tab").clicked() {
+                    add_child = true;
+                }
             });
         });
 

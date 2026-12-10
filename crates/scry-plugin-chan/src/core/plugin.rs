@@ -1362,6 +1362,17 @@ impl PluginCore for ChanCore {
         }
     }
 
+    fn tab_refresh_wave(
+        &self,
+        tab_id: TabId,
+        snapshot: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> scry_core::RefreshWave {
+        snapshot
+            .tabs
+            .get(tab_id)
+            .map_or_else(scry_core::RefreshWave::default, |s| s.manual_refresh_wave())
+    }
+
     fn tab_scroll_restore(
         &self,
         state: PluginStateRef<'_, Self::Route, Self::TabState>,

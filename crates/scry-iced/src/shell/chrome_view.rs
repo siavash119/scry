@@ -611,10 +611,11 @@ impl BrowserShell {
             && self.core.media_lightbox().is_open
             && self.core.media_lightbox().window_id == Some(wid)
         {
-            layers.push(crate::media_lightbox::view_media_lightbox(
+            layers.push(crate::media_lightbox::view_media_lightbox_with_modifiers(
                 self.core.media_lightbox(),
                 &self.media_cache,
                 content_palette,
+                self.current_modifiers,
                 ShellMessage::MediaLightbox,
             ));
         }
@@ -776,6 +777,7 @@ impl BrowserShell {
                         filter_query: self.core.unified_feed_filter_query(container_id),
                         collapsed_stub_reasons: surface.collapsed_stub_reasons,
                         child_tab_count: surface.child_tab_count,
+                        refresh_wave: self.core.unified_feed_refresh_wave(container_id),
                         modifiers: view_ctx.modifiers,
                         palette: p,
                     },

@@ -626,6 +626,13 @@ trait ErasedPluginCore: Send + 'static {
         media: &MediaStore,
     ) -> bool;
 
+    fn tab_refresh_wave_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        media: &MediaStore,
+    ) -> scry_core::RefreshWave;
+
     fn is_panel_active_erased(
         &self,
         workspace: &ShellWorkspace,
@@ -1260,6 +1267,16 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         };
         self.core
             .has_feed_items(tab_id, typed, self.snapshot(workspace, Some(tab_id), media))
+    }
+
+    fn tab_refresh_wave_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        media: &MediaStore,
+    ) -> scry_core::RefreshWave {
+        self.core
+            .tab_refresh_wave(tab_id, self.snapshot(workspace, Some(tab_id), media))
     }
 
     fn is_panel_active_erased(
@@ -3588,6 +3605,52 @@ impl RuntimeRouter {
             }
         }
         false
+    }
+
+    /// Aggregates active manual [`scry_core::RefreshWave`] progress across all enabled descendant
+    /// view tabs of a UnifiedFeed container.
+    pub fn collect_refresh_wave(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_tree: &TabTree<PluginRoute>,
+        container_id: TabId,
+        media: &MediaStore,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> scry_core::RefreshWave {
+        let mut descendants = Vec::new();
+        collect_view_descendants(tab_tree, container_id, &mut descendants);
+        let mut total_all = 0usize;
+        let mut active_count = 0usize;
+        for (tid, route) in descendants {
+            if !self.is_plugin_enabled(&route.plugin_id, shell_settings, is_standalone) {
+                continue;
+            }
+            if let Some(entry) = self
+                .entries
+                .iter()
+                .find(|e| e.plugin.id() == route.plugin_id)
+            {
+                total_all += 1;
+                if entry
+                    .plugin
+                    .tab_refresh_wave_erased(workspace, tid, media)
+                    .is_active()
+                {
+                    active_count += 1;
+                }
+            }
+        }
+        if active_count == 0 {
+            scry_core::RefreshWave::default()
+        } else if total_all <= 1 {
+            scry_core::RefreshWave::single_active()
+        } else {
+            scry_core::RefreshWave {
+                done: total_all.saturating_sub(active_count) as u32,
+                total: total_all as u32,
+            }
+        }
     }
 
     pub fn collect_feed_items(

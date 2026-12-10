@@ -324,6 +324,25 @@ where
         (items, collapsed_stub_reasons)
     }
 
+    /// Returns the aggregated manual [`scry_core::RefreshWave`] across all enabled descendant tabs
+    /// of a UnifiedFeed container.
+    pub fn unified_feed_refresh_wave(&self, container_id: TabId) -> scry_core::RefreshWave {
+        let Some(wid) = self.workspace.window_containing_tab(container_id) else {
+            return scry_core::RefreshWave::default();
+        };
+        let Some(win) = self.workspace.window(wid) else {
+            return scry_core::RefreshWave::default();
+        };
+        self.router.as_ref().collect_refresh_wave(
+            &self.workspace,
+            win.tab_tree(),
+            container_id,
+            &self.media,
+            &self.settings,
+            self.settings.profile().is_standalone,
+        )
+    }
+
     pub(super) fn handle_unified_feed_stream_action_internal(
         &mut self,
         container_id: TabId,

@@ -553,6 +553,27 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         self
     }
 
+    pub fn push_fixed_button(
+        mut self,
+        label: impl Into<String>,
+        width_px: f32,
+        on_press: Message,
+    ) -> Self {
+        let p = self.palette;
+        let btn = button(
+            container(text(label.into()).size(12).color(p.text_primary))
+                .width(Length::Fill)
+                .center_x(Length::Fill),
+        )
+        .width(Length::Fixed(width_px))
+        .padding([4, 8])
+        .style(move |_theme, status| toolbar_button_style(&p, status))
+        .on_press(on_press)
+        .boxed();
+        self.left_items.push(btn);
+        self
+    }
+
     pub fn push_right_button(mut self, label: impl Into<String>, on_press: Message) -> Self {
         self.right_items
             .push(toolbar_button(label, &self.palette, on_press));

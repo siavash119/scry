@@ -576,6 +576,11 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         self.stream.suppress_next_scroll_focus_clamp = true;
     }
 
+    /// Drains all queued [`ScrollOp`]s for non-virtualized subviews (e.g. RSS article reader).
+    pub fn drain_pending_scroll_ops(&mut self) -> Vec<ScrollOp> {
+        std::mem::take(&mut self.pending_ops)
+    }
+
     /// Returns `true` when `VirtualList` hit its per-pass 1,000-row cap while walking down from
     /// row 0 after a reset and has not yet reached the visible viewport.
     pub fn is_catching_up_rows(&self) -> bool {
@@ -1053,7 +1058,14 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         let vp_h = viewport_height.max(200.0);
 
         match mode {
-            ScrollAlignMode::FocusStep { is_down: true } if item_h <= vp_h - 2.0 * DEFAULT_SCROLL_INSET => {
+            ScrollAlignMode::FocusStep { is_down: true }
+                if item_h <= vp_h - 2.0 * DEFAULT_SCROLL_INSET =>
+            {
+                (top + item_h - (vp_h - DEFAULT_SCROLL_INSET)).max(0.0)
+            }
+            ScrollAlignMode::FocusStep { is_down: false }
+                if item_h > vp_h - 2.0 * DEFAULT_SCROLL_INSET =>
+            {
                 (top + item_h - (vp_h - DEFAULT_SCROLL_INSET)).max(0.0)
             }
             ScrollAlignMode::AlignEdge { align_top: false } => {

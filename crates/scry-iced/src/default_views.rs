@@ -514,6 +514,7 @@ pub struct UnifiedFeedViewContext<'a, 'b> {
     pub filter_query: &'a str,
     pub collapsed_stub_reasons: std::collections::HashMap<u64, String>,
     pub child_tab_count: usize,
+    pub refresh_wave: scry_core::RefreshWave,
     pub modifiers: iced::keyboard::Modifiers,
     pub palette: AppPalette,
 }
@@ -1136,9 +1137,9 @@ pub fn view_container_unified_feed<'a>(
     let filter_query = ctx.filter_query;
     let collapsed_stub_reasons = ctx.collapsed_stub_reasons;
     let toolbar = toolbar_builder
-        .push_button(sort_label, DefaultViewMessage::ToggleFeedSortOrder)
+        .push_fixed_button(sort_label, 92.0, DefaultViewMessage::ToggleFeedSortOrder)
         .refresh_wave(
-            scry_core::RefreshWave::default(),
+            ctx.refresh_wave,
             DefaultViewMessage::RefreshUnifiedFeed(container_id),
         )
         .search_for_tab(

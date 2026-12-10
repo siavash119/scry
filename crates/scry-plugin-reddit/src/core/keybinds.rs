@@ -903,19 +903,104 @@ impl RedditCore {
             other => {
                 if let Some(nested_cmd) = other.as_nested_stream_command() {
                     struct RedditFlatTreeSnapshot {
-                        focused_idx: usize,
-                        neighbors: Option<FlatTreeNeighbors>,
+                        neighbors_by_idx: Vec<Option<FlatTreeNeighbors>>,
                         last_top_level: Option<usize>,
                     }
 
                     impl FlatNestedTree for RedditFlatTreeSnapshot {
                         fn neighbors(&self, idx: usize) -> Option<FlatTreeNeighbors> {
-                            (idx == self.focused_idx).then_some(self.neighbors).flatten()
+                            self.neighbors_by_idx.get(idx).copied().flatten()
                         }
 
                         fn last_top_level_idx(&self) -> Option<usize> {
                             self.last_top_level
                         }
+                    }
+
+                    fn build_reddit_flat_tree_snapshot(
+                        sess: &RedditTabSession,
+                        settings: &crate::RedditSettings,
+                        key_count: usize,
+                    ) -> (RedditFlatTreeSnapshot, Option<String>) {
+                        let mut neighbors_by_idx = vec![None; key_count];
+                        let Some((_, roots)) =
+                            sess.project_thread_tree(settings, TimestampDisplayMode::SystemTime)
+                        else {
+                            return (
+                                RedditFlatTreeSnapshot {
+                                    neighbors_by_idx,
+                                    last_top_level: None,
+                                },
+                                None,
+                            );
+                        };
+                        if !neighbors_by_idx.is_empty() {
+                            neighbors_by_idx[0] = Some(FlatTreeNeighbors {
+                                parent_idx: None,
+                                first_child_idx: roots.first().map(|n| n.item_key as usize),
+                                prev_sibling_idx: None,
+                                next_sibling_idx: None,
+                            });
+                        }
+                        let mut focused_comment_id = None;
+                        let target_idx = if key_count == 0 {
+                            0
+                        } else {
+                            sess.stream.focused_idx.min(key_count - 1)
+                        };
+                        fn walk(
+                            siblings: &[crate::core::RedditNestedCardNode],
+                            parent_idx: Option<usize>,
+                            target_idx: usize,
+                            out: &mut [Option<FlatTreeNeighbors>],
+                            focused_comment_id: &mut Option<String>,
+                        ) {
+                            for (i, node) in siblings.iter().enumerate() {
+                                let idx = node.item_key as usize;
+                                if idx == target_idx {
+                                    *focused_comment_id =
+                                        node.card_key.strip_prefix("c:").map(str::to_string);
+                                }
+                                if let Some(slot) = out.get_mut(idx) {
+                                    *slot = Some(FlatTreeNeighbors {
+                                        parent_idx,
+                                        first_child_idx: node
+                                            .children
+                                            .first()
+                                            .map(|c| c.item_key as usize),
+                                        prev_sibling_idx: i
+                                            .checked_sub(1)
+                                            .and_then(|pi| siblings.get(pi))
+                                            .map(|n| n.item_key as usize),
+                                        next_sibling_idx: siblings
+                                            .get(i + 1)
+                                            .map(|n| n.item_key as usize),
+                                    });
+                                }
+                                walk(
+                                    &node.children,
+                                    Some(idx),
+                                    target_idx,
+                                    out,
+                                    focused_comment_id,
+                                );
+                            }
+                        }
+                        walk(
+                            &roots,
+                            None,
+                            target_idx,
+                            &mut neighbors_by_idx,
+                            &mut focused_comment_id,
+                        );
+                        let last_top_level = roots.last().map(|n| n.item_key as usize);
+                        (
+                            RedditFlatTreeSnapshot {
+                                neighbors_by_idx,
+                                last_top_level,
+                            },
+                            focused_comment_id,
+                        )
                     }
 
                     let mut load_more_target: Option<RedditLinkTarget> = None;
@@ -942,39 +1027,28 @@ impl RedditCore {
 
                         let mut nav_comment_id: Option<String> = None;
                         let mut res: NestedStreamOutcome<String> = if use_flat_tree {
-                            let nav_opt = matches!(
+                            let needs_tree = matches!(
                                 nested_cmd,
                                 NestedStreamCommand::Stream(
-                                    StreamCommand::Next | StreamCommand::Prev
+                                    StreamCommand::Next
+                                        | StreamCommand::Prev
+                                        | StreamCommand::Bottom
                                 ) | NestedStreamCommand::NestParent
                                     | NestedStreamCommand::NestChild
-                            )
-                            .then(|| {
-                                sess.find_comment_nav_neighbors(&self.settings, cur_idx as u64)
-                            })
-                            .flatten();
-                            nav_comment_id = nav_opt.as_ref().and_then(|n| n.comment_id.clone());
-                            let last_top_level =
-                                (nested_cmd == NestedStreamCommand::Stream(StreamCommand::Bottom))
-                                    .then(|| {
-                                        sess.project_thread_tree(
-                                            &self.settings,
-                                            TimestampDisplayMode::SystemTime,
-                                        )
-                                        .and_then(|(_, roots)| {
-                                            roots.last().map(|n| n.item_key as usize)
-                                        })
-                                    })
-                                    .flatten();
-                            let snap = RedditFlatTreeSnapshot {
-                                focused_idx: cur_idx,
-                                neighbors: nav_opt.map(|n| FlatTreeNeighbors {
-                                    parent_idx: n.parent_key.map(|k| k as usize),
-                                    first_child_idx: n.first_child_key.map(|k| k as usize),
-                                    prev_sibling_idx: n.prev_sibling_key.map(|k| k as usize),
-                                    next_sibling_idx: n.next_sibling_key.map(|k| k as usize),
-                                }),
-                                last_top_level,
+                            );
+                            let snap = if needs_tree {
+                                let (snap, cid) = build_reddit_flat_tree_snapshot(
+                                    sess,
+                                    &self.settings,
+                                    keys.len(),
+                                );
+                                nav_comment_id = cid;
+                                snap
+                            } else {
+                                RedditFlatTreeSnapshot {
+                                    neighbors_by_idx: Vec::new(),
+                                    last_top_level: None,
+                                }
                             };
                             sess.stream.execute_flat_nested_command_with_count(
                                 nested_cmd,
@@ -1005,19 +1079,11 @@ impl RedditCore {
                                     .iter()
                                     .map(|(k, _)| reddit_card_stream_key(k))
                                     .collect();
-                                let next_nav = sess
-                                    .find_comment_nav_neighbors(&self.settings, cur_idx as u64)
-                                    .map(|n| FlatTreeNeighbors {
-                                        parent_idx: n.parent_key.map(|k| k as usize),
-                                        first_child_idx: n.first_child_key.map(|k| k as usize),
-                                        prev_sibling_idx: n.prev_sibling_key.map(|k| k as usize),
-                                        next_sibling_idx: n.next_sibling_key.map(|k| k as usize),
-                                    });
-                                let snap = RedditFlatTreeSnapshot {
-                                    focused_idx: cur_idx,
-                                    neighbors: next_nav,
-                                    last_top_level: None,
-                                };
+                                let (snap, _) = build_reddit_flat_tree_snapshot(
+                                    sess,
+                                    &self.settings,
+                                    next_keys.len(),
+                                );
                                 res = sess.stream.execute_flat_nested_command(
                                     NestedStreamCommand::NestChild,
                                     &next_keys,
