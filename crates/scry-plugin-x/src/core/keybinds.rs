@@ -807,6 +807,29 @@ impl XCore {
             }
             SharedStreamAction::OpenExternalMedia => {
                 if let Some(post) = self.focused_post_in_tab(&state, tab_id) {
+                    if let Some(n) = count
+                        && !post.media.is_empty()
+                        && let Some(tab) = state.tab_mut(tab_id)
+                    {
+                        let target_tile = (n as usize)
+                            .saturating_sub(1)
+                            .min(post.media.len().saturating_sub(1));
+                        let target_u8 = target_tile as u8;
+                        if let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus {
+                            let _ = tab
+                                .stream
+                                .set_active_attachment_at_path(path.as_slice().to_vec(), target_tile);
+                            tab.stream.sub_focus = Some(XSubKey::NestedPost {
+                                path,
+                                media_tile: Some(target_u8),
+                            });
+                        } else {
+                            let _ = tab
+                                .stream
+                                .set_active_attachment_at_path(vec![post.status_id], target_tile);
+                            tab.stream.sub_focus = Some(XSubKey::MediaTile(target_u8));
+                        }
+                    }
                     return self.update(
                         ctx,
                         state,
@@ -1063,8 +1086,27 @@ impl XCore {
             ),
             ACTION_PREV_SUBTAB => self.cycle_route_subtab(ctx, state, tab_id, false),
             ACTION_NEXT_SUBTAB => self.cycle_route_subtab(ctx, state, tab_id, true),
+            super::ACTION_TOGGLE_PIN_POST => {
+                if let Some(post) = self.focused_post_in_tab(&state, tab_id) {
+                    return self.update(
+                        ctx,
+                        state,
+                        XMessage::TogglePinPost {
+                            tab_id,
+                            status_id: post.status_id,
+                        },
+                    );
+                }
+                PluginOutcome::none()
+            }
             ACTION_TOGGLE_LOCATION_PICKER => {
-                if matches!(state.route(tab_id), Some(XRoute::Trends { .. })) {
+                if matches!(
+                    state.route(tab_id),
+                    Some(XRoute::Trends {
+                        explore_tab: None,
+                        ..
+                    })
+                ) {
                     return self.update(ctx, state, XMessage::ToggleTrendLocationPicker(tab_id));
                 }
                 PluginOutcome::none()

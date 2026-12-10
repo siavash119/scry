@@ -87,8 +87,8 @@ use crate::model::timeline::{
 
 pub use self::composer::{
     ACTION_BOOKMARK_FOCUSED, ACTION_LIKE_FOCUSED, ACTION_QUOTE_FOCUSED, ACTION_REPOST_FOCUSED,
-    ACTION_TOGGLE_LONG_FORM, X_COMPOSER_PANEL_KEY, XComposerLane, XComposerState,
-    composer_keybind_specs,
+    ACTION_RESET_COMPOSER_TO_NEW_POST, ACTION_TOGGLE_LONG_FORM, ACTION_TOGGLE_PIN_POST,
+    X_COMPOSER_PANEL_KEY, XComposerLane, XComposerState, composer_keybind_specs,
 };
 
 pub const X_PLUGIN_ID: &str = "x";
@@ -3253,23 +3253,22 @@ impl XCore {
                     need_orig_att = Some((leaf_sid, post.media[next_tile].clone()));
                 }
             }
-            let mut out = PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                tab_id,
-                scroller: StreamScrollerKind::Primary,
-                op: ScrollOp::AlignItem {
-                    item_key: clamp_stream_item_key(root_id),
-                    sub_path: Some(path.as_slice().to_vec()),
-                    slot: ScrollSlot::for_media_attachment(next_tile),
-                    mode: if now_expanded {
-                        ScrollAlignMode::ExpandedMedia {
+            let mut out = PluginOutcome::none();
+            if now_expanded {
+                out = out.with_scroll_intent(ScrollIntent {
+                    tab_id,
+                    scroller: StreamScrollerKind::Primary,
+                    op: ScrollOp::AlignItem {
+                        item_key: clamp_stream_item_key(root_id),
+                        sub_path: Some(path.as_slice().to_vec()),
+                        slot: ScrollSlot::for_media_attachment(next_tile),
+                        mode: ScrollAlignMode::ExpandedMedia {
                             is_expanded: true,
                             is_selected: true,
-                        }
-                    } else {
-                        ScrollAlignMode::FocusStep { is_down: forward }
+                        },
                     },
-                },
-            });
+                });
+            }
             if let Some((owner_sid, att)) = need_orig_att {
                 out = out.with_task(self.spawn_orig_download(
                     tab_id, owner_sid, &att, persist, pinned, is_priv,
@@ -3326,23 +3325,22 @@ impl XCore {
             }
         }
 
-        let mut out = PluginOutcome::none().with_scroll_intent(ScrollIntent {
-            tab_id,
-            scroller: StreamScrollerKind::Primary,
-            op: ScrollOp::AlignItem {
-                item_key: clamp_stream_item_key(post.status_id),
-                sub_path: Some(vec![u64::from(next_u8)]),
-                slot: ScrollSlot::for_media_attachment(next_tile),
-                mode: if now_expanded {
-                    ScrollAlignMode::ExpandedMedia {
+        let mut out = PluginOutcome::none();
+        if now_expanded {
+            out = out.with_scroll_intent(ScrollIntent {
+                tab_id,
+                scroller: StreamScrollerKind::Primary,
+                op: ScrollOp::AlignItem {
+                    item_key: clamp_stream_item_key(post.status_id),
+                    sub_path: Some(vec![u64::from(next_u8)]),
+                    slot: ScrollSlot::for_media_attachment(next_tile),
+                    mode: ScrollAlignMode::ExpandedMedia {
                         is_expanded: true,
                         is_selected: true,
-                    }
-                } else {
-                    ScrollAlignMode::FocusStep { is_down: forward }
+                    },
                 },
-            },
-        });
+            });
+        }
         if let Some((owner_sid, att)) = need_orig_att {
             out = out.with_task(self.spawn_orig_download(
                 tab_id, owner_sid, &att, persist, pinned, is_priv,
@@ -4473,7 +4471,14 @@ impl PluginCore for XCore {
                 let is_priv = state.is_tab_private(tab_id);
                 let tab = state.tab_or_default(tab_id, is_priv);
                 tab.location_picker_open = !tab.location_picker_open;
-                PluginOutcome::none()
+                if tab.location_picker_open {
+                    PluginOutcome::none().with_focus_target(scry_runtime::FocusTarget::PluginInput {
+                        role: scry_runtime::PluginInputRole::Custom("trend_location_filter"),
+                        select_all: true,
+                    })
+                } else {
+                    PluginOutcome::none()
+                }
             }
             XMessage::SetTrendLocationFilter { tab_id, query } => {
                 let is_priv = state.is_tab_private(tab_id);

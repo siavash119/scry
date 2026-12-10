@@ -15,6 +15,15 @@ pub fn show_archive_explorer(
     state: &ArchiveExplorerState,
     palette: &AppPalette,
 ) -> Option<ArchiveExplorerAction> {
+    show_archive_explorer_with_focus(ui, state, palette, false)
+}
+
+pub fn show_archive_explorer_with_focus(
+    ui: &mut Ui,
+    state: &ArchiveExplorerState,
+    palette: &AppPalette,
+    focus_search: bool,
+) -> Option<ArchiveExplorerAction> {
     let p = *palette;
     let mut action: Option<ArchiveExplorerAction> = None;
 
@@ -42,6 +51,9 @@ pub fn show_archive_explorer(
                     .hint_text(hint_text)
                     .margin(Margin::symmetric(10, 7)),
             );
+            if focus_search {
+                search_resp.request_focus();
+            }
             if search_resp.changed() && action.is_none() {
                 action = Some(ArchiveExplorerAction::SetQuery(query_buf));
             }

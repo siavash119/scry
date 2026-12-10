@@ -1370,6 +1370,11 @@ impl BrowserShell {
                         crate::settings_view::settings_search_input_id(is_window),
                     ));
                 }
+                ShellFocusRequest::ArchiveSearchInput => {
+                    tasks.push(focus_and_select_all(
+                        crate::archive_explorer::archive_search_input_id(),
+                    ));
+                }
                 ShellFocusRequest::TabRenameInput(rid) => {
                     tasks.push(focus_and_select_all(tab_rename_input_id(
                         self.to_iced_wid(rid),
@@ -2679,9 +2684,10 @@ impl BrowserShell {
                 forward: false,
             }),
             SearchBarMessage::Submit => {
+                let forward = !self.core.current_modifiers().shift;
                 let step_task = self.dispatch_core(ShellAction::SearchStep {
                     window_id: Some(wid),
-                    forward: true,
+                    forward,
                 });
                 let unfocus_task = iced::advanced::widget::operate(
                     iced::advanced::widget::operation::focusable::unfocus(),

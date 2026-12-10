@@ -184,9 +184,15 @@ fn x_plugin_zero_unwrap_zero_cross_toolkit_contamination_and_zero_keybind_collis
         ("like_focused_post", "f", scry_core::KeybindScope::Tab),
         ("bookmark_focused_post", "s", scry_core::KeybindScope::Tab),
         ("repost_focused_post", "R", scry_core::KeybindScope::Tab),
+        ("toggle_pin_post", "p", scry_core::KeybindScope::Tab),
         (
             "toggle_composer_long_form",
             "Alt+m",
+            scry_core::KeybindScope::Panel("x_composer".to_string()),
+        ),
+        (
+            "reset_composer_to_new_post",
+            "Alt+Shift+n",
             scry_core::KeybindScope::Panel("x_composer".to_string()),
         ),
     ];

@@ -106,6 +106,46 @@ pub struct RedditNestedCardNode {
     pub children: Vec<RedditNestedCardNode>,
 }
 
+/// Minimum comfortable outer width (px at `1.0x` font scale) for an indented Reddit reply card
+/// before deeper replies flatten vertically at the same width instead of squeezing narrower.
+pub const MIN_REDDIT_NESTED_COMMENT_WIDTH_PX: f32 = 360.0;
+
+/// Computes the scaled minimum comfortable outer width (px) for an indented Reddit reply card.
+pub fn min_readable_nested_comment_width_px(font_scale: f32) -> f32 {
+    (MIN_REDDIT_NESTED_COMMENT_WIDTH_PX * font_scale.max(0.5)).clamp(260.0, 520.0)
+}
+
+impl RedditNestedCardNode {
+    /// Maximum descendant nesting depth below this node (`0` for a leaf comment).
+    pub fn max_descendant_depth(&self) -> u16 {
+        self.children
+            .iter()
+            .map(|c| 1u16.saturating_add(c.max_descendant_depth()))
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+/// Computes the effective max outer width for a root Reddit comment card so deeply nested reply
+/// subtrees can widen their parent container into unused viewport space (up to `stream_avail_w`)
+/// rather than squeezing nested replies inside a narrow root card.
+pub fn effective_reddit_nested_root_max_width(
+    root: &RedditNestedCardNode,
+    max_visual_depth: u16,
+    rail_overhead_px: f32,
+    stream_avail_w: f32,
+) -> f32 {
+    if root.spec.max_width_px <= 0.0 {
+        return 0.0;
+    }
+    let indent_levels = root.max_descendant_depth().min(max_visual_depth);
+    if indent_levels == 0 {
+        return root.spec.max_width_px;
+    }
+    let expanded = root.spec.max_width_px + f32::from(indent_levels) * rail_overhead_px.max(0.0);
+    expanded.min(stream_avail_w.max(root.spec.max_width_px))
+}
+
 /// Owned, toolkit-independent card projection rendered by both `RedditIcedView` and
 /// `RedditEguiView`.
 #[derive(Debug, Clone)]

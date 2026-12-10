@@ -1500,7 +1500,7 @@ pub fn show_nested_card_rail_with_indent<R>(
             rail_origin = ui.cursor().min;
             ui.add_space(indent);
             let top_y = ui.cursor().min.y;
-            let res = add_contents(ui);
+            let res = ui.vertical(|ui| add_contents(ui)).inner;
             let bot_y = ui.min_rect().max.y.max(top_y + 2.0);
             child_min_y = top_y;
             child_max_y = bot_y;
@@ -1600,6 +1600,54 @@ mod tests {
             "egui nested child card min.x ({}) must be indented by padding + NESTED_CARD_RAIL_INDENT ({})",
             focused_rail.inner.card_rect.min.x,
             expected_nested_x
+        );
+    }
+
+    #[test]
+    fn test_egui_show_nested_card_rail_stacks_multiple_flattened_cards_vertically() {
+        let palette = crate::DARK_PALETTE;
+        let ctx = egui::Context::default();
+        let mut first_rect = Rect::NOTHING;
+        let mut second_rect = Rect::NOTHING;
+
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = show_nested_card_rail(ui, false, false, &palette, |ui| {
+                        let r1 = UniversalCard::new(10, &palette)
+                            .outer_width(Some(320.0))
+                            .padding(8)
+                            .body(|ui| {
+                                ui.label("Parent comment at max indent");
+                            })
+                            .show(ui);
+                        ui.add_space(6.0);
+                        let r2 = UniversalCard::new(11, &palette)
+                            .outer_width(Some(320.0))
+                            .padding(8)
+                            .body(|ui| {
+                                ui.label("Flattened child reply");
+                            })
+                            .show(ui);
+                        first_rect = r1.card_rect;
+                        second_rect = r2.card_rect;
+                    });
+                });
+            },
+        );
+        out.textures_delta.clear();
+
+        assert!(
+            second_rect.min.y >= first_rect.max.y,
+            "flattened child card must stack vertically below parent (first={first_rect:?}, second={second_rect:?})"
+        );
+        assert!(
+            (second_rect.min.x - first_rect.min.x).abs() <= 1.0,
+            "flattened child card must align vertically with parent, not sit side-by-side (first={first_rect:?}, second={second_rect:?})"
         );
     }
 }

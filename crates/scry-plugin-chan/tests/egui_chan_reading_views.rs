@@ -9353,10 +9353,10 @@ fn test_egui_multi_attachment_cards_keybinds_gallery_archive_filters_and_8chan_m
         DARK_PALETTE.danger
     );
     let spoiler_sec = section_for("[spoiler]spoilered[/spoiler]");
-    assert_eq!(spoiler_sec.format.color, DARK_PALETTE.text_muted);
-    assert_eq!(spoiler_sec.format.background, DARK_PALETTE.bg_input);
+    assert_eq!(spoiler_sec.format.color, DARK_PALETTE.border_color);
+    assert_eq!(spoiler_sec.format.background, DARK_PALETTE.border_color);
     let star_sec = section_for("**stars**");
-    assert_eq!(star_sec.format.color, DARK_PALETTE.text_muted);
+    assert_eq!(star_sec.format.color, DARK_PALETTE.border_color);
     let code_sec = section_for("fn calc() -> u32");
     assert_eq!(code_sec.format.font_id.family, egui::FontFamily::Monospace);
     assert_eq!(code_sec.format.color, egui_code_text_color(&DARK_PALETTE));

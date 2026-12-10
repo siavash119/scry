@@ -4353,3 +4353,229 @@ async fn reddit_iced_view_renders_shared_four_action_auth_recovery_banner() {
         "rendered banner text must include CookieImportSource selector options, got:\n{joined_text}"
     );
 }
+
+#[test]
+fn test_reddit_h_keybind_on_top_level_comment_stays_on_comment_and_does_not_jump_to_op() {
+    use scry_plugin_reddit::model::comment::{RedditComment, RedditCommentNode};
+    let mut sess = RedditTabSession::default();
+    let settings = RedditSettings::default();
+    sess.thread = Some(RedditCommentTree {
+        submission: RedditSubmission {
+            id: "op1".to_string(),
+            fullname: "t3_op1".to_string(),
+            subreddit: "rust".to_string(),
+            author: "op_user".to_string(),
+            title: "OP Post".to_string(),
+            selftext: "Body".to_string(),
+            permalink: "/r/rust/comments/op1/op_post/".to_string(),
+            url: "https://www.reddit.com/r/rust/comments/op1/op_post/".to_string(),
+            domain: "self.rust".to_string(),
+            score: 10,
+            num_comments: 2,
+            created_utc: 1_700_000_000,
+            flair_text: None,
+            over_18: false,
+            spoiler: false,
+            stickied: false,
+            locked: false,
+            archived: false,
+            media: RedditMediaKind::SelfText,
+            crosspost: None,
+        },
+        roots: vec![RedditCommentNode::Comment {
+            comment: RedditComment {
+                id: "c1".to_string(),
+                fullname: "t1_c1".to_string(),
+                parent_id: "t3_op1".to_string(),
+                author: "top_commenter".to_string(),
+                body: "Top-level comment".to_string(),
+                score: 5,
+                created_utc: 1_700_000_010,
+                depth: 0,
+                is_submitter: false,
+                distinguished: None,
+                stickied: false,
+                author_flair: None,
+                permalink: String::new(),
+                inline_media: Vec::new(),
+            },
+            replies: vec![RedditCommentNode::Comment {
+                comment: RedditComment {
+                    id: "c2".to_string(),
+                    fullname: "t1_c2".to_string(),
+                    parent_id: "t1_c1".to_string(),
+                    author: "nested_replier".to_string(),
+                    body: "Nested reply".to_string(),
+                    score: 3,
+                    created_utc: 1_700_000_020,
+                    depth: 1,
+                    is_submitter: false,
+                    distinguished: None,
+                    stickied: false,
+                    author_flair: None,
+                    permalink: String::new(),
+                    inline_media: Vec::new(),
+                },
+                replies: Vec::new(),
+            }],
+        }],
+    });
+
+    // item_key 0 = OP, 1 = c1 (top-level comment), 2 = c2 (nested reply)
+    let top_nav = sess
+        .find_comment_nav_neighbors(&settings, 1)
+        .expect("top-level comment nav neighbors");
+    assert_eq!(
+        top_nav.parent_key, None,
+        "h (NestParent) on a top-level comment must not jump to OP (item_key 0)"
+    );
+
+    let child_nav = sess
+        .find_comment_nav_neighbors(&settings, 2)
+        .expect("nested reply nav neighbors");
+    assert_eq!(
+        child_nav.parent_key,
+        Some(1),
+        "h (NestParent) on a nested reply must still jump to its parent comment"
+    );
+}
+
+#[test]
+fn test_reddit_fetch_media_bytes_uses_reddit_browser_ua_and_image_accept_referer_headers() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    let (captured_req, bytes) = rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local mock");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut buf = vec![0u8; 4096];
+            let n = stream.read(&mut buf).await.expect("read req");
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            // Minimal valid 1x1 PNG header bytes
+            let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                png_bytes.len()
+            );
+            stream.write_all(header.as_bytes()).await.expect("write hdr");
+            stream.write_all(png_bytes).await.expect("write body");
+            req_text
+        });
+
+        let cookies = scry_runtime::cookies::SharedCookieStore::in_memory();
+        cookies.write(|store| {
+            store.set_domain_user_agent(
+                "reddit.com",
+                Some("Mozilla/5.0 (X11; Linux x86_64) TestBrowser/131.0".to_string()),
+            );
+        });
+        let client = RedditClient::with_base_url(format!("http://{addr}"), cookies, 100, false);
+        let url = format!("http://{addr}/media/sample.png");
+        let body = client
+            .fetch_media_bytes(&url, "scry-reddit/0.1 (desktop reader)")
+            .await
+            .expect("fetch_media_bytes should succeed");
+        let req_text = server.await.expect("server join");
+        (req_text, body)
+    });
+
+    assert!(!bytes.is_empty());
+    let lower = captured_req.to_ascii_lowercase();
+    assert!(
+        lower.contains("user-agent: mozilla/5.0 (x11; linux x86_64) testbrowser/131.0"),
+        "fetch_media_bytes must reuse the imported reddit.com browser User-Agent instead of bare scry UA, got:\n{captured_req}"
+    );
+    assert!(
+        lower.contains("accept: image/webp"),
+        "fetch_media_bytes must send image Accept header (without avif), got:\n{captured_req}"
+    );
+    assert!(
+        lower.contains("referer: https://www.reddit.com/"),
+        "fetch_media_bytes must send Reddit Referer header, got:\n{captured_req}"
+    );
+}
+
+#[test]
+fn test_reddit_nested_comment_parent_widening_and_readable_width_floor() {
+    use scry_core::CardWidthMode;
+    use scry_plugin_reddit::core::card_spec::{
+        RedditCardSpec, RedditNestedCardNode, effective_reddit_nested_root_max_width,
+        min_readable_nested_comment_width_px,
+    };
+
+    let make_spec = |max_width_px: f32| RedditCardSpec {
+        header_items: Vec::new(),
+        body_spans: Vec::new(),
+        media_grid: None,
+        embedded_quote: None,
+        footer_pills: Vec::new(),
+        nesting_depth: 0,
+        is_focused: false,
+        is_selected: false,
+        is_stub: false,
+        width_mode: CardWidthMode::Fixed,
+        max_width_px,
+    };
+
+    let leaf = RedditNestedCardNode {
+        item_key: 1,
+        card_key: "c1".to_string(),
+        raw_depth: 0,
+        spec: make_spec(820.0),
+        children: Vec::new(),
+    };
+    assert_eq!(
+        effective_reddit_nested_root_max_width(&leaf, 5, 48.0, 1400.0),
+        820.0,
+        "standalone comment with no nested replies must keep configured max_width_px"
+    );
+
+    let deep = RedditNestedCardNode {
+        item_key: 1,
+        card_key: "c1".to_string(),
+        raw_depth: 0,
+        spec: make_spec(820.0),
+        children: vec![RedditNestedCardNode {
+            item_key: 2,
+            card_key: "c2".to_string(),
+            raw_depth: 1,
+            spec: make_spec(820.0),
+            children: vec![RedditNestedCardNode {
+                item_key: 3,
+                card_key: "c3".to_string(),
+                raw_depth: 2,
+                spec: make_spec(820.0),
+                children: vec![RedditNestedCardNode {
+                    item_key: 4,
+                    card_key: "c4".to_string(),
+                    raw_depth: 3,
+                    spec: make_spec(820.0),
+                    children: Vec::new(),
+                }],
+            }],
+        }],
+    };
+    assert_eq!(deep.max_descendant_depth(), 3);
+    assert_eq!(
+        effective_reddit_nested_root_max_width(&deep, 5, 48.0, 1400.0),
+        820.0 + 3.0 * 48.0,
+        "parent comment with 3 nested reply levels must widen into unused viewport space"
+    );
+    assert_eq!(
+        effective_reddit_nested_root_max_width(&deep, 5, 48.0, 900.0),
+        900.0,
+        "widened parent comment must clamp cleanly to stream_avail_w"
+    );
+    assert!(
+        min_readable_nested_comment_width_px(1.0) >= 360.0,
+        "readable nested comment width floor must prevent squeezing below 360px at 1.0x"
+    );
+}

@@ -870,7 +870,7 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         );
     }
 
-    // Verify all 42 plugin-specific keybind action IDs are documented in docs/spec/04-*.md.
+    // Verify all 51 plugin-specific keybind action IDs are documented in docs/spec/04-*.md.
     let plugin_specific_action_ids = [
         // Chan (24)
         "jump_to_new_posts",
@@ -897,7 +897,7 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         "archive_cycle_board",
         "archive_rescan",
         "archive_toggle_full_media",
-        // X (14)
+        // X (16)
         "activate_quoted_post",
         "toggle_hide_reposts",
         "toggle_hide_before_op",
@@ -911,11 +911,18 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         "like_focused_post",
         "bookmark_focused_post",
         "repost_focused_post",
+        "toggle_pin_post",
         "toggle_composer_long_form",
-        // Reddit (1 — shares toggle_thread_mode)
-        // RSS (2)
+        "reset_composer_to_new_post",
+        // Reddit (6 — shares toggle_thread_mode, prev_subtab, next_subtab)
+        "cycle_sort",
+        "cycle_time_range",
+        "load_more_listing",
+        // RSS (4)
         "toggle_entry_read",
         "toggle_unread_only",
+        "mark_all_read",
+        "toggle_subscribe",
         // Notes (1)
         "toggle_scratchpad",
     ];

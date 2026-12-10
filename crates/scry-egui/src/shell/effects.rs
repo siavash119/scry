@@ -193,6 +193,7 @@ impl BrowserShell {
                     self.pending_focus_cycle = Some(FocusCycleIntent { reverse });
                 }
                 ShellFocusRequest::FilterPostsInput(tid) => {
+                    self.pending_focus_unified_feed_filter = Some(tid);
                     for pid in self.core.router().registered_ids() {
                         self.pending_plugin_focus
                             .push((pid.to_string(), FocusTarget::FilterPostsInput(tid)));
@@ -210,6 +211,9 @@ impl BrowserShell {
                 }
                 ShellFocusRequest::SettingsSearchInput { is_window } => {
                     self.pending_focus_settings_search = Some(is_window);
+                }
+                ShellFocusRequest::ArchiveSearchInput => {
+                    self.pending_focus_archive_search = true;
                 }
                 ShellFocusRequest::QuickSwitcherInput(wid) => {
                     self.pending_focus_quick_switcher = Some(wid);

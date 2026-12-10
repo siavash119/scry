@@ -7522,6 +7522,18 @@ async fn test_unified_feed_search_bar_match_counts_badges_and_offscreen_jump() {
         !shell.is_search_open(),
         "Ctrl+f must not trigger a hardcoded OpenSearch override when unbound in shell_keybinds"
     );
+    // Ctrl+f on UnifiedFeed focuses the inline `Filter posts...` input instead of opening SearchBar.
+    let ctrl_f_focused = recorder.take();
+    assert_eq!(
+        ctrl_f_focused.len(),
+        1,
+        "Ctrl+f on UnifiedFeed must focus the inline filter input, got {ctrl_f_focused:?}"
+    );
+    assert_ne!(
+        ctrl_f_focused[0],
+        bottom_search_input_id(Some(main_wid)),
+        "Ctrl+f must not focus the bottom SearchBar"
+    );
 
     let _ = shell.update(ShellMessage::KeyPressed {
         window_id: Some(main_wid),

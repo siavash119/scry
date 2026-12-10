@@ -68,10 +68,10 @@ pub fn build_iced_rich_text_spans<'a, Link: Clone>(
             RichTextStyle::Danger => (palette.danger, None, false),
             RichTextStyle::Callout => (palette.accent_orange, Some(palette.bg_input), false),
             RichTextStyle::Spoiler { revealed: false } => {
-                (palette.text_muted, Some(palette.bg_input), false)
+                (palette.border_color, Some(palette.border_color), false)
             }
             RichTextStyle::Spoiler { revealed: true } => {
-                (default_text_color, Some(palette.bg_input), false)
+                (palette.text_primary, Some(palette.bg_card_hover), false)
             }
             RichTextStyle::InlineCode | RichTextStyle::BlockCode => {
                 (code_col, Some(palette.bg_input), true)
@@ -129,6 +129,39 @@ where
     Message: Clone + 'a,
 {
     let eff_size = font_size.max(8.0);
+    let has_hidden_spoiler = !for_screenshot
+        && spans
+            .iter()
+            .any(|s| matches!(s.style, RichTextStyle::Spoiler { revealed: false }));
+    let revealed_child = if has_hidden_spoiler {
+        let revealed_spans_vec: Vec<RichTextSpan<Link>> = spans
+            .iter()
+            .cloned()
+            .map(|mut s| {
+                if matches!(s.style, RichTextStyle::Spoiler { revealed: false }) {
+                    s.style = RichTextStyle::Spoiler { revealed: true };
+                }
+                s
+            })
+            .collect();
+        let built_rev = build_iced_rich_text_spans(
+            &revealed_spans_vec,
+            default_text_color,
+            palette,
+            false,
+        );
+        Some(
+            rich_text(built_rev)
+                .size(eff_size)
+                .color(default_text_color)
+                .width(Length::Fill)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .boxed(),
+        )
+    } else {
+        None
+    };
+
     let built = build_iced_rich_text_spans(spans, default_text_color, palette, !for_screenshot);
     let mut widget = rich_text(built)
         .size(eff_size)
@@ -145,6 +178,7 @@ where
     let slop_px = (eff_size * 0.58).clamp(7.5, 11.0);
     ClickSlopRichText {
         child: widget.boxed(),
+        revealed_child,
         slop_px,
         selectable,
     }
@@ -157,10 +191,12 @@ struct RichClickSlopState {
     pressed_on_link: bool,
     drag_selected_chars: bool,
     custom_link_drag_selection: bool,
+    spoiler_hovered: bool,
 }
 
 struct ClickSlopRichText<'a, Message> {
     child: Element<'a, Message>,
+    revealed_child: Option<Element<'a, Message>>,
     slop_px: f32,
     selectable: bool,
 }
@@ -342,7 +378,11 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
     }
 
     fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
-        tree.diff_children(std::slice::from_mut(&mut self.child));
+        if let Some(ref mut rev) = self.revealed_child {
+            tree.diff_children(&mut [&mut self.child, rev]);
+        } else {
+            tree.diff_children(std::slice::from_mut(&mut self.child));
+        }
     }
 
     fn size(&self) -> Size<Length> {
@@ -356,6 +396,11 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
         limits: &iced::advanced::layout::Limits,
     ) {
         self.child.layout(&mut tree.children[0], renderer, limits);
+        if let Some(ref mut rev) = self.revealed_child
+            && tree.children.len() > 1
+        {
+            rev.layout(&mut tree.children[1], renderer, limits);
+        }
         tree.size = tree.children[0].size;
     }
 
@@ -386,6 +431,19 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
         viewport: &iced::Rectangle,
     ) {
         let st = tree.state.downcast_mut::<RichClickSlopState>();
+        if self.revealed_child.is_some()
+            && matches!(
+                event,
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. })
+                    | iced::Event::Mouse(iced::mouse::Event::CursorLeft)
+            )
+        {
+            let now_hovered = cursor.is_over(layout.bounds());
+            if st.spoiler_hovered != now_hovered {
+                st.spoiler_hovered = now_hovered;
+                shell.request_redraw();
+            }
+        }
         let child_tree = &mut tree.children[0];
 
         match event {
@@ -579,6 +637,21 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
         cursor: iced::advanced::mouse::Cursor,
         viewport: &iced::Rectangle,
     ) {
+        if cursor.is_over(layout.bounds())
+            && let Some(ref rev) = self.revealed_child
+            && tree.children.len() > 1
+        {
+            rev.draw(
+                &tree.children[1],
+                renderer,
+                theme,
+                style,
+                layout,
+                cursor,
+                viewport,
+            );
+            return;
+        }
         self.child.draw(
             &tree.children[0],
             renderer,
