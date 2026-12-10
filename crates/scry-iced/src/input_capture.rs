@@ -459,7 +459,7 @@ mod tests {
     async fn test_focus_and_select_all_operation_selects_full_text_and_isolates_windows() {
         let Some(renderer) = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         else {

@@ -1160,7 +1160,7 @@ mod tests {
     async fn test_floating_panel_overlay_clamps_dynamic_layout_and_isolates_mouse_bounds() {
         let Some(renderer) = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         else {

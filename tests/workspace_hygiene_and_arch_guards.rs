@@ -775,6 +775,8 @@ fn docs_spec_suite_completeness_and_anti_drift_guard() {
         "scry_egui",
         "eframe",
         "tiny-skia",
+        "vello-cpu",
+        "vello_cpu",
         "HashMap<",
         "Vec<",
         "Arc<",

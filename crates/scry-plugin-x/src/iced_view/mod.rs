@@ -2876,7 +2876,7 @@ impl PluginView<XCore> for XIcedView {
     }
 }
 
-/// Renders a toolkit-free [`XScreenshotJob`] to a chrome-free PNG offscreen via `tiny-skia`.
+/// Renders a toolkit-free [`XScreenshotJob`] to a chrome-free PNG offscreen via `vello-cpu`.
 pub fn render_x_screenshot_job(
     job: &XScreenshotJob,
     private_bytes: &SharedPrivateBytes,

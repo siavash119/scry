@@ -1035,7 +1035,7 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
     let renderer = iced::futures::executor::block_on(
         <iced::Renderer as iced::advanced::renderer::Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ),
     )
     .expect("tiny-skia renderer");
@@ -1269,7 +1269,7 @@ fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
     let renderer = iced::futures::executor::block_on(
         <iced::Renderer as iced::advanced::renderer::Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ),
     )
     .expect("tiny-skia renderer");
@@ -1539,7 +1539,7 @@ fn test_post_110426552_media_expand_ui_scale_and_collapse_dimensions() {
     let renderer = iced::futures::executor::block_on(
         <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ),
     )
     .expect("tiny-skia renderer");
@@ -1883,7 +1883,7 @@ fn test_animated_gif_playback_across_virtual_stream_warm_downloaded_and_private_
     let mut renderer = iced::futures::executor::block_on(
         <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ),
     )
     .expect("tiny-skia renderer");
@@ -2169,7 +2169,7 @@ fn test_multi_attachment_expand_scrolls_selected_attachment_not_first() {
     let renderer = iced::futures::executor::block_on(
         <iced::Renderer as iced::advanced::renderer::Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ),
     )
     .expect("tiny-skia renderer");

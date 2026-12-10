@@ -3704,7 +3704,7 @@ fn test_archive_view_large_thread_list_virtualization_and_fast_jk_navigation() {
     let renderer = iced::futures::executor::block_on(
         <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ),
     )
     .expect("tiny-skia renderer");
@@ -3920,7 +3920,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
     let mut renderer = iced::futures::executor::block_on(
         <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ),
     )
     .expect("tiny-skia renderer");
@@ -4149,6 +4149,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
         let mb = resolve_id(&mut root, &mut tree, &renderer, post_media_id(&[610_000]))
             .expect("expanded media bounds")
             .card_screen_bounds;
+        <iced::Renderer as iced::advanced::Renderer>::reset(&mut renderer, viewport);
         root.draw(
             &tree,
             &mut renderer,
@@ -4188,6 +4189,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
         let mut root = app.view();
         tree.diff(&mut root);
         root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        <iced::Renderer as iced::advanced::Renderer>::reset(&mut renderer, viewport);
         root.draw(
             &tree,
             &mut renderer,
@@ -4288,7 +4290,7 @@ async fn test_chan_declarative_settings_sections_text_area_and_sandboxed_browse_
     use iced::widget::text_editor::{Action, Edit, Motion};
     use scry_plugin_chan::gui::app::CHAN_PLUGIN_ID;
 
-    let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+    let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
         .await
         .expect("headless renderer");
 
@@ -4502,7 +4504,7 @@ async fn test_iced_external_archives_and_network_settings_section_renders_and_mu
     use iced::advanced::widget::tree::Tree;
     use scry_runtime::PluginCore as _;
 
-    let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+    let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
         .await
         .expect("headless renderer");
 
@@ -4598,7 +4600,7 @@ async fn test_iced_multi_site_registry_responsive_layout_and_crud_workflow() {
         AppSettings, ChanSettingsState, chan_settings_section_spec,
     };
 
-    let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+    let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
         .await
         .expect("headless renderer");
 

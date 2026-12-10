@@ -112,6 +112,8 @@ Every plugin implements a uniform lifecycle mediated by `PluginContext`:
 ## 5. CLI Entrypoints & Startup Sequence
 
 ### Global Flags
+- `-h`, `--help`, `help`: Print CLI usage and exit `0`.
+- `-V`, `--version`: Print `<app_id> <version>` and exit `0`.
 - `--profile-dir <DIR>`: Run against an isolated sandbox directory.
 - `--toolkit <NAME>`: Select GUI frontend (when multiple toolkits are compiled in).
 - `--no-ipc`: Disable single-instance IPC socket binding and forwarding (allows multiple simultaneous GUI instances against the same profile).

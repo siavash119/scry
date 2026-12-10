@@ -1474,7 +1474,7 @@ mod tests {
 
         let renderer = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("tiny-skia");

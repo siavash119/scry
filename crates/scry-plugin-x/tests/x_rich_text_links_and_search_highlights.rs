@@ -745,7 +745,7 @@ async fn x_inline_rich_text_links_quoted_links_galley_cache_and_search_highlight
 
         let mut renderer = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("tiny-skia");

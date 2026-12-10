@@ -554,7 +554,7 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
     // Headless tiny-skia layout verification for authenticated thread
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");

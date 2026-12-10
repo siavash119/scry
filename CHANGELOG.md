@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to **scry** are documented in this file.
+
+## [0.1.0] — 2026-12-09
+
+Initial public release of **scry**, an offline-first, keyboard-driven Tree Style Tab desktop browser and archiver written in Rust with dual native UI frontends (`iced` and `egui`) and headless CLI/MCP tooling.
+
+### Highlights
+- **Multi-Window Tree Style Tab Shell:** Collapsible hierarchical tabs, cross-window drag-and-drop and tear-off, `PrivateTab` / `PrivateWindow` strict zero-disk-write isolation, per-tab `RouteHistory`, `QuickSwitcher` (`Ctrl+Shift+k`), `Bookmark`s, `VisitHistory`, desktop notifications, `Container` tabs (`PluginMerged`, `UnifiedFeed`, `FolderOverview`), per-tab `RefreshWave` coordination, and fixed-width toolbars.
+- **Built-In Content Plugins:**
+  - **Chan (`chan`):** `4chan` and `8chan.moe` (LynxChan) browsing, `MultiBoard` aggregation, multi-attachment cards, Quick Reply / T-Captcha, `(You)` tracking, FoolFuuka 404 catchup, 4chan X filters, and SQLite (`archive.db`) archiving.
+  - **X (`x`):** Personal-session `x.com` timelines, `Nested` / `Flat` conversation threads, profiles, search, bookmarks, lists, 467-WOEID regional trends, `XComposer` with chunked media uploads, local filter rules, and two-tier SQLite (`x_store.db`) archiving.
+  - **Reddit (`reddit`):** Read-only `reddit.com` / `redd.it` subreddit listings, comment trees with `more` expansion, media galleries, and SQLite (`reddit_store.sqlite`) archiving.
+  - **RSS (`rss`):** Local-first RSS 2.0, Atom 1.0, and JSON Feed 1.1 reader with HTML autodiscovery, OPML 1.0/2.0 import/export, read/unread tracking, and SQLite (`rss_store.sqlite`) archiving.
+  - **Notes (`notes`):** Local-first JSON workspace notes and `"quick_note"` scratchpad panel (available in source/default builds).
+- **Unified Archiving, Media & Screenshots:** Two-tier `RollingCache` / `ThreadArchive` / `FullMediaArchive` retention policies, cross-plugin `ArchiveExplorer` (`scry://archive`), `SavedMedia` export, byte-budgeted `MediaStore`, `MediaLightbox` (`Z`), and chrome-free offscreen PNG `StreamScreenshot`s.
+- **Mouseless Navigation & Filters:** 42 `ShellCommand`s, 57 `SharedKeybind`s, 42 plugin-specific keybinds, Vim-style `CountPrefix` (`[N]j`/`k`, `[N]g`/`G`, `[N]e`/`z`/`Z`), `StreamJumpList`, recursive `InlineReplyTree`, and `CompiledTextMatcher` regex/substring search.
+- **AgentBridge & Local IPC:** Headless `--json` CLI (`fetch`, `search`, `archive`, `export`, `save-media`, `tabs`, `open`), stdio MCP JSON-RPC 2.0 server (`scry mcp`), and local-only `0600` Unix socket / Windows Named Pipe IPC.
+- **Documentation & Clean-Room Spec:** Complete 14-document language-agnostic specification suite (`docs/spec/`) and adapter-scoped Rust implementation guide (`docs/impl/`).
+
+### Known Limitations (`v0.1.0`)
+- macOS (`aarch64`) and Windows (`x86_64`) release binaries are unsigned/un-notarized.
+- RSS feed fetches store `ETag`/`Last-Modified` validators in SQLite but currently send unconditional `GET` requests.
+- Headless offscreen screenshots on `egui` require the default `wgpu` backend (`egui-glow` builds return a capability diagnostic).

@@ -1,6 +1,6 @@
 //! Iced `PluginView<ChanCore>` implementation (`ChanIcedView`), `ChanViewMessage`, UI component event
 //! mappers, two-phase `scroll_ops` bounds resolution, `ChanViewCaches` hydration, `GifAnimation`
-//! visual ticks, and headless `tiny-skia` `PostScreenshot` rasterization.
+//! visual ticks, and headless `vello-cpu` `PostScreenshot` rasterization.
 
 use std::collections::HashSet;
 
@@ -190,7 +190,7 @@ pub fn quick_reply_event(tab_id: Option<TabId>, msg: CoreQuickReplyMessage) -> C
 }
 
 /// Iced presentation surface for [`ChanCore`], owning [`ChanViewCaches`], two-phase scroll bounds
-/// operations, `GifAnimation` visual ticks, and offscreen `tiny-skia` screenshot rasterization.
+/// operations, `GifAnimation` visual ticks, and offscreen `vello-cpu` screenshot rasterization.
 pub struct ChanIcedView {
     pub view_caches: ChanViewCaches,
     smooth_wheel_scrolling: bool,
@@ -1849,10 +1849,10 @@ mod tests {
 
         let renderer = <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
-        .expect("tiny-skia");
+        .expect("vello-cpu");
         let limits = Limits::new(Size::ZERO, Size::new(1024.0, 768.0));
 
         // 1. Ported Thread route renders cleanly

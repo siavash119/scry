@@ -96,7 +96,7 @@ async fn unified_feed_filter_stubs_and_cross_plugin_unicode_regex_search_with_ju
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -635,7 +635,7 @@ async fn unified_feed_hybrid_filter_editor_two_way_syncs_quick_add_toggles_and_t
     let _ = shell.open_settings_tab(Some("appearance"));
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");

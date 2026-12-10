@@ -23,7 +23,7 @@ For portable UI layout, card geometry, theme tokens, and `VirtualStream` contrac
 
 ---
 
-## 3. Offscreen CPU Screenshots (`tiny-skia`)
+## 3. Offscreen CPU Screenshots (`vello-cpu`)
 
-- Executed off the UI thread inside `ScreenshotWorkerPool` via `<iced::Renderer as iced::advanced::renderer::Headless>::new(settings, Some("tiny-skia"))` over pre-hydrated RGBA handles (`MediaStore::without_progressive_async()`).
+- Executed off the UI thread inside `ScreenshotWorkerPool` via `<iced::Renderer as iced::advanced::renderer::Headless>::new(settings, Some("vello-cpu"))` over pre-hydrated RGBA handles (`MediaStore::without_progressive_async()`).
 - Cards rendered with `for_screenshot: true` suppress transient keyboard focus borders (`is_selected = false`) and hover/delete chrome while preserving inline-expanded media, expanded nested replies, collapsed filter stubs, and `(You)` badges.

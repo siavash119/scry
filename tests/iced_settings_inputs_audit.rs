@@ -94,7 +94,7 @@ async fn audit_all_iced_settings_inputs_across_sections_and_widths() {
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");

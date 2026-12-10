@@ -540,7 +540,7 @@ mod tests {
     async fn test_sensitive_blur_nonblocking_on_live_frame_and_sync_in_capture_scope() {
         let mut renderer = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("tiny-skia headless renderer");

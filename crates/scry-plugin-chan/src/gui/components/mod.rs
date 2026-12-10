@@ -146,7 +146,7 @@ pub fn render_flag_badge<'a, Message: 'a>(
             ..Default::default()
         });
 
-    tooltip(flag_content, tooltip_content, tooltip::Position::Top)
+    tooltip(flag_content, tooltip_content).position(tooltip::Position::Top)
         .gap(4.0)
         .boxed()
 }

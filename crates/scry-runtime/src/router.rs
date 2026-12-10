@@ -216,6 +216,11 @@ pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
         Ok(ParsedShellCli::Help) => {
             Ok(RuntimeCliOutcome::Help(format_runtime_shell_help(host, &profile)))
         }
+        Ok(ParsedShellCli::Version) => Ok(RuntimeCliOutcome::Help(format!(
+            "{} {}\n",
+            profile.app_id,
+            env!("CARGO_PKG_VERSION")
+        ))),
         Ok(ParsedShellCli::ShellSubcommand { subcommand, args }) => {
             if subcommand == "screenshot" {
                 if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {

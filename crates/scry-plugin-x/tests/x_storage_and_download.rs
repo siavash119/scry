@@ -957,7 +957,7 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
         use iced::advanced::widget::tree::Tree;
         let renderer = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("headless renderer");

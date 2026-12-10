@@ -1137,7 +1137,7 @@ impl PluginView<RedditCore> for RedditIcedView {
     }
 }
 
-/// Renders a toolkit-free [`RedditScreenshotJob`] to a chrome-free PNG offscreen via `tiny-skia`.
+/// Renders a toolkit-free [`RedditScreenshotJob`] to a chrome-free PNG offscreen via `vello-cpu`.
 pub fn render_reddit_screenshot_job(
     job: &RedditScreenshotJob,
     private_bytes: &SharedPrivateBytes,

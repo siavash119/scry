@@ -789,7 +789,7 @@ impl PluginView<RssCore> for RssIcedView {
     }
 }
 
-/// Renders a toolkit-free [`RssScreenshotJob`] to a chrome-free PNG offscreen via `tiny-skia`.
+/// Renders a toolkit-free [`RssScreenshotJob`] to a chrome-free PNG offscreen via `vello-cpu`.
 pub fn render_rss_screenshot_job(
     job: &RssScreenshotJob,
     private_bytes: &SharedPrivateBytes,

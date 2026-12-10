@@ -2893,7 +2893,7 @@ mod tests {
         let renderer = iced::futures::executor::block_on(
             <iced::Renderer as Headless>::new(
                 iced::advanced::renderer::Settings::default(),
-                Some("tiny-skia"),
+                Some("vello-cpu"),
             ),
         )
         .expect("tiny-skia renderer");
@@ -2976,7 +2976,7 @@ mod tests {
         let renderer = iced::futures::executor::block_on(
             <iced::Renderer as Headless>::new(
                 iced::advanced::renderer::Settings::default(),
-                Some("tiny-skia"),
+                Some("vello-cpu"),
             ),
         )
         .expect("tiny-skia renderer");

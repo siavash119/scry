@@ -72,8 +72,12 @@ release-linux-x86_64:
     - mkdir -p release
     - |
       for frontend in iced egui; do
-        cargo build --release -p scry --no-default-features --features "${frontend},chan,x,reddit,rss"
-        tar -C target/release -czf "release/scry-${frontend}-linux-x86_64.tar.gz" scry
+        cargo build --locked --release -p scry --no-default-features --features "${frontend},chan,x,reddit,rss"
+        STAGE_DIR="release/stage-${frontend}"
+        rm -rf "${STAGE_DIR}" && mkdir -p "${STAGE_DIR}"
+        cp target/release/scry LICENSE README.md "${STAGE_DIR}/"
+        tar -C "${STAGE_DIR}" -czf "release/scry-${frontend}-linux-x86_64.tar.gz" scry LICENSE README.md
+        rm -rf "${STAGE_DIR}"
       done
     - (cd release && LC_ALL=C sha256sum ./*.tar.gz | sed 's| \./| |' | sort -k2 > SHA256SUMS-linux-x86_64.txt)
     - ls -lh release/
@@ -100,8 +104,12 @@ release-windows-x86_64:
     - mkdir -p release
     - |
       for frontend in iced egui; do
-        cargo xwin build --target x86_64-pc-windows-msvc --release -p scry --no-default-features --features "${frontend},chan,x,reddit,rss"
-        (cd target/x86_64-pc-windows-msvc/release && zip -q "$CI_PROJECT_DIR/release/scry-${frontend}-windows-x86_64.zip" scry.exe)
+        cargo xwin build --locked --target x86_64-pc-windows-msvc --release -p scry --no-default-features --features "${frontend},chan,x,reddit,rss"
+        STAGE_DIR="release/stage-win-${frontend}"
+        rm -rf "${STAGE_DIR}" && mkdir -p "${STAGE_DIR}"
+        cp target/x86_64-pc-windows-msvc/release/scry.exe LICENSE README.md "${STAGE_DIR}/"
+        (cd "${STAGE_DIR}" && zip -q "$CI_PROJECT_DIR/release/scry-${frontend}-windows-x86_64.zip" scry.exe LICENSE README.md)
+        rm -rf "${STAGE_DIR}"
       done
     - (cd release && LC_ALL=C sha256sum ./*.zip | sed 's| \./| |' | sort -k2 > SHA256SUMS-windows-x86_64.txt)
     - ls -lh release/

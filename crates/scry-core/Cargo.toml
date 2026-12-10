@@ -4,6 +4,8 @@ description = "Toolkit-independent Tree Style Tab browser model, route history, 
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 serde.workspace = true

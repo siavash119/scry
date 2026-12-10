@@ -98,30 +98,40 @@ package_tar_gz() {
     local bin_dir="$1"
     local bin_name="$2"
     local archive_path="$3"
+    local stage_dir
+    stage_dir="$(mktemp -d)"
+    cp "$bin_dir/$bin_name" "$REPO_ROOT/LICENSE" "$REPO_ROOT/README.md" "$stage_dir/"
     rm -f "$archive_path"
-    tar -C "$bin_dir" -czf "$archive_path" "$bin_name"
+    tar -C "$stage_dir" -czf "$archive_path" "$bin_name" LICENSE README.md
+    rm -rf "$stage_dir"
 }
 
 package_zip() {
     local bin_dir="$1"
     local bin_name="$2"
     local archive_path="$3"
+    local stage_dir
+    stage_dir="$(mktemp -d)"
+    cp "$bin_dir/$bin_name" "$REPO_ROOT/LICENSE" "$REPO_ROOT/README.md" "$stage_dir/"
     rm -f "$archive_path"
     if command -v zip >/dev/null 2>&1; then
-        (cd "$bin_dir" && zip -q "$archive_path" "$bin_name")
+        (cd "$stage_dir" && zip -q "$archive_path" "$bin_name" LICENSE README.md)
     elif command -v python3 >/dev/null 2>&1; then
         python3 -c '
 import os, sys, zipfile
-bin_dir, bin_name, archive_path = sys.argv[1], sys.argv[2], sys.argv[3]
+stage_dir, bin_name, archive_path = sys.argv[1], sys.argv[2], sys.argv[3]
 with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-    zf.write(os.path.join(bin_dir, bin_name), arcname=bin_name)
-' "$bin_dir" "$bin_name" "$archive_path"
+    for name in (bin_name, "LICENSE", "README.md"):
+        zf.write(os.path.join(stage_dir, name), arcname=name)
+' "$stage_dir" "$bin_name" "$archive_path"
     elif command -v 7z >/dev/null 2>&1; then
-        (cd "$bin_dir" && 7z a -tzip "$archive_path" "$bin_name" >/dev/null)
+        (cd "$stage_dir" && 7z a -tzip "$archive_path" "$bin_name" LICENSE README.md >/dev/null)
     else
+        rm -rf "$stage_dir"
         echo "Error: need 'zip', 'python3', or '7z' to create Windows .zip archive." >&2
         exit 1
     fi
+    rm -rf "$stage_dir"
 }
 
 write_checksums() {
@@ -135,9 +145,9 @@ write_checksums() {
         return
     fi
     if command -v sha256sum >/dev/null 2>&1; then
-        (cd "$release_dir" && LC_ALL=C sha256sum ./*.tar.gz ./*.zip 2>/dev/null | sed 's| \./| |' | sort -k2 > "$sums_file")
+        (cd "$release_dir" && shopt -s nullglob && LC_ALL=C sha256sum ./*.tar.gz ./*.zip | sed 's| \./| |' | sort -k2 > "$sums_file")
     elif command -v shasum >/dev/null 2>&1; then
-        (cd "$release_dir" && LC_ALL=C shasum -a 256 ./*.tar.gz ./*.zip 2>/dev/null | sed 's| \./| |' | sort -k2 > "$sums_file")
+        (cd "$release_dir" && shopt -s nullglob && LC_ALL=C shasum -a 256 ./*.tar.gz ./*.zip | sed 's| \./| |' | sort -k2 > "$sums_file")
     fi
 }
 
@@ -163,7 +173,7 @@ build_and_package_one() {
     local bin_dir=""
     if [[ "$os_target" == "$host_target" ]]; then
         echo "==> Building ${pkg} (${features}) natively for ${os_target} (${triple})..."
-        cargo build --release -p "$pkg" --no-default-features --features "$features"
+        cargo build --locked --release -p "$pkg" --no-default-features --features "$features"
         bin_dir="$REPO_ROOT/target/release"
     else
         case "$os_target" in
@@ -175,7 +185,7 @@ build_and_package_one() {
                     exit 1
                 fi
                 echo "==> Cross-building ${pkg} (${features}) for ${os_target} (${triple}) via cargo-xwin..."
-                cargo xwin build --target "$triple" --release -p "$pkg" --no-default-features --features "$features"
+                cargo xwin build --locked --target "$triple" --release -p "$pkg" --no-default-features --features "$features"
                 bin_dir="$REPO_ROOT/target/${triple}/release"
                 ;;
             linux-aarch64|linux-x86_64)
@@ -186,7 +196,7 @@ build_and_package_one() {
                     exit 1
                 fi
                 echo "==> Cross-building ${pkg} (${features}) for ${os_target} (${triple}) via cargo-zigbuild..."
-                cargo zigbuild --target "$triple" --release -p "$pkg" --no-default-features --features "$features"
+                cargo zigbuild --locked --target "$triple" --release -p "$pkg" --no-default-features --features "$features"
                 bin_dir="$REPO_ROOT/target/${triple}/release"
                 ;;
             macos-aarch64)

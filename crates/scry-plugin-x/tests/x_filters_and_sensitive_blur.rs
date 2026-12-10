@@ -355,7 +355,7 @@ async fn x_filter_rules_hide_and_collapse_stub_view_toggles_and_sensitive_blur_w
     let _ = iced_shell.open_settings(Some("x:filters"));
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");

@@ -59,7 +59,7 @@ fn create_standalone_chan_shell(sandbox: &TestSandbox) -> BrowserShell {
 async fn assert_shell_renders_headlessly(shell: &BrowserShell) {
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -75,7 +75,7 @@ async fn assert_shell_renders_headlessly(shell: &BrowserShell) {
 async fn assert_settings_window_renders_headlessly(shell: &BrowserShell) {
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -91,7 +91,7 @@ async fn assert_settings_window_renders_headlessly(shell: &BrowserShell) {
 async fn assert_window_renders_headlessly(shell: &BrowserShell, window_id: iced::window::Id) {
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -1719,7 +1719,7 @@ async fn test_settings_window_5_chan_sections_scrollable_responsive_top_bar_and_
     //    single-column stacking + scrollable plugin panes) and wide (1040x720 left-rail) viewports
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -2416,7 +2416,7 @@ async fn test_settings_zero_collisions_shell_close_overlay_editable_profile_path
     //    and status footer notifications never push settings content vertically!
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -3403,7 +3403,7 @@ async fn test_universal_settings_path_row_text_inputs_picked_paths_and_headless_
     // 4. Headless layout rendering of ALL path sections at narrow and wide viewports
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -3449,7 +3449,7 @@ async fn test_settings_detail_pane_single_subtraction_and_inherit_global_label()
     // 2. Compare direct ChanPlugin::view_settings_section layout at 690px vs double-subtracted 480px
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -4199,7 +4199,7 @@ async fn test_focus_keyboard_capturer_alt_chords_let_through_when_input_focused(
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -4909,7 +4909,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -5865,7 +5865,7 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -6629,7 +6629,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -7317,7 +7317,7 @@ async fn test_unified_feed_search_bar_match_counts_badges_and_offscreen_jump() {
 
     let mut renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");

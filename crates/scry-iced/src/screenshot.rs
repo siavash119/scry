@@ -1,4 +1,4 @@
-//! Headless offscreen `tiny-skia` element-to-PNG screenshot rasterizer and built-in
+//! Headless offscreen `vello-cpu` element-to-PNG screenshot rasterizer and built-in
 //! `UnifiedFeed` screenshot renderer for `scry-iced`.
 
 use std::any::Any;
@@ -17,7 +17,7 @@ use crate::default_views::build_unified_feed_screenshot_cards;
 use crate::media::MediaCache;
 use crate::theme::{AppPalette, CustomColorsExt};
 
-/// Renders an arbitrary `Element<'_, M>` offscreen at `width` using `iced`'s CPU `tiny-skia`
+/// Renders an arbitrary `Element<'_, M>` offscreen at `width` using `iced`'s CPU `vello-cpu`
 /// [`Headless`] renderer and encodes the resulting RGBA buffer as a PNG image.
 pub fn render_element_to_png<M>(
     root: Element<'_, M>,
@@ -38,10 +38,10 @@ pub fn render_element_to_png_with_mode<M>(
     let mut renderer = iced::futures::executor::block_on(
         <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ),
     )
-    .ok_or_else(|| "Failed to initialize headless tiny-skia renderer".to_string())?;
+    .ok_or_else(|| "Failed to initialize headless vello-cpu renderer".to_string())?;
 
     let clamped_width = width.clamp(240.0, 4096.0);
     let min_width = if crop_to_content_width {
@@ -138,7 +138,7 @@ pub fn wrap_screenshot_card_column<'a, M: 'a>(
         .boxed()
 }
 
-/// Renders a prepared [`UnifiedFeedScreenshotJob`] offscreen via `tiny-skia`.
+/// Renders a prepared [`UnifiedFeedScreenshotJob`] offscreen via `vello-cpu`.
 pub fn render_unified_feed_screenshot(
     payload: &(dyn Any + Send + Sync),
     private_bytes: &SharedPrivateBytes,

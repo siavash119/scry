@@ -1669,6 +1669,7 @@ pub enum ParsedShellCli {
         args: Vec<String>,
     },
     Help,
+    Version,
 }
 
 /// Parses command-line arguments (excluding `argv[0]`) for either:
@@ -1696,6 +1697,9 @@ where
     let first = raw[0].as_str();
     if matches!(first, "-h" | "--help" | "help") {
         return Ok(ParsedShellCli::Help);
+    }
+    if matches!(first, "-V" | "--version") {
+        return Ok(ParsedShellCli::Version);
     }
 
     if let Some((plugin_id, subcommands)) = standalone_plugin {
@@ -1872,6 +1876,7 @@ pub fn format_shell_help(
 \x20   -p, --private-window      Open a Private Window (no local session, history, or media saved)\n\
 \x20   --background, --bg        Open tabs in the background without stealing window focus\n\
 \x20   --profile-dir <DIR>       Use <DIR> for config, data, cache, and single-instance IPC socket\n\
+\x20   -V, --version             Print version information\n\
 \x20   -h, --help                Print this help message\n",
     );
 
