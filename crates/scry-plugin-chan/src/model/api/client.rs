@@ -3004,7 +3004,7 @@ impl ChanClient {
                 .get(url)
                 .header("User-Agent", ua)
                 .header("Referer", referer)
-                .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                .header("Accept", scry_runtime::http::IMAGE_ACCEPT_HEADER)
                 .header("Accept-Language", "en-US,en;q=0.9");
             if let Some(cookie_hdr) = self.effective_cookie_header_for_url(url) {
                 req = req.header("Cookie", cookie_hdr);
@@ -3946,7 +3946,7 @@ impl ChanClient {
                 let mut req = no_redirect
                     .get(&url)
                     .header("User-Agent", &eff_ua)
-                    .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                    .header("Accept", scry_runtime::http::IMAGE_ACCEPT_HEADER)
                     .header("Referer", self.site.board_referer_url(""));
                 if let Some(ref cookies) = eff_cookies
                     && !cookies.trim().is_empty()
@@ -3983,7 +3983,7 @@ impl ChanClient {
                     let mut img_req = client
                         .get(&img_url)
                         .header("User-Agent", &eff_ua)
-                        .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                        .header("Accept", scry_runtime::http::IMAGE_ACCEPT_HEADER)
                         .header("Referer", self.site.board_referer_url(""));
                     if let Some(ref cookies) = img_cookies
                         && !cookies.trim().is_empty()

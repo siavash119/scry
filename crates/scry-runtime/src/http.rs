@@ -11,6 +11,11 @@ use scry_core::AuthRecoveryState;
 
 use crate::rate_limiter::EndpointRateLimiter;
 
+/// Shared `Accept` header for image/media fetches across web plugins (`webp`, `png`, `jpeg`, `gif`
+/// without advertising `image/avif`, which `image` is built without).
+pub const IMAGE_ACCEPT_HEADER: &str =
+    "image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8,*/*;q=0.5";
+
 /// Returns `true` when `raw_url` uses `http://` or `https://` and targets a local loopback host
 /// (`localhost`, `127.0.0.0/8`, or `[::1]`) without userinfo (`@`).
 pub fn is_loopback_url(raw_url: &str) -> bool {

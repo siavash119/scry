@@ -136,23 +136,61 @@ pub fn render_selectable_comment_with_you<'a>(
     base_font_size: f32,
     you_posts: &std::collections::HashMap<u64, String>,
 ) -> Element<'a, ChanIcedEvent> {
-    if let Some((_, matcher)) = ctx.tab_state.active_highlight_matcher() {
-        let index = ctx.tab_state.stream_index();
+    let index = ctx.tab_state.stream_index();
+    let resolve_annotated = || {
         let clean = index
             .clean_comments
             .get(&post_no)
             .cloned()
             .unwrap_or_else(|| crate::model::api::clean_html_comment(raw_com));
-        let annotated = if you_posts.is_empty() {
+        if you_posts.is_empty() {
             clean
         } else {
             crate::model::api::annotate_you_quotes(&clean, you_posts)
-        };
+        }
+    };
+
+    if let Some((_, matcher)) = ctx.tab_state.active_highlight_matcher() {
+        let annotated = resolve_annotated();
         let match_ranges = matcher.find_ranges(&annotated);
         if !match_ranges.is_empty() {
             let scale = ctx.font_scale.clamp(0.5, 3.0);
             let s_body = (base_font_size * scale).round().max(8.0);
             let spans = build_comment_rich_spans(&annotated, &match_ranges);
+            let path_vec = current_path.to_vec();
+            return render_rich_text_spans(
+                &spans,
+                s_body,
+                ctx.palette.text_primary,
+                ctx.palette,
+                true,
+                false,
+                move |target| {
+                    post_stream_event(PostStreamMessage::QuoteLeftClicked {
+                        path: path_vec.clone(),
+                        target,
+                    })
+                },
+            );
+        }
+    }
+
+    // Comments with `[spoiler]` / `**spoiler**` route through `render_rich_text_spans` so
+    // spoiler bars render redacted and reveal on pointer hover (matching egui & spec §3).
+    if raw_com.contains("**")
+        || raw_com
+            .as_bytes()
+            .windows(7)
+            .any(|w| w.eq_ignore_ascii_case(b"spoiler"))
+    {
+        let annotated = resolve_annotated();
+        let spans = build_comment_rich_spans(&annotated, &[]);
+        if spans
+            .iter()
+            .any(|s| matches!(s.style, scry_core::RichTextStyle::Spoiler { .. }))
+        {
+            let scale = ctx.font_scale.clamp(0.5, 3.0);
+            let s_body = (base_font_size * scale).round().max(8.0);
             let path_vec = current_path.to_vec();
             return render_rich_text_spans(
                 &spans,

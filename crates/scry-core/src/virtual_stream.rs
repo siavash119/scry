@@ -2774,10 +2774,7 @@ impl<SubKey> VirtualStream<SubKey> {
             | NestedStreamCommand::PrevNested
             | NestedStreamCommand::NestParent
             | NestedStreamCommand::NestChild => {
-                let mut combined = NestedStreamOutcome {
-                    handled: true,
-                    ..Default::default()
-                };
+                let mut combined = NestedStreamOutcome::default();
                 for _ in 0..repeats {
                     let step = self.execute_inline_nested_command(
                         cmd,
@@ -2785,6 +2782,7 @@ impl<SubKey> VirtualStream<SubKey> {
                         adapter,
                         scroll_step_px,
                     );
+                    combined.handled |= step.handled;
                     if !step.changed && !step.expanded_children {
                         break;
                     }
@@ -3035,13 +3033,11 @@ impl<SubKey> VirtualStream<SubKey> {
             | NestedStreamCommand::PrevNested
             | NestedStreamCommand::NestParent
             | NestedStreamCommand::NestChild => {
-                let mut combined = NestedStreamOutcome {
-                    handled: true,
-                    ..Default::default()
-                };
+                let mut combined = NestedStreamOutcome::default();
                 for _ in 0..repeats {
                     let step =
                         self.execute_flat_nested_command(cmd, item_keys, tree, scroll_step_px);
+                    combined.handled |= step.handled;
                     if !step.changed {
                         break;
                     }
@@ -4523,6 +4519,28 @@ mod tests {
         );
         assert!(!child_up.changed);
         assert_eq!(stream.focused_idx, 2);
+
+        // Count-prefixed NestChild on a leaf (2) must NOT report handled=true so plugin fallbacks run
+        let leaf_l = stream.execute_flat_nested_command_with_count(
+            NestedStreamCommand::NestChild,
+            Some(2),
+            &keys,
+            &RedditStyleTree,
+            80.0,
+        );
+        assert!(!leaf_l.handled && !leaf_l.changed);
+
+        // Count-prefixed 2j from OP (0) -> 1 -> 3 (multi-step traversal across snapshot)
+        stream.focused_idx = 0;
+        let two_j = stream.execute_flat_nested_command_with_count(
+            NestedStreamCommand::Stream(StreamCommand::Next),
+            Some(2),
+            &keys,
+            &RedditStyleTree,
+            80.0,
+        );
+        assert!(two_j.handled && two_j.changed);
+        assert_eq!(stream.focused_idx, 3);
     }
 
     #[test]

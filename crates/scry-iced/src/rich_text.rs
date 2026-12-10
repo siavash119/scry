@@ -150,14 +150,15 @@ where
             palette,
             false,
         );
-        Some(
-            rich_text(built_rev)
-                .size(eff_size)
-                .color(default_text_color)
-                .width(Length::Fill)
-                .wrapping(text::Wrapping::WordOrGlyph)
-                .boxed(),
-        )
+        let mut rev_widget = rich_text(built_rev)
+            .size(eff_size)
+            .color(default_text_color)
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::WordOrGlyph);
+        if selectable {
+            rev_widget = rev_widget.selectable(true);
+        }
+        Some(rev_widget.boxed())
     } else {
         None
     };
@@ -230,6 +231,7 @@ impl<'a, Message> ClickSlopRichText<'a, Message> {
     fn deselect_child(
         &mut self,
         child_tree: &mut iced::advanced::widget::Tree,
+        rev_tree: Option<&mut iced::advanced::widget::Tree>,
         layout: iced::advanced::Layout,
         viewport: &iced::Rectangle,
         renderer: &iced::Renderer,
@@ -238,12 +240,26 @@ impl<'a, Message> ClickSlopRichText<'a, Message> {
         let mut desel = iced::advanced::widget::operation::text::deselect();
         self.child
             .operate(child_tree, layout, viewport, renderer, &mut desel);
+        if let Some(ref mut rev) = self.revealed_child
+            && let Some(rt) = rev_tree
+        {
+            let mut desel_rev = iced::advanced::widget::operation::text::deselect();
+            rev.operate(rt, layout, viewport, renderer, &mut desel_rev);
+        }
     }
+}
+
+#[derive(Clone, Copy)]
+enum TextSelectionMutation {
+    Select(iced::Point, iced::Point, iced::advanced::text::Target),
+    SelectAll,
+    Deselect,
 }
 
 struct SlopTextAdapter<'a> {
     inner: &'a mut dyn iced::advanced::widget::operation::Text,
     slop_px: f32,
+    mutation: &'a mut Option<TextSelectionMutation>,
 }
 
 impl iced::advanced::widget::operation::Text for SlopTextAdapter<'_> {
@@ -260,6 +276,7 @@ impl iced::advanced::widget::operation::Text for SlopTextAdapter<'_> {
         if target == iced::advanced::text::Target::Character && start.distance(end) <= self.slop_px
         {
             self.inner.deselect();
+            *self.mutation = Some(TextSelectionMutation::Deselect);
             return;
         }
         self.inner.select(start, end, target);
@@ -267,15 +284,20 @@ impl iced::advanced::widget::operation::Text for SlopTextAdapter<'_> {
             && self.inner.copy().is_none_or(|s| s.is_empty())
         {
             self.inner.deselect();
+            *self.mutation = Some(TextSelectionMutation::Deselect);
+        } else {
+            *self.mutation = Some(TextSelectionMutation::Select(start, end, target));
         }
     }
 
     fn select_all(&mut self) {
         self.inner.select_all();
+        *self.mutation = Some(TextSelectionMutation::SelectAll);
     }
 
     fn deselect(&mut self) {
         self.inner.deselect();
+        *self.mutation = Some(TextSelectionMutation::Deselect);
     }
 
     fn copy(&mut self) -> Option<String> {
@@ -286,15 +308,18 @@ impl iced::advanced::widget::operation::Text for SlopTextAdapter<'_> {
 struct SlopOperationAdapter<'a> {
     inner: &'a mut dyn iced::advanced::widget::Operation,
     slop_px: f32,
+    mutation: &'a mut Option<TextSelectionMutation>,
 }
 
 impl iced::advanced::widget::Operation for SlopOperationAdapter<'_> {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
         let slop_px = self.slop_px;
+        let mutation = &mut *self.mutation;
         self.inner.traverse(&mut |next_op| {
             let mut wrapped = SlopOperationAdapter {
                 inner: next_op,
                 slop_px,
+                mutation,
             };
             operate(&mut wrapped);
         });
@@ -348,6 +373,7 @@ impl iced::advanced::widget::Operation for SlopOperationAdapter<'_> {
         let mut adapted = SlopTextAdapter {
             inner: state,
             slop_px: self.slop_px,
+            mutation: self.mutation,
         };
         self.inner.text(id, bounds, &mut adapted);
     }
@@ -412,12 +438,35 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
         renderer: &iced::Renderer,
         operation: &mut dyn iced::advanced::widget::Operation,
     ) {
+        let mut mutation: Option<TextSelectionMutation> = None;
         let mut adapted = SlopOperationAdapter {
             inner: operation,
             slop_px: self.slop_px,
+            mutation: &mut mutation,
         };
         self.child
             .operate(&mut tree.children[0], layout, viewport, renderer, &mut adapted);
+        // Mirror selection/deselection mutations (never `copy`) onto `revealed_child` so
+        // hovered spoiler paragraphs display the exact same live selection highlight.
+        if let Some(m) = mutation
+            && let Some(ref mut rev) = self.revealed_child
+            && let Some(rev_tree) = tree.children.get_mut(1)
+        {
+            match m {
+                TextSelectionMutation::Select(start, end, target) => {
+                    let mut sel = iced::advanced::widget::operation::text::select(start, end, target);
+                    rev.operate(rev_tree, layout, viewport, renderer, &mut sel);
+                }
+                TextSelectionMutation::SelectAll => {
+                    let mut all = iced::advanced::widget::operation::text::select_all();
+                    rev.operate(rev_tree, layout, viewport, renderer, &mut all);
+                }
+                TextSelectionMutation::Deselect => {
+                    let mut desel = iced::advanced::widget::operation::text::deselect();
+                    rev.operate(rev_tree, layout, viewport, renderer, &mut desel);
+                }
+            }
+        }
     }
 
     fn update(
@@ -444,12 +493,14 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                 shell.request_redraw();
             }
         }
-        let child_tree = &mut tree.children[0];
+        let (first, rest) = tree.children.split_at_mut(1);
+        let child_tree = &mut first[0];
+        let mut rev_tree = rest.first_mut();
 
         match event {
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
                 if std::mem::replace(&mut st.custom_link_drag_selection, false) {
-                    self.deselect_child(child_tree, layout, viewport, renderer);
+                    self.deselect_child(child_tree, rev_tree.as_deref_mut(), layout, viewport, renderer);
                     shell.request_redraw();
                 }
                 if let Some(pos) = cursor.position()
@@ -507,6 +558,16 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                         );
                         self.child
                             .operate(child_tree, layout, viewport, renderer, &mut sel);
+                        if let Some(ref mut rev) = self.revealed_child
+                            && let Some(rt) = rev_tree.as_deref_mut()
+                        {
+                            let mut sel_rev = iced::advanced::widget::operation::text::select(
+                                origin,
+                                *position,
+                                iced::advanced::text::Target::Character,
+                            );
+                            rev.operate(rt, layout, viewport, renderer, &mut sel_rev);
+                        }
                         if !self
                             .child_selected_text(child_tree, layout, viewport, renderer)
                             .is_empty()
@@ -524,10 +585,22 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                             );
                             shell.request_redraw();
                         } else if st.drag_selected_chars {
-                            self.deselect_child(child_tree, layout, viewport, renderer);
+                            self.deselect_child(
+                                child_tree,
+                                rev_tree.as_deref_mut(),
+                                layout,
+                                viewport,
+                                renderer,
+                            );
                             shell.request_redraw();
                         } else {
-                            self.deselect_child(child_tree, layout, viewport, renderer);
+                            self.deselect_child(
+                                child_tree,
+                                rev_tree.as_deref_mut(),
+                                layout,
+                                viewport,
+                                renderer,
+                            );
                             self.child
                                 .update(child_tree, event, layout, cursor, renderer, shell, viewport);
                         }
@@ -569,7 +642,7 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                             viewport,
                         );
                     } else if let (Some(orig), Some(cur)) = (origin, cursor.position()) {
-                        self.deselect_child(child_tree, layout, viewport, renderer);
+                        self.deselect_child(child_tree, rev_tree, layout, viewport, renderer);
                         let effective_pos = if orig.distance(cur) <= self.slop_px {
                             orig
                         } else {

@@ -6986,6 +6986,19 @@ impl PluginCore for XCore {
             .then_some((scry_runtime::StreamScrollerKind::Primary, tab.stream.scroll_y))
     }
 
+    fn tab_refresh_wave(
+        &self,
+        tab_id: TabId,
+        snapshot: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> scry_core::RefreshWave {
+        snapshot
+            .tabs
+            .get(tab_id)
+            .map_or_else(scry_core::RefreshWave::default, |s| {
+                s.effective_manual_refresh_wave()
+            })
+    }
+
     fn settings_sections(&self) -> Vec<PluginSettingsSection> {
         self.build_settings_sections()
     }

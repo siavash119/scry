@@ -302,6 +302,38 @@ pub fn show_media_lightbox(
                         }
                     }
                     CardMediaTileKind::Image | CardMediaTileKind::Gif => {
+                        let stage_rect = ui.available_rect_before_wrap();
+                        if action.is_none() {
+                            let (wheel_y, ctrl_held, pointer_in_stage) = ui.ctx().input(|i| {
+                                let in_stage = i
+                                    .pointer
+                                    .hover_pos()
+                                    .is_some_and(|p| stage_rect.contains(p));
+                                let single_frame_wheel_y: f32 = i
+                                    .events
+                                    .iter()
+                                    .filter_map(|e| match e {
+                                        egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                                        _ => None,
+                                    })
+                                    .sum();
+                                (
+                                    single_frame_wheel_y,
+                                    i.modifiers.ctrl || i.modifiers.command,
+                                    in_stage,
+                                )
+                            });
+                            if pointer_in_stage
+                                && wheel_y.abs() > 0.0
+                                && (matches!(state.zoom, MediaLightboxZoom::Fit) || ctrl_held)
+                            {
+                                action = Some(if wheel_y > 0.0 {
+                                    MediaLightboxAction::ZoomIn
+                                } else {
+                                    MediaLightboxAction::ZoomOut
+                                });
+                            }
+                        }
                         show_image_stage(ui, stage_size, state, item, media, palette);
                     }
                 }

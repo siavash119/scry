@@ -2163,6 +2163,17 @@ pub trait PluginCore: Any + Send + 'static {
         None
     }
 
+    /// Optional per-tab manual [`scry_core::RefreshWave`] consulted by UnifiedFeed container
+    /// toolbars so refreshing a container shows live `Refreshing...` / `Refreshing (k/n)` progress
+    /// and disables the Refresh button until child tabs finish loading.
+    fn tab_refresh_wave(
+        &self,
+        _tab_id: TabId,
+        _snapshot: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> scry_core::RefreshWave {
+        scry_core::RefreshWave::default()
+    }
+
     fn on_input(
         &mut self,
         _ctx: PluginUpdateContext,

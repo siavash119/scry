@@ -306,6 +306,15 @@ impl RedditClient {
         u
     }
 
+    fn check_sandbox_allowed(&self, url: &str) -> Result<(), String> {
+        if self.sandbox_guard.is_sandboxed() && !scry_runtime::is_loopback_url(url) {
+            return Err(format!(
+                "Blocked non-loopback Reddit request in sandbox mode: {url}"
+            ));
+        }
+        Ok(())
+    }
+
     async fn fetch_text(
         &self,
         endpoint_bucket: &str,
@@ -315,6 +324,8 @@ impl RedditClient {
         is_private: bool,
         allow_account_cookies_in_private: bool,
     ) -> Result<String, RedditClientError> {
+        self.check_sandbox_allowed(url)
+            .map_err(RedditClientError::Network)?;
         self.limiter
             .acquire(endpoint_bucket, RequestPriority::Interactive)
             .await;
@@ -556,6 +567,7 @@ impl RedditClient {
         url: &str,
         user_agent: &str,
     ) -> Result<Vec<u8>, String> {
+        self.check_sandbox_allowed(url)?;
         let _permit = self
             .limiter
             .acquire_media_permit("reddit:media", RequestPriority::Background)
@@ -585,9 +597,7 @@ impl RedditClient {
         // `image/avif` so Reddit/external CDNs do not serve unsupported AVIF payloads.
         headers.insert(
             ACCEPT,
-            HeaderValue::from_static(
-                "image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8,*/*;q=0.5",
-            ),
+            HeaderValue::from_static(scry_runtime::http::IMAGE_ACCEPT_HEADER),
         );
         headers.insert(REFERER, HeaderValue::from_static("https://www.reddit.com/"));
         let resp = self
