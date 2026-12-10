@@ -364,6 +364,52 @@ pub struct AgentArchiveEntry {
     pub is_full_media_archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_path: Option<PathBuf>,
+    /// Local OP/header thumbnail path on disk when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_path: Option<PathBuf>,
+}
+
+/// Sort order for `scry archive list` / MCP `scry_archive_list` / `scry://archive`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveSortOrder {
+    #[default]
+    Newest,
+    Oldest,
+    MostReplies,
+    TitleAsc,
+}
+
+impl ArchiveSortOrder {
+    pub const ALL: [Self; 4] = [Self::Newest, Self::Oldest, Self::MostReplies, Self::TitleAsc];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Newest => "Newest",
+            Self::Oldest => "Oldest",
+            Self::MostReplies => "Most Replies",
+            Self::TitleAsc => "Title A–Z",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Newest => Self::Oldest,
+            Self::Oldest => Self::MostReplies,
+            Self::MostReplies => Self::TitleAsc,
+            Self::TitleAsc => Self::Newest,
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "newest" | "desc" | "time_desc" => Some(Self::Newest),
+            "oldest" | "asc" | "time_asc" => Some(Self::Oldest),
+            "most_replies" | "replies" | "replies_desc" => Some(Self::MostReplies),
+            "title_asc" | "title" | "alpha" => Some(Self::TitleAsc),
+            _ => None,
+        }
+    }
 }
 
 /// Query options for `scry archive list` / MCP `scry_archive_list` / `scry://archive`.
@@ -372,9 +418,15 @@ pub struct AgentArchiveListOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
     #[serde(default)]
     pub full_media_only: bool,
+    #[serde(default)]
+    pub sort: ArchiveSortOrder,
     #[serde(default = "default_archive_limit")]
     pub limit: usize,
     #[serde(default)]
@@ -389,8 +441,11 @@ impl Default for AgentArchiveListOptions {
     fn default() -> Self {
         Self {
             plugin: None,
+            site: None,
+            container: None,
             query: None,
             full_media_only: false,
+            sort: ArchiveSortOrder::Newest,
             limit: default_archive_limit(),
             offset: 0,
         }
@@ -1603,6 +1658,16 @@ fn handle_mcp_tool_call(
                     .and_then(Value::as_str)
                     .map(|s| s.trim().to_ascii_lowercase())
                     .filter(|s| !s.is_empty()),
+                site: args
+                    .get("site")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                container: args
+                    .get("container")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().trim_matches('/').to_string())
+                    .filter(|s| !s.is_empty()),
                 query: args
                     .get("query")
                     .and_then(Value::as_str)
@@ -1612,6 +1677,11 @@ fn handle_mcp_tool_call(
                     .get("full_media_only")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                sort: args
+                    .get("sort")
+                    .and_then(Value::as_str)
+                    .and_then(ArchiveSortOrder::from_str_lossy)
+                    .unwrap_or_default(),
                 limit: args
                     .get("limit")
                     .and_then(Value::as_u64)

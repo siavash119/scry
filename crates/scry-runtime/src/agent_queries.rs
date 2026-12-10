@@ -278,19 +278,54 @@ pub(crate) fn execute_search_candidates(
     Ok(all_hits)
 }
 
-/// Aggregates archived entries across planned candidates, sorting newest-first and applying
-/// `opts.offset` / `opts.limit` slicing after cross-plugin merge.
+/// Normalizes a container token (`pol`, `/pol/`, `r/rust`, `rust`) for case-insensitive matching.
+fn normalize_container_token(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('/');
+    let stripped = trimmed
+        .strip_prefix("r/")
+        .or_else(|| trimmed.strip_prefix("R/"))
+        .unwrap_or(trimmed)
+        .trim_matches('/');
+    stripped.to_ascii_lowercase()
+}
+
+/// Aggregates archived entries across planned candidates, applying optional `site`/`container`
+/// filtering, sorting by `opts.sort`, and applying `opts.offset` / `opts.limit` slicing after
+/// cross-plugin merge.
 pub(crate) fn execute_list_archives_candidates(
     candidates: &[PlannedPluginOps],
     opts: &AgentArchiveListOptions,
 ) -> Vec<AgentArchiveEntry> {
+    let site_filter = opts
+        .site
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let container_filter = opts
+        .container
+        .as_deref()
+        .map(normalize_container_token)
+        .filter(|s| !s.is_empty());
+    let needs_full_scan = site_filter.is_some()
+        || container_filter.is_some()
+        || opts.sort != crate::agent_bridge::ArchiveSortOrder::Newest;
+
     let mut all_entries = Vec::new();
-    let per_plugin_limit = opts.offset.saturating_add(opts.limit);
+    let base_limit = opts.offset.saturating_add(opts.limit);
+    let per_plugin_limit = if needs_full_scan {
+        base_limit.max(2_000)
+    } else {
+        base_limit
+    };
     for candidate in candidates {
         let per_plugin_opts = AgentArchiveListOptions {
             plugin: Some(candidate.plugin_id.clone()),
+            site: opts.site.clone(),
+            container: opts.container.clone(),
             query: opts.query.clone(),
             full_media_only: opts.full_media_only,
+            sort: opts.sort,
             limit: per_plugin_limit,
             offset: 0,
         };
@@ -301,7 +336,36 @@ pub(crate) fn execute_list_archives_candidates(
             all_entries.extend(entries);
         }
     }
-    all_entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp_unix));
+    if let Some(ref want_site) = site_filter {
+        all_entries.retain(|e| e.site.trim().eq_ignore_ascii_case(want_site));
+    }
+    if let Some(ref want_container) = container_filter {
+        all_entries.retain(|e| normalize_container_token(&e.container) == *want_container);
+    }
+    match opts.sort {
+        crate::agent_bridge::ArchiveSortOrder::Newest => {
+            all_entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp_unix));
+        }
+        crate::agent_bridge::ArchiveSortOrder::Oldest => {
+            all_entries.sort_by_key(|e| e.timestamp_unix);
+        }
+        crate::agent_bridge::ArchiveSortOrder::MostReplies => {
+            all_entries.sort_by_key(|e| {
+                (
+                    std::cmp::Reverse(e.replies_count),
+                    std::cmp::Reverse(e.timestamp_unix),
+                )
+            });
+        }
+        crate::agent_bridge::ArchiveSortOrder::TitleAsc => {
+            all_entries.sort_by(|a, b| {
+                a.title
+                    .to_ascii_lowercase()
+                    .cmp(&b.title.to_ascii_lowercase())
+                    .then_with(|| b.timestamp_unix.cmp(&a.timestamp_unix))
+            });
+        }
+    }
     all_entries
         .into_iter()
         .skip(opts.offset)
@@ -454,6 +518,7 @@ mod tests {
             replies_count: 1,
             is_full_media_archived: false,
             folder_path: None,
+            thumbnail_path: None,
         }
     }
 
@@ -601,6 +666,7 @@ mod tests {
             full_media_only: false,
             limit: 2,
             offset: 1,
+            ..Default::default()
         };
         let entries = execute_list_archives_candidates(&candidates, &opts);
 
@@ -874,6 +940,7 @@ mod tests {
             full_media_only: false,
             limit: 10,
             offset: 0,
+            ..Default::default()
         };
         let sync_list = router
             .agent_list_archives(&profile, &shell_settings, &list_opts)

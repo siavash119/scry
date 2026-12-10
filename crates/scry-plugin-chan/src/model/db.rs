@@ -923,7 +923,7 @@ impl ArchiveDatabase {
                     op_media_size, op_media_md5, op_media_sha256, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
                 FROM threads
                 WHERE board = ?1 AND (
-                    subject LIKE ?2 OR comment LIKE ?2 OR author LIKE ?2 OR CAST(thread_no AS TEXT) LIKE ?2
+                    site LIKE ?2 OR board LIKE ?2 OR subject LIKE ?2 OR comment LIKE ?2 OR author LIKE ?2 OR CAST(thread_no AS TEXT) LIKE ?2
                 )
                 ORDER BY last_modified DESC
                 LIMIT ?3;
@@ -943,7 +943,7 @@ impl ArchiveDatabase {
                     op_media_size, op_media_md5, op_media_sha256, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
                 FROM threads
                 WHERE (
-                    subject LIKE ?1 OR comment LIKE ?1 OR author LIKE ?1 OR CAST(thread_no AS TEXT) LIKE ?1
+                    site LIKE ?1 OR board LIKE ?1 OR subject LIKE ?1 OR comment LIKE ?1 OR author LIKE ?1 OR CAST(thread_no AS TEXT) LIKE ?1
                 )
                 ORDER BY last_modified DESC
                 LIMIT ?2;

@@ -299,6 +299,7 @@ impl PluginAgentOps for RssAgentOps {
             replies_count: entries.len() as u64,
             is_full_media_archived: feed.is_full_media,
             folder_path: Some(store.root_dir().to_path_buf()),
+            thumbnail_path: None,
         })
     }
 

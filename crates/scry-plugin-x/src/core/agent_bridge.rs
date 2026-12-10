@@ -861,6 +861,7 @@ pub(crate) fn agent_archive_thread(
         replies_count: record.thread.replies.len() as u64,
         is_full_media_archived: record.full_media_archived,
         folder_path: Some(folder),
+        thumbnail_path: None,
     })
 }
 

@@ -184,6 +184,15 @@ impl BrowserShell {
             }
         }
 
+        if !fx.archive_scroll_ops.is_empty() {
+            self.archive_stream
+                .set_scroll_prefs(self.core.settings().scroll_prefs());
+            self.archive_stream.stream.focused_idx = self.core.archive_explorer().focused_idx;
+            for op in fx.archive_scroll_ops {
+                self.archive_stream.queue_scroll_op(op);
+            }
+        }
+
         for freq in fx.focus_requests {
             match freq {
                 ShellFocusRequest::Unfocus => {

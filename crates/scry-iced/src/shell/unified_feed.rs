@@ -244,6 +244,81 @@ impl BrowserShell {
         task
     }
 
+    pub(super) fn execute_archive_scroll_op(&mut self, op: ScrollOp) -> Task<ShellMessage> {
+        let len = self.core.archive_explorer().active_item_count();
+        if len == 0 {
+            return Task::none();
+        }
+        let scroller = crate::archive_explorer::archive_explorer_scroller_id();
+        let card_id_fn =
+            |idx: usize, _: Option<&()>| crate::archive_explorer::archive_explorer_card_id(idx);
+        let smooth_kb = self.core.settings().smooth_keyboard_scrolling;
+        match op {
+            ScrollOp::SnapTop => self.archive_stream.scroll_to_target(
+                StreamScrollTarget::SnapStart,
+                scroller,
+                card_id_fn,
+                ShellMessage::ArchiveExplorerStream,
+            ),
+            ScrollOp::SnapBottom => self.archive_stream.scroll_to_target(
+                StreamScrollTarget::SnapEnd,
+                scroller,
+                card_id_fn,
+                ShellMessage::ArchiveExplorerStream,
+            ),
+            ScrollOp::ScrollBy(delta) => iced::widget::operation::scrollable::scroll_by(
+                scroller,
+                iced::widget::operation::scrollable::AbsoluteOffset { x: 0.0, y: delta },
+                crate::scroll_ops::scroll_animation(smooth_kb),
+            ),
+            ScrollOp::ScrollToY(y) => {
+                self.archive_stream.stream.scroll_y = y;
+                self.archive_stream.stream.pending_scroll_realign = None;
+                self.archive_stream.stream.suppress_next_scroll_focus_clamp = true;
+                iced::widget::operation::scrollable::scroll_to(
+                    scroller,
+                    iced::widget::operation::scrollable::AbsoluteOffset {
+                        x: None,
+                        y: Some(y),
+                    },
+                    crate::scroll_ops::scroll_animation(smooth_kb),
+                )
+            }
+            ScrollOp::AlignItem {
+                item_key, mode, ..
+            } => {
+                let index = (0..len)
+                    .find(|&idx| self.core.archive_explorer().item_key_at(idx) == Some(item_key))
+                    .unwrap_or_else(|| self.core.archive_explorer().focused_idx.min(len - 1));
+                let target = match mode {
+                    ScrollAlignMode::AlignEdge { align_top } => StreamScrollTarget::AlignEdge {
+                        index,
+                        sub_key: None,
+                        align_top,
+                    },
+                    ScrollAlignMode::FocusStep { is_down } => StreamScrollTarget::FocusStep {
+                        index,
+                        sub_key: None,
+                        is_down,
+                    },
+                    ScrollAlignMode::ExpandedCard
+                    | ScrollAlignMode::CollapsedCard
+                    | ScrollAlignMode::ExpandedMedia { .. } => StreamScrollTarget::FocusStep {
+                        index,
+                        sub_key: None,
+                        is_down: true,
+                    },
+                };
+                self.archive_stream.scroll_to_target(
+                    target,
+                    scroller,
+                    card_id_fn,
+                    ShellMessage::ArchiveExplorerStream,
+                )
+            }
+        }
+    }
+
     pub(super) fn hydrate_unified_feed_for_container(&mut self, container_id: TabId) {
         let Some(wid) = self.core.workspace().window_containing_tab(container_id) else {
             return;

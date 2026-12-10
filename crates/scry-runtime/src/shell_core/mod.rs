@@ -50,8 +50,8 @@ mod unified_feed;
 mod workspace;
 
 pub use archive_explorer::{
-    ArchiveExplorerAction, ArchiveExplorerState, PendingArchiveDelete,
-    format_archive_entry_metadata, format_archive_entry_scope,
+    ArchiveExplorerAction, ArchiveExplorerState, ArchivePluginEntry, PendingArchiveDelete,
+    archive_entry_display_title, format_archive_entry_metadata, format_archive_entry_scope,
 };
 pub use quick_switcher::{QuickSwitcherAction, QuickSwitcherState};
 pub use media_lightbox::{
@@ -265,6 +265,7 @@ pub struct HostEffects {
     pub focus_requests: Vec<ShellFocusRequest>,
     pub scroll_intents: Vec<(String, Vec<ScrollIntent>)>,
     pub unified_feed_scroll_ops: Vec<(TabId, ScrollOp)>,
+    pub archive_scroll_ops: Vec<ScrollOp>,
     pub purged_private_media_keys: HashSet<MediaKey>,
     pub clear_private_clipboard: bool,
     pub launched_external_urls: Vec<String>,
@@ -310,6 +311,7 @@ impl HostEffects {
         self.scroll_intents.extend(other.scroll_intents);
         self.unified_feed_scroll_ops
             .extend(other.unified_feed_scroll_ops);
+        self.archive_scroll_ops.extend(other.archive_scroll_ops);
         self.purged_private_media_keys
             .extend(other.purged_private_media_keys);
         if other.clear_private_clipboard {
@@ -1256,6 +1258,7 @@ where
             total
                 .unified_feed_scroll_ops
                 .extend(pending.unified_feed_scroll_ops);
+            total.archive_scroll_ops.extend(pending.archive_scroll_ops);
             total
                 .purged_private_media_keys
                 .extend(pending.purged_private_media_keys);

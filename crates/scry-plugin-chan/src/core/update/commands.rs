@@ -1438,14 +1438,21 @@ impl ChanCore {
                             state
                                 .archive_threads()
                                 .and_then(|threads| threads.get(state.focused_idx()))
-                                .map(|r| (r.board.clone(), r.thread_no))
+                                .map(|r| {
+                                    (
+                                        r.effective_site().to_string(),
+                                        r.board.clone(),
+                                        r.thread_no,
+                                    )
+                                })
                         };
-                        if let Some((board_code, thread_no)) = archive_target {
+                        if let Some((site, board_code, thread_no)) = archive_target {
                             return self.handle_archive_message(
                                 tabs,
                                 topo,
                                 out,
-                                ArchiveMessage::DeleteThread {
+                                ArchiveMessage::DeleteThreadForSite {
+                                    site,
                                     board_code,
                                     thread_no,
                                 },

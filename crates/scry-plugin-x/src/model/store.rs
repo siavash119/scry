@@ -2692,6 +2692,7 @@ impl XStore {
                     replies_count: thread.replies.len() as u64,
                     is_full_media_archived: is_full_media,
                     folder_path,
+                    thumbnail_path: None,
                 };
                 entries.push((timestamp_unix, focal_id, entry));
             }

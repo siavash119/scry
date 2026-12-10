@@ -554,9 +554,14 @@ impl BrowserShell {
                         });
                     }
                     let focus_search = std::mem::take(&mut self.pending_focus_archive_search);
-                    if let Some(action) = crate::archive_explorer::show_archive_explorer_with_focus(
+                    self.archive_stream
+                        .set_scroll_prefs(self.core.settings().scroll_prefs());
+                    self.archive_stream.stream.focused_idx =
+                        self.core.archive_explorer().focused_idx;
+                    if let Some(action) = crate::archive_explorer::show_archive_explorer_with_stream(
                         ui,
                         self.core.archive_explorer(),
+                        &mut self.archive_stream,
                         palette,
                         focus_search,
                     ) {

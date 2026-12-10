@@ -587,3 +587,192 @@ fn test_cli_scry_export_markdown_and_json() {
     assert_eq!(doc.items.len(), 1);
     assert_eq!(doc.items[0].text, "Headless export body paragraph.");
 }
+
+#[tokio::test]
+async fn test_archive_explorer_scroll_ops_sorting_and_site_container_filters() {
+    use scry_runtime::{ArchiveSortOrder, ScrollAlignMode, ScrollOp};
+
+    let sandbox = TestSandbox::new("unified_archive_scroll_sort_facets");
+    let profile = ShellProfile::sandboxed("scry", "scry", false, &sandbox);
+    let shell_settings = ShellSettings::default();
+
+    let notes_ctx = profile.plugin_context_for("notes", &shell_settings);
+    std::fs::create_dir_all(&notes_ctx.plugin_data_dir).expect("create notes dir");
+    std::fs::write(
+        notes_ctx.plugin_data_dir.join("zebra-old.json"),
+        r#"{
+            "slug": "zebra-old",
+            "title": "Zebra Old",
+            "author": "arya",
+            "paragraphs": ["p1", "p2", "p3"],
+            "updated_unix": 1775000100,
+            "cross_links": []
+        }"#,
+    )
+    .expect("write zebra");
+    std::fs::write(
+        notes_ctx.plugin_data_dir.join("alpha-new.json"),
+        r#"{
+            "slug": "alpha-new",
+            "title": "Alpha New",
+            "author": "arya",
+            "paragraphs": ["p1"],
+            "updated_unix": 1775000300,
+            "cross_links": []
+        }"#,
+    )
+    .expect("write alpha");
+
+    let router = RuntimeRouter::new().with_plugin(NotesPlugin::new());
+    let (mut core, _) = ShellCore::boot(ShellBoot::new(profile, router));
+    core.set_settle_capture(true);
+
+    // Open scry://archive
+    let _ = core.dispatch(ShellAction::OpenArchiveTab {
+        window_id: None,
+        plugin_filter: None,
+    });
+    let _ = core.settle().await;
+    let ids = |c: &ShellCore<RuntimeRouter>| -> Vec<String> {
+        c.archive_explorer()
+            .entries
+            .iter()
+            .map(|e| e.thread_id.clone())
+            .collect()
+    };
+    let initial_ids = ids(&core);
+    assert!(initial_ids.len() >= 2);
+    // Default sort = Newest: alpha-new (1775000300) before zebra-old (1775000100)
+    let pos_alpha = initial_ids.iter().position(|id| id == "alpha-new").unwrap();
+    let pos_zebra = initial_ids.iter().position(|id| id == "zebra-old").unwrap();
+    assert!(pos_alpha < pos_zebra);
+    assert_eq!(core.archive_explorer().available_sites, vec!["notes"]);
+    assert_eq!(
+        core.archive_explorer().available_containers,
+        vec!["workspace"]
+    );
+
+    // 1. j / k / t / b / G / g emit archive_scroll_ops!
+    let fx_j = core.dispatch(ShellAction::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    assert_eq!(core.archive_explorer().focused_idx, 1);
+    assert!(fx_j.archive_scroll_ops.iter().any(|op| matches!(
+        op,
+        ScrollOp::AlignItem {
+            mode: ScrollAlignMode::FocusStep { is_down: true },
+            ..
+        }
+    )));
+
+    let fx_k = core.dispatch(ShellAction::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("k", DomainKeyCode::KeyK),
+        is_input_focused: false,
+    });
+    assert_eq!(core.archive_explorer().focused_idx, 0);
+    assert!(fx_k.archive_scroll_ops.iter().any(|op| matches!(
+        op,
+        ScrollOp::AlignItem {
+            mode: ScrollAlignMode::FocusStep { is_down: false },
+            ..
+        }
+    )));
+
+    let fx_t = core.dispatch(ShellAction::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("t", DomainKeyCode::KeyT),
+        is_input_focused: false,
+    });
+    assert!(fx_t.archive_scroll_ops.iter().any(|op| matches!(
+        op,
+        ScrollOp::AlignItem {
+            mode: ScrollAlignMode::AlignEdge { align_top: true },
+            ..
+        }
+    )));
+
+    let fx_b = core.dispatch(ShellAction::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("b", DomainKeyCode::KeyB),
+        is_input_focused: false,
+    });
+    assert!(fx_b.archive_scroll_ops.iter().any(|op| matches!(
+        op,
+        ScrollOp::AlignItem {
+            mode: ScrollAlignMode::AlignEdge { align_top: false },
+            ..
+        }
+    )));
+
+    let fx_bottom = core.dispatch(ShellAction::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("G", DomainKeyCode::KeyG).with_shift(),
+        is_input_focused: false,
+    });
+    assert!(
+        fx_bottom
+            .archive_scroll_ops
+            .iter()
+            .any(|op| matches!(op, ScrollOp::SnapBottom))
+    );
+
+    // 2. Sorting: Oldest, MostReplies, TitleAsc
+    let _ = core.dispatch(ShellAction::ArchiveExplorer {
+        window_id: None,
+        action: ArchiveExplorerAction::SetSortOrder(ArchiveSortOrder::Oldest),
+    });
+    let _ = core.settle().await;
+    let oldest_ids = ids(&core);
+    assert!(
+        oldest_ids.iter().position(|id| id == "zebra-old").unwrap()
+            < oldest_ids.iter().position(|id| id == "alpha-new").unwrap()
+    );
+
+    let _ = core.dispatch(ShellAction::ArchiveExplorer {
+        window_id: None,
+        action: ArchiveExplorerAction::SetSortOrder(ArchiveSortOrder::MostReplies),
+    });
+    let _ = core.settle().await;
+    let replies_ids = ids(&core);
+    assert!(
+        replies_ids.iter().position(|id| id == "zebra-old").unwrap()
+            < replies_ids.iter().position(|id| id == "alpha-new").unwrap()
+    );
+
+    let _ = core.dispatch(ShellAction::ArchiveExplorer {
+        window_id: None,
+        action: ArchiveExplorerAction::SetSortOrder(ArchiveSortOrder::TitleAsc),
+    });
+    let _ = core.settle().await;
+    let alpha_ids = ids(&core);
+    assert!(
+        alpha_ids.iter().position(|id| id == "alpha-new").unwrap()
+            < alpha_ids.iter().position(|id| id == "zebra-old").unwrap()
+    );
+
+    // 3. Site & Container filter narrowing
+    let _ = core.dispatch(ShellAction::ArchiveExplorer {
+        window_id: None,
+        action: ArchiveExplorerAction::SetSiteFilter(Some("4chan".to_string())),
+    });
+    let _ = core.settle().await;
+    assert!(core.archive_explorer().entries.is_empty());
+
+    let _ = core.dispatch(ShellAction::ArchiveExplorer {
+        window_id: None,
+        action: ArchiveExplorerAction::SetSiteFilter(Some("notes".to_string())),
+    });
+    let _ = core.settle().await;
+    assert_eq!(core.archive_explorer().entries.len(), initial_ids.len());
+
+    // 4. Alt+r skips non-rescan plugins cleanly (NotesPlugin does not support rescan)
+    let fx_alt_r = core.dispatch(ShellAction::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("r", DomainKeyCode::KeyR).with_alt(),
+        is_input_focused: false,
+    });
+    assert!(fx_alt_r.shell_tasks.is_empty());
+}
