@@ -283,7 +283,11 @@ pub fn render_panel_chrome_bar(
                 let pin_lbl = if is_pinned { "📌 Pinned" } else { "📌 Pin" };
                 let pin_color = if is_pinned { p.accent } else { p.text_secondary };
                 if ui
-                    .small_button(RichText::new(pin_lbl).color(pin_color))
+                    .add(
+                        egui::Button::new(RichText::new(pin_lbl).color(pin_color))
+                            .small()
+                            .min_size(Vec2::new(78.0, 0.0)),
+                    )
                     .on_hover_text("Pin panel to current tab")
                     .clicked()
                 {

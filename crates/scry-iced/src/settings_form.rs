@@ -425,9 +425,12 @@ fn settings_toggle_row_with_id<'a, M: Clone + 'a>(
         cb = cb.on_toggle(handler);
     }
     let control: Element<'a, M> = if let Some(id) = widget_id {
-        container(cb).id(iced::widget::Id::from(id)).boxed()
+        container(cb)
+            .id(iced::widget::Id::from(id))
+            .width(Length::Fixed(88.0))
+            .boxed()
     } else {
-        cb.boxed()
+        container(cb).width(Length::Fixed(88.0)).boxed()
     };
     settings_row(label, description, control, detail_width, palette)
 }
@@ -1014,6 +1017,39 @@ pub fn render_stateless_settings_section_spec<'a, M: Clone + 'static>(
     )
 }
 
+/// Minimum width for stepper value pills (`"Unlimited"`, `"1200 ms"`, `"100 MiB"`, `"16 levels"`).
+const SETTINGS_STEPPER_VALUE_MIN_WIDTH: f32 = 88.0;
+/// Fixed slot width reserved for standard `"Reset"` chips so toggling default ↔ custom never shifts controls.
+const SETTINGS_RESET_SLOT_WIDTH: f32 = 56.0;
+
+fn render_settings_reset_slot<'a, M: Clone + 'static, E: Clone + 'static>(
+    reset: Option<scry_runtime::SettingsButtonSpec<M>>,
+    reserve_when_none: bool,
+    wrap_plugin: fn(M) -> E,
+    p: &AppPalette,
+) -> Option<Element<'a, E>> {
+    match reset {
+        Some(rst) => {
+            let is_standard_reset = rst.label == "Reset";
+            let btn = render_settings_button_spec(rst, wrap_plugin, p);
+            if is_standard_reset {
+                Some(
+                    container(btn)
+                        .width(Length::Fixed(SETTINGS_RESET_SLOT_WIDTH))
+                        .align_x(iced::alignment::Horizontal::Center)
+                        .boxed(),
+                )
+            } else {
+                Some(btn)
+            }
+        }
+        None if reserve_when_none => {
+            Some(Space::new().width(Length::Fixed(SETTINGS_RESET_SLOT_WIDTH)).boxed())
+        }
+        None => None,
+    }
+}
+
 /// Renders a declarative [`scry_runtime::SettingsSectionSpec<M>`] using shared `settings_form`
 /// styling, synchronized [`iced::widget::text_editor::Content`] buffers for `TextArea` controls,
 /// and responsive row stacking below [`SETTINGS_ROW_STACK_BREAKPOINT`].
@@ -1122,7 +1158,13 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                             .boxed()
                     };
 
-                    let mut r = row![toolbar_pill(value_display, &p)]
+                    let val_w = ((value_display.chars().count() as f32) * 7.2 + 22.0)
+                        .max(SETTINGS_STEPPER_VALUE_MIN_WIDTH);
+                    let val_pill = container(toolbar_pill(value_display, &p))
+                        .width(Length::Fixed(val_w))
+                        .align_x(iced::alignment::Horizontal::Center)
+                        .boxed();
+                    let mut r = row![val_pill]
                         .spacing(6)
                         .align_y(Alignment::Center);
                     if let Some(inp) = inline_input {
@@ -1142,8 +1184,13 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     for chip in extra_chips {
                         r = r.push(render_settings_button_spec(chip, wrap_plugin, &p));
                     }
-                    if let Some(rst) = reset {
-                        r = r.push(render_settings_button_spec(rst, wrap_plugin, &p));
+                    if let Some(rst_el) = render_settings_reset_slot(
+                        reset,
+                        detail_width >= SETTINGS_ROW_STACK_BREAKPOINT,
+                        wrap_plugin,
+                        &p,
+                    ) {
+                        r = r.push(rst_el);
                     }
                     settings_row(label, description.as_deref(), r.wrap().boxed(), detail_width, &p)
                 }
@@ -1160,8 +1207,7 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     reset,
                 } => {
                     let stack = detail_width < SETTINGS_ROW_STACK_BREAKPOINT;
-                    let extra_btn_count =
-                        usize::from(trailing_button.is_some()) + usize::from(reset.is_some());
+                    let extra_btn_count = usize::from(trailing_button.is_some()) + 1;
                     let w = if stack {
                         Length::Fill
                     } else {
@@ -1188,8 +1234,13 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     if let Some(tb) = trailing_button {
                         r = r.push(render_settings_button_spec(tb, wrap_plugin, &p));
                     }
-                    if let Some(rst) = reset {
-                        r = r.push(render_settings_button_spec(rst, wrap_plugin, &p));
+                    if let Some(rst_el) = render_settings_reset_slot(
+                        reset,
+                        detail_width >= SETTINGS_ROW_STACK_BREAKPOINT,
+                        wrap_plugin,
+                        &p,
+                    ) {
+                        r = r.push(rst_el);
                     }
                     let control: Element<'a, E> = r.boxed();
                     settings_row(label, description.as_deref(), control, detail_width, &p)
@@ -1289,8 +1340,13 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                             r = r.push(btn);
                         }
                     }
-                    if let Some(rst) = reset {
-                        r = r.push(render_settings_button_spec(rst, wrap_plugin, &p));
+                    if let Some(rst_el) = render_settings_reset_slot(
+                        reset,
+                        detail_width >= SETTINGS_ROW_STACK_BREAKPOINT,
+                        wrap_plugin,
+                        &p,
+                    ) {
+                        r = r.push(rst_el);
                     }
                     for b in &trailing_badges {
                         r = r.push(render_settings_badge_spec(b, &p));
@@ -1558,8 +1614,13 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                             SettingsBadgeSpec::new("Invalid hex", SettingsTone::Danger);
                         r = r.push(render_settings_badge_spec(&inv_badge, &p));
                     }
-                    if let Some(rst) = reset {
-                        r = r.push(render_settings_button_spec(rst, wrap_plugin, &p));
+                    if let Some(rst_el) = render_settings_reset_slot(
+                        reset,
+                        detail_width >= SETTINGS_ROW_STACK_BREAKPOINT,
+                        wrap_plugin,
+                        &p,
+                    ) {
+                        r = r.push(rst_el);
                     }
                     settings_row(label, description.as_deref(), r.wrap().boxed(), detail_width, &p)
                 }

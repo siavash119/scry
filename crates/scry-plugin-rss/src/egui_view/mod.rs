@@ -203,15 +203,21 @@ fn render_egui_rss_entry_card(
         } else {
             ("Unread", p.accent, p.accent, p.text_primary)
         };
-        let _ = universal_card_colored_pill(
-            ui,
-            pill_label,
-            badge_pt,
-            egui::vec2(6.0, 2.0),
-            4,
-            fill,
-            Stroke::new(1.0, stroke_col),
-            fg,
+        ui.allocate_ui_with_layout(
+            egui::vec2((58.0 * font_scale).round(), (18.0 * font_scale).round()),
+            egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+            |ui| {
+                let _ = universal_card_colored_pill(
+                    ui,
+                    pill_label,
+                    badge_pt,
+                    egui::vec2(6.0, 2.0),
+                    4,
+                    fill,
+                    Stroke::new(1.0, stroke_col),
+                    fg,
+                );
+            },
         );
         if let Some(ref author) = author_opt
             && !author.trim().is_empty()

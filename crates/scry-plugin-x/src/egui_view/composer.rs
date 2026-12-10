@@ -421,10 +421,14 @@ pub fn render_egui_post_footer(
             } else {
                 ("💾 Archive", p.text_secondary)
             };
-            let pin_btn = ui.small_button(
-                RichText::new(pin_lbl)
-                    .size((11.5 * scale).round())
-                    .color(pin_fg),
+            let pin_btn = ui.add(
+                egui::Button::new(
+                    RichText::new(pin_lbl)
+                        .size((11.5 * scale).round())
+                        .color(pin_fg),
+                )
+                .small()
+                .min_size(egui::vec2((86.0 * scale).round(), 0.0)),
             );
             note_inner_response_consumption(ui.ctx(), &pin_btn);
             if pin_btn.clicked() {

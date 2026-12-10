@@ -1045,7 +1045,14 @@ fn render_unified_feed(
                 } else {
                     "Sort: Oldest"
                 };
-                if ui.small_button(sort_label).clicked() {
+                if ui
+                    .add(
+                        egui::Button::new(sort_label)
+                            .small()
+                            .min_size(egui::vec2(92.0, 0.0)),
+                    )
+                    .clicked()
+                {
                     toggle_sort = true;
                 }
                 if ui_toolbar_refresh_button(ui, scry_core::RefreshWave::default(), &p).clicked() {

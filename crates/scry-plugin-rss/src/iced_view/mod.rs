@@ -274,13 +274,18 @@ fn render_rss_entry_card<'a>(
         }
     }
 
-    // Header row: Read/Unread pill, author, timestamp
-    card = card.push_header_item(card_badge(
-        if entry.is_read { "Read" } else { "Unread" },
-        badge_pt,
-        !entry.is_read,
-        &pal,
-    ));
+    // Header row: Read/Unread pill (fixed width so Read <-> Unread never shifts author/timestamp)
+    card = card.push_header_item(
+        container(card_badge(
+            if entry.is_read { "Read" } else { "Unread" },
+            badge_pt,
+            !entry.is_read,
+            &pal,
+        ))
+        .width(Length::Fixed((58.0 * font_scale).round()))
+        .align_x(iced::alignment::Horizontal::Center)
+        .boxed(),
+    );
     if let Some(ref author) = entry.author
         && !author.trim().is_empty()
     {

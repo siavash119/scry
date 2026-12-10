@@ -766,12 +766,17 @@ impl PluginView<RedditCore> for RedditIcedView {
                 }
                 let thread_mode = sess.effective_thread_view_mode(&core.settings);
                 let is_flat = thread_mode == crate::model::RedditThreadViewMode::Flat;
-                tb = tb.push_right(toolbar_toggle_button(
-                    if is_flat { "≡ Flat" } else { "↳ Threaded" },
-                    is_flat,
-                    &p,
-                    ViewEvent::Core(RedditMessage::ToggleThreadViewMode(tab_id)),
-                ));
+                tb = tb.push_right(
+                    container(toolbar_toggle_button(
+                        if is_flat { "≡ Flat" } else { "↳ Threaded" },
+                        is_flat,
+                        &p,
+                        ViewEvent::Core(RedditMessage::ToggleThreadViewMode(tab_id)),
+                    ))
+                    .width(Length::Fixed(92.0))
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .boxed(),
+                );
                 if let Some(archive_ctrl) = scry_iced::view_archive_toolbar_controls(
                     sess.archive_state,
                     is_priv,

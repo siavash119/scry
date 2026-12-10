@@ -82,7 +82,13 @@ pub fn ui_search_bar_for_window(
         } else {
             p.text_secondary
         };
-        ui.label(RichText::new(indicator_str).size(ctrl_pt).color(ind_color));
+        ui.allocate_ui_with_layout(
+            egui::vec2(82.0, 20.0),
+            Layout::centered_and_justified(egui::Direction::LeftToRight),
+            |ui| {
+                ui.label(RichText::new(indicator_str).size(ctrl_pt).color(ind_color));
+            },
+        );
 
         if ui.small_button("▲").on_hover_text("Previous match").clicked() {
             do_prev = true;
@@ -102,9 +108,11 @@ pub fn ui_search_bar_for_window(
                     .size(ctrl_pt)
                     .color(contrast_text_on_highlight(&p)),
             )
+            .min_size(egui::vec2(98.0, 0.0))
             .fill(p.match_highlight)
         } else {
             egui::Button::new(RichText::new(hl_label).size(ctrl_pt).color(p.text_primary))
+                .min_size(egui::vec2(98.0, 0.0))
         };
         if ui.add(hl_btn).clicked() {
             do_toggle_highlight = true;
