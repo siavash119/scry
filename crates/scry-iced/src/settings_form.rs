@@ -663,7 +663,7 @@ fn wrap_with_tooltip<'a, M: 'a>(
         },
         ..Default::default()
     });
-    tooltip(content, tip_box, tooltip::Position::Top)
+    tooltip(content, tip_box).position(tooltip::Position::Top)
         .gap(4.0)
         .boxed()
 }
@@ -1866,7 +1866,7 @@ mod tests {
     async fn test_settings_form_widgets_layout_responsively_without_clipping() {
         let Some(renderer) = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         else {
@@ -1976,7 +1976,7 @@ mod tests {
 
         let Some(renderer) = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         else {
@@ -2053,7 +2053,7 @@ mod tests {
         use iced::{Point, Rectangle, Vector};
 
         let Some(renderer) =
-            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
                 .await
         else {
             panic!("headless renderer unavailable");
@@ -2480,7 +2480,7 @@ mod tests {
         };
 
         let Some(renderer) =
-            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
                 .await
         else {
             panic!("headless renderer unavailable");
@@ -2609,7 +2609,7 @@ mod tests {
         use scry_runtime::{SettingsCardSpec, SettingsControlSpec, SettingsSectionSpec};
 
         let Some(renderer) =
-            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
                 .await
         else {
             panic!("headless renderer unavailable");
@@ -2694,7 +2694,7 @@ mod tests {
         };
 
         let Some(renderer) =
-            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
                 .await
         else {
             panic!("headless renderer unavailable");
@@ -2853,7 +2853,7 @@ mod tests {
         use scry_runtime::{RuntimeRouter, SettingsController, ShellProfile};
 
         let Some(renderer) =
-            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
                 .await
         else {
             panic!("headless renderer unavailable");
@@ -2968,7 +2968,7 @@ mod tests {
 
         let renderer = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("headless renderer");

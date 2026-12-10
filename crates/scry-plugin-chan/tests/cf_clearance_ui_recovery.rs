@@ -682,7 +682,7 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
 
     let renderer = <iced::Renderer as Headless>::new(
         iced::advanced::renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("tiny-skia headless renderer");

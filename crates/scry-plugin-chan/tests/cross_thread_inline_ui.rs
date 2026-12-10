@@ -707,7 +707,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
 
     let renderer = <iced::Renderer as Headless>::new(
         iced::advanced::renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("tiny-skia headless renderer");

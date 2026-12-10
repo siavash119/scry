@@ -291,7 +291,7 @@ async fn chan_inline_search_match_span_highlights_and_quote_links_work_across_ic
 
         let mut renderer = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("tiny-skia");

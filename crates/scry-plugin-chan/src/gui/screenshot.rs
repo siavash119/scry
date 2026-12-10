@@ -21,7 +21,7 @@ impl RenderedScreenshot {
 }
 
 /// Renders an arbitrary `Element<'_, M>` offscreen at `width` using `scry_iced::screenshot`'s
-/// shared headless `tiny-skia` rasterizer.
+/// shared headless `vello-cpu` rasterizer.
 pub fn render_element_to_png<M>(
     root: Element<'_, M>,
     width: f32,
@@ -114,7 +114,7 @@ impl ScreenshotRenderJob {
         Ok(Self::from_core_job(&core_job))
     }
 
-    /// Hydrates comment contents, builds the offscreen widget tree, rasterizes via `tiny-skia`,
+    /// Hydrates comment contents, builds the offscreen widget tree, rasterizes via `vello-cpu`,
     /// encodes the PNG, and atomically writes to `save_dest` if configured.
     pub fn execute(self) -> Result<RenderedScreenshot, String> {
         let mut session = self.session;
@@ -569,10 +569,10 @@ mod tests {
 
         let renderer = <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
-        .expect("tiny-skia");
+        .expect("vello-cpu");
         let limits = layout::Limits::new(Size::ZERO, Size::new(960.0, 2400.0));
         let vp = Rectangle::with_size(Size::new(960.0, 2400.0));
 

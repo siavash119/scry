@@ -658,7 +658,7 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
 
     let renderer = <iced::Renderer as Headless>::new(
         iced::advanced::renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("tiny-skia headless renderer");

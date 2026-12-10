@@ -928,7 +928,7 @@ impl Sidebar {
                         ..Default::default()
                     });
 
-                    tooltip(tab_btn, tooltip_box, tooltip::Position::Top)
+                    tooltip(tab_btn, tooltip_box).position(tooltip::Position::Top)
                         .gap(4.0)
                         .boxed()
                 } else {
@@ -1451,7 +1451,7 @@ fn make_tabs_header_icon_button<'a, A: Clone + 'a>(
             ..Default::default()
         });
 
-    tooltip(btn, tip_box, tooltip::Position::Top)
+    tooltip(btn, tip_box).position(tooltip::Position::Top)
         .gap(4.0)
         .boxed()
 }
@@ -2062,7 +2062,7 @@ mod tests {
         let renderer = iced::futures::executor::block_on(
             <iced::Renderer as Headless>::new(
                 iced::advanced::renderer::Settings::default(),
-                Some("tiny-skia"),
+                Some("vello-cpu"),
             ),
         )
         .expect("tiny-skia renderer");
@@ -2175,7 +2175,7 @@ mod tests {
         let mut renderer = iced::futures::executor::block_on(
             <iced::Renderer as Headless>::new(
                 iced::advanced::renderer::Settings::default(),
-                Some("tiny-skia"),
+                Some("vello-cpu"),
             ),
         )
         .expect("tiny-skia renderer");

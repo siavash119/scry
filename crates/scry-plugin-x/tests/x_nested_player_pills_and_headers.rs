@@ -1229,7 +1229,7 @@ async fn unindented_nested_vs_flat_load_more_keybinds_pre_op_ad_filter_and_iced_
     // 4. Verify Iced `j` / `k` navigation emits real scroll Tasks & scrolls `VirtualStreamController` in a short viewport!
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("tiny-skia renderer");
@@ -1772,7 +1772,7 @@ async fn x_jk_nested_post_navigation_brings_selected_nested_post_into_view_in_ic
 
         let renderer = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("tiny-skia renderer");
@@ -2429,7 +2429,7 @@ async fn dual_frontend_nested_x_card_attachment_cycling_expand_zoom_alt_e_and_sc
         // Lay out Iced widget tree and verify nested `[300, 200]` tile 1 has its own distinct Y below root `200`'s tile 1!
         let renderer = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("tiny-skia");

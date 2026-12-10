@@ -3,6 +3,8 @@ name = "scry-x"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 description = "Standalone personal-session X browser, trends reader, publisher, and archiver built on scry"
 
 [features]

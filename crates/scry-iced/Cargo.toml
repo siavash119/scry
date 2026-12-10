@@ -3,6 +3,9 @@ name = "scry-iced"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Iced 0.15 desktop UI shell and plugin view kit for scry"
 
 [dependencies]
 bytes.workspace = true

@@ -390,7 +390,7 @@ async fn iced_and_egui_composer_dockable_panel_target_chips_media_publish_and_ca
     press_iced_key(&mut iced_shell, 'R', true);
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");

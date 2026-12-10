@@ -278,7 +278,7 @@ mod tests {
     async fn test_toolbar_wraps_without_squeezing_or_overflowing_on_narrow_window() {
         let Some(renderer) = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         else {
@@ -676,7 +676,7 @@ mod tests {
 
         let Some(renderer) = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         else {
@@ -1060,7 +1060,7 @@ mod tests {
 
         let Some(renderer) = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         else {
@@ -1669,7 +1669,7 @@ mod tests {
 
         let Some(renderer) = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         else {
@@ -2146,7 +2146,7 @@ mod tests {
 
         let Some(mut renderer) = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         else {
@@ -2947,7 +2947,7 @@ mod tests {
             }
         }
 
-        let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+        let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
             .await
             .expect("tiny-skia renderer");
 
@@ -3124,7 +3124,7 @@ mod tests {
         use std::borrow::Cow;
         use std::io::Cursor;
 
-        let mut renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+        let mut renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
             .await
             .expect("tiny-skia renderer");
 
@@ -3176,6 +3176,8 @@ mod tests {
             let style = iced::advanced::renderer::Style {
                 text_color: iced::Color::WHITE,
             };
+            let viewport = iced::Rectangle::with_size(Size::new(1800.0, 1200.0));
+            <iced::Renderer as iced::advanced::Renderer>::reset(&mut renderer, viewport);
             el.draw(
                 &tree,
                 &mut renderer,
@@ -3183,7 +3185,7 @@ mod tests {
                 &style,
                 iced::advanced::Layout::new(tree.size),
                 iced::mouse::Cursor::Unavailable,
-                &iced::Rectangle::with_size(Size::new(1800.0, 1200.0)),
+                &viewport,
             );
             let bytes = renderer.screenshot(Size::new(1800, 1200), 1.0, iced::Color::BLACK);
             let row_y = 600usize;
@@ -3208,6 +3210,8 @@ mod tests {
             let style = iced::advanced::renderer::Style {
                 text_color: iced::Color::WHITE,
             };
+            let viewport = iced::Rectangle::with_size(Size::new(1800.0, 1200.0));
+            <iced::Renderer as iced::advanced::Renderer>::reset(&mut renderer, viewport);
             el.draw(
                 &tree,
                 &mut renderer,
@@ -3215,7 +3219,7 @@ mod tests {
                 &style,
                 iced::advanced::Layout::new(tree.size),
                 iced::mouse::Cursor::Unavailable,
-                &iced::Rectangle::with_size(Size::new(1800.0, 1200.0)),
+                &viewport,
             );
             let bytes = renderer.screenshot(Size::new(1800, 1200), 1.0, iced::Color::BLACK);
             let row_y = 600usize;
@@ -3479,7 +3483,7 @@ mod tests {
         use std::borrow::Cow;
         use std::io::Cursor;
 
-        let mut renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+        let mut renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
             .await
             .expect("tiny-skia renderer");
 
@@ -4692,7 +4696,7 @@ mod tests {
         }
 
         let renderer =
-            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
                 .await
                 .expect("tiny-skia renderer");
         let sandbox = TestSandbox::new("scry_iced_subkey_dfs_test");
@@ -5132,7 +5136,7 @@ mod tests {
         }
 
         let renderer =
-            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
                 .await
                 .expect("tiny-skia renderer");
         let sandbox = TestSandbox::new("scry_iced_phase2_align_body_test");
@@ -5412,7 +5416,7 @@ mod tests {
         }
 
         let renderer =
-            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
                 .await
                 .expect("tiny-skia renderer");
         let sandbox = TestSandbox::new("scry_iced_unified_feed_completeness");
@@ -5708,7 +5712,7 @@ mod tests {
 
         let mut renderer = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("tiny-skia headless renderer");
@@ -6122,7 +6126,7 @@ mod tests {
 
         let Some(renderer) = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         else {
@@ -6421,7 +6425,7 @@ mod tests {
 
         let Some(renderer) = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         else {
@@ -7015,7 +7019,7 @@ mod tests {
 
         let renderer = <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("tiny-skia renderer");
@@ -7360,7 +7364,7 @@ mod tests {
 
         let Some(renderer) = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         else {
@@ -7730,7 +7734,7 @@ mod tests {
             );
         let (mut shell, _) = BrowserShell::new(profile, router);
 
-        let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+        let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
             .await
             .expect("tiny-skia renderer");
 
@@ -8061,7 +8065,7 @@ mod tests {
 
         let renderer = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("headless renderer");
@@ -8226,7 +8230,7 @@ mod tests {
 
         let renderer = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("headless renderer");
@@ -8561,7 +8565,7 @@ mod tests {
 
         let renderer = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("tiny-skia");
@@ -8983,7 +8987,7 @@ mod tests {
 
         let renderer = <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("headless renderer");

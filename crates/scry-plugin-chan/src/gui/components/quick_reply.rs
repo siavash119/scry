@@ -1933,7 +1933,7 @@ mod tests {
 
         let renderer = <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("headless tiny-skia renderer should initialize");
@@ -2094,7 +2094,7 @@ mod tests {
 
         let renderer = <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("headless tiny-skia renderer should initialize");

@@ -2775,7 +2775,7 @@ mod tests {
 
         let mut renderer = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("tiny-skia headless renderer");
@@ -3003,7 +3003,7 @@ mod tests {
 
         let mut renderer = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("tiny-skia headless renderer");

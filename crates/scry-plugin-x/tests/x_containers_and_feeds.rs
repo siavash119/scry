@@ -367,7 +367,7 @@ async fn homogeneous_x_container_renders_deduplicated_chronological_merged_strea
     // Headless render of PluginMerged container in Iced
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -766,7 +766,7 @@ async fn x_merged_stream_virtualizes_and_scrolls_without_quadratic_stall_across_
     ));
     iced_shell.settle_plugin_tasks_async().await;
 
-    let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+    let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
         .await
         .expect("headless renderer");
     let win_size = iced::Size::new(1280.0, 860.0);
@@ -1086,7 +1086,7 @@ async fn unified_feed_honors_card_width_modes_and_merged_stream_thumbnail_sizing
     ));
     iced_shell.settle_plugin_tasks_async().await;
 
-    let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+    let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
         .await
         .expect("headless renderer");
     let win_size = iced::Size::new(1440.0, 900.0);

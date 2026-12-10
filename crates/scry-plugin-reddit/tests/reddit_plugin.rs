@@ -4287,7 +4287,7 @@ async fn reddit_iced_view_renders_shared_four_action_auth_recovery_banner() {
     tree.diff(&mut el);
 
     let renderer =
-        <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+        <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("vello-cpu"))
             .await
             .expect("headless tiny-skia renderer");
     let limits = iced::advanced::layout::Limits::new(

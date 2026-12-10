@@ -347,7 +347,7 @@ async fn chan_filter_rules_precompile_and_support_collapse_stub_and_unicode_sear
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");

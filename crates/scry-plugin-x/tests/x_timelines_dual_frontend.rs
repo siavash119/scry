@@ -451,7 +451,7 @@ async fn iced_browser_shell_renders_timelines_profile_header_search_bookmarks_li
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -1004,7 +1004,7 @@ async fn iced_x_home_following_hold_j_never_blocks_ui_thread_on_sync_media_decod
 
     let mut renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -1151,7 +1151,7 @@ async fn iced_x_home_preserves_scroll_on_tab_switch_and_never_thrashes_layout_ca
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");

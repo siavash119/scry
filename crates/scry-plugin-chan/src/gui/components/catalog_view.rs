@@ -827,7 +827,7 @@ mod tests {
 
         let renderer = <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("tiny-skia");
@@ -978,7 +978,7 @@ mod tests {
 
         let mut renderer = <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("tiny-skia");
@@ -1079,6 +1079,7 @@ mod tests {
                         "Subject slot ({sub_b:?}) must never overlap comment slot ({com_b:?}) (no={no}, mode={mode:?}, scale={scale})"
                     );
 
+                    <iced::Renderer as iced::advanced::Renderer>::reset(&mut renderer, vp);
                     el.draw(
                         &tree,
                         &mut renderer,

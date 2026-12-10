@@ -3582,7 +3582,7 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -4108,7 +4108,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
 
     let renderer = <iced::Renderer as Headless>::new(
         renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -4350,7 +4350,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     let renderer = iced::futures::executor::block_on(
         <iced::Renderer as iced::advanced::renderer::Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ),
     )
     .expect("tiny-skia renderer");
@@ -4608,7 +4608,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     let renderer = iced::futures::executor::block_on(
         <iced::Renderer as iced::advanced::renderer::Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ),
     )
     .expect("tiny-skia renderer");
@@ -4883,7 +4883,7 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     let renderer = iced::futures::executor::block_on(
         <iced::Renderer as iced::advanced::renderer::Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ),
     )
     .expect("tiny-skia renderer");
@@ -5640,7 +5640,7 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
     let mut renderer = iced::futures::executor::block_on(
         <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ),
     )
     .expect("tiny-skia headless renderer");
@@ -5803,7 +5803,7 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
     let renderer = iced::futures::executor::block_on(
         <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ),
     )
     .expect("tiny-skia renderer");
@@ -6124,7 +6124,7 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
     let renderer = iced::futures::executor::block_on(
         <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ),
     )
     .expect("tiny-skia renderer");
@@ -6323,7 +6323,7 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
     let renderer = rt
         .block_on(<iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ))
         .expect("tiny-skia renderer");
 
@@ -6704,7 +6704,7 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
     let renderer = rt
         .block_on(<iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         ))
         .expect("tiny-skia renderer");
 
@@ -6883,7 +6883,7 @@ async fn test_post_stream_projects_virtual_stream_subkey_and_mounts_keyed_virtua
 
     let renderer = <iced::Renderer as Headless>::new(
         iced::advanced::renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -6999,7 +6999,7 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
 
     let mut renderer = <iced::Renderer as Headless>::new(
         iced::advanced::renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless renderer");
@@ -7730,7 +7730,7 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
 
     let mut renderer = <iced::Renderer as Headless>::new(
         iced::advanced::renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless tiny-skia renderer");
@@ -7963,7 +7963,7 @@ async fn test_iced_returning_to_main_post_from_many_nested_posts_targets_main_po
 
     let renderer = <iced::Renderer as Headless>::new(
         iced::advanced::renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless tiny-skia renderer");
@@ -8076,7 +8076,7 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
 
     let mut renderer = <iced::Renderer as Headless>::new(
         iced::advanced::renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("headless tiny-skia renderer");
@@ -9188,7 +9188,7 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
     // Verify Iced headless widget tree mounts all 3 attachment media IDs and attachment 1's zoom/hscroll widgets!
     let renderer = <iced::Renderer as Headless>::new(
         iced::advanced::renderer::Settings::default(),
-        Some("tiny-skia"),
+        Some("vello-cpu"),
     )
     .await
     .expect("tiny-skia");

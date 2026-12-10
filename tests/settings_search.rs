@@ -206,7 +206,7 @@ mod iced_tests {
         // 5. Headless layout verification of SettingsSearch (results view, empty state, and back banner)
         let renderer = <iced::Renderer as Headless>::new(
             renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("headless renderer");

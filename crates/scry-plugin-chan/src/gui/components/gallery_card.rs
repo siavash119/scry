@@ -204,8 +204,8 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
                                 },
                                 ..Default::default()
                             }),
-                        iced::widget::tooltip::Position::Top,
                     )
+                    .position(iced::widget::tooltip::Position::Top)
                     .boxed()
                 } else {
                     post_num_label.boxed()
@@ -566,7 +566,7 @@ mod tests {
 
         let renderer = <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
-            Some("tiny-skia"),
+            Some("vello-cpu"),
         )
         .await
         .expect("tiny-skia");

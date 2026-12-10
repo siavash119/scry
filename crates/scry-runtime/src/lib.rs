@@ -4718,6 +4718,14 @@ mod tests {
         assert!(help.contains("scry-demo sync [--full]"));
         assert!(!help.contains("scry-demo demo sync"));
 
+        for flag in ["--version", "-V"] {
+            let ver = router
+                .dispatch_headless_cli_args(profile.clone(), &[flag.to_string()])
+                .expect("standalone --version")
+                .expect("version text");
+            assert_eq!(ver, format!("scry-demo {}\n", env!("CARGO_PKG_VERSION")));
+        }
+
         let summaries = router.settings_summaries(&scry_core::ShellSettings::default(), true);
         let sections = ordered_settings_sections(true, &summaries);
         assert!(
