@@ -722,9 +722,15 @@ impl XClient {
     ) -> Result<Vec<u8>, XClientError> {
         let _permit = self.limiter.acquire_media_permit("twimg", priority).await;
         log_x_request("GET", media_url);
+        let ua = self.cookies.user_agent(false);
         let resp = self
             .http
             .get(media_url)
+            .header("User-Agent", ua)
+            .header(
+                "Accept",
+                "image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8,*/*;q=0.5",
+            )
             .send()
             .await
             .map_err(|e| {
