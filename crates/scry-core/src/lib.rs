@@ -771,6 +771,30 @@ mod tests {
     fn test_photon_and_light_preset_tokens_and_cli_flags() {
         assert_eq!(ThemePreset::from_id("photon"), Some(ThemePreset::Photon));
         assert!(ThemePreset::ALL.contains(&ThemePreset::Photon));
+        for (alias, expected) in [
+            ("tokyo_night", ThemePreset::TokyoNight),
+            ("tokyo-night", ThemePreset::TokyoNight),
+            ("tokyonight", ThemePreset::TokyoNight),
+            ("arc_dark", ThemePreset::ArcDark),
+            ("arc-dark", ThemePreset::ArcDark),
+            ("arcdark", ThemePreset::ArcDark),
+        ] {
+            assert_eq!(ThemePreset::from_id(alias), Some(expected));
+        }
+        assert!(ThemePreset::ALL.contains(&ThemePreset::TokyoNight));
+        assert!(ThemePreset::ALL.contains(&ThemePreset::ArcDark));
+        for &preset in ThemePreset::ALL {
+            let colors = preset.colors();
+            for &(field, _) in CustomColors::FIELD_NAMES {
+                let raw = colors.get_field(field).expect("known CustomColors field");
+                assert!(
+                    parse_hex_rgba(raw).is_some(),
+                    "preset {} field {} must be valid hex, got {raw}",
+                    preset.id(),
+                    field
+                );
+            }
+        }
         let light = ThemePreset::Light.colors();
         assert_eq!(light.bg_base, "#f5f6fa");
         assert_eq!(light.bg_surface, "#ffffff");
