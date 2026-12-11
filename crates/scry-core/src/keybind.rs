@@ -116,6 +116,7 @@ pub enum DomainKeyCode {
     BracketRight,
     Slash,
     Comma,
+    Period,
     Tab,
     Escape,
     Enter,
@@ -277,7 +278,7 @@ impl KeybindChord {
         let mut chars = key_trim.chars();
         if let Some(ch) = chars.next()
             && chars.next().is_none()
-            && (ch.is_ascii_uppercase() || ch == '}' || ch == '{')
+            && (ch.is_ascii_uppercase() || matches!(ch, '}' | '{' | '<' | '>'))
             && !shift
         {
             shift = true;
@@ -300,7 +301,8 @@ impl KeybindChord {
             "del" | "delete" => "delete",
             "tab" => "tab",
             "slash" => "/",
-            "comma" => ",",
+            "," | "<" | "comma" => ",",
+            "." | ">" | "period" => ".",
             "minus" => "-",
             "equal" => "=",
             "]" | "}" | "bracketright" => "]",
@@ -443,6 +445,12 @@ impl KeybindChord {
             }
             if self.key == "[" {
                 return "{".to_string();
+            }
+            if self.key == "," {
+                return "<".to_string();
+            }
+            if self.key == "." {
+                return ">".to_string();
             }
             if self.key.len() == 1
                 && self.key.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
@@ -1312,6 +1320,22 @@ pub fn extract_candidate_chords(input: &KeyPressInput) -> Vec<KeybindChord> {
                     alt,
                 });
             }
+            if c == "<" {
+                candidates.push(KeybindChord {
+                    key: ",".to_string(),
+                    ctrl,
+                    shift: true,
+                    alt,
+                });
+            }
+            if c == ">" {
+                candidates.push(KeybindChord {
+                    key: ".".to_string(),
+                    ctrl,
+                    shift: true,
+                    alt,
+                });
+            }
         }
         DomainKey::Named(DomainNamedKey::Escape) => {
             candidates.push(KeybindChord {
@@ -1485,6 +1509,7 @@ pub fn extract_candidate_chords(input: &KeyPressInput) -> Vec<KeybindChord> {
         DomainKeyCode::BracketLeft => Some("["),
         DomainKeyCode::Slash => Some("/"),
         DomainKeyCode::Comma => Some(","),
+        DomainKeyCode::Period => Some("."),
         DomainKeyCode::Tab => Some("tab"),
         DomainKeyCode::Escape => Some("escape"),
         DomainKeyCode::Enter => Some("enter"),
@@ -3198,5 +3223,46 @@ mod tests {
         // Scroll scaling
         let res_scroll = stream.execute_command_with_count(crate::StreamCommand::ScrollDown, Some(3), &keys, 80.0);
         assert_eq!(res_scroll.scroll_delta, Some(240.0));
+    }
+
+    #[test]
+    fn angle_bracket_chords_parse_format_and_match_shifted_comma_and_period() {
+        let lt = KeybindChord::parse("<").expect("parse '<'");
+        let gt = KeybindChord::parse(">").expect("parse '>'");
+        assert_eq!(lt, KeybindChord::parse("Shift+,").expect("parse 'Shift+,'"));
+        assert_eq!(gt, KeybindChord::parse("Shift+.").expect("parse 'Shift+.'"));
+        assert_eq!(lt.format_display(), "<");
+        assert_eq!(gt.format_display(), ">");
+
+        let lt_candidates = extract_candidate_chords(&KeyPressInput {
+            key: DomainKey::Character("<".to_string()),
+            code: DomainKeyCode::Comma,
+            ctrl: false,
+            shift: true,
+            alt: false,
+            command: false,
+        });
+        assert!(lt_candidates.contains(&lt));
+
+        let gt_candidates = extract_candidate_chords(&KeyPressInput {
+            key: DomainKey::Character(">".to_string()),
+            code: DomainKeyCode::Period,
+            ctrl: false,
+            shift: true,
+            alt: false,
+            command: false,
+        });
+        assert!(gt_candidates.contains(&gt));
+
+        // Physical code fallback when logical char is unshifted '.' with Shift held
+        let gt_code_only = extract_candidate_chords(&KeyPressInput {
+            key: DomainKey::Character(".".to_string()),
+            code: DomainKeyCode::Period,
+            ctrl: false,
+            shift: true,
+            alt: false,
+            command: false,
+        });
+        assert!(gt_code_only.contains(&gt));
     }
 }

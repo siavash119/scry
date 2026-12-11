@@ -135,7 +135,14 @@ pub fn key_press_input_from_egui(key: Key, mods: Modifiers) -> KeyPressInput {
             DomainKeyCode::Slash,
         ),
         Key::Questionmark => (DomainKey::Character("?".to_string()), DomainKeyCode::Slash),
-        Key::Comma => (DomainKey::Character(",".to_string()), DomainKeyCode::Comma),
+        Key::Comma => (
+            DomainKey::Character(if mods.shift { "<" } else { "," }.to_string()),
+            DomainKeyCode::Comma,
+        ),
+        Key::Period => (
+            DomainKey::Character(if mods.shift { ">" } else { "." }.to_string()),
+            DomainKeyCode::Period,
+        ),
         Key::Minus => (DomainKey::Character("-".to_string()), DomainKeyCode::Minus),
         Key::Plus => (DomainKey::Character("+".to_string()), DomainKeyCode::Equal),
         Key::Equals => (DomainKey::Character("=".to_string()), DomainKeyCode::Equal),

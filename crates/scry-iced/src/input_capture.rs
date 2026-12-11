@@ -266,6 +266,7 @@ pub fn key_press_input_from_iced(
         Code::BracketRight => DomainKeyCode::BracketRight,
         Code::Slash => DomainKeyCode::Slash,
         Code::Comma => DomainKeyCode::Comma,
+        Code::Period => DomainKeyCode::Period,
         Code::Tab => DomainKeyCode::Tab,
         Code::Escape => DomainKeyCode::Escape,
         Code::Enter => DomainKeyCode::Enter,
