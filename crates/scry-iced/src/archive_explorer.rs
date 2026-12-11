@@ -8,7 +8,7 @@ use iced::{Alignment, Border, Element, Length, Padding, Widget};
 use scry_core::MediaKey;
 use scry_runtime::{
     AgentArchiveEntry, AgentSearchHit, ArchiveExplorerAction, ArchiveExplorerState,
-    ArchiveExportFormat, PendingArchiveDelete, archive_entry_display_title,
+    ArchiveExportFormat, ArchiveSortOrder, PendingArchiveDelete, archive_entry_display_title,
 };
 
 use crate::media::{CardMedia, MediaCache};
@@ -39,10 +39,11 @@ pub fn view_archive_explorer<'a>(
     palette: AppPalette,
 ) -> Element<'a, ArchiveExplorerAction> {
     let header = build_header_bar(state, &palette);
+    let sort_bar = build_sort_and_options_bar(state, &palette);
     let facet_bar = build_facet_filter_bar(state, &palette);
     let search_bar = build_search_bar(state, &palette);
 
-    let mut page = column![header]
+    let mut page = column![header, sort_bar]
         .width(Length::Fill)
         .height(Length::Fill);
 
@@ -101,10 +102,13 @@ pub fn view_archive_explorer_virtualized<'a, Message: 'static + Clone>(
     on_stream: impl Fn(VirtualStreamMessage<()>) -> Message + Copy + 'a,
 ) -> Element<'a, Message> {
     let header = build_header_bar(state, &palette).map(on_action).boxed();
+    let sort_bar = build_sort_and_options_bar(state, &palette)
+        .map(on_action)
+        .boxed();
     let facet_bar = build_facet_filter_bar(state, &palette).map(|el| el.map(on_action).boxed());
     let search_bar = build_search_bar(state, &palette).map(on_action).boxed();
 
-    let mut page_children: Vec<Element<'a, Message>> = vec![header];
+    let mut page_children: Vec<Element<'a, Message>> = vec![header, sort_bar];
     if let Some(facets) = facet_bar {
         page_children.push(facets);
     }
@@ -223,7 +227,6 @@ fn build_header_bar<'a>(
     state: &'a ArchiveExplorerState,
     palette: &AppPalette,
 ) -> Element<'a, ArchiveExplorerAction> {
-    let p = *palette;
     let count_pill = if state.is_body_search_active() {
         format!("{} matches", state.body_hits.len())
     } else {
@@ -249,32 +252,11 @@ fn build_header_bar<'a>(
         ));
     }
 
-    let sort_label = format!("Sort: {}", state.sort_order.label());
-    let sort_btn = container(toolbar_button(
-        sort_label,
-        &p,
-        ArchiveExplorerAction::CycleSortOrder,
-    ))
-    .width(Length::Fixed(124.0))
-    .boxed();
-
-    toolbar = toolbar
-        .push_right(sort_btn)
-        .push_toggle_button(
-            scry_runtime::ARCHIVE_EXPLORER_SEARCH_BODIES_LABEL,
-            state.search_bodies,
-            ArchiveExplorerAction::ToggleSearchBodies,
-        )
-        .push_toggle_button(
-            "Full Media Only",
-            state.full_media_only,
-            ArchiveExplorerAction::ToggleFullMediaOnly,
-        )
-        .push_right(toolbar_refresh_button(
-            state.is_loading,
-            palette,
-            ArchiveExplorerAction::Refresh,
-        ));
+    toolbar = toolbar.push_right(toolbar_refresh_button(
+        state.is_loading,
+        palette,
+        ArchiveExplorerAction::Refresh,
+    ));
 
     if let Some(pid) = state.active_rescan_plugin() {
         toolbar = toolbar
@@ -295,6 +277,62 @@ fn build_header_bar<'a>(
     }
 
     toolbar.view()
+}
+
+fn build_sort_and_options_bar<'a>(
+    state: &'a ArchiveExplorerState,
+    palette: &AppPalette,
+) -> Element<'a, ArchiveExplorerAction> {
+    let p = *palette;
+    let mut children: Vec<Element<'a, ArchiveExplorerAction>> = Vec::new();
+    children.push(
+        text("Sort:")
+            .size(11.5)
+            .wrapping(Wrapping::None)
+            .color(p.text_muted)
+            .boxed(),
+    );
+    for order in ArchiveSortOrder::ALL {
+        children.push(toolbar_toggle_button(
+            order.label(),
+            state.sort_order == order,
+            palette,
+            ArchiveExplorerAction::SetSortOrder(order),
+        ));
+    }
+    children.push(Space::new().width(Length::Fixed(8.0)).boxed());
+    children.push(toolbar_toggle_button(
+        scry_runtime::ARCHIVE_EXPLORER_SEARCH_BODIES_LABEL,
+        state.search_bodies,
+        palette,
+        ArchiveExplorerAction::ToggleSearchBodies,
+    ));
+    children.push(toolbar_toggle_button(
+        "Full Media Only",
+        state.full_media_only,
+        palette,
+        ArchiveExplorerAction::ToggleFullMediaOnly,
+    ));
+
+    let items = iced::widget::Row::with_children(children)
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+    container(
+        scrollable(items)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new().width(0).scroller_width(0),
+            ))
+            .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding(Padding {
+        top: 8.0,
+        right: 16.0,
+        bottom: 0.0,
+        left: 16.0,
+    })
+    .boxed()
 }
 
 fn build_facet_filter_bar<'a>(
