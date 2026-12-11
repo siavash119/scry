@@ -13,8 +13,8 @@ use scry_runtime::{
 
 use crate::theme::{AppPalette, contrast_text_on_color};
 
-const MODAL_MAX_WIDTH: f32 = 960.0;
-const MODAL_TOP_OFFSET: f32 = 32.0;
+const MODAL_MAX_WIDTH: f32 = 1120.0;
+const MODAL_TOP_OFFSET: f32 = 24.0;
 
 fn section_accent_color(kind: KeybindCheatSheetSectionKind, p: &AppPalette) -> Color32 {
     match kind {
@@ -148,7 +148,7 @@ pub fn show_keybind_help(
         });
 
     let modal_width = (viewport_rect.width() - 40.0).clamp(320.0, MODAL_MAX_WIDTH);
-    let max_body_height = (viewport_rect.height() - 180.0).clamp(220.0, 560.0);
+    let max_body_height = (viewport_rect.height() - 150.0).max(240.0);
     let card_frame = Frame::NONE
         .fill(palette.bg_base)
         .stroke(Stroke::new(1.5, palette.accent))

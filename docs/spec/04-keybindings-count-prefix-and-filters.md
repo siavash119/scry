@@ -171,6 +171,7 @@ Shared across all stream-capable plugins (`chan`, `x`, `reddit`, `rss`, `notes`,
 | Post & Thread Navigation | `navigate_prev_poster_id` | Tab | `<` | Jump to previous post by the active (or focused) `PosterId` |
 | View Modes, Media & Appearance | `toggle_catalog` | Tab | `V` | Toggle Board Index ↔ Catalog grid |
 | View Modes, Media & Appearance | `cycle_catalog_sort` | Tab | `s` | Cycle `Bump → Date → Replies → Images` |
+| View Modes, Media & Appearance | `toggle_catalog_navigation_mode` | Tab | `Alt+Shift+g` | Toggle catalog navigation between Linear and 2D Vim Grid |
 | View Modes, Media & Appearance | `toggle_gallery` | Tab | `v` | Toggle Thread / Container Gallery mode |
 | View Modes, Media & Appearance | `toggle_video_playback` | Tab | `Space` | Launch / toggle video playback |
 | View Modes, Media & Appearance | `toggle_video_mute` | Tab | `m` | Toggle video mute |
