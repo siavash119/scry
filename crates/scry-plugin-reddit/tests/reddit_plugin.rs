@@ -1469,46 +1469,46 @@ fn test_reddit_unified_thread_nav_dfs_jk_c_shift_c_d_and_t() {
         })
     ));
 
-    // 2. `C` on nested comment `c1a` (idx 2) toggles ONLY `c1a`, keeping `c1` expanded
+    // 2. `c` on nested comment `c1a` (idx 2) toggles ONLY `c1a`, keeping `c1` expanded
     if let Some(s) = tabs.get_mut(tab_id) {
         s.stream.focused_idx = 2;
     }
-    let out_cap_c = fire(
+    let out_c_local = fire(
         &mut core,
         &mut tabs,
         &mut media,
-        scry_core::STREAM_ACTION_TOGGLE_SUB_NESTING,
+        scry_core::STREAM_ACTION_TOGGLE_POST_NESTING,
     );
     assert!(tabs.get(tab_id).is_some_and(|s| s.collapsed_comments.contains("c1a")));
     assert!(tabs.get(tab_id).is_some_and(|s| !s.collapsed_comments.contains("c1")));
     assert!(matches!(
-        out_cap_c.scroll_intents.first().map(|i| &i.op),
+        out_c_local.scroll_intents.first().map(|i| &i.op),
         Some(ScrollOp::AlignItem {
             item_key: 2,
             mode: ScrollAlignMode::CollapsedCard,
             ..
         })
     ));
-    // Uncollapse c1a again with C
+    // Uncollapse c1a again with `c`
     let _ = fire(
-        &mut core,
-        &mut tabs,
-        &mut media,
-        scry_core::STREAM_ACTION_TOGGLE_SUB_NESTING,
-    );
-    assert!(tabs.get(tab_id).is_some_and(|s| !s.collapsed_comments.contains("c1a")));
-
-    // 3. `c` on nested comment `c1a` (idx 2) collapses top-level ancestor `c1` and moves focus to `c1` (idx 1)
-    let out_c = fire(
         &mut core,
         &mut tabs,
         &mut media,
         scry_core::STREAM_ACTION_TOGGLE_POST_NESTING,
     );
+    assert!(tabs.get(tab_id).is_some_and(|s| !s.collapsed_comments.contains("c1a")));
+
+    // 3. `C` (`Shift+c`) on nested comment `c1a` (idx 2) collapses top-level root `c1` and moves focus to `c1` (idx 1)
+    let out_cap_c = fire(
+        &mut core,
+        &mut tabs,
+        &mut media,
+        scry_core::STREAM_ACTION_TOGGLE_ROOT_NESTING,
+    );
     assert!(tabs.get(tab_id).is_some_and(|s| s.collapsed_comments.contains("c1")));
     assert_eq!(tabs.get(tab_id).map(|s| s.stream.focused_idx), Some(1));
     assert!(matches!(
-        out_c.scroll_intents.first().map(|i| &i.op),
+        out_cap_c.scroll_intents.first().map(|i| &i.op),
         Some(ScrollOp::AlignItem {
             item_key: 1,
             mode: ScrollAlignMode::CollapsedCard,

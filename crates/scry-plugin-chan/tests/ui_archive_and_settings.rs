@@ -966,7 +966,10 @@ fn test_refactored_toolbar_builder() {
         let toggle_active =
             toolbar_toggle_button_style(palette, true, iced::widget::button::Status::Active);
         assert_eq!(toggle_active.background, Some(palette.accent.into()));
-        assert_eq!(toggle_active.text_color, palette.text_primary);
+        assert_eq!(
+            toggle_active.text_color,
+            scry_iced::theme::contrast_text_on_color(palette, palette.accent)
+        );
         assert_eq!(toggle_active.border.color, palette.accent);
 
         let toggle_active_hover =
@@ -3047,8 +3050,8 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
         "Pressing 'c' must collapse the focused OP comment"
     );
 
-    // Pressing 'C' (ToggleSubNesting) in Board view expands all visible OP comments
-    let _ = app.cmd(ChanCommand::ToggleSubNesting);
+    // Pressing 'C' (ToggleRootNesting) in Board view expands all visible OP comments
+    let _ = app.cmd(ChanCommand::ToggleRootNesting);
     assert!(app.tab(board_tab_id).is_comment_expanded(5001));
     assert!(app.tab(board_tab_id).is_comment_expanded(5002));
     let _ = app.view();
@@ -3104,7 +3107,7 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
     assert!(!app.tab(archive_id).is_comment_expanded(6001));
 
     // Pressing 'C' in ArchiveView expands all visible OP comments
-    let _ = app.cmd(ChanCommand::ToggleSubNesting);
+    let _ = app.cmd(ChanCommand::ToggleRootNesting);
     assert!(app.tab(archive_id).is_comment_expanded(6001));
 
     // 4. Verify Settings OP Post Max Height configuration
@@ -3355,11 +3358,11 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
         "Expanding nested replies that make post taller than one window must align top edge like 't'"
     );
 
-    // Focus nested reply [8001, 8002] and press 'C' to nest sub-reply #8003 -> sets pending_expand_check_path = Some(vec![8001, 8002])
+    // Focus nested reply [8001, 8002] and press 'c' to nest sub-reply #8003 -> sets pending_expand_check_path = Some(vec![8001, 8002])
     let _ = app.send(Message::PostStream(PostStreamMessage::NestedPostFocused(
         vec![8001, 8002],
     )));
-    let _ = app.cmd(ChanCommand::ToggleSubNesting);
+    let _ = app.cmd(ChanCommand::TogglePostNesting);
     assert!(
         app.tab(thread_tab_id)
             .nested_quotes()
@@ -3389,8 +3392,8 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
         "Focus inside a collapsed subtree must fall back to the parent nested card"
     );
 
-    // Press 'c' to collapse root post #8001's nested replies
-    let _ = app.cmd(ChanCommand::TogglePostNesting);
+    // Press 'C' (`Shift+c`) to collapse root post #8001's nested replies
+    let _ = app.cmd(ChanCommand::ToggleRootNesting);
     assert!(app.tab(thread_tab_id).nested_quotes().is_empty());
     assert_eq!(
         app.tab(thread_tab_id).pending_collapse_check_path(),

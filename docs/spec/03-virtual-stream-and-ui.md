@@ -84,8 +84,8 @@ All stream plugins project their items into a unified declarative `UniversalCard
 ## 5. `InlineReplyTree`
 
 Allows expanding replies/quotes directly underneath any card without losing scroll position:
-- `toggle_post_nesting` (`c`): Expand or collapse direct replies under the focused card.
-- `toggle_sub_nesting` (`C`): Expand or collapse replies under the currently focused nested reply.
+- `toggle_post_nesting` (`c`): Expand or collapse direct replies under the currently focused card (nested reply if focused, otherwise root card).
+- `toggle_root_nesting` (`C` / `Shift+c`): Always expand or collapse replies under the root card/comment.
 - `navigate_next_nested` (`J` / `Shift+ArrowDown`) & `navigate_prev_nested` (`K` / `Shift+ArrowUp`): Move nested focus among expanded inline replies.
 - `stream_nest_child` (`l`) & `stream_nest_parent` (`h`): Step one level deeper into child replies or one level back up to the parent comment/post.
 - `close_focused_nested_post` (`d`): Collapse the currently focused nested branch.

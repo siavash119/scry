@@ -25,7 +25,7 @@ use scry_core::{
     STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_MEDIA_ONLY,
     STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_POST_NESTING,
     STREAM_ACTION_TOGGLE_SELECTED_ONLY, STREAM_ACTION_TOGGLE_SELECTION,
-    STREAM_ACTION_TOGGLE_SUB_NESTING, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
+    STREAM_ACTION_TOGGLE_ROOT_NESTING, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
     deduplicate_keybind_sequences,
 };
 use serde::{Deserialize, Serialize};
@@ -76,7 +76,7 @@ pub enum ChanCommand {
     TogglePostNesting,
     NavigateNextNested,
     NavigatePrevNested,
-    ToggleSubNesting,
+    ToggleRootNesting,
     CloseFocusedNestedPost,
     JumpToFocusedNestedPost,
     NestParent,
@@ -220,7 +220,7 @@ impl ChanCommand {
             ChanCommand::TogglePostNesting,
             ChanCommand::NavigateNextNested,
             ChanCommand::NavigatePrevNested,
-            ChanCommand::ToggleSubNesting,
+            ChanCommand::ToggleRootNesting,
             ChanCommand::CloseFocusedNestedPost,
             ChanCommand::JumpToFocusedNestedPost,
             ChanCommand::NestParent,
@@ -292,7 +292,7 @@ impl ChanCommand {
                 | ChanCommand::JumpBackward
                 | ChanCommand::JumpForward
                 | ChanCommand::TogglePostNesting
-                | ChanCommand::ToggleSubNesting
+                | ChanCommand::ToggleRootNesting
                 | ChanCommand::NavigateNextNested
                 | ChanCommand::NavigatePrevNested
                 | ChanCommand::CloseFocusedNestedPost
@@ -414,7 +414,7 @@ impl ChanCommand {
             ChanCommand::TogglePostNesting => STREAM_ACTION_TOGGLE_POST_NESTING,
             ChanCommand::NavigateNextNested => STREAM_ACTION_NEXT_NESTED,
             ChanCommand::NavigatePrevNested => STREAM_ACTION_PREV_NESTED,
-            ChanCommand::ToggleSubNesting => STREAM_ACTION_TOGGLE_SUB_NESTING,
+            ChanCommand::ToggleRootNesting => STREAM_ACTION_TOGGLE_ROOT_NESTING,
             ChanCommand::CloseFocusedNestedPost => STREAM_ACTION_CLOSE_NESTED,
             ChanCommand::JumpToFocusedNestedPost => STREAM_ACTION_JUMP_TO_NESTED_POST,
             ChanCommand::NestParent => STREAM_ACTION_NEST_PARENT,
@@ -507,7 +507,7 @@ impl ChanCommand {
             ChanCommand::TogglePostNesting => "Toggle Inline Replies",
             ChanCommand::NavigateNextNested => "Next Inline Nested Reply",
             ChanCommand::NavigatePrevNested => "Previous Inline Nested Reply",
-            ChanCommand::ToggleSubNesting => "Toggle Focused Sub-Replies",
+            ChanCommand::ToggleRootNesting => "Toggle Root Inline Replies",
             ChanCommand::CloseFocusedNestedPost => "Close Focused Nested Reply",
             ChanCommand::JumpToFocusedNestedPost => "Jump to Focused Nested Post",
             ChanCommand::NestParent => "Go to Parent Comment Level",
@@ -618,7 +618,7 @@ impl ChanCommand {
             STREAM_ACTION_TOGGLE_POST_NESTING => Some(ChanCommand::TogglePostNesting),
             STREAM_ACTION_NEXT_NESTED => Some(ChanCommand::NavigateNextNested),
             STREAM_ACTION_PREV_NESTED => Some(ChanCommand::NavigatePrevNested),
-            STREAM_ACTION_TOGGLE_SUB_NESTING => Some(ChanCommand::ToggleSubNesting),
+            STREAM_ACTION_TOGGLE_ROOT_NESTING => Some(ChanCommand::ToggleRootNesting),
             STREAM_ACTION_CLOSE_NESTED => Some(ChanCommand::CloseFocusedNestedPost),
             STREAM_ACTION_JUMP_TO_NESTED_POST => Some(ChanCommand::JumpToFocusedNestedPost),
             STREAM_ACTION_NEST_PARENT => Some(ChanCommand::NestParent),

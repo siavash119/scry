@@ -432,7 +432,7 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
         "Host-board /g/#999 (You) must NEVER falsely mark cross-board inline /v/#999 card as (You)"
     );
 
-    // 3. Focus #101 (idx 1), step `J` (`NavigateNextNested`) onto `[101, key_v_999]`, and press `C` (`ToggleSubNesting`):
+    // 3. Focus #101 (idx 1), step `J` (`NavigateNextNested`) onto `[101, key_v_999]`, and press `c` (`TogglePostNesting`):
     //    recursively expands `>>888` OP and `>>1002` backlink inside the inline `/v/` card!
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
@@ -444,7 +444,7 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(ChanCommand::ToggleSubNesting),
+        Message::CommandTriggered(ChanCommand::TogglePostNesting),
     );
     let mut out_recursive = shell.run_headless_frame(&ctx, frame_input());
     for _ in 0..5 {
@@ -453,7 +453,7 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
     assert!(
         contains_rendered_substr(&out_recursive, "Archived /v/888 OP body")
             && contains_rendered_substr(&out_recursive, "backlink reply inside /v/888"),
-        "Pressing `C` on focused inline cross-thread card must recursively expand its quotes & backlinks"
+        "Pressing `c` on focused inline cross-thread card must recursively expand its quotes & backlinks"
     );
     assert!(
         has_exact_text(&out_recursive, "(You)"),
@@ -520,16 +520,16 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
         "Quoting cross-board inline post #999 into /g/100 Quick Reply must insert >>>/v/999, got {draft_com:?}"
     );
 
-    // 5. Collapse #101 with `c`, then press `c` again to bulk-expand all local & cross-thread quotes
+    // 5. Collapse #101 with `C` (`Shift+c`, root toggle), then press `C` again to bulk-expand all local & cross-thread quotes
     //    (including same-board `>>201` and missing `>>>/v/404999` Not-Found card), then dismiss Not-Found via `"✕"`!
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(ChanCommand::TogglePostNesting),
+        Message::CommandTriggered(ChanCommand::ToggleRootNesting),
     );
     let _ = shell.run_headless_frame(&ctx, frame_input());
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::CommandTriggered(ChanCommand::TogglePostNesting),
+        Message::CommandTriggered(ChanCommand::ToggleRootNesting),
     );
     let mut out_bulk = shell.run_headless_frame(&ctx, frame_input());
     for _ in 0..80 {
@@ -820,7 +820,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
         "ChanIcedView: inline /v/#999 must highlight >>1002 (You) backlink from /v/ user_posts"
     );
 
-    // 2. Focus #101 (idx 1), step `J` onto `[101, key_v_999]`, and press `C` (`ToggleSubNesting`):
+    // 2. Focus #101 (idx 1), step `J` onto `[101, key_v_999]`, and press `c` (`TogglePostNesting`):
     //    mounts deeper recursive cross-board cards `[101, key_v_999, key_v_888]` and `[101, key_v_999, key_v_1002]`!
     let _ = app.send(Message::PostStream(PostStreamMessage::PostFocused(1)));
     let _ = app.cmd(ChanCommand::NavigateNextNested);
@@ -828,7 +828,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
         app.tab(tab_id).focused_nested_path(),
         Some(&[101, key_v_999][..])
     );
-    let _ = app.cmd(ChanCommand::ToggleSubNesting);
+    let _ = app.cmd(ChanCommand::TogglePostNesting);
     resolve_pending_cross_quotes(&mut app, tab_id).await;
 
     let key_v_888 = encode_cross_thread_child_key("v", 888);
@@ -943,9 +943,9 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
         "Quoting cross-board post #999 must insert >>>/v/999"
     );
 
-    // 4. Bulk `c` (`TogglePostNesting`) mounts Not-Found card at `[101, key_v_404999]` and `"✕"` dismisses it!
-    let _ = app.cmd(ChanCommand::TogglePostNesting);
-    let _ = app.cmd(ChanCommand::TogglePostNesting);
+    // 4. Bulk `C` (`ToggleRootNesting`, root toggle) mounts Not-Found card at `[101, key_v_404999]` and `"✕"` dismisses it!
+    let _ = app.cmd(ChanCommand::ToggleRootNesting);
+    let _ = app.cmd(ChanCommand::ToggleRootNesting);
     resolve_pending_cross_quotes(&mut app, tab_id).await;
 
     let key_v_404999 = encode_cross_thread_child_key("v", 404999);

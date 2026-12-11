@@ -758,8 +758,12 @@ impl PluginCore for ChanCore {
                 scry_core::STREAM_ACTION_TOGGLE_POST_NESTING,
             ),
             (
-                scry_core::STREAM_ACTION_TOGGLE_SUB_NESTING,
-                scry_core::STREAM_ACTION_TOGGLE_SUB_NESTING,
+                "toggle_sub_nesting",
+                scry_core::STREAM_ACTION_TOGGLE_ROOT_NESTING,
+            ),
+            (
+                scry_core::STREAM_ACTION_TOGGLE_ROOT_NESTING,
+                scry_core::STREAM_ACTION_TOGGLE_ROOT_NESTING,
             ),
             (
                 scry_core::STREAM_ACTION_NEXT_NESTED,

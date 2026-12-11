@@ -19,6 +19,15 @@ pub use scry_core::{
 };
 use crate::model::tab::{ChanRoute, TabKind};
 
+/// Target scope for toggling inline reply/quote nesting in a `Thread` or `Container` stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NestingTarget {
+    /// Toggles the currently focused nested reply (`sub_focus`), falling back to the root post (`c`).
+    FocusedOrRoot,
+    /// Always toggles the root post's inline reply tree (`C` / `Shift+c`).
+    Root,
+}
+
 /// Capture scope for a `PostScreenshot`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenshotScope {
@@ -7320,7 +7329,7 @@ impl TabSession {
         }
     }
 
-    /// Toggles inline expansion of sub-replies and quoted posts under the currently focused `NestedReplyPath` (`C`).
+    /// Toggles inline expansion of sub-replies and quoted posts under the currently focused `NestedReplyPath` (`c`).
     /// Returns `true` if newly nested replies were added, `false` if collapsed or no-op.
     pub fn toggle_sub_post_nesting(&mut self, tab_kind: &TabKind) -> bool {
         let Some((target_path, targets)) = self.post_stream(tab_kind).and_then(|stream| {
@@ -7493,17 +7502,17 @@ impl TabSession {
         Some((local_targets, cross_items))
     }
 
-    /// Toggles root (`sub_only == false`) or sub-path (`sub_only == true`) reply/quote nesting
-    /// including cross-thread/cross-board quotes, returning `(board_code, thread_no, post_key)`
-    /// tuples that require background cross-quote resolution.
+    /// Toggles root (`NestingTarget::Root`) or focused-post (`NestingTarget::FocusedOrRoot`)
+    /// reply/quote nesting including cross-thread/cross-board quotes, returning
+    /// `(board_code, thread_no, post_key)` tuples that require background cross-quote resolution.
     pub fn toggle_post_nesting_resolved(
         &mut self,
         tab_kind: &TabKind,
-        sub_only: bool,
+        target: NestingTarget,
     ) -> Vec<(String, Option<u64>, u64)> {
         use crate::model::api::post::{ResolvedQuote, encode_cross_thread_child_key};
 
-        if !sub_only {
+        if target == NestingTarget::Root {
             let Some((root_key, mut local_targets, cross_items)) =
                 self.post_stream(tab_kind).and_then(|stream| {
                     let item = stream.get(self.stream.focused_idx)?;

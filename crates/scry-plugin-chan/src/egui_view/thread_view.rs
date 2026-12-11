@@ -1058,7 +1058,7 @@ pub(crate) fn render_single_gallery_tile(
                     ui.set_max_size(Vec2::new(inner_w, header_h));
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if !for_screenshot
-                        && crate::egui_view::post_card::render_post_select_checkbox_toggled(
+                        && scry_egui::universal_card_select_checkbox_toggled(
                             ui,
                             is_selected,
                             10.0,

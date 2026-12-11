@@ -27,7 +27,7 @@ use scry_core::{
     STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_AUTO_REFRESH,
     STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_MEDIA_ONLY,
     STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOGGLE_POST_NESTING,
-    STREAM_ACTION_TOGGLE_SUB_NESTING, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
+    STREAM_ACTION_TOGGLE_ROOT_NESTING, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA,
     ScreenshotCaptureScope, ScreenshotFilenameContext, SharedStreamAction, StreamJumpEntry,
     TabBadge, TabId, ThreadArchiveState, VirtualStream, clamp_stream_item_key,
 };
@@ -3550,8 +3550,12 @@ impl PluginCore for XCore {
                 STREAM_ACTION_TOGGLE_POST_NESTING,
             ),
             (
-                STREAM_ACTION_TOGGLE_SUB_NESTING,
-                STREAM_ACTION_TOGGLE_SUB_NESTING,
+                "toggle_sub_nesting",
+                STREAM_ACTION_TOGGLE_ROOT_NESTING,
+            ),
+            (
+                STREAM_ACTION_TOGGLE_ROOT_NESTING,
+                STREAM_ACTION_TOGGLE_ROOT_NESTING,
             ),
             (STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_NEXT_NESTED),
             (STREAM_ACTION_PREV_NESTED, STREAM_ACTION_PREV_NESTED),

@@ -1184,7 +1184,9 @@ impl ShellSettings {
     /// sequences, and normalizes legacy factory `"g g"` on `stream_top` (`"scroll_top"` / `"stream_top"`)
     /// so uncustomized `"g g"` upgrades to `["g", "Home"]` while preserving custom overrides.
     pub fn migrate_legacy_keybinds(&mut self) {
-        use crate::keybind::{STREAM_ACTION_TOP, deduplicate_keybind_sequences};
+        use crate::keybind::{
+            STREAM_ACTION_TOGGLE_ROOT_NESTING, STREAM_ACTION_TOP, deduplicate_keybind_sequences,
+        };
 
         for seqs in self.shell_keybinds.values_mut() {
             *seqs = deduplicate_keybind_sequences(seqs);
@@ -1199,6 +1201,16 @@ impl ShellSettings {
         }
         self.plugin_keybinds.retain(|_, m| !m.is_empty());
 
+        if let Some(legacy_root_nest) = self.stream_keybinds.remove("toggle_sub_nesting")
+            && !self
+                .stream_keybinds
+                .contains_key(STREAM_ACTION_TOGGLE_ROOT_NESTING)
+        {
+            self.stream_keybinds.insert(
+                STREAM_ACTION_TOGGLE_ROOT_NESTING.to_string(),
+                deduplicate_keybind_sequences(&legacy_root_nest),
+            );
+        }
         if let Some(legacy_top) = self.stream_keybinds.remove("scroll_top")
             && !self.stream_keybinds.contains_key(STREAM_ACTION_TOP)
         {

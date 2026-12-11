@@ -1322,8 +1322,8 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
     let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateNextNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
-    // 3. Keybind 'C' (ToggleSubNesting) nests replies to the selected nested reply 105
-    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::ToggleSubNesting);
+    // 3. Keybind 'c' (TogglePostNesting) nests replies to the selected nested reply 105
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::TogglePostNesting);
     assert!(app.tab(t_id).nested_quotes().contains(&(vec![100, 105], 108)));
 
     // 4. Keybind 'J' navigates recursively down into [100, 105, 108]
@@ -1370,27 +1370,27 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
         "'O' must reset focused_nested_path after visiting reply"
     );
 
-    // 12. Move focus back to post 100, select nested reply [100, 105], then press 'c'
+    // 12. Move focus back to post 100, select nested reply [100, 105], then press 'C' (`Shift+c`)
     app.tab_mut(t_id).focus_item(0);
     let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateNextNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
-    // 'c' always un-nests at the root level:
-    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::TogglePostNesting);
+    // 'C' (`ToggleRootNesting`) always un-nests at the root level:
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::ToggleRootNesting);
     assert!(
         app.tab(t_id).nested_quotes().is_empty(),
-        "'c' must always un-nest all replies at root level"
+        "'C' must always un-nest all replies at root level"
     );
     assert_eq!(
         app.tab(t_id).focused_nested_path(), None,
-        "'c' must reset focused_nested_path when un-nesting"
+        "'C' must reset focused_nested_path when un-nesting"
     );
 
     // 12b. Test 'd' (`CloseFocusedNestedPost`):
     //      Re-nest root 100 (`[100, 105]`, `[100, 110]`) and sub-nest `[100, 105, 108]`.
     let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::TogglePostNesting);
     let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::NavigateNextNested); // [100, 105]
-    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::ToggleSubNesting); // adds [100, 105, 108]
+    let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::TogglePostNesting); // adds [100, 105, 108]
     // Pressing 'd' on root post (`sub_focus == None`) is a clean no-op:
     app.tab_mut(t_id).set_focused_nested_path(None);
     let _ = app.cmd(scry_plugin_chan::model::command::ChanCommand::CloseFocusedNestedPost);
@@ -1461,7 +1461,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
             ),
             false,
         ),
-        Some(scry_plugin_chan::model::command::ChanCommand::ToggleSubNesting)
+        Some(scry_plugin_chan::model::command::ChanCommand::ToggleRootNesting)
     );
     assert_eq!(
         parse_chan_key_command(

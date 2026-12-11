@@ -161,28 +161,7 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
             .color(if self.is_focused { p.accent } else { p.text_secondary });
 
         let select_btn_opt: Option<Element<'a, Message>> = self.on_toggle_select.map(|msg| {
-            let is_sel = self.is_selected;
-            button(
-                text(if is_sel { "✓" } else { "☐" })
-                    .size(10)
-                    .color(if is_sel {
-                        scry_iced::theme::contrast_text_on_color(&p, p.accent)
-                    } else {
-                        p.text_muted
-                    }),
-            )
-            .padding([0, 3])
-            .style(move |_t, _s| button::Style {
-                background: if is_sel { Some(p.accent.into()) } else { None },
-                border: iced::Border {
-                    color: if is_sel { p.accent } else { iced::Color::TRANSPARENT },
-                    width: 1.0,
-                    radius: 2.0.into(),
-                },
-                ..Default::default()
-            })
-            .on_press(msg)
-            .boxed()
+            scry_iced::universal_card_selection_checkbox(self.is_selected, 10.0 / 11.0, msg, &p)
         });
 
         let header_h = metrics.header_h;
