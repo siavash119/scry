@@ -8045,6 +8045,7 @@ impl TabSession {
         if trimmed.is_empty() {
             return;
         }
+        let was_filtered = self.poster_id_filter_only;
         if self.active_poster_id.as_deref() == Some(trimmed) {
             self.active_poster_id = None;
             self.poster_id_filter_only = false;
@@ -8052,7 +8053,9 @@ impl TabSession {
             self.active_poster_id = Some(trimmed.to_string());
             self.poster_id_filter_only = false;
         }
-        self.invalidate_all_layouts();
+        if was_filtered {
+            self.invalidate_all_layouts();
+        }
     }
 
     /// Toggles `[Only]` filtering for the active `PosterId`, or activates and filters on
@@ -8073,9 +8076,12 @@ impl TabSession {
         if self.active_poster_id.is_none() && !self.poster_id_filter_only {
             return false;
         }
+        let was_filtered = self.poster_id_filter_only;
         self.active_poster_id = None;
         self.poster_id_filter_only = false;
-        self.invalidate_all_layouts();
+        if was_filtered {
+            self.invalidate_all_layouts();
+        }
         true
     }
 
@@ -8093,7 +8099,6 @@ impl TabSession {
             };
             self.active_poster_id = Some(pid);
             self.poster_id_filter_only = false;
-            self.invalidate_all_layouts();
         }
         let Some(target_id) = self.active_poster_id.clone() else {
             return SessionTransition::default();
@@ -10405,9 +10410,17 @@ mod tests {
         );
 
         // 3. Highlight in place populates highlighted_post_keys without hiding other posts
+        //    and MUST NOT invalidate_all_layouts() (zero virtual-list reset / zero scroll shift).
+        let layout_epoch_before = session.dirty_all_epoch();
         session.toggle_poster_id_highlight("AbCd1234");
+        assert_eq!(
+            session.dirty_all_epoch(),
+            layout_epoch_before,
+            "highlight-only PosterId toggle must not wipe cached card layouts"
+        );
         assert_eq!(session.active_poster_id(), Some("AbCd1234"));
         assert!(!session.poster_id_filter_only());
+        assert!(session.has_active_overlay());
         let vis = session.stream_visibility("pol", &[]);
         assert_eq!(vis.visible_indices, vec![0, 1, 2]);
         assert!(vis.highlighted_post_keys.contains(&100));

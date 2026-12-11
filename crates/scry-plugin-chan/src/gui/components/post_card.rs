@@ -1128,13 +1128,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
                     } else {
                         iced::Color::TRANSPARENT
                     },
-                    width: if is_active {
-                        1.5
-                    } else if is_special {
-                        1.0
-                    } else {
-                        0.0
-                    },
+                    width: 1.5,
                     radius: 3.0.into(),
                 },
                 ..Default::default()

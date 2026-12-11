@@ -215,7 +215,9 @@ impl PostStreamView {
                     .push_pill(format!("{} posts", total_posts))
                     .push_pill(format!("{} images", total_images));
 
-                toolbar = push_poster_id_toolbar_controls(toolbar, ctx.tab_state, palette);
+                if let Some(unique_pill) = ctx.tab_state.thread_unique_posters_pill() {
+                    toolbar = toolbar.push_pill(unique_pill);
+                }
 
                 if is_dead {
                     let dead_badge = container(
@@ -320,7 +322,6 @@ impl PostStreamView {
                     .push_pill(format!("{} threads", child_thread_count))
                     .push_pill(format!("{} posts", total_posts))
                     .push_pill(format!("{} images", total_images));
-                toolbar = push_poster_id_toolbar_controls(toolbar, ctx.tab_state, palette);
                 let bg_wave = ctx.tab_state.background_refresh_wave();
                 if bg_wave.is_active() {
                     toolbar = toolbar.push_pill(bg_wave.auto_button_label("⏱ Auto"));
@@ -743,7 +744,17 @@ impl PostStreamView {
             })
             .boxed();
 
-        PageLayout::view(toolbar_container, body_content, palette)
+        let body_with_overlay: Element<'a, ChanIcedEvent> =
+            if let Some(chip) = build_poster_id_overlay_chip(ctx.tab_state, palette) {
+                iced::widget::stack![body_content, chip]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .boxed()
+            } else {
+                body_content
+            };
+
+        PageLayout::view(toolbar_container, body_with_overlay, palette)
     }
 
     pub fn render_screenshot_element<'a>(
@@ -1377,59 +1388,82 @@ impl PostStreamView {
     }
 }
 
-fn push_poster_id_toolbar_controls<'a>(
-    mut toolbar: Toolbar<'a, ChanIcedEvent>,
+fn build_poster_id_overlay_chip<'a>(
     tab_state: &'a crate::TabSession,
     palette: &scry_iced::AppPalette,
-) -> Toolbar<'a, ChanIcedEvent> {
+) -> Option<Element<'a, ChanIcedEvent>> {
+    let active_pid = tab_state.active_poster_id()?;
     let p = *palette;
-    if let Some(unique_pill) = tab_state.thread_unique_posters_pill() {
-        toolbar = toolbar.push_pill(unique_pill);
-    }
-    if let Some(active_pid) = tab_state.active_poster_id() {
-        let pid_count = tab_state.poster_id_count(active_pid);
-        let [r, g, b] = crate::model::api::post::poster_id_badge_rgb(active_pid);
-        let fill = iced::Color::from_rgb8(r, g, b);
-        let fg = scry_iced::theme::contrast_text_on_color(&p, fill);
-        let id_badge = container(
-            text(format!("ID: {active_pid} ({pid_count})"))
-                .size(11.5)
-                .wrapping(Wrapping::None)
-                .color(fg),
-        )
-        .padding([3, 7])
-        .style(move |_theme| iced::widget::container::Style {
-            background: Some(fill.into()),
-            border: iced::Border {
-                color: p.match_highlight,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..Default::default()
-        });
-        toolbar = toolbar
-            .push_left(id_badge)
-            .push_left(toolbar_button(
+    let pid_count = tab_state.poster_id_count(active_pid);
+    let [r, g, b] = crate::model::api::post::poster_id_badge_rgb(active_pid);
+    let fill = iced::Color::from_rgb8(r, g, b);
+    let fg = scry_iced::theme::contrast_text_on_color(&p, fill);
+    let id_badge = container(
+        text(format!("ID: {active_pid} ({pid_count})"))
+            .size(11.5)
+            .wrapping(Wrapping::None)
+            .color(fg),
+    )
+    .padding([3, 7])
+    .style(move |_theme| iced::widget::container::Style {
+        background: Some(fill.into()),
+        border: iced::Border {
+            color: p.match_highlight,
+            width: 1.5,
+            radius: 4.0.into(),
+        },
+        ..Default::default()
+    });
+    let chip = container(
+        row![
+            id_badge,
+            toolbar_button(
                 "▲",
                 palette,
                 post_stream_event(PostStreamMessage::NavigatePosterId(false)),
-            ))
-            .push_left(toolbar_button(
+            ),
+            toolbar_button(
                 "▼",
                 palette,
                 post_stream_event(PostStreamMessage::NavigatePosterId(true)),
-            ))
-            .push_left(toolbar_toggle_button(
+            ),
+            toolbar_toggle_button(
                 "Only",
                 tab_state.poster_id_filter_only(),
                 palette,
                 post_stream_event(PostStreamMessage::TogglePosterIdFilterOnly),
-            ))
-            .push_left(toolbar_button(
+            ),
+            toolbar_button(
                 "×",
                 palette,
                 post_stream_event(PostStreamMessage::ClearPosterId),
-            ));
-    }
-    toolbar
+            ),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([5, 8])
+    .style(move |_theme| iced::widget::container::Style {
+        background: Some(p.bg_surface.into()),
+        border: iced::Border {
+            color: p.border_color,
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        ..Default::default()
+    });
+    Some(
+        container(chip)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+            .align_y(iced::alignment::Vertical::Top)
+            .padding(iced::Padding {
+                top: 8.0,
+                right: 20.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
+            .boxed(),
+    )
 }
