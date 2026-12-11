@@ -1057,10 +1057,16 @@ fn render_projected_nested_replies(
                     } else {
                         p.bg_input_alt
                     };
+                    let matches_active_pid =
+                        env.session.active_poster_id().is_some_and(|active| {
+                            quoted_post.normalized_poster_id() == Some(active)
+                        });
                     let semantic_border = if is_you {
                         Some((p.accent_green, 2.0))
                     } else if quotes_you {
                         Some((p.accent_orange, 2.0))
+                    } else if matches_active_pid {
+                        Some((p.match_highlight, 2.0))
                     } else {
                         None
                     };
@@ -1632,6 +1638,67 @@ fn render_post_header_left(
     );
     if let Some(ref trip) = post.trip {
         ui.label(RichText::new(trip).size(s_body).color(p.accent_green));
+    }
+    if let Some(cap) = post.capcode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let [r, g, b] = crate::model::api::post::capcode_badge_rgb(cap);
+        let cap_color = egui::Color32::from_rgb(r, g, b);
+        ui.label(
+            RichText::new(crate::model::api::post::format_capcode_label(cap))
+                .size(s_body)
+                .strong()
+                .color(cap_color),
+        );
+    }
+    if let Some(pid) = post.normalized_poster_id() {
+        let count = env
+            .stream_index
+            .poster_id_counts
+            .get(pid)
+            .copied()
+            .unwrap_or(1);
+        let [r, g, b] = crate::model::api::post::poster_id_badge_rgb(pid);
+        let fill = egui::Color32::from_rgb(r, g, b);
+        let fg = contrast_text_on_color(&p, fill);
+        let is_active_pid = env.session.active_poster_id() == Some(pid);
+        let stroke = if is_active_pid {
+            Stroke::new(1.5, p.match_highlight)
+        } else if crate::model::api::post::is_special_poster_id(pid) {
+            Stroke::new(1.0, fg)
+        } else {
+            Stroke::NONE
+        };
+        let label = format!("ID: {pid} ({count})");
+        if for_screenshot {
+            let _ = universal_card_colored_pill(
+                ui,
+                &label,
+                badge_font,
+                egui::vec2(badge_h_pad * 0.5, 1.0),
+                3,
+                fill,
+                stroke,
+                fg,
+            );
+        } else {
+            let prev_pad = ui.spacing().button_padding;
+            ui.spacing_mut().button_padding = egui::vec2(badge_h_pad * 0.5, 1.0);
+            let btn = egui::Button::new(RichText::new(&label).size(badge_font).color(fg))
+                .small()
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(CornerRadius::same(3));
+            let resp = ui.add(btn).on_hover_text(format!(
+                "{count} {} by this ID in thread (click to highlight)",
+                if count == 1 { "post" } else { "posts" }
+            ));
+            ui.spacing_mut().button_padding = prev_pad;
+            note_inner_response_consumption(ui.ctx(), &resp);
+            if resp.clicked() {
+                out_messages.push(Message::PostStream(
+                    PostStreamMessage::TogglePosterIdHighlight(pid.to_string()),
+                ));
+            }
+        }
     }
     if let Some(now) =
         crate::core::geometry::format_chan_post_timestamp(post, env.timestamp_display_mode)

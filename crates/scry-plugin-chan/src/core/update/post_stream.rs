@@ -639,6 +639,45 @@ impl ChanCore {
                 out,
                 Message::CommandTriggered(ChanCommand::NavigateNextYouReply),
             ),
+            PostStreamMessage::TogglePosterIdHighlight(poster_id) => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let state = tabs.entry_or_default(id, is_priv);
+                    state.toggle_poster_id_highlight(&poster_id);
+                    state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::TogglePosterIdFilterOnly => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let state = tabs.entry_or_default(id, is_priv);
+                    state.toggle_poster_id_filter_only(None);
+                    state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::ClearPosterId => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let state = tabs.entry_or_default(id, is_priv);
+                    if state.clear_poster_id() {
+                        state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
+                    }
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::NavigatePosterId(forward) => self.update_inner(
+                tabs,
+                media,
+                topo,
+                out,
+                Message::CommandTriggered(if forward {
+                    ChanCommand::NavigateNextPosterId
+                } else {
+                    ChanCommand::NavigatePrevPosterId
+                }),
+            ),
             PostStreamMessage::Refresh => self.manual_refresh_active_tab(tabs, topo, out),
             PostStreamMessage::ToggleAutoUpdate => {
                 if let Some(id) = active_id

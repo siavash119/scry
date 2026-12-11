@@ -391,6 +391,22 @@ fn render_projected_nested_nodes<'a>(
                         .boxed()
                 });
 
+                let matches_active_pid = quoted_post
+                    .normalized_poster_id()
+                    .is_some_and(|pid| ctx.tab_state.active_poster_id() == Some(pid));
+                let nested_pid_count = quoted_post
+                    .normalized_poster_id()
+                    .map(|pid| ctx.tab_state.poster_id_count(pid).max(1));
+                let nested_pid_click = (!for_screenshot)
+                    .then(|| {
+                        quoted_post.normalized_poster_id().map(|pid| {
+                            post_stream_event(PostStreamMessage::TogglePosterIdHighlight(
+                                pid.to_string(),
+                            ))
+                        })
+                    })
+                    .flatten();
+
                 let mut card = PostCard::new(quoted_post, child_idx, palette)
                     .flag_from_ctx(ctx)
                     .id(post_path_card_id(&child_path))
@@ -406,6 +422,8 @@ fn render_projected_nested_nodes<'a>(
                     .focused(is_nested_focused)
                     .is_you(info.is_you)
                     .quotes_you(info.quotes_you)
+                    .highlighted_by_filter(matches_active_pid)
+                    .poster_id_badge(nested_pid_count, matches_active_pid, nested_pid_click)
                     .background(nested_bg)
                     .file_info(nested_file_info_el)
                     .media_items(nested_media_items)

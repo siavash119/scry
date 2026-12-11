@@ -173,6 +173,7 @@ pub fn ui_post_stream(
                     );
                     ui_toolbar_pill(left_ui, &format!("{total_posts} posts"), &p);
                     ui_toolbar_pill(left_ui, &format!("{total_images} images"), &p);
+                    ui_poster_id_toolbar_controls(left_ui, session, &p, out_messages);
 
                     if is_dead {
                         let _ = scry_egui::universal_card_colored_pill(
@@ -251,6 +252,7 @@ pub fn ui_post_stream(
                     ui_toolbar_pill(left_ui, &format!("{child_thread_count} threads"), &p);
                     ui_toolbar_pill(left_ui, &format!("{total_posts} posts"), &p);
                     ui_toolbar_pill(left_ui, &format!("{total_images} images"), &p);
+                    ui_poster_id_toolbar_controls(left_ui, session, &p, out_messages);
                 }
             }
 
@@ -550,6 +552,10 @@ pub fn ui_post_stream(
     (view_mode as u8).hash(&mut filter_hasher);
     session.search_filter().hash(&mut filter_hasher);
     session.show_archive_subposts().hash(&mut filter_hasher);
+    session.poster_id_filter_only().hash(&mut filter_hasher);
+    if session.poster_id_filter_only() {
+        session.active_poster_id().hash(&mut filter_hasher);
+    }
     vis.filters_sig.hash(&mut filter_hasher);
     let geom_key = filter_hasher.finish();
 
@@ -1628,4 +1634,61 @@ fn paint_gallery_corner_pill(
         painter.rect_stroke(pill_rect, CornerRadius::same(3), stroke, egui::StrokeKind::Inside);
     }
     painter.galley(pill_rect.min + pad, galley, fg);
+}
+
+fn ui_poster_id_toolbar_controls(
+    ui: &mut Ui,
+    session: &TabSession,
+    p: &AppPalette,
+    out_messages: &mut Vec<Message>,
+) {
+    if let Some(unique_pill) = session.thread_unique_posters_pill() {
+        ui_toolbar_pill(ui, &unique_pill, p);
+    }
+    if let Some(active_pid) = session.active_poster_id() {
+        let pid_count = session.poster_id_count(active_pid);
+        let [r, g, b] = crate::model::api::post::poster_id_badge_rgb(active_pid);
+        let badge_fill = egui::Color32::from_rgb(r, g, b);
+        let badge_fg = scry_egui::contrast_text_on_color(p, badge_fill);
+        let _ = scry_egui::universal_card_colored_pill(
+            ui,
+            &format!("ID: {active_pid} ({pid_count})"),
+            11.5,
+            egui::vec2(6.0, 2.0),
+            4,
+            badge_fill,
+            Stroke::new(1.0, p.match_highlight),
+            badge_fg,
+        );
+        if ui_toolbar_button(ui, "▲", p)
+            .on_hover_text("Previous post by this ID")
+            .clicked()
+        {
+            out_messages.push(Message::PostStream(PostStreamMessage::NavigatePosterId(
+                false,
+            )));
+        }
+        if ui_toolbar_button(ui, "▼", p)
+            .on_hover_text("Next post by this ID")
+            .clicked()
+        {
+            out_messages.push(Message::PostStream(PostStreamMessage::NavigatePosterId(
+                true,
+            )));
+        }
+        if ui_toolbar_toggle_button(ui, "Only", session.poster_id_filter_only(), p)
+            .on_hover_text("Filter thread to only posts by this ID")
+            .clicked()
+        {
+            out_messages.push(Message::PostStream(
+                PostStreamMessage::TogglePosterIdFilterOnly,
+            ));
+        }
+        if ui_toolbar_button(ui, "×", p)
+            .on_hover_text("Clear Poster ID highlight")
+            .clicked()
+        {
+            out_messages.push(Message::PostStream(PostStreamMessage::ClearPosterId));
+        }
+    }
 }

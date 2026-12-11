@@ -215,6 +215,8 @@ impl PostStreamView {
                     .push_pill(format!("{} posts", total_posts))
                     .push_pill(format!("{} images", total_images));
 
+                toolbar = push_poster_id_toolbar_controls(toolbar, ctx.tab_state, palette);
+
                 if is_dead {
                     let dead_badge = container(
                         text("404")
@@ -318,6 +320,7 @@ impl PostStreamView {
                     .push_pill(format!("{} threads", child_thread_count))
                     .push_pill(format!("{} posts", total_posts))
                     .push_pill(format!("{} images", total_images));
+                toolbar = push_poster_id_toolbar_controls(toolbar, ctx.tab_state, palette);
                 let bg_wave = ctx.tab_state.background_refresh_wave();
                 if bg_wave.is_active() {
                     toolbar = toolbar.push_pill(bg_wave.auto_button_label("⏱ Auto"));
@@ -1144,6 +1147,21 @@ impl PostStreamView {
             .is_you(is_you)
             .quotes_you(quotes_you)
             .highlighted_by_filter(is_highlighted_by_filter)
+            .poster_id_badge(
+                post.normalized_poster_id()
+                    .map(|pid| ctx.tab_state.poster_id_count(pid).max(1)),
+                post.normalized_poster_id()
+                    .is_some_and(|pid| ctx.tab_state.active_poster_id() == Some(pid)),
+                (!for_screenshot)
+                    .then(|| {
+                        post.normalized_poster_id().map(|pid| {
+                            post_stream_event(PostStreamMessage::TogglePosterIdHighlight(
+                                pid.to_string(),
+                            ))
+                        })
+                    })
+                    .flatten(),
+            )
             .expanded_filter_stub_maybe(
                 (!for_screenshot && stub_reason.is_some())
                     .then(|| post_stream_event(PostStreamMessage::ToggleFilterStub(post_key))),
@@ -1357,4 +1375,61 @@ impl PostStreamView {
 
         card.view()
     }
+}
+
+fn push_poster_id_toolbar_controls<'a>(
+    mut toolbar: Toolbar<'a, ChanIcedEvent>,
+    tab_state: &'a crate::TabSession,
+    palette: &scry_iced::AppPalette,
+) -> Toolbar<'a, ChanIcedEvent> {
+    let p = *palette;
+    if let Some(unique_pill) = tab_state.thread_unique_posters_pill() {
+        toolbar = toolbar.push_pill(unique_pill);
+    }
+    if let Some(active_pid) = tab_state.active_poster_id() {
+        let pid_count = tab_state.poster_id_count(active_pid);
+        let [r, g, b] = crate::model::api::post::poster_id_badge_rgb(active_pid);
+        let fill = iced::Color::from_rgb8(r, g, b);
+        let fg = scry_iced::theme::contrast_text_on_color(&p, fill);
+        let id_badge = container(
+            text(format!("ID: {active_pid} ({pid_count})"))
+                .size(11.5)
+                .wrapping(Wrapping::None)
+                .color(fg),
+        )
+        .padding([3, 7])
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(fill.into()),
+            border: iced::Border {
+                color: p.match_highlight,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        });
+        toolbar = toolbar
+            .push_left(id_badge)
+            .push_left(toolbar_button(
+                "▲",
+                palette,
+                post_stream_event(PostStreamMessage::NavigatePosterId(false)),
+            ))
+            .push_left(toolbar_button(
+                "▼",
+                palette,
+                post_stream_event(PostStreamMessage::NavigatePosterId(true)),
+            ))
+            .push_left(toolbar_toggle_button(
+                "Only",
+                tab_state.poster_id_filter_only(),
+                palette,
+                post_stream_event(PostStreamMessage::TogglePosterIdFilterOnly),
+            ))
+            .push_left(toolbar_button(
+                "×",
+                palette,
+                post_stream_event(PostStreamMessage::ClearPosterId),
+            ));
+    }
+    toolbar
 }

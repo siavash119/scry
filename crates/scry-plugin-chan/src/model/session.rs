@@ -551,6 +551,8 @@ pub struct StreamIndexData {
     pub clean_comments: HashMap<u64, String>,
     pub local_quotes_by_post: HashMap<u64, Vec<u64>>,
     pub post_index_by_no: HashMap<u64, usize>,
+    pub poster_id_counts: HashMap<String, usize>,
+    pub unique_poster_ids: usize,
 }
 
 /// Cached visible post indices and `(You)` reply indices for a `TabSession` stream.
@@ -561,6 +563,8 @@ pub struct StreamVisibilityCache {
     pub view_mode: ThreadViewMode,
     pub show_archive_subposts: bool,
     pub search_filter: String,
+    pub active_poster_id: Option<String>,
+    pub poster_id_filter_only: bool,
     pub selected_sig: u64,
     pub you_sig: u64,
     pub filters_sig: u64,
@@ -665,6 +669,8 @@ pub struct TabSession {
     draft: PostDraft,
     delete_confirm: Option<DeleteConfirmationState>,
     search_filter: String,
+    active_poster_id: Option<String>,
+    poster_id_filter_only: bool,
     view_mode: ThreadViewMode,
     last_interactively_expanded_media: Option<(NestedReplyPath, usize)>,
     unread_count: usize,
@@ -711,6 +717,8 @@ impl Default for TabSession {
             draft: PostDraft::default(),
             delete_confirm: None,
             search_filter: String::new(),
+            active_poster_id: None,
+            poster_id_filter_only: false,
             view_mode: ThreadViewMode::All,
             last_interactively_expanded_media: None,
             unread_count: 0,
@@ -3066,12 +3074,16 @@ impl TabSession {
         let mut clean_comments: HashMap<u64, String> = HashMap::with_capacity(len);
         let mut local_quotes_by_post: HashMap<u64, Vec<u64>> = HashMap::with_capacity(len / 2);
         let mut post_index_by_no: HashMap<u64, usize> = HashMap::with_capacity(len);
+        let mut poster_id_counts: HashMap<String, usize> = HashMap::new();
 
         for item in stream.iter() {
             let post = item.post;
             let p_key = post.stream_key();
             if post.has_file() {
                 total_images += post.attachment_count().max(1);
+            }
+            if let Some(pid) = post.normalized_poster_id() {
+                *poster_id_counts.entry(pid.to_string()).or_insert(0) += 1;
             }
             post_index_by_no.insert(p_key, item.index);
             if single_thread_replies.is_none() {
@@ -3104,6 +3116,7 @@ impl TabSession {
             }
         }
 
+        let unique_poster_ids = poster_id_counts.len();
         let built = std::sync::Arc::new(StreamIndexData {
             fingerprint: fp,
             total_images,
@@ -3111,6 +3124,8 @@ impl TabSession {
             clean_comments,
             local_quotes_by_post,
             post_index_by_no,
+            poster_id_counts,
+            unique_poster_ids,
         });
 
         if let Ok(mut guard) = self.stream_index_cache.write() {
@@ -3185,6 +3200,8 @@ impl TabSession {
             && cached.view_mode == self.view_mode
             && cached.show_archive_subposts == self.show_archive_subposts
             && cached.search_filter == self.search_filter
+            && cached.active_poster_id == self.active_poster_id
+            && cached.poster_id_filter_only == self.poster_id_filter_only
             && cached.selected_sig == selected_sig
             && cached.you_sig == you_sig
             && cached.filters_sig == filters_sig
@@ -3227,6 +3244,11 @@ impl TabSession {
                     _ => {}
                 }
             }
+            if let Some(ref target_id) = self.active_poster_id
+                && item.post.normalized_poster_id() == Some(target_id.as_str())
+            {
+                highlighted_post_keys.insert(item.post.stream_key());
+            }
             visible_indices.push(item.index);
             if check_you
                 && (self.is_post_you(item.board_code, item.post)
@@ -3242,6 +3264,8 @@ impl TabSession {
             view_mode: self.view_mode,
             show_archive_subposts: self.show_archive_subposts,
             search_filter: self.search_filter.clone(),
+            active_poster_id: self.active_poster_id.clone(),
+            poster_id_filter_only: self.poster_id_filter_only,
             selected_sig,
             you_sig,
             filters_sig,
@@ -3270,6 +3294,8 @@ impl TabSession {
             && cached.view_mode == self.view_mode
             && cached.show_archive_subposts == self.show_archive_subposts
             && cached.search_filter == self.search_filter
+            && cached.active_poster_id == self.active_poster_id
+            && cached.poster_id_filter_only == self.poster_id_filter_only
         {
             return std::sync::Arc::clone(cached);
         }
@@ -4428,6 +4454,12 @@ impl TabSession {
         if !self.show_archive_subposts && post.is_archive_subpost() {
             return false;
         }
+        if self.poster_id_filter_only
+            && let Some(ref target_id) = self.active_poster_id
+            && post.normalized_poster_id() != Some(target_id.as_str())
+        {
+            return false;
+        }
         if mode == ThreadViewMode::SelectedOnly
             && !self.stream.is_card_selected(post.stream_key())
             && !self.stream.is_card_selected(post.no)
@@ -4449,6 +4481,12 @@ impl TabSession {
         filters: &[FilterRule],
     ) -> bool {
         if !self.show_archive_subposts && post.is_archive_subpost() {
+            return false;
+        }
+        if self.poster_id_filter_only
+            && let Some(ref target_id) = self.active_poster_id
+            && post.normalized_poster_id() != Some(target_id.as_str())
+        {
             return false;
         }
         if mode == ThreadViewMode::SelectedOnly
@@ -5090,6 +5128,7 @@ impl TabSession {
             || self.archive_board_picker_open()
             || self.in_page_search_highlight
             || self.screenshot_status.is_some()
+            || self.active_poster_id.is_some()
             || self.stream.selected_count() > 0
             || !self.stream.expanded_media.is_empty()
             || !self.stream.expanded_bodies.is_empty()
@@ -5115,6 +5154,10 @@ impl TabSession {
             if had_highlight {
                 self.invalidate_all_layouts();
             }
+            return;
+        }
+        if self.clear_poster_id() {
+            self.ensure_focused_visible(tab_kind, filters);
             return;
         }
         if self.stream.selected_count() > 0 {
@@ -7945,6 +7988,186 @@ impl TabSession {
         )
     }
 
+    /// Currently highlighted (and optionally filtered) `PosterId` in this thread tab.
+    pub fn active_poster_id(&self) -> Option<&str> {
+        self.active_poster_id.as_deref()
+    }
+
+    /// Whether the active `PosterId` is currently narrowing the visible post stream (`[Only]`).
+    pub fn poster_id_filter_only(&self) -> bool {
+        self.poster_id_filter_only && self.active_poster_id.is_some()
+    }
+
+    /// Number of posts in the active stream authored by `poster_id`.
+    pub fn poster_id_count(&self, poster_id: &str) -> usize {
+        self.stream_index()
+            .poster_id_counts
+            .get(poster_id.trim())
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Formats the thread toolbar unique-posters pill (single-thread views only):
+    /// - `"{n} IPs"` when OP carries `unique_ips` (4chan / 8chan.moe),
+    /// - `"{n} IDs"` when `unique_ips` is absent but posts carry board-assigned `PosterId`s,
+    /// - `None` when not on a single-thread view or when neither is present.
+    pub fn thread_unique_posters_pill(&self) -> Option<String> {
+        let thread = self.thread_data()?;
+        if let Some(op_ips) = thread
+            .posts
+            .first()
+            .and_then(|op| op.unique_ips)
+            .filter(|&n| n > 0)
+        {
+            return Some(format!("{op_ips} IPs"));
+        }
+        let unique_ids = self.stream_index().unique_poster_ids;
+        if unique_ids > 0 {
+            Some(format!("{unique_ids} IDs"))
+        } else {
+            None
+        }
+    }
+
+    /// Returns the normalized `PosterId` of the currently focused post, if any.
+    pub fn focused_poster_id(
+        &self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> Option<String> {
+        self.focused_post_with_context(tab_kind, filters)
+            .and_then(|(post, _, _)| post.normalized_poster_id().map(str::to_string))
+    }
+
+    /// Toggles highlight on `poster_id` (clearing highlight + filter if already active for the same ID).
+    pub fn toggle_poster_id_highlight(&mut self, poster_id: &str) {
+        let trimmed = poster_id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.active_poster_id.as_deref() == Some(trimmed) {
+            self.active_poster_id = None;
+            self.poster_id_filter_only = false;
+        } else {
+            self.active_poster_id = Some(trimmed.to_string());
+            self.poster_id_filter_only = false;
+        }
+        self.invalidate_all_layouts();
+    }
+
+    /// Toggles `[Only]` filtering for the active `PosterId`, or activates and filters on
+    /// `fallback_poster_id` when no `PosterId` is currently active.
+    pub fn toggle_poster_id_filter_only(&mut self, fallback_poster_id: Option<&str>) {
+        if self.active_poster_id.is_some() {
+            self.poster_id_filter_only = !self.poster_id_filter_only;
+            self.invalidate_all_layouts();
+        } else if let Some(pid) = fallback_poster_id.map(str::trim).filter(|s| !s.is_empty()) {
+            self.active_poster_id = Some(pid.to_string());
+            self.poster_id_filter_only = true;
+            self.invalidate_all_layouts();
+        }
+    }
+
+    /// Clears any active `PosterId` highlight and filter, returning `true` if state changed.
+    pub fn clear_poster_id(&mut self) -> bool {
+        if self.active_poster_id.is_none() && !self.poster_id_filter_only {
+            return false;
+        }
+        self.active_poster_id = None;
+        self.poster_id_filter_only = false;
+        self.invalidate_all_layouts();
+        true
+    }
+
+    /// Steps `PostFocus` forward or backward (wrapping) across visible posts matching the active
+    /// `PosterId`. If no `PosterId` is active yet, targets the currently focused post's `PosterId`.
+    pub fn jump_to_poster_id(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        forward: bool,
+    ) -> SessionTransition {
+        if self.active_poster_id.is_none() {
+            let Some(pid) = self.focused_poster_id(tab_kind, filters) else {
+                return SessionTransition::default();
+            };
+            self.active_poster_id = Some(pid);
+            self.poster_id_filter_only = false;
+            self.invalidate_all_layouts();
+        }
+        let Some(target_id) = self.active_poster_id.clone() else {
+            return SessionTransition::default();
+        };
+
+        let board_code = match tab_kind {
+            TabKind::View(ChanRoute::Thread { board_code, .. })
+            | TabKind::View(ChanRoute::Board { board_code, .. })
+            | TabKind::View(ChanRoute::Catalog { board_code, .. }) => board_code.as_str(),
+            _ => "",
+        };
+        let vis = self.stream_visibility(board_code, filters);
+        let Some(stream) = self.post_stream(tab_kind) else {
+            return SessionTransition::default();
+        };
+        let matching_indices: Vec<usize> = vis
+            .visible_indices
+            .iter()
+            .copied()
+            .filter(|&idx| {
+                stream
+                    .get(idx)
+                    .and_then(|item| item.post.normalized_poster_id())
+                    == Some(target_id.as_str())
+            })
+            .collect();
+        if matching_indices.is_empty() {
+            return SessionTransition::default();
+        }
+        let target_idx = if forward {
+            matching_indices
+                .iter()
+                .copied()
+                .find(|&idx| idx > self.stream.focused_idx)
+                .unwrap_or(matching_indices[0])
+        } else {
+            matching_indices
+                .iter()
+                .rev()
+                .copied()
+                .find(|&idx| idx < self.stream.focused_idx)
+                .unwrap_or(matching_indices[matching_indices.len() - 1])
+        };
+
+        let origin_no = stream
+            .get(self.stream.focused_idx)
+            .map(|i| i.post.stream_key());
+        let Some(item_no) = stream.get(target_idx).map(|i| i.post.stream_key()) else {
+            return SessionTransition::default();
+        };
+
+        if let Some(orig) = origin_no
+            && orig != item_no
+        {
+            self.stream
+                .jump_list
+                .record_jump(scry_core::StreamJumpEntry::new(
+                    orig,
+                    self.stream.sub_focus.clone(),
+                    self.stream.scroll_y,
+                ));
+        }
+        self.stream.focused_idx = target_idx;
+        self.set_focused_nested_path(None);
+        self.apply_scroll_target_transition(
+            tab_kind,
+            scry_core::StreamScrollTarget::AlignEdge {
+                index: item_no as usize,
+                sub_key: None,
+                align_top: true,
+            },
+        )
+    }
+
     /// Jumps focus to the first unread post in the active thread (`total_posts - unread_count`),
     /// recording the origin position and `scroll_y` in `stream.jump_list` (`Ctrl+o` / `Ctrl+i`),
     /// updating `self.unread_count` for the newly reached position, and returning the `SessionTransition`.
@@ -10108,5 +10331,111 @@ mod tests {
         assert!(tr_h.scroll.is_none());
         assert_eq!(board_session.focused_nested_path(), None);
         assert!(!board_session.is_comment_expanded(500));
+    }
+
+    #[test]
+    fn poster_id_counts_unique_ips_highlight_filter_jump_and_escape_clearing() {
+        use crate::model::api::post::{
+            capcode_badge_rgb, format_capcode_label, is_special_poster_id, poster_id_badge_rgb,
+        };
+
+        // 1. Pure color & capcode helpers
+        assert_eq!(poster_id_badge_rgb("a1b2c3"), [0xa1, 0xb2, 0xc3]); // 8chan.moe 6-hex direct RGB
+        assert_eq!(poster_id_badge_rgb("AbCd1234"), poster_id_badge_rgb("AbCd1234"));
+        assert!(is_special_poster_id("Heaven"));
+        assert!(is_special_poster_id("Mod"));
+        assert!(!is_special_poster_id("AbCd1234"));
+        assert_eq!(format_capcode_label("mod"), "## Mod");
+        assert_eq!(format_capcode_label("admin_highlight"), "## Admin");
+        assert_ne!(capcode_badge_rgb("mod"), capcode_badge_rgb("admin"));
+
+        // 2. Thread with OP unique_ips + multiple posts per PosterId
+        let kind = TabKind::View(ChanRoute::Thread {
+            site: "4chan".to_string(),
+            board_code: "pol".to_string(),
+            thread_no: 100,
+            title: String::new(),
+        });
+        let mut session = TabSession::default();
+        session.set_thread_data(Some(Thread::new(vec![
+            Post {
+                no: 100,
+                resto: 0,
+                time: 1000,
+                id: Some("AbCd1234".to_string()),
+                unique_ips: Some(42),
+                com: Some("OP".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 101,
+                resto: 100,
+                time: 1001,
+                id: Some("XyZ98765".to_string()),
+                capcode: Some("mod".to_string()),
+                com: Some("Reply 1".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 102,
+                resto: 100,
+                time: 1002,
+                id: Some("AbCd1234".to_string()),
+                com: Some("OP follow-up".to_string()),
+                ..Default::default()
+            },
+        ])));
+
+        assert_eq!(session.poster_id_count("AbCd1234"), 2);
+        assert_eq!(session.poster_id_count("XyZ98765"), 1);
+        assert_eq!(session.stream_index().unique_poster_ids, 2);
+        assert_eq!(
+            session.thread_unique_posters_pill().as_deref(),
+            Some("42 IPs")
+        );
+
+        // Fallback to "{N} IDs" when unique_ips is None (e.g. FoolFuuka archive)
+        let mut archive_session = session.clone();
+        if let Some(t) = archive_session.thread_data_mut() {
+            t.posts[0].unique_ips = None;
+        }
+        assert_eq!(
+            archive_session.thread_unique_posters_pill().as_deref(),
+            Some("2 IDs")
+        );
+
+        // 3. Highlight in place populates highlighted_post_keys without hiding other posts
+        session.toggle_poster_id_highlight("AbCd1234");
+        assert_eq!(session.active_poster_id(), Some("AbCd1234"));
+        assert!(!session.poster_id_filter_only());
+        let vis = session.stream_visibility("pol", &[]);
+        assert_eq!(vis.visible_indices, vec![0, 1, 2]);
+        assert!(vis.highlighted_post_keys.contains(&100));
+        assert!(!vis.highlighted_post_keys.contains(&101));
+        assert!(vis.highlighted_post_keys.contains(&102));
+
+        // 4. Next / prev jump wraps across matching posts only
+        session.stream.focused_idx = 0;
+        let _ = session.jump_to_poster_id(&kind, &[], true);
+        assert_eq!(session.focused_idx(), 2);
+        let _ = session.jump_to_poster_id(&kind, &[], true);
+        assert_eq!(session.focused_idx(), 0);
+        let _ = session.jump_to_poster_id(&kind, &[], false);
+        assert_eq!(session.focused_idx(), 2);
+
+        // 5. Filter-only narrows visible_indices strictly to matching PosterId
+        session.toggle_poster_id_filter_only(None);
+        assert!(session.poster_id_filter_only());
+        let vis_only = session.stream_visibility("pol", &[]);
+        assert_eq!(vis_only.visible_indices, vec![0, 2]);
+
+        // 6. Escape (clear_active_overlays) clears highlight & filter
+        session.clear_active_overlays(&kind, &[], false);
+        assert_eq!(session.active_poster_id(), None);
+        assert!(!session.poster_id_filter_only());
+        assert_eq!(
+            session.stream_visibility("pol", &[]).visible_indices,
+            vec![0, 1, 2]
+        );
     }
 }

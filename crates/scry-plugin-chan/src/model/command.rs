@@ -114,6 +114,10 @@ pub enum ChanCommand {
     TogglePostYou,
     NavigateNextYouReply,
     NavigatePrevYouReply,
+    TogglePosterIdHighlight,
+    TogglePosterIdFilter,
+    NavigateNextPosterId,
+    NavigatePrevPosterId,
     JumpToNewPosts,
     TogglePostSelection,
     ClearPostSelection,
@@ -136,6 +140,10 @@ impl ChanCommand {
                 ChanCommand::PrevPage,
                 ChanCommand::NavigateNextYouReply,
                 ChanCommand::NavigatePrevYouReply,
+                ChanCommand::TogglePosterIdHighlight,
+                ChanCommand::TogglePosterIdFilter,
+                ChanCommand::NavigateNextPosterId,
+                ChanCommand::NavigatePrevPosterId,
             ],
         },
         KeybindSection {
@@ -249,6 +257,10 @@ impl ChanCommand {
             ChanCommand::TogglePostYou,
             ChanCommand::NavigateNextYouReply,
             ChanCommand::NavigatePrevYouReply,
+            ChanCommand::TogglePosterIdHighlight,
+            ChanCommand::TogglePosterIdFilter,
+            ChanCommand::NavigateNextPosterId,
+            ChanCommand::NavigatePrevPosterId,
             ChanCommand::JumpToNewPosts,
             ChanCommand::TogglePostSelection,
             ChanCommand::ClearPostSelection,
@@ -440,6 +452,10 @@ impl ChanCommand {
             ChanCommand::TogglePostYou => "toggle_post_you",
             ChanCommand::NavigateNextYouReply => "navigate_next_you_reply",
             ChanCommand::NavigatePrevYouReply => "navigate_prev_you_reply",
+            ChanCommand::TogglePosterIdHighlight => "toggle_poster_id_highlight",
+            ChanCommand::TogglePosterIdFilter => "toggle_poster_id_filter",
+            ChanCommand::NavigateNextPosterId => "navigate_next_poster_id",
+            ChanCommand::NavigatePrevPosterId => "navigate_prev_poster_id",
             ChanCommand::JumpToNewPosts => "jump_to_new_posts",
             ChanCommand::TogglePostSelection => STREAM_ACTION_TOGGLE_SELECTION,
             ChanCommand::ClearPostSelection => STREAM_ACTION_CLEAR_SELECTION,
@@ -529,6 +545,10 @@ impl ChanCommand {
             ChanCommand::TogglePostYou => "Toggle (You) on Selected Post",
             ChanCommand::NavigateNextYouReply => "Jump to Next (You) Post / Reply",
             ChanCommand::NavigatePrevYouReply => "Jump to Prev (You) Post / Reply",
+            ChanCommand::TogglePosterIdHighlight => "Highlight Focused Poster ID",
+            ChanCommand::TogglePosterIdFilter => "Filter Only Focused / Active Poster ID",
+            ChanCommand::NavigateNextPosterId => "Jump to Next Post by Poster ID",
+            ChanCommand::NavigatePrevPosterId => "Jump to Prev Post by Poster ID",
             ChanCommand::JumpToNewPosts => "Jump to First New Post",
             ChanCommand::TogglePostSelection => "Mark / Unmark Focused Card",
             ChanCommand::ClearPostSelection => "Clear Marked Cards",
@@ -640,6 +660,10 @@ impl ChanCommand {
             "toggle_post_you" => Some(ChanCommand::TogglePostYou),
             "navigate_next_you_reply" => Some(ChanCommand::NavigateNextYouReply),
             "navigate_prev_you_reply" => Some(ChanCommand::NavigatePrevYouReply),
+            "toggle_poster_id_highlight" => Some(ChanCommand::TogglePosterIdHighlight),
+            "toggle_poster_id_filter" => Some(ChanCommand::TogglePosterIdFilter),
+            "navigate_next_poster_id" => Some(ChanCommand::NavigateNextPosterId),
+            "navigate_prev_poster_id" => Some(ChanCommand::NavigatePrevPosterId),
             "jump_to_new_posts" => Some(ChanCommand::JumpToNewPosts),
             STREAM_ACTION_TOGGLE_SELECTION | "toggle_post_selection" => {
                 Some(ChanCommand::TogglePostSelection)
@@ -759,6 +783,22 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "navigate_prev_you_reply".to_string(),
         vec!["[".to_string()],
+    );
+    m.insert(
+        "toggle_poster_id_highlight".to_string(),
+        vec!["I".to_string()],
+    );
+    m.insert(
+        "toggle_poster_id_filter".to_string(),
+        vec!["Alt+Shift+i".to_string()],
+    );
+    m.insert(
+        "navigate_next_poster_id".to_string(),
+        vec![">".to_string()],
+    );
+    m.insert(
+        "navigate_prev_poster_id".to_string(),
+        vec!["<".to_string()],
     );
     m.insert("jump_to_new_posts".to_string(), vec!["Alt+n".to_string()]);
     for seqs in m.values_mut() {

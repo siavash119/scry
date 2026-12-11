@@ -201,6 +201,10 @@ pub enum PostStreamMessage {
     Scrolled(StreamViewport),
     JumpToNewPosts,
     JumpToNextYouReply,
+    TogglePosterIdHighlight(String),
+    TogglePosterIdFilterOnly,
+    ClearPosterId,
+    NavigatePosterId(bool),
     RequestLoadGif(MediaKey),
     QuoteLeftClicked {
         path: Vec<u64>,

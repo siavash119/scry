@@ -23,8 +23,12 @@ An imageboard specialization of scry's `VirtualStream` over `PostCard`s (Thread,
 _Avoid_: PostList, FeedView
 
 **PostCard**:
-An imageboard specialization of scry's `UniversalCard` presenting post numbers, `(You)` and reply-to-`(You)` indicators, thread status badges, country flags, `>>quote` backlinks, inline nested replies, and highlighted comments.
+An imageboard specialization of scry's `UniversalCard` presenting post numbers, `(You)` and reply-to-`(You)` indicators, thread status badges, country flags, `PosterId` badges with per-thread post counts, mod/admin capcodes, `>>quote` backlinks, inline nested replies, and highlighted comments.
 _Avoid_: ChanCard, PostBox
+
+**PosterId**:
+A board-assigned per-thread anonymous poster identifier (such as 4chan's 8-character ID on `/pol/` or 8chan.moe's 6-character hex ID) displayed with a deterministic color badge and in-thread post count, supporting thread-wide highlighting, next/previous stepping, and filter-only narrowing.
+_Avoid_: UserHash, AuthorTag, IpTag
 
 **MergedPostItem**:
 A post from a child thread tab projected into a parent Container folder's chronological stream, tagged with its originating site, board code, and thread number.
