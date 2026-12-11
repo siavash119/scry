@@ -65,6 +65,14 @@ pub trait CliDispatchHost {
         subcommand: &str,
         args: &[String],
     ) -> Result<(), i32>;
+
+    fn keybind_plugin_sources(
+        &self,
+        _shell_settings: &ShellSettings,
+        _is_standalone: bool,
+    ) -> Vec<crate::KeybindCheatSheetPluginSource> {
+        Vec::new()
+    }
 }
 
 /// Outcome of [`resolve_and_dispatch_cli`] shared across GUI shells and headless builds.
@@ -72,6 +80,14 @@ pub trait CliDispatchHost {
 pub enum RuntimeCliOutcome {
     Help(String),
     SubcommandExecuted,
+    KeybindsExportPng {
+        profile: Box<ShellProfile>,
+        output_path: std::path::PathBuf,
+        width: u32,
+        plugin_filter: Option<String>,
+        show_all_plugins: bool,
+        theme_override: Option<String>,
+    },
     GuiLaunch {
         profile: Box<ShellProfile>,
         request: ExternalOpenRequest,
@@ -97,6 +113,10 @@ pub fn format_runtime_shell_help<H: CliDispatchHost + ?Sized>(
     );
     out.push_str(&format!(
         "\nARCHIVE EXPORT:\n    {} export <URL> [--format markdown|json] [--output <PATH>]  Export a thread/post as Markdown or JSON\n",
+        profile.app_id
+    ));
+    out.push_str(&format!(
+        "\nKEYBINDS CHEAT SHEET:\n    {} keybinds [--png [PATH]] [--all] [--plugin <ID>] [--width <PX>] [--theme <PRESET>]\n",
         profile.app_id
     ));
     out
@@ -210,6 +230,127 @@ pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
             .execute_shell_cli(settings.profile(), &settings, "export", export_args)
             .map(|()| RuntimeCliOutcome::SubcommandExecuted)
             .map_err(|code| (code, String::new()));
+    }
+
+    if stripped_args.first().map(String::as_str) == Some("keybinds") {
+        let kb_args = stripped_args.get(1..).unwrap_or(&[]);
+        if kb_args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+            return Ok(RuntimeCliOutcome::Help(format!(
+                "Usage: {} keybinds [--png [PATH]] [-o <PATH>] [--all] [--plugin <ID>] [--width <PX>] [--theme <PRESET>]\n\nPrint effective keybindings as text, or render a multi-column PNG cheat sheet with --png.\n",
+                profile.app_id
+            )));
+        }
+        let mut wants_png = false;
+        let mut output_path: Option<std::path::PathBuf> = None;
+        let mut width: u32 = 1480;
+        let mut plugin_filter: Option<String> = None;
+        let mut show_all_plugins = true;
+        let mut theme_override: Option<String> = None;
+        let mut i = 0;
+        while i < kb_args.len() {
+            match kb_args[i].as_str() {
+                "--png" => {
+                    wants_png = true;
+                    if let Some(next) = kb_args.get(i + 1)
+                        && !next.starts_with('-')
+                    {
+                        output_path = Some(std::path::PathBuf::from(next));
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                }
+                "-o" | "--output" => {
+                    wants_png = true;
+                    let Some(next) = kb_args.get(i + 1) else {
+                        return Err((1, "Error: --output requires a file path\n".to_string()));
+                    };
+                    output_path = Some(std::path::PathBuf::from(next));
+                    i += 2;
+                }
+                "--all" => {
+                    show_all_plugins = true;
+                    plugin_filter = None;
+                    i += 1;
+                }
+                "--plugin" => {
+                    let Some(next) = kb_args.get(i + 1) else {
+                        return Err((1, "Error: --plugin requires a plugin ID\n".to_string()));
+                    };
+                    plugin_filter = Some(next.clone());
+                    show_all_plugins = false;
+                    i += 2;
+                }
+                "--width" => {
+                    let Some(next) = kb_args.get(i + 1) else {
+                        return Err((1, "Error: --width requires a pixel width\n".to_string()));
+                    };
+                    width = next
+                        .parse::<u32>()
+                        .map_err(|_| (1, format!("Error: invalid --width '{next}'\n")))?
+                        .clamp(640, 3200);
+                    i += 2;
+                }
+                "--theme" => {
+                    let Some(next) = kb_args.get(i + 1) else {
+                        return Err((1, "Error: --theme requires a theme preset name\n".to_string()));
+                    };
+                    theme_override = Some(next.clone());
+                    i += 2;
+                }
+                other => {
+                    return Err((
+                        1,
+                        format!(
+                            "Error: unknown argument '{other}' for 'keybinds'. Run `{} keybinds --help`.\n",
+                            profile.app_id
+                        ),
+                    ));
+                }
+            }
+        }
+        if wants_png {
+            let final_path = output_path.unwrap_or_else(|| {
+                profile
+                    .data_dir
+                    .join("screenshots")
+                    .join("scry-keybinds.png")
+            });
+            return Ok(RuntimeCliOutcome::KeybindsExportPng {
+                profile: Box::new(profile),
+                output_path: final_path,
+                width,
+                plugin_filter,
+                show_all_plugins,
+                theme_override,
+            });
+        }
+        let settings = SettingsController::load(profile);
+        let plugin_sources = host.keybind_plugin_sources(
+            settings.shell_settings(),
+            settings.profile().is_standalone,
+        );
+        let (groups, _, _) = crate::build_keybind_cheat_sheet_groups(
+            settings.shell_settings(),
+            &plugin_sources,
+            plugin_filter.as_deref(),
+            show_all_plugins,
+            "",
+        );
+        let mut out = String::from("# scry Keyboard Shortcuts\n\n");
+        for g in &groups {
+            out.push_str(&format!("## {}\n", g.title));
+            for e in &g.entries {
+                let chords = if e.chords.is_empty() {
+                    "(unbound)".to_string()
+                } else {
+                    e.chords.join(", ")
+                };
+                out.push_str(&format!("  {:<42} {}\n", e.label, chords));
+            }
+            out.push('\n');
+        }
+        return Ok(RuntimeCliOutcome::Help(out));
     }
 
     match parse_shell_cli_args(&stripped_args, standalone_plugin, &subcommand_slices) {
@@ -2399,6 +2540,10 @@ impl RuntimeRouter {
         match resolve_and_dispatch_cli(self, profile, raw_args)? {
             RuntimeCliOutcome::Help(help) => Ok(Some(help)),
             RuntimeCliOutcome::SubcommandExecuted => Ok(None),
+            RuntimeCliOutcome::KeybindsExportPng { .. } => Err((
+                1,
+                format!("Error: {NO_UI_FRONTEND_ERROR} (keybinds --png requires a GUI frontend)\n"),
+            )),
             RuntimeCliOutcome::GuiLaunch { profile, .. } => Err((
                 1,
                 format!(
@@ -3899,6 +4044,23 @@ impl<T: AsRef<RuntimeRouter>> CliDispatchHost for T {
     ) -> Result<(), i32> {
         self.as_ref()
             .execute_plugin_cli(profile, shell_settings, plugin_id, subcommand, args)
+    }
+
+    fn keybind_plugin_sources(
+        &self,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Vec<crate::KeybindCheatSheetPluginSource> {
+        self.as_ref()
+            .settings_summaries(shell_settings, is_standalone)
+            .into_iter()
+            .map(|s| crate::KeybindCheatSheetPluginSource {
+                plugin_id: s.plugin_id,
+                plugin_label: s.short_name,
+                enabled: s.enabled || is_standalone,
+                keybind_specs: s.keybind_specs,
+            })
+            .collect()
     }
 }
 

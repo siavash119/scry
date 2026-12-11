@@ -298,7 +298,26 @@ pub fn ui_catalog_view(
         sa_out.content_size.y,
         sa_out.inner_rect.height(),
     );
-    tab_cache.catalog_scroll_y = sa_out.state.clamped_offset().y.max(0.0);
+    let actual_scroll_y = sa_out.state.clamped_offset().y.max(0.0);
+    let actual_vp = sa_out.inner_rect;
+    let actual_content_h = sa_out.content_size.y;
+    tab_cache.catalog_scroll_y = actual_scroll_y;
+    if (session.viewport_width() - actual_vp.width()).abs() >= 1.0
+        || (session.viewport_height() - actual_vp.height()).abs() >= 1.0
+        || (session.scroll_y() - actual_scroll_y).abs() >= 1.0
+    {
+        out_messages.push(Message::Board(crate::core::BoardMessage::Scrolled(
+            crate::core::StreamViewport {
+                scroll_y: actual_scroll_y,
+                viewport_y: actual_vp.min.y,
+                viewport_width: actual_vp.width(),
+                viewport_height: actual_vp.height(),
+                content_height: actual_content_h,
+                suppress_focus_clamp: scroll_plan.has_programmatic_target,
+                clamped_focused_idx: None,
+            },
+        )));
+    }
     tab_cache.catalog_autoscroll.set_max_scroll_y(max_y);
     tab_cache
         .catalog_autoscroll

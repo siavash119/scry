@@ -8,6 +8,7 @@ pub mod dockable_panel;
 pub(crate) mod expanded_media;
 pub mod fonts;
 pub mod input;
+pub mod keybind_help;
 pub mod media;
 pub mod media_grid;
 pub mod media_lightbox;
@@ -86,6 +87,7 @@ pub use plugin::{
     EguiPanelMeta, EguiViewContext, OffscreenScreenshotRenderer, PlaceholderPluginView, PluginView,
     ViewPlugin, unimplemented_route_placeholder,
 };
+pub use keybind_help::{render_keybind_cheat_sheet_png, show_keybind_help};
 pub use quick_switcher::show_quick_switcher;
 pub use rich_text::{
     CachedRichText, RenderedRichTextInspection, RichTextCache, RichTextCacheKey,

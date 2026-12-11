@@ -58,6 +58,7 @@ cargo build --release -p scry-x --no-default-features --features egui-glow
 ./target/release/scry https://boards.4chan.org/g/ https://8chan.moe/v/ https://x.com/explore note:welcome
 
 # Headless `scry` CLI subcommands (`scry <subcommand>` / `scry <plugin_id> <subcommand>`)
+./target/release/scry keybinds --png keybinds.png --all --theme tokyo-night
 ./target/release/scry screenshot https://www.reddit.com/r/rust/comments/1abcdef/example/ --width 960
 ./target/release/scry chan import-cookies --from-browser
 ./target/release/scry chan download https://boards.4chan.org/g/thread/110203754
@@ -104,7 +105,13 @@ cargo build --release -p scry-x --no-default-features --features egui-glow
 - `j` / `k` selects next/prev post; `g` / `G` jumps to top/bottom; numeric `CountPrefix` (`[N]j`/`k`, `[N]g`/`G`, `[N]e`/`z`/`Z`) repeats motions or targets 1-based items/attachments; `Ctrl+o` / `Ctrl+i` steps back/forward in the stream jump list; `y` / `Y` / `Alt+y` copies post text, media, or URL.
 - In `ChanPlugin`: `c` / `C` expands/collapses nested replies, `J` / `K` steps through nested reply trees, `}` / `{` cycles multi-file post attachments (`Alt+e` expands all attachments on a post), `I` / `Alt+Shift+i` / `<` / `>` highlights, filters, and steps through `PosterId`s, `i` toggles images-only mode, `v` toggles gallery grid, `Alt+Shift+y` toggles `(You)`, and `q` / `a` opens Quick Reply.
 - In `XPlugin`: `{` / `}` or `[N]e`/`z`/`Z` selects/expands media grid tiles, `v` toggles `Nested` vs `Flat` chronological conversation view, `f` likes, `s` bookmarks, `R` reposts/quotes, `L` opens the 467-WOEID trend location picker, and `a` / `q` / `Q` opens the X post composer (`Ctrl+Enter` submits).
-- `/` opens the in-page regex search bar (`n` next match, `N` previous match); `Ctrl+l` focuses the URL bar; `Ctrl+,` opens Settings.
+- `/` opens the in-page regex search bar (`n` next match, `N` previous match); `F1` or `?` opens the live searchable `KeybindCheatSheet` overlay (with `Export PNG` and `Edit in Settings`); `Ctrl+l` focuses the URL bar; `Ctrl+,` opens Settings.
+
+## Keyboard Shortcuts Cheat Sheet
+
+Press **`F1`** or **`?`** inside scry at any time for a live, searchable cheat sheet reflecting your active plugin and custom bindings (or run `scry keybinds --png keybinds.png`).
+
+![scry keyboard shortcuts cheat sheet](docs/keybinds.png)
 
 ## License & Changelog
 

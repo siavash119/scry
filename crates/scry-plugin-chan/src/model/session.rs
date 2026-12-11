@@ -19,6 +19,15 @@ pub use scry_core::{
 };
 use crate::model::tab::{ChanRoute, TabKind};
 
+/// 2D direction for [`TabSession::navigate_catalog_grid`] in `CatalogNavigationMode::VimGrid`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogGridDirection {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
 /// Target scope for toggling inline reply/quote nesting in a `Thread` or `Container` stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NestingTarget {
@@ -6683,6 +6692,106 @@ impl TabSession {
         }
     }
 
+    /// Computes the active catalog grid column count from the current viewport width using the
+    /// exact card width, gap, and padding constants shared by Iced and egui catalog renderers.
+    pub fn catalog_grid_columns(&self) -> usize {
+        use crate::core::geometry::{
+            CATALOG_CARD_OUTER_WIDTH, GRID_CARD_GAP, GRID_VIEWPORT_PADDING,
+        };
+        let avail_w = (self.stream.viewport_width - 2.0 * GRID_VIEWPORT_PADDING)
+            .max(CATALOG_CARD_OUTER_WIDTH);
+        scry_core::compute_uniform_grid_columns(avail_w, CATALOG_CARD_OUTER_WIDTH, GRID_CARD_GAP)
+            .max(1)
+    }
+
+    /// 2D Vim grid navigation (`Left`, `Right`, `Up`, `Down`) for `Catalog` views.
+    ///
+    /// - `Left` / `Right` move within the current row, clamping at row edges.
+    /// - `Down` / `Up` move one full row down/up, clamping to the last item when stepping onto a
+    ///   shorter final row, and snapping to start/end at vertical boundaries.
+    pub fn navigate_catalog_grid(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        direction: CatalogGridDirection,
+    ) -> SessionTransition {
+        let total_items = self.stream_item_len(tab_kind, filters);
+        if total_items == 0 {
+            return match direction {
+                CatalogGridDirection::Down => self.apply_scroll_target_transition(
+                    tab_kind,
+                    scry_core::StreamScrollTarget::SnapEnd,
+                ),
+                CatalogGridDirection::Up => self.apply_scroll_target_transition(
+                    tab_kind,
+                    scry_core::StreamScrollTarget::SnapStart,
+                ),
+                CatalogGridDirection::Left | CatalogGridDirection::Right => {
+                    SessionTransition::default()
+                }
+            };
+        }
+        let (vis_indices, _) = self.visible_stream_indices_and_keys(tab_kind, filters);
+        if vis_indices.is_empty() {
+            return SessionTransition::default();
+        }
+        let cur_i = self.stream.focused_idx.min(total_items - 1);
+        let vis_pos = match vis_indices.binary_search(&cur_i) {
+            Ok(pos) => pos,
+            Err(insert_pos) => insert_pos.min(vis_indices.len() - 1),
+        };
+        let cols = self.catalog_grid_columns();
+        let len = vis_indices.len();
+        let row = vis_pos / cols;
+        let col = vis_pos % cols;
+        let last_row = (len - 1) / cols;
+
+        let target_vis_pos = match direction {
+            CatalogGridDirection::Left => {
+                if col == 0 {
+                    return SessionTransition::default();
+                }
+                vis_pos - 1
+            }
+            CatalogGridDirection::Right => {
+                let row_end = (row * cols + cols - 1).min(len - 1);
+                if vis_pos >= row_end {
+                    return SessionTransition::default();
+                }
+                vis_pos + 1
+            }
+            CatalogGridDirection::Down => {
+                if row >= last_row {
+                    return self.apply_scroll_target_transition(
+                        tab_kind,
+                        scry_core::StreamScrollTarget::SnapEnd,
+                    );
+                }
+                (vis_pos + cols).min(len - 1)
+            }
+            CatalogGridDirection::Up => {
+                if row == 0 {
+                    return self.apply_scroll_target_transition(
+                        tab_kind,
+                        scry_core::StreamScrollTarget::SnapStart,
+                    );
+                }
+                vis_pos.saturating_sub(cols)
+            }
+        };
+
+        let next_idx = vis_indices[target_vis_pos];
+        self.stream.focused_idx = next_idx;
+        self.apply_scroll_target_transition(
+            tab_kind,
+            scry_core::StreamScrollTarget::FocusStep {
+                index: next_idx,
+                sub_key: None,
+                is_down: target_vis_pos >= vis_pos,
+            },
+        )
+    }
+
     /// Advances focus to the next visible item in the active `PostStream` or `Catalog` (`j`).
     pub fn navigate_next(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> SessionTransition {
         if self.archive_site_picker_open() {
@@ -10459,5 +10568,60 @@ mod tests {
             session.stream_visibility("pol", &[]).visible_indices,
             vec![0, 1, 2]
         );
+    }
+
+    #[test]
+    fn test_catalog_vim_grid_navigation_hjkl_and_ragged_last_row() {
+        use crate::model::api::catalog::CatalogThread;
+        let kind = TabKind::View(ChanRoute::Catalog {
+            board_code: "g".to_string(),
+            site: "4chan".to_string(),
+        });
+        let mut session = TabSession::default();
+        // Width 640px -> avail_w = 608px -> 3 columns of 186px + 12px gap (3*186 + 2*12 = 582 <= 608 < 780)
+        session.stream.viewport_width = 640.0;
+        assert_eq!(session.catalog_grid_columns(), 3);
+
+        // 7 threads -> rows: [0, 1, 2], [3, 4, 5], [6]
+        let threads: Vec<CatalogThread> = (1..=7)
+            .map(|i| CatalogThread {
+                no: i * 100,
+                sub: Some(format!("Thread {i}")),
+                ..Default::default()
+            })
+            .collect();
+        session.set_catalog_data(Some(threads));
+        session.stream.focused_idx = 0;
+
+        // `l` moves right within row 0 and clamps at column 2
+        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Right);
+        assert_eq!(session.focused_idx(), 1);
+        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Right);
+        assert_eq!(session.focused_idx(), 2);
+        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Right);
+        assert_eq!(session.focused_idx(), 2);
+
+        // `j` moves down one row (2 -> 5), then onto ragged last row (5 -> 6), then clamps at 6
+        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Down);
+        assert_eq!(session.focused_idx(), 5);
+        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Down);
+        assert_eq!(session.focused_idx(), 6);
+        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Down);
+        assert_eq!(session.focused_idx(), 6);
+
+        // `k` moves up one row (6 -> 3 -> 0) and clamps at row 0
+        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Up);
+        assert_eq!(session.focused_idx(), 3);
+        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Up);
+        assert_eq!(session.focused_idx(), 0);
+        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Up);
+        assert_eq!(session.focused_idx(), 0);
+
+        // `h` at col 0 stays at col 0; from col 1 moves left to col 0
+        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Left);
+        assert_eq!(session.focused_idx(), 0);
+        session.stream.focused_idx = 4;
+        let _ = session.navigate_catalog_grid(&kind, &[], CatalogGridDirection::Left);
+        assert_eq!(session.focused_idx(), 3);
     }
 }

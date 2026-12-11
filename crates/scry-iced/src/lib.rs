@@ -7,6 +7,7 @@ pub mod dockable_panel;
 pub(crate) mod expanded_media;
 pub mod input_capture;
 pub mod ipc;
+pub mod keybind_help;
 pub mod media;
 pub mod media_grid;
 pub mod media_lightbox;
@@ -122,6 +123,9 @@ pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, execute_file_dialog_spec, launch_external_url,
     open_local_folder, persist_file_nonblocking, pick_directory, pick_open_cookie_import_file,
     pick_open_file, pick_open_settings_file, pick_save_file, pick_save_settings_file,
+};
+pub use keybind_help::{
+    keybind_help_input_id, render_keybind_cheat_sheet_png, view_keybind_help,
 };
 pub use quick_switcher::{quick_switcher_input_id, view_quick_switcher};
 pub use rich_text::{

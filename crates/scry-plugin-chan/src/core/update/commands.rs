@@ -160,9 +160,19 @@ impl ChanCore {
             ChanCommand::NavigateNext => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let tr = tabs
-                        .entry_or_default(id, is_priv)
-                        .navigate_next(&tab_kind, &self.compiled_filters);
+                    let tr = if self.settings.catalog_navigation_mode
+                        == crate::model::settings::CatalogNavigationMode::VimGrid
+                        && matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }))
+                    {
+                        tabs.entry_or_default(id, is_priv).navigate_catalog_grid(
+                            &tab_kind,
+                            &self.compiled_filters,
+                            crate::model::session::CatalogGridDirection::Down,
+                        )
+                    } else {
+                        tabs.entry_or_default(id, is_priv)
+                            .navigate_next(&tab_kind, &self.compiled_filters)
+                    };
                     if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
                         self.sync_tab_unread_badges(tabs, topo, out, id);
                     }
@@ -172,9 +182,19 @@ impl ChanCore {
             ChanCommand::NavigatePrev => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let tr = tabs
-                        .entry_or_default(id, is_priv)
-                        .navigate_prev(&tab_kind, &self.compiled_filters);
+                    let tr = if self.settings.catalog_navigation_mode
+                        == crate::model::settings::CatalogNavigationMode::VimGrid
+                        && matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }))
+                    {
+                        tabs.entry_or_default(id, is_priv).navigate_catalog_grid(
+                            &tab_kind,
+                            &self.compiled_filters,
+                            crate::model::session::CatalogGridDirection::Up,
+                        )
+                    } else {
+                        tabs.entry_or_default(id, is_priv)
+                            .navigate_prev(&tab_kind, &self.compiled_filters)
+                    };
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
@@ -1125,15 +1145,36 @@ impl ChanCore {
             ChanCommand::NestParent => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let tr = tabs
-                        .entry_or_default(id, is_priv)
-                        .navigate_nest_parent(&tab_kind);
+                    let tr = if self.settings.catalog_navigation_mode
+                        == crate::model::settings::CatalogNavigationMode::VimGrid
+                        && matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }))
+                    {
+                        tabs.entry_or_default(id, is_priv).navigate_catalog_grid(
+                            &tab_kind,
+                            &self.compiled_filters,
+                            crate::model::session::CatalogGridDirection::Left,
+                        )
+                    } else {
+                        tabs.entry_or_default(id, is_priv)
+                            .navigate_nest_parent(&tab_kind)
+                    };
                     return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             ChanCommand::NestChild => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
+                    if self.settings.catalog_navigation_mode
+                        == crate::model::settings::CatalogNavigationMode::VimGrid
+                        && matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }))
+                    {
+                        let tr = tabs.entry_or_default(id, is_priv).navigate_catalog_grid(
+                            &tab_kind,
+                            &self.compiled_filters,
+                            crate::model::session::CatalogGridDirection::Right,
+                        );
+                        return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
+                    }
                     let focus_site = self.resolve_path_site_id(tabs, topo, id, &[]);
                     let (tr, cross_requests) = tabs
                         .entry_or_default(id, is_priv)

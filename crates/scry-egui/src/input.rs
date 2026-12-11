@@ -209,6 +209,7 @@ pub fn key_press_input_from_egui(key: Key, mods: Modifiers) -> KeyPressInput {
         ),
         Key::Home => (DomainKey::Named(DomainNamedKey::Home), DomainKeyCode::Home),
         Key::End => (DomainKey::Named(DomainNamedKey::End), DomainKeyCode::End),
+        Key::F1 => (DomainKey::Named(DomainNamedKey::F1), DomainKeyCode::F1),
         Key::F2 => (DomainKey::Named(DomainNamedKey::F2), DomainKeyCode::F2),
         _ => (DomainKey::Unidentified, DomainKeyCode::Other),
     };
