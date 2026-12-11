@@ -4,7 +4,7 @@ use egui::{CornerRadius, Frame, Id, Margin, RichText, ScrollArea, Stroke, TextEd
 use scry_core::MediaKey;
 use scry_runtime::{
     AgentArchiveEntry, AgentSearchHit, ArchiveExplorerAction, ArchiveExplorerState,
-    ArchiveExportFormat, archive_entry_display_title,
+    ArchiveExportFormat, ArchiveSortOrder, archive_entry_display_title,
 };
 
 use crate::theme::{AppPalette, contrast_text_on_color};
@@ -51,8 +51,11 @@ pub fn show_archive_explorer_with_stream(
             ui.set_min_size(ui.available_size());
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
 
-            // Header bar: Title + count pill + plugin filters + sort + full media toggle + actions.
+            // Row 1: Title + count pill + plugin filters + refresh/rescan actions.
             ui_header_bar(ui, state, &p, &mut action);
+
+            // Row 2: Individual sort buttons + Search Bodies / Full Media Only toggles.
+            ui_sort_and_options_bar(ui, state, &p, &mut action);
 
             // Site / Board-Container sub-filter bar (when facets are available).
             ui_facet_filter_bar(ui, state, &p, &mut action);
@@ -283,40 +286,6 @@ fn ui_header_bar(
 
         ui.add_space(4.0);
 
-        // Sort cycle button (fixed min-width to prevent horizontal shift).
-        let sort_label = format!("Sort: {}", state.sort_order.label());
-        if ui
-            .add(
-                egui::Button::new(RichText::new(sort_label).size(12.0).color(p.text_secondary))
-                    .min_size(egui::vec2(120.0, 0.0))
-                    .fill(p.bg_surface)
-                    .stroke(Stroke::new(1.0, p.border_color))
-                    .corner_radius(CornerRadius::same(4)),
-            )
-            .clicked()
-            && action.is_none()
-        {
-            *action = Some(ArchiveExplorerAction::CycleSortOrder);
-        }
-
-        if toggle_pill_button(
-            ui,
-            scry_runtime::ARCHIVE_EXPLORER_SEARCH_BODIES_LABEL,
-            state.search_bodies,
-            p,
-        )
-        .clicked()
-            && action.is_none()
-        {
-            *action = Some(ArchiveExplorerAction::ToggleSearchBodies);
-        }
-
-        if toggle_pill_button(ui, "Full Media Only", state.full_media_only, p).clicked()
-            && action.is_none()
-        {
-            *action = Some(ArchiveExplorerAction::ToggleFullMediaOnly);
-        }
-
         let refresh_label =
             scry_core::RefreshWave::from_active(state.is_loading).refresh_button_label();
         let refresh_resp = ui.add_enabled(
@@ -348,6 +317,45 @@ fn ui_header_bar(
                     clean_rebuild: true,
                 });
             }
+        }
+    });
+}
+
+fn ui_sort_and_options_bar(
+    ui: &mut Ui,
+    state: &ArchiveExplorerState,
+    p: &AppPalette,
+    action: &mut Option<ArchiveExplorerAction>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+
+        ui.label(RichText::new("Sort:").size(11.5).color(p.text_muted));
+        for order in ArchiveSortOrder::ALL {
+            let active = state.sort_order == order;
+            if toggle_pill_button(ui, order.label(), active, p).clicked() && action.is_none() {
+                *action = Some(ArchiveExplorerAction::SetSortOrder(order));
+            }
+        }
+
+        ui.add_space(8.0);
+
+        if toggle_pill_button(
+            ui,
+            scry_runtime::ARCHIVE_EXPLORER_SEARCH_BODIES_LABEL,
+            state.search_bodies,
+            p,
+        )
+        .clicked()
+            && action.is_none()
+        {
+            *action = Some(ArchiveExplorerAction::ToggleSearchBodies);
+        }
+
+        if toggle_pill_button(ui, "Full Media Only", state.full_media_only, p).clicked()
+            && action.is_none()
+        {
+            *action = Some(ArchiveExplorerAction::ToggleFullMediaOnly);
         }
     });
 }

@@ -1433,16 +1433,41 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                                     .map(|(y, _, _)| y)
                                     .or(override_scroll_y)
                                     .unwrap_or(self.stream.scroll_y);
-                                requested_target_y = Some(((base + d).max(0.0), true, false));
-                            }
-                            self.pending_align = Some(PendingAlignOp {
-                                remaining_passes: if self.smooth_keyboard_scrolling {
-                                    0
+                                let clamped_at_top = d < 0.0 && base <= 0.5;
+                                let clamped_at_bottom = d > 0.0
+                                    && self.last_mounted_range.end >= item_count
+                                    && base + pre_vp_rect.height()
+                                        >= self.stream.content_height - 2.0;
+                                if clamped_at_top || clamped_at_bottom {
+                                    self.pending_align = None;
                                 } else {
-                                    1
-                                },
-                                ..align
-                            });
+                                    let mut target_y = (base + d).max(0.0);
+                                    if d > 0.0
+                                        && self.last_mounted_range.end >= item_count
+                                        && self.stream.content_height > 0.0
+                                    {
+                                        let max_s = (self.stream.content_height
+                                            - pre_vp_rect.height())
+                                        .max(0.0);
+                                        target_y = target_y.min(max_s);
+                                    }
+                                    if (target_y - base).abs() >= 0.5 {
+                                        requested_target_y = Some((target_y, true, false));
+                                        self.pending_align = Some(PendingAlignOp {
+                                            remaining_passes: if self.smooth_keyboard_scrolling {
+                                                0
+                                            } else {
+                                                1
+                                            },
+                                            ..align
+                                        });
+                                    } else {
+                                        self.pending_align = None;
+                                    }
+                                }
+                            } else {
+                                self.pending_align = None;
+                            }
                         } else {
                             let target_idx = (0..item_count)
                                 .find(|&i| clamp_stream_item_key(key_at_index(i)) == safe_key);
@@ -1533,7 +1558,15 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                             align.remaining_passes = 0;
                         } else {
                             self.stream.suppress_next_scroll_focus_clamp = true;
-                            let target_y = (self.stream.scroll_y + d).max(0.0);
+                            let mut target_y = (self.stream.scroll_y + d).max(0.0);
+                            if d > 0.0
+                                && self.last_mounted_range.end >= item_count
+                                && self.stream.content_height > 0.0
+                            {
+                                let max_s = (self.stream.content_height - pre_vp_rect.height())
+                                    .max(0.0);
+                                target_y = target_y.min(max_s);
+                            }
                             if self.smooth_keyboard_scrolling
                                 && d.abs() >= 1.0
                                 && (!is_post_layout_mode || align.remaining_passes > 1)
@@ -2116,6 +2149,91 @@ mod tests {
                 st.estimate_unmounted_scroll_y(1, est_h, pad, vp_h, ScrollAlignMode::FocusStep { is_down: false }),
                 (pad + 100.0 - DEFAULT_SCROLL_INSET).max(0.0)
             );
+        }
+    }
+
+    #[test]
+    fn holding_j_at_bottom_of_stream_never_overshoots_or_jitters() {
+        use crate::theme::DARK_PALETTE;
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 500.0));
+        let item_count = 30usize;
+        let last_key = item_count as u64;
+
+        for mode in [
+            scry_core::FocusScrollAlignment::NearestEdge,
+            scry_core::FocusScrollAlignment::TopWhenScrolling,
+            scry_core::FocusScrollAlignment::AlwaysTop,
+        ] {
+            let ctx = egui::Context::default();
+            let mut stream = EguiVirtualStreamState::<()>::new();
+            stream.set_focus_scroll_alignment(mode);
+
+            let run_pass = |stream: &mut EguiVirtualStreamState<()>| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            stream.show_virtual_cards_estimated(
+                                ui,
+                                ("bottom_jitter_test", mode as u8),
+                                1,
+                                1,
+                                item_count,
+                                |idx| (idx + 1) as u64,
+                                |_, _| 100.0,
+                                0.0,
+                                4.0,
+                                8.0,
+                                &DARK_PALETTE,
+                                |ui, idx| {
+                                    let resp = ui.allocate_response(
+                                        egui::vec2(ui.available_width(), 100.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    (
+                                        (idx + 1) as u64,
+                                        CardSlotRects {
+                                            card_rect: resp.rect,
+                                            body_rect: resp.rect,
+                                            media_rect: None,
+                                        },
+                                    )
+                                },
+                            );
+                        });
+                    },
+                );
+                out.textures_delta.clear();
+            };
+
+            // Snap to bottom and let layout settle.
+            stream.stream.focused_idx = item_count - 1;
+            stream.queue_scroll_op(ScrollOp::SnapBottom);
+            for _ in 0..4 {
+                run_pass(&mut stream);
+            }
+            let settled_y = stream.stream.scroll_y;
+            assert!(settled_y > 0.0, "stream should have scrolled to bottom");
+
+            // Repeatedly queue FocusStep down on the last item (simulating holding `j`).
+            for step in 0..6 {
+                stream.queue_scroll_op(ScrollOp::AlignItem {
+                    item_key: last_key,
+                    sub_path: None,
+                    slot: ScrollSlot::Card,
+                    mode: ScrollAlignMode::FocusStep { is_down: true },
+                });
+                run_pass(&mut stream);
+                assert!(
+                    (stream.stream.scroll_y - settled_y).abs() <= 0.5,
+                    "holding j at bottom jittered in {mode:?} on step {step}: settled={settled_y}, got={}",
+                    stream.stream.scroll_y
+                );
+            }
         }
     }
 }

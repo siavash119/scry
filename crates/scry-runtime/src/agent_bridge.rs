@@ -381,6 +381,14 @@ pub enum ArchiveSortOrder {
 }
 
 impl ArchiveSortOrder {
+    /// All sort orders in display order for individual sort controls.
+    pub const ALL: [Self; 4] = [
+        Self::Newest,
+        Self::Oldest,
+        Self::MostReplies,
+        Self::TitleAsc,
+    ];
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Newest => "Newest",
